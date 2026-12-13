@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 
 namespace chart::regional_detail {
 
@@ -129,6 +130,35 @@ inline int linzSourceCell(double targetOrigin, double targetStep, int outputInde
     const double centre = targetOrigin - sourceOrigin + (outputIndex + 0.5) * targetStep;
     const double index = std::floor(centre * sampledSize / sourceSize);
     return static_cast<int>(std::clamp(index, 0., static_cast<double>(sampledSize - 1)));
+}
+
+inline constexpr double ausBathyTopoSpacing = 0.0025;
+inline constexpr int ausBathyTopoColumns = 32'000;
+inline constexpr int ausBathyTopoRows = 20'800;
+inline constexpr int ausBathyTopoCropLimit = 384;
+
+struct AusBathyTopoWindow {
+    int x, y, width, height;
+};
+
+inline std::optional<AusBathyTopoWindow> ausBathyTopoWindow(Bounds request, Bounds coverage) {
+    const auto west = std::max(request.west, coverage.west);
+    const auto east = std::min(request.east, coverage.east);
+    const auto south = std::max(request.south, coverage.south);
+    const auto north = std::min(request.north, coverage.north);
+    if (!(west < east && south < north)) return std::nullopt;
+    const auto axis = [](double lower, double upper, int dimension) {
+        // One native pixel gives the relief sampler a halo where the COG has
+        // coverage. Small tolerances keep exact edge requests on the lattice.
+        constexpr double tolerance = 1e-8;
+        const int first = std::max(0, static_cast<int>(std::floor(lower / ausBathyTopoSpacing + tolerance)) - 1);
+        const int stop = std::min(dimension, static_cast<int>(std::ceil(upper / ausBathyTopoSpacing - tolerance)) + 1);
+        return std::pair{first, stop - first};
+    };
+    const auto [x, width] = axis(west - coverage.west, east - coverage.west, ausBathyTopoColumns);
+    const auto [y, height] = axis(coverage.north - north, coverage.north - south, ausBathyTopoRows);
+    if (width < 1 || height < 1 || width > ausBathyTopoCropLimit || height > ausBathyTopoCropLimit) return std::nullopt;
+    return AusBathyTopoWindow{x, y, width, height};
 }
 
 } // namespace chart::regional_detail

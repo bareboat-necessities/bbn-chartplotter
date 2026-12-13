@@ -12,6 +12,7 @@
 #include <cpl_json.h>
 #include <cpl_minixml.h>
 #include <cpl_string.h>
+#include <cpl_vsi.h>
 #include <gdal_priv.h>
 #include <gdalwarper.h>
 #include <ogrsf_frmts.h>
@@ -853,6 +854,85 @@ bool downloadIbcsoRelief(Bounds bounds, const fs::path& destination, std::stop_t
     if (target->GetGeoTransform(transform.data()) != CE_None) throw std::runtime_error("Invalid IBCSO crop grid");
     writeCrop(destination, transform, side, side, elevation, "IBCSO 2025 approximate mean sea level",
               "International Bathymetric Chart of the Southern Ocean, annual release 2025", ibcsoEpsg);
+    return !stop.stop_requested();
+}
+
+bool downloadAusBathyTopoRelief(Bounds bounds, const fs::path& destination, std::stop_token stop) {
+    if (stop.stop_requested()) return false;
+    if (!geographicCrop(bounds)) throw std::invalid_argument("AusBathyTopo relief needs non-wrapping geographic bounds");
+    const auto window = regional_detail::ausBathyTopoWindow(bounds, ausBathyTopo2023Bounds);
+    if (!window) return false;
+
+    registerGdalDrivers();
+    const ThreadConfig threadConfig;
+    // Allow one short retry for transient CDN or S3 responses. Discard a
+    // failed probe so a later viewport can retry this object independently.
+    CPLSetThreadLocalConfigOption("GDAL_HTTP_MAX_RETRY", "1");
+    CPLSetThreadLocalConfigOption("GDAL_HTTP_RETRY_DELAY", "1");
+    constexpr const char* url = "/vsicurl/https://data.dea.ga.gov.au/projects/"
+        "ga_ausbathytopo250m_2023/Australian_Bathymetry_and_Topography_2023_250m_MSL_cog.tif";
+    const char* drivers[]{"GTiff", nullptr};
+    const Dataset source(static_cast<GDALDataset*>(GDALOpenEx(url, GDAL_OF_RASTER, drivers, nullptr, nullptr)),
+                         &GDALClose);
+    if (!source) VSICurlPartialClearCache(url);
+    if (stop.stop_requested()) return false;
+    if (!source) throw std::runtime_error("Cannot open the Digital Earth Australia AusBathyTopo COG");
+    if (source->GetRasterCount() != 1 || source->GetRasterXSize() != regional_detail::ausBathyTopoColumns ||
+        source->GetRasterYSize() != regional_detail::ausBathyTopoRows) {
+        throw std::runtime_error("AusBathyTopo COG has an invalid raster grid");
+    }
+
+    OGRSpatialReference wgs84;
+    wgs84.importFromEPSG(4326);
+    wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+    const auto* srs = source->GetSpatialRef();
+    auto* band = source->GetRasterBand(1);
+    int hasNoData = 0, blockWidth = 0, blockHeight = 0;
+    constexpr float noData = -32'767;
+    const auto advertisedNoData = band->GetNoDataValue(&hasNoData);
+    band->GetBlockSize(&blockWidth, &blockHeight);
+    const std::string_view unit = band->GetUnitType();
+    const auto* layout = source->GetMetadataItem("LAYOUT", "IMAGE_STRUCTURE");
+    constexpr auto spacing = regional_detail::ausBathyTopoSpacing;
+    constexpr std::array expected{ausBathyTopo2023Bounds.west, spacing, 0., ausBathyTopo2023Bounds.north, 0., -spacing};
+    std::array<double, 6> transform{};
+    if (!srs || !srs->IsSame(&wgs84) || source->GetGeoTransform(transform.data()) != CE_None ||
+        !std::ranges::equal(transform, expected, [](double actual, double model) {
+            return std::abs(actual - model) < 1e-10;
+        }) || band->GetRasterDataType() != GDT_Float32 || !hasNoData || advertisedNoData != noData ||
+        (unit != "metre" && unit != "m") || band->GetScale() != 1 || band->GetOffset() != 0 ||
+        !layout || std::string_view(layout) != "COG" || blockWidth != 512 || blockHeight != 512) {
+        throw std::runtime_error("AusBathyTopo COG differs from the published WGS 84 elevation layout");
+    }
+
+    const auto [x, y, width, height] = *window;
+    std::vector<float> elevation(static_cast<std::size_t>(width) * height);
+    GDALRasterIOExtraArg request;
+    INIT_RASTERIO_EXTRA_ARG(request);
+    request.pfnProgress = [](double, const char*, void* data) {
+        return static_cast<int>(!static_cast<const std::stop_token*>(data)->stop_requested());
+    };
+    request.pProgressData = &stop;
+    const auto read = band->RasterIO(GF_Read, x, y, width, height, elevation.data(), width, height,
+                                     GDT_Float32, 0, 0, &request);
+    if (stop.stop_requested()) return false;
+    if (read != CE_None) {
+        VSICurlPartialClearCache(url);
+        throw std::runtime_error("Cannot decode AusBathyTopo elevations");
+    }
+    bool covered = false;
+    for (int row = 0; row < height; ++row) {
+        if (stop.stop_requested()) return false;
+        for (auto& value : std::span(elevation).subspan(static_cast<std::size_t>(row) * width, width)) {
+            if (!std::isfinite(value) || value == noData || value < -12'000 || value > 10'000) value = missing;
+            else covered = true;
+        }
+    }
+    if (!covered || stop.stop_requested()) return false;
+    transform[0] += x * transform[1];
+    transform[3] += y * transform[5];
+    writeCrop(destination, transform, width, height, elevation, "AusBathyTopo 2023 nominal mean sea level",
+              "Beaman, R. (2023), Geoscience Australia AusBathyTopo 250m Grid, doi:10.26186/148758 (CC BY 4.0)");
     return !stop.stop_requested();
 }
 

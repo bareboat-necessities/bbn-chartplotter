@@ -36,4 +36,13 @@ namespace chart {
 [[nodiscard]] bool downloadIbcsoRelief(Bounds geographicBounds, const std::filesystem::path& destination,
                                       std::stop_token stop);
 
+// Exact outer edges of the DEA AusBathyTopo 250 m 2023 COG in WGS 84 degrees.
+inline constexpr Bounds ausBathyTopo2023Bounds{92.00013888887796, -59.99986083992122,
+                                              172.00013888887796, -7.999860839921219};
+
+// Combined land and bathymetric elevations in nominal mean sea level metres.
+// The 2023 public COG includes interpolated elevations and lacks a TID band.
+[[nodiscard]] bool downloadAusBathyTopoRelief(Bounds geographicBounds, const std::filesystem::path& destination,
+                                             std::stop_token stop);
+
 } // namespace chart

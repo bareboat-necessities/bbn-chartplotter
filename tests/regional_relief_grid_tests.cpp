@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "relief/regional_relief.hpp"
 #include "relief/regional_relief_grid.hpp"
 
 #include <array>
@@ -66,6 +67,26 @@ void linzSamplesOutputCentresAtSheetEdges() {
     check(linzSourceCell(-0.25, 2.5, 4, 6, 10, 5) == 2, "LINZ misplaced an overview sample at the same centre");
 }
 
+void ausBathyTopoClipsNativeWindows() {
+    constexpr auto coverage = chart::ausBathyTopo2023Bounds;
+    constexpr auto step = ausBathyTopoSpacing;
+    const auto padded = ausBathyTopoWindow({coverage.west + 10.25 * step, coverage.north - 6.5 * step,
+                                           coverage.west + 12.5 * step, coverage.north - 4.25 * step}, coverage);
+    check(padded && padded->x == 9 && padded->y == 3 && padded->width == 5 && padded->height == 5,
+          "AusBathyTopo did not retain its padded native lattice");
+    const auto corner = ausBathyTopoWindow({coverage.east - 0.5 * step, coverage.south - 0.01,
+                                           coverage.east + 0.01, coverage.south + 0.5 * step}, coverage);
+    check(corner && corner->x == ausBathyTopoColumns - 2 && corner->y == ausBathyTopoRows - 2 &&
+          corner->width == 2 && corner->height == 2, "AusBathyTopo padded past its actual raster boundary");
+    check(!ausBathyTopoWindow({coverage.east, -40, coverage.east + step, -39}, coverage),
+          "AusBathyTopo returned a crop outside raster coverage");
+    const auto largest = ausBathyTopoWindow({coverage.west + 10 * step, -30.1,
+                                           coverage.west + 392 * step, -30}, coverage);
+    check(largest && largest->width == ausBathyTopoCropLimit, "AusBathyTopo did not accept its maximum native crop");
+    check(!ausBathyTopoWindow({coverage.west + 10 * step, -30.1, coverage.west + 393 * step, -30}, coverage),
+          "AusBathyTopo accepted a crop exceeding the native read budget");
+}
+
 } // namespace
 
 int main() {
@@ -73,6 +94,7 @@ int main() {
         emodnetChecksRequestedLattice();
         chsChecksNativeAndScaledWindows();
         linzSamplesOutputCentresAtSheetEdges();
+        ausBathyTopoClipsNativeWindows();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

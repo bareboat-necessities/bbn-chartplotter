@@ -457,6 +457,7 @@ ReliefTile sourceTile(Source source, ReliefTile tile) {
     switch (source) {
         case Source::gebco:
         case Source::ibcso: finestCrop = 10; break;
+        case Source::ausBathyTopo: finestCrop = 12; break;
         case Source::etopo:
         case Source::aw3d30:
         case Source::srtm: finestCrop = 13; break;
@@ -487,6 +488,7 @@ int minimumSourceZoom(Source source) {
     case Source::linzCoastal: return 10;
     case Source::ibcso: return 7;
     case Source::copernicus90:
+    case Source::ausBathyTopo:
     case Source::gmrt:
     case Source::emodnet:
     case Source::chsNonna:
@@ -508,6 +510,7 @@ bool mayCover(Source source, Bounds area) {
     switch (source) {
         case Source::bluetopo: return intersects({-139, 16, -63, 61});
         case Source::emodnet: return intersects({-36, 15, 43, 90}) || intersects({-70.5, 11, -59.5, 19});
+        case Source::ausBathyTopo: return intersects(ausBathyTopo2023Bounds);
         case Source::ibcso: return area.south < -50;
         case Source::chsNonna: return intersects({-145, 39, -42, 85.05113});
         case Source::linzCoastal: return intersects({166, -48, 179, -33});
@@ -1202,6 +1205,7 @@ std::size_t transferMemory(Source source) {
     switch (source) {
     case Source::srtm: return 32U << 20;
     case Source::mapzen:
+    case Source::ausBathyTopo:
     case Source::ibcso:
     case Source::aw3d30:
     case Source::bluetopo:
@@ -1278,6 +1282,11 @@ RawRaster fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const 
         break;
     case Source::chsNonna:
         if (!downloadChsNonnaRelief(geographicBounds, pending, stop)) {
+            return rememberNoCoverage(cache, source, tile, stop);
+        }
+        break;
+    case Source::ausBathyTopo:
+        if (!downloadAusBathyTopoRelief(geographicBounds, pending, stop)) {
             return rememberNoCoverage(cache, source, tile, stop);
         }
         break;
@@ -1603,7 +1612,7 @@ std::optional<std::string> ReliefMeshInputs::cacheKey(ReliefTile tile, int gridI
         if (raster.nativePreview != ReliefNativePreview::none) {
             key << ":native-preview-v3:" << static_cast<int>(raster.nativePreview);
         }
-        if (isSurveyPreview(raster.nativePreview)) key << ":survey-halo-2";
+        if (isSurveyPreview(raster.nativePreview)) key << ":survey-halo-2-distance-3";
         if (raster.gebcoTypes) {
             key << ":gebco-tid-v1:" << raster.gebcoTypes->path.string() << ':' << raster.gebcoTypes->identity;
         }
@@ -2877,6 +2886,7 @@ private:
                     if (source == Source::srtm || source == Source::aw3d30) datum = VerticalDatum::egm96();
                     if (source == Source::mapzen) datum = VerticalDatum::unknown("Mapzen mixed terrain references");
                     if (source == Source::gebco) datum = VerticalDatum::regional("GEBCO:2026_NOMINAL_MSL");
+                    if (source == Source::ausBathyTopo) datum = VerticalDatum::regional("AUSBATHYTOPO:2023_NOMINAL_MSL");
                     if (source == Source::ibcso) datum = VerticalDatum::regional("IBCSO:2025:NOMINAL_MSL");
                     if (source == Source::gmrt) datum = VerticalDatum::unknown("GMRT survey datum not verified");
                     if (source == Source::emodnet) datum = VerticalDatum::regional("EMODNET:DTM2024_LAT");
@@ -2888,6 +2898,7 @@ private:
                     auto preview = ReliefNativePreview::none;
                     switch (source) {
                         case Source::gebco:
+                        case Source::ausBathyTopo:
                         case Source::mapzen: preview = ReliefNativePreview::combined; break;
                         case Source::gmrt:
                         case Source::ibcso:

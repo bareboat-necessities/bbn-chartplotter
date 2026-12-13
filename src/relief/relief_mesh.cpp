@@ -46,6 +46,7 @@ using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 
 constexpr int maxGridIntervals = 128;
 constexpr int maxNetCdfDimension = 2048;
+constexpr std::uint8_t surveyFeatherDistance = 3;
 constexpr float maxElevation = 12'000.0F;
 constexpr float missing = std::numeric_limits<float>::quiet_NaN();
 constexpr double degree = 3.14159265358979323846 / 180.0;
@@ -434,6 +435,44 @@ float coastalHeight(float height, const ReliefCoast& coast, Point position, doub
     return static_cast<float>(height * weight);
 }
 
+std::vector<std::uint8_t> surveyCoverageDistance(std::span<const float> elevations, int width,
+                                                 std::stop_token stop) {
+    if (elevations.empty()) return {};
+    std::vector<std::uint8_t> distances(elevations.size());
+    bool hasMissingSamples = false;
+    std::ranges::transform(elevations, distances.begin(), [&](float height) -> std::uint8_t {
+        if (std::isfinite(height)) return surveyFeatherDistance;
+        hasMissingSamples = true;
+        return 0;
+    });
+    if (!hasMissingSamples) return distances;
+    const std::span grid(distances);
+    const auto pass = [&](int first, int end, int advance) {
+        for (int y = first; y != end; y += advance) {
+            if (stop.stop_requested()) return;
+            auto row = grid.subspan(static_cast<std::size_t>(y) * width, width);
+            const auto adjacent = y == first ? std::span<std::uint8_t>{} :
+                grid.subspan(static_cast<std::size_t>(y - advance) * width, width);
+            for (int x = first; x != end; x += advance) {
+                if (row[x] <= 1) continue;
+                auto best = x == first ? surveyFeatherDistance : row[x - advance];
+                if (!adjacent.empty()) {
+                    best = std::min(best, adjacent[x]);
+                    if (x > 0) best = std::min(best, adjacent[x - 1]);
+                    if (x + 1 < width) best = std::min(best, adjacent[x + 1]);
+                }
+                row[x] = std::min(row[x], static_cast<std::uint8_t>(best + 1));
+            }
+        }
+    };
+    // Exact chessboard distance for the sampled footprint. A visible knot
+    // only needs to look two knots away, which fits the existing crop halo.
+    // No missing samples are invented outside the source sampling window.
+    pass(0, width, 1);
+    pass(width - 1, -1, -1);
+    return distances;
+}
+
 ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const ReliefRaster> rasters, int intervals,
                      std::stop_token stop, const ReliefCoast& coast, const std::vector<bool>& cut,
                      std::vector<ReliefProvenance>& provenance) {
@@ -446,8 +485,7 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     const bool featherSurvey = std::ranges::any_of(rasters, [](const ReliefRaster& source) {
         return isSurveyPreview(source.nativePreview);
     });
-    // Both stencils run on the normal-computation halo as well as the
-    // visible knots. Sample another ring so every neighbor exists.
+    // Sample an extra ring for chart curvature and the survey coverage ramp.
     const int halo = (modulate || featherSurvey) ? 2 : 1;
     const int width = intervals + 1 + halo * 2;
     const auto count = static_cast<std::size_t>(width) * width;
@@ -638,22 +676,18 @@ ElevationGrid sample(Bounds tile, const ReliefFrame& frame, std::span<const Reli
     grid.width = gridWidth;
     grid.step = step;
     const bool hasLandPreview = !landPreview.empty();
+    const auto surveyDistance = surveyCoverageDistance(nativeSurvey, width, stop);
+    if (stop.stop_requested()) return {};
     const auto marinePreview = [&](std::size_t i, float baseline) {
         const float cutoff = !nativeCoastal.empty() && nativeCoastal[i] ? -2.0F : -20.0F;
         if (nativeSurvey.empty() || !std::isfinite(nativeSurvey[i]) ||
             (std::isfinite(baseline) && baseline >= cutoff)) return baseline;
-        // Reduce steps at the survey's NoData footprint. Keep directly
-        // sampled terrain in the interior and retain the global draft
-        // unaltered in unsurveyed water.
-        unsigned covered{};
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                const auto neighbor = static_cast<std::ptrdiff_t>(i) + dy * width + dx;
-                covered += std::isfinite(nativeSurvey[neighbor]);
-            }
-        }
-        if (!std::isfinite(baseline)) return covered == 9 ? nativeSurvey[i] : baseline;
-        const auto coverage = std::clamp((static_cast<float>(covered) - 1.0F) / 8.0F, 0.0F, 1.0F);
+        // The coverage ramp only changes the display in overlapping water.
+        // Without a baseline, retain the fully covered survey neighborhood
+        // and leave the partially covered faces for world draft relief.
+        const auto distance = surveyDistance[i];
+        if (!std::isfinite(baseline)) return distance > 1 ? nativeSurvey[i] : baseline;
+        const auto coverage = static_cast<float>(distance) / surveyFeatherDistance;
         auto weight = coverage * coverage * (3.0F - 2.0F * coverage);
         // A direct GEBCO source carries more evidence than mixed or predicted
         // cells at the edge of a regional survey. Source type never changes

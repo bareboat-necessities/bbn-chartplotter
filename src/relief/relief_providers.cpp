@@ -37,6 +37,11 @@ constexpr std::array<ReliefProviderInfo, reliefProviderCount> known{{
      "Nominal mean sea level; some shallow sources use other datums",
      "Public domain; attribution, GEBCO terms of use and navigation disclaimer apply",
      "https://www.gebco.net/data-products-gridded-bathymetry-data/gebco2026-grid", 463, true, false, false},
+    {ReliefProvider::ausBathyTopo, "ausbathytopo", "Geoscience Australia AusBathyTopo", "2023 (DEA COG)",
+     "Australian region land and ocean, including modelled and interpolated cells",
+     "Approximate mean sea level; mixed-source visual preview",
+     "CC BY 4.0; credit Geoscience Australia and cite DOI 10.26186/148758",
+     "https://knowledge.dea.ga.gov.au/data/external-data/ga-ausbathytopo-250m/", 250, false, false, false},
     {ReliefProvider::ibcso, "ibcso", "International Bathymetric Chart of the Southern Ocean", "2025 annual release",
      "Directly observed Southern Ocean cells south of 50° S", "Nominal mean sea level; visual preview",
      "CC BY 4.0; credit the IBCSO team and Australian Antarctic Division COG distribution",
@@ -207,6 +212,7 @@ std::string_view reliefProviderCacheKey(ReliefProvider provider) {
     switch (provider) {
         case ReliefProvider::mapzen: return "mapzen-geotiff-v1";
         case ReliefProvider::gebco: return "gebco-2026";
+        case ReliefProvider::ausBathyTopo: return "ausbathytopo-2023-dea";
         case ReliefProvider::ibcso: return "ibcso-annual-2025-survey";
         case ReliefProvider::gmrt: return "gmrt-survey";
         case ReliefProvider::bluetopo: return "bluetopo-survey-v1";

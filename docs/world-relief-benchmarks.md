@@ -51,6 +51,16 @@ The review update separates opaque cores from translucent edges to preserve over
 
 A live New York Harbor request cached one GEBCO elevation crop and its co-registered classification crop in 4.68 seconds. The TID file used 15,148 bytes. The cache verifier reported zero invalid entries.
 
+Within a survey's coverage, the bounded distance ramp reduced the largest adjacent height step in a synthetic 600 m gap fixture from 410.2 m to 288.9 m. The fixture retained 1,044 triangles and neighboring mesh builds agreed at the shared edge. Three alternating runs of 60 warm preparations measured the median `prepareReliefMesh` time of 4.18 ms before the ramp and 4.22 ms after it for a real GMRT Atlantic crop. The triangle count changed from 1,590 to 1,662. In a real CHS Vancouver crop, the times were 5.67 and 5.74 ms with 18,432 triangles in both cases. These are amd64 CPU measurements.
+
+### Sydney Harbour
+
+One desktop CLI run fetched 12 bounded AusBathyTopo crops in 7.51 seconds. The crops occupied 69,434 bytes. Offline preparation built all 12 meshes in 134 ms with two workers, and cache verification found zero invalid entries. The following software Vulkan snapshots use the same offline view at 65° tilt without ENC cells. The initial draft appeared at 88 ms in the draft-only launch. With already prepared Australian crops, the first detailed frame appeared at 67 ms in a separate launch. The two timings are single observations. [Geoscience Australia AusBathyTopo 2023](https://doi.org/10.26186/148758)
+
+| Installed GEBCO draft | Draft with cached AusBathyTopo |
+| --- | --- |
+| ![Sydney Harbour viewport with the offline GEBCO draft](world-relief-sydney-draft.png) | ![Same Sydney Harbour viewport refined by Australian topography and bathymetry](world-relief-sydney-refined.png) |
+
 ## Reproduce the comparisons
 
 Run the capture tool in an X11 environment with Vulkan. The workflow publishes PNGs, renderer profiles, provider transfer durations and individual logs. It captures each view with a clean baseline cache, an installed draft, one local ETOPO tile, four adjacent ETOPO tiles and the prepared cache reopened in a new process. The refined and reopened snapshots must match, and the second process must leave the prepared mesh files unchanged. The Hawaii case tests a corrupt local raster and checks that the draft stays available.
@@ -63,6 +73,17 @@ xvfb-run -a python3 tools/render_world_relief.py ./build/chartplotter ./world-re
 The interactive replay tilts past 60°, waits for draft geometry to be presented, then pans, zooms and rotates in rapid bursts under constrained memory budgets. It verifies a rendered frame on each of ten exits and re-entries before closing. Use the Vulkan validation layer to verify synchronization during the replay. Each snapshot tests the cache contents visible in a distinct launch. Measuring network-on refinement requires a separate live run.
 
 The extended viewpoints cover North America, Europe, Latin America, the Caribbean, Australia, New Zealand, the Mariana Trench, the Arctic and Antarctic, the Mid-Atlantic Ridge and the Rhine and Mississippi rivers. These additional captures exercise the offline world grid. Regional source coverage and ENC alignment require tests with the relevant local data. Run `tools/benchmark_preparation.py` with the same pair of builds and a representative local cache to compare preparation throughput with real regional data and ENC constraints.
+
+## Viewport change during a pending transfer
+
+The opt-in CPU benchmark exercises `ReliefLoader` with two disjoint viewports and an in-process ETOPO transport. It blocks the old request until the provider observes cancellation. It then holds the new exact crop until the loader publishes the new viewport's cached parent mesh. Releasing the response allows the loader to replace that mesh. Each run uses a fresh chartplotter cache and verifies the sequence. The measured intervals exclude HTTP and Vulkan.
+
+Across 20 amd64 runs, the median was 0.022 ms from the viewport change to cancellation observed by the old transport, 9.0 ms to the new request, and 20.4 ms to the cached coarse mesh. The refined mesh was published a median of 11.8 ms after the new response was released.
+
+```sh
+cmake --build build --target relief-transfer-benchmark
+build/relief-transfer-benchmark --runs 20
+```
 
 ## Native GEBCO transfer and raster access
 

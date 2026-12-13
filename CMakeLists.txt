@@ -293,6 +293,9 @@ if(BUILD_TESTING)
     target_include_directories(regional-relief-grid-tests PRIVATE src)
     add_test(NAME regional-relief-grid-tests COMMAND regional-relief-grid-tests)
 
+    add_executable(relief-transfer-benchmark EXCLUDE_FROM_ALL tests/relief_transfer_benchmark.cpp)
+    target_link_libraries(relief-transfer-benchmark PRIVATE chart-data PkgConfig::CHART_DATA)
+
     add_executable(relief-tests tests/relief_tests.cpp)
     target_link_libraries(relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME relief-tests COMMAND relief-tests)

@@ -432,6 +432,36 @@ void testGebcoTypeQualityFeather(const std::filesystem::path& cache) {
           measured.offshoreGrid.elevations.at(index + 8) == -3200)) {
         throw std::runtime_error("Survey transitions should keep more of the measured GEBCO baseline at their edges");
     }
+    for (const auto* mesh : {&estimated, &measured}) {
+        const auto& heights = mesh->offshoreGrid.elevations;
+        float largestStep{};
+        for (auto i = index - 3; i < index + 8; ++i) {
+            largestStep = std::max(largestStep, std::abs(heights.at(i + 1) - heights.at(i)));
+        }
+        if (heights.at(index - 3) != -2600 || heights.at(index + 8) != -3200 || largestStep > 300) {
+            throw std::runtime_error("A survey feather interval retained more than half the source height step");
+        }
+        if (std::ranges::any_of(mesh->physical, [](float z) { return std::isfinite(z); })) {
+            throw std::runtime_error("The nominal survey transition produced physical elevations");
+        }
+    }
+
+    // Reopen the same source footprint through neighboring windows. Their
+    // edge cuts through the transition, one knot inside the survey.
+    constexpr double edge = 1000;
+    const chart::Bounds west{edge - 40000, -20000, edge, 20000};
+    const chart::Bounds east{edge, -20000, edge + 40000, 20000};
+    const auto westMesh = chart::prepareReliefMesh(west, chartFrame(), input.rasters, intervals);
+    const auto eastMesh = chart::prepareReliefMesh(east, chartFrame(), input.rasters, intervals);
+    const auto a = vertexAt(westMesh, {edge, 0});
+    const auto b = vertexAt(eastMesh, {edge, 0});
+    if (!a || !b) throw std::runtime_error("A survey transition omitted a shared boundary knot");
+    const auto& left = westMesh.vertices[*a];
+    const auto& right = eastMesh.vertices[*b];
+    if (left.elevation != right.elevation || !(left.elevation > -3200 && left.elevation < -2600) ||
+        left.nx != right.nx || left.ny != right.ny || left.nz != right.nz) {
+        throw std::runtime_error("Neighboring survey windows disagreed about the shared transition profile");
+    }
 }
 
 void testCoastalSurveyPreview(const std::filesystem::path& cache) {
@@ -1766,6 +1796,37 @@ void testOfflineCoarseReliefFromChildren(const std::filesystem::path& cache) {
     }
 }
 
+void testCachedAustralianRelief(const std::filesystem::path& cache) {
+    const auto provider = chart::ReliefProvider::ausBathyTopo;
+    const auto options = chart::parseReliefProviders("ausbathytopo");
+    const auto& info = chart::reliefProviderInfo(provider);
+    if (info.defaultEnabled || info.landOnly || info.surveyOnly || !options[static_cast<std::size_t>(provider)]) {
+        throw std::runtime_error("AusBathyTopo must be an optional mixed regional grid");
+    }
+    const chart::View view{chart::mercator(151.4, -33.85), 18, 0, 70};
+    constexpr chart::Point viewport{320, 200};
+    const auto tiles = chart::selectReliefTiles(view, viewport, 0).visible;
+    const chart::Bounds point{view.center.x, view.center.y, view.center.x, view.center.y};
+    const auto tile = std::ranges::find_if(tiles, [&](auto id) { return chart::reliefTileBounds(id).contains(point); });
+    if (tile == tiles.end()) throw std::runtime_error("Cannot locate the Australian relief test tile");
+    const auto raster = cache / "relief-v1" / chart::reliefProviderCacheKey(provider) /
+        std::to_string(tile->zoom) / std::to_string(tile->x) / (std::to_string(tile->y) + ".tif");
+    std::filesystem::create_directories(raster.parent_path());
+    writeElevationFixture(raster, chart::reliefTileBounds(*tile), [](double, double) { return -900.0F; });
+    chart::WorkerPool pool(1);
+    chart::ReliefLoader loader(pool, cache, true, false, 0, {}, {}, {.providers = options});
+    loader.requestViewport(view, viewport, chart::Activity::idle, true);
+    loader.wait();
+    const auto result = loader.take();
+    if (!result || !result->ready) throw std::runtime_error("Australian relief did not finish offline");
+    const auto prepared = std::ranges::find(result->meshes, *tile, [](const auto& entry) { return entry.first; });
+    const auto height = prepared != result->meshes.end() ? surfaceAt(*prepared->second, view.center) : std::nullopt;
+    if (!height || std::abs(*height + 900) > 0.01F ||
+        std::ranges::any_of(prepared->second->physical, [](float z) { return std::isfinite(z); })) {
+        throw std::runtime_error("AusBathyTopo should provide offline visual elevations without physical authority");
+    }
+}
+
 void testOfflineOffshoreMosaic(const std::filesystem::path& cache, bool benchmark = false) {
     constexpr chart::ReliefTile parent{6, 23, 26};
     const auto bounds = chart::reliefTileBounds(parent);
@@ -2398,6 +2459,7 @@ int main(int argc, char** argv) {
             testTileSelection();
             testHiddenReliefYields(cache / "hidden");
             testOfflineCoarseReliefFromChildren(cache / "coarse-offline");
+            testCachedAustralianRelief(cache / "australia-offline");
             testOfflineOffshoreMosaic(cache / "offshore-mosaic");
             testOffscreenReliefReclaim(cache / "offscreen-reclaim");
             testParallelPreparation(cache);
