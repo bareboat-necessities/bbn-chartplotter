@@ -2517,6 +2517,8 @@ void testTerrainAnchoredOverlays(SDL_Window* window) {
 void testPreparedTerrainStartup(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
+    expect(renderer.prepareDrawable() && !renderer.prepareDrawable(),
+           "An early drawable refresh must leave a reusable swapchain for the first coarse frame");
     constexpr TerrainTileId detailId{3, 3, 3};
     const auto tile = [](TerrainTileId id, std::int16_t elevation) {
         auto result = uniformHeightTile(elevation, TerrainSurface::land);
@@ -2583,6 +2585,9 @@ void testPreparedTerrainStartup(SDL_Window* window) {
     expect(!renderer.presentedTerrainTile(levelOne->id, levelOne.get()) &&
            !renderer.presentedTerrainTile(levelTwo->id, levelTwo.get()),
            "Intermediate ancestors should remain supporting surfaces in the fully covered viewport");
+    renderer.resize();
+    expect(renderer.prepareDrawable() && snapshot(renderer, view).rgba == finished.rgba,
+           "Refreshing the drawable must preserve resident terrain and its settled overlay");
 }
 
 void testExactNauticalCoverageOnTerrain(SDL_Window* window) {

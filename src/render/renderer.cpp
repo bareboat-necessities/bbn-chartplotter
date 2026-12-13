@@ -1127,6 +1127,7 @@ public:
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const { return visibilityFindings_; }
     [[nodiscard]] bool reliefUploadMayRetry();
     [[nodiscard]] bool terrainHierarchyMayAdvance() const;
+    [[nodiscard]] bool prepareDrawable();
     [[nodiscard]] bool chartGeometryUploadPending() const { return blockedChartGeometryTerrain_.has_value(); }
     [[nodiscard]] bool chartGeometryUploadMayRetry();
     [[nodiscard]] bool chartRasterUploadMayRetry();
@@ -2047,7 +2048,17 @@ void Renderer::Impl::destroyImages() {
     swapchain_ = {};
 }
 
+bool Renderer::Impl::prepareDrawable() {
+    if (!swapchainDirty_ || (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED)) return false;
+    int width{}, height{}, drawableWidth{}, drawableHeight{};
+    SDL_GetWindowSize(window_, &width, &height);
+    SDL_Vulkan_GetDrawableSize(window_, &drawableWidth, &drawableHeight);
+    return width > 0 && height > 0 && drawableWidth > 0 && drawableHeight > 0 &&
+        recreateSwapchain(drawableWidth, drawableHeight);
+}
+
 bool Renderer::Impl::recreateSwapchain(int width, int height) {
+    const terrain_trace::Scope preparation("vulkan_swapchain_preparation");
     VkSurfaceCapabilitiesKHR capabilities{};
     check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, surface_, &capabilities),
           "Vulkan surface capabilities query");
@@ -5736,6 +5747,7 @@ std::span<const VisibilityFinding> Renderer::visibilityFindings() const { return
 
 bool Renderer::reliefUploadMayRetry() { return impl_->reliefUploadMayRetry(); }
 bool Renderer::terrainHierarchyMayAdvance() const { return impl_->terrainHierarchyMayAdvance(); }
+bool Renderer::prepareDrawable() { return impl_->prepareDrawable(); }
 bool Renderer::chartGeometryUploadPending() const { return impl_->chartGeometryUploadPending(); }
 bool Renderer::chartGeometryUploadMayRetry() { return impl_->chartGeometryUploadMayRetry(); }
 bool Renderer::chartRasterUploadMayRetry() { return impl_->chartRasterUploadMayRetry(); }

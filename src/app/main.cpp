@@ -2550,25 +2550,33 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             }
         }
         if (terrain) {
-            const auto chartActivity = rasterPending ? chart::Activity::visible : loader.activity();
-            int drawableWidth{}, drawableHeight{};
-            SDL_Vulkan_GetDrawableSize(window.get(), &drawableWidth, &drawableHeight);
-            auto frame = terrain->update(view, logical, chartActivity, reliefActive, reliefSoon, !worldOverview,
-                {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)});
-            const bool nowSettled = frame.surface.pending == 0;
-            const bool draftChanged = std::exchange(draftSettled, nowSettled) != nowSettled;
-            const bool detailChanged = std::exchange(reliefReady, frame.regionalReady) != frame.regionalReady;
-            dirty |= batchMode && reliefActive && (draftChanged || detailChanged);
-            reliefLimited = frame.resourceLimited;
-            if (frame.surface.changed || draftChanged || detailChanged) {
-                draftAvailable = !frame.surface.tiles.empty();
-                renderer.setTerrainTiles(std::move(frame.surface.tiles), !nowSettled || (detailedReliefActive && !reliefReady));
-                dirty |= reliefActive;
-            }
-            if (frame.regionalReadyChanged && reliefEntered && detailedReliefActive) {
-                const std::chrono::duration<double> since = std::chrono::steady_clock::now() - *reliefEntered;
-                std::clog << "Relief ready after " << since.count() << " s\n";
-                dirty = true;
+            const auto updateTerrain = [&] {
+                const auto chartActivity = rasterPending ? chart::Activity::visible : loader.activity();
+                int drawableWidth{}, drawableHeight{};
+                SDL_Vulkan_GetDrawableSize(window.get(), &drawableWidth, &drawableHeight);
+                auto frame = terrain->update(view, logical, chartActivity, reliefActive, reliefSoon, !worldOverview,
+                    {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)});
+                const bool nowSettled = frame.surface.pending == 0;
+                const bool draftChanged = std::exchange(draftSettled, nowSettled) != nowSettled;
+                const bool detailChanged = std::exchange(reliefReady, frame.regionalReady) != frame.regionalReady;
+                dirty |= batchMode && reliefActive && (draftChanged || detailChanged);
+                reliefLimited = frame.resourceLimited;
+                if (frame.surface.changed || draftChanged || detailChanged) {
+                    draftAvailable = !frame.surface.tiles.empty();
+                    renderer.setTerrainTiles(std::move(frame.surface.tiles), !nowSettled || (detailedReliefActive && !reliefReady));
+                    dirty |= reliefActive;
+                }
+                if (frame.regionalReadyChanged && reliefEntered && detailedReliefActive) {
+                    const std::chrono::duration<double> since = std::chrono::steady_clock::now() - *reliefEntered;
+                    std::clog << "Relief ready after " << since.count() << " s\n";
+                    dirty = true;
+                }
+            };
+            updateTerrain();
+            if (dirty && reliefActive && !draftAvailable && renderer.prepareDrawable()) {
+                // Pipeline creation overlaps coarse terrain preparation.
+                // Collect a completed root before the first drawable frame.
+                updateTerrain();
             }
         }
         if (!dirty && reliefActive && gpuLimitedRelief && renderer.reliefUploadMayRetry()) {

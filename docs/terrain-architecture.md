@@ -126,6 +126,42 @@ page is waiting for GPU resources, terrain yields to the chart coverage.
 Exploration offers a terrain-focused view. Mode and terrain controls are
 accessible via Layers.
 
+### Prepared hierarchy startup
+
+The host can pass the preparation state with `Renderer::setTerrainTiles`.
+Initial presentation draws the worldwide root while tiles decode and upload
+independently. The application submits the root request before preparing the
+drawable and collects any completed root before drawing the first frame.
+The terrain startup timings include Vulkan swapchain and pipeline preparation.
+Worker notifications and the view's preparation state can advance admission
+early. A 48 ms staging budget after coarse presentation
+allows incremental refinement to proceed when the full hierarchy is still
+loading. The interactive engine allows up to four pending jobs per worker,
+with a total limit of 16 running or queued jobs. Workers can process cache
+hits between viewport updates.
+
+The renderer can admit several resident levels together. It builds a 2:1
+balanced cut using the prepared textures, keeping ancestors where a child
+is missing or its boundary samples disagree with its neighbor. The zero
+phase draws the root. During the handoff, child geometry starts from the
+root's existing projected triangles, then interpolates displaced height,
+classification and normal information toward the finer surface. Geographic
+positions and terrain-anchored overlays use the same grid and phase. A pan
+can reveal root coverage outside the staged cut. New arrivals can join the
+normal incremental path after the handoff, and a staged cut can be released
+when terrain is hidden or chart work reclaims its fallback.
+
+The coordinated startup phase advances by up to one half per successful
+presentation. The source replacement phase advances by up to one third.
+Both limits preserve intermediate frames when the renderer misses its
+ordinary animation cadence. A visible replacement keeps the previous
+texture through the final blended presentation and until its Vulkan fence
+allows retirement. Additional source generations queue behind the visible
+transition and use the last presented generation as their starting surface.
+The coordinated multi-level path applies to the initial root handoff.
+Subsequent tile arrivals use CDLOD's incremental parent admission, including
+projected equivalence checks for intermediate grids.
+
 ## Algorithm and format tradeoffs
 
 Geometry clipmaps have a predictable workload and regular streaming pattern.

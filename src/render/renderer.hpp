@@ -179,6 +179,8 @@ public:
     // Reclaim completed staging and check for more room after a relief upload was denied.
     [[nodiscard]] bool reliefUploadMayRetry();
     [[nodiscard]] bool terrainHierarchyMayAdvance() const;
+    // Returns true when a visible dirty drawable was refreshed.
+    [[nodiscard]] bool prepareDrawable();
     // Retry denied visible chart geometry after its blocking draft frame completes.
     [[nodiscard]] bool chartGeometryUploadPending() const;
     [[nodiscard]] bool chartGeometryUploadMayRetry();
