@@ -2698,6 +2698,41 @@ void testGpuHeightTiles(SDL_Window* window) {
     const auto image = snapshot(renderer, view);
     const auto index = (static_cast<std::size_t>(height / 2) * image.width + width / 2) * 4;
     expect(image.rgba[index] > image.rgba[index + 2], "Offscreen fallback edges must not hold back fine visible terrain");
+
+    auto coast = std::make_shared<HeightTile>();
+    for (int y = -coast->halo; y <= coast->intervals + coast->halo; ++y) {
+        for (int x = -coast->halo; x <= coast->intervals + coast->halo; ++x) {
+            const bool land = x > coast->intervals / 2;
+            const auto sample = coast->sampleIndex(x, y);
+            coast->elevations[sample] = land ? 100 : -300;
+            coast->classification[sample] = land ? TerrainSurface::land : TerrainSurface::water;
+        }
+    }
+    const double spacing = worldWidth / HeightTile::intervals;
+    view.center = {spacing / 2, 0};
+    view.metersPerPixel = spacing / width;
+    view.tilt = 0;
+    view.rotation = 0;
+    const auto landAt = [](const Raster& raster, int x) {
+        const auto i = (static_cast<std::size_t>(height / 2) * raster.width + x) * 4;
+        return raster.rgba[i] > raster.rgba[i + 2];
+    };
+    renderer.setTerrainTiles({coast});
+    const auto shoreline = snapshot(renderer, view);
+    expect(!landAt(shoreline, width * 3 / 5) && landAt(shoreline, width * 9 / 10),
+           "Coarse shorelines must cross the grid at the interpolated zero elevation");
+
+    auto explicitMaterials = std::make_shared<HeightTile>(*coast);
+    for (std::size_t i = 0; i < explicitMaterials->classification.size(); ++i) {
+        explicitMaterials->elevations[i] *= -1;
+        if (explicitMaterials->classification[i] == TerrainSurface::water) {
+            explicitMaterials->classification[i] = TerrainSurface::drying;
+        }
+    }
+    renderer.setTerrainTiles({explicitMaterials});
+    const auto chartedShoreline = snapshot(renderer, view);
+    expect(!landAt(chartedShoreline, width * 3 / 5) && landAt(chartedShoreline, width * 9 / 10),
+           "Explicit drying and land material must take precedence over the sign of height");
 }
 
 } // namespace

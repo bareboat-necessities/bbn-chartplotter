@@ -498,9 +498,9 @@ Recurring relief tiles use bounded sampled NOAA models for MLLW, MLW and locally
 
 Use scoped identifiers such as `regional:AUTHORITY:NAME` and `local:AUTHORITY:NAME` for independently documented datums. To integrate a regional model, implement the provider interface or supply the authoritative zero surfaces in a local manifest. Preserve the model's datum definitions, coverage and usage terms when converting grid formats. The PROJ grid catalogue provides WGS 84 ellipsoid-to-EGM96 and EGM2008 grids. Tidal reference surfaces require separate authoritative data for the region. UKHO's VORF, for example, publishes regional tidal separations with specific usage terms. [PROJ Datumgrid catalogue](https://cdn.proj.org/) · [UKHO VORF model notes](https://data.admiralty.co.uk/portal/sharing/rest/content/items/d7b4de45ac4b4a7ca9aaecab37a59194/data)
 
-`--prepare-relief` prepares the initial relief view and its cache without opening a window. Give it a chart selection and `--view`, or use `--area` to select NOAA charts by bounding box. With `--offline --prepare-relief --view ...`, an installed worldwide grid can supply the requested view when the detailed cache has no terrain there. `--relief-radius LON,LAT,NM` prepares the bounding view of a geographic radius. Reopen with the same view, window size and tilt under `--offline`. Leave local datum files in place if the relief was prepared with them.
+`--prepare-relief` prepares the initial relief view and its cache without opening a window. Give it a chart selection and `--view`, or use `--area` to select NOAA charts by bounding box. The packaged worldwide grid supplies offline coverage when the detailed cache has no terrain in that view. `--relief-radius LON,LAT,NM` prepares the bounding view of a geographic radius. Reopen with the same view, window size and tilt under `--offline`. Leave local datum files in place if the relief was prepared with them.
 
-Use `--prepare-cached-relief` to build or verify just the 3D relief meshes for all cached elevation tiles in one offline run.
+Use `--prepare-cached-relief` to build or verify regional relief meshes for cached elevation tiles and prewarm the normalized worldwide store in one offline run.
 
 ```sh
 chartplotter --prepare-cached-relief --offline

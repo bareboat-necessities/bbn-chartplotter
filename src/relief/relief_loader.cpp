@@ -1790,7 +1790,7 @@ public:
           avoidDuplicateGlobal_(rasters.providers == defaultReliefProviders()),
           separations_(cache_ / "vdatum-v2", datums.vdatumRequests, std::move(datums.vdatum),
                        std::move(datums.vdatumPolicy), resources_),
-          inventory_(std::make_shared<ReliefInventory>(preparation_, cache_)) {
+          inventory_(std::make_shared<ReliefInventory>(preparation_, cache_)), preparationJobs_(preparation_.size()) {
         readsSources_ = enabledSources_;
         if (cacheOnly_) readsSources_.fill(true);
         if (readsSources_[sourceIndex(Source::gebco)]) readsSources_[sourceIndex(Source::etopo)] = true;
@@ -1836,15 +1836,15 @@ public:
         charts_ = charts;
         const bool shown = enabled && usesRelief(view);
         const bool shownChanged = shown != shown_;
-        if (shownChanged) {
-            const auto previous = reliefPriority();
-            shown_ = shown;
-            preparation_.requeue(previous, reliefPriority());
-        }
-        if (wasPreparing && !mayPrepare()) {
+        shown_ = shown;
+        if (!enabled || (wasPreparing && !mayPrepare())) {
             stitchStop_.request_stop();
             for (const auto& tile : ordered_) tile->prepareStop.request_stop();
             for (const auto& cell : enc_) cell->stop.request_stop();
+            cancelQueuedWork();
+        } else if (shownChanged) {
+            for (const auto job : preparationJobs_) if (job) preparation_.prioritize(*job, reliefPriority());
+            if (stitchJob_) preparation_.prioritize(*stitchJob_, reliefPriority());
         }
         auto visible = selection.visible;
         std::ranges::sort(visible);
@@ -2078,6 +2078,7 @@ public:
         clearLevelPreview();
         stitchStop_.request_stop();
         pendingStitch_.reset();
+        cancelQueuedWork();
         for (const auto& tile : ordered_) {
             stopDownloads(*tile);
             tile->prepareStop.request_stop();
@@ -2675,12 +2676,14 @@ private:
 
     void scheduleStitch() {
         if (stitching_ || !pendingStitch_ || !mayPrepare()) return;
-        stitching_ = true;
-        preparation_.post(reliefPriority(), [this] { prepareStitch(); });
+        stitchJob_ = preparation_.tryPostTracked(reliefPriority(), [this] { prepareStitch(); });
+        stitching_ = stitchJob_.has_value();
+        if (!stitching_) deferQueueAdmission();
     }
 
     void prepareStitch() {
         std::unique_lock lock(mutex_);
+        stitchJob_.reset();
         if (mayPrepare() && pendingStitch_) {
             const auto generation = stitchGeneration_;
             stitchStop_ = std::stop_source{};
@@ -2797,6 +2800,26 @@ private:
     }
 
     Priority reliefPriority() const { return shown_ ? Priority::shownRelief : Priority::visibleRelief; }
+
+    void cancelQueuedWork() {
+        admissionRetry_.reset();
+        for (auto& job : preparationJobs_) {
+            if (!job || !preparation_.cancelQueued(*job)) continue;
+            job.reset();
+            --preparing_;
+            --waiting_;
+        }
+        if (stitchJob_ && preparation_.cancelQueued(*stitchJob_)) {
+            stitchJob_.reset();
+            stitching_ = false;
+        }
+    }
+
+    void deferQueueAdmission() {
+        if (admissionRetry_) return;
+        admissionRetry_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(25);
+        changed_.notify_all();
+    }
 
     // Reserve capacity against lower-priority work while visible relief
     // has CPU jobs. Remote dependencies alone do not hold a worker slot.
@@ -3187,12 +3210,25 @@ private:
         bool warned = false;
         Clock::time_point retryAfter{};
         for (;;) {
-            const auto pick = [&] { return (tile = nextDatum(Clock::now() >= retryAfter)) != nullptr; };
-            // While VDatum is failing, wake when the retry delay has passed.
-            const bool picked = Clock::now() < retryAfter ? changed_.wait_until(lock, shutdown, retryAfter, pick)
-                                                           : changed_.wait(lock, shutdown, pick);
             if (shutdown.stop_requested()) return;
-            if (!picked) continue;
+            if (admissionRetry_ && Clock::now() >= *admissionRetry_) {
+                admissionRetry_.reset();
+                scheduleStitch();
+                schedulePreparation();
+            }
+            // Other scheduler clients can free queue slots without notifying
+            // this loader. Retry rejected admissions even while the view is idle.
+            const auto admission = admissionRetry_;
+            auto wakeAt = admission;
+            if (Clock::now() < retryAfter && (!wakeAt || retryAfter < *wakeAt)) wakeAt = retryAfter;
+            const auto pick = [&] {
+                tile = nextDatum(Clock::now() >= retryAfter);
+                return tile || admissionRetry_ != admission;
+            };
+            if (wakeAt) changed_.wait_until(lock, shutdown, *wakeAt, pick);
+            else changed_.wait(lock, shutdown, pick);
+            if (shutdown.stop_requested()) return;
+            if (!tile) continue;
             auto& part = tile->vdatum;
             const bool checking = part.phase == Phase::unchecked;
             part.phase = checking ? Phase::checking : Phase::loading;
@@ -3297,8 +3333,17 @@ private:
     void schedulePreparation() {
         if (mayPrepare() && preparing_ < preparation_.size()) {
             const auto wanted = waiting_ + preparation_.size() - preparing_;
-            for (const auto jobs = pendingWork(wanted); waiting_ < jobs; ++preparing_, ++waiting_) {
-                preparation_.post(reliefPriority(), [this] { prepareNext(); });
+            const auto jobs = pendingWork(wanted);
+            for (std::size_t slot = 0; waiting_ < jobs && slot < preparationJobs_.size(); ++slot) {
+                if (preparationJobs_[slot]) continue;
+                const auto job = preparation_.tryPostTracked(reliefPriority(), [this, slot] { prepareNext(slot); });
+                if (!job) {
+                    deferQueueAdmission();
+                    break;
+                }
+                preparationJobs_[slot] = job;
+                ++preparing_;
+                ++waiting_;
             }
         }
         updateReservation();
@@ -3306,8 +3351,9 @@ private:
 
     // A tile mesh goes before an ENC cell equally near the middle of the
     // screen, so terrain appears before the chart refines it.
-    void prepareNext() {
+    void prepareNext(std::size_t slot) {
         std::unique_lock lock(mutex_);
+        preparationJobs_[slot].reset();
         --waiting_;
         auto tile = mayPrepare() ? nextMesh() : nullptr;
         auto cell = mayPrepare() ? nextEnc() : nullptr;
@@ -3831,6 +3877,8 @@ private:
     bool warnedMesh_{};
     std::size_t preparing_{};
     std::size_t waiting_{};
+    std::vector<std::optional<Scheduler::JobId>> preparationJobs_;
+    std::optional<std::chrono::steady_clock::time_point> admissionRetry_;
     std::optional<std::uint64_t> checkedResourceRelease_;
     std::optional<ViewRequest> lastRequest_;
     std::vector<ReliefTile> ids_, visible_;
@@ -3856,6 +3904,7 @@ private:
     ReliefStitchResult stitched_;
     std::stop_source stitchStop_;
     std::uint64_t stitchGeneration_{};
+    std::optional<Scheduler::JobId> stitchJob_;
     bool stitching_{};
     std::optional<ResourceBlock> stitchResourceBlock_;
     bool retryStitch_{};

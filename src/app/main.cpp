@@ -2622,7 +2622,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             }
             if (separator.empty()) label << "hidden";
         }
-        if (!worldOverview && !reliefActive && !official &&
+        if (!worldOverview && (!reliefActive || planarRelief) && !official &&
             (display.shows(chart::ChartLayer::soundings) || display.shows(chart::ChartLayer::symbols)) &&
             (display.inspecting() || display.soundingUnit != chart::SoundingUnit::metres)) {
             label << " | Depths in " << soundingUnitLabel(display.soundingUnit);

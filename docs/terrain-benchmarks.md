@@ -19,6 +19,27 @@ Offline preparation of 16 real ETOPO rasters used two workers and produced 1,252
 
 In a separate synchronization-validation capture, real NOAA cells `US5NYCCF` and `US5NYCCG` in New York plus the cached GEBCO and ETOPO rasters produced a draft frame at 64.08 ms and a detailed frame at 1.49 s. This cold chart run included S-101 portrayal preparation and four regional relief tiles. Two tiles reported unavailable vertical datum conversions. The 30-frame capture log contained zero Vulkan validation errors.
 
+## Matched candidate measurements
+
+![Identical Hawaii camera and GEBCO data on main (left) and the GPU heightfield (right)](terrain-hawaii-matched.png)
+
+Both binaries used identical GEBCO sources, cameras, and 60 settled frames per launch. The run alternated binaries across three repetitions and kept their derived caches separate. Upload totals include only terrain data sent to Vulkan during each launch.
+
+| View | Baseline first draft | Candidate first draft | Baseline CPU p95 | Candidate CPU p95 | Baseline upload | Candidate upload |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hawaii | 64.05 ms | 68.49 ms | 10.20 ms | 5.14 ms | 0.34 MiB | 0.07 MiB |
+| Open Pacific | 58.22 ms | 49.02 ms | 21.71 ms | 5.50 ms | 0.34 MiB | 0.06 MiB |
+| Antimeridian | 39.14 ms | 59.59 ms | 10.82 ms | 7.71 ms | 0.34 MiB | 0.09 MiB |
+| New York Harbor | 54.54 ms | 58.77 ms | 7.23 ms | 5.55 ms | 0.51 MiB | 0.04 MiB |
+
+The candidate reduced upload volume and CPU frame p95 in all four matched cases. The first draft arrived earlier in the Open Pacific and later in the other views. Static frame p99 ranged from 33.32 to 54.95 ms in the candidate and from 23.21 to 46.67 ms in the baseline.
+
+Each binary passed all 26 recorded Hawaii checkpoints, including active pan, zoom, rotation, tilt, and ten exits and re-entries. The candidate uploaded 24 textures totaling 0.112 MiB across 108 rendered frames. The baseline uploaded 156 meshes totaling 8.84 MiB across 91 frames. CPU frame p95 was 9.35 ms versus 16.63 ms. These timings include the replay's screenshot checkpoints. Terrain appeared in the sampled active frames. Shorelines in the automatic offline draft still reflect the coarse source.
+
+The packaged offline grid rendered in 26 synchronization-validation captures spanning a worldwide overview, coastal harbors, inland waterways, polar views and the antimeridian. The sequence started with an empty cache and measured 49.91–203.15 ms to first draft across independent launches. The Hawaii image-content check passed. A separate Hawaii camera captured 20 frames each in standard chart, 2D shaded relief, 3D nautical chart, and exploration without Vulkan validation errors. These software Vulkan measurements leave Raspberry Pi performance to the hardware benchmark.
+
+The matched candidate New York ENC run produced a draft in 83.92 ms and detailed relief in 1.58 s. It retained the two missing-conversion reports and presented 30 frames with zero Vulkan validation errors. The baseline and candidate are single observations with background executor work. The retained regional pipeline still dominates the detailed startup in this case.
+
 ## Geometry prototypes
 
 The repeatable CPU model uses 33 × 33 knots, a fixed triangle diagonal and a 257 × 257 signed height crop. It compares full-density grids, square and radial distance bands, projected geometric error, and a highest-error-first selection capped at 65,536 triangles. The square and radial bands are proxies for the distance criterion used by clipmaps and CDLOD. Actual clipmap update patterns, morphing, and GPU behavior need separate implementations and measurements.

@@ -27,7 +27,7 @@ layout(push_constant) uniform TerrainView {
 
 layout(location = 0) in vec3 slopeNormal;
 layout(location = 1) in float elevation;
-layout(location = 2) in float landCoverage;
+layout(location = 2) in float shoreline;
 layout(location = 0) out vec4 color;
 
 vec3 linearToSrgb(vec3 value) {
@@ -36,7 +36,7 @@ vec3 linearToSrgb(vec3 value) {
 }
 
 void main() {
-    bool land = landCoverage >= 0.5;
+    bool land = shoreline > 0.0;
     if ((land && (view.flags & 1u) == 0u) || (!land && (view.flags & 2u) == 0u)) discard;
 
     float sunlight = max(0.0, dot(normalize(slopeNormal), view.sunDirection));

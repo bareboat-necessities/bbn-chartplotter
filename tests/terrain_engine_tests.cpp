@@ -258,6 +258,19 @@ void testResolutionAndUnavailableSource() {
     });
     const auto draft = wake.until(coarse, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });
     expect(draft.tiles.size() == 1, "Do not subdivide below the source's sample spacing");
+    TerrainEngine coastline(workers, {
+        .load = [](TerrainTileId id, std::stop_token) {
+            auto coastalTile = tile(id);
+            coastalTile->provenance.resolutionMetres = 2'000'000.0F;
+            coastalTile->classification.fill(TerrainSurface::water);
+            coastalTile->classification[HeightTile::sampleIndex(16, 16)] = TerrainSurface::land;
+            coastalTile->elevations[HeightTile::sampleIndex(16, 16)] = 100;
+            return coastalTile;
+        },
+        .wake = [&] { wake.signal(); }, .resources = {},
+    });
+    const auto coast = wake.until(coastline, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });
+    expect(coast.tiles.back()->id.zoom == 1, "Coastal interpolation may use one additional octave below source spacing");
     TerrainEngine failed(workers, {
         .load = [](TerrainTileId id, std::stop_token) -> std::shared_ptr<const HeightTile> {
             if (id == root) return tile(id);

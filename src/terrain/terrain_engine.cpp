@@ -222,16 +222,22 @@ private:
             const auto size = bounds.east - bounds.west;
             const auto distance = screenDistance(view, bounds) / std::max(screen.x, screen.y);
             const auto spacing = size / HeightTile::intervals;
-            if (spacing <= live.tile->provenance.resolutionMetres) continue;
+            const auto nativeSpacing = static_cast<double>(live.tile->provenance.resolutionMetres);
+            const auto roughness = std::max(0.0, static_cast<double>(live.tile->maximumError));
+            // Reconstruction around a zero-height crossing or a strong
+            // slope benefits from one extra octave of the same source
+            // interpolation. Keep the native spacing target elsewhere.
+            const bool refineInterpolation = live.mixedSurface || roughness >= std::max(1.0, nativeSpacing * 0.03);
+            const auto sourceSpacing = refineInterpolation ? nativeSpacing * 0.5 : nativeSpacing;
+            if (spacing <= sourceSpacing) continue;
             const auto verticalProjection = std::abs(std::sin(view.tilt * std::numbers::pi / 180.0));
             const auto groundScale = projectedToGroundScale(bounds.center().y);
             // The existing chart camera is orthographic. Relax the error
             // budget toward viewport edges without adding perspective to it.
-            const auto roughness = std::max(0.0, static_cast<double>(live.tile->maximumError));
             // Risk of undersampling shorelines remains even on a shallow
             // surface. In the interior, use the measured height error and
             // retain a spacing floor for features below the sampled octave.
-            const bool needsFullSpacing = live.mixedSurface || live.tile->provenance.resolutionMetres <= 0;
+            const bool needsFullSpacing = live.mixedSurface || nativeSpacing <= 0;
             const auto spacingError = needsFullSpacing ? spacing : spacing / 8.0;
             const auto heightError = std::min(spacing * 2.0, roughness * (1.0 + 4.0 * verticalProjection) / groundScale);
             const auto error = std::max(spacingError, heightError);

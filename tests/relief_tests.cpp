@@ -1905,21 +1905,42 @@ void testHiddenReliefYields(const std::filesystem::path& cache) {
     const chart::Point viewport{40, 20};
     const std::array sources{chart::EncReliefCell{"US5TEST1", bounds, {cache / "absent.zip", {}}}};
     chart::WorkerPool pool(1);
-    std::binary_semaphore release{0};
-    auto busy = pool.submit(chart::Priority::visibleChart, [&] { release.acquire(); });
     std::counting_semaphore<64> updated{0};
     chart::ReliefLoader loader(pool, cache, true, false, 0, [&] { updated.release(); });
-    const auto queuedRelief = [&] {
-        return pool.snapshot().queued[static_cast<std::size_t>(chart::Priority::visibleRelief)];
-    };
-    loader.requestViewport(view, viewport, chart::Activity::visible, true, sources);
-    const bool deferredWhileBusy = queuedRelief() == 0;
-    loader.requestViewport(view, viewport, chart::Activity::idle, true, sources);
-    const bool queuedWhenIdle = queuedRelief() > 0;
-    release.release();
-    busy.get();
-    if (!deferredWhileBusy || !queuedWhenIdle) {
-        throw std::runtime_error("Hidden relief did not yield its queued work to visible charts");
+    {
+        using chart::Activity;
+        using chart::Priority;
+        std::promise<void> release;
+        auto busy = pool.submit(Priority::visibleChart, [gate = release.get_future()] { gate.wait(); });
+        const auto queued = [&](Priority priority) {
+            return pool.snapshot().queued[static_cast<std::size_t>(priority)];
+        };
+        loader.requestViewport(view, viewport, Activity::visible, true, sources);
+        if (queued(Priority::visibleRelief) != 0) {
+            throw std::runtime_error("Hidden relief did not yield queued work to visible charts");
+        }
+        loader.requestViewport(view, viewport, Activity::idle, true, sources);
+        if (queued(Priority::visibleRelief) != 1) {
+            throw std::runtime_error("Hidden relief did not queue preparation once charts became idle");
+        }
+        pool.post(Priority::visibleRelief, [] {});
+        auto tilted = view;
+        tilted.tilt = 75;
+        loader.requestViewport(tilted, viewport, Activity::idle, true, sources);
+        if (queued(Priority::visibleRelief) != 1 || queued(Priority::shownRelief) != 1) {
+            throw std::runtime_error("Showing regional relief reprioritized unrelated relief work");
+        }
+        loader.requestViewport(view, viewport, Activity::idle, true, sources);
+        if (queued(Priority::visibleRelief) != 2 || queued(Priority::shownRelief) != 0) {
+            throw std::runtime_error("Hiding regional relief did not demote its queued work");
+        }
+        loader.requestViewport(view, viewport, Activity::idle, false, sources);
+        if (queued(Priority::visibleRelief) != 1) {
+            throw std::runtime_error("Disabling regional relief did not preserve unrelated queued work");
+        }
+        loader.requestViewport(view, viewport, Activity::idle, true, sources);
+        release.set_value();
+        busy.get();
     }
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);

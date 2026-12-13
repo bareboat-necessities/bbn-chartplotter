@@ -27,7 +27,7 @@ layout(push_constant) uniform TerrainView {
 
 layout(location = 0) out vec3 slopeNormal;
 layout(location = 1) out float elevation;
-layout(location = 2) out float landCoverage;
+layout(location = 2) out float shoreline;
 
 vec3 sampleAt(ivec2 grid) {
     return round(texelFetch(heights, grid + ivec2(1), 0).rgb * 255.0);
@@ -54,30 +54,51 @@ float projectedHeight(float elevationValue) {
     return sign(height) * (limit + limit * (1.0 - exp(-(abs(height) - limit) / limit)));
 }
 
-float sharedEdgeHeight(ivec2 grid, ivec2 axis, uint stride, float height) {
+struct SurfaceSample {
+    float projected;
+    float elevation;
+    float shoreline;
+};
+
+SurfaceSample surfaceAt(ivec2 grid) {
+    vec3 packed = sampleAt(grid);
+    float z = metres(packed);
+    // Elevation gives the distance from the zero contour for standard
+    // heightfields. Explicit material always controls the sign, including
+    // land below zero and water or drying areas above zero.
+    float shorelineValue = z;
+    if (packed.z == 1.0) shorelineValue = max(abs(z), 1.0);
+    if (packed.z == 2.0 || packed.z == 3.0) shorelineValue = -abs(z);
+    return SurfaceSample(projectedHeight(z), z, shorelineValue);
+}
+
+SurfaceSample sharedEdge(ivec2 grid, ivec2 axis, uint stride, SurfaceSample sampleValue) {
     int coordinate = grid.x * axis.x + grid.y * axis.y;
     int offset = coordinate % int(stride);
-    if (offset == 0) return projectedHeight(height);
-    float before = projectedHeight(sampleHeight(grid - axis * offset, height));
-    float after = projectedHeight(sampleHeight(grid + axis * (int(stride) - offset), height));
-    return mix(before, after, float(offset) / float(stride));
+    if (offset == 0) return sampleValue;
+    SurfaceSample before = surfaceAt(grid - axis * offset);
+    SurfaceSample after = surfaceAt(grid + axis * (int(stride) - offset));
+    float fraction = float(offset) / float(stride);
+    return SurfaceSample(mix(before.projected, after.projected, fraction),
+                         mix(before.elevation, after.elevation, fraction),
+                         mix(before.shoreline, after.shoreline, fraction));
 }
 
 void main() {
     int knots = int(view.intervals + 1u);
     ivec2 grid = ivec2(gl_VertexIndex % knots, gl_VertexIndex / knots);
-    vec3 sampleValue = sampleAt(grid);
-    float z = metres(sampleValue);
-    float height = projectedHeight(z);
+    SurfaceSample sampleValue = surfaceAt(grid);
+    float z = sampleValue.elevation;
     if (grid.y == view.gridBounds.y && view.edgeSteps.x > 1u) {
-        height = sharedEdgeHeight(grid, ivec2(1, 0), view.edgeSteps.x, z);
+        sampleValue = sharedEdge(grid, ivec2(1, 0), view.edgeSteps.x, sampleValue);
     } else if (grid.x == view.gridBounds.z && view.edgeSteps.y > 1u) {
-        height = sharedEdgeHeight(grid, ivec2(0, 1), view.edgeSteps.y, z);
+        sampleValue = sharedEdge(grid, ivec2(0, 1), view.edgeSteps.y, sampleValue);
     } else if (grid.y == view.gridBounds.w && view.edgeSteps.z > 1u) {
-        height = sharedEdgeHeight(grid, ivec2(1, 0), view.edgeSteps.z, z);
+        sampleValue = sharedEdge(grid, ivec2(1, 0), view.edgeSteps.z, sampleValue);
     } else if (grid.x == view.gridBounds.x && view.edgeSteps.w > 1u) {
-        height = sharedEdgeHeight(grid, ivec2(0, 1), view.edgeSteps.w, z);
+        sampleValue = sharedEdge(grid, ivec2(0, 1), view.edgeSteps.w, sampleValue);
     }
+    float height = sampleValue.projected;
     vec2 offset = view.origin + vec2(grid.x, -grid.y) * view.step;
     float distance = dot(offset, view.forward);
     vec2 projected = vec2(dot(offset, view.right), distance * view.cosine + height * view.sine);
@@ -90,6 +111,6 @@ void main() {
     float south = sampleHeight(grid + ivec2(0, 1), z);
     slopeNormal = vec3(west - east, south - north,
                        (2.0 * view.step) / (exaggeration(z) * view.groundToMercator));
-    elevation = z;
-    landCoverage = sampleValue.z == 1.0 || (sampleValue.z == 0.0 && z > 0.0) ? 1.0 : 0.0;
+    elevation = sampleValue.elevation;
+    shoreline = sampleValue.shoreline;
 }
