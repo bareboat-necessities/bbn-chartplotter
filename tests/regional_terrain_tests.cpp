@@ -588,6 +588,36 @@ void sharedNativeGebcoBorders(const FixtureDirectory& fixture) {
     }
 }
 
+void mixedProviderSharedEdge(const FixtureDirectory& fixture) {
+    const TerrainTileId leftId{10, 100, 40};
+    const TerrainTileId rightId{10, 101, 40};
+    const SourceFixture crm{ReliefProvider::noaaCrm};
+    const auto left = rasterFixture(leftId, fixture.path / "polar-etopo.tif", -2100, {});
+    const auto right = rasterFixture(rightId, fixture.path / "polar-crm.tif", -3300, crm);
+    const std::array sources{left, right};
+    RegionalTerrainInventory inventory({}, parseReliefProviders("etopo,noaa-crm"));
+    expect(!inventory.registerSources(sources).empty(), "Cannot index mixed polar latitude sources");
+
+    HeightTile world;
+    world.elevations.fill(-1100);
+    world.classification.fill(TerrainSurface::water);
+    world.id = leftId;
+    const auto west = composeRegionalTerrain(world, inventory.sources(leftId));
+    world.id = rightId;
+    const auto east = composeRegionalTerrain(world, inventory.sources(rightId));
+    expect(west && east, "Mixed provider polar edge failed to normalize");
+    constexpr auto last = HeightTile::intervals;
+    for (int y = 0; y <= last; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            const auto a = HeightTile::sampleIndex(last + x, y);
+            const auto b = HeightTile::sampleIndex(x, y);
+            expect(west->elevations[a] == east->elevations[b] && west->elevations[a] < -1100 &&
+                   west->classification[a] == east->classification[b],
+                   "Mixed compatible providers reconstructed a different edge or normal at high latitude");
+        }
+    }
+}
+
 void persistentRegionalInventory(const FixtureDirectory& fixture) {
     const auto cache = fixture.path / "inventory";
     fs::create_directories(cache);
@@ -715,6 +745,7 @@ int main() {
             "NOAA_CRM_PUERTO_RICO_MSL", fixtureTile(-66.05, 18.52),
         });
         sharedNativeGebcoBorders(fixture);
+        mixedProviderSharedEdge(fixture);
         persistentRegionalInventory(fixture);
         sparseRegionalSources(fixture);
         copernicusRefinesLandIndependently(fixture);

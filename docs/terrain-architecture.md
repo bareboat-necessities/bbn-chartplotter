@@ -9,44 +9,76 @@ The renderer draws CDLOD behind the exact active ENC fill in nautical mode.
 
 ```mermaid
 flowchart TD
-  source["Packaged or installed grid"] --> normalize["Normalize shared sample lattice"]
-  normalize --> store["Persistent tile store"]
-  store --> select["Terrain engine"]
-  select --> vram["Vulkan residency and coverage"]
-  raster["Compatible regional rasters"] --> normalize
-  enc["Exact ENC coverage and vector features"] --> canvas["Nautical chart canvas"]
-  vram --> canvas["Nautical chart canvas"]
+  acquisition["Raster acquisition and validation"] --> inventory["Spatial source catalog"]
+  world["Packaged and installed worldwide tiers"] --> composition["Heightfield composition"]
+  inventory --> composition
+  composition --> store["Normalized tile store"]
+  store --> residency["CPU residency and CDLOD selection"]
+  residency --> gpu["Vulkan residency and transitions"]
+  gpu --> canvas["Chart canvas"]
+  enc["Exact ENC coverage and features"] --> canvas
 ```
 
-## Source, storage and datum
+## Source inventory and normalized tiles
 
-The adapter opens the finest usable installed worldwide tier or falls back to
-the package. Each session uses one canonical raster for the worldwide
-hierarchy. Tiles sample a common Web Mercator lattice and wrap longitude.
-The 33 × 33 signed-metre interior knots share a one-sample halo. A tile records
-land and water classification, missing samples, provenance, nominal
-resolution, vertical datum status, and a geometric error estimate. The
-existing Web Mercator camera stops at approximately 85.05° north and south.
+Worldwide sources include the packaged GEBCO draft, optional installed coarse,
+medium and native-resolution grids, and supported imported worldwide rasters.
+The source chooses a tier at each CDLOD level. It bounds native read windows,
+filters downsampled elevations on a globally phased lattice and fills
+unavailable samples from lower tiers. The package remains the offline fallback
+for coarse views. The world source publishes immutable inventories as
+installed sources appear or change. A worker refreshes metadata while the
+canvas continues using its existing normalized tiles.
 
-The source uses original NetCDF and GeoTIFF rasters, including the already
-installed world cache. Derived blocks live in
-`normalized-terrain-v2/world.sqlite3`. SQLite indexes the source generation
-and quadtree coordinates. Each Zstandard block has a bounded decoded length
-and an integrity check. The database has a 128 MiB default capacity. The
-viewer rebuilds missing or corrupt tiles from the cached source rasters.
-A bounded set of workers
-performs source and store I/O. Warm worldwide tiles reopen before the source
-adapter initializes GDAL. Source identity and the normalization version
-determine cache reuse. Pan, rotation, tilt, palettes, exaggeration, lighting,
-and chart safety settings reuse the same records.
+The regional catalog keeps validated raster generations by geographic domain.
+Overlapping coarse and fine crops coexist and query independently of the
+acquisition viewport. A crop can contribute to multiple descendants and
+neighbor halos. Raw validity remains attached to each source and is checked
+again when workers read it. Persistent catalog metadata and the raw validation
+records allow reuse across processes.
 
-Worldwide heights model a visual surface. A normalized tile records an
-approximate or unverified source datum. Physical depths, drying heights,
-least depths and hazard information come from the nautical feature model.
-The regional terrain adapter preserves source attribution and datum metadata.
-The chart renderer uses exact active coverage and chart features for
-authoritative nautical portrayal.
+The visual composition policy considers native spacing, provider precedence,
+coverage, NoData, surface class and datum compatibility. At each coordinate,
+compatible regional observations refine the worldwide surface where available.
+Transitions are based on observation support at geographic source or mask
+boundaries. The Web Mercator lattice, including the one-knot halo on the 33 ×
+33 interior grid, is common to adjacent tiles. The coordinates wrap at the
+antimeridian. The Mercator canvas covers approximately 85.05° north and south.
+
+Compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model rasters
+supply combined elevations. Copernicus GLO-30 and GLO-90 contribute above-water
+elevations where the composed classification supports land. The tile records
+source identities and generations, nominal and effective resolution, datum
+status, contributor and sample provenance, and geometric approximation error.
+Unspecified source uncertainty remains unspecified. Charted soundings, drying
+heights, least depths and hazards continue to come from nautical features.
 [Regional datum handling](relief-datum-boundaries.md) · [Source policy and licensing](world-relief-providers.md) · [Packaged data notice](../assets/GEBCO-NOTICE.md)
+
+## Cache and preparation
+
+Derived heightfields live in `normalized-terrain-v3/world.sqlite3`. The key
+covers the quadtree coordinates, the normalized format and the input
+generations that can contribute to a tile. SQLite stores bounded, checksummed
+Zstandard blocks. The 128 MiB default retention budget protects essential
+packaged fallback and accounts for repeated access, reconstruction time,
+headless preparation and proximity to requests. The store batches access
+updates and defers writes if a concurrent reader pins the write-ahead log at
+its soft limit. Corrupt derived rows are discarded and rebuilt from the
+original sources.
+
+Offline `--prepare-cached-relief` discovers cached acquisitions before
+normalizing regions so neighboring and overlapping sources can participate.
+`--prepare-jobs` bounds the number of concurrent tile jobs. Regional workers
+and worldwide GeoTIFF readers use independent GDAL handles and bounded
+working buffers. Worldwide NetCDF readers share decoded blocks and hold a
+per-source lock during reads. Filtering runs outside that lock. Prepared
+regional tiles and concurrent worldwide results are written in batches. The command reports built, reused, skipped and failed
+tiles. Memory-limited work is retried after competing preparation finishes.
+The canvas shares the bounded interactive preparation pool and memory
+reservations with visible nautical charts. The default interactive pool leaves
+CPU capacity for the canvas thread. See the driver and database
+concurrency constraints in [GDAL multithreading](https://gdal.org/en/stable/user/multithreading.html)
+and [SQLite write-ahead logging](https://www.sqlite.org/wal.html).
 
 ## Selection and rendering
 
@@ -63,23 +95,29 @@ over the outer quarter of the band. It samples the resident parent elevation
 when morphing toward the coarser representation. At full morph, the redundant
 triangles degenerate and the grid coincides with the parent. Shared edge
 rules keep neighboring grids attached when only one side has a resident
-child. The renderer also morphs newly resident tiles into view starting
-from the coverage that was already available.
+child. Known sources can decode while their ancestors are pending. A prepared
+hierarchy can omit an intermediate admission animation when the projected
+difference is subpixel and coverage classes agree. Source replacements retain
+the old visible surface and interpolate directly to the uploaded replacement.
+Shared edges and corners use coordinated admission. Resources referenced by
+earlier Vulkan submissions remain alive until the owning frame completes.
 
 Hysteresis retains a tile briefly past its outer radius so it can complete
 the distance morph before coarsening. An available ancestor fills every
 quadrant with a missing child. The engine cancels obsolete jobs and prioritizes
-coarse coverage ahead of refinement. The renderer uses reusable indexes and
-ordinary RGBA8 sampled images. Height halos supply gradients, and Vulkan
-resources retire after their submissions finish. Neither a special graphics
-stage nor a provider-specific shader is required.
+coarse coverage ahead of refinement. The engine uses drawable extent, source
+spacing, surface roughness and shared resource pressure to bound visible
+selection. Visible tiles and covering ancestors remain eligible for
+presentation while distant residency is reclaimed. The renderer uses reusable
+indexes and RGBA8 sampled images.
 
-Land and seabed have separate exaggeration strengths. Both use a continuous
-curve driven by ground metres per pixel. The curve changes slowly at harbor
-scales and brings out terrain structure at broader scales. The renderer and
-its culling calculations use the same
-projection and bound extreme displacements by the viewport height.
-Source elevations and CDLOD distances retain their own references.
+The view's ground metres per pixel drive separate continuous land and seabed
+exaggeration curves. Each vertex uses its latitude's Web Mercator scale and
+the viewport height compressor. The latitude scaling varies continuously with the
+projected viewport span to contain polar distortion in basin and worldwide views. Shading uses differences of displaced heights
+in the one-knot halos. Source transitions interpolate displaced heights and
+gradients together. Distance morphs ease into both endpoints, and their normals
+account for the changing blend and contraction of odd vertices.
 
 Standard and shaded modes use a top-down view. Shaded relief
 modulates nautical colors. Three-dimensional nautical portrayal retains
@@ -117,52 +155,19 @@ Pass shared references to the active chart set with `setCharts`. The worker
 pool must outlive the canvas. Calling `cancel` ends streaming for that canvas. `prepareWorldTerrain` prewarms the same normalized store for a
 headless view.
 
-Compatible GEBCO, ETOPO, AusBathyTopo and NOAA coastal relief crops can refine
-terrain where exact active ENC coverage leaves gaps. A worker can skip a
-regional tile when the active chart coverage triangles fully cover it. When
-coverage is partial or cannot be established, the tile remains eligible and
-the renderer protects the actual ENC fills. A covered child leaves a resident
-regional parent available to uncovered siblings.
-
-The normalizer can use complementary crops of the same product and datum when
-sampled overlaps agree. Sparse detail fades into the fallback near no-data and
-land-water boundaries. It preserves edge samples and their normal halos. The
-result carries approximate visual provenance. The currently presented fallback
-remains usable while a regional tile decodes or uploads. The persistent key
-tracks the ordered source identities.
-
-Offline `--prepare-cached-relief` and `--prepare-relief --view` use the same
-normalizer and store independently of the installed ENC extent. A warm run
-opens the persisted heightfields by their source generation.
-The GEBCO path keeps its native NetCDF grid registration. It uses pointwise
-bilinear samples so independently warped crops agree on the shared lattice.
-Each cached GEBCO heightfield holds those signed samples alongside its
-fallback blend. When the renderer draws two whole tiles at the same level,
-it exposes the native border only if the edge and both rows used to compute
-its normal match exactly. Four compatible tiles share one admission at a
-corner. Missing tiles, incompatible samples and mixed levels use the fallback
-transition. [GDAL warp sampling](https://gdal.org/en/stable/api/gdalwarp_cpp.html)
-
-An optional GEBCO type identifier companion stays available for source
-precedence where providers overlap. It leaves the visual heightfield unchanged.
-Copernicus GLO-30, or GLO-90 when GLO-30 cannot contribute, can add land detail
-inside a complete native GEBCO tile. The normalizer uses positive land samples
-and tapers the adjustment near shorelines, missing samples and the tile edge.
-GEBCO continues to supply the seabed, surface classifications and shared edge
-samples. The normalized tile records the contributing Copernicus product.
-Other regional rasters remain in the source cache until a compatible adapter
-can normalize them. Their views keep the worldwide heightfield. A fresh
-session can select a newly installed worldwide grid.
-
-The transition can still be visible at the boundary of native data in steep
-terrain. Regional providers need compatible shared samples to remove their
-internal tile transitions.
+The canvas uses active coverage polygons for chart portrayal. Views with partial
+coverage, chart holes and uncovered land retain normalized terrain. A proof of
+full active ENC coverage can defer network acquisition for an obscured crop.
+Cached sources and headless preparation are independent of that proof.
+A regional generation refresh affects intersecting tiles. Existing coverage
+remains available through loading, upload and transition.
 
 ### Terrain-anchored overlays
 
 Use `OverlayDepth::terrain` to attach geographic vertices to the drawn surface.
-Placement follows resident CDLOD patches, including parent morphing and joined
-GEBCO edges. Long path segments use their supplied vertices. Densify them when
+Placement follows resident CDLOD patches, including parent morphing and
+source replacement. The overlay samples the same projected vertices,
+triangle split and transition phases as the terrain. Long path segments use their supplied vertices. Densify them when
 they need to follow smaller terrain features. The exact nautical-chart surface
 uses sea level in nautical 3D.
 

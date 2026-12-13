@@ -223,3 +223,302 @@ Add `--expect-pi` when running directly on a Raspberry Pi 4 or 5 with a V3DV des
 The per-process counters cover chartplotter startup, rendering, PNG output and teardown. Active CPU cores divides user plus system CPU time by process wall time. Peak RSS comes from the kernel. Managed Vulkan peak records allocations tracked by Chartplotter, including attachments and staging. Linux storage I/O is reported in bytes from the kernel's 512-byte accounting units. It includes chartplotter's output writes and may include writes still awaiting writeback. Record each run's page-cache conditions because this tool leaves the OS cache intact. Interactive stress counters include the scripted input and checkpoint waits. Run `tools/benchmark_preparation.py` on original source caches for preparation and cache reuse measurements.
 
 For visual diagnosis, use `--stress --stress-frames --verify-hawaii` in X11 with `xdotool` and Pillow. The script records windows after active pan, zoom, rotation and tilt checkpoints and ten relief exit and re-entry cycles. It writes individual PNGs and a contact sheet. The Hawaii image check requires a visible island and varied water shading. Recording introduces extra waits and window reads, so use the replay without frame capture when profiling the interaction.
+
+### Three-revision cold and warm replay
+
+Use the same compiler, optimization flags and Vulkan device for the pre-PR main
+`2df48d8`, the reviewed CDLOD revision `7bf67b5`, and the candidate. Configure
+and build the three trees independently. Import the same GEBCO data once into a
+source seed. For the regional replay, seed the same four ETOPO subsets per
+view and the native GEBCO crop near New York. A cold run starts with the
+original elevation and chart inputs. Its warm run reopens the same
+trial cache immediately. The operating system page cache remains active
+throughout the run.
+
+```sh
+candidate/chartplotter --offline --cache-dir ./terrain-inputs \
+  --import-relief-world gebco-coarse.nc
+candidate/chartplotter --offline --cache-dir ./terrain-inputs \
+  --relief-resolution medium --import-relief-world gebco-medium.nc
+
+PYTHONPATH=tools python3 - <<'PYTHON'
+from pathlib import Path
+from render_world_relief import CASES, fetch_tile
+for case in CASES:
+    for column, row in case.sample_tiles():
+        fetch_tile(case, column, row, Path("terrain-inputs"))
+PYTHON
+candidate/chartplotter --cache-dir ./terrain-inputs --relief-providers gebco \
+  --download-relief-bbox=-74.15,40.53,-73.86,40.63
+
+python3 tools/benchmark_world_relief.py candidate/chartplotter ./regional-replay \
+  --baseline pre-pr-main/chartplotter --reviewed reviewed-cdlod/chartplotter \
+  --paired-source-dir ./terrain-inputs --runs 5 --frames 20 \
+  --view new-york-regional --view hawaii --view open-pacific --view antimeridian --require-detail
+
+python3 tools/benchmark_world_relief.py candidate/chartplotter ./wide-replay \
+  --baseline pre-pr-main/chartplotter --reviewed reviewed-cdlod/chartplotter \
+  --paired-source-dir ./terrain-inputs --runs 1 --frames 20 \
+  --all-geographies --contact-sheet
+
+python3 tools/benchmark_preparation.py reviewed-cdlod/chartplotter candidate/chartplotter \
+  --cache-dir ./terrain-inputs --mode relief --jobs 1 --jobs 2 --jobs 4 --jobs 8 \
+  --runs 5 --stage-profile
+```
+
+Use `--size 1280x720`, `--size 1920x1080`, `--size 2560x1440`, or
+`--size 3840x2160` to measure a specific drawable. Use an X11 display that
+can contain that drawable. Use `--rotation` and `--tilt` to vary the
+projection. Include `--view boston-harbor --cell US5BOSCD` with the original
+chart ZIP and signed portrayal resources in the seed for a charted replay.
+Use `--stress --stress-frames` on a separate validation run to capture the
+low-budget pan, zoom, rotation, tilt, relief re-entry and shutdown sequence.
+The Vulkan validation and sanitizer workflows use software Vulkan separately
+from timing runs.
+
+The reports identify binaries by SHA-256 and record exact camera bounds,
+drawable size, Vulkan device, source filenames and cache state for each
+run. A missing counter appears as an em dash. The managed Vulkan estimates
+exclude driver allocations. Linux kernel I/O counters measure storage-layer
+traffic, including PNG writes. They do not measure bytes fetched from page
+cache. The preparation script compares elevation and provenance payloads
+across warm runs so SQLite activity updates can occur without triggering a
+false terrain rebuild finding.
+
+### Normalized SQLite cache microbenchmark
+
+The standalone cache benchmark writes and reopens 3,000 normalized tile rows.
+It uses the same deterministic high-entropy samples on each revision to
+isolate encoding and the SQLite transaction path. The results are medians
+from seven interleaved repetitions on Debian Trixie amd64 under shared host
+load. Each run used a new database and then reopened it with a warm OS page
+cache. Read timing covers the tile lookups. Write timing includes opening and
+closing the store.
+
+| Cache revision and write mode | Write | Warm read | Final database |
+|---|---:|---:|---:|
+| Reviewed `7bf67b5`, single tile | 114.5 ms | 82.6 ms | 12,406,784 bytes |
+| Current, single tile | 155.8 ms | 65.9 ms | 12,484,608 bytes |
+| Current, 16-tile transactions | 107.7 ms | 75.6 ms | 12,484,608 bytes |
+
+Batching reduced publication time by 31% compared with current single-row
+writes. The revised store added 0.63% to the database size in this fixture.
+These timings isolate the store. Raster normalization, display latency and
+Raspberry Pi storage throughput need the preparation and replay benchmarks.
+
+```sh
+old=$(mktemp -d)
+runs=$(mktemp -d)
+git archive 7bf67b5 src | tar -xf - -C "$old"
+c++ -std=c++20 -O3 -DNDEBUG -I"$old/src" tools/benchmark_normalized_terrain.cpp \
+  "$old/src/terrain/terrain_store.cpp" "$old/src/util/zstd_codec.cpp" \
+  -lsqlite3 -lzstd -o "$runs/old"
+c++ -std=c++20 -O3 -DNDEBUG -DBBN_BENCHMARK_BATCH -Isrc tools/benchmark_normalized_terrain.cpp \
+  src/terrain/terrain_store.cpp src/util/zstd_codec.cpp -lsqlite3 -lzstd -o "$runs/current"
+for run in 1 2 3 4 5 6 7; do
+  "$runs/old" "$runs/old-$run.sqlite" 3000
+  "$runs/current" "$runs/single-$run.sqlite" 3000
+  "$runs/current" "$runs/batch-$run.sqlite" 3000 batch
+done
+```
+
+To capture an installed worldwide source arriving during an active frame
+sequence, start both caches with the same coarse grid and pass a local medium
+GEBCO grid to the transition tool. The replay uses its own source cache for
+the installation. It sends each frame checkpoint through the running Vulkan
+viewer and retains distinct intermediate PNGs in `source-refresh/` alongside
+the elapsed times and changed-pixel fractions.
+
+```sh
+python3 tools/benchmark_terrain_transitions.py reviewed-cdlod/chartplotter candidate/chartplotter ./source-refresh \
+  --baseline-cache-dir ./reviewed-coarse-cache --candidate-cache-dir ./candidate-coarse-cache \
+  --view hawaii --steps 12 --install-world-grid gebco-medium.nc
+```
+
+### Live worldwide source installation
+
+![Real Vulkan frames recorded during a live installation of medium GEBCO near Hawaii](terrain-live-gebco-install.jpg)
+
+The installed source was the worldwide 5,400 × 2,700 GEBCO grid. The viewer
+started with the 1,350 × 675 raster at the same 65° Hawaii camera. It kept
+drawing while a separate process published the medium grid. The core build
+(binary SHA-256 beginning `16bdaa85`) recorded four changed frames after
+installation. The largest sampled step changed 9.92% of compared pixels by
+more than eight RGB levels. The reviewed `7bf67b5` build showed no change in
+the same trial. An earlier integrated build showed a four-pixel gap at a
+mixed-level boundary in two captured frames. No background-colored pixels
+appeared in the core build's captured Hawaii sequence. The times are relative
+to launching the installer. The sequence passed Vulkan synchronization
+validation on Debian Trixie amd64 with Lavapipe. [GEBCO 2026 attribution](../assets/GEBCO-NOTICE.md)
+
+### Headless worker scaling
+
+Three offline cold/warm pairs per worker count used one native GEBCO crop
+and 16 ETOPO inputs in Hawaii, the open Pacific, the antimeridian and New York.
+The reviewed build was `7bf67b5`. The candidate was the initial integrated
+build with parallel regional preparation. The table reports median process
+wall time and maximum observed preparation workers in the three cold runs.
+
+| Requested workers | Reviewed cold / warm (s) | Candidate cold / warm (s) | Reviewed peak | Candidate peak |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.402 / 0.159 | 0.416 / 0.204 | 1 | 1 |
+| 2 | 0.429 / 0.147 | 0.419 / 0.170 | 2 | 2 |
+| 4 | 0.347 / 0.173 | 0.407 / 0.294 | 2 | 4 |
+| 8 | 0.427 / 0.141 | 0.414 / 0.131 | 1 | 8 |
+
+The candidate built all 17 regional tiles on every cold run and reused all
+17 on warm runs. The 8-worker candidate ran the regional preparation stage
+in a median 248 ms cold and 39 ms warm. The small workload showed no
+consistent throughput scaling on this shared executor. The derived SQLite
+file was 151,552 bytes for the candidate and 143,360 bytes for the reviewed
+build. Access metadata caused SQLite writes during warm runs while the
+terrain payload fingerprint stayed unchanged.
+
+### Matched wide-area Vulkan views
+
+![Matched world, basin and bathymetry views in the pre-PR renderer and two CDLOD builds](terrain-matched-wide-replay.jpg)
+
+The wide replay used an identical 640 × 400 camera at 65° tilt and 0° rotation
+for each revision at each location. It used the same installed GEBCO coarse
+and medium files. The comparison uses Vulkan snapshots of the elevation
+surface. The full suite covered 38 cameras, including the antimeridian, the
+Alps, Mauna Loa, Puerto Rico Trench, Norway, the Mediterranean, New England,
+Chesapeake Bay, the Rhine, the Mississippi, eastern Australia, New Zealand and
+Japan. The tilted world row shows large polar uplift and exposes the finite
+Mercator surface at the map boundary. The initial integrated candidate also
+completed 26 low-budget live viewport checkpoints with Vulkan synchronization validation enabled. The
+replay traced a first, active, tilted terrain view, rapid pan and zoom,
+rotation and ten relief exit/re-entry cycles. Timings from this validation
+run include the screen capture and validation layers.
+
+The opt-in provider suite used actual NOAA, ELWIS and USACE chart packages.
+The ASan and UBSan run at branch-start `1e692af` completed 25 Vulkan captures
+across five sites in standard, shaded, nautical 3D and exploration modes. The integrated scheduling tests passed five repetitions per suite
+under TSan and five under ASan and UBSan. This executor blocked LeakSanitizer's
+thread tracing, so leak checking remains a hosted-workflow result. Its Vulkan
+device was Lavapipe. Pi framerates and SD-card versus SSD write behavior require
+the physical-device replay.
+
+The Norwegian Sea replay isolated a visible coverage gap to one background
+pixel during development. The shared geographic lattice eliminated it. Cold
+and warm Vulkan captures after the fix were byte-identical and reported zero
+synchronization errors. The left panel is reviewed CDLOD and the right panel
+includes the displacement, lighting, source and lattice updates. Both runs
+used the same GEBCO 2026 medium grid.
+
+![Matched Norwegian Sea views with the reviewed and corrected CDLOD renderers](terrain-norwegian-sea-projection.jpg)
+
+```sh
+chartplotter --offline --cache-dir CACHE --basemap-only \
+  --relief-mode exploration --relief-providers gebco --view=-18,49,33,77 \
+  --rotation 345 --tilt 65 --size 960x600 --profile --snapshot norwegian-sea.png
+```
+
+### Regional presentation checkpoint
+
+Five alternating matched runs used Lavapipe on Debian Trixie amd64 at
+640 × 400, with two preparation workers and four software Vulkan threads.
+The native GEBCO crop supplied New York. ETOPO supplied Hawaii. The candidate
+was the integrated development build with 40 ms level admission and cached
+ETOPO fallback, binary SHA-256 beginning `d0402ef3`. Reported detail time
+comes from the application's first settled regional draw.
+
+| View | Derived cache state | Pre-PR main first draft / detail | Reviewed CDLOD first draft / detail | Integrated CDLOD first draft / detail |
+| --- | --- | ---: | ---: | ---: |
+| Hawaii | Cold | 49 / 64 ms | 80 / 441 ms | 84 / 433 ms |
+| Hawaii | Warm | 63 / 63 ms | 128 / 497 ms | 96 / 486 ms |
+| New York | Cold | 68 / 125 ms | 94 / 580 ms | 87 / 471 ms |
+| New York | Warm | 50 / 58 ms | 76 / 565 ms | 68 / 478 ms |
+
+| Warm view and build | CPU frame p95 | GPU frame p95 | Peak RSS | Tracked Vulkan peak | Terrain uploads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hawaii, pre-PR main | 31.91 ms | 28.89 ms | 193.62 MiB | 4.80 MiB | 0.84 MiB |
+| Hawaii, reviewed CDLOD | 20.28 ms | 15.59 ms | 164.80 MiB | 4.15 MiB | 0.13 MiB |
+| Hawaii, integrated CDLOD | 21.32 ms | 19.02 ms | 177.46 MiB | 4.43 MiB | 0.33 MiB |
+| New York, pre-PR main | 35.45 ms | 23.61 ms | 181.75 MiB | 4.69 MiB | 0.73 MiB |
+| New York, reviewed CDLOD | 6.55 ms | 5.76 ms | 172.32 MiB | 4.10 MiB | 0.09 MiB |
+| New York, integrated CDLOD | 9.75 ms | 9.13 ms | 183.28 MiB | 4.30 MiB | 0.24 MiB |
+
+Both candidate warm coarse cases were under 100 ms. Warm New York detail was
+about 1.18× faster than reviewed CDLOD. The checkpoint missed the 100–150 ms
+warm detail and 5× improvement targets. The executor had concurrent work,
+and its software Vulkan timing describes this run. Single validation captures
+at 720p, 1080p, 1440p and 4K also presented the world overview without
+synchronization errors.
+
+A later three-pair core build (binary SHA-256 beginning `16bdaa85`) also
+presented regional detail on every launch. With 12 settled frames and the
+same source inputs, the candidate Hawaii coarse/detail medians were
+71/374 ms cold and 58/374 ms warm. The corresponding reviewed medians were
+62/443 ms and 72/430 ms. New York measured 73/463 ms cold and 118/497 ms warm
+in the candidate, compared with 101/585 ms and 71/546 ms in the reviewed
+build. The two timing sets ran separately while other validation work shared
+the executor.
+
+### Worldwide heightfield source costs
+
+The source benchmark times root and level-five tile retrieval in
+`WorldTerrainSource`. The timings are medians of 12 alternating repetitions
+on Debian Trixie amd64 with GDAL 3.10.3. Cold runs start with no derived cache and use the operating system's
+normal page cache. Warm runs reuse the derived cache in a fresh process.
+Both revisions use the same GEBCO 2026 raster files.
+
+| Input and derived cache | Reviewed root / detail | Multiresolution root / detail |
+| --- | ---: | ---: |
+| Packaged coarse, cold | 31.10 / 0.23 ms | 38.99 / 0.29 ms |
+| Packaged coarse, warm | 3.68 / 0.046 ms | 1.12 / 0.036 ms |
+| Packaged coarse and installed medium, cold | 31.98 / 1.82 ms | 44.95 / 1.70 ms |
+| Packaged coarse and installed medium, warm | 0.77 / 0.036 ms | 0.92 / 0.027 ms |
+
+Cold root generation includes source discovery and area filtering. Warm
+source headers and normalized tiles load before any GDAL drivers register.
+The pre-PR renderer predates this normalized tile API. The wide-area replay
+measures that renderer.
+
+A separate workload requests 128 different level-five tiles after loading
+the root. Values are median tiles per second over five alternating
+repetitions with the installed medium grid on the same executor.
+
+| Workers | Reviewed cold / warm | Multiresolution cold / warm |
+| ---: | ---: | ---: |
+| 1 | 1,585 / 35,150 | 1,323 / 22,784 |
+| 2 | 1,605 / 22,823 | 1,904 / 36,701 |
+| 4 | 1,256 / 13,864 | 1,966 / 20,997 |
+| 8 | 1,143 / 13,436 | 1,689 / 15,641 |
+
+One worker pays the added cost of area filtering. The four-worker run
+completed cold normalization about 1.5× as fast as one worker. The per-source
+NetCDF handle shares decoded GDAL blocks and serializes its raster reads.
+Filtering and cache preparation can proceed on the other workers. Workload
+and executor variation influence the warm figures, which time a few
+milliseconds of cache reads.
+
+Build the harness from each checkout. Set `bench_source` to the absolute
+path of `tools/benchmark_world_source.cpp` from this branch when compiling
+against the reviewed checkout at `7bf67b5`.
+
+```sh
+g++ -std=c++20 -O3 -DNDEBUG -Isrc \
+    "-DBBN_BUILD_TERRAIN_GRID_PATH=\"$PWD/assets/gebco-2026-coarse.nc\"" \
+    '-DBBN_PROJ_DATA_DIR="/usr/share/proj"' \
+    $(pkg-config --cflags gdal libzstd sqlite3 libcrypto) \
+    "$bench_source" src/terrain/{terrain_source,world_elevation_raster,terrain_store}.cpp \
+    src/scheduler/scheduler.cpp src/util/{gdal_registration,zstd_codec,cache_file}.cpp \
+    $(pkg-config --libs gdal libzstd sqlite3 libcrypto) -pthread -o benchmark-world-source
+```
+
+Use a fresh cache per branch and repetition. In the medium case, set
+`medium_grid` to the same existing GEBCO 2026 stride-16 file before either
+run. The application places it in `world-relief-v1/medium.grid` after
+`chartplotter --download-relief-world --relief-resolution medium`.
+
+```sh
+cache=$(mktemp -d)
+mkdir -p "$cache/world-relief-v1"
+ln -s "$medium_grid" "$cache/world-relief-v1/medium.grid"
+./benchmark-world-source "$cache"
+./benchmark-world-source "$cache"
+```
+
+For the throughput workload, run both benchmark invocations with the same
+trailing worker count of `1`, `2`, `4` or `8`.

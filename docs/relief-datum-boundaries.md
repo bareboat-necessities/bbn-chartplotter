@@ -31,9 +31,13 @@ queries retain the encoded depth, source units and source attributes.
 Regional elevation crops are cached in their native reference. The visual
 normalizer builds regional tiles independently of chart portrayal and records
 the approximate status of the result. The renderer exposes the regional surface
-where exact active ENC coverage leaves gaps. At a transition to the worldwide
-fallback, the surfaces share edges. Missing compatible observations leave the
-fallback in place.
+where exact active ENC coverage leaves gaps. The composer uses the best available compatible observation at each shared
+lattice point. It carries source and sample attribution, datum compatibility
+and approximate blending status into the normalized tile. It keeps a break
+in material classification when sources disagree about the shoreline. Where
+a source validity mask ends, lower-resolution or worldwide coverage fills
+missing observations. The original raster datum and available uncertainty are
+retained for provenance.
 
 Applications that need a physical transformation between documented datums
 can use the separate C++ `VerticalDatumService`. Its providers take the

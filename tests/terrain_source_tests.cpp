@@ -144,8 +144,10 @@ void test(const fs::path& asset) {
         require(std::ranges::any_of(baseline->elevations, [](auto height) { return height > 1000; }) &&
                 std::ranges::any_of(baseline->elevations, [](auto height) { return height < -5000; }),
                 "The offline grid must include signed land and seabed heights");
-        const auto west = world.load({1, 0, 0});
-        const auto east = world.load({1, 1, 0});
+        auto westRead = std::async(std::launch::async, [&] { return world.load({1, 0, 0}); });
+        auto eastRead = std::async(std::launch::async, [&] { return world.load({1, 1, 0}); });
+        const auto west = westRead.get();
+        const auto east = eastRead.get();
         require(west && east, "The offline grid must cover both halves of the northern hemisphere");
         compareNeighbors(*west, *east);
         compareNeighbors(*east, *west);

@@ -3,6 +3,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
 import hashlib
 import json
@@ -405,7 +406,7 @@ def terrain_payload_fingerprint(path):
     columns = ("generation", "zoom", "x", "y", "error", "source", "version", "datum",
                "resolution", "uncertainty", "datum_status", "effective_resolution")
     digest = hashlib.sha256()
-    with sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True) as connection:
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as connection:
         available = {row[1] for row in connection.execute("PRAGMA table_info(terrain_tiles)")}
         selected = ", ".join(column for column in columns if column in available)
         rows = connection.execute(f"SELECT {selected}, samples FROM terrain_tiles ORDER BY generation, zoom, x, y")

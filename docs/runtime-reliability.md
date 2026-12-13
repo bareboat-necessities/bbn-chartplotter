@@ -5,9 +5,10 @@ The **Runtime reliability** workflow runs weekly and on demand. Add the
 ordinary Trixie CI keeps its short offline unit and Vulkan fixtures.
 
 Enable `live_inland` on a manual run or label a PR `runtime-reliability-inland`
-to add live ELWIS and USACE coverage. The job prepares the Koblenz, Mainz,
-Pittsburgh, and Cincinnati inland ENCs under ASan and UBSan, then presents
-an offline overview and a rotated close-up for each area.
+to add live NOAA, ELWIS and USACE coverage. The job prepares Boston Harbor,
+Koblenz, Mainz, Pittsburgh and Cincinnati under ASan and UBSan. It renders
+an offline overview and rotated close-up, then reopens the same view in
+shaded, nautical 3D and terrain-only exploration modes.
 
 ## Local checks
 
@@ -27,10 +28,11 @@ cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DBBN_SANITIZER=thread
 cmake --build build-tsan --parallel 4 --target scheduler-tests \
   feature-store-tests feature-inspection-tests chart-inventory-tests \
-  enc-features-tests normalized-relief-tests
+  enc-features-tests normalized-relief-tests terrain-engine-tests terrain-source-tests \
+  terrain-store-tests regional-terrain-tests
 TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:suppressions=$PWD/tests/tsan.supp" \
   setarch "$(uname -m)" -R ctest --test-dir build-tsan --output-on-failure \
-  -R '^(scheduler|feature-store|feature-inspection|chart-inventory|enc-features|normalized-relief)-tests$'
+  -R '^(scheduler|feature-store|feature-inspection|chart-inventory|enc-features|normalized-relief|terrain-engine|terrain-source|terrain-store|regional-terrain)-tests$'
 ```
 
 The hosted runner uses `setarch` for the instrumented process address layout.
@@ -55,8 +57,11 @@ To repeat the inland check with local data, use
 `xvfb-run -a bash tests/live_inland_sanitizer.sh build-asan/chartplotter RAW_SEED_ROOT`
 with the sanitizer and Vulkan settings above. The seed root contains
 `elwis-koblenz`, `elwis-mainz`, `usace-pittsburgh`, and `usace-cincinnati`, each
-with its `providers` and `portrayal` cache directories. The script copies those
-inputs to a temporary cache and prepares them offline.
+with its `providers` and `portrayal` cache directories. Include
+`noaa-boston` with its two NOAA cell ZIPs in `noaa` and its `portrayal` cache.
+The script copies the original inputs and prepares them offline. Set
+`BBN_LIVE_SANITIZER_OUTPUT` to a new directory to retain the per-case caches,
+Vulkan captures and logs.
 
 ## Thread ownership
 
@@ -64,7 +69,7 @@ inputs to a temporary cache and prepares them offline.
 | --- | --- |
 | SDL event loop and renderer | The UI thread drives Vulkan submission and mutates the render scene. Prepared charts and terrain arrive as immutable shared data. Presented picking keeps the referenced CPU objects alive. The renderer releases replaced GPU allocations after the last referencing submission completes. |
 | Background chart loader | The loader coordinates viewport requests and preparation through the worker pool. It publishes result state to the UI mailbox under a mutex and posts a wake event after publication. |
-| Relief loader | The loader owns its tile and dependency tracking. Source transfers and datum requests have dedicated workers. Mesh tasks consume captured source descriptions and publish completed immutable meshes under the loader's synchronization. |
+| Relief loader | The loader owns its tile and dependency tracking. Source transfers and datum requests have dedicated workers. Normalization jobs use the shared preparation pool and publish immutable height tiles after successful sampling. |
 | Raster tile cache | The cache synchronizes resident and pending tiles. Its writer thread drains pending disk work. A worker uses a leased GDAL raster dataset exclusively while decoding a window. |
 | SQLite feature store | Each store serializes access to its SQLite connection and statements with the store mutex. Long-lived readers hold a generation reference while using immutable source records. |
 | Scheduler and resource accounting | Pool jobs own cancellation tokens and hold admission through reservations. GPU reservations remain with the allocation through fence retirement. Release or cancellation changes available capacity before waiting jobs are notified. |

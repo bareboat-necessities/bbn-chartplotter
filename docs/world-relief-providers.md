@@ -4,7 +4,7 @@ Relief data shapes the 3D presentation. The chart's soundings, depth limits, saf
 
 The provider catalogue printed by `chartplotter --list-relief-providers` identifies the datasets with built-in access and provides attribution for each one. Attribution applies to screenshots and derived terrain when the supplier's terms require it. Dataset versions and service details were checked in December 2026.
 
-Select acquisition sources using provider IDs such as `chs-nonna`, `linz-coastal`, `ibcao`, `ibcso`, `ausbathytopo`, `noaa-crm`, `dep-bathymetry`, `mapzen`, `nasadem`, `srtm`, and `aw3d30`. The default avoids duplicate acquisitions. CDLOD accepts compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model crops outside chart coverage. Copernicus GLO-30 and GLO-90 can refine positive land samples inside a complete native GEBCO tile. Other provider data stays in the raw cache. Compatible sparse samples can refine portions of a tile, with the worldwide heightfield filling gaps. Rendered regional heights are approximate and retain their provenance.
+Select acquisition sources using provider IDs such as `chs-nonna`, `linz-coastal`, `ibcao`, `ibcso`, `ausbathytopo`, `noaa-crm`, `dep-bathymetry`, `mapzen`, `nasadem`, `srtm`, and `aw3d30`. The default avoids duplicate acquisitions. CDLOD composes compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model crops independently of chart coverage. Copernicus GLO-30 and GLO-90 can refine positive land samples where the composed surface classifies land. Other provider data stays in the raw cache. Compatible sparse samples can refine portions of a tile, with the worldwide heightfield filling gaps. Rendered regional heights are approximate and retain their provenance.
 
 ## Worldwide land and ocean
 

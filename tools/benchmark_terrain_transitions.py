@@ -11,8 +11,10 @@ import re
 import shlex
 from statistics import median
 import subprocess
+import tempfile
 import time
 
+from benchmark_world_relief import seed_source_cache
 from render_world_relief import CASES, HEIGHT, VALIDATION_ERROR, WIDTH, wrapped
 
 
@@ -70,13 +72,22 @@ def aligned_change(previous, current, dx):
     }
 
 
-def record(binary, cache, case, sweep, output, capture):
+def window_region(window):
+    fields = dict(line.split("=", 1) for line in xdotool("getwindowgeometry", "--shell", window).splitlines())
+    x, y, width, height = (int(fields[key]) for key in ("X", "Y", "WIDTH", "HEIGHT"))
+    if (width, height) != (WIDTH, HEIGHT):
+        raise RuntimeError("Benchmark window dimensions changed")
+    return x, y, x + width, y + height
+
+
+def record(binary, cache, case, sweep, output, capture, replacement=None):
     from PIL import ImageGrab
 
     output.mkdir(parents=True)
     logfile = output / "chartplotter.log"
     command = command_for(binary, case, cache, sweep.metres_per_pixel)
     frames = []
+    replacement_frames = []
     with logfile.open("w", encoding="utf-8") as log:
         print(shlex.join(map(str, command)), file=log, flush=True)
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
@@ -99,12 +110,7 @@ def record(binary, cache, case, sweep, output, capture):
             wait_for(lambda: "Relief draft first frame after" in trace(), "No draft terrain frame")
 
             if capture:
-                fields = dict(line.split("=", 1) for line in
-                              xdotool("getwindowgeometry", "--shell", window).splitlines())
-                x, y, width, height = (int(fields[key]) for key in ("X", "Y", "WIDTH", "HEIGHT"))
-                if (width, height) != (WIDTH, HEIGHT):
-                    raise RuntimeError("Benchmark window dimensions changed")
-                region = x, y, x + width, y + height
+                region = window_region(window)
 
             def frame(previous_count):
                 xdotool("key", "--delay", "0", "F9")
@@ -119,6 +125,45 @@ def record(binary, cache, case, sweep, output, capture):
             time.sleep(sweep.settle_seconds)
             previous = frame(trace().count(VISIBILITY_MARKER))
             if previous is not None:
+                previous.save(output / "000.png")
+
+            if replacement is not None:
+                replacement_dir = output / "source-refresh"
+                replacement_dir.mkdir()
+                previous.save(replacement_dir / "000.png")
+                if (cache / "world-relief-v1" / "medium.grid").exists():
+                    raise RuntimeError("Use a coarse-only source cache for the live worldwide installation")
+                install_log = replacement_dir / "install.log"
+                install = [binary, "--offline", "--cache-dir", cache, "--relief-resolution", "medium",
+                           "--import-relief-world", replacement]
+                with install_log.open("w", encoding="utf-8") as source_log:
+                    print(shlex.join(map(str, install)), file=source_log, flush=True)
+                    with subprocess.Popen(install, stdout=source_log, stderr=subprocess.STDOUT) as installer:
+                        try:
+                            start = time.monotonic()
+                            deadline = start + 8
+                            installed = None
+                            while time.monotonic() < deadline:
+                                current = frame(trace().count(VISIBILITY_MARKER))
+                                elapsed = time.monotonic() - start
+                                if installer.poll() == 0 and installed is None:
+                                    installed = elapsed
+                                    deadline = min(deadline, start + installed + 2.5)
+                                if installer.returncode not in (0, None):
+                                    raise RuntimeError(f"Worldwide grid installation failed: {install_log}")
+                                change = aligned_change(previous, current, 0)
+                                if change["mean_max_channel_delta"] > 0 or not replacement_frames:
+                                    path = replacement_dir / f"{len(replacement_frames) + 1:03d}.png"
+                                    current.save(path)
+                                    replacement_frames.append({"file": path.name, "seconds": elapsed,
+                                                               "installer_finished": installed is not None,
+                                                               **change})
+                                previous = current
+                            if installed is None:
+                                raise RuntimeError(f"Worldwide grid installation did not complete: {install_log}")
+                        finally:
+                            if installer.poll() is None:
+                                installer.kill()
                 previous.save(output / "000.png")
 
             start_x = 64 if sweep.direction == "right" else WIDTH - 64
@@ -152,7 +197,7 @@ def record(binary, cache, case, sweep, output, capture):
     if not matches or VALIDATION_ERROR.search(final):
         raise RuntimeError(f"Invalid benchmark runtime log: {logfile}")
     profile = {name: float(value) for name, value in re.findall(r"(\w+)=([\d.e+-]+)", matches[-1])}
-    return {"profile": profile, "image_steps": frames}
+    return {"profile": profile, "image_steps": frames, "source_refresh": replacement_frames}
 
 
 def summary(results):
@@ -170,6 +215,15 @@ def summary(results):
             gpu_label = "—" if gpu is None else f"{gpu:.2f}"
             lines.append(f"| {name} | {build} | {timing['cpu_p95_ms']:.2f} | {gpu_label} | "
                          f"{timing['relief_upload_mib']:.3f} | {delta:.3f} | {changed:.2f}% | {largest:.2f}% |")
+    refresh = [(name, build, value["images"]["source_refresh"])
+               for name, builds in results.items()
+               for build, value in builds.items() if value["images"]["source_refresh"]]
+    if refresh:
+        lines.extend(["", "| View | Build | Distinct live frames | Largest change |",
+                      "| --- | --- | ---: | ---: |"])
+        for name, build, frames in refresh:
+            largest = max(frame["pixels_changed_over_8"] for frame in frames) * 100
+            lines.append(f"| {name} | {build} | {len(frames)} | {largest:.2f}% |")
     return "\n".join(lines) + "\n"
 
 
@@ -186,6 +240,7 @@ def main():
     parser.add_argument("--pixel-step", type=int, default=8)
     parser.add_argument("--direction", choices=["left", "right"], default="right",
                         help="initial direction of the mouse drag")
+    parser.add_argument("--install-world-grid", type=Path, help="capture an in-session medium world grid installation")
     parser.add_argument("--settle-seconds", type=float, default=1.25,
                         help="wait after the first draft frame before starting the sweep")
     args = parser.parse_args()
@@ -215,10 +270,16 @@ def main():
         for name, (binary, cache) in ordered:
             target = output / case.name / name
             print(f"{case.name} {name}", flush=True)
-            results[case.name][name] = {
-                "timing": record(binary, cache, case, sweep, target / "timing", False),
-                "images": record(binary, cache, case, sweep, target / "images", True),
-            }
+            timing = record(binary, cache, case, sweep, target / "timing", False)
+            if args.install_world_grid:
+                replacement = args.install_world_grid.resolve(strict=True)
+                with tempfile.TemporaryDirectory(dir=output, prefix="refresh-") as temporary:
+                    trial = Path(temporary) / "cache"
+                    seed_source_cache(cache, trial)
+                    images = record(binary, trial, case, sweep, target / "images", True, replacement)
+            else:
+                images = record(binary, cache, case, sweep, target / "images", True)
+            results[case.name][name] = {"timing": timing, "images": images}
     report = {"metres_per_pixel": args.metres_per_pixel, "tilt": TILT, "steps_per_direction": args.steps,
               "pixels_per_step": args.pixel_step, "initial_drag": args.direction,
               "settle_seconds": args.settle_seconds, "scenarios": results}
