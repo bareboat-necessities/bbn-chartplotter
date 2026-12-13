@@ -30,9 +30,9 @@ struct ReliefRaster;
 [[nodiscard]] std::optional<std::string> regionalTerrainGeneration(
     const HeightTile& world, const RegionalReliefInputs& anchor);
 
-// Compose an anchor using the first usable donor with complete interior
-// coverage. Copernicus can refine GEBCO land inside its native border.
-// Outer knots and halo retain the canonical worldwide samples.
+// Compose an anchor from validated crops. Compatible sparse coverage can
+// refine an existing surface away from material, no-data, and tile edges.
+// Copernicus can refine complete GEBCO land inside its native border.
 [[nodiscard]] std::shared_ptr<const HeightTile> composeRegionalTerrain(
     const HeightTile& world, const RegionalReliefInputs& anchor, std::stop_token stop = {});
 

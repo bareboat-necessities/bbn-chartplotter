@@ -2389,7 +2389,16 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 loader.protectDisplayedCharts(activation.plan().charts);
                 const auto drawOrder = activation.plan().drawOrder();
                 renderer.setActiveCharts(drawOrder, activation.plan().presentedRasterViewport);
-                if (terrain) terrain->setCharts(drawOrder);
+                if (terrain) {
+                    std::vector<std::shared_ptr<const chart::Chart>> terrainCharts;
+                    terrainCharts.reserve(drawOrder.size());
+                    for (const auto& owner : charts) {
+                        if (!owner->rasterPage && std::ranges::find(drawOrder, owner.get()) != drawOrder.end()) {
+                            terrainCharts.push_back(owner);
+                        }
+                    }
+                    terrain->setCharts(terrainCharts);
+                }
                 if (update->finishedViewportGeneration && previousRasterViewport != activation.plan().presentedRasterViewport) {
                     crosshair.invalidate(renderer, inspector, false);
                 }
@@ -2864,11 +2873,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
 void prepare(const Options& options, chart::WorkerPool& preparation) {
     ChartStats stats;
     std::vector<chart::Bounds> bounds;
-    chart::EncReliefSources reliefSources;
     const bool steep = options.reliefEnabled && options.tilt.value_or(0) > options.reliefStyle.tiltThreshold;
     auto sources = options.sources;
     sources.meshRequest.metadataOnly = true;
-    // The relief pass uses chart bounds and source identities. Only 2D cache
+    // The relief pass uses chart bounds for the initial view. Only 2D cache
     // preparation needs to confirm every prepared portrayal frame here.
     sources.meshRequest.verifyFrames = !steep;
     sources.optionalAreaCoverage = options.prepareRelief && sources.offline && (options.view || sources.area)
@@ -2881,7 +2889,6 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     chart::streamCharts(sources, [&](chart::Chart entry) {
         stats.add(entry);
         bounds.push_back(entry.bounds);
-        if (steep) reliefSources.add(entry);
     }, {}, {}, &preparation);
     if (!sources.optionalAreaCoverage && stats.cells == 0 && stats.rasterCharts == 0) {
         throw std::runtime_error("No charts were loaded");
@@ -2905,7 +2912,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
                                       {}, chart::ReliefRasterSource{
                                           .providers = options.reliefProviders, .prewarmHeightfields = worldwide},
                                       options.sources.resources);
-            relief.requestViewport(view, size, chart::Activity::idle, true, reliefSources);
+            relief.requestViewport(view, size, chart::Activity::idle, true);
             relief.wait();
             const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
             if (auto update = relief.take(); update && update->normalized) {
@@ -2923,8 +2930,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
                 }
             }
             if (options.rendering.profile) {
-                std::clog << "Relief preparation: " << reliefSources.cells().size() << " ENC source(s), "
-                          << elapsed.count() << " s\n";
+                std::clog << "Relief preparation: " << elapsed.count() << " s\n";
             }
         } else {
             // Cache the padded image that a window of this size requests.
@@ -3282,13 +3288,10 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
 
 void prepareCachedRelief(const Options& options, chart::WorkerPool& preparation) {
     const auto started = std::chrono::steady_clock::now();
-    std::clog << "Scanning cached elevation rasters and ENC sources" << std::endl;
-    auto sources = options.sources;
-    sources.offline = true;
-    const auto cells = chart::cachedEncReliefCells(sources);
+    std::clog << "Scanning cached elevation rasters" << std::endl;
+    const auto& sources = options.sources;
     const bool worldwide = std::ranges::any_of(options.reliefProviders, [](bool enabled) { return enabled; });
-    const auto outcome = chart::prepareCachedRelief(preparation, sources.cacheDirectory, cells,
-        sources.resources,
+    const auto outcome = chart::prepareCachedRelief(preparation, sources.cacheDirectory, sources.resources,
         [&](std::size_t completed, std::size_t count, std::string_view label) {
             std::osyncstream line(std::clog);
             line << '[' << completed << '/' << count << "] relief " << label << std::endl;

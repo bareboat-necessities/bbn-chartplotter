@@ -54,31 +54,6 @@ struct ReliefUpdate {
 // The vertical datum a 3DEP catalogue response gives for a verified DEM mosaic.
 [[nodiscard]] std::optional<VerticalDatum> usgsCatalogueDatum(std::string_view response);
 
-struct EncReliefCell {
-    std::string name;
-    Bounds bounds;
-    EncSource source;
-    std::uint32_t compilationScale{};
-    std::uint32_t usageBand{};
-    std::shared_ptr<const DatasetGeneration> generation{};
-
-    bool operator==(const EncReliefCell&) const = default;
-};
-
-// Track known nautical coverage independently of decoded chart residency.
-// Charted areas retain their authoritative portrayal while visual terrain loads.
-class EncReliefSources {
-public:
-    bool add(const Chart& chart);
-    void assign(std::span<const Chart* const> charts);
-    [[nodiscard]] std::span<const EncReliefCell> cells() const { return cells_; }
-    [[nodiscard]] std::uint64_t generation() const { return generation_; }
-
-private:
-    std::vector<EncReliefCell> cells_;
-    std::uint64_t generation_{};
-};
-
 using ReliefDownload =
     std::function<void(std::string_view url, const std::filesystem::path& destination, std::stop_token stop)>;
 using ReliefDownloadProgress = std::function<void(std::size_t completed, std::size_t total, std::string_view message)>;
@@ -100,12 +75,12 @@ void downloadReliefRasters(Bounds geographicArea, const std::filesystem::path& c
 struct ReliefPreparationResult {
     std::size_t ready{}; // Successfully persisted or reopened regional heightfields.
     std::size_t total{}; // Distinct cached raw anchors.
-    std::size_t skipped{}; // Valid charted, incomplete or unsupported visual inputs.
+    std::size_t skipped{}; // Valid but incomplete or unsupported visual inputs.
     std::size_t normalized{}; // Kept with the regional preparation totals.
 };
 
 [[nodiscard]] ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const std::filesystem::path& cache,
-    std::span<const EncReliefCell> cells, std::shared_ptr<ResourceManager> resources,
+    std::shared_ptr<ResourceManager> resources,
     const ReliefDownloadProgress& progress = {}, std::stop_token stop = {},
     ReliefProviderSelection providers = defaultReliefProviders());
 
@@ -141,10 +116,9 @@ public:
                  ReliefRasterSource rasters = {}, std::shared_ptr<ResourceManager> resources = {});
     ~ReliefLoader();
 
-    bool requestViewport(View view, Point logicalSize, Activity charts, bool enabled,
-                         std::span<const EncReliefCell> encCells = {});
-    bool requestViewport(View view, Point logicalSize, Activity charts, bool enabled,
-                         const EncReliefSources& encSources);
+    // Updates the active chart set on the canvas thread.
+    void setCharts(std::span<const std::shared_ptr<const Chart>> charts);
+    bool requestViewport(View view, Point logicalSize, Activity charts, bool enabled);
     [[nodiscard]] std::optional<ReliefUpdate> take();
     [[nodiscard]] std::shared_ptr<const RegionalReliefCoverage> takeTerrainInputs();
     void wait();
@@ -152,7 +126,7 @@ public:
 
 private:
     friend ReliefPreparationResult prepareCachedRelief(WorkerPool&, const std::filesystem::path&,
-        std::span<const EncReliefCell>, std::shared_ptr<ResourceManager>, const ReliefDownloadProgress&,
+        std::shared_ptr<ResourceManager>, const ReliefDownloadProgress&,
         std::stop_token, ReliefProviderSelection);
     class Impl;
     std::unique_ptr<Impl> impl_;

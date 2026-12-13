@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -76,8 +77,11 @@ TerrainTileId fixtureTile(double longitude, double latitude) {
             static_cast<int>((worldWidth * 0.5 - point.y) / span)};
 }
 
+enum class RasterFootprint { full, west, east, masked };
+
 RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float height,
-                                   const SourceFixture& fixture, bool incomplete = false, const char* units = "m",
+                                   const SourceFixture& fixture, RasterFootprint footprint = RasterFootprint::full,
+                                   const char* units = "m",
                                    bool patternedGebco = false, std::optional<float> westHeight = {}) {
     registerGdalDrivers();
     auto* manager = GetGDALDriverManager();
@@ -91,10 +95,12 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
     const auto east = toGeographic({bounds.east, 0}).longitude;
     const auto north = toGeographic({0, bounds.north}).latitude;
     const auto south = toGeographic({0, bounds.south}).latitude;
-    const auto width = (east - west) / (incomplete ? 124 : 64 - 2 * padding);
+    const bool half = footprint == RasterFootprint::west || footprint == RasterFootprint::east;
+    const auto width = (east - west) / ((64 - 2 * padding) * (half ? 2 : 1));
     const auto row = (north - south) / (64 - 2 * padding);
-    const auto left = gebco ? std::clamp(west - padding * width, -180.0, 180.0 - 64 * width) : west - padding * width;
-    std::array transform{left, width, 0.0, north + padding * row, 0.0, -row};
+    const auto left = footprint == RasterFootprint::east ? east - (64 - padding) * width : west - padding * width;
+    std::array transform{gebco ? std::clamp(left, -180.0, 180.0 - 64 * width) : left,
+                         width, 0.0, north + padding * row, 0.0, -row};
     int columns = 64;
     int rows = 64;
     int firstColumn{};
@@ -117,6 +123,24 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
     expect(band->Fill(height) == CE_None && band->SetUnitType(units) == CE_None &&
            source->SetMetadataItem("VERTICAL_DATUM", fixture.rasterDatum) == CE_None,
            "Could not populate regional fixture");
+    if (footprint == RasterFootprint::masked) {
+        const int firstGap = columns * 3 / 8;
+        const int gapWidth = columns / 4;
+        constexpr float missing = -32768;
+        std::vector<float> gap(static_cast<std::size_t>(gapWidth) * rows, missing);
+        expect(band->SetNoDataValue(missing) == CE_None &&
+               band->RasterIO(GF_Write, firstGap, 0, gapWidth, rows, gap.data(), gapWidth, rows,
+                              GDT_Float32, 0, 0, nullptr) == CE_None &&
+               band->CreateMaskBand(GMF_PER_DATASET) == CE_None, "Could not create a sparse fixture mask");
+        const int firstMasked = columns * 3 / 4;
+        std::vector<std::uint8_t> mask(static_cast<std::size_t>(columns) * rows, 255);
+        for (int y = 0; y < rows; ++y) {
+            std::fill_n(mask.begin() + y * columns + firstMasked, columns - firstMasked, 0);
+        }
+        expect(band->GetMaskBand()->RasterIO(GF_Write, 0, 0, columns, rows, mask.data(), columns, rows,
+                                            GDT_Byte, 0, 0, nullptr) == CE_None,
+               "Could not mask finite values outside of the donor footprint");
+    }
     if (westHeight) {
         const auto half = columns / 2;
         std::vector<float> samples(static_cast<std::size_t>(half) * rows, *westHeight);
@@ -163,9 +187,27 @@ RegionalReliefInputs rasterFixture(TerrainTileId id, const fs::path& path, float
             {{fixture.provider, {.path = path, .landOnly = provider.landOnly,
               .kind = provider.landOnly ? ReliefRasterKind::landDem : ReliefRasterKind::regional,
               .datum = fixture.datum, .source = std::move(attribution),
-              .identity = rasterIdentity(path), .coverage = ReliefRasterCoverage::nonPositive,
+              .identity = rasterIdentity(path), .coverage = footprint == RasterFootprint::masked ?
+                  ReliefRasterCoverage::unchecked : ReliefRasterCoverage::nonPositive,
               .nativePreview = etopo || provider.landOnly ? ReliefNativePreview::none : ReliefNativePreview::combined}}},
             false};
+}
+
+std::shared_ptr<const Chart> coverageChart(Bounds bounds, std::initializer_list<Bounds> coverage) {
+    Chart chart{.name = "ENC coverage fixture", .bounds = bounds, .tiles = {}};
+    Tile fill{.origin = bounds.center(), .bounds = {}, .order = coverageTileOrder,
+              .vertices = {}, .layer = ChartLayer::coverage};
+    for (const auto& part : coverage) {
+        fill.bounds.merge(part);
+        for (const auto point : std::array<Point, 6>{{
+                 {part.west, part.south}, {part.east, part.south}, {part.east, part.north},
+                 {part.west, part.south}, {part.east, part.north}, {part.west, part.north}}}) {
+            fill.vertices.push_back({static_cast<float>(point.x - fill.origin.x),
+                                     static_cast<float>(point.y - fill.origin.y), 0, 0, color(200, 200, 200)});
+        }
+    }
+    chart.tiles.push_back(std::move(fill));
+    return std::make_shared<const Chart>(std::move(chart));
 }
 
 void testOfflineAcquisitionAndPreparation(const FixtureDirectory& fixture) {
@@ -187,22 +229,54 @@ void testOfflineAcquisitionAndPreparation(const FixtureDirectory& fixture) {
     const auto raw = loader.takeTerrainInputs();
     expect(raw && raw->size() == 1 && !raw->front().charted && regionalTerrainRaster(raw->front()),
            "Offline acquisition did not publish a verified regional heightfield input");
-    const std::array<EncReliefCell, 1> enc{{{"ENC fixture", bounds, {}}}};
-    loader.requestViewport(view, size, Activity::idle, true, enc);
+    const Bounds outer{bounds.west - 16, bounds.south - 16, bounds.east + 16, bounds.north + 16};
+    const auto middle = bounds.center();
+    const std::array enc{coverageChart(outer, {{outer.west, outer.south, middle.x, outer.north}}),
+                         coverageChart(outer, {{middle.x, outer.south, outer.east, outer.north}})};
+    loader.setCharts(enc);
+    loader.requestViewport(view, size, Activity::idle, true);
+    loader.wait();
     const auto charted = loader.takeTerrainInputs();
     expect(charted && charted->size() == 1 && charted->front().charted && !regionalTerrainRaster(charted->front()),
-           "Available ENC coverage must suppress the unconstrained visual surface");
-    const auto warm = prepareCachedRelief(workers, cache, {}, {}, {}, {}, providers);
+           "The union of available ENC coverage must suppress a fully masked regional anchor");
+
+    auto exploration = view;
+    exploration.relief.mode = ReliefPresentation::exploration;
+    exploration.relief.showNautical = false;
+    loader.requestViewport(exploration, size, Activity::idle, true);
+    const auto unmasked = loader.takeTerrainInputs();
+    expect(unmasked && !unmasked->front().charted && regionalTerrainRaster(unmasked->front()),
+           "Exploration with nautical portrayal disabled must offer the underlying regional terrain");
+
+    auto wrapped = view;
+    wrapped.center.x += worldWidth;
+    loader.requestViewport(wrapped, size, Activity::idle, true);
+    loader.wait();
+    const auto wrappedCoverage = loader.takeTerrainInputs();
+    expect(wrappedCoverage && wrappedCoverage->front().charted,
+           "The same exact coverage must suppress terrain in an adjacent world copy");
+
+    const std::array withHole{coverageChart(outer, {
+        {outer.west, outer.south, middle.x - 32, outer.north},
+        {middle.x + 32, outer.south, outer.east, outer.north},
+        {middle.x - 32, outer.south, middle.x + 32, middle.y - 32},
+        {middle.x - 32, middle.y + 32, middle.x + 32, outer.north},
+    })};
+    loader.setCharts(withHole);
+    loader.requestViewport(view, size, Activity::idle, true);
+    loader.wait();
+    const auto uncovered = loader.takeTerrainInputs();
+    expect(uncovered && !uncovered->front().charted && regionalTerrainRaster(uncovered->front()),
+           "An ENC no-data hole inside the coverage tile bounds must retain the regional anchor");
+
+    const auto warm = prepareCachedRelief(workers, cache, {}, {}, {}, providers);
     expect(warm.total == 1 && warm.ready == 1 && warm.normalized == 1 && warm.skipped == 0,
            "Offline preparation did not persist the acquired heightfield");
-    const auto protectedArea = prepareCachedRelief(workers, cache, enc, {}, {}, {}, providers);
-    expect(protectedArea.total == 1 && protectedArea.skipped == 1 && protectedArea.ready == 0,
-           "Charted raw sources must be skipped during heightfield preparation");
     const auto corrupt = cache / "relief-v1" / reliefProviderCacheKey(source.provider) /
         std::to_string(id.zoom + 1) / std::to_string(id.x * 2) / (std::to_string(id.y * 2) + ".nc");
     fs::create_directories(corrupt.parent_path());
     std::ofstream(corrupt, std::ios::binary) << "invalid NetCDF";
-    const auto cached = prepareCachedRelief(workers, cache, {}, {}, {}, {}, providers);
+    const auto cached = prepareCachedRelief(workers, cache, {}, {}, {}, providers);
     expect(cached.total == 2 && cached.ready == 1 && cached.skipped == 0,
            "A valid ancestor must not hide corrupt raw files from offline preparation diagnostics");
 }
@@ -256,7 +330,8 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
         expect(sameRegionalTerrainRasters(inputs, annotated) && regionalTerrainGeneration(world, annotated) == key &&
                withTypes && *withTypes == *composed,
                "TID provenance must not change the normalized elevations");
-        const auto nonMetre = rasterFixture(world.id, fixture.path / "gebco-fathoms.nc", -3000, source, false, "fathom");
+        const auto nonMetre = rasterFixture(world.id, fixture.path / "gebco-fathoms.nc", -3000, source,
+                                           RasterFootprint::full, "fathom");
         expect(regionalTerrainRaster(nonMetre) && !composeRegionalTerrain(world, nonMetre),
                "GEBCO elevation with unexpected native units replaced the terrain fallback");
     } else {
@@ -284,8 +359,12 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
            regionalTerrainGeneration(world, replacement) != key, "Replaced input was used under its old identity");
 
     const auto incomplete = rasterFixture(world.id, fixture.path /
-        (source.provider == ReliefProvider::gebco ? "incomplete.nc" : "incomplete.tif"), -3000, source, true);
-    expect(!composeRegionalTerrain(world, incomplete), "A regional footprint with missing samples replaced its fallback");
+        (source.provider == ReliefProvider::gebco ? "incomplete.nc" : "incomplete.tif"), -3000, source,
+        RasterFootprint::west);
+    const auto partial = composeRegionalTerrain(world, incomplete);
+    expect(partial && partial->elevations[HeightTile::sampleIndex(8, 16)] == -3000 &&
+           partial->elevations[HeightTile::sampleIndex(24, 16)] == -1000 && partial->regionalElevations.empty(),
+           "Sparse terrain did not preserve its coarse fallback and non-joinable boundary");
     if (source.provider == ReliefProvider::ausBathyTopo) {
         const auto lower = rasterFixture(world.id, fixture.path / "lower-etopo.nc", -1600, {});
         auto ordered = replacement;
@@ -328,6 +407,80 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     expect(!composeRegionalTerrain(world, replacement, stop.get_token()), "Cancelled regional work published a tile");
 }
 
+void sparseRegionalSources(const FixtureDirectory& fixture) {
+    HeightTile world;
+    world.id = fixtureTile(-122.57, 37.81);
+    world.elevations.fill(-1000);
+    world.classification.fill(TerrainSurface::water);
+    world.provenance = {"GEBCO", "2026", "Approximate mean sea level", 29'000.0F};
+    const SourceFixture crm{ReliefProvider::noaaCrm};
+    constexpr auto west = HeightTile::sampleIndex(8, 16);
+    constexpr auto middle = HeightTile::sampleIndex(16, 16);
+    constexpr auto east = HeightTile::sampleIndex(24, 16);
+    constexpr auto edge = HeightTile::sampleIndex(1, 16);
+
+    const auto primary = rasterFixture(world.id, fixture.path / "crm-west.tif", -3200, crm, RasterFootprint::west);
+    auto mosaic = primary;
+    const auto adjacent = rasterFixture(world.id, fixture.path / "crm-east.tif", -3200, crm, RasterFootprint::east);
+    mosaic.rasters.push_back(adjacent.rasters.front());
+    const auto joined = composeRegionalTerrain(world, mosaic);
+    expect(joined && joined->elevations[west] == -3200 && joined->elevations[middle] == -3200 &&
+           joined->elevations[east] == -3200 && joined->elevations[edge] == -1000,
+           "Matching crops did not cover the full lattice while preserving the tile edge");
+
+    const auto different = rasterFixture(world.id, fixture.path / "crm-other-east.tif", -1900, crm,
+                                         RasterFootprint::east);
+    mosaic.rasters.back() = different.rasters.front();
+    const auto tapered = composeRegionalTerrain(world, mosaic);
+    expect(tapered && tapered->elevations[west] == -3200 && tapered->elevations[east] == -1900 &&
+           tapered->elevations[middle] > -1900,
+           "Disagreeing same-source crops were joined without a transition");
+
+    const auto compatible = rasterFixture(world.id, fixture.path / "sparse-base-etopo.tif", -1800, {});
+    mosaic.rasters.back() = compatible.rasters.front();
+    const auto refined = composeRegionalTerrain(world, mosaic);
+    expect(refined && refined->elevations[west] == -3200 && refined->elevations[east] == -1800 &&
+           refined->classification == world.classification &&
+           refined->provenance.source.find("NOAA Coastal Relief Models") != std::string::npos &&
+           refined->provenance.source.find("NOAA ETOPO") != std::string::npos &&
+           refined->provenance.datumStatus == TerrainDatumStatus::approximate,
+           "Sparse regional data did not refine a same-datum complete fallback");
+    RegionalTerrainStore store(fixture.path / "sparse-cache", {});
+    const auto cold = store.load(world, mosaic, {});
+    const auto warm = store.load(world, mosaic, {});
+    expect(cold.tile && cold.persisted && !cold.cached && warm.tile && warm.cached && *warm.tile == *refined,
+           "Sparse composed terrain changed after reopening the normalized tile");
+
+    const SourceFixture hawaii{ReliefProvider::noaaCrm, VerticalDatum::regional("NOAA:CRM:HAWAII_MSL"),
+                               "NOAA_CRM_HAWAII_MSL"};
+    const auto incompatible = rasterFixture(world.id, fixture.path / "sparse-other-datum.tif", -1900, hawaii,
+                                           RasterFootprint::east);
+    mosaic.rasters.back() = incompatible.rasters.front();
+    const auto separate = composeRegionalTerrain(world, mosaic);
+    expect(separate && separate->elevations[west] == -3200 && separate->elevations[east] == -1000 &&
+           separate->provenance.datum.ends_with("EGM2008"),
+           "An incompatible lower-priority sparse donor changed the mosaic datum");
+
+    const auto masked = rasterFixture(world.id, fixture.path / "crm-masked.tif", -3200, crm, RasterFootprint::masked);
+    const auto valid = composeRegionalTerrain(world, masked);
+    expect(valid && valid->elevations[west] < -1000 && valid->elevations[middle] == -1000 &&
+           valid->elevations[HeightTile::sampleIndex(28, 16)] == -1000,
+           "A no-data sample or an explicit invalid mask replaced valid worldwide terrain");
+
+    for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
+        for (int x = -1; x <= 7; ++x) {
+            const auto i = HeightTile::sampleIndex(x, y);
+            world.elevations[i] = 250;
+            world.classification[i] = TerrainSurface::land;
+        }
+    }
+    const auto coast = composeRegionalTerrain(world, primary);
+    expect(coast && coast->classification == world.classification && coast->elevations[west] == -1000 &&
+           coast->elevations[HeightTile::sampleIndex(7, 16)] == 250 &&
+           coast->elevations[HeightTile::sampleIndex(12, 16)] < -1000,
+           "Sparse merging moved the coastline or failed to refine water away from it");
+}
+
 void sharedNativeGebcoBorders(const FixtureDirectory& fixture) {
     const SourceFixture gebco{ReliefProvider::gebco, VerticalDatum::regional("GEBCO:2026_NOMINAL_MSL"),
                               "GEBCO 2026 nominal mean sea level"};
@@ -339,7 +492,7 @@ void sharedNativeGebcoBorders(const FixtureDirectory& fixture) {
         world.classification.fill(TerrainSurface::water);
         world.provenance = {"GEBCO", "2026", "Approximate mean sea level", 29'000.0F};
         const auto path = fixture.path / ("pattern-" + std::to_string(x) + "-" + std::to_string(y) + ".nc");
-        const auto inputs = rasterFixture(world.id, path, -3000, gebco, false, "m", true);
+        const auto inputs = rasterFixture(world.id, path, -3000, gebco, RasterFootprint::full, "m", true);
         const auto result = composeRegionalTerrain(world, inputs);
         expect(result && result->regionalElevations.size() == world.elevations.size(),
                "Verified overlapping native crops failed to normalize");
@@ -373,12 +526,13 @@ void copernicusRefinesOnlyGebcoLand(const FixtureDirectory& fixture) {
     world.elevations.fill(-700);
     world.classification.fill(TerrainSurface::water);
     world.provenance = {"GEBCO", "2026", "Approximate mean sea level", 29'000.0F};
-    const auto primary = rasterFixture(world.id, fixture.path / "coastal-gebco.nc", 200, gebco, false, "m", false, -200);
+    const auto primary = rasterFixture(world.id, fixture.path / "coastal-gebco.nc", 200, gebco,
+                                       RasterFootprint::full, "m", false, -200);
     const auto fine = rasterFixture(world.id, fixture.path / "copernicus-30.tif", 800, glo30);
     const auto coarse = rasterFixture(world.id, fixture.path / "copernicus-90.tif", 600, glo90);
     const auto noLand = rasterFixture(world.id, fixture.path / "copernicus-empty.tif", 0, glo30);
     const auto unreadable = rasterFixture(world.id, fixture.path / "copernicus-unsupported-unit.tif", 800, glo30,
-                                          false, "fixture-unknown-unit");
+                                          RasterFootprint::full, "fixture-unknown-unit");
     expect(!regionalTerrainRaster(fine) && !composeRegionalTerrain(world, fine) &&
            !regionalTerrainGeneration(world, fine), "Copernicus alone changed the worldwide surface");
 
@@ -446,6 +600,16 @@ void copernicusRefinesOnlyGebcoLand(const FixtureDirectory& fixture) {
     const auto preferredEtopo = composeRegionalTerrain(world, alternate);
     expect(preferredEtopo && *preferredEtopo == *noRefinement,
            "Copernicus caused GEBCO to replace the selected regional donor");
+
+    world.elevations.fill(200);
+    world.classification.fill(TerrainSurface::land);
+    auto flat = rasterFixture(world.id, fixture.path / "flat-gebco.nc", 200, gebco);
+    expect(!composeRegionalTerrain(world, flat), "An unchanged GEBCO donor replaced the worldwide tile");
+    flat.rasters.push_back(fine.rasters.front());
+    const auto fromFlat = composeRegionalTerrain(world, flat);
+    expect(fromFlat && fromFlat->elevations[interior] == 800 &&
+           fromFlat->landRefinement == TerrainLandRefinement::copernicus30,
+           "Matching worldwide and native GEBCO elevations blocked Copernicus refinement");
 }
 
 } // namespace
@@ -475,6 +639,7 @@ int main() {
             "NOAA_CRM_PUERTO_RICO_MSL", fixtureTile(-66.05, 18.52),
         });
         sharedNativeGebcoBorders(fixture);
+        sparseRegionalSources(fixture);
         copernicusRefinesOnlyGebcoLand(fixture);
         testOfflineAcquisitionAndPreparation(fixture);
         std::cout << "Regional heightfield generations, fallback, and exact anchor edges passed\n";

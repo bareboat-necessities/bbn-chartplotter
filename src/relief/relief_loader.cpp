@@ -3,7 +3,7 @@
 */
 
 #include "relief/relief_loader.hpp"
-#include "charts/dataset_generation.hpp"
+#include "charts/chart_plan.hpp"
 #include "core/navigation.hpp"
 #include "downloader/downloads.hpp"
 #include "relief/auxiliary_relief.hpp"
@@ -42,6 +42,7 @@
 #include <numbers>
 #include <cpl_json.h>
 #include <gdal_priv.h>
+#include <geos_c.h>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -1418,6 +1419,82 @@ void downloadReliefRasters(Bounds area, const fs::path& cache, bool offline, con
     downloadReliefRequests(requests, cache, offline, resources, progress, stop, download, metadata, providers);
 }
 
+namespace {
+
+struct ReliefCoverageTile {
+    const Tile* tile;
+    double shift;
+
+    bool operator==(const ReliefCoverageTile&) const = default;
+};
+
+bool coveredByCharts(Bounds target, std::span<const ReliefCoverageTile> coverage, std::stop_token stop) {
+    Bounds available;
+    for (const auto& [tile, shift] : coverage) {
+        if (stop.stop_requested()) return false;
+        const Bounds shifted{tile->bounds.west + shift, tile->bounds.south,
+                             tile->bounds.east + shift, tile->bounds.north};
+        if (shifted.intersects(target)) available.merge(shifted);
+    }
+    if (!available.contains(target)) return false;
+    // Stop when proving complete coverage would be expensive. The renderer
+    // still masks regional detail with the exact chart fills in that case.
+    constexpr std::size_t triangleLimit = 128;
+    constexpr std::size_t scanLimit = 4096;
+    std::size_t scanned{};
+    const auto center = target.center();
+    const Bounds local{target.west - center.x, target.south - center.y,
+                       target.east - center.x, target.north - center.y};
+    const std::unique_ptr<GEOSContextHandle_HS, decltype(&GEOS_finish_r)> context(GEOS_init_r(), GEOS_finish_r);
+    if (!context) return false;
+    const auto ctx = context.get();
+    const auto destroy = [ctx](GEOSGeometry* geometry) { GEOSGeom_destroy_r(ctx, geometry); };
+    using Geometry = std::unique_ptr<GEOSGeometry, decltype(destroy)>;
+    std::vector<Geometry> triangles;
+
+    for (const auto& [tile, shift] : coverage) {
+        if (!tile->bounds.intersects({target.west - shift, target.south, target.east - shift, target.north})) {
+            continue;
+        }
+        const Point offset{tile->origin.x + shift - center.x, tile->origin.y - center.y};
+        for (std::size_t i = 0; i + 2 < tile->vertices.size(); i += 3) {
+            if (++scanned > scanLimit) return false;
+            const auto& a = tile->vertices[i];
+            const auto& b = tile->vertices[i + 1];
+            const auto& c = tile->vertices[i + 2];
+            const Bounds box{offset.x + std::min({a.x, b.x, c.x}), offset.y + std::min({a.y, b.y, c.y}),
+                             offset.x + std::max({a.x, b.x, c.x}), offset.y + std::max({a.y, b.y, c.y})};
+            if (box.west >= local.east || box.east <= local.west ||
+                box.south >= local.north || box.north <= local.south) continue;
+            if (triangles.size() == triangleLimit) return false;
+            const std::array coords{offset.x + a.x, offset.y + a.y, offset.x + b.x, offset.y + b.y,
+                                    offset.x + c.x, offset.y + c.y, offset.x + a.x, offset.y + a.y};
+            auto* sequence = GEOSCoordSeq_copyFromBuffer_r(ctx, coords.data(), 4, 0, 0);
+            if (!sequence) return false;
+            auto* ring = GEOSGeom_createLinearRing_r(ctx, sequence);
+            if (!ring) return false;
+            Geometry triangle(GEOSGeom_createPolygon_r(ctx, ring, nullptr, 0), destroy);
+            if (!triangle) return false;
+            triangles.push_back(std::move(triangle));
+        }
+    }
+    if (triangles.empty()) return false;
+    const Geometry region(GEOSGeom_createRectangle_r(ctx, local.west, local.south, local.east, local.north), destroy);
+    if (!region) return false;
+    if (triangles.size() == 1) return GEOSCovers_r(ctx, triangles.front().get(), region.get()) == 1;
+
+    std::vector<GEOSGeometry*> parts;
+    parts.reserve(triangles.size());
+    for (auto& triangle : triangles) parts.push_back(triangle.release());
+    const Geometry collection(GEOSGeom_createCollection_r(ctx, GEOS_MULTIPOLYGON, parts.data(),
+        static_cast<unsigned int>(parts.size())), destroy);
+    if (!collection) return false;
+    const Geometry united(GEOSUnaryUnion_r(ctx, collection.get()), destroy);
+    return united && GEOSCovers_r(ctx, united.get(), region.get()) == 1;
+}
+
+} // namespace
+
 class ReliefLoader::Impl {
 public:
     Impl(WorkerPool& preparation, fs::path cache, bool offline, bool viewportOnly, unsigned prefetchNm,
@@ -1441,13 +1518,32 @@ public:
 
     ~Impl() { cancel(); }
 
-    bool request(View view, Point size, Activity charts, bool enabled, std::span<const EncReliefCell> cells,
-                 std::optional<std::uint64_t> generation,
+    void setCharts(std::span<const std::shared_ptr<const Chart>> charts) {
+        if (std::ranges::equal(chartOwners_, charts)) return;
+        const std::lock_guard lock(mutex_);
+        cancelCoverageProof();
+        chartOwners_.assign(charts.begin(), charts.end());
+        coverageCharts_.clear();
+        coverageCharts_.reserve(charts.size());
+        for (const auto& chart : chartOwners_) {
+            if (!chart || chart->rasterPage) continue;
+            ChartTiles coverage{chart.get(), {}};
+            for (const auto& tile : chart->tiles) {
+                if (tile.layer == ChartLayer::coverage && tile.bounds.valid() && !tile.vertices.empty()) {
+                    coverage.tiles.push_back(&tile);
+                }
+            }
+            if (!coverage.tiles.empty()) coverageCharts_.push_back(std::move(coverage));
+        }
+        ++chartRevision_;
+    }
+
+    bool request(View view, Point size, Activity charts, bool enabled,
                  std::optional<std::span<const ReliefTile>> exactTiles = {}) {
-        const ViewRequest request{view, size, charts, enabled, cells.data(), cells.size(), generation};
+        const ViewRequest request{view, size, charts, enabled, chartRevision_};
         {
             const std::lock_guard lock(mutex_);
-            if (cancelled_ || (!exactTiles && (generation || cells.empty()) && lastRequest_ == request)) return false;
+            if (cancelled_ || (!exactTiles && lastRequest_ == request)) return false;
         }
         auto selection = exactTiles ? ReliefSelection{{exactTiles->begin(), exactTiles->end()}, {}} :
             enabled ? selectReliefTiles(view, size, prefetchNm_) : ReliefSelection{};
@@ -1455,11 +1551,23 @@ public:
         ids.insert(ids.end(), selection.nearby.begin(), selection.nearby.end());
         std::ranges::sort(selection.visible);
 
+        std::vector<ReliefCoverageTile> coverage;
+        if (!ids.empty() && !coverageCharts_.empty() && !reliefIsPlanar(view.relief.mode) &&
+            protectsNauticalCoverage(view)) {
+            const ViewFootprint footprint(view, size, chartSymbolMarginPixels);
+            std::vector<const ChartTiles*> active;
+            active.reserve(coverageCharts_.size());
+            for (const auto& chart : coverageCharts_) active.push_back(&chart);
+            forEachVisibleTile(active, footprint, [&](std::size_t, const chart::Tile& tile, double shift) {
+                coverage.push_back({&tile, shift});
+            });
+        }
+
         const std::lock_guard lock(mutex_);
         if (cancelled_) return false;
         const bool visibleChanged = visible_ != selection.visible;
-        const bool chartSourcesChanged = !lastRequest_ || request.generation != lastRequest_->generation ||
-            request.cells != lastRequest_->cells || request.count != lastRequest_->count || !generation;
+        const bool chartSourcesChanged = !lastRequest_ || request.chartRevision != lastRequest_->chartRevision ||
+            visibleCoverage_ != coverage;
         charts_ = charts;
         shown_ = enabled && usesRelief(view);
         if (ids != ids_ || visibleChanged) {
@@ -1488,15 +1596,13 @@ public:
             ordered_ = std::move(ordered);
             terrainInputsDirty_ = true;
         }
-        if (visibleChanged || chartSourcesChanged) {
+        if (chartSourcesChanged) {
             for (const auto& tile : ordered_) {
-                const bool charted = std::ranges::any_of(cells, [&](const auto& cell) {
-                    return cell.bounds.valid() && intersects(cell.bounds, tile->id);
-                });
-                if (tile->charted != charted) terrainInputsDirty_ = true;
-                tile->charted = charted;
+                if (std::exchange(tile->charted, false)) terrainInputsDirty_ = true;
             }
+            visibleCoverage_ = std::move(coverage);
         }
+        if (visibleChanged || chartSourcesChanged) requestCoverageProof(view.center.x);
         lastRequest_ = request;
         for (const auto& tile : ordered_) {
             if (!mayProbe(*tile)) stopDownloads(*tile);
@@ -1508,8 +1614,8 @@ public:
         return visibleChanged;
     }
 
-    void requestCachedTiles(std::span<const ReliefTile> tiles, std::span<const EncReliefCell> cells) {
-        request({}, {1, 1}, Activity::idle, true, cells, {}, tiles);
+    void requestCachedTiles(std::span<const ReliefTile> tiles) {
+        request({}, {1, 1}, Activity::idle, true, tiles);
     }
 
     std::optional<ReliefUpdate> take() {
@@ -1519,6 +1625,7 @@ public:
 
     std::shared_ptr<const RegionalReliefCoverage> takeTerrainInputs() {
         const std::lock_guard lock(mutex_);
+        applyCoverageProof();
         if (cancelled_ || !std::exchange(terrainInputsDirty_, false)) return {};
         auto coverage = std::make_shared<RegionalReliefCoverage>();
         coverage->reserve(ordered_.size());
@@ -1540,6 +1647,13 @@ public:
     void wait() {
         std::unique_lock lock(mutex_);
         changed_.wait(lock, [&] { return cancelled_ || ready(); });
+        if (!cancelled_ && coverageResult_.valid()) {
+            const auto result = coverageResult_;
+            lock.unlock();
+            result.wait();
+            lock.lock();
+            applyCoverageProof();
+        }
         if (cancelled_ || !prewarmHeightfields_ || cacheOnly_) return;
         const auto visible = visible_;
         lock.unlock();
@@ -1573,12 +1687,68 @@ public:
         const std::lock_guard lock(mutex_);
         if (std::exchange(cancelled_, true)) return;
         prewarmStop_.request_stop();
+        cancelCoverageProof();
         for (const auto& tile : ordered_) stopDownloads(*tile);
         for (auto& worker : downloaders_) worker.request_stop();
         changed_.notify_all();
     }
 
 private:
+    void requestCoverageProof(double viewX) {
+        cancelCoverageProof();
+        if (visible_.empty() || visibleCoverage_.empty()) return;
+
+        coverageStop_ = {};
+        const auto stop = coverageStop_.get_token();
+        const auto answer = std::make_shared<std::promise<std::vector<ReliefTile>>>();
+        coverageJob_ = preparation_.tryPostTracked(Priority::shownRelief,
+            [owners = chartOwners_, coverage = visibleCoverage_, tiles = visible_, viewX, stop, answer,
+             wake = wake_, wakeGate = coverageWakeGate_] {
+                // The owners retain the immutable tiles across deactivation.
+                (void)owners;
+                std::vector<ReliefTile> covered;
+                try {
+                    for (const auto id : tiles) {
+                        if (stop.stop_requested()) break;
+                        auto target = reliefTileBounds(id);
+                        const auto shift = std::round((viewX - target.center().x) / worldWidth) * worldWidth;
+                        target.west += shift;
+                        target.east += shift;
+                        if (coveredByCharts(target, coverage, stop)) covered.push_back(id);
+                    }
+                } catch (const std::bad_alloc&) {
+                    covered.clear();
+                }
+                answer->set_value(std::move(covered));
+                const std::lock_guard lock(*wakeGate);
+                if (wake && !stop.stop_requested()) wake();
+            });
+        if (coverageJob_) coverageResult_ = answer->get_future().share();
+    }
+
+    void applyCoverageProof() {
+        if (!coverageResult_.valid() || coverageResult_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            return;
+        }
+        const auto& covered = coverageResult_.get();
+        for (const auto id : covered) {
+            if (auto found = tiles_.find(id); found != tiles_.end() && !std::exchange(found->second->charted, true)) {
+                terrainInputsDirty_ = true;
+            }
+        }
+        coverageResult_ = {};
+        coverageJob_.reset();
+    }
+
+    void cancelCoverageProof() {
+        {
+            const std::lock_guard lock(*coverageWakeGate_);
+            coverageStop_.request_stop();
+        }
+        if (const auto job = std::exchange(coverageJob_, std::nullopt)) preparation_.cancelQueued(*job);
+        coverageResult_ = {};
+    }
+
     enum class Phase { unchecked, checking, missing, loading, done };
 
     struct ViewRequest {
@@ -1586,9 +1756,7 @@ private:
         Point size;
         Activity charts;
         bool enabled;
-        const EncReliefCell* cells;
-        std::size_t count;
-        std::optional<std::uint64_t> generation;
+        std::uint64_t chartRevision;
 
         bool operator==(const ViewRequest&) const = default;
     };
@@ -1632,7 +1800,6 @@ private:
     Prepared prepareInput(const RegionalReliefInputs& input, std::stop_token stop) {
         if (stop.stop_requested()) return {false, false, "cancelled"};
         if (input.rasters.empty()) return {false, false, "no readable cached source"};
-        if (input.charted) return {false, true, "covered by nautical chart portrayal"};
         if (!regionalTerrainRaster(input)) return {false, true, "no eligible regional heightfield input"};
         try {
             const TerrainTileId id{input.tile.zoom, input.tile.x, input.tile.y};
@@ -1646,13 +1813,6 @@ private:
         } catch (const std::exception& error) {
             return {false, false, error.what()};
         }
-    }
-
-    static bool intersects(Bounds chart, ReliefTile id) {
-        const auto tile = reliefTileBounds(id);
-        const double shift = std::round((tile.center().x - chart.center().x) / worldWidth) * worldWidth;
-        return chart.west + shift < tile.east && chart.east + shift > tile.west &&
-            chart.south < tile.north && chart.north > tile.south;
     }
 
     bool active(const Tile& tile) const {
@@ -2041,6 +2201,14 @@ private:
     Activity charts_{Activity::visible};
     bool shown_{};
     bool cancelled_{};
+    std::uint64_t chartRevision_{};
+    std::vector<std::shared_ptr<const Chart>> chartOwners_;
+    std::vector<ChartTiles> coverageCharts_;
+    std::vector<ReliefCoverageTile> visibleCoverage_;
+    std::stop_source coverageStop_;
+    std::shared_ptr<std::mutex> coverageWakeGate_{std::make_shared<std::mutex>()};
+    std::optional<Scheduler::JobId> coverageJob_;
+    std::shared_future<std::vector<ReliefTile>> coverageResult_;
     std::optional<ViewRequest> lastRequest_;
     std::vector<ReliefTile> ids_, visible_;
     std::map<ReliefTile, std::shared_ptr<Tile>> tiles_;
@@ -2052,45 +2220,6 @@ private:
     std::array<std::jthread, sources.size()> downloaders_;
 };
 
-bool EncReliefSources::add(const Chart& chart) {
-    if (chart.rasterPage || (chart.encSource.path.empty() && !chart.generation)) return false;
-    EncReliefCell cell{chart.name, chart.bounds, chart.encSource, chart.compilationScale, chart.usageBand,
-                       chart.generation};
-    const auto key = [](const EncReliefCell& entry) {
-        const auto origin = entry.generation ? std::string_view(entry.generation->version().source) :
-                                               std::string_view(entry.source.path.native());
-        const auto member = entry.generation ? std::string_view(entry.generation->version().member) : std::string_view{};
-        const auto index = entry.generation ? std::nullopt : entry.source.archiveIndex;
-        return std::tuple{std::string_view(entry.name), origin, member, index};
-    };
-    const auto position = std::ranges::lower_bound(cells_, key(cell), {}, key);
-    if (position != cells_.end() && key(*position) == key(cell)) {
-        auto& existing = *position;
-        const bool sameGeneration = existing.generation && cell.generation
-            ? existing.generation->version() == cell.generation->version() : existing.generation == cell.generation;
-        if (sameGeneration && existing.source == cell.source && existing.compilationScale == cell.compilationScale &&
-            existing.usageBand == cell.usageBand && existing.bounds == cell.bounds) {
-            return false;
-        }
-        existing = std::move(cell);
-    } else {
-        cells_.insert(position, std::move(cell));
-    }
-    ++generation_;
-    return true;
-}
-
-void EncReliefSources::assign(std::span<const Chart* const> charts) {
-    EncReliefSources current;
-    for (const auto* chart : charts) {
-        if (chart) current.add(*chart);
-    }
-    if (cells_ != current.cells_) {
-        cells_ = std::move(current.cells_);
-        ++generation_;
-    }
-}
-
 ReliefLoader::ReliefLoader(WorkerPool& preparation, fs::path cacheDirectory,
                            bool offline, bool viewportOnly, unsigned prefetchNm,
                            std::function<void()> wake, ReliefRasterSource rasters,
@@ -2100,14 +2229,10 @@ ReliefLoader::ReliefLoader(WorkerPool& preparation, fs::path cacheDirectory,
 
 ReliefLoader::~ReliefLoader() = default;
 
-bool ReliefLoader::requestViewport(View view, Point logicalSize, Activity charts, bool enabled,
-                                   std::span<const EncReliefCell> encCells) {
-    return impl_->request(view, logicalSize, charts, enabled, encCells, std::nullopt);
-}
+void ReliefLoader::setCharts(std::span<const std::shared_ptr<const Chart>> charts) { impl_->setCharts(charts); }
 
-bool ReliefLoader::requestViewport(View view, Point logicalSize, Activity charts, bool enabled,
-                                   const EncReliefSources& encSources) {
-    return impl_->request(view, logicalSize, charts, enabled, encSources.cells(), encSources.generation());
+bool ReliefLoader::requestViewport(View view, Point logicalSize, Activity charts, bool enabled) {
+    return impl_->request(view, logicalSize, charts, enabled);
 }
 
 std::optional<ReliefUpdate> ReliefLoader::take() { return impl_->take(); }
@@ -2116,7 +2241,7 @@ void ReliefLoader::wait() { impl_->wait(); }
 void ReliefLoader::cancel() { impl_->cancel(); }
 
 ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const fs::path& cache,
-    std::span<const EncReliefCell> cells, std::shared_ptr<ResourceManager> resources,
+    std::shared_ptr<ResourceManager> resources,
     const ReliefDownloadProgress& progress, std::stop_token stop, ReliefProviderSelection providers) {
     // By default prepare every installed raw provider. An explicit subset
     // limits both inventory discovery and normalization to those sources.
@@ -2135,7 +2260,7 @@ ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const fs::p
     ReliefPreparationResult outcome{.total = tiles.size()};
     for (std::size_t first = 0; first < tiles.size();) {
         const auto batch = std::span(tiles).subspan(first, std::min(batchSize, tiles.size() - first));
-        loader.requestCachedTiles(batch, cells);
+        loader.requestCachedTiles(batch);
         loader.wait();
         checkStop();
         const auto results = loader.prepare(batch);

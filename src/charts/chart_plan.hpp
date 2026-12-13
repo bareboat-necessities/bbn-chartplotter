@@ -13,8 +13,8 @@
 //   resident  Decoded charts kept in memory for reuse (ResidentChartCache).
 //             Residency never makes a chart visible.
 //   on disk   Downloaded archives and prepared meshes, reused across sessions.
-//   relief    ENC sources available to relief, independent of all of the
-//             above (EncReliefSources in relief/relief_loader.hpp).
+//   relief    Regional terrain remains available wherever the active chart
+//             coverage fills leave gaps.
 
 #include "core/chart.hpp"
 #include "core/navigation.hpp"

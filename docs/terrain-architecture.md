@@ -113,22 +113,27 @@ chart registration, coverage diagnostics, and cancellation. The
 host supplies the shared worker pool, resource manager, data policy, and a
 wake callback. Call `update` from the canvas thread and pass the resulting
 height tiles to the renderer. The application supplies charts independently.
-The worker pool must outlive the canvas. Calling `cancel` ends streaming for
-that canvas. `prepareWorldTerrain` prewarms the same normalized store for a
+Pass shared references to the active chart set with `setCharts`. The worker
+pool must outlive the canvas. Calling `cancel` ends streaming for that canvas. `prepareWorldTerrain` prewarms the same normalized store for a
 headless view.
 
-Chart-free GEBCO, ETOPO, AusBathyTopo and NOAA coastal relief crops with complete
-interior coverage can refine the worldwide surface at explicit quadtree
-anchors. When the preferred crop cannot cover an anchor, the normalizer
-tries the other available crops in priority order. The persistent key tracks
-the ordered source identities.
-A transition preserves the worldwide edge, its halo and the first interior
-samples used to compute edge normals where each crop meets fallback coverage.
-The blend carries approximate visual provenance. The currently
-presented fallback remains usable while a regional tile decodes or uploads.
-Offline `--prepare-cached-relief` and `--prepare-relief --view` reuse the viewer's
-regional normalizer and store. A warm run opens the persisted heightfields by
-their source generation.
+Compatible GEBCO, ETOPO, AusBathyTopo and NOAA coastal relief crops can refine
+terrain where exact active ENC coverage leaves gaps. A worker can skip a
+regional tile when the active chart coverage triangles fully cover it. When
+coverage is partial or cannot be established, the tile remains eligible and
+the renderer protects the actual ENC fills. A covered child leaves a resident
+regional parent available to uncovered siblings.
+
+The normalizer can use complementary crops of the same product and datum when
+sampled overlaps agree. Sparse detail fades into the fallback near no-data and
+land-water boundaries. It preserves edge samples and their normal halos. The
+result carries approximate visual provenance. The currently presented fallback
+remains usable while a regional tile decodes or uploads. The persistent key
+tracks the ordered source identities.
+
+Offline `--prepare-cached-relief` and `--prepare-relief --view` use the same
+normalizer and store independently of the installed ENC extent. A warm run
+opens the persisted heightfields by their source generation.
 The GEBCO path keeps its native NetCDF grid registration. It uses pointwise
 bilinear samples so independently warped crops agree on the shared lattice.
 Each cached GEBCO heightfield holds those signed samples alongside its

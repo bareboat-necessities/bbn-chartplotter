@@ -22,7 +22,6 @@
 #include "raster/brazil_chart_import.hpp"
 #include "raster/raster_generation.hpp"
 #include "raster/raster_tile_cache.hpp"
-#include "relief/relief_loader.hpp"
 #include "scheduler/job_window.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/cache_file.hpp"
@@ -2080,131 +2079,6 @@ std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSourc
 
 fs::path remoteChartArchive(const ChartSources& sources, const std::string& id) {
     return remoteArchive(sources, id);
-}
-
-std::vector<EncReliefCell> cachedEncReliefCells(const ChartSources& sources, std::stop_token stop) {
-    const auto cache = fs::weakly_canonical(fs::absolute(sources.cacheDirectory));
-    const auto cached = discoverCachedEncSources(cache, sources.enableNoaa, sources.providers,
-        sources.providerCatalogue, stop, sources.resources.get());
-    const auto report = [](std::string_view source, std::string_view failure) {
-        std::clog << "ENC relief source " << source << " could not be read. " << failure << '\n';
-    };
-    for (const auto& error : cached.errors) report("discovery", error);
-
-    std::map<std::string, EncReliefCell, std::less<>> cells;
-    const auto add = [&](const std::string& id, const ChartInventoryCell& cell, EncSource input,
-                         std::shared_ptr<const DatasetGeneration> generation = {}) {
-        const auto bounds = ChartInventory{.cells = {cell}, .errors = {}, .deferred = {}}.projectedBounds();
-        const auto band = cell.provider != ChartProvider::noaa && cell.provider != ChartProvider::local
-            ? chartBandForScale(cell.compilationScale) : cell.usageBand;
-        if (bounds.valid()) cells.try_emplace(id, EncReliefCell{cell.cell, bounds, std::move(input),
-            cell.compilationScale, band, std::move(generation)});
-    };
-    const auto inventoryPath = cache / "chart-inventory.sqlite";
-    if (fs::is_regular_file(inventoryPath)) {
-        fs::path featureDatabase;
-#ifdef BBN_HAS_FEATURE_DATABASE
-        std::optional<FeatureStore> featureStore;
-        const auto requested = sources.featureDatabase.empty() ? cache / "features.sqlite" : sources.featureDatabase;
-        if (fs::is_regular_file(requested)) {
-            try {
-                featureDatabase = fs::canonical(requested);
-                featureStore.emplace(featureDatabase, FeatureStore::Mode::readOnly,
-                                     FeatureStore::Options{.resources = sources.resources});
-            } catch (const std::exception& error) {
-                report(requested.string(), error.what());
-            }
-        }
-#endif
-        const InventoryStore inventory(inventoryPath);
-        for (const auto& revision : inventory.candidates("installed", {-180, -90, 180, 90})) {
-            checkStop(stop);
-            auto cell = revision.cell;
-            const auto provider = cell.provider;
-            const bool enabled = provider == ChartProvider::noaa ? sources.enableNoaa :
-                provider == ChartProvider::local || std::ranges::find(sources.providers, provider) != sources.providers.end();
-            if (!enabled || isRasterProvider(provider) || revision.status == InventoryStatus::withdrawn ||
-                revision.generationManifest.empty()) continue;
-            try {
-                const DatasetVersionRef version{cell.source.string(), cell.member, cell.fingerprint};
-                bool indexed = false;
-#ifdef BBN_HAS_FEATURE_DATABASE
-                if (featureStore) {
-                    const auto metadata = featureStore->metadata(version);
-                    indexed = metadata && metadata->recordCount && metadata->metadata.cell == cell.cell;
-                    if (indexed && !cell.compilationScale) cell.compilationScale = metadata->metadata.compilationScale;
-                }
-#endif
-                const auto generation = std::make_shared<DatasetGeneration>(cache, version,
-                    indexed ? featureDatabase : fs::path{}, stop);
-                const auto manifest = readGenerationManifest(cache, revision);
-                if (!indexed && !fs::is_regular_file(manifest.source)) {
-                    throw std::runtime_error("Installed ENC source is missing");
-                }
-                add(revision.identity, cell, {manifest.source, cell.archiveIndex, cell.fingerprint,
-                    updateNumber(cell.update)}, generation);
-            } catch (const std::exception& error) {
-                checkStop(stop);
-                report(revision.identity, error.what());
-            }
-        }
-    }
-
-    std::map<std::pair<fs::path, std::string>, std::string> rawIds;
-    std::set<fs::path> rawPaths;
-    for (const auto& [id, archive] : cached.archives) {
-        checkStop(stop);
-        if (cells.contains(id) || archive.extension() != ".zip") continue;
-        const auto provider = cached.providerCatalogue->find(id);
-        // A current catalogue with both coverage and scale provides a candidate
-        // footprint. Without a scale, probe the ENC so overlapping charts rank correctly.
-        try {
-            if (provider != cached.providerCatalogue->end() && provider->second.compilationScale &&
-                !provider->second.coverage.empty() &&
-                advertisedPackageVersion(archive, provider->second)) {
-                const auto cell = provider->second.inventoryCell(cache);
-                const auto fingerprint = encSourcesFingerprint({archive}, stop, {}, cache);
-                add(id, cell, {archive, {}, fingerprint, updateNumber(cell.update)});
-                if (cells.contains(id)) continue;
-            }
-            const auto path = fs::canonical(archive);
-            rawPaths.insert(path);
-            const auto name = provider == cached.providerCatalogue->end() ? id : provider->second.cell;
-            rawIds.try_emplace(std::pair{path, name}, id);
-        } catch (const std::exception& error) {
-            checkStop(stop);
-            report(id, error.what());
-        }
-    }
-    if (!rawPaths.empty()) {
-        const std::vector inputs(rawPaths.begin(), rawPaths.end());
-        auto inventory = discoverLocalChartInventory(inputs, cache, stop, sources.resources.get());
-        const auto deferred = inventory.deferred.size();
-        for (std::size_t attempt = 0; attempt < deferred && !inventory.deferred.empty(); ++attempt) {
-            retryLocalChartInventory(inventory, cache, stop, sources.resources.get());
-        }
-        for (const auto& error : inventory.errors) report("metadata", error);
-        for (const auto& cell : inventory.deferred) report(cell.source.string(), "Metadata memory budget unavailable");
-        for (auto& cell : inventory.cells) {
-            checkStop(stop);
-            cell.cell = fs::path(cell.member).stem().string();
-            const auto id = rawIds.find({cell.source, cell.cell});
-            if (id == rawIds.end()) continue;
-            auto expectedUpdate = updateNumber(cell.update);
-            if (const auto provider = cached.providerCatalogue->find(id->second);
-                provider != cached.providerCatalogue->end()) {
-                cell.provider = provider->second.provider;
-                if (advertisedPackageVersion(cell.source, provider->second)) {
-                    if (const auto advertised = updateNumber(provider->second.update)) expectedUpdate = advertised;
-                }
-            }
-            add(id->second, cell, {cell.source, cell.archiveIndex, cell.fingerprint, expectedUpdate});
-        }
-    }
-    std::vector<EncReliefCell> result;
-    result.reserve(cells.size());
-    for (auto& [id, cell] : cells) result.push_back(std::move(cell));
-    return result;
 }
 
 void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude, ChartArea bounds, double radiusNm,

@@ -31,6 +31,10 @@ inline constexpr double chartSymbolMarginPixels = 96.0;
     return mode == ReliefPresentation::standard || mode == ReliefPresentation::shaded;
 }
 
+[[nodiscard]] constexpr bool protectsNauticalCoverage(View view) {
+    return view.relief.mode != ReliefPresentation::exploration || view.relief.showNautical;
+}
+
 // A screen size whose flat footprint holds all that can appear on screen.
 // Relief can lift terrain from beyond each vertical edge into view, up to the
 // renderer's maximum elevation displacement.

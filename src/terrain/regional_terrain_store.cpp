@@ -4,9 +4,11 @@
 
 #include "terrain/regional_terrain_store.hpp"
 
+#include "relief/relief_loader.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/regional_terrain.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <utility>
 
@@ -46,7 +48,11 @@ RegionalTerrainTile RegionalTerrainStore::load(const HeightTile& base, const Reg
     std::optional<ResourceReservation> work;
     if (resources_) {
         constexpr auto samples = HeightTile::side * HeightTile::side;
-        work = resources_->tryReserve(ResourceKind::elevation, 512 * 1024 + samples * 152);
+        const auto donors = std::ranges::count_if(inputs.rasters, [](const auto& input) {
+            return regionalTerrainProvider(input.raster) == input.provider;
+        });
+        const auto donorBytes = static_cast<std::size_t>(donors) * samples * sizeof(float);
+        work = resources_->tryReserve(ResourceKind::elevation, 512 * 1024 + samples * 152 + donorBytes);
         if (!work) throw ResourcePressure("Regional heightfield working memory");
     }
     auto tile = composeRegionalTerrain(base, inputs, stop);

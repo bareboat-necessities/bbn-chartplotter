@@ -20,10 +20,9 @@ namespace {
 
 TerrainTileId terrainId(ReliefTile id) { return {id.zoom, id.x, id.y}; }
 
-bool overlappingAnchors(TerrainTileId a, TerrainTileId b) {
-    if (a.zoom > b.zoom) std::swap(a, b);
-    const auto difference = b.zoom - a.zoom;
-    return a.x == (b.x >> difference) && a.y == (b.y >> difference);
+bool containsAnchor(TerrainTileId parent, TerrainTileId child) {
+    const auto difference = child.zoom - parent.zoom;
+    return difference >= 0 && parent.x == (child.x >> difference) && parent.y == (child.y >> difference);
 }
 
 class CanvasTerrainSource {
@@ -41,14 +40,16 @@ public:
             if (!validTerrainTileId(id) || id.zoom == 0) continue;
             if (!regionalTerrainRaster(input)) {
                 std::erase_if(entries_, [&](const auto& entry) {
-                    if (entry.first != id && (!input.charted || !overlappingAnchors(entry.first, id))) return false;
+                    if (entry.first != id && (!input.charted || !containsAnchor(id, entry.first))) return false;
                     changed.push_back(entry.first);
                     return true;
                 });
                 continue;
             }
             std::erase_if(entries_, [&](const auto& entry) {
-                if (entry.first == id || !overlappingAnchors(entry.first, id)) return false;
+                if (entry.first == id || (!containsAnchor(id, entry.first) && !containsAnchor(entry.first, id))) {
+                    return false;
+                }
                 changed.push_back(entry.first);
                 return true;
             });
@@ -171,7 +172,10 @@ public:
         }
     }
 
-    void setCharts(std::span<const Chart* const> charts) { enc_.assign(charts); }
+    void setCharts(std::span<const std::shared_ptr<const Chart>> charts) {
+        charts_.assign(charts.begin(), charts.end());
+        if (regional_) regional_->setCharts(charts_);
+    }
 
     TerrainCanvasFrame update(View view, Point size, Activity charts, bool active, bool approaching, bool regional) {
         TerrainCanvasFrame frame;
@@ -180,8 +184,9 @@ public:
             regional_ = std::make_unique<ReliefLoader>(preparation_, options_.cacheDirectory, options_.offline,
                 options_.viewportOnly, options_.prefetchNm, options_.wake,
                 ReliefRasterSource{.providers = options_.providers}, options_.resources);
+            regional_->setCharts(charts_);
         }
-        if (regional_ && regional_->requestViewport(view, size, charts, detailEnabled, enc_)) regionalReady_ = false;
+        if (regional_ && regional_->requestViewport(view, size, charts, detailEnabled)) regionalReady_ = false;
         if (regional_) {
             const auto inputs = regional_->takeTerrainInputs();
             const auto changed = inputs ? source_->update(*inputs) : std::vector<TerrainTileId>{};
@@ -216,7 +221,7 @@ private:
     TerrainCanvasOptions options_;
     std::shared_ptr<CanvasTerrainSource> source_;
     std::unique_ptr<TerrainEngine> engine_;
-    EncReliefSources enc_;
+    std::vector<std::shared_ptr<const Chart>> charts_;
     std::unique_ptr<ReliefLoader> regional_;
     std::size_t limited_{};
     bool regionalReady_{};
@@ -225,7 +230,7 @@ private:
 TerrainCanvas::TerrainCanvas(WorkerPool& preparation, TerrainCanvasOptions options)
     : impl_(std::make_unique<Impl>(preparation, std::move(options))) {}
 TerrainCanvas::~TerrainCanvas() = default;
-void TerrainCanvas::setCharts(std::span<const Chart* const> charts) {
+void TerrainCanvas::setCharts(std::span<const std::shared_ptr<const Chart>> charts) {
     if (impl_) impl_->setCharts(charts);
 }
 TerrainCanvasFrame TerrainCanvas::update(View view, Point logicalSize, Activity charts,

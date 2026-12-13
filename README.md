@@ -442,9 +442,9 @@ The packaged ice-surface grid is sampled every 64 native cells, about 30 km at t
 
 Workers normalize elevation into cached quadtree tiles. Continuous Distance-Dependent Level of Detail (CDLOD) displaces a shared grid on the GPU. Several detail levels can appear together. Resident parents cover each part of the view while their finer tiles load or upload. [Terrain architecture](docs/terrain-architecture.md)
 
-Chart-free views can refine from compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model crops. Copernicus GLO-30 or GLO-90 can refine inland terrain within a complete native GEBCO tile. The source cache retains original provider data and metadata, including optional GEBCO Type Identifier files. Areas without a compatible crop retain worldwide terrain. [Regional provider coverage and terms](docs/world-relief-providers.md)
+Areas outside exact active ENC coverage can refine from compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model crops. Copernicus GLO-30 or GLO-90 can refine inland terrain within a complete native GEBCO tile. The source cache retains original provider data and metadata, including optional GEBCO Type Identifier files. Areas without a compatible crop retain worldwide terrain. [Regional provider coverage and terms](docs/world-relief-providers.md)
 
-In the 3D nautical chart, exact active ENC coverage retains its ordinary chart colors, shorelines, small islands, drying areas and navigation features. Terrain heights are visual. Charted soundings, least depths, hazards and safety contours retain their own sources and datums. [Charted depth and terrain datums](docs/relief-datum-boundaries.md)
+In the 3D nautical chart, exact active ENC coverage retains its ordinary chart colors, shorelines, small islands, drying areas and navigation features. Chart coverage gaps can show regional terrain even within a chart’s bounding rectangle. Terrain heights are visual. Charted soundings, least depths, hazards and safety contours retain their own sources and datums. [Charted depth and terrain datums](docs/relief-datum-boundaries.md)
 
 Vertical exaggeration increases smoothly as you zoom out so mountain ranges, valleys and seabed ridges remain visible. Use the Layers panel to adjust the land and seabed strengths independently. Their default base values are 2 and 12. Lighting, opacity and detail also have separate controls.
 
@@ -460,7 +460,7 @@ chartplotter --relief-cache-verify
 
 Bounding boxes use west, south, east and north in degrees. West greater than east crosses the antimeridian. `--download-relief-radius` and `--relief-radius` take longitude, latitude and nautical miles.
 
-`--prepare-cached-relief` reads previously downloaded rasters, stores compatible regional heightfields and warms the worldwide cache. A valid regional raster without drawable coverage is reported separately. An unreadable cached source can make preparation fail. `--prepare-relief` without a view uses the same batch path offline. Use `--relief-cache-prune` with `--disk-cache-mib` to trim the normalized cache. Original downloads stay available for offline reuse.
+`--prepare-cached-relief` reads previously downloaded rasters, stores compatible regional heightfields independently of chart coverage and warms the worldwide cache. A valid regional raster without drawable coverage is reported separately. An unreadable cached source can make preparation fail. `--prepare-relief` without a view uses the same batch path offline. Use `--relief-cache-prune` with `--disk-cache-mib` to trim the normalized cache. Original downloads stay available for offline reuse.
 
 The preparation benchmark compares fresh and reopened caches on identical input. The render benchmark records frame-time percentiles, CPU and GPU resource use, storage I/O and viewport stress. Add `--expect-pi` to require a Raspberry Pi 4 or 5 using V3DV. [Benchmark commands and results](docs/terrain-benchmarks.md)
 

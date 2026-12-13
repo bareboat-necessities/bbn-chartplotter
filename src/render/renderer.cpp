@@ -958,10 +958,6 @@ std::optional<double> sampleOverlayTerrain(const OverlayTerrainPatch& patch, Poi
     return view.relief.mode == ReliefPresentation::shaded;
 }
 
-[[nodiscard]] bool protectsNauticalCoverage(View view) {
-    return view.relief.mode != ReliefPresentation::exploration || view.relief.showNautical;
-}
-
 enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade };
 
 static_assert(sizeof(ChartTransform) == 68);
