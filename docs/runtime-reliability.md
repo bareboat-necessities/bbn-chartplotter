@@ -98,6 +98,21 @@ Khronos synchronization validation. All 25 vector and eight raster captures
 were byte-identical to their corresponding earlier provider captures. All
 preparation and rendering steps completed without Vulkan diagnostics.
 
+The integrated ASan and UBSan build repeated both provider suites with Vulkan
+synchronization validation. The tests copied the read-only provider archives
+into fresh local caches. All 33 PNGs matched the integrated Release build byte
+for byte. The terrain engine, terrain source and native raster fixtures also
+passed, along with the Vulkan renderer fixture and the touch/overlay demo.
+A separate native GEBCO exploration capture recorded 57 positional reads
+requesting 5,436,242 bytes. None of these runs reported an ASan, UBSan or
+Vulkan synchronization diagnostic.
+
+The local GCC build reused 36 instrumented objects after their preprocessed
+inputs matched the integrated sources byte for byte. The updated renderer was
+rebuilt at `-O1 -g1` with callback-form ASan checks to fit the compiler memory
+budget. Local leak detection remained disabled because the executor denied
+LeakSanitizer thread attachment.
+
 Run the focused CPU fixtures with the sanitizer environment specified above.
 `coordinate-tests` checks screen-aligned pan and tilt retention across all four
 presentation modes. `terrain-source-tests` checks that shaded-only canvases
