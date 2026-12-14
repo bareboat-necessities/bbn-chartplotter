@@ -5,7 +5,7 @@
 #include "noaa/noaa_catalog.hpp"
 #include "downloader/chart_provider.hpp"
 #include "charts/chart_plan.hpp"
-#include "charts/charts.hpp"
+#include "cache/source_fingerprint.hpp"
 #include "charts/inventory_store.hpp"
 #include "core/chart.hpp"
 #include "core/navigation.hpp"
@@ -485,7 +485,7 @@ std::shared_ptr<const Catalog> openCatalog(const fs::path& directory, bool refre
         return entry.catalogue;
     }
     auto records = loadCatalog(directory, download, offline, stop);
-    const auto fingerprint = encSourcesFingerprint({index}, stop, catalogFormat);
+    const auto fingerprint = fingerprintSources({index}, stop, catalogFormat);
     auto catalogue = std::shared_ptr<Catalog>(new Catalog{std::move(records),
         InventoryStore(directory.parent_path() / "chart-inventory.sqlite"), fingerprint});
     const auto revisions = inventoryRecords(catalogue->records, directory, fingerprint);
@@ -899,32 +899,6 @@ std::vector<std::string> chartCellsWithinRadius(Point longitudeLatitude, double 
     const auto regionalRecords = coverageRecords(regional, stop);
     const std::array records{std::span<const Record>(noaa), std::span<const Record>(regionalRecords)};
     return nearestCells(longitudeLatitude, records, {}, downloads, /*offline=*/false, stop, radiusNm).nearby;
-}
-
-std::vector<ChartInventoryCell> noaaChartInventory(const fs::path& cacheDir, bool refresh, bool offline,
-                                                   std::stop_token stop) {
-    const auto downloads = cacheDir / "noaa";
-    const auto catalog = openCatalog(downloads, refresh, offline, stop);
-    std::map<std::string_view, ChartInventoryCell> byCell;
-    for (const auto& record : catalog->records) {
-        checkStop(stop);
-        if (record.polygon.exclusion || withdrawn(record.status)) continue;
-        auto [entry, inserted] = byCell.try_emplace(record.cell);
-        auto& cell = entry->second;
-        if (inserted) {
-            cell.provider = ChartProvider::noaa;
-            cell.source = downloads / (record.cell + ".zip");
-            cell.cell = record.cell;
-            cell.usageBand = record.band();
-            cell.edition = record.edition;
-            cell.compilationScale = record.compilationScale;
-        }
-        cell.coverage.push_back(record.coverage);
-    }
-    std::vector<ChartInventoryCell> result;
-    result.reserve(byCell.size());
-    for (auto& [name, cell] : byCell) result.push_back(std::move(cell));
-    return result;
 }
 
 std::vector<InventoryRevision> cachedNoaaChartFootprints(const fs::path& cacheDir, std::stop_token stop) {

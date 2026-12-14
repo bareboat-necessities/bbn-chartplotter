@@ -4,7 +4,6 @@
 
 #include "core/navigation.hpp"
 #include "relief_fixtures.hpp"
-#include "relief/enc_polygon_union.hpp"
 #include "relief/pacific_relief.hpp"
 #include "relief/relief_cache.hpp"
 #include "relief/relief_loader.hpp"
@@ -536,73 +535,6 @@ void testCopernicusFallbackCoverage(const std::filesystem::path& cache) {
     if (lateCovered != 2) throw std::runtime_error("The late GLO-30 substitution must report covered GLO-90 requests");
 }
 
-void testEncCoverageUnion() {
-    const auto square = [](double west, double south, double east, double north, bool reverse = false) {
-        constexpr unsigned intervals = 4096;
-        const std::array points{chart::Point{west, south}, chart::Point{east, south},
-                                chart::Point{east, north}, chart::Point{west, north}};
-        OGRLinearRing ring;
-        for (std::size_t edge = 0; edge < points.size(); ++edge) {
-            const auto a = points[edge];
-            const auto b = points[(edge + 1) % points.size()];
-            for (unsigned n = 0; n < intervals; ++n) {
-                const auto t = static_cast<double>(n) / intervals;
-                ring.addPoint(std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t));
-            }
-        }
-        ring.closeRings();
-        if (reverse) ring.reversePoints();
-        return ring;
-    };
-    OGRPolygon west, east;
-    auto westernShell = square(-4.0, 0.0, -0.0, 4.0);
-    auto easternShell = square(+0.0, 0.0, 4.0, 4.0, true);
-    auto hole = square(-3.0, 1.0, -2.0, 2.0);
-    west.addRing(&westernShell);
-    west.addRing(&hole);
-    east.addRing(&easternShell);
-    OGRMultiPolygon footprints;
-    footprints.addGeometry(&west);
-    footprints.addGeometry(&east);
-    const auto merged = chart::tryUnionEncReliefCoverage(footprints, {}, nullptr);
-    const auto reference = std::unique_ptr<OGRGeometry>(footprints.UnionCascaded());
-    if (!merged || !reference || !merged->IsValid()) {
-        throw std::runtime_error("A verified edge-matched ENC coverage did not use the faster union");
-    }
-    const auto difference = std::unique_ptr<OGRGeometry>(merged->SymDifference(reference.get()));
-    if (!difference || !difference->IsEmpty()) {
-        throw std::runtime_error("The faster ENC coverage union changed the charted footprint");
-    }
-
-    OGRMultiPolygon overlap, nested, duplicate;
-    OGRPolygon crossing, inside;
-    auto crossingShell = square(-1.0, 0.0, 3.0, 4.0);
-    auto insideShell = square(1.0, 1.0, 2.0, 2.0);
-    crossing.addRing(&crossingShell);
-    inside.addRing(&insideShell);
-    overlap.addGeometry(&west);
-    overlap.addGeometry(&crossing);
-    nested.addGeometry(&east);
-    nested.addGeometry(&inside);
-    duplicate.addGeometry(&east);
-    duplicate.addGeometry(&east);
-    if (chart::tryUnionEncReliefCoverage(overlap, {}, nullptr) ||
-        chart::tryUnionEncReliefCoverage(nested, {}, nullptr) ||
-        chart::tryUnionEncReliefCoverage(duplicate, {}, nullptr)) {
-        throw std::runtime_error("An unproven ENC coverage bypassed general polygon overlay");
-    }
-    std::stop_source stopped;
-    stopped.request_stop();
-    if (chart::tryUnionEncReliefCoverage(footprints, stopped.get_token(), nullptr)) {
-        throw std::runtime_error("A canceled ENC coverage still used the faster union");
-    }
-    chart::ResourceManager resources({.cpuBytes = 1024, .temporaryBytes = 1024});
-    if (chart::tryUnionEncReliefCoverage(footprints, {}, &resources) ||
-        resources.snapshot().temporaryBytes != 0) {
-        throw std::runtime_error("The faster ENC coverage union exceeded its scratch budget");
-    }
-}
-
 void testTileSelection() {
     const chart::ReliefTile tile{fixtureZoom, 310, 378};
     const auto bounds = chart::reliefTileBounds(tile);
@@ -704,7 +636,6 @@ int main(int argc, char** argv) {
         testGebcoTypeIdentifiers(cache / "gebco-types");
         testReliefCacheVerification(cache / "verify-cache");
         testCopernicusFallbackCoverage(cache / "copernicus-fallback");
-        testEncCoverageUnion();
         testTileSelection();
         testPacificReliefFootprint(cache);
     } catch (const std::exception& error) {

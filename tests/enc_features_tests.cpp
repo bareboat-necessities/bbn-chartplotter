@@ -21,7 +21,7 @@
 #include "portrayal/portrayal.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_lock.hpp"
 
 #include <algorithm>
 #include <array>

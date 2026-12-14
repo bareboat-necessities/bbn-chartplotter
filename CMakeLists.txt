@@ -109,17 +109,23 @@ add_library(chart-spatial-partition STATIC src/charts/spatial_partition.cpp)
 target_include_directories(chart-spatial-partition PUBLIC src)
 target_link_libraries(chart-spatial-partition PRIVATE chart-scheduler PkgConfig::CHART_DATA)
 
+# Only consumers get the src include path. The cache itself uses its own headers.
+add_library(chart-cache STATIC
+    src/cache/cache_file.cpp src/cache/freshness.cpp src/cache/source_fingerprint.cpp)
+target_include_directories(chart-cache INTERFACE src)
+target_link_libraries(chart-cache PRIVATE OpenSSL::Crypto Threads::Threads)
+
 add_library(chart-data STATIC
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
     src/core/navigation.cpp src/core/coordinates.cpp
-    src/util/cache_file.cpp src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/zstd_codec.cpp
+    src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/zstd_codec.cpp
     src/scheduler/worker_pool.cpp
     src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
     src/downloader/http_fetch.cpp
     src/downloader/chart_provider.cpp src/downloader/usace_catalog.cpp src/downloader/elwis_catalog.cpp
     src/downloader/brazil_raster_catalog.cpp src/downloader/peru_raster_catalog.cpp
-    src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp src/noaa/freshness.cpp
+    src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
     src/enc/catalogue.cpp src/enc/catalogue_mark_spool.cpp src/enc/enc.cpp src/enc/enc_signals.cpp
     src/enc/enc_text.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/cached_coverage.cpp
@@ -130,8 +136,7 @@ add_library(chart-data STATIC
     src/charts/basemap_sources.cpp src/charts/basemap_mesh.cpp src/charts/basemap_runtime.cpp
     src/raster/bsb_chart.cpp src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
     src/raster/brazil_chart_inputs.cpp
-    src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_loader.cpp
-    src/relief/relief_profile.cpp src/relief/vdatum.cpp
+    src/relief/enc_relief_constraints.cpp src/relief/relief_loader.cpp
     src/relief/vertical_datum.cpp src/relief/gebco_grid.cpp src/relief/world_relief.cpp
     src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
     src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp src/relief/ibcao_relief.cpp
@@ -141,7 +146,7 @@ target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_D
 target_compile_definitions(chart-data PRIVATE
     "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-coarse.nc\""
     "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\"")
-target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3
+target_link_libraries(chart-data PRIVATE chart-cache chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3
     Threads::Threads)
 if(TERRAIN_HDF5_FOUND)
     set_property(SOURCE src/terrain/world_elevation_raster.cpp APPEND PROPERTY COMPILE_DEFINITIONS BBN_TERRAIN_HDF5)
@@ -150,7 +155,6 @@ if(TERRAIN_HDF5_FOUND)
 endif()
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
-    target_sources(chart-data PRIVATE src/relief/enc_relief_model.cpp)
     add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
     target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)
@@ -166,7 +170,10 @@ set(CACHE_VERSION "enc-pages-13")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 
 add_library(chart-renderer STATIC
-    src/render/overlay_scene.cpp src/render/renderer.cpp src/render/screen_layout.cpp
+    src/render/overlay_scene.cpp src/render/screen_layout.cpp
+    src/render/renderer.cpp src/render/renderer_device.cpp src/render/renderer_overlays.cpp
+    src/render/renderer_terrain.cpp src/render/renderer_annotations.cpp src/render/renderer_geometry.cpp
+    src/render/renderer_rasters.cpp src/render/renderer_picking.cpp src/render/renderer_frame.cpp
     src/render/screen_text.cpp src/render/screen_stroke.cpp ${SHADER_HEADERS})
 target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
 target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL
@@ -175,7 +182,10 @@ target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::
 add_executable(terrain-admission-benchmark EXCLUDE_FROM_ALL tools/benchmark_terrain_admission.cpp)
 target_link_libraries(terrain-admission-benchmark PRIVATE chart-renderer)
 
-add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
+set(LOADER_SOURCES src/app/background_loader.cpp src/app/loader_selection.cpp)
+set(VIEWER_MODEL_SOURCES src/app/viewer_startup.cpp src/app/viewer_status.cpp)
+add_executable(chartplotter src/app/main.cpp src/app/viewer.cpp src/app/viewer_overlay_demo.cpp
+    ${VIEWER_MODEL_SOURCES} ${LOADER_SOURCES} src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
     src/app/layer_menu.cpp src/app/palette_loader.cpp src/app/selection_inspector.cpp src/app/touch_crosshair.cpp)
 target_link_libraries(chartplotter PRIVATE chart-renderer PkgConfig::CHART_DATA)
 if(TARGET chart-feature-store)
@@ -232,6 +242,11 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
 if(BUILD_TESTING)
+    add_executable(cache-tests tests/cache_tests.cpp)
+    target_link_libraries(cache-tests PRIVATE chart-cache)
+    add_test(NAME cache-tests COMMAND cache-tests)
+    set_tests_properties(cache-tests PROPERTIES TIMEOUT 10)
+
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME terrain-lod-benchmark-tests
@@ -321,9 +336,17 @@ if(BUILD_TESTING)
     add_executable(enc-signals-tests tests/enc_signals_tests.cpp)
     target_link_libraries(enc-signals-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME enc-signals-tests COMMAND enc-signals-tests)
-    add_executable(enc-features-tests tests/enc_features_tests.cpp src/app/background_loader.cpp)
+    add_executable(enc-features-tests tests/enc_features_tests.cpp ${LOADER_SOURCES})
     target_link_libraries(enc-features-tests PRIVATE chart-data PkgConfig::CHART_DATA PkgConfig::SDL)
     add_test(NAME enc-features-tests COMMAND enc-features-tests)
+    add_executable(loader-selection-tests tests/loader_selection_tests.cpp src/app/loader_selection.cpp)
+    target_link_libraries(loader-selection-tests PRIVATE chart-data)
+    add_test(NAME loader-selection-tests COMMAND loader-selection-tests)
+    set_tests_properties(loader-selection-tests PROPERTIES TIMEOUT 10)
+    add_executable(viewer-tests tests/viewer_tests.cpp ${VIEWER_MODEL_SOURCES})
+    target_link_libraries(viewer-tests PRIVATE chart-data)
+    add_test(NAME viewer-tests COMMAND viewer-tests)
+    set_tests_properties(viewer-tests PROPERTIES TIMEOUT 10)
     add_executable(world-relief-tests tests/world_relief_tests.cpp)
     target_link_libraries(world-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME world-relief-tests COMMAND world-relief-tests)

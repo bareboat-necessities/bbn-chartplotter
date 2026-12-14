@@ -46,7 +46,6 @@ public:
                  const TerrainProjector& projectTerrain = {});
     [[nodiscard]] bool hasTerrainOverlays() const;
     [[nodiscard]] bool containsImage(const OverlayImage* image) const;
-    [[nodiscard]] std::vector<OverlayHit> pick(Point logical, double tolerance) const;
     void present();
     [[nodiscard]] std::vector<OverlayHit> pickPresented(Point logical, double tolerance) const;
     [[nodiscard]] std::size_t vertexCapacity() const { return vertexCapacity_; }

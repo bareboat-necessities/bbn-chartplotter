@@ -14,9 +14,6 @@ inline constexpr std::string_view chart1_url =
     "https://iho.int/uploads/user/Services%20and%20Standards/ENCWG/ENCWG5/"
     "ENCWG5_2020_4.2C_AU_ECDISChart1_PL_4.0.3.zip";
 
-// Download over HTTPS and publish the completed file atomically.
-void download_file(std::string_view url, const std::filesystem::path& destination);
-
 // ZIP exchange sets are extracted to immutable directories so numbered S-57
 // updates stay next to their base cells. A local .000 can also be opened directly.
 std::vector<std::filesystem::path> prepare_enc_sources(

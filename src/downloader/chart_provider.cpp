@@ -3,7 +3,7 @@
 */
 
 #include "downloader/chart_provider.hpp"
-#include "charts/charts.hpp"
+#include "cache/source_fingerprint.hpp"
 #include "charts/inventory_store.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/downloads.hpp"
@@ -15,8 +15,8 @@
 #include "raster/brazil_chart_import.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "scheduler/resource_manager.hpp"
-#include "util/cache_file.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_file.hpp"
+#include "cache/cache_lock.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -97,7 +97,7 @@ void publishCatalogue(const ProviderDescriptor& provider, const fs::path& path, 
         InventoryRevision revision;
         revision.identity = id;
         revision.cell = cell.inventoryCell(cache);
-        revision.cell.fingerprint = encSourcesFingerprint({}, stop, id + '\n' + cell.packageVersion);
+        revision.cell.fingerprint = fingerprintSources({}, stop, id + '\n' + cell.packageVersion);
         revision.producer = cell.producer;
         revision.issueDate = cell.issueDate;
         revision.providerFingerprint = cell.packageVersion;
@@ -107,7 +107,7 @@ void publishCatalogue(const ProviderDescriptor& provider, const fs::path& path, 
     }
     InventoryStore inventory(cache / "chart-inventory.sqlite");
     inventory.replaceCatalogue(std::string(provider.id) + " provider catalogue",
-                               encSourcesFingerprint({path}, stop, provider.product), revisions, stop, true);
+                               fingerprintSources({path}, stop, provider.product), revisions, stop, true);
 }
 
 } // namespace

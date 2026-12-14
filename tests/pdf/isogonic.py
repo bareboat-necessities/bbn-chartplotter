@@ -6,7 +6,7 @@ from pathlib import Path
 
 from osgeo import gdal, ogr
 
-from shallow_pattern import create_feature
+from s57_fixture import create_feature
 
 
 PAPER_LABELS = ("4°15′W (8′E) [2018]", "1°30′E (3.25′W) [2023]", "8°15′E")

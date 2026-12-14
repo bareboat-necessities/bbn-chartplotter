@@ -20,7 +20,7 @@
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"
 #include "terrain/terrain_store.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 
 #include <algorithm>
 #include <array>

@@ -7,7 +7,7 @@
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
-#include "noaa/freshness.hpp"
+#include "cache/freshness.hpp"
 #include "noaa/noaa_catalog.hpp"
 
 #include <algorithm>

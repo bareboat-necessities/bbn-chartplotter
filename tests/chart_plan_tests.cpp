@@ -239,7 +239,6 @@ public:
     }
 
     const chart::NoaaViewSelection& selection() const { return selection_; }
-    chart::ChartActivation& activation() { return activation_; }
 
     // Charts decode from the catalog rectangle unless a test supplies a shape.
     std::map<std::string, chart::Chart> shapes;

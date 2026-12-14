@@ -180,14 +180,6 @@ fs::path single_cell(std::vector<fs::path> cells) {
 
 }  // namespace
 
-void download_file(std::string_view url, const fs::path& destination) {
-    const auto parent = destination.has_parent_path() ? destination.parent_path() : fs::path(".");
-    TemporaryDirectory staging(parent);
-    const auto temporary = staging.path() / "download";
-    download_to(url, temporary);
-    fs::rename(temporary, destination);
-}
-
 std::vector<fs::path> prepare_enc_sources(const fs::path& input, const fs::path& source_cache) {
     const auto source = fs::canonical(input);
     if (!fs::is_regular_file(source)) {

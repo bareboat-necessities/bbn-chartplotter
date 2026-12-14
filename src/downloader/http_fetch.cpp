@@ -135,7 +135,8 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     }
     curl_easy_setopt(transfer.get(), CURLOPT_URL, url.c_str());
     curl_easy_setopt(transfer.get(), CURLOPT_ERRORBUFFER, error.data());
-    curl_easy_setopt(transfer.get(), CURLOPT_USERAGENT, "chart-experiment3/1.0");
+    static const std::string userAgent = std::string("curl/") + curl_version_info(CURLVERSION_NOW)->version;
+    curl_easy_setopt(transfer.get(), CURLOPT_USERAGENT, userAgent.c_str());
     curl_easy_setopt(transfer.get(), CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(transfer.get(), CURLOPT_REDIR_PROTOCOLS_STR, "https");
     curl_easy_setopt(transfer.get(), CURLOPT_FOLLOWLOCATION, 1L);

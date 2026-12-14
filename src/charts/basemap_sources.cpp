@@ -9,8 +9,9 @@
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
 #include "scheduler/resource_manager.hpp"
-#include "util/cache_file.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_file.hpp"
+#include "cache/cache_lock.hpp"
+#include "cache/source_fingerprint.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <archive.h>
@@ -86,12 +87,6 @@ bool safeVersion(std::string_view version) {
             return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                 c == '-' || c == '_' || c == '.';
         });
-}
-
-bool isSha256(std::string_view hash) {
-    return hash.size() == 64 && std::ranges::all_of(hash, [](char c) {
-        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-    });
 }
 
 std::string officialStem(BasemapResolution resolution) {
@@ -230,7 +225,6 @@ public:
         std::error_code ignored;
         fs::remove_all(path_, ignored);
     }
-    [[nodiscard]] const fs::path& path() const { return path_; }
 
 private:
     fs::path path_;
@@ -753,7 +747,7 @@ void reclaimSupersededSources(const fs::path& cacheDir, const SourceRecord& acti
         auto generation = fs::directory_iterator(tier, error);
         for (; !error && generation != fs::directory_iterator() && !stop.stop_requested(); generation.increment(error)) {
             std::error_code removeError;
-            if (generation->path() != directory && isSha256(generation->path().filename().string()) &&
+            if (generation->path() != directory && isCacheDigest(generation->path().filename().string()) &&
                 fs::is_directory(generation->symlink_status(removeError))) {
                 fs::remove_all(generation->path(), removeError);
             }
@@ -849,7 +843,7 @@ std::vector<SourceRecord> readManifest(const fs::path& root) {
         record.source.wrapAntimeridian = value.GetBool("wrapAntimeridian");
         record.stem = value.GetString("stem");
         if (!resolution || level == "all" || !safeVersion(record.source.version) ||
-            !isSha256(record.source.fingerprint) || !recognizedStem(*resolution, record.stem) ||
+            !isCacheDigest(record.source.fingerprint) || !recognizedStem(*resolution, record.stem) ||
             archiveBytes < 0 || static_cast<std::uint64_t>(archiveBytes) > archiveLimit ||
             std::ranges::any_of(records, [&](const auto& other) { return other.source.resolution == *resolution; })) {
             continue;
@@ -866,7 +860,7 @@ std::vector<SourceRecord> readManifest(const fs::path& root) {
             const auto extension = item.GetString("extension");
             const auto hash = item.GetString("sha256");
             const auto size = item.GetLong("size", -1);
-            if (std::ranges::find(components, extension) == components.end() || !isSha256(hash) || size <= 0 ||
+            if (std::ranges::find(components, extension) == components.end() || !isCacheDigest(hash) || size <= 0 ||
                 static_cast<std::uint64_t>(size) > sourceLimit - record.source.sourceBytes ||
                 std::ranges::find(record.files, extension, &FileInfo::extension) != record.files.end()) break;
             record.source.sourceBytes += static_cast<std::uint64_t>(size);

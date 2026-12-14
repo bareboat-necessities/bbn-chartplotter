@@ -11,7 +11,7 @@
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_lock.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>

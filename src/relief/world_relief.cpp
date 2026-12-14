@@ -9,8 +9,8 @@
 #include "relief/gebco_grid.hpp"
 #include "terrain/terrain_source.hpp"
 #include "terrain/world_elevation_raster.hpp"
-#include "util/cache_file.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_file.hpp"
+#include "cache/cache_lock.hpp"
 
 #include <algorithm>
 #include <array>

@@ -4,7 +4,7 @@
 
 #include "charts/cache.hpp"
 #include "scheduler/resource_manager.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 #include "util/zstd_codec.hpp"
 
 #include <charconv>

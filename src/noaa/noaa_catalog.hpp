@@ -59,9 +59,6 @@ std::vector<std::string> chartCellsWithinRadius(Point longitudeLatitude, double 
     std::span<const ChartInventoryCell> regional, const std::filesystem::path& cacheDir,
     bool includeNoaa, bool refresh, bool offline, std::stop_token stop = {});
 
-std::vector<ChartInventoryCell> noaaChartInventory(const std::filesystem::path& cacheDir, bool refresh, bool offline,
-                                                  std::stop_token stop = {});
-
 // Read published coverage for locally downloaded archives without opening a
 // network connection or updating the installed inventory.
 std::vector<InventoryRevision> cachedNoaaChartFootprints(const std::filesystem::path& cacheDir,

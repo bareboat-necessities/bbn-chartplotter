@@ -111,18 +111,6 @@ bool Scheduler::prioritize(JobId job, Priority priority) {
     return false;
 }
 
-void Scheduler::requeue(Priority from, Priority to) {
-    {
-        const std::lock_guard lock(mutex_);
-        auto& source = queues_[static_cast<std::size_t>(from)];
-        auto& target = queues_[static_cast<std::size_t>(to)];
-        if (&source == &target || source.empty()) return;
-        std::ranges::move(source, std::back_inserter(target));
-        source.clear();
-    }
-    changed_->notify_all();
-}
-
 void Scheduler::reserve(Priority priority, unsigned workers) {
     {
         const std::lock_guard lock(mutex_);

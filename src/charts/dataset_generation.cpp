@@ -3,6 +3,7 @@
 */
 
 #include "charts/dataset_generation.hpp"
+#include "cache/source_fingerprint.hpp"
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -40,9 +41,7 @@ int openGenerationPath(const fs::path& path, int flags) {
 } // namespace
 
 bool datasetGenerationFingerprint(std::string_view fingerprint) {
-    return fingerprint.size() == 64 && std::ranges::all_of(fingerprint, [](char character) {
-        return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
-    });
+    return isCacheDigest(fingerprint);
 }
 
 fs::path datasetGenerationLock(const fs::path& bundle) {

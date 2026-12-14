@@ -69,6 +69,9 @@ public:
     // cached or nearby charts are warmed.
     [[nodiscard]] Activity activity() const;
 private:
+    struct LoaderResidency;
+    struct CachedMeshSweep;
+    struct Session;
     struct ViewRequest {
         NoaaViewport viewport;
         std::chrono::steady_clock::time_point requested;

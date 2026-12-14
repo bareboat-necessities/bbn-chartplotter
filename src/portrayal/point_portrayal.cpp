@@ -1186,9 +1186,6 @@ public:
         configure(settings);
     }
 
-    Rules(const std::filesystem::path& catalogue, const PortrayalSettings& settings)
-        : Rules(prepared_catalogue(catalogue), settings) {}
-
     ~Rules() = default;
     Rules(const Rules&) = delete;
     Rules& operator=(const Rules&) = delete;
@@ -2740,10 +2737,6 @@ struct S101GeometryPortrayal::Implementation {
     bool plain_boundaries;
     std::unordered_set<std::string> diagnosed;
 };
-
-S101GeometryPortrayal::S101GeometryPortrayal(const std::filesystem::path& catalogue,
-                                           const PortrayalSettings& settings)
-    : implementation_(std::make_unique<Implementation>(prepared_catalogue(catalogue), settings)) {}
 
 S101GeometryPortrayal::S101GeometryPortrayal(std::shared_ptr<const PreparedCatalogue> catalogue,
                                            const PortrayalSettings& settings)

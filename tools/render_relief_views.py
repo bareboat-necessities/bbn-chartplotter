@@ -39,8 +39,7 @@ class View:
                 "--rotation", format(self.rotation, "g"), "--tilt", format(self.tilt, "g")]
 
 
-# The places shown in Chart Experiment 1's README screenshots. Each view is framed
-# by area so that the NOAA cells around the harbor load with it.
+# Frame each README view by area so that the NOAA cells around the harbor load with it.
 VIEWS = (
     View("new-york-harbor", "New York Harbor",
          "The Narrows and Lower Bay channels between Staten Island and Brooklyn.",

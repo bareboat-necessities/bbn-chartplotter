@@ -12,8 +12,9 @@
 #include "raster/brazil_chart_import.hpp"
 #include "raster/bsb_chart.hpp"
 #include "raster/raster_tile_cache.hpp"
-#include "util/cache_file.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_file.hpp"
+#include "cache/cache_lock.hpp"
+#include "cache/source_fingerprint.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -720,7 +721,7 @@ RasterInstallResult installRasterGeneration(const ProviderCell& cell, const fs::
     RasterTileCache* tileCache, Stage stage) {
     if (!datasetGenerationFingerprint(sourceFingerprint)) throw std::invalid_argument("Invalid raster source fingerprint");
     const auto identity = cell.id();
-    const auto fingerprint = encSourcesFingerprint({}, stop,
+    const auto fingerprint = fingerprintSources({}, stop,
         std::string(manifestVersion) + '\n' + identity + '\n' + std::string(sourceFingerprint));
     const auto reopen = [&](const InventoryRevision& previous) {
         return RasterInstallResult{loadPublishedRaster(previous, cache, request, warmOnly,
@@ -862,7 +863,7 @@ RasterInstallResult importRasterSheet(const BrazilRasterSheetInputs& sheet, cons
     }
     if (!panels) throw std::runtime_error("Raster sheet contains no KAP panel");
 
-    const auto fingerprint = encSourcesFingerprint(files, stop, importedVersionPrefix, cache);
+    const auto fingerprint = fingerprintSources(files, stop, importedVersionPrefix, cache);
     cell.packageVersion = std::string(importedVersionPrefix) + fingerprint;
     return installRasterGeneration(cell, package, sourceBytes, fingerprint, cache, inventory, installed,
         {}, true, 0, resources, stop, nullptr,
@@ -878,7 +879,7 @@ RasterInstallResult importRasterSheet(const BrazilRasterSheetInputs& sheet, cons
                 if (needsCopy) stageImportedMember(files[i], copy, linkSnapshotFiles, disk);
                 copies.push_back(copy);
             }
-            if (encSourcesFingerprint(copies, stop, importedVersionPrefix) != fingerprint) {
+            if (fingerprintSources(copies, stop, importedVersionPrefix) != fingerprint) {
                 throw std::runtime_error("Local raster source changed during import");
             }
             return members;
@@ -917,7 +918,7 @@ std::optional<Chart> loadRasterGeneration(const ProviderCell& cell, const fs::pa
             const auto manifest = readChartArchiveManifest(saved, stop, maxChartArchiveExpandedBytes, resources);
             auto members = packageMembers(manifest, stop);
             if (needsCopy) extractChartArchiveFiles(saved, manifest, source, members, stop, resources);
-            if (encSourcesFingerprint({saved}, stop, {}, cache) != packageFingerprint) {
+            if (fingerprintSources({saved}, stop, {}, cache) != packageFingerprint) {
                 throw std::runtime_error("Raster package changed during preparation");
             }
             return members;

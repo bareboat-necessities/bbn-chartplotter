@@ -175,9 +175,6 @@ public:
     // CPU/GPU admission failures in the last successfully presented frame.
     // UI owners use these IDs to suspend controls whose artwork is unavailable.
     [[nodiscard]] std::span<const OverlayId> unavailableOverlays() const;
-    // Reserve logical window pixels for live overlays, relative to the center
-    // with positive Y up. Safety-critical point marks remain visible.
-    void setLayoutObstacles(std::span<const Bounds> pixels);
     // Inspect suppressed annotations within a few logical pixels of the probe.
     void inspectVisibility(Point pixel);
     [[nodiscard]] VisibilityReport visibilityReport() const;

@@ -10,6 +10,38 @@ Koblenz, Mainz, Pittsburgh and Cincinnati under ASan and UBSan. It renders
 an offline overview and rotated close-up, then reopens the same view in
 shaded, nautical 3D and terrain-only exploration modes.
 
+## Memory leak check
+
+Run **Memory leak check** from GitHub Actions or add the `leak-check` label
+to a pull request. New commits to that PR repeat the check while the label
+is present. Remove the label to stop future runs. This separate Valgrind job
+has no schedule and leaves the existing sanitizer jobs unchanged.
+
+On Debian Trixie amd64, install `valgrind`, `libc6-dbg`, `mesa-vulkan-drivers`,
+`xauth` and `xvfb` alongside the normal build dependencies. Use a build without
+sanitizer instrumentation.
+
+```sh
+cmake -S . -B build-memcheck -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build-memcheck --parallel 4
+bash tests/leak_check.sh build-memcheck
+```
+
+Memcheck runs the cache, loader, viewer, chart planning, scheduler, terrain store,
+basemap and BSB fixtures. It also prepares a generated ENC twice with a
+feature database, then opens that cell under Xvfb and presents two frames
+with Mesa lavapipe. All chart inputs are local.
+
+The job fails on definite or indirect leaks, other Memcheck errors,
+timeouts and fixture failures. Possible leaks include stack traces for review.
+The terrain recovery fixture deliberately exits a child process with an
+open SQLite transaction, which can leave possibly lost blocks. Neither
+possible leaks nor still-reachable allocations fail the job.
+
+Only the Vulkan run disables warnings about zero-size reallocations in lavapipe.
+Local reports are in `build-memcheck/memcheck/`. CI keeps them in the `valgrind-memcheck`
+artifact for seven days, including on test failure.
+
 ## Local checks
 
 With the regular build dependencies and a Clang or GCC sanitizer runtime installed,

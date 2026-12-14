@@ -4,12 +4,11 @@
 
 #pragma once
 
-// Small synthetic rasters, polygons and datum grids shared by the terrain tests.
+// Small synthetic rasters shared by the terrain tests.
 
 #include "relief/relief_loader.hpp"
 
 #include <gdal_priv.h>
-#include <ogr_geometry.h>
 #include <ogr_spatialref.h>
 
 #include <algorithm>
@@ -19,13 +18,8 @@
 #include <memory>
 #include <numbers>
 #include <optional>
-#include <initializer_list>
-#include <locale>
-#include <sstream>
-#include <span>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace relief_fixtures {
@@ -134,76 +128,6 @@ void writeElevationFixture(const std::filesystem::path& path, chart::Bounds tile
                        nullptr) != CE_None) {
         throw std::runtime_error("Could not populate the relief fusion fixture");
     }
-}
-
-inline OGRPolygon polygon(std::span<const chart::Point> points) {
-    OGRLinearRing ring;
-    for (const auto point : points) ring.addPoint(point.x, point.y);
-    ring.closeRings();
-    OGRPolygon area;
-    if (area.addRing(&ring) != OGRERR_NONE) throw std::runtime_error("Cannot create the coastal fixture polygon");
-    return area;
-}
-
-inline std::vector<unsigned char> encodePolygon(const OGRGeometry& area) {
-    std::vector<unsigned char> bytes(area.WkbSize());
-    if (area.exportToWkb(wkbNDR, bytes.data()) != OGRERR_NONE) {
-        throw std::runtime_error("Cannot encode the coastal fixture polygon");
-    }
-    return bytes;
-}
-
-// A separation grid with a NAVD88 pivot and a surface for each datum id.
-// zero(surface, longitude, latitude) gives the NAVD88 height of each
-// surface's zero; NaN marks a node where the surface is undefined.
-template<class Zero>
-chart::SeparationGrid separationGrid(const std::string& name, chart::Bounds box, int columns, int rows,
-                                     std::span<const std::string> datums, Zero zero, double uncertainty = 0.05) {
-    chart::SeparationGrid grid{name, chart::VerticalDatum::navd88(), box.west, box.south, box.east, box.north,
-                               columns, rows, {}};
-    for (const auto& datum : datums) grid.surfaces.push_back({{datum}, {}, {}, {}});
-    for (int row = 0; row < rows; ++row) {
-        const double latitude = box.north - row * (box.north - box.south) / (rows - 1);
-        for (int column = 0; column < columns; ++column) {
-            const double longitude = box.west + column * (box.east - box.west) / (columns - 1);
-            for (std::size_t s = 0; s < datums.size(); ++s) {
-                const double value = zero(s, longitude, latitude);
-                grid.surfaces[s].zero.push_back(static_cast<float>(value));
-                grid.surfaces[s].uncertainty.push_back(
-                    static_cast<float>(std::isfinite(value) ? uncertainty : std::nan("")));
-            }
-        }
-    }
-    return grid;
-}
-
-inline chart::VerticalDatumModel datumModel(std::initializer_list<chart::SeparationGrid> grids) {
-    return chart::VerticalDatumModel(std::vector<chart::SeparationGrid>(grids));
-}
-
-// A model in which a source datum's zero lies `separation` metres above a
-// frame datum's zero across a whole geographic box, so that
-// z_frame = z_source + separation.
-inline chart::VerticalDatumModel constantModel(const chart::VerticalDatum& source, const chart::VerticalDatum& frame,
-                                               double separation, chart::Bounds box = {-1, -1, 1, 1},
-                                               const std::string& name = "constant") {
-    // NAVD88 is the pivot: its zero is 0 and it has no surface of its own.
-    // Otherwise put the pivot between the zeros, so neither datum is the pivot.
-    const double base = source == chart::VerticalDatum::navd88() ? -separation :
-                        frame == chart::VerticalDatum::navd88() ? 0.0 : 0.25;
-    std::vector<std::string> surfaces;
-    std::vector<double> zeros;
-    if (source != chart::VerticalDatum::navd88()) {
-        surfaces.push_back(source.id);
-        zeros.push_back(base + separation);
-    }
-    if (frame != chart::VerticalDatum::navd88()) {
-        surfaces.push_back(frame.id);
-        zeros.push_back(base);
-    }
-    return datumModel({separationGrid(name, box, 3, 3, surfaces, [&](std::size_t surface, double, double) {
-        return zeros[surface];
-    })});
 }
 
 } // namespace relief_fixtures

@@ -1,0 +1,112 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "app/loader_selection.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+
+using namespace chart;
+using namespace chart::loader_detail;
+
+void expect(bool value, const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
+
+void pageAndPortrayal() {
+    NoaaViewport view{{-1, -1, 1, 1}, 6};
+    const Bounds required{-10, -10, 10, 10};
+    const Bounds visible{-5, -5, 5, 5};
+    view.meshViewport = ChartPageRequest{required, required, 2, visible};
+    ResidentCharts charts;
+    auto& cell = charts["cell"];
+    cell.bounds = {-20, -20, 20, 20};
+    cell.page = ChartMeshPage{visible};
+    cell.portrayalRevision = 4;
+    const ResidencyView residents{charts, 4};
+    expect(!residents.current("cell", view), "Vector margins must fit inside the resident page");
+    cell.page = ChartMeshPage{required};
+    expect(residents.current("cell", view), "Full page with current portrayal was rejected");
+    ++cell.portrayalRevision;
+    expect(!residents.current("cell", view), "A different vector portrayal was accepted");
+    cell.raster = true;
+    cell.page = ChartMeshPage{visible};
+    cell.rasterRequestScale = 2;
+    expect(residents.current("cell", view), "Raster coverage uses the visible extent and ignores vector revisions");
+    view.meshViewport->metresPerPixel = 1;
+    expect(!residents.current("cell", view), "A different raster scale needs a new page");
+    cell.rasterSamplingFloor = 2;
+    expect(residents.current("cell", view), "A page at native resolution should be reused");
+}
+
+void visibleAndPinned() {
+    NoaaViewport view{{-1, -1, 1, 1}, 6};
+    const Bounds box{-10, -10, 10, 10};
+    view.meshViewport = ChartPageRequest{box, box, 1};
+    ResidentCharts charts;
+    for (auto id : {"ready", "stale", "retry", "wrapped", "away"}) {
+        auto& cell = charts[id];
+        cell.bounds = box;
+        cell.portrayalRevision = 1;
+    }
+    charts.at("ready").portrayalRevision = 2;
+    charts.at("away").bounds = {30, 30, 50, 50};
+    charts.at("wrapped").bounds = {worldWidth - 2, -1, worldWidth + 2, 1};
+    const ResidencyView residents{charts, 2};
+    NoaaViewSelection selection;
+    selection.visible = {"ready", "new", "stale"};
+    selection.nearby = {"predicted"};
+    const std::vector<std::string> pinned{"stale", "wrapped", "away", "retry", "absent"};
+    const RetryTimes deferred{{"retry", {}}};
+    expect(residents.missing(selection, view, pinned, deferred) ==
+               std::vector<std::string>{"new", "stale", "wrapped"},
+           "Load visible cells first and include only eligible pinned cells once");
+    view.meshViewport.reset();
+    expect(residents.pinnedOnScreen("away", view), "Without a viewport all resident pins are candidates");
+}
+
+void sourcesAndMotion() {
+    ChartSources sources;
+    auto catalogue = std::make_shared<ProviderCatalogue>();
+    (*catalogue)["usace:one"].snapshotOnly = true;
+    (*catalogue)["elwis:two"] = {};
+    sources.providerCatalogue = catalogue;
+    ChartInventoryCell local;
+    const LocalCells index{{"elwis:two", &local}};
+    assign(sources, {"usace:one", "elwis:two", "US5TESTA"}, index);
+    expect(sources.localCells.size() == 1 && sources.localCells.front() == &local &&
+               sources.noaaCells == std::vector<std::string>{"US5TESTA"} &&
+               sources.remoteCells == std::vector<std::string>{"usace:one"}, "Local overrides must win");
+    expect(snapshotOnly(sources, "usace:one") && !installedOnly(sources, "usace:one") &&
+               installedOnly(sources, "elwis:two"), "Snapshot and installed packages were confused");
+    expect(unknownRegionalCell(sources, "peru:missing") && !unknownRegionalCell(sources, "US5TESTA"),
+           "Only unknown qualified IDs need regional catalogue refresh");
+    assign(sources, {}, index);
+    expect(sources.localCells.empty() && sources.remoteCells.empty() && sources.noaaCells.empty(),
+           "An empty batch must clear every source list");
+
+    NoaaViewport before{{178, -2, -178, 2}, 4, std::pair{179.0, 0.0}};
+    NoaaViewport after{{179, -1, -179, 1}, 5, std::pair{-179.0, 0.0}};
+    const auto pan = updateMotion({}, before, after);
+    expect(std::abs(pan.east - 1.2) < 1e-9 && pan.zoom == 1, "Date line pan lost direction or zoom");
+    after.center = std::pair{0.0, 0.0};
+    const auto jump = updateMotion(pan, before, after);
+    expect(jump.east == 0 && jump.north == 0 && jump.zoom == 1, "A jump must reset only the pan prediction");
+}
+
+} // namespace
+
+int main() {
+    try {
+        pageAndPortrayal();
+        visibleAndPinned();
+        sourcesAndMotion();
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -47,7 +47,6 @@ public:
     }
     bool cancelQueued(Scheduler::JobId job) { return scheduler_.cancelQueued(job); }
     bool prioritize(Scheduler::JobId job, Priority priority) { return scheduler_.prioritize(job, priority); }
-    void requeue(Priority from, Priority to) { scheduler_.requeue(from, to); }
     void reserve(Priority priority, unsigned workers) { scheduler_.reserve(priority, workers); }
 
     template <class Work>

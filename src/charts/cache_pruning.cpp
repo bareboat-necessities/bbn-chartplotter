@@ -8,7 +8,7 @@
 #include "portrayal/portrayal.hpp"
 #include "raster/raster_tile_cache.hpp"
 #include "relief/world_relief.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE
 #include "charts/feature_store.hpp"

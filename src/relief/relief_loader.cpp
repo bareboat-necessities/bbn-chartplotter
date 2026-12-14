@@ -21,7 +21,7 @@
 #include "terrain/regional_terrain_store.hpp"
 #include "terrain/terrain_source.hpp"
 #include "terrain/terrain_trace.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 #include "util/gdal_cancellation.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -2367,7 +2367,6 @@ bool ReliefLoader::requestViewport(View view, Point logicalSize, Activity charts
 std::optional<ReliefUpdate> ReliefLoader::take() { return impl_->take(); }
 std::shared_ptr<const RegionalReliefCoverage> ReliefLoader::takeTerrainInputs() { return impl_->takeTerrainInputs(); }
 void ReliefLoader::wait() { impl_->wait(); }
-void ReliefLoader::cancel() { impl_->cancel(); }
 
 ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const fs::path& cache,
     std::shared_ptr<ResourceManager> resources,

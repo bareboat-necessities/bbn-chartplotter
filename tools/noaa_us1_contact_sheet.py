@@ -166,7 +166,7 @@ def make_sheet(manifest, image_dir, output):
     provenance = PngImagePlugin.PngInfo()
     provenance.add_text("Source", manifest["source"])
     provenance.add_text("Catalog retrieved", manifest["retrieved_at_utc"])
-    provenance.add_text("Renderer", "chart-experiment3 native Vulkan")
+    provenance.add_text("Renderer", "BBN Chartplotter native Vulkan")
     output.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(output, pnginfo=provenance)
 

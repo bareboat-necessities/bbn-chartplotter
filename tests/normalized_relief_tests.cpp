@@ -2,33 +2,24 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "charts/dataset_generation.hpp"
 #include "charts/feature_store.hpp"
 #include "charts/inventory_store.hpp"
-#include "relief/enc_relief.hpp"
-#include "relief/relief_profile.hpp"
-#include "scheduler/resource_manager.hpp"
 #include "terrain/terrain.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 
 #include <gdal_priv.h>
 #include <ogrsf_frmts.h>
 
-#include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
-#include <sys/resource.h>
 
 namespace {
 
 using namespace chart;
 namespace fs = std::filesystem;
-using Clock = std::chrono::steady_clock;
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -109,141 +100,6 @@ void testRasterScanlines(const fs::path& directory) {
             "subpixel shoreline vertices changed the depth grid");
 }
 
-ChartDataset fixture(EncStandard standard, double leastDepth = 2.0) {
-    ChartDataset dataset;
-    dataset.metadata.standard = standard;
-    dataset.metadata.cell = "TEST";
-    dataset.metadata.edition = "1";
-    dataset.metadata.update = "0";
-    dataset.metadata.horizontalCrs = "EPSG:4326";
-    dataset.metadata.depthDatum = "12";
-    dataset.metadata.elevationDatum = "16";
-    dataset.metadata.depthUnits = dataset.metadata.elevationUnits = "m";
-    dataset.metadata.compilationScale = 20000;
-
-    const bool normalized = standard == EncStandard::s101;
-    const auto add = [&](const char* s57, const char* s101, const char* id, const char* wkt,
-                         std::vector<FeatureAttribute> attributes = {}) {
-        dataset.features.push_back(feature(normalized ? s101 : s57, id, wkt, std::move(attributes)));
-    };
-    constexpr auto coverage = "POLYGON ((-.003 -.003, .003 -.003, .003 .003, -.003 .003, -.003 -.003))";
-    if (normalized) {
-        add("M_COVR", "DataCoverage", "cover", "POLYGON ((-.003 -.003,.003 -.003,.003 .003,-.003 .003,-.003 -.003),"
-            "(.0011 .0011,.0011 .0017,.0017 .0017,.0017 .0011,.0011 .0011))");
-        add("M_SDAT", "SoundingDatum", "depth-datum", coverage, {{"verticalDatum", std::int64_t{12}}});
-        add("M_VDAT", "VerticalDatumOfData", "height-datum", coverage, {{"verticalDatum", std::int64_t{16}}});
-    } else {
-        add("M_COVR", "DataCoverage", "cover", coverage, {{"CATCOV", std::int64_t{1}}});
-        add("M_COVR", "NoDataArea", "hole", "POLYGON ((.0011 .0011,.0017 .0011,.0017 .0017,.0011 .0017,.0011 .0011))",
-            {{"CATCOV", std::int64_t{2}}});
-    }
-    add("LNDARE", "LandArea", "land", "POLYGON ((-.003 -.003,0 -.003,0 .003,-.003 .003,-.003 -.003))");
-    add("COALNE", "Coastline", "coast", "LINESTRING (0 -.003,0 .003)");
-    add("DEPARE", "DepthArea", "depth-area", "POLYGON ((0 -.003,.003 -.003,.003 .003,0 .003,0 -.003))",
-        {{normalized ? "depthRangeMinimumValue" : "DRVAL1", -1.0},
-         {normalized ? "depthRangeMaximumValue" : "DRVAL2", 10.0}});
-    add("DEPCNT", "DepthContour", "contour", "LINESTRING (.0008 -.003,.0008 .003)",
-        {{normalized ? "valueOfDepthContour" : "VALDCO", 4.0}});
-    add("LNDELV", "ElevationContour", "height-contour", "LINESTRING (-.0016 -.003,-.0016 .003)",
-        {{normalized ? "elevation" : "ELEVAT", 7.0}});
-    add("SOUNDG", "Sounding", "spots", "MULTIPOINT Z ((.002 -.001 8),(.0003 .001 -.5),(.0013 .0013 99),(.0035 .001 101))",
-        normalized ? std::vector<FeatureAttribute>{{"sourceVerticalCrs", std::string("MLLW")}} :
-                     std::vector<FeatureAttribute>{});
-    add("UWTROC", "UnderwaterAwashRock", "least", "POINT (.002 -.0005)",
-        {{normalized ? "valueOfSounding" : "VALSOU", leastDepth},
-         {normalized ? "qualityOfVerticalMeasurement" : "QUASOU", std::int64_t{6}}});
-    add("WRECKS", "Wreck", "swept", "POINT (.002 .001)",
-        {{normalized ? "valueOfSounding" : "VALSOU", 1.0},
-         {normalized ? "qualityOfVerticalMeasurement" : "QUASOU", std::int64_t{7}}});
-    add("OBSTRN", "Obstruction", "unknown", "POINT (.002 .002)");
-    add("LNDELV", "LandElevation", "natural", "POINT (-.001 0)", {{normalized ? "elevation" : "ELEVAT", 6.0}});
-    add("BUISGL", "Building", "building", "POINT (-.002 0)", {{normalized ? "elevation" : "ELEVAT", 81.0}});
-    for (unsigned i = 0; i < 48; ++i) {
-        add("SOUNDG", "Sounding", ("far-" + std::to_string(i)).data(), "POINT Z (50 20 5000)");
-    }
-    return dataset;
-}
-
-Bounds partition() {
-    const auto sw = mercator(-.002, -.002);
-    const auto ne = mercator(.0025, .002);
-    return {sw.x, sw.y, ne.x, ne.y};
-}
-
-struct InstalledFixture {
-    fs::path cache;
-    fs::path database;
-    DatasetVersionRef version;
-
-    InstalledFixture(fs::path path, EncStandard standard)
-        : cache(std::move(path)), database(cache / "features.sqlite"),
-          version{(cache / "absent-original.000").string(), {}, std::string(64, 'a')} {
-        fs::create_directories(cache);
-        install(standard, version, 2.0);
-    }
-
-    void install(EncStandard standard, const DatasetVersionRef& reference, double leastDepth) const {
-        install(reference, fixture(standard, leastDepth));
-    }
-
-    void install(const DatasetVersionRef& reference, const ChartDataset& dataset) const {
-        InventoryStore inventory(cache / "chart-inventory.sqlite");
-        FeatureStore writer(database);
-        writer.bindInventory(cache / "chart-inventory.sqlite");
-        writer.stage(reference, dataset);
-        InventoryRevision revision;
-        revision.identity = revision.cell.cell = dataset.metadata.cell;
-        revision.cell.source = reference.source;
-        revision.cell.member = reference.member;
-        revision.cell.fingerprint = reference.fingerprint;
-        revision.status = InventoryStatus::prepared;
-        revision.generationManifest = "fixture.manifest";
-        const auto current = inventory.active("installed", revision.identity, false);
-        require(inventory.activateGeneration(revision, current ? current->publication : 0), "could not activate fixture");
-    }
-
-    std::shared_ptr<const DatasetGeneration> pin(const DatasetVersionRef& reference) const {
-        return std::make_shared<DatasetGeneration>(cache, reference, database);
-    }
-};
-
-bool containsControl(const EncReliefData& data, Point position, double height, ReliefControlKind kind) {
-    return std::ranges::any_of(data.observations().controls, [&](const ReliefControl& control) {
-        return std::abs(control.position.x - position.x) < 1e-5 && std::abs(control.position.y - position.y) < 1e-5 &&
-               std::abs(control.elevation - height) < 1e-6 && control.kind == kind;
-    });
-}
-
-void testRecords(const EncReliefData& data) {
-    const auto& observations = data.observations();
-    require(!observations.coverageWkb.empty() && !observations.landWkb.empty() && !observations.waterWkb.empty() &&
-            !observations.shorelines.empty(), "missing normalized material or coastline");
-    require(data.datums.soundings.front() == VerticalDatum::mllw(), "wrong sounding reference");
-    require(!data.rasters.empty() && fs::is_regular_file(data.rasters.front().path), "missing charted depth raster");
-    require(containsControl(data, mercator(.002, -.001), -8, ReliefControlKind::depth), "sounding Z was lost");
-    require(containsControl(data, mercator(.0003, .001), .5, ReliefControlKind::depth), "drying Z lost its sign");
-    require(containsControl(data, mercator(.002, -.0005), -2, ReliefControlKind::depthLimit), "least depth was lost");
-    require(containsControl(data, mercator(-.001, 0), 6, ReliefControlKind::landElevation), "natural height was lost");
-    const auto depthContour = std::ranges::find_if(observations.controls, [](const auto& control) {
-        return control.kind == ReliefControlKind::depth && control.elevation == -4;
-    });
-    const auto heightContour = std::ranges::find_if(observations.controls, [](const auto& control) {
-        return control.kind == ReliefControlKind::landElevation && control.elevation == 7;
-    });
-    require(depthContour != observations.controls.end() && heightContour != observations.controls.end(), "missing contour samples");
-    const auto firstContour = std::min(depthContour, heightContour);
-    const std::span discrete(observations.controls.begin(), firstContour);
-    require(std::ranges::any_of(discrete, [](const auto& control) { return control.elevation == -8; }) &&
-            std::ranges::any_of(discrete, [](const auto& control) { return control.kind == ReliefControlKind::depthLimit; }) &&
-            std::ranges::any_of(discrete, [](const auto& control) {
-                return control.kind == ReliefControlKind::landElevation && control.elevation == 6;
-            }), "source-ordered contour samples preceded discrete soundings, hazards or spot heights");
-    require(std::ranges::none_of(observations.controls, [](const auto& control) {
-        return control.elevation == -99 || control.elevation == -101 || control.elevation == -5000 ||
-               control.elevation == -1 || control.elevation == 81;
-    }), "out-of-coverage, no-data, clearance, or building elevation became terrain");
-}
-
 void testSmallSpatialQuery(const fs::path& database) {
     ChartDataset dataset;
     dataset.metadata.cell = "SPATIAL";
@@ -274,278 +130,14 @@ void testSmallSpatialQuery(const fs::path& database) {
     require(hits({-72, 41, -70, 43}).size() == 300, "dense version selection lost records");
 }
 
-void testCacheAndVersions(const fs::path& path, EncStandard standard, bool benchmark) {
-    const InstalledFixture fixture(path, standard);
-    auto resources = std::make_shared<ResourceManager>(ResourceBudgets{
-        .cpuBytes = 48U << 20, .temporaryBytes = 16U << 20});
-    const auto pin = fixture.pin(fixture.version);
-    relief_profile::reset();
-    const auto coldStart = Clock::now();
-    const auto cold = prepareEncRelief(path, "TEST", pin, partition(), {}, resources);
-    require(cold && cold->generation == pin, "terrain did not retain its generation lease");
-    testRecords(*cold);
-    const auto coldTime = Clock::now() - coldStart;
-    require(!fs::exists(fixture.version.source), "test accidentally provided a reopenable ENC source");
-
-    auto next = fixture.version;
-    next.fingerprint.assign(64, 'b');
-    fixture.install(standard, next, 3.0);
-    const auto replacement = prepareEncRelief(path, "TEST", fixture.pin(next), partition(), {}, resources);
-    require(replacement && replacement->cacheKey != cold->cacheKey &&
-            containsControl(*replacement, mercator(.002, -.0005), -3, ReliefControlKind::depthLimit),
-            "a new chart generation reused retired observations");
-    auto uncached = partition();
-    uncached.west += 1.0;
-    const auto retired = prepareEncRelief(path, "TEST", pin, uncached, {}, resources);
-    require(retired && retired->cacheKey != cold->cacheKey &&
-            containsControl(*retired, mercator(.002, -.0005), -2, ReliefControlKind::depthLimit),
-            "cold preparation followed the active head instead of its pinned generation");
-
-    // The prepared partition is usable offline even before opening SQLite.
-    fs::rename(fixture.database, fixture.database.string() + ".held");
-    const auto warmStart = Clock::now();
-    const auto warm = prepareEncRelief(path, "TEST", pin, partition(), {}, resources);
-    require(warm && warm->cacheKey == cold->cacheKey, "offline reopening needed the source database");
-    testRecords(*warm);
-    const auto warmTime = Clock::now() - warmStart;
-    fs::rename(fixture.database.string() + ".held", fixture.database);
-    const auto measured = resources->snapshot();
-    require(measured.peakTemporaryBytes > 0 && measured.peakTemporaryBytes < measured.budget.temporaryBytes,
-            "partition preparation did not account for bounded working memory");
-
-    std::stop_source cancel;
-    FeatureStore reader(fixture.database, FeatureStore::Mode::readOnly);
-    unsigned visited = 0;
-    bool cancelled = false;
-    try {
-        reader.visitVersionSpatialRecords(fixture.version, {-.002, -.002, .0025, .002}, {},
-            [&](std::size_t, const ChartFeature&) { ++visited; cancel.request_stop(); }, cancel.get_token());
-    } catch (const std::runtime_error&) { cancelled = true; }
-    require(cancelled && visited == 1, "spatial iteration did not cancel at its next record");
-    require(!prepareEncRelief(path, "TEST", pin, partition(), cancel.get_token(), resources),
-            "cancelled terrain preparation returned stale data");
-
-    auto capped = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 8U << 20, .temporaryBytes = 64U << 10});
-    uncached.west += 1.0;
-    bool limited = false;
-    try {
-        (void)prepareEncRelief(path, "TEST", pin, uncached, {}, capped);
-    } catch (const ResourcePressure&) { limited = true; }
-    require(limited && capped->snapshot().temporaryBytes == 0, "denied partition leaked a partial reservation");
-
-    auto held = resources->tryReserve(ResourceKind::preparation, measured.budget.temporaryBytes - 2048);
-    require(held.has_value(), "could not establish temporary metadata pressure");
-    bool metadataLimited = false;
-    try {
-        (void)prepareEncRelief(path, "TEST", pin, uncached, {}, resources);
-    } catch (const ResourcePressure&) { metadataLimited = true; }
-    require(metadataLimited, "incomplete metadata under pressure did not signal a retryable denial");
-    held.reset();
-    const auto retried = prepareEncRelief(path, "TEST", pin, uncached, {}, resources);
-    require(retried && retried->datums.soundings.front() == VerticalDatum::mllw(),
-            "retry after metadata pressure lost the named chart datum");
-
-    if (benchmark) {
-        rusage usage{};
-        getrusage(RUSAGE_SELF, &usage);
-        using Milliseconds = std::chrono::duration<double, std::milli>;
-        std::cout << (standard == EncStandard::s57 ? "S-57" : "S-101")
-                  << " cold=" << Milliseconds(coldTime).count() << " ms warm=" << Milliseconds(warmTime).count()
-                  << " ms peak managed CPU=" << measured.peakCpuBytes << " B peak managed temporary="
-                  << measured.peakTemporaryBytes << " B process peak RSS=" << usage.ru_maxrss << " KiB\n"
-                  << relief_profile::report(relief_profile::snapshot()) << '\n';
-    }
-}
-
-void testEmptyPartitionCache(const fs::path& path) {
-    const InstalledFixture installed(path, EncStandard::s57);
-    const auto generation = installed.pin(installed.version);
-    const auto sw = mercator(.01, -.002);
-    const auto ne = mercator(.014, .002);
-    const Bounds area{sw.x, sw.y, ne.x, ne.y};
-    const auto bundles = path / "relief-enc-v12";
-    std::stop_source canceled;
-    canceled.request_stop();
-    require(!prepareEncRelief(path, "TEST", generation, area, canceled.get_token()) && !fs::exists(bundles),
-            "a canceled partition left a cache entry");
-
-    relief_profile::reset();
-    require(!prepareEncRelief(path, "TEST", generation, area), "empty partition created relief input");
-    const auto cold = relief_profile::snapshot();
-    const auto marker = fs::directory_iterator(bundles)->path() / "empty";
-    require(fs::is_regular_file(marker), "successful empty partition did not leave a cache entry");
-
-    const auto held = installed.database.string() + ".held";
-    fs::rename(installed.database, held);
-    require(!prepareEncRelief(path, "TEST", generation, area), "cached empty partition created relief input");
-    fs::rename(held, installed.database);
-    const auto warm = relief_profile::snapshot();
-    const auto prepareStage = static_cast<std::size_t>(relief_profile::Stage::encPrepare);
-    const auto cacheHits = static_cast<std::size_t>(relief_profile::Counter::encCacheHits);
-    require(cold.calls[prepareStage] == 1 && warm.calls[prepareStage] == cold.calls[prepareStage] &&
-                warm.counters[cacheHits] == cold.counters[cacheHits] + 1,
-            "warm empty partition replayed the source query");
-
-    std::ofstream(marker, std::ios::trunc) << "damaged";
-    require(!prepareEncRelief(path, "TEST", generation, area) &&
-                relief_profile::snapshot().calls[prepareStage] == warm.calls[prepareStage] + 1,
-            "a damaged empty partition was accepted without repair");
-
-    auto next = installed.version;
-    next.fingerprint.assign(64, 'b');
-    const auto nextGeneration = installed.pin(next);
-    require(!prepareEncRelief(path, "TEST", nextGeneration, area) &&
-                std::ranges::distance(fs::directory_iterator(bundles), fs::directory_iterator{}) == 1,
-            "a missing source generation left an empty cache entry");
-    auto expanded = fixture(EncStandard::s57);
-    constexpr auto local = "POLYGON ((.009 -.003,.015 -.003,.015 .003,.009 .003,.009 -.003))";
-    expanded.features.push_back(feature("M_COVR", "new-cover", local, {{"CATCOV", std::int64_t{1}}}));
-    expanded.features.push_back(feature("LNDARE", "new-land", local));
-    installed.install(next, expanded);
-    const auto added = prepareEncRelief(path, "TEST", nextGeneration, area);
-    require(added && added->generation == nextGeneration && !added->observations().landWkb.empty(),
-            "an empty partition from the older generation hid new chart coverage");
-}
-
-const ReliefDatumRegionStorage& maskAt(const EncReliefObservations& observations, Point position) {
-    const OGRPoint point(position.x, position.y);
-    for (const auto& region : observations.datumRegions) {
-        OGRGeometry* raw{};
-        require(OGRGeometryFactory::createFromWkb(region.wkb.data(), nullptr, &raw, region.wkb.size()) == OGRERR_NONE,
-                "invalid cached datum polygon");
-        const OGRGeometryUniquePtr shape(raw);
-        if (shape->Contains(&point)) return region;
-    }
-    throw std::runtime_error("no datum polygon covered the test observation");
-}
-
-void testExactDatumRegions(const fs::path& path, EncStandard standard, bool benchmark) {
-    const InstalledFixture installed(path, standard);
-    auto dataset = fixture(standard);
-    std::erase_if(dataset.features, [](const ChartFeature& record) { return record.sourceId == "depth-datum"; });
-    const auto contourOrdinal = static_cast<std::size_t>(
-        std::ranges::find_if(dataset.features, [](const ChartFeature& record) { return record.sourceId == "contour"; }) -
-        dataset.features.begin());
-    const auto datumOrdinal = dataset.features.size();
-    const auto& datumType = standard == EncStandard::s57 ? "M_SDAT" : "SoundingDatum";
-    const auto& attribute = standard == EncStandard::s57 ? "VERDAT" : "verticalDatum";
-    dataset.features.push_back(feature(datumType, "narrow-lat",
-        "POLYGON ((0 .000011,.003 .000011,.003 .000012,0 .000012,0 .000011))",
-        {{attribute, std::int64_t{23}}}));
-    dataset.features.push_back(feature(datumType, "overlap-mlw",
-        "POLYGON ((.001 .000011,.0015 .000011,.0015 .000012,.001 .000012,.001 .000011))",
-        {{attribute, std::int64_t{5}}}));
-    dataset.features.push_back(feature(datumType, "local-lat",
-        "POLYGON ((.002 .0004,.003 .0004,.003 .001,.002 .001,.002 .0004))",
-        {{attribute, std::int64_t{23}}}));
-    if (standard == EncStandard::s101) {
-        dataset.features.push_back(feature(datumType, "mllw-complement",
-            "MULTIPOLYGON (((-.003 -.003,.003 -.003,.003 .000011,-.003 .000011,-.003 -.003)),"
-            "((-.003 .000012,.003 .000012,.003 .0004,.002 .0004,.002 .001,.003 .001,.003 .003,"
-            "-.003 .003,-.003 .000012)))", {{attribute, std::int64_t{12}}}));
-    }
-    const auto soundingOrdinal = dataset.features.size();
-    if (standard == EncStandard::s57) {
-        dataset.features.push_back(feature("SOUNDG", "narrow-spot", "MULTIPOINT Z ((.0003 .0000115 -.5),(.002 -.001 8))"));
-    } else {
-        dataset.features.push_back(feature("Sounding", "narrow-spot", "POINT Z (.0003 .0000115 -.5)",
-                                           {{"sourceVerticalCrs", std::string("MLLW")}}));
-    }
-    dataset.features.push_back(feature(standard == EncStandard::s57 ? "M_QUAL" : "QualityOfBathymetricData",
-        "narrow-quality", "POLYGON ((0 -.000338,.003 -.000338,.003 -.000337,0 -.000337,0 -.000338))",
-        {{standard == EncStandard::s57 ? "CATZOC" : "categoryOfZoneOfConfidenceInData", std::int64_t{3}}}));
-    auto version = installed.version;
-    version.fingerprint.assign(64, 'e');
-    installed.install(version, dataset);
-    const auto pin = installed.pin(version);
-    const auto resources = std::make_shared<ResourceManager>();
-    const auto coldStart = Clock::now();
-    const auto cold = prepareEncRelief(path, "TEST", pin, partition(), {}, resources);
-    require(cold && cold->generation == pin, "mixed terrain failed to open the pinned version");
-    const auto assertPartition = [&](const EncReliefData& data) {
-        require(data.rasters.size() == 2 && !data.datums.depthRaster.known() &&
-                std::ranges::any_of(data.rasters, [](const auto& raster) { return raster.datum == VerticalDatum::lat(); }) &&
-                std::ranges::any_of(data.rasters, [](const auto& raster) { return raster.datum == VerticalDatum::mllw(); }) &&
-                std::ranges::all_of(data.rasters, [](const auto& raster) { return fs::is_regular_file(raster.footprint); }),
-                "mixed datums were not prepared as separate physical inputs");
-        const auto& observations = data.observations();
-        const auto narrow = mercator(.0008, .0000115);
-        const auto& region = maskAt(observations, narrow);
-        require(region.datum == VerticalDatum::lat() && region.sourceOrdinal == datumOrdinal,
-                "cached narrow mask lost datum or source identity");
-        require(maskAt(observations, mercator(.0012, .0000115)).datum.id.empty(),
-                "incompatible overlapping metadata became a numeric datum");
-        require(maskAt(observations, mercator(.0012, -.001)).datum == VerticalDatum::mllw(),
-                "fallback mask was not retained around the narrow region");
-        for (const auto& raster : data.rasters) {
-            const auto bytes = readWholeFile(raster.footprint, 1U << 20);
-            OGRGeometry* raw{};
-            require(OGRGeometryFactory::createFromWkb(bytes.data(), nullptr, &raw, bytes.size(), wkbVariantIso) ==
-                        OGRERR_NONE, "Cannot read persisted raster datum footprint");
-            const OGRGeometryUniquePtr support(raw);
-            const auto accepts = [&](Point position) {
-                const OGRPoint point(position.x, position.y);
-                return support->Intersects(&point);
-            };
-            require(accepts(narrow) == (raster.datum == VerticalDatum::lat()) &&
-                    !accepts(mercator(.0012, .0000115)) &&
-                    accepts(mercator(.0012, -.001)) == (raster.datum == VerticalDatum::mllw()),
-                    "Cached raster footprint lost its exact datum bounds or conflict exclusion");
-        }
-        const auto contour = std::ranges::find_if(observations.controls, [&](const ReliefControl& control) {
-            return control.sourceOrdinal == contourOrdinal && std::abs(control.position.x - narrow.x) < 1e-6 &&
-                   std::abs(control.position.y - narrow.y) < 1e-6;
-        });
-        require(contour != observations.controls.end() && contour->elevation == -4 &&
-                data.datums.soundings.at(contour->datum) == VerticalDatum::lat(),
-                "datum region between contour samples lost its source-preserving constraint");
-        const auto quality = mercator(.0008, -.0003375);
-        require(std::ranges::any_of(observations.controls, [&](const ReliefControl& control) {
-            return control.sourceOrdinal == contourOrdinal && control.kind == ReliefControlKind::depth &&
-                   std::abs(control.position.x - quality.x) < 1e-6 && std::abs(control.position.y - quality.y) < 1e-6 &&
-                   control.elevation == -4 && data.datums.soundings.at(control.datum) == VerticalDatum::mllw();
-        }), "quality boundary lost its charted contour constraint or changed its datum");
-        const auto drying = std::ranges::find_if(observations.controls, [&](const ReliefControl& control) {
-            return control.sourceOrdinal == soundingOrdinal && control.elevation == .5F;
-        });
-        require(drying != observations.controls.end() && data.datums.soundings.at(drying->datum) ==
-            (standard == EncStandard::s57 ? VerticalDatum::lat() : VerticalDatum::mllw()),
-                "drying observation lost the sign or its actual sounding datum");
-    };
-    assertPartition(*cold);
-    const auto coldElapsed = Clock::now() - coldStart;
-    fs::rename(installed.database, installed.database.string() + ".held");
-    const auto warmStart = Clock::now();
-    const auto warm = prepareEncRelief(path, "TEST", pin, partition(), {}, resources);
-    require(warm && warm->cacheKey == cold->cacheKey, "datum polygons could not reopen without a database");
-    assertPartition(*warm);
-    const auto warmElapsed = Clock::now() - warmStart;
-    if (benchmark) {
-        rusage usage{};
-        getrusage(RUSAGE_SELF, &usage);
-        using Milliseconds = std::chrono::duration<double, std::milli>;
-        const auto measured = resources->snapshot();
-        std::cout << "Mixed " << (standard == EncStandard::s57 ? "S-57" : "S-101")
-                  << " cold=" << Milliseconds(coldElapsed).count() << " ms warm="
-                  << Milliseconds(warmElapsed).count() << " ms peak managed CPU=" << measured.peakCpuBytes
-                  << " B process peak RSS=" << usage.ru_maxrss << " KiB\n";
-    }
-}
-
 } // namespace
 
-int main(int argc, char** argv) {
+int main() {
     try {
-        const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--benchmark";
         Workspace root;
         testOccludedSoundings(root.path / "occluded.tif");
         testRasterScanlines(root.path);
         testSmallSpatialQuery(root.path / "small-spatial.sqlite");
-        testCacheAndVersions(root.path / "s57", EncStandard::s57, benchmark);
-        testCacheAndVersions(root.path / "s101", EncStandard::s101, benchmark);
-        testEmptyPartitionCache(root.path / "empty");
-        testExactDatumRegions(root.path / "mixed-s57", EncStandard::s57, benchmark);
-        testExactDatumRegions(root.path / "mixed-s101", EncStandard::s101, benchmark);
         std::cout << "Normalized relief tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

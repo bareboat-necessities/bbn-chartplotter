@@ -4,16 +4,10 @@
 
 #include "portrayal/feature_info.hpp"
 
-#include <geos_c.h>
-
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <cmath>
-#include <limits>
 #include <ostream>
-#include <stdexcept>
-#include <tuple>
 
 namespace chart {
 namespace {
@@ -111,58 +105,6 @@ std::string clean_text(std::string_view text) {
     return result;
 }
 
-class GeosContext {
-public:
-    GeosContext() : handle(GEOS_init_r()) {
-        if (!handle) {
-            throw std::runtime_error("Cannot initialize chart feature index");
-        }
-    }
-    ~GeosContext() { GEOS_finish_r(handle); }
-    const GEOSContextHandle_t handle;
-};
-
-struct GeometryDeleter {
-    GEOSContextHandle_t context;
-    void operator()(GEOSGeometry* geometry) const { GEOSGeom_destroy_r(context, geometry); }
-};
-
-using Geometry = std::unique_ptr<GEOSGeometry, GeometryDeleter>;
-
-Geometry diagonal(GEOSContextHandle_t context, double left, double bottom, double right, double top) {
-    const auto destroy = [context](GEOSCoordSequence* coordinates) {
-        GEOSCoordSeq_destroy_r(context, coordinates);
-    };
-    std::unique_ptr<GEOSCoordSequence, decltype(destroy)> coordinates(
-        GEOSCoordSeq_create_r(context, 2, 2), destroy);
-    if (!coordinates || !GEOSCoordSeq_setXY_r(context, coordinates.get(), 0, left, bottom) ||
-        !GEOSCoordSeq_setXY_r(context, coordinates.get(), 1, right, top)) {
-        throw std::runtime_error("Cannot allocate feature index bounds");
-    }
-    return {GEOSGeom_createLineString_r(context, coordinates.release()), GeometryDeleter{context}};
-}
-
-std::optional<double> sounding_depth(GEOSContextHandle_t context, const GEOSGeometry* geometry, double x,
-                                     double y) {
-    const auto type = GEOSGeomTypeId_r(context, geometry);
-    const auto count = type == GEOS_MULTIPOINT ? GEOSGetNumGeometries_r(context, geometry) : 1;
-    auto best_distance = std::numeric_limits<double>::infinity();
-    std::optional<double> depth;
-    for (int i = 0; i < count; ++i) {
-        const auto* point = type == GEOS_MULTIPOINT ? GEOSGetGeometryN_r(context, geometry, i) : geometry;
-        double px{}, py{}, pz{};
-        if (point && GEOSGeomGetX_r(context, point, &px) && GEOSGeomGetY_r(context, point, &py) &&
-            GEOSGeomGetZ_r(context, point, &pz) && std::isfinite(pz)) {
-            const auto distance = std::hypot(px - x, py - y);
-            if (distance < best_distance) {
-                depth = pz;
-                best_distance = distance;
-            }
-        }
-    }
-    return depth;
-}
-
 } // namespace
 
 std::string feature_attribute(std::string_view code, std::string_view value) {
@@ -211,85 +153,6 @@ void write_feature_info(std::ostream& out, std::span<const FeatureInfo> features
                 << feature.attributes << '\n';
         }
     }
-}
-
-class FeatureIndex::Index {
-public:
-    explicit Index(std::span<const FeatureInfo> features)
-        : tree_(GEOSSTRtree_create_r(context_.handle, 10), TreeDeleter{context_.handle}) {
-        if (!tree_) {
-            throw std::runtime_error("Cannot allocate chart feature index");
-        }
-        for (const auto& feature : features) {
-            const auto& box = feature.bounds;
-            auto shape = diagonal(context_.handle, box.min_x, box.min_y, box.max_x, box.max_y);
-            if (shape) {
-                GEOSSTRtree_insert_r(context_.handle, tree_.get(), shape.get(), const_cast<FeatureInfo*>(&feature));
-                envelopes_.push_back(std::move(shape));
-            }
-        }
-    }
-
-    std::vector<FeatureHit> pick(double x, double y, double tolerance, double scale_denominator) const {
-        const auto ctx = context_.handle;
-        auto query = diagonal(ctx, x - tolerance, y - tolerance, x + tolerance, y + tolerance);
-        Geometry center(GEOSGeom_createPointFromXY_r(ctx, x, y), GeometryDeleter{ctx});
-        if (!query || !center) {
-            return {};
-        }
-        struct Search {
-            GEOSContextHandle_t context;
-            const GEOSGeometry* center;
-            double x;
-            double y;
-            double tolerance;
-            double scale;
-            std::vector<FeatureHit> hits;
-        } search{ctx, center.get(), x, y, tolerance, scale_denominator, {}};
-        GEOSSTRtree_query_r(ctx, tree_.get(), query.get(), [](void* item, void* data) {
-            auto& result = *static_cast<Search*>(data);
-            const auto& feature = *static_cast<const FeatureInfo*>(item);
-            if (feature.max_scale > 0 && feature.max_scale < result.scale) {
-                return;
-            }
-            const auto context = result.context;
-            Geometry geometry(GEOSGeomFromWKB_buf_r(context, feature.geometry.data(), feature.geometry.size()),
-                              GeometryDeleter{context});
-            double distance{};
-            if (geometry && GEOSDistance_r(context, geometry.get(), result.center, &distance) &&
-                distance <= result.tolerance) {
-                const auto depth = feature.acronym == "SOUNDG"
-                    ? sounding_depth(context, geometry.get(), result.x, result.y) : std::nullopt;
-                result.hits.push_back({&feature, depth, distance});
-            }
-        }, &search);
-        std::ranges::stable_sort(search.hits, [](const auto& left, const auto& right) {
-            return std::tie(left.feature->dimension, left.distance) <
-                std::tie(right.feature->dimension, right.distance);
-        });
-        return std::move(search.hits);
-    }
-
-private:
-    struct TreeDeleter {
-        GEOSContextHandle_t context;
-        void operator()(GEOSSTRtree* tree) const { GEOSSTRtree_destroy_r(context, tree); }
-    };
-
-    GeosContext context_;
-    std::vector<Geometry> envelopes_;
-    std::unique_ptr<GEOSSTRtree, TreeDeleter> tree_;
-};
-
-FeatureIndex::FeatureIndex(std::span<const FeatureInfo> features) : index_(std::make_unique<Index>(features)) {}
-
-FeatureIndex::~FeatureIndex() = default;
-
-std::vector<FeatureHit> FeatureIndex::pick(double x, double y, double tolerance, double scale_denominator) const {
-    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(tolerance) || tolerance < 0) {
-        return {};
-    }
-    return index_->pick(x, y, tolerance, scale_denominator);
 }
 
 } // namespace chart

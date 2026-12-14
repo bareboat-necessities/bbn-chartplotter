@@ -162,10 +162,6 @@ Chart1Patterns read_chart1_patterns(std::shared_ptr<const PreparedCatalogue> cat
     return result;
 }
 
-Chart1Patterns read_chart1_patterns(const std::filesystem::path& catalogue, const PortrayalSettings& settings) {
-    return read_chart1_patterns(prepared_catalogue(catalogue), settings);
-}
-
 Chart1Patterns read_chart1_patterns(const PortrayalAtlas& atlas, const PortrayalSettings& settings) {
     return read_chart1_patterns(atlas.prepared ? atlas.prepared : prepared_catalogue(atlas.catalogue), settings);
 }

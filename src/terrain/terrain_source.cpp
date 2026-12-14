@@ -9,7 +9,8 @@
 #include "terrain/terrain_store.hpp"
 #include "terrain/terrain_trace.hpp"
 #include "terrain/world_elevation_raster.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
+#include "cache/source_fingerprint.hpp"
 
 #include <cpl_error.h>
 #include <openssl/evp.h>
@@ -515,9 +516,7 @@ struct WorldTerrainSource::Impl {
         const auto prefix = std::string(normalizationVersion) + ":sha256:";
         if (!generation.starts_with(prefix)) return false;
         generation.remove_prefix(prefix.size());
-        return generation.size() == 64 && std::ranges::all_of(generation, [](char character) {
-            return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
-        });
+        return isCacheDigest(generation);
     }
 
     static std::uint64_t headerChecksum(std::string_view text) {

@@ -4,9 +4,9 @@
 
 #include "raster/raster_tile_cache.hpp"
 
-#include "charts/charts.hpp"
+#include "cache/source_fingerprint.hpp"
 #include "charts/dataset_generation.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 #include "util/xxhash64.hpp"
 #include "util/zstd_codec.hpp"
 
@@ -77,7 +77,7 @@ std::string tileId(const RasterTileKey& key) {
     if (generation.empty() || generation.size() > 256 || key.x < 0 || key.y < 0) return {};
     auto source = std::string(keyVersion);
     source += generation + '\n' + std::to_string(key.level) + ',' + std::to_string(key.x) + ',' + std::to_string(key.y);
-    return encSourcesFingerprint({}, {}, source);
+    return fingerprintSources({}, {}, source);
 }
 
 std::uint64_t pixelChecksum(std::span<const std::uint8_t> rgba) {
@@ -495,8 +495,6 @@ std::optional<BsbWindow> RasterTileCache::readWindow(const fs::path& panel, Boun
 double RasterTileCache::minimumProjectedMetresPerPixel(const fs::path& panel, std::stop_token stop) {
     return impl_->readers.minimumProjectedMetresPerPixel(panel, stop);
 }
-
-void RasterTileCache::clear() { impl_->clear(); }
 
 void RasterTileCache::flushWrites() {
     std::unique_lock lock(impl_->mutex);

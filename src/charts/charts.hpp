@@ -8,7 +8,7 @@
 #include "downloader/chart_provider.hpp"
 #include "enc/native_portrayal_options.hpp"
 #include "noaa/noaa_catalog.hpp"
-#include "noaa/freshness.hpp"
+#include "cache/freshness.hpp"
 #include "scheduler/scheduler.hpp"
 
 #include <exception>
@@ -82,11 +82,6 @@ std::filesystem::path defaultCacheDirectory();
 // regular TXT supporting documents for a loose cell. The fingerprint lets
 // relief reject edits made after chart load and keeps text editions coherent.
 std::vector<std::filesystem::path> encSourceFiles(const EncSource& source);
-// Stage private reader aliases for a reissued S-57 base that an older GDAL
-// reader cannot update from the original filenames.
-std::filesystem::path stageReissuedEncForDriver(const std::filesystem::path& base,
-                                               const std::filesystem::path& directory,
-                                               std::stop_token stop);
 // With a cache directory, digests are remembered by file identity (device,
 // inode, size, modification and change times), so unchanged files are not read again.
 std::string encSourcesFingerprint(const std::vector<std::filesystem::path>& paths,

@@ -17,6 +17,7 @@
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/portrayal_sqlite.hpp"
+#include "noaa/catalogue_refresh.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "portrayal/area_geometry_cache.hpp"
 #include "raster/brazil_chart_import.hpp"
@@ -24,21 +25,20 @@
 #include "raster/raster_tile_cache.hpp"
 #include "scheduler/job_window.hpp"
 #include "scheduler/resource_manager.hpp"
-#include "util/cache_file.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_file.hpp"
+#include "cache/cache_lock.hpp"
+#include "cache/source_fingerprint.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE
 #include "charts/feature_store.hpp"
 #endif
 
-#include <openssl/evp.h>
 #include <cpl_error.h>
 #include <cpl_string.h>
 #include <cpl_vsi.h>
 
 #include <fcntl.h>
 #include <sys/file.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -615,154 +615,6 @@ std::vector<fs::path> localCellUpdates(const fs::path& base) {
     return inputs;
 }
 
-std::string hashSources(const std::vector<fs::path>& paths, std::stop_token stop, std::string_view context) {
-    using Digest = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
-    Digest digest(EVP_MD_CTX_new(), EVP_MD_CTX_free);
-    if (!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1) {
-        throw std::runtime_error("Could not initialize the chart source hash");
-    }
-    auto update = [&](const void* data, std::size_t size) {
-        if (EVP_DigestUpdate(digest.get(), data, size) != 1) {
-            throw std::runtime_error("Could not hash chart source");
-        }
-    };
-    if (!context.empty()) {
-        update(context.data(), context.size());
-    }
-    std::array<char, 64 * 1024> buffer{};
-    for (const auto& path : paths) {
-        checkStop(stop);
-        const std::string name = path.filename().string();
-        const std::string length = std::to_string(fs::file_size(path));
-        update(name.c_str(), name.size() + 1);
-        update(length.c_str(), length.size() + 1);
-
-        std::ifstream input(path, std::ios::binary);
-        if (!input) {
-            throw std::runtime_error("Cannot read chart source " + path.string());
-        }
-        while (input.read(buffer.data(), buffer.size()) || input.gcount() != 0) {
-            checkStop(stop);
-            update(buffer.data(), static_cast<std::size_t>(input.gcount()));
-        }
-        if (!input.eof() || input.bad()) {
-            throw std::runtime_error("Cannot hash chart source " + path.string());
-        }
-    }
-    std::array<unsigned char, EVP_MAX_MD_SIZE> bytes{};
-    unsigned length{};
-    if (EVP_DigestFinal_ex(digest.get(), bytes.data(), &length) != 1) {
-        throw std::runtime_error("Could not finish the chart source hash");
-    }
-    constexpr char hex[] = "0123456789abcdef";
-    std::string key;
-    key.reserve(static_cast<std::size_t>(length) * 2);
-    for (unsigned i = 0; i < length; ++i) {
-        key += hex[bytes[i] >> 4U];
-        key += hex[bytes[i] & 15U];
-    }
-    return key;
-}
-
-// Identity of the inputs as the file system reports it. Equal identities mean
-// the files were not rewritten, so their stored digest still applies. The
-// change time catches rewrites that restore the modification time; a rename
-// also updates it, which costs one extra hash after a download is committed.
-std::optional<std::string> sourceIdentity(const std::vector<fs::path>& paths, std::string_view context) {
-    std::string identity = "sources-v2\n";
-    identity += context;
-    const auto nanoseconds = [](const timespec& time) {
-        return static_cast<unsigned long long>(static_cast<long long>(time.tv_sec) * 1'000'000'000LL + time.tv_nsec);
-    };
-    for (const auto& path : paths) {
-        struct stat info {};
-        if (::stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return std::nullopt;
-        identity += '\n';
-        identity += path.filename().string();
-        identity += '\0';
-        for (const auto value : {static_cast<unsigned long long>(info.st_dev),
-                                 static_cast<unsigned long long>(info.st_ino),
-                                 static_cast<unsigned long long>(info.st_size),
-                                 nanoseconds(info.st_mtim), nanoseconds(info.st_ctim)}) {
-            identity += ' ';
-            identity += std::to_string(value);
-        }
-    }
-    return identity;
-}
-
-bool hexDigest(std::string_view text) {
-    return text.size() == 64 && text.find_first_not_of("0123456789abcdef") == std::string_view::npos;
-}
-
-struct RememberedDigests {
-    std::mutex mutex;
-    std::unordered_map<std::string, std::string> digests;
-};
-
-RememberedDigests& rememberedDigests() {
-    static RememberedDigests remembered;
-    return remembered;
-}
-
-fs::path storedDigest(const fs::path& cacheDirectory, const std::string& identity) {
-    return cacheDirectory / "fingerprints" / hashSources({}, {}, identity);
-}
-
-void rememberDigest(const std::string& identity, const std::string& digest, const fs::path& cacheDirectory) {
-    {
-        auto& remembered = rememberedDigests();
-        const std::scoped_lock lock(remembered.mutex);
-        remembered.digests.insert_or_assign(identity, digest);
-    }
-    if (cacheDirectory.empty()) return;
-    const auto line = digest + '\n';
-    try {
-        publishFile(storedDigest(cacheDirectory, identity),
-                    {std::span(reinterpret_cast<const std::uint8_t*>(line.data()), line.size())});
-    } catch (const std::exception&) {
-    }
-}
-
-// Digests are kept in memory and in the cache, keyed by the files' identity,
-// so unchanged sources are hashed once.
-std::string fingerprint(const std::vector<fs::path>& paths, std::stop_token stop, std::string_view context = {},
-                        const fs::path& cacheDirectory = {}) {
-    if (paths.empty()) return hashSources(paths, stop, context);
-    const auto identity = sourceIdentity(paths, context);
-    if (!identity) return hashSources(paths, stop, context);
-
-    {
-        auto& remembered = rememberedDigests();
-        const std::scoped_lock lock(remembered.mutex);
-        if (const auto found = remembered.digests.find(*identity); found != remembered.digests.end()) {
-            return found->second;
-        }
-    }
-    if (!cacheDirectory.empty()) {
-        const auto stored = storedDigest(cacheDirectory, *identity);
-        std::ifstream input(stored);
-        std::string digest;
-        if (input >> digest && hexDigest(digest)) {
-            markCacheEntryUsed(stored);
-            auto& remembered = rememberedDigests();
-            const std::scoped_lock lock(remembered.mutex);
-            remembered.digests.insert_or_assign(*identity, digest);
-            return digest;
-        }
-    }
-    auto digest = hashSources(paths, stop, context);
-    // Remember the digest only if the files did not change while being read.
-    if (sourceIdentity(paths, context) == identity) rememberDigest(*identity, digest, cacheDirectory);
-    return digest;
-}
-
-void renamedSource(const fs::path& from, const fs::path& to, const std::string& digest,
-                   const fs::path& cacheDirectory) {
-    if (from.filename() != to.filename()) return;
-    if (const auto identity = sourceIdentity({to}, {})) rememberDigest(*identity, digest, cacheDirectory);
-}
-
 bool simplifiedSymbols(const NativePortrayalOptions& portrayal) {
     return portrayal.simplified_symbols.value_or(false);
 }
@@ -796,7 +648,7 @@ std::string portrayalKey(const NativePortrayalOptions& portrayal, std::string_vi
             << ',' << portrayal.date_range->last.time_since_epoch().count();
     }
     if (portrayal.labelScale != 100) key << ":labels=" << portrayal.labelScale;
-    return hashSources({}, stop, key.str());
+    return fingerprintSources({}, stop, key.str());
 }
 
 bool chartOneCell(const fs::path& path) {
@@ -1322,7 +1174,7 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
         auto& output = staged.emplace_back(temporary.path() / file.filename());
         copyGenerationInput(file, output, stop);
     }
-    if (fingerprint(staged, stop) != generation.version().fingerprint ||
+    if (fingerprintSources(staged, stop) != generation.version().fingerprint ||
         !fs::is_regular_file(temporary.path() / input.filename())) {
         throw std::runtime_error("Chart source changed while copying " + input.string());
     }
@@ -1484,7 +1336,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (publishing) observe({SourceAvailability::local});
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
         const auto prepared = generation->bundle() / "prepared" / configuration;
-        const auto selector = fingerprint({}, stop, member);
+        const auto selector = fingerprintSources({}, stop, member);
         // Polygon triangulation depends on normalized geometry and the cell
         // projection, independently of the active portrayal catalogue and safety profile.
         const auto areaGeometry = generation->bundle() / "geometry" / "enc-areas-1" / (selector + ".sqlite");
@@ -1592,7 +1444,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         std::optional<ResourceReservation> writeWorkspace;
         if ((needsIndex || needsPublication) && !generation->featureDatabase().empty()) {
             const auto database = generation->featureDatabase().string();
-            const auto ledger = generation->bundle() / "feature-stores" / fingerprint({}, stop, database);
+            const auto ledger = generation->bundle() / "feature-stores" / fingerprintSources({}, stop, database);
             if (!fs::is_regular_file(ledger)) {
                 publishFile(ledger, {std::span(reinterpret_cast<const std::uint8_t*>(database.data()), database.size())}, true);
             }
@@ -1713,7 +1565,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         }
         checkStop(stop);
         if (revision) {
-            if (fingerprint(encSourceFiles({input, archiveIndex, key}), stop, {}, compiler.cacheDirectory()) != key) {
+            if (fingerprintSources(encSourceFiles({input, archiveIndex, key}), stop, {}, compiler.cacheDirectory()) != key) {
                 throw std::runtime_error("ENC source changed during preprocessing: " + origin.string());
             }
             const auto manifest = prepared / (selector + ".manifest");
@@ -1780,7 +1632,7 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
         // A download-only refresh can advance the raw archive independently
         // of the installed mesh. Check it during an explicit cache sweep.
         if (warmOnly && sources.meshRequest.verifyFrames && fs::is_regular_file(saved)) {
-            key = fingerprint({saved}, stop, {}, compiler.cacheDirectory());
+            key = fingerprintSources({saved}, stop, {}, compiler.cacheDirectory());
         }
         if (key.empty() || key == installed->cell.fingerprint) {
             return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
@@ -1791,7 +1643,7 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
         observeLifecycle(compiler.inventory(), {"installed", cell, {}}, {SourceAvailability::missing});
         throw std::runtime_error("No cached NOAA cell to prepare for " + cell);
     }
-    if (key.empty()) key = fingerprint({input}, stop, {}, compiler.cacheDirectory());
+    if (key.empty()) key = fingerprintSources({input}, stop, {}, compiler.cacheDirectory());
     std::vector<fs::path> paths;
     try {
         paths = listEncArchiveCells(input, stop);
@@ -1814,7 +1666,7 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
         // the process stops during this housekeeping step.
         try {
             commitChartDownload(staged->archive, saved);
-            renamedSource(staged->archive, saved, key, sources.cacheDirectory);
+            rememberRenamedSource(staged->archive, saved, key, sources.cacheDirectory);
             observeLifecycle(compiler.inventory(), {"installed", cell, {}}, {SourceFreshness::current});
             observeLifecycle(compiler.inventory(), {"installed", cell, key}, {SourceFreshness::current});
         } catch (const std::exception& error) {
@@ -1849,7 +1701,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     std::optional<CacheLock> packageLock;
     try {
         packageLock.emplace(saved.string() + ".lock", stop, LOCK_SH);
-        const auto key = fingerprint({saved}, stop, {}, compiler.cacheDirectory());
+        const auto key = fingerprintSources({saved}, stop, {}, compiler.cacheDirectory());
         auto available = cell;
         available.packageVersion = cachedPackageVersion(saved);
         const bool currentPackage = !available.packageVersion.empty() && available.packageVersion == cell.packageVersion;
@@ -1930,7 +1782,7 @@ fs::path localLockDirectory(const ChartCompiler& compiler) {
 }
 
 fs::path localArchiveLock(const fs::path& lockDir, const fs::path& origin, std::stop_token stop) {
-    return lockDir / ("archive-" + fingerprint({}, stop, origin.generic_string()));
+    return lockDir / ("archive-" + fingerprintSources({}, stop, origin.generic_string()));
 }
 
 std::optional<Chart> loadLocalGeneration(const ChartCompiler& compiler, const fs::path& source,
@@ -1942,11 +1794,11 @@ std::optional<Chart> loadLocalGeneration(const ChartCompiler& compiler, const fs
     const auto lockDir = localLockDirectory(compiler);
     std::optional<CacheLock> archiveLock;
     if (archiveIndex) archiveLock.emplace(localArchiveLock(lockDir, origin, stop), stop, LOCK_SH);
-    const CacheLock lock(lockDir / fingerprint({}, stop, identity), stop);
+    const CacheLock lock(lockDir / fingerprintSources({}, stop, identity), stop);
     const auto installed = compiler.inventory().active("installed", identity, /*includeCoverage=*/false);
     try {
         const auto files = encSourceFiles({origin, archiveIndex});
-        const auto key = fingerprint(files, stop, {}, compiler.cacheDirectory());
+        const auto key = fingerprintSources(files, stop, {}, compiler.cacheDirectory());
         if (!expectedFingerprint.empty() && key != expectedFingerprint) {
             throw std::runtime_error("ENC source changed after inventory discovery: " + origin.string());
         }
@@ -1977,7 +1829,7 @@ Chart loadInventoryCell(const ChartInventoryCell& cell, const ChartCompiler& com
 void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, WorkerPool& pool,
                         const std::function<void(Chart)>& onChart, std::stop_token stop, const ChartMeshRequest& request) {
     const auto origin = fs::absolute(source).lexically_normal();
-    const auto key = fingerprint({origin}, stop, {}, compiler.cacheDirectory());
+    const auto key = fingerprintSources({origin}, stop, {}, compiler.cacheDirectory());
     const auto archive = fs::path("/vsizip/{" + origin.string() + '}');
     auto paths = listEncArchiveCells(origin, stop);
     for (auto& path : paths) path = path.lexically_relative(archive);
@@ -2000,7 +1852,7 @@ void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, W
     members.reserve(paths.size());
     for (const auto& path : paths) members.insert(path.native());
     const CacheLock archiveLock(localArchiveLock(localLockDirectory(compiler), origin, stop), stop);
-    if (fingerprint({origin}, stop, {}, compiler.cacheDirectory()) != key ||
+    if (fingerprintSources({origin}, stop, {}, compiler.cacheDirectory()) != key ||
         !compiler.inventory().reconcileLocalArchive(origin, key, members, stop)) {
         throw std::runtime_error("ENC archive changed during preprocessing: " + origin.string());
     }
@@ -2014,16 +1866,9 @@ std::vector<fs::path> encSourceFiles(const EncSource& source) {
     return {source.path};
 }
 
-fs::path stageReissuedEncForDriver(const fs::path& base, const fs::path& directory, std::stop_token stop) {
-    const auto updates = updateFiles(base);
-    if (updates.empty() || updates.front() == 1 || isS101Cell(base)) return {};
-    fs::create_directories(directory);
-    return reissuedDriverPath(base, updates, directory, stop);
-}
-
 std::string encSourcesFingerprint(const std::vector<fs::path>& paths, std::stop_token stop,
                                   std::string_view context, const fs::path& cacheDirectory) {
-    return fingerprint(paths, stop, context, cacheDirectory);
+    return fingerprintSources(paths, stop, context, cacheDirectory);
 }
 
 std::vector<ChartProvider> requestedProviderCatalogues(const ChartSources& sources) {

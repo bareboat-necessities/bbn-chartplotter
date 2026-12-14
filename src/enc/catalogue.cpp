@@ -101,13 +101,11 @@ std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas) {
 class Tiles {
 public:
     Tiles(Chart& chart, EncOrigin origin, std::stop_token stop,
-          const std::filesystem::path& stagingDirectory = {}, const TileSink& sink = {})
+          const std::filesystem::path& stagingDirectory, const TileSink& sink)
         : chart_(chart), origin_(mercator(origin.longitude, origin.latitude)),
           stretch_(1 / std::cos(std::clamp(origin.latitude, -maximumLatitude, maximumLatitude) * radians)),
           size_(std::clamp(512 * metresPerDisplayPixel * stretch_ * chart.compilationScale, 1024., 128000.)),
-          stop_(stop), sink_(sink) {
-        if (sink_) spool_.emplace(stagingDirectory);
-    }
+          stop_(stop), sink_(sink), spool_(stagingDirectory) {}
 
     [[nodiscard]] Point world(double x, double y) const {
         return {origin_.x + x * stretch_, origin_.y + y * stretch_};
@@ -227,18 +225,9 @@ public:
     void publish(ChartBounds bounds) {
         chart_.bounds.include(world(bounds.min_x, bounds.min_y));
         chart_.bounds.include(world(bounds.max_x, bounds.max_y));
-        if (spool_) {
-            flush();
-            if (!spilledTile_) throw std::runtime_error("The ENC cell has no drawable catalogue features");
-            spool_->replay(sink_, stop_);
-            return;
-        }
-        chart_.tiles.reserve(tiles_.size());
-        for (auto& entry : tiles_) {
-            chart_.bounds.merge(entry.second.bounds);
-            entry.second.maxStandardMpp = standardTileScaleUpperBound(entry.second);
-            chart_.tiles.push_back(std::move(entry.second));
-        }
+        flush();
+        if (!spilledTile_) throw std::runtime_error("The ENC cell has no drawable catalogue features");
+        spool_.replay(sink_, stop_);
     }
 
 private:
@@ -266,7 +255,7 @@ private:
         const auto x = static_cast<std::int64_t>(std::floor(position.x / size_));
         const auto y = static_cast<std::int64_t>(std::floor(position.y / size_));
         const Key key{order, cutoff, layer, unit, x, y};
-        if (spool_) {
+        {
             const auto entry = tiles_.find(key);
             if (pendingVertices_ + vertices > maxPendingVertices ||
                 (entry == tiles_.end() && tiles_.size() >= maxPendingTiles)) {
@@ -291,7 +280,7 @@ private:
     void spill(const Batches::value_type& entry) {
         checkStop(stop_);
         const auto& batch = entry.second;
-        spool_->append(batch, std::get<4>(entry.first), std::get<5>(entry.first));
+        spool_.append(batch, std::get<4>(entry.first), std::get<5>(entry.first));
         spilledTile_ |= !batch.vertices.empty();
         pendingVertices_ -= batch.vertices.size();
         chart_.bounds.merge(batch.bounds);
@@ -308,7 +297,7 @@ private:
     double size_;
     std::stop_token stop_;
     TileSink sink_;
-    std::optional<TileSpool> spool_;
+    TileSpool spool_;
     bool spilledTile_{};
     std::size_t pendingVertices_{};
     std::uint32_t paintOrder_{};
@@ -316,75 +305,13 @@ private:
     Batches tiles_;
 };
 
-class Coverage {
-public:
-    Coverage() : context_(GEOS_init_r()) {
-        if (!context_) {
-            throw std::runtime_error("Cannot initialize chart coverage geometry");
-        }
-    }
-
-    ~Coverage() { GEOS_finish_r(context_); }
-
-    Coverage(const Coverage&) = delete;
-    Coverage& operator=(const Coverage&) = delete;
-
-    void paint(EncCellLayout layout, Tiles& tiles, std::uint32_t tint, std::stop_token stop) {
-        auto include = combine(layout.data_coverage, stop);
-        if (!include) {
-            return;
-        }
-        if (auto exclude = combine(layout.no_data_coverage, stop)) {
-            include = handle(GEOSDifference_r(context_, include.get(), exclude.get()));
-            if (!include) {
-                throw std::runtime_error("Cannot subtract the ENC coverage exclusions");
-            }
-        }
-        triangulate(context_, include.get(), tiles, tint);
-    }
-
-private:
+struct Coverage {
     struct Deleter {
         GEOSContextHandle_t context;
         void operator()(GEOSGeometry* shape) const { GEOSGeom_destroy_r(context, shape); }
     };
     using Geometry = std::unique_ptr<GEOSGeometry, Deleter>;
 
-    Geometry handle(GEOSGeometry* shape = nullptr) const { return Geometry(shape, Deleter{context_}); }
-
-    Geometry combine(const std::vector<std::vector<std::uint8_t>>& encoded, std::stop_token stop) {
-        std::vector<Geometry> shapes;
-        shapes.reserve(encoded.size());
-        for (const auto& wkb : encoded) {
-            checkStop(stop);
-            auto shape = handle(GEOSGeomFromWKB_buf_r(context_, wkb.data(), wkb.size()));
-            if (shape && GEOSisValid_r(context_, shape.get()) != 1) {
-                shape = handle(GEOSMakeValid_r(context_, shape.get()));
-            }
-            if (!shape) {
-                throw std::runtime_error("Cannot decode the ENC coverage geometry");
-            }
-            shapes.push_back(std::move(shape));
-        }
-        if (shapes.size() <= 1) return shapes.empty() ? handle() : std::move(shapes.front());
-        // One cascaded union instead of re-unioning a growing result per polygon.
-        std::vector<GEOSGeometry*> parts;
-        parts.reserve(shapes.size());
-        for (auto& shape : shapes) parts.push_back(shape.release());
-        auto collection = handle(GEOSGeom_createCollection_r(context_, GEOS_GEOMETRYCOLLECTION, parts.data(),
-                                                             static_cast<unsigned>(parts.size())));
-        if (!collection) {
-            // GEOS owns the parts even when it fails.
-            throw std::runtime_error("Cannot combine the ENC coverage geometry");
-        }
-        auto combined = handle(GEOSUnaryUnion_r(context_, collection.get()));
-        if (!combined) {
-            throw std::runtime_error("Cannot combine the ENC coverage geometry");
-        }
-        return combined;
-    }
-
-public:
     static void triangulate(GEOSContextHandle_t context, const GEOSGeometry* shape, Tiles& tiles, std::uint32_t tint) {
         const auto kind = GEOSGeomTypeId_r(context, shape);
         if (kind == GEOS_POLYGON && GEOSisEmpty_r(context, shape) == 0) {
@@ -413,9 +340,6 @@ public:
             }
         }
     }
-
-private:
-    GEOSContextHandle_t context_;
 };
 
 void addFogLabels(EncScene& scene) {
@@ -613,61 +537,6 @@ std::shared_ptr<const SymbolAtlas> CatalogueCompiler::atlas() const {
 
 std::string_view CatalogueCompiler::layoutDigest() const {
     return impl_->engine.layout_digest;
-}
-
-Chart CatalogueCompiler::compile(const std::filesystem::path& base, const PortrayalSettings& settings,
-                                 std::stop_token stop, const NativePortrayalOptions& portrayal,
-                                 const ChartDataset* ingested) const {
-    checkStop(stop);
-    // The atlas carries the prepared catalogue, so patterns and rules come
-    // from memory rather than from the catalogue archive for every cell.
-    auto patterns = read_chart1_patterns(impl_->engine, settings);
-    patterns.palette = impl_->engine.colors;
-    patterns.symbol_atlas = &impl_->engine;
-    patterns.runtimeDepthUnits = true;
-    EncCellLayout layout;
-    // The native renderer reads no per-feature information records.
-    auto scene = read_enc(base, &layout, &patterns, settings, false, ingested, stop);
-    checkStop(stop);
-    if (!settings.chart_one) {
-        addFogLabels(scene);
-    }
-    auto anchors = reliefAnchors(scene);
-    std::vector<SymbolInstance> symbols;
-    const auto stats = portray(scene, impl_->engine, symbols, settings, settings.chart_one, true);
-    scene.points = std::vector<EncPoint>{};
-    scene.soundings = std::vector<Sounding>{};
-    checkStop(stop);
-    if (!layout.origin) {
-        throw std::runtime_error("The catalogue compiler did not establish an ENC projection");
-    }
-    Chart result;
-    result.name = base.stem().string();
-    result.usageBand = layout.usage_band;
-    result.compilationScale = static_cast<std::uint32_t>(std::clamp(
-        static_cast<double>(scene.compilation_scale), 1.0, 1'000'000'000.0));
-    result.atlas = atlas();
-    result.rejected = scene.rejected;
-    result.safetyPortrayal = layout.safety;
-    Tiles tiles(result, *layout.origin, stop);
-    Coverage().paint(std::move(layout), tiles, impl_->engine.colors.color("NODTA"), stop);
-    impl_->geometry(tiles, scene.triangles, scene.pointTriangleVisibility, scene.pointTriangleControllers);
-    scene.triangles = std::vector<ChartVertex>{};
-    for (std::size_t i = 0; i + 1 < scene.lines.size(); i += 2) {
-        tiles.line(scene.lines[i], scene.lines[i + 1]);
-    }
-    scene.lines = std::vector<ChartVertex>{};
-    impl_->symbols(symbols, anchors, result.compilationScale, portrayal, [&](const auto& symbol, auto relief) {
-        tiles.symbol(symbol, relief);
-    });
-    tiles.publish(scene.bounds);
-    if (result.tiles.empty()) {
-        throw std::runtime_error("The ENC cell has no drawable catalogue features");
-    }
-    std::osyncstream(std::clog) << result.name << ": S-101 mapped " << stats.mapped_points << " points and "
-              << stats.sounding_labels << " soundings (" << stats.unsupported_points << " unsupported points, "
-              << stats.rule_errors << " rule errors, " << stats.missing_symbols << " missing symbols)\n";
-    return result;
 }
 
 Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, const PortrayalSettings& settings,

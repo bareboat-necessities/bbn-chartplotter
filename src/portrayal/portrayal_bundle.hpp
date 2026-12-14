@@ -45,10 +45,6 @@ std::string catalogue_bytecode_tag();
 // Whether the running Lua library still produces the stored bytecode.
 bool catalogue_bytecode_current(const PreparedCatalogue& catalogue);
 
-std::unordered_map<std::string, std::string> load_catalogue_rules(
-    const std::filesystem::path& path);
-std::unordered_map<std::string, std::string> load_catalogue_chart1_patterns(
-    const std::filesystem::path& path);
 CatalogueSymbols load_catalogue_symbols(const std::filesystem::path& path, ChartPalette palette);
 
 } // namespace chart

@@ -68,10 +68,4 @@ struct ReliefControl {
     std::uint32_t sourceOrdinal{std::numeric_limits<std::uint32_t>::max()};
 };
 
-struct ReliefContourSegment {
-    Point start;
-    Point end;
-    float elevation;
-};
-
 } // namespace chart

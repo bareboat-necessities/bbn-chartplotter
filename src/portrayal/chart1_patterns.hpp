@@ -7,7 +7,6 @@
 #include "portrayal/palette.hpp"
 #include "portrayal/portrayal_settings.hpp"
 
-#include <filesystem>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -55,8 +54,6 @@ struct Chart1Patterns {
     bool runtimeDepthUnits{};
 };
 
-Chart1Patterns read_chart1_patterns(const std::filesystem::path& catalogue, const PortrayalSettings& settings);
-// Prefer these: they reuse the catalogue the atlas was loaded with.
 Chart1Patterns read_chart1_patterns(const PortrayalAtlas& atlas, const PortrayalSettings& settings);
 Chart1Patterns read_chart1_patterns(std::shared_ptr<const PreparedCatalogue> catalogue,
                                     const PortrayalSettings& settings);

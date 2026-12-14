@@ -6,7 +6,7 @@
 #include "downloader/downloads.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/portrayal_bundle.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 #include "util/zstd_codec.hpp"
 
 #include <archive.h>
@@ -903,15 +903,6 @@ std::shared_ptr<const PreparedCatalogue> prepared_catalogue(const std::filesyste
     const std::scoped_lock lock(registry_mutex);
     // Another thread may have prepared the same ZIP meanwhile: keep the first.
     return registry().emplace(catalogue, std::move(prepared)).first->second;
-}
-
-std::unordered_map<std::string, std::string> load_catalogue_rules(const std::filesystem::path& path) {
-    return prepared_catalogue(path)->rules;
-}
-
-std::unordered_map<std::string, std::string> load_catalogue_chart1_patterns(
-    const std::filesystem::path& path) {
-    return prepared_catalogue(path)->patterns;
 }
 
 CatalogueSymbols load_catalogue_symbols(const std::filesystem::path& path, ChartPalette palette) {

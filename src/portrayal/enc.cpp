@@ -15,7 +15,7 @@
 #include "portrayal/portrayal_bundle.hpp"
 #include "portrayal/portrayal_dates.hpp"
 #include "portrayal/safety_edges.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 
 // Mapbox Earcut v2.2.4, commit 4811a2b69b91f6127a75e780de6e2113609ddabb (ISC).
 #include "third_party/mapbox/earcut.hpp"

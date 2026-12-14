@@ -3,7 +3,7 @@
 */
 
 #include "enc/tile_spool.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 
 #include <fcntl.h>
 #include <sqlite3.h>
