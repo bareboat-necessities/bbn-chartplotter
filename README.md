@@ -152,6 +152,8 @@ ctest --test-dir build -R '^chartplotter-cli-smoke$' --output-on-failure
 
 Enable `cli_smoke` when manually running the **Debian Trixie** GitHub Actions workflow to test the installed amd64 and arm64 packages. Add the `cli-smoke` label before a pull request build to include the same installed-package checks in that build.
 
+Run **Memory leak check** manually in GitHub Actions or apply the `leak-check` label to a pull request. [Valgrind Memcheck](docs/runtime-reliability.md#memory-leak-check) checks offline fixtures, chart preparation and a short Vulkan session.
+
 To run the optional cache-reader robustness checks, build the separate target and provide a case count and seed.
 
 ```sh
