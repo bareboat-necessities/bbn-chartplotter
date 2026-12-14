@@ -6,6 +6,7 @@
 #include "app/loader_selection.hpp"
 #include "charts/dataset_generation.hpp"
 #include "core/raster.hpp"
+#include "downloader/osea_catalog.hpp"
 #include "charts/cache_pruning.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
@@ -176,10 +177,7 @@ std::vector<ChartInventoryCell> withRemoteInventory(const ChartSources& sources,
     std::vector<ChartInventoryCell> result(local.begin(), local.end());
     if (!sources.providerCatalogue || viewport.maxUsageBand <= 1 ||
         viewport.area.north - viewport.area.south > 20) return result;
-    result.reserve(result.size() + sources.providerCatalogue->size());
-    for (const auto& [id, cell] : *sources.providerCatalogue) {
-        result.push_back(cell.inventoryCell(sources.cacheDirectory));
-    }
+    appendViewportCells(result, *sources.providerCatalogue, sources.cacheDirectory, viewport);
     return result;
 }
 
@@ -584,7 +582,11 @@ struct BackgroundLoader::CachedMeshSweep {
           stop(shutdown), cacheLoader(pool) {}
 
     void scanCachedMeshes(std::stop_token token) {
-        auto found = discoverCachedEncSources(sources.cacheDirectory, true, activeChartProviders,
+        // A downloaded OSEA pack can contain many remote harbours. Only
+        // explicit --prepare-cached should warm its off-screen tiles.
+        auto sweep = std::vector(activeChartProviders.begin(), activeChartProviders.end());
+        std::erase(sweep, ChartProvider::openseamap);
+        auto found = discoverCachedEncSources(sources.cacheDirectory, true, sweep,
                                               sources.providerCatalogue, token, sources.resources.get());
         if (token.stop_requested()) return;
         std::deque<CachedMeshJob> jobs;
@@ -1011,7 +1013,20 @@ struct BackgroundLoader::Session {
                 nearbyToWarm.pop_front();
             }
             try {
+                // Keep community read-ahead cache-only even if a pack is
+                // removed between ranking and execution.
+                std::vector<std::string> cached;
+                std::erase_if(batch, [&](const auto& id) {
+                    if (!isCommunityChart(id)) return false;
+                    cached.push_back(id);
+                    return true;
+                });
                 loader.warmRemote(sources, batch, [&](const auto& cell) { warmed.insert(cell); }, token);
+                if (!cached.empty() && !token.stop_requested()) {
+                    auto offline = sources;
+                    offline.offline = true;
+                    loader.warmRemote(offline, cached, [&](const auto& cell) { warmed.insert(cell); }, token);
+                }
             } catch (const std::exception& failure) {
                 if (!token.stop_requested()) std::osyncstream(std::cerr) << "ENC prefetch: " << failure.what() << '\n';
             }
@@ -1127,6 +1142,9 @@ struct BackgroundLoader::Session {
                 }
             }
             if (!canPrefetch()) nearby.clear();
+            const bool communityReadAhead = sources.prefetchNm && selection && sources.providerCatalogue &&
+                std::ranges::any_of(selection->visible, isCommunityChart) && canPrefetch();
+            const bool backgroundWork = communityReadAhead || !nearby.empty() || !maintenance.empty();
             // Before finish() wakes the main loop, so relief sees that only prefetch remains.
             lock.lock();
             owner.loadingViewport_.reset();
@@ -1136,10 +1154,10 @@ struct BackgroundLoader::Session {
                 lock.lock();
                 return;
             }
-            owner.activity_ = nearby.empty() && maintenance.empty() ? Activity::idle : Activity::background;
+            owner.activity_ = backgroundWork ? Activity::background : Activity::idle;
             lock.unlock();
             finish(std::move(error), &view);
-            if (!nearby.empty() || !maintenance.empty()) {
+            if (backgroundWork) {
                 if (preparation.size() == 1 && !maintenance.empty()) {
                     // Retrying a pinned offscreen cell shares the visible preparation worker.
                     lock.lock();
@@ -1164,6 +1182,12 @@ struct BackgroundLoader::Session {
                     loader.prefetchRemote(sources, maintenance, [&](Chart chart) {
                         residency.admit(std::move(chart), token);
                     }, token);
+                    if (communityReadAhead && sources.providerCatalogue) {
+                        for (auto& id : oseaReadAhead(*sources.providerCatalogue, sources.cacheDirectory,
+                                                      view.viewport, sources.prefetchNm, token)) {
+                            if (!retryAfter.contains(id)) nearby.push_back(std::move(id));
+                        }
+                    }
                     // Offscreen predictions are warmed on disk in bounded
                     // batches so they cannot evict pages the skipper revisits.
                     std::erase_if(nearby, [&](const auto& cell) {

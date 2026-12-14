@@ -17,6 +17,7 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(LibLZMA REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
+find_path(NLOHMANN_INCLUDE_DIR nlohmann/json.hpp REQUIRED)
 find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
 pkg_check_modules(CHART_DATA REQUIRED IMPORTED_TARGET
     gdal>=3.10 geos>=3.10 proj libcurl>=7.68 libarchive libxml-2.0 cairo libpng)
@@ -128,7 +129,8 @@ add_library(chart-data STATIC
     src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/zstd_codec.cpp
     src/scheduler/worker_pool.cpp
     src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
-    src/downloader/http_fetch.cpp
+    src/downloader/http_fetch.cpp src/downloader/osea_catalog.cpp
+    src/third_party/osea/reader.cpp src/enc/osea.cpp
     src/downloader/chart_provider.cpp src/downloader/usace_catalog.cpp src/downloader/elwis_catalog.cpp
     src/downloader/brazil_raster_catalog.cpp src/downloader/peru_raster_catalog.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
@@ -147,7 +149,7 @@ add_library(chart-data STATIC
     src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
     src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp src/relief/ibcao_relief.cpp
     src/relief/relief_cache.cpp)
-target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_include_directories(chart-data PUBLIC src PRIVATE src/third_party "${NLOHMANN_INCLUDE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
 target_compile_definitions(chart-data PRIVATE
     "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-coarse.nc\""
@@ -234,6 +236,7 @@ install(TARGETS chartplotter chart-pdf RUNTIME DESTINATION "${CMAKE_INSTALL_BIND
 install(FILES COPYING COPYING.LESSER DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES "${TERRAIN_GRID_ASSET}" assets/gebco-2026-bootstrap.sqlite3 DESTINATION "${TERRAIN_DATA_DESTINATION}")
 install(FILES assets/GEBCO-NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+install(FILES src/third_party/osea/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.osea)
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)
 
 set(CPACK_GENERATOR DEB)
@@ -449,6 +452,12 @@ if(BUILD_TESTING)
     target_link_libraries(chart-plan-tests PRIVATE chart-data)
     add_test(NAME chart-plan-tests COMMAND chart-plan-tests)
     set_tests_properties(chart-plan-tests PROPERTIES TIMEOUT 15)
+    add_executable(osea-tests tests/osea_tests.cpp)
+    target_include_directories(osea-tests PRIVATE "${NLOHMANN_INCLUDE_DIR}")
+    target_link_libraries(osea-tests PRIVATE chart-data PkgConfig::CHART_DATA PkgConfig::ZSTD OpenSSL::Crypto)
+    add_test(NAME osea-tests COMMAND osea-tests)
+    set_tests_properties(osea-tests PROPERTIES TIMEOUT 15)
+
     add_executable(provider-catalog-tests tests/provider_catalog_tests.cpp)
     target_link_libraries(provider-catalog-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME provider-catalog-tests COMMAND provider-catalog-tests)

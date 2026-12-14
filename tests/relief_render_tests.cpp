@@ -751,6 +751,51 @@ void testPaletteSwitch(chart::Renderer& renderer) {
     renderer.removeChart(fixture);
 }
 
+void testCommunityWaterPattern(chart::Renderer& renderer) {
+    using namespace chart;
+    constexpr auto water = color(189, 223, 242);
+    constexpr auto ink = color(108, 163, 197);
+    auto atlas = paletteAtlas(communityWaterPaletteIndex, water, color(100, 100, 100));
+    atlas.waterPattern = {{0, 0, 1, 1}, {8, 3}, {49, 42}, -11, ink};
+    atlas.palette[37] = water;
+    renderer.setAtlas(atlas);
+
+    // Two adjacent OSEA tiles have independent origins. The third panel
+    // uses an ordinary token with the same display colour as the water.
+    Chart chart;
+    chart.bounds = {-300, -180, 300, 180};
+    for (int i = 0; i < 3; ++i) {
+        auto& tile = chart.tiles.emplace_back();
+        const double west = -300 + i * 200;
+        tile.bounds = {west, -180, west + 200, 180};
+        tile.origin = tile.bounds.center();
+        for (auto point : triangles({-100, -180, 100, 180})) {
+            tile.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0,
+                                     paletteToken(i == 2 ? 37 : communityWaterPaletteIndex)});
+        }
+    }
+    renderer.addChart(chart);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{&chart});
+    const auto before = snapshot(renderer, {{0, 0}, 1, 0, 0});
+    const auto after = snapshot(renderer, {{7, 5}, 1, 0, 0});
+    int marks = 0;
+    for (int y = 40; y < 350; ++y) {
+        for (int x = 40; x < 410; ++x) {
+            const auto sample = pixel(before, x, y);
+            marks += sample == ink;
+            expect(sample == pixel(after, x - 7, y + 5), "Water lattice slipped during pan");
+            if (x + 49 < 410) {
+                expect(sample == pixel(before, x + 49, y), "Pattern phase changed across tiles");
+            }
+        }
+        for (int x = 430; x < 600; ++x) {
+            expect(pixel(before, x, y) == water, "Community stipple leaked into an ordinary chart fill");
+        }
+    }
+    expect(marks > 900 && marks < 1700, "Missing or excessive survey pattern ink");
+    renderer.removeChart(chart);
+}
+
 void testWorldOverview(chart::Renderer& renderer) {
     constexpr auto background = chart::color(148, 174, 188);
     constexpr auto coverage = chart::color(65, 165, 210);
@@ -3086,6 +3131,7 @@ int main(int argc, char** argv) {
         testReliefTiltContinuity(renderer);
         testDecluttering(renderer, fixture);
         testPaletteSwitch(renderer);
+        testCommunityWaterPattern(renderer);
         testWorldOverview(renderer);
         testPresentedPicking(renderer, window.get());
         testAnnotationPriorityAtCapacity(renderer);

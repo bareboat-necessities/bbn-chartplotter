@@ -77,6 +77,8 @@ inline constexpr std::pair<std::string_view, const char*> geometry_codes[]{
 inline constexpr Attribute attributes[]{
     {"BCNSHP", "beaconShape", ValueKind::integer}, {"BOYSHP", "buoyShape", ValueKind::integer},
     {"CATAIR", "categoryOfAirportAirfield", ValueKind::list}, {"CATACH", "categoryOfAnchorage", ValueKind::list},
+    {"CATREA", "categoryOfRestrictedArea", ValueKind::list},
+    {"CATSCF", "categoryOfSmallCraftFacility", ValueKind::list},
     {"CATCAM", "categoryOfCardinalMark", ValueKind::integer}, {"CATCOA", "categoryOfCoastline", ValueKind::integer},
     {"CATCON", "categoryOfConveyor", ValueKind::integer}, {"CATCRN", "categoryOfCrane", ValueKind::integer},
     {"CATDOC", "categoryOfDock", ValueKind::integer},

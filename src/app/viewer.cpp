@@ -149,7 +149,7 @@ struct ViewerState {
     // Chart vertices hold palette tokens, so a palette change only swaps the
     // renderer's symbol atlas and token colors. No chart is rebuilt or re-uploaded.
     std::optional<chart::PaletteLoader> paletteLoader{};
-    std::optional<std::pair<Point, double>> attributionLayout{};
+    std::optional<std::tuple<Point, double, bool, chart::ChartPalette>> attributionLayout{};
     static constexpr auto attributionId = std::numeric_limits<chart::OverlayId>::max();
     bool inspectingVisibility = false;
     std::uint64_t terrainTraceFrame{}, capturedFrames{};
@@ -203,7 +203,7 @@ struct ViewerState {
         }
     }
 
-    void updateAttribution(bool visible, Point logical) {
+    void updateAttribution(bool visible, Point logical, bool community) {
         if (!visible) {
             if (attributionLayout) {
                 renderer.applyOverlayBatch({{}, {attributionId}});
@@ -214,12 +214,17 @@ struct ViewerState {
         }
         const Point position{8, logical.y - (crosshair.enabled() ? 109 : 14)};
         const auto maxWidth = logical.x - 16;
-        const auto layout = std::pair{position, maxWidth};
+        const auto layout = std::tuple{position, maxWidth, community, status.palette};
         if (attributionLayout == layout) return;
+        const auto ink = community && status.palette == chart::ChartPalette::day
+            ? chart::color(28, 45, 56) : chart::color(246, 249, 252);
         auto result = renderer.applyOverlayBatch({{{attributionId,
-            chart::OverlayAnnotation{position, logical.x >= 240 ? "© OpenStreetMap contributors · ODbL" :
+            chart::OverlayAnnotation{position, community && logical.x >= 520 ?
+                                     "© OpenStreetMap contributors · ODbL · OpenSeaMap · Depths unknown" :
+                                     community ? "© OpenStreetMap · ODbL · Depths unknown" :
+                                     logical.x >= 240 ? "© OpenStreetMap contributors · ODbL" :
                                      "© OpenStreetMap · ODbL", true, maxWidth},
-            {chart::color(246, 249, 252), chart::color(8, 18, 24, 232), 1, 11},
+            {ink, chart::color(8, 18, 24, 232), 1, 11},
             {.pickable = false, .zOrder = 89}}}, {}});
         if (result.rejected.empty()) {
             attributionLayout = layout;
@@ -646,7 +651,9 @@ struct ViewerState {
             renderer.setBasemap(basemap.renderSet());
             dirty = true;
         }
-        updateAttribution(basemap.usingOsm() && (status.display.layers & chart::basemapLayers) != 0, logical);
+        const bool community = status.display.showsNautical() && std::ranges::any_of(activation.plan().charts,
+            [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
+        updateAttribution(community || (basemap.usingOsm() && (status.display.layers & chart::basemapLayers) != 0), logical, community);
         dirty |= cacheCoverage.update(renderer, view, logical, !options.basemapOnly && !status.display.inspecting());
         const bool worldOverview = (!status.display.inspecting() || !status.display.showsNautical()) &&
                                    chart::usesWorldOverview(view, logical);

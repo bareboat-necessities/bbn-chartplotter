@@ -62,6 +62,7 @@ struct Chart1Patterns {
     bool runtimeDepthUnits{};
 };
 
+std::shared_ptr<const ParsedPatterns> chart1_definitions(const PreparedCatalogue& catalogue);
 Chart1Patterns read_chart1_patterns(const PortrayalAtlas& atlas, const PortrayalSettings& settings);
 Chart1Patterns read_chart1_patterns(std::shared_ptr<const PreparedCatalogue> catalogue,
                                     const PortrayalSettings& settings);

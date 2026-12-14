@@ -1566,12 +1566,15 @@ struct Placement {
     std::uint32_t rule_scale{};
     bool display_base{};
     bool ignores_source_scale{};
+    bool enforceSourceScale{};
 };
 
 VisibilityMetadata instructionVisibility(VisibilityMetadata feature, const Placement& placement) {
     if (placement.rule_scale > 0) feature.ruleScale = placement.rule_scale;
-    feature.mandatory |= placement.display_base;
-    feature.ruleOverridesSource |= placement.ignores_source_scale;
+    // Community observations participate in screen-space collisions even
+    // when their corresponding ENC lookup belongs to Display Base.
+    feature.mandatory = !placement.enforceSourceScale && (feature.mandatory || placement.display_base);
+    feature.ruleOverridesSource |= placement.ignores_source_scale && !placement.enforceSourceScale;
     return feature;
 }
 
@@ -2966,10 +2969,15 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         }
         const auto* attachedTopmark = topmarks ? topmarks->mark(point) : nullptr;
         auto topmark = point.resolvedTopmark;
+        const bool community = !get(point, "PORTRAYAL_OSEA").empty();
+        if (!topmark && community && (point.acronym.starts_with("BOY") || point.acronym.starts_with("BCN"))) {
+            topmark = number<int>(get(point, "TOPSHP"));
+        }
         if (attachedTopmark) topmark.emplace(number<int>(get(*attachedTopmark, "TOPSHP")).value_or(0));
-        const auto topmarkRecord = attachedTopmark ? attachedTopmark->source_record : point.resolvedTopmarkRecord;
+        const auto topmarkRecord = attachedTopmark ? attachedTopmark->source_record :
+            point.resolvedTopmarkRecord ? point.resolvedTopmarkRecord : point.source_record;
         const auto topmarkScale = attachedTopmark ? visibilityDenominator(get(*attachedTopmark, "SCAMIN")) :
-                                                    point.resolvedTopmarkScale;
+            point.resolvedTopmark ? point.resolvedTopmarkScale : output.visibility.sourceScale;
         const auto topmarkIdentity = attachedTopmark ? pointIdentity(*attachedTopmark) :
             stableIdentity({}, "TOPMAR", point.x, point.y, topmarkRecord);
         const bool light = point.acronym == "LIGHTS";
@@ -2995,7 +3003,10 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         const auto firstRun = scene.pointRuns.size();
         PointGeometry geometry(point, atlas, scene, light, visibility_layout);
         std::optional<ChartBounds> directional_flare;
-        Placement placement{.max_scale = max_scale, .world_units_per_pixel = point.world_units_per_pixel};
+        // Community SCAMIN applies to the complete assembly, including
+        // components for which an official display-base rule is unbounded.
+        Placement placement{.max_scale = max_scale, .world_units_per_pixel = point.world_units_per_pixel,
+                            .enforceSourceScale = community};
         bool symbol_drawn = false;
         bool primary_drawn = false;
         std::optional<VisibilityController> lightController;
@@ -3017,6 +3028,9 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             instructions(list, placement, max_scale, [&](auto symbol, auto options) {
                 const bool depth = isDepthPortrayalSymbol(symbol);
                 if (alternateUnit() && !depth) return;
+                if (community && (symbol == "INFORM01" || symbol == "CHINFO07")) {
+                    options.rule_scale = options.rule_scale ? std::min(7999u, options.rule_scale) : 7999;
+                }
                 const bool attached = topmark && symbol.starts_with("TOPMAR");
                 if (attached) {
                     output.source_record = topmarkRecord;

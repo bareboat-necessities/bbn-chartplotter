@@ -131,13 +131,17 @@ ParsedPatterns parse_patterns(const PreparedCatalogue& catalogue) {
 
 } // namespace
 
+std::shared_ptr<const ParsedPatterns> chart1_definitions(const PreparedCatalogue& catalogue) {
+    std::call_once(catalogue.parsePatterns, [&] {
+        catalogue.definitions = std::make_shared<const ParsedPatterns>(parse_patterns(catalogue));
+    });
+    return catalogue.definitions;
+}
+
 Chart1Patterns read_chart1_patterns(std::shared_ptr<const PreparedCatalogue> catalogue,
                                     const PortrayalSettings& settings) {
-    std::call_once(catalogue->parsePatterns, [&] {
-        catalogue->definitions = std::make_shared<const ParsedPatterns>(parse_patterns(*catalogue));
-    });
     Chart1Patterns result;
-    result.definitions = catalogue->definitions;
+    result.definitions = chart1_definitions(*catalogue);
     result.geometry_portrayal = std::make_shared<S101GeometryPortrayal>(std::move(catalogue), settings);
     return result;
 }

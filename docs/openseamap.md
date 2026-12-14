@@ -1,0 +1,133 @@
+# European OpenSeaMap community charts
+
+**For evaluation only. Unsafe for navigation.** The staggered blue dashes
+mark water with unknown depth. Community coverage cannot establish hydrographic survey coverage in a
+navigation query. These tiles contain no official soundings. The source model
+uses S-101 feature names and has provisional mappings.
+
+The `openseamap` provider reads the
+[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v1/catalog.json)
+from [osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles).
+The catalog determines coverage. The European coastal plan includes areas that
+may have no published tiles yet. Even a complete shoreline in a tile does not
+guarantee complete nautical data.
+
+## How to open a chart
+
+With the default providers, pan or zoom into a covered area. Regional discovery
+starts at usage band 3, approximately 1:700,000. Official vector coverage takes
+priority, including more detailed cells that fill gaps. Community tiles draw
+underneath. Use repeated `--chart-provider` arguments to choose a specific set.
+
+```sh
+chartplotter --list-chart-providers
+chartplotter --chart-provider elwis --chart-provider openseamap --view=12.33,53.43,12.48,53.51
+chartplotter --chart-provider openseamap --area=12.315,45.402,12.37,45.45
+chartplotter --chart-provider openseamap --chart-cell openseamap:247500000_600000000
+```
+
+The viewer downloads the catalog and the immutable packs needed by the view
+in the background. The visible surface and the reach of lights and symbols
+are separate selection criteria. A neighboring light may enter the view
+without claiming the local shoreline. After visible work finishes, the viewer can prepare up to four neighboring
+tiles from cached packs within one grid step of the view and within the
+configured prefetch radius. Use `--prefetch-nm 0` to disable read-ahead.
+Off-screen tiles do not trigger extra community pack downloads.
+
+## Cache and updates
+
+For offline use, [download a radius and prepare the cache](../README.md#openseamap-community-tiles-for-europe).
+Each download is a complete pack. The command counts distinct packs, so two
+tiles can result in a single transfer. The catalog records which byte ranges
+are active. A pack can contain superseded ranges or tiles outside the requested
+radius. `--prepare-cached` prepares all active tiles in downloaded packs.
+
+```sh
+chartplotter --chart-provider openseamap --no-relief --offline --download-radius=24.96,60.15,4
+chartplotter --chart-provider openseamap --no-relief --refresh --download-radius=24.96,60.15,4
+```
+
+The first command verifies the cached packs by length and SHA-256. The second
+checks the catalog and can replace a damaged download. Use `--cache-dir DIR`
+consistently on all commands to select a separate cache. The catalog and
+packages are under `providers/openseamap` in that directory.
+
+BBN validates each selected tile's SHA-256 and uses the upstream OSEA 1
+reader to stream its Full surface and thematic records into the feature
+store and prepared mesh. This avoids raw OSM imports and a second shoreline
+download. The same cached Full mesh serves all supported scales. Feature
+visibility changes as the view crosses the tile's SCAMIN thresholds.
+The renderer applies collision handling to community marks, draws only real
+polygon edges and places labels on the owning fragment. Geographic names
+follow the tile's scale limits even beyond the 1:22,000 cutoff for local
+captions. Canal and river axes use a fine dotted line. Raw OSM tags,
+identifiers and associations remain available for inspection. Some extension
+records have no native portrayal.
+
+## Incompletely surveyed water
+
+BBN applies the S-101 `PRTSUR01` incompletely surveyed area pattern to every
+community water polygon, including offshore tiles. The OSEA preview's optional
+`reducePattern` hint never supplies a measured depth. The feature store retains
+`UnsurveyedArea` and depth queries continue to report unknown depth.
+
+The renderer reads the `PRTSUR01P` glyph and row spacing from the IHO portrayal
+catalogue. The community palette uses a blue tint for this glyph. Vulkan repeats
+it in chart coordinates, so the dashes meet across tile boundaries and follow
+the chart during rotation and panning. The pattern is clipped to the water
+triangles. Land, the separate OSM basemap and official chart fills keep their
+own portrayal rules.
+
+## Vulkan examples
+
+The release snapshots below use the December 14, 2026 validation tiles, the day
+palette, 980 × 636 pixels and software Vulkan on amd64. These views have no
+separately installed OSM basemap. Run the following commands after caching
+the Helsinki and Venice packs to reproduce them.
+
+```sh
+chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
+  --view=24.79,60.07,25.21,60.204 --snapshot helsinki-approach.png
+chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
+  --view=24.965,60.141,24.983,60.152 --snapshot suomenlinna.png
+chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
+  --view=12.315,45.402,12.37,45.45 --snapshot venice.png
+```
+
+### Helsinki approaches
+
+The view spans the 25° E tile boundary. The validation release contains
+thematic data from a small sample around Suomenlinna. Shoreline coverage
+extends beyond the area sampled for lights, marks and place names.
+
+![Helsinki approaches with offshore marks and islands](openseamap/helsinki-approach.png)
+
+The same view with two locally generated regional tiles shows the difference
+in coverage and scale thresholds. This preview used the December 12
+[Helsinki extract](https://download.bbbike.org/osm/bbbike/Helsinki/) and
+the generator changes from [regional processing](https://github.com/bareboat-necessities/osm-chart-tiles/pull/3)
+and [approach visibility](https://github.com/bareboat-necessities/osm-chart-tiles/pull/4).
+The download command can reproduce this level of detail only once the
+corresponding regional data is published.
+
+![Helsinki with regional coverage, navigation marks and geographic names](openseamap/helsinki-regional.png)
+
+### Suomenlinna
+
+At harbour scale, building footprints, individual marks, light characteristics
+and sectors appear. Shared ferry routes use thin strokes.
+
+![Suomenlinna harbour and light sectors](openseamap/suomenlinna.png)
+
+### Venice
+
+The tile supplies land and complementary unsurveyed water polygons, including
+the lagoon. In this view 12.340° E, 45.435° N is land and 12.350° E, 45.410° N
+is water.
+
+![Venice islands and water in the lagoon](openseamap/venice.png)
+
+Maps and adapted database © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
+under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
+[OpenSeaMap](https://www.openseamap.org/) supplies the seamark vocabulary.
+See [upstream source credits and limitations](https://github.com/bareboat-necessities/osm-chart-tiles/blob/main/docs/model.md).

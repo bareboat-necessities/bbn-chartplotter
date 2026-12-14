@@ -85,9 +85,9 @@ def run_suite(args, work):
     noaa = ["--chart-provider", "noaa"]
     offline = ["--offline"]
     providers = cli("chart provider selection", "--list-chart-providers", *noaa,
-                    "--chart-provider", "usace", "--refresh", *cache, expect="noaa")
-    if not all(re.search(rf"(?m)^{provider}\s+.*\benabled\b", providers) for provider in ("noaa", "usace")):
-        raise AssertionError(f"Explicit providers did not both report enabled\n{providers}")
+                    "--chart-provider", "usace", "--chart-provider", "openseamap", "--refresh", *cache, expect="noaa")
+    if not all(re.search(rf"(?m)^{provider}\s+.*\benabled\b", providers) for provider in ("noaa", "usace", "openseamap")):
+        raise AssertionError(f"Explicit providers did not all report enabled\n{providers}")
 
     run("generate ENC fixture", assets / "relief-datum-tests", "--write-enc-fixture", work / "US5TESTA.000")
     cell = work / "US5TESTA.000"

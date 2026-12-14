@@ -15,8 +15,10 @@
 
 namespace chart {
 
-enum class ProductProfile { marineS57, inlandEnc24, rasterBsb };
+enum class ProductProfile { marineS57, inlandEnc24, rasterBsb, osea };
 enum class DeliveryProtection { none, s63 };
+
+struct OseaSlice;
 
 struct ProviderCell {
     std::string cell, edition, update, issueDate, title, producer;
@@ -26,6 +28,7 @@ struct ProviderCell {
     std::uint32_t compilationScale{}, usage{};
     ChartProvider provider{ChartProvider::usace};
     bool snapshotOnly{};
+    std::shared_ptr<const OseaSlice> osea{};
 
     [[nodiscard]] std::string id() const;
     [[nodiscard]] bool installedOnly() const { return packageUrl.empty() && !snapshotOnly; }
@@ -56,8 +59,15 @@ struct CachedEncSources {
 };
 
 inline constexpr std::array activeChartProviders{ChartProvider::noaa, ChartProvider::usace,
-    ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru};
-inline constexpr std::array automaticChartProviders{ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru};
+    ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru, ChartProvider::openseamap};
+inline constexpr std::array automaticChartProviders{ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru, ChartProvider::openseamap};
+
+[[nodiscard]] inline bool isCommunityChart(std::string_view id) {
+    return id.starts_with("openseamap:");
+}
+
+void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderCatalogue& catalogue,
+                         const std::filesystem::path& cache, const ChartViewport& viewport);
 
 [[nodiscard]] constexpr bool isRasterProvider(ChartProvider provider) {
     return provider == ChartProvider::brasil || provider == ChartProvider::peru;

@@ -12,10 +12,12 @@
 #include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
+#include "downloader/osea_catalog.hpp"
 #include "enc/catalogue.hpp"
 #include "enc/s57_slices.hpp"
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
+#include "enc/osea.hpp"
 #include "enc/portrayal_sqlite.hpp"
 #include "noaa/catalogue_refresh.hpp"
 #include "noaa/noaa_cell.hpp"
@@ -202,12 +204,12 @@ std::string cachedPackageVersion(const fs::path& path) {
 
 bool advertisedPackageVersion(const fs::path& path, const ProviderCell& source) {
     const auto installed = cachedPackageVersion(path);
-    return !installed.empty() && installed == source.packageVersion;
+    return !installed.empty() && installed == (source.osea ? source.packageId : source.packageVersion);
 }
 
 void writePackageVersion(const fs::path& path, const ProviderCell& cell) {
-    const auto handle = std::span(reinterpret_cast<const std::uint8_t*>(cell.packageVersion.data()),
-                                  cell.packageVersion.size());
+    const auto& version = cell.osea ? cell.packageId : cell.packageVersion;
+    const auto handle = std::span(reinterpret_cast<const std::uint8_t*>(version.data()), version.size());
     publishFile(path.string() + ".version", {handle});
 }
 
@@ -427,7 +429,22 @@ private:
                 const auto status = readRefreshStatus(saved);
                 const bool newPackage = provider && !advertisedPackageVersion(saved, *provider);
                 const bool retryPackage = status.failure.empty() || refreshNow() - status.lastAttempt >= policy_.retryAfter;
-                const bool refreshDue = existed && (replace || (sources_.refreshCachedCells &&
+                // Immutable pack names change with their contents. Refresh
+                // the catalog without transferring a shared pack per tile.
+                const bool immutable = provider && provider->osea;
+                bool repair = false;
+                if (immutable && existed && !replace) {
+                    repair = fs::file_size(saved) != provider->packageBytes;
+                    if (!repair && refresh && !preparation_) {
+                        try {
+                            validateOseaPack(saved, *provider, cellToken);
+                        } catch (const std::exception&) {
+                            checkStop(cellToken);
+                            repair = true;
+                        }
+                    }
+                }
+                const bool refreshDue = existed && (replace || repair || (!immutable && sources_.refreshCachedCells &&
                     ((refresh && policy_.manualSince == RefreshTime{}) || status.due(policy_, refreshNow()) ||
                      (newPackage && retryPackage))));
                 if (provider && !existed && !retryPackage && !replace) {
@@ -447,6 +464,10 @@ private:
                     const PackageTransfer transferring(skip_, cell);
                     const auto downloaded = downloadChartPackage(provider->packageUrl, incoming, descriptor.transferLimit,
                         [&](const fs::path& path) {
+                            if (descriptor.profile == ProductProfile::osea) {
+                                validateOseaPack(path, *provider, cellToken);
+                                return;
+                            }
                             if (descriptor.profile == ProductProfile::rasterBsb) {
                                 validateRasterPackage(path, cellToken, resources_.get());
                                 return;
@@ -457,7 +478,7 @@ private:
                                 }) != 1) {
                                 throw std::runtime_error("Chart package must contain exactly one base for " + cell);
                             }
-                        }, cellToken, replace || newPackage ? fs::path{} : saved);
+                        }, cellToken, replace || repair || newPackage ? fs::path{} : saved);
                     changedPackage = downloaded != saved;
                     commitChartDownload(downloaded, saved);
                     writePackageVersion(saved, *provider);
@@ -1330,7 +1351,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     bool ingesting = false;
     bool portraying = false;
     try {
-        const auto featureMember = provider == ChartProvider::noaa ? std::string{} : member;
+        // OSEA is staged as a standalone file, but feature lookups must
+        // distinguish different cells originating in the same pack.
+        const auto featureMember = provider == ChartProvider::openseamap ? baseName.string() :
+            provider == ChartProvider::noaa ? std::string{} : member;
         auto generation = std::make_shared<DatasetGeneration>(compiler.cacheDirectory(),
             DatasetVersionRef{origin.string(), featureMember, key}, compiler.featureDatabase(), stop);
         if (publishing) observe({ActivationState::staged});
@@ -1340,7 +1364,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (publishing) observe({SourceAvailability::local});
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
         const auto prepared = generation->bundle() / "prepared" / configuration;
-        const auto selector = fingerprintSources({}, stop, member);
+        // Keep the community water token out of the ordinary ENC cache key.
+        const auto selector = fingerprintSources({}, stop,
+            provider == ChartProvider::openseamap ? "osea-1-signal-groups" : member);
         // Polygon triangulation depends on normalized geometry and the cell
         // projection, independently of the active portrayal catalogue and safety profile.
         const auto areaGeometry = generation->bundle() / "geometry" / "enc-areas-1" / (selector + ".sqlite");
@@ -1396,11 +1422,16 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             const auto updates = updateFiles(base);
             const auto estimate = driverPreparationBytes(base, updates, stop);
             const auto workspaceBytes = std::min(preparationWorkspaceBytes, estimate);
-            const bool s101 = !dataset && isS101Cell(base);
+            const bool community = provider == ChartProvider::openseamap;
+            const bool s101 = !dataset && (community || isS101Cell(base));
             const auto decoderBytes = dataset ? 0 : compiler.decoderBudget(estimate, s101);
             work = compiler.reservePreparation(base, std::max(workspaceBytes, decoderBytes), stop);
             if (ingesting) observe({IngestionState::running});
             workspace.emplace(generation->bundle());
+            if (!dataset && community) {
+                dataset = spoolOseaDataset(base, workspace->path(), stop);
+                work.shrink(workspaceBytes);
+            }
             if (!dataset) {
                 bool wholeCellFits = s101;
                 const auto wholeBudget = compiler.decoderBudget(smallS57DecoderLimit, false);
@@ -1699,12 +1730,26 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     const bool localGenerationOnly = (cell.snapshotOnly || (!sources.refresh && !sources.refreshCachedCells)) &&
         !fs::is_regular_file(saved, archiveError);
     if (!useCachedArchive && installed && !installed->generationManifest.empty() &&
-        (cell.installedOnly() || sources.offline || !refreshFailure.empty() || localGenerationOnly)) {
+        (cell.installedOnly() || (sources.offline && !cell.osea) || !refreshFailure.empty() || localGenerationOnly)) {
         return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
     }
     std::optional<CacheLock> packageLock;
     try {
         packageLock.emplace(saved.string() + ".lock", stop, LOCK_SH);
+        if (cell.provider == ChartProvider::openseamap) {
+            if (installed && !installed->generationManifest.empty() && installed->providerFingerprint == cell.packageVersion) {
+                return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
+            }
+            // Only the selected tile enters a generation. Avoid hashing,
+            // copying or decoding its neighbours on every warm page load.
+            const TemporaryDirectory staging(saved.parent_path());
+            const auto tile = staging.path() / (cell.cell + ".osea");
+            extractOseaTile(saved, cell, tile, stop);
+            packageLock.reset();
+            const auto key = fingerprintSources({tile}, stop);
+            return prepareGeneration(compiler, cell.provider, cell.id(), saved, tile, {}, {}, key,
+                                     installed, stop, sources.meshRequest, warmOnly, false, &cell);
+        }
         const auto key = fingerprintSources({saved}, stop, {}, compiler.cacheDirectory());
         auto available = cell;
         available.packageVersion = cachedPackageVersion(saved);
@@ -2015,6 +2060,17 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
         for (std::size_t index = 0; index < cells.size() && !stop.stop_requested(); ++index) {
             const auto& cell = cells[index];
             const bool present = fs::is_regular_file(remoteArchive(sources, cell));
+            const auto* provider = remoteProviderCell(sources, cell);
+            if (present && provider && provider->osea) {
+                try {
+                    validateOseaPack(remoteArchive(sources, cell), *provider, stop);
+                } catch (const std::exception& failure) {
+                    if (stop.stop_requested()) return;
+                    ++failures;
+                    progress(index + 1, cells.size(), cell + ": " + failure.what());
+                    continue;
+                }
+            }
             failures += !present;
             progress(index + 1, cells.size(), cell + (present ? ": cached" : ": archive not cached"));
         }
@@ -2541,10 +2597,7 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
 
             std::vector<ChartInventoryCell> advertised;
             if (!overview) {
-                advertised.reserve(sources.providerCatalogue->size());
-                for (const auto& [id, cell] : *sources.providerCatalogue) {
-                    advertised.push_back(cell.inventoryCell(sources.cacheDirectory));
-                }
+                appendViewportCells(advertised, *sources.providerCatalogue, sources.cacheDirectory, viewport);
             }
             ChartViewSelection selection;
             try {

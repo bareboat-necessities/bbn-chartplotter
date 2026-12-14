@@ -59,6 +59,7 @@ struct CoverageCandidate {
     // Original polygons in their own WGS84 copies. Coverage holes and excluded
     // polygons are honored when available. Legacy rectangles are approximate.
     std::vector<CoveragePolygon> polygons{};
+    bool symbolReachOnly{};
 };
 
 struct CoverageRequest {

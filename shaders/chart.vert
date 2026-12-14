@@ -29,6 +29,9 @@ layout(constant_id = 0) const bool srgbTarget = false;
 // Display colors of the palette tokens, packed like the vertex colors.
 layout(set = 0, binding = 1) uniform Palette {
     uvec4 tokens[64];
+    vec4 waterUv;
+    vec4 waterSizeAndRepeat;
+    vec4 waterInkAndShift;
 } palette;
 
 layout(push_constant) uniform Transform {
@@ -44,6 +47,8 @@ layout(push_constant) uniform Transform {
     vec2 layoutOffset;
     float glyphScale;
     uint uniformColor;
+    vec2 waterOffset;
+    vec2 waterPhase;
 } transform;
 
 vec3 toLinear(vec3 srgb) {
@@ -105,6 +110,15 @@ void main() {
     gl_Position = vec4(transform.tileCenter + projected * transform.worldToClip +
                        (offset + transform.layoutOffset) * transform.pixelToClip, depth, 1.0);
     color = vec4(srgbTarget ? toLinear(ink) : ink, display.a);
-    texturePosition = uv;
-    usesAtlas = uv.x >= 0.0 ? 1u : 0u;
+    // The community water token is 1,2,250. Test the stored bytes before
+    // palette resolution, including the compact uniform-color mesh format.
+#ifdef FORMAT_UNIFORM
+    uint token = transform.uniformColor;
+#else
+    uint token = packUnorm4x8(rgba);
+#endif
+    bool water = uv.x < 0.0 && (transform.flags & 2u) == 0u && (token & 0xffffffu) == 0xfa0201u;
+    texturePosition = water ? (vec2(position.x, -position.y) + transform.waterOffset) *
+                              transform.pixelsPerMeter + transform.waterPhase : uv;
+    usesAtlas = water ? 2u : uv.x >= 0.0 ? 1u : 0u;
 }
