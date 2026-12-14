@@ -92,8 +92,8 @@ def main():
     results = []
     common = ["--catalogue", args.inputs.resolve() / "PC.zip", "--offline", "--prepare-jobs", "2", "--profile"]
     failures = []
+    pair = [("before", args.before.resolve()), ("after", args.after.resolve())]
     for i in range(args.repeat):
-        pair = [("before", args.before), ("after", args.after)]
         for version, binary in pair[::(-1 if i % 2 else 1)]:
             folder = args.output.resolve() / f"{version}-{i}"
             folder.mkdir()
