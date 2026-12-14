@@ -170,8 +170,9 @@ public:
         if (regional_) regional_->setCharts(charts_);
         if (engine_) {
             const auto previous = std::exchange(surface_, std::make_shared<const ChartSurface>(charts));
-            source_->setSurface(surface_);
+            // Cancel reads of affected tiles before publishing the new mask.
             engine_->invalidateTiles([&](TerrainTileId id) { return surface_->differs(*previous, id); });
+            source_->setSurface(surface_);
         }
     }
 

@@ -292,7 +292,11 @@ chart registration, coverage diagnostics, and cancellation. The
 host supplies the shared worker pool, resource manager, data policy, and a
 wake callback. Call `update` from the canvas thread and pass the resulting
 height tiles to the renderer. The application supplies charts independently.
-Pass shared references to the active chart set with `setCharts`. The worker
+Pass shared references to the active chart set in draw order with `setCharts`.
+Resolve `presentationView(view, display)` before updating the canvas so
+the acquisition mode follows the same layer choices as the renderer.
+`ChartDisplay::nautical` toggles the entire chart while retaining the individual
+layer bits. The `ChartLayer::relief` bit gates terrain independently. The worker
 pool must outlive the canvas. Calling `cancel` ends streaming for that canvas. `prepareWorldTerrain` prewarms the same normalized store for a
 headless view.
 
@@ -329,6 +333,21 @@ full active ENC coverage can defer network acquisition for an obscured crop.
 Cached sources and headless preparation are independent of that proof.
 A regional generation refresh affects intersecting tiles. Existing coverage
 remains available through loading, upload and transition.
+
+### Inland water above sea level
+
+A worker samples the active ENC background triangles at the CDLOD knots,
+including their halo, after composing the cached elevation sources. The
+catalogue identifies water, land and drying areas by palette token. Chart
+paint order allows a detailed island to override a broader water polygon.
+Hiding chart graphics leaves this geographic information available. Without
+a vector chart the original source classification applies.
+
+This changes only the visual material of positive elevations inside water
+polygons. The signed height, source metadata and cached elevation tile stay
+intact. A changed set of chart contributors invalidates the affected terrain
+tiles, keeping their previous coverage available during replacement. Local
+measurements are excluded from the shared world error cache.
 
 ### Terrain-anchored overlays
 

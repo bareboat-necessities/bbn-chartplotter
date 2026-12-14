@@ -1949,9 +1949,15 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         !options.sources.offline || cachedCatalog || !options.sources.noaaCells.empty() ||
         !options.sources.remoteCells.empty());
     const auto camera = chart::presentationView(interaction.view(), display);
+    const auto logicalSize = windowSize(window.get());
+    // A fitted rectangle can end halfway down a tilted frame. Select cells
+    // across the visible chart plane, including the tilt, without adding the
+    // terrain displacement margin used by interactive prefetch.
+    auto chartPlane = camera;
+    chartPlane.relief.mode = chart::ReliefPresentation::standard;
     const auto startupView = requestedView || saved
-        ? std::optional{chartViewport(window.get(), camera, windowSize(window.get()))} : std::nullopt;
-    const bool localTerrain = chart::usesRelief(camera) && !chart::usesWorldOverview(camera, windowSize(window.get()));
+        ? std::optional{chartViewport(window.get(), saved ? camera : chartPlane, logicalSize)} : std::nullopt;
+    const bool localTerrain = chart::usesRelief(camera) && !chart::usesWorldOverview(camera, logicalSize);
     if (saved && (cachedCatalog || startupSources.noaaCells.empty())) {
         startupSources.area = startupView->area;
     }
@@ -1975,14 +1981,13 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
     }
     if (startupView) {
-        // A tilted frame reaches outside its fitted rectangle. Match the
-        // interactive selection so a cell boundary cannot cut a river in
-        // half in the first frame or snapshot. Preserve explicit area+view.
-        if (startupSources.area && !options.view && camera.tilt > 0 && startupView->maxUsageBand > 1) {
+        // Keep an explicit --area with a separate --view as a source limit.
+        const bool fittedTilt = startupSources.area && !options.view && camera.tilt > 0 && startupView->maxUsageBand > 1;
+        if (fittedTilt) {
             startupSources.area = startupView->area;
         }
         if (startupSources.area) startupSources.areaView = *startupView;
-        if (followViewport || std::ranges::any_of(startupSources.providers, chart::isRasterProvider)) {
+        if (followViewport || fittedTilt || std::ranges::any_of(startupSources.providers, chart::isRasterProvider)) {
             startupSources.meshRequest.viewport = startupView->meshViewport;
         }
     }
