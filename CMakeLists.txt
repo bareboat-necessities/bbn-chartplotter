@@ -130,8 +130,7 @@ add_library(chart-data STATIC
     src/charts/basemap_sources.cpp src/charts/basemap_mesh.cpp src/charts/basemap_runtime.cpp
     src/raster/bsb_chart.cpp src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
     src/raster/brazil_chart_inputs.cpp
-    src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_loader.cpp
-    src/relief/relief_profile.cpp src/relief/vdatum.cpp
+    src/relief/enc_relief_constraints.cpp src/relief/relief_loader.cpp
     src/relief/vertical_datum.cpp src/relief/gebco_grid.cpp src/relief/world_relief.cpp
     src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
     src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp src/relief/ibcao_relief.cpp
@@ -150,7 +149,6 @@ if(TERRAIN_HDF5_FOUND)
 endif()
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
-    target_sources(chart-data PRIVATE src/relief/enc_relief_model.cpp)
     add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
     target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)

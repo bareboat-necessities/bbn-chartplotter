@@ -790,7 +790,7 @@ For side-by-side review, pass `--reference-dir DIR` with reference PNGs named `p
 | `src/enc` | S-57 and S-101 ingest, normalized feature model, and compilation to chart tiles. |
 | `src/portrayal` | S-101 catalogue rules, the merged ECDIS Chart 1 scene, palettes, patterns and symbol atlases. |
 | `src/pdf` | The `chart-pdf` executable and vector PDF export: chart pages, the paper layout with graticule, compass rose, isogonic lines and datum notes, tide and service tables, caution notes and the prepared scene cache. |
-| `src/downloader` | HTTPS downloads with resume, conditional refresh and cancellation; the NOAA cell, catalog and ENC Viewer image, IHO catalogue, relief raster and VDatum requests; ENC ZIP checks and extraction; and the ENC source cache. |
+| `src/downloader` | HTTPS downloads with resume, conditional refresh and cancellation; the NOAA cell, catalog and ENC Viewer image, IHO catalogue and relief raster requests; ENC ZIP checks and extraction; and the ENC source cache. |
 | `src/noaa` | NOAA cell identifiers, the product catalog and its cell selection, and the NOAA ENC Viewer image cache. |
 | `src/relief` | Regional raster acquisition, source validation, and vertical datum metadata. |
 | `src/terrain` | Elevation sampling, normalization, persistent storage and CDLOD streaming. |
