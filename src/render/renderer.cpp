@@ -1253,7 +1253,7 @@ private:
     void freePage(const Page& page);
     [[nodiscard]] VkDeviceSize basemapBufferLimit() const;
     void releaseEmptyPages();
-    void releaseUnusedPages();
+    bool releaseUnusedPages(bool reclaimOne = false);
     void recordUploads(Frame& frame);
     void releaseCompletedTextures();
     bool pollCompletedFrames();
@@ -3353,7 +3353,19 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         }
     };
     const auto retryUpload = [&] {
+        // A pan or a switch to terrain can leave whole chart pages idle
+        // below the chart cache limit but above the shared GPU allowance.
         if (reclaimTerrain()) terrainUploadPending_ = true;
+        else if (!blockedReliefHeadroom_) {
+            // Reclaim at most one extra chart page per frame. Never wait on
+            // the render thread for a previous submission to finish.
+            if (releaseUnusedPages(true)) terrainUploadPending_ = true;
+            for (const auto& page : pages_) {
+                if (!page->basemap && page->lastUse > completedSerial_ && page->lastUse < serial_) {
+                    blockedReliefOffscreen_ = std::min(page->lastUse, blockedReliefOffscreen_.value_or(page->lastUse));
+                }
+            }
+        }
         const auto headroom = gpuUploadHeadroom();
         blockedReliefHeadroom_ = std::min(headroom, blockedReliefHeadroom_.value_or(headroom));
         for (const auto& [cached, entry] : terrain_) {
@@ -4860,10 +4872,11 @@ void Renderer::Impl::releaseEmptyPages() {
     });
 }
 
-void Renderer::Impl::releaseUnusedPages() {
+bool Renderer::Impl::releaseUnusedPages(bool reclaimOne) {
+    const auto before = cachedBytes_;
     releaseEmptyPages();
     // The current viewport can exceed the budget, in which case visible pages are kept.
-    while (cachedBytes_ - cachedBasemapBytes_ > options_.cacheMiB * mebibyte) {
+    while ((reclaimOne && cachedBytes_ == before) || cachedBytes_ - cachedBasemapBytes_ > options_.cacheMiB * mebibyte) {
         const auto oldest = std::ranges::min_element(pages_, {}, [](const auto& page) {
             return page->basemap ? std::numeric_limits<std::uint64_t>::max() : page->lastUse;
         });
@@ -4876,6 +4889,7 @@ void Renderer::Impl::releaseUnusedPages() {
         freePage(**oldest);
         pages_.erase(oldest);
     }
+    return cachedBytes_ < before;
 }
 
 void Renderer::Impl::recordUploads(Frame& frame) {

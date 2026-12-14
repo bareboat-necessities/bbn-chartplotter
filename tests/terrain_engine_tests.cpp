@@ -752,6 +752,21 @@ void testVisibleTerrainWithResidentCharts() {
            "Visible terrain exceeded the physical memory shared with Vulkan");
 }
 
+void testVisibleTerrainNearResidentLimit() {
+    constexpr std::size_t mib = 1024 * 1024;
+    ResourceManager resources({.cpuBytes = 128 * mib, .temporaryBytes = 32 * mib});
+    const auto charts = resources.tryReserve(ResourceKind::decodedChart, 93 * mib, Priority::visibleChart);
+    expect(charts && !resources.tryReserve(ResourceKind::relief, 1, Priority::nearbyChart),
+           "Background relief must not consume the viewport reserve");
+    auto terrain = resources.tryReserve(ResourceKind::relief, mib, Priority::visibleRelief);
+    expect(terrain && !resources.tryReserve(ResourceKind::relief, 1, Priority::visibleRelief),
+           "A heavily occupied chart cache should admit at most 1 MiB of visible heights");
+    terrain.reset();
+    const auto overlay = resources.tryReserve(ResourceKind::atlas, 2 * mib, Priority::criticalOverlay);
+    expect(overlay && !resources.tryReserve(ResourceKind::relief, 1, Priority::visibleRelief),
+           "The final resident headroom should remain available to essential work");
+}
+
 void testSharedResourceRetry() {
     ResourceBudgets limits;
     limits.cpuBytes = 16 * 1024;
@@ -830,6 +845,7 @@ int main() {
         testRegionalDetailDecodesWhileParentLoads();
         testDeferredAdmission();
         testVisibleTerrainWithResidentCharts();
+        testVisibleTerrainNearResidentLimit();
         testSharedResourceRetry();
         testWarmFallbackOnlyLoadsRoot();
     } catch (const std::exception& error) {

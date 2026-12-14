@@ -500,7 +500,7 @@ void testTerrainReplacementAllocationFailure(SDL_Window* window) {
            "A successful retry must replace the retained heightfield with one upload");
 }
 
-void testTerrainRetryAfterChartRetirement(SDL_Window* window) {
+void testTerrainRetryAfterChartRetirement(SDL_Window* window, bool keepCached) {
     using namespace chart;
     const auto resources = std::make_shared<ResourceManager>();
     Renderer renderer(window, {.samples = 1, .resources = resources});
@@ -525,7 +525,8 @@ void testTerrainRetryAfterChartRetirement(SDL_Window* window) {
     const auto terrain = uniformHeightTile(0, TerrainSurface::land);
     {
         const HoldQueriedFences hold;
-        renderer.removeChart(official);
+        if (keepCached) renderer.setActiveCharts({});
+        else renderer.removeChart(official);
         renderer.setTerrainTiles({terrain});
         snapshot(renderer, view);
         expect(renderer.visibilityReport().resourceLimitedRelief == 1 &&
@@ -535,9 +536,13 @@ void testTerrainRetryAfterChartRetirement(SDL_Window* window) {
     }
     expect(renderer.reliefUploadMayRetry(), "The completed ENC fence must wake the stationary terrain retry");
     snapshot(renderer, view);
+    // An inactive page can still contain valid cached tiles. The first
+    // retry reclaims that page and schedules the upload on the next frame.
+    if (keepCached && renderer.reliefUploadMayRetry()) snapshot(renderer, view);
     expect(renderer.visibilityReport().resourceLimitedRelief == 0 &&
                renderer.presentedTerrainTile(terrain->id, terrain.get()),
            "Released ENC geometry memory must admit stationary terrain");
+    if (keepCached) renderer.removeChart(official);
 }
 
 void testChartAdmissionAfterTerrainRetirement(SDL_Window* window) {
@@ -3047,7 +3052,8 @@ int main(int argc, char** argv) {
         testDepthAttachmentUnderGpuPressure(window.get());
         testMultisamplingPreservesChartHeadroom(window.get());
         testTerrainReplacementAllocationFailure(window.get());
-        testTerrainRetryAfterChartRetirement(window.get());
+        testTerrainRetryAfterChartRetirement(window.get(), false);
+        testTerrainRetryAfterChartRetirement(window.get(), true);
         testChartAdmissionAfterTerrainRetirement(window.get());
         testChartAdmissionAfterSharedGpuRelease(window.get());
         const auto fixture = testChart();
