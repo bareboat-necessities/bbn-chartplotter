@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
@@ -28,7 +29,10 @@ inline std::string chart1_glyph_name(char32_t code, bool magenta) {
 // The parts of the verified IHO catalogue that portrayal reads on every run,
 // extracted once. The Lua rules are also kept as bytecode for the Lua library
 // this program runs with, so a state compiles nothing it does not load.
+struct ParsedPatterns;
 struct PreparedCatalogue {
+    mutable std::once_flag parsePatterns;
+    mutable std::shared_ptr<const ParsedPatterns> definitions;
     std::unordered_map<std::string, std::string> rules;        // Rule module -> Lua source
     std::unordered_map<std::string, std::string> bytecode;     // Rule module -> lua_dump output
     std::unordered_map<std::string, std::string> patterns;     // Catalogue path -> line style or area fill XML

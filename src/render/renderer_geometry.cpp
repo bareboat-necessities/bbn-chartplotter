@@ -154,7 +154,7 @@ void Renderer::Impl::prepareBasemap(Frame& frame, View view, int width, int heig
                 const auto existing = resident_.find(draw.tile);
                 draw.geometry = existing == resident_.end() ? uploadTile(*draw.tile, frame, true) : existing->second;
             } catch (const GpuBudgetExceeded&) {
-                reusableBytes = std::min<VkDeviceSize>(reusableBytes, draw.tile->vertices.size() * sizeof(Vertex));
+                reusableBytes = std::min<VkDeviceSize>(reusableBytes, draw.tile->vertices.uploadBytes());
                 complete = false;
                 break;
             }
@@ -213,12 +213,11 @@ ResidentTile Renderer::Impl::uploadTile(const Tile& tile, Frame& frame, bool bas
     if (tile.vertices.size() > std::numeric_limits<std::uint32_t>::max()) {
         throw std::runtime_error("Cached chart tile exceeds Vulkan's draw count limit");
     }
-    const VkDeviceSize size = tile.vertices.size() * sizeof(Vertex);
+    const VkDeviceSize size = tile.vertices.uploadBytes();
     const auto available = std::ranges::find_if(pages_ | std::views::reverse,
         [basemap](const auto& page) { return page->basemap == basemap; });
     Page* page = available == pages_.rend() ? nullptr : available->get();
-    if (!page || page->geometry.capacity - page->used < size ||
-        (page->used + size) / sizeof(Vertex) > std::numeric_limits<std::uint32_t>::max()) {
+    if (!page || page->geometry.capacity - page->used < size) {
         page = recyclePage(size, false, basemap);
     }
     const auto priority = basemap ? Priority::basemapUpgrade : Priority::visibleChart;
@@ -243,17 +242,17 @@ ResidentTile Renderer::Impl::uploadTile(const Tile& tile, Frame& frame, bool bas
         }
     }
     if (page->geometry.mapped) {
-        std::memcpy(page->geometry.mapped + page->used, tile.vertices.data(), size);
+        tile.vertices.upload(page->geometry.mapped + page->used);
     } else {
         const auto required = uploadBytes_ + size;
         if (frame.staging.capacity < required) {
             const VkDeviceSize capacity = ((required - 1) / pageBytes + 1) * pageBytes;
             createBuffer(frame.staging, capacity, BufferPurpose::upload, priority);
         }
-        uploads_.push_back({page, tile.vertices, {uploadBytes_, page->used, size}});
+        uploads_.push_back({page, &tile.vertices, {uploadBytes_, page->used, size}});
         uploadBytes_ += size;
     }
-    const ResidentTile geometry{page, static_cast<std::uint32_t>(page->used / sizeof(Vertex)),
+    const ResidentTile geometry{page, page->used,
                                 static_cast<std::uint32_t>(page->tiles.size())};
     page->used += size;
     page->lastUse = serial_;
@@ -365,7 +364,7 @@ void Renderer::Impl::recordUploads(Frame& frame) {
         }
     };
     for (const auto& upload : uploads_) {
-        std::memcpy(frame.staging.mapped + upload.copy.srcOffset, upload.vertices.data(), upload.copy.size);
+        upload.vertices->upload(frame.staging.mapped + upload.copy.srcOffset);
         if (activePage == upload.page) {
             activeCopy.size += upload.copy.size;
         } else {
@@ -377,7 +376,7 @@ void Renderer::Impl::recordUploads(Frame& frame) {
     copyToPage();
     auto barrier = vkInfo<VkMemoryBarrier>(VK_STRUCTURE_TYPE_MEMORY_BARRIER);
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+    barrier.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
     vkCmdPipelineBarrier(frame.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
                          0, 1, &barrier, 0, nullptr, 0, nullptr);
 }

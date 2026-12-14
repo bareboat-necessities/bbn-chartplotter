@@ -68,7 +68,10 @@ PortrayalAtlas openAtlas(const std::filesystem::path& directory, const std::file
 }
 
 // Takes the atlas pixels. Portrayal reads only the symbol positions and colors.
-std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas) {
+std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas, bool retainPixels) {
+    // The verified atlas stays on disk. A preparation lane only uses the
+    // layout, tokens and surface classes after the atlas has been built.
+    if (!retainPixels) std::vector<std::uint8_t>().swap(atlas.image.rgba);
     using enum SymbolAtlas::PointDetail;
     constexpr std::pair<std::string_view, SymbolAtlas::PointDetail> details[]{
         {"MORFAC03", shoreline}, {"PILPNT02", shoreline},
@@ -417,9 +420,9 @@ std::map<std::pair<float, float>, ReliefAnchor> reliefAnchors(const EncScene& sc
 
 struct CatalogueCompiler::Impl {
     Impl(const std::filesystem::path& directory, const std::filesystem::path& catalogue,
-         bool offline, ChartPalette palette, std::stop_token stop)
+         bool offline, ChartPalette palette, std::stop_token stop, bool retainPixels)
         : engine(openAtlas(directory / "portrayal", catalogue, offline, palette, stop)),
-          pixels(symbolAtlas(engine)) {
+          pixels(symbolAtlas(engine, retainPixels)) {
         // Compile with palette tokens. The renderer shows them in the current palette.
         if (!engine.prepared) throw std::runtime_error("The IHO portrayal atlas has no prepared catalogue");
         const auto& day = engine.prepared->stylesheets.at(std::string(palette_name(ChartPalette::day)));
@@ -435,14 +438,7 @@ struct CatalogueCompiler::Impl {
     }
 
     void geometry(Tiles& tiles, std::span<const ChartVertex> vertices,
-                  std::span<const VisibilityMetadata> pointVisibility = {},
-                  std::span<const VisibilityController> pointControllers = {}) const {
-        if (pointVisibility.size() > vertices.size() / 3 || pointControllers.size() != pointVisibility.size()) {
-            throw std::runtime_error("Invalid ENC point geometry visibility metadata");
-        }
-        const auto pointStart = vertices.size() / 3 - pointVisibility.size();
-        constexpr VisibilityMetadata unclassified;
-        constexpr VisibilityController noController;
+                  const VisibilityMetadata& visibility = {}, const VisibilityController& controller = {}) const {
         for (std::size_t i = 0; i + 2 < vertices.size(); i += 3) {
             const auto vertex = [&](std::size_t j) {
                 const auto& point = vertices[i + j];
@@ -455,8 +451,6 @@ struct CatalogueCompiler::Impl {
             const bool reliefArea = layer == ChartLayer::areas && std::ranges::all_of(triangle, [&](const auto& point) {
                 return reliefFills.contains(point.rgba);
             });
-            const auto& visibility = i / 3 < pointStart ? unclassified : pointVisibility[i / 3 - pointStart];
-            const auto& controller = i / 3 < pointStart ? noController : pointControllers[i / 3 - pointStart];
             tiles.geometry(triangle, layer, vertices[i].max_scale, reliefArea, vertices[i].source_record,
                            visibility, controller);
         }
@@ -512,7 +506,7 @@ std::vector<std::uint32_t> paletteTokenColors(const PaletteColors& palette) {
 std::shared_ptr<const SymbolAtlas> loadSymbolAtlas(const std::filesystem::path& cacheDirectory,
                                                    const std::filesystem::path& catalogue, ChartPalette palette) {
     auto engine = load_portrayal_atlas(cacheDirectory / "portrayal", catalogue, true, palette);
-    return symbolAtlas(engine);
+    return symbolAtlas(engine, true);
 }
 
 int prepareCatalogue(const std::filesystem::path& cacheDirectory, const std::filesystem::path& catalogue,
@@ -526,8 +520,8 @@ int prepareCatalogue(const std::filesystem::path& cacheDirectory, const std::fil
 
 CatalogueCompiler::CatalogueCompiler(const std::filesystem::path& cacheDirectory,
                                      const std::filesystem::path& catalogue, bool offline, ChartPalette palette,
-                                     std::stop_token stop)
-    : impl_(std::make_unique<Impl>(cacheDirectory, catalogue, offline, palette, stop)) {}
+                                     std::stop_token stop, bool retainPixels)
+    : impl_(std::make_unique<Impl>(cacheDirectory, catalogue, offline, palette, stop, retainPixels)) {}
 
 CatalogueCompiler::~CatalogueCompiler() = default;
 
@@ -558,6 +552,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
     CoverageSpool coverage(stagingDirectory, stop);
     const ChartOneLabelSink chartOneLabels = [&](const ChartOneLabel& label) { return marks.appendChartOneLabel(label); };
     MappingStats stats{};
+    std::size_t pointTriangles{}, pointRuns{}, largestBatch{}, largestRuns{};
     float compilationScale = 0;
     std::uint32_t layoutGroup = 0;
     const EncSceneConsumer consumer{
@@ -588,23 +583,37 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                 stats.rule_errors += mapping.rule_errors;
                 stats.missing_symbols += mapping.missing_symbols;
                 stats.sounding_labels += mapping.sounding_labels;
-                if (triangleSources.size() != batch.triangles.size() / 3 ||
-                    batch.pointTriangleVisibility.size() > triangleSources.size() ||
-                    batch.pointTriangleControllers.size() != batch.pointTriangleVisibility.size()) {
+                if (triangleSources.size() != batch.triangles.size() / 3) {
                     throw std::runtime_error("Invalid staged ENC point geometry metadata");
                 }
-                const auto pointStart = triangleSources.size() - batch.pointTriangleVisibility.size();
-                constexpr VisibilityMetadata unclassified;
-                constexpr VisibilityController noController;
-                for (std::size_t i = 0; i < triangleSources.size(); ++i) {
-                    const auto vertices = std::span<const ChartVertex, 3>(batch.triangles.data() + i * 3, 3);
-                    const auto& visibility = i < pointStart ? unclassified : batch.pointTriangleVisibility[i - pointStart];
-                    const auto& controller = i < pointStart ? noController : batch.pointTriangleControllers[i - pointStart];
-                    marks.appendTriangle(triangleSources[i], vertices, visibility, controller);
+                // Keep equal metadata together through the SQLite spool. Split at
+                // source boundaries and cap each record even for unclassified fills.
+                std::size_t first{};
+                const auto stage = [&](std::size_t end, const VisibilityMetadata& visibility,
+                                       const VisibilityController& controller) {
+                    while (first < end) {
+                        auto last = first + 1;
+                        while (last < end && last - first < 256 && triangleSources[first] == triangleSources[last]) ++last;
+                        marks.appendTriangles(triangleSources[first],
+                            std::span(batch.triangles).subspan(first * 3, (last - first) * 3), visibility, controller);
+                        first = last;
+                    }
+                };
+                pointTriangles += triangleSources.size();
+                pointRuns += batch.pointRuns.size();
+                largestBatch = std::max(largestBatch, triangleSources.size());
+                largestRuns = std::max(largestRuns, batch.pointRuns.capacity());
+                for (const auto& run : batch.pointRuns) {
+                    if (run.first < first || run.first > triangleSources.size() ||
+                        run.count > triangleSources.size() - run.first) {
+                        throw std::runtime_error("Invalid staged light geometry run");
+                    }
+                    stage(run.first, {}, {});
+                    stage(run.first + run.count, run.visibility, run.controller);
                 }
+                stage(triangleSources.size(), {}, {});
                 batch.triangles.clear();
-                batch.pointTriangleVisibility.clear();
-                batch.pointTriangleControllers.clear();
+                batch.pointRuns.clear();
                 std::uint32_t maximumGroup = 0;
                 for (auto& symbol : symbols) {
                     if (!symbol.layout_group) continue;
@@ -623,7 +632,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
             }, stop);
             if (settings.chart_one) marks.placeChartOneLabels(compilationScale, stop);
             marks.replayTriangles([&](auto triangle, const auto& visibility, const auto& controller) {
-                impl_->geometry(*tiles, triangle, std::span(&visibility, 1), std::span(&controller, 1));
+                impl_->geometry(*tiles, triangle, visibility, controller);
             }, stop);
         },
         .lines = [&](auto vertices) {
@@ -646,7 +655,10 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
     tiles->publish(scene.bounds);
     std::osyncstream(std::clog) << result.name << ": S-101 mapped " << stats.mapped_points << " points and "
               << stats.sounding_labels << " soundings (" << stats.unsupported_points << " unsupported points, "
-              << stats.rule_errors << " rule errors, " << stats.missing_symbols << " missing symbols)\n";
+              << stats.rule_errors << " rule errors, " << stats.missing_symbols << " missing symbols)"
+              << " | point triangles " << pointTriangles << ", metadata runs " << pointRuns
+              << ", largest batch " << largestBatch << ", peak run storage "
+              << largestRuns * sizeof(PointTriangleRun) << " bytes\n";
     return result;
 }
 

@@ -390,7 +390,11 @@ std::string attributesJson(const std::vector<FeatureAttribute>& attributes) {
         if (result.size() > 1) result += ',';
         quoted(result, attribute.code);
         result += ':';
-        std::visit([&](const auto& value) { jsonValue(result, value); }, attribute.value);
+        std::visit([&](const auto& value) {
+            if constexpr (!std::is_same_v<std::decay_t<decltype(value)>, std::shared_ptr<const SharedField>>) {
+                jsonValue(result, value);
+            }
+        }, attribute.value());
     }
     result += '}';
     return result;
@@ -414,8 +418,8 @@ std::string nameOf(const ChartFeature& feature) {
                 attribute.code != "featureName" && attribute.code != "name" &&
                 attribute.code != "featureName.name" && attribute.code != "featureName/name" &&
                 !attribute.code.starts_with("featureName.name[")) continue;
-            if (const auto* name = std::get_if<std::string>(&attribute.value); name && !name->empty()) return *name;
-            if (const auto* names = std::get_if<std::vector<std::string>>(&attribute.value);
+            if (const auto* name = std::get_if<std::string>(&attribute.value()); name && !name->empty()) return *name;
+            if (const auto* names = std::get_if<std::vector<std::string>>(&attribute.value());
                 names && !names->empty()) return names->front();
         }
     }
@@ -622,6 +626,7 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
                    const Consume& consume, std::stop_token stop = {}, std::optional<RecordKind> kind = {},
                    std::span<const std::string_view> sourceTypes = {},
                    ChartRecordLinks associations = ChartRecordLinks::required, std::stop_token replayStop = {}) {
+    FeatureVocabulary vocabulary;
     const auto checkReplayStop = [&] {
         checkStop(stop);
         checkStop(replayStop);
@@ -766,6 +771,7 @@ public:
         record_.bind(1, datasetId_);
         record_.bind(2, ordinal);
         if (!record_.row()) invalidModel();
+        FeatureVocabulary vocabulary;
         auto result = readRecord(record_);
         record_.reset();
         if (includeLinks) result.links = links(ordinal);
@@ -1468,6 +1474,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
         record.bind(3, static_cast<sqlite3_int64>(attributes));
         record.bind(4, static_cast<sqlite3_int64>(geometry));
         if (!record.row()) invalidModel();
+        FeatureVocabulary vocabulary;
         auto feature = readRecord(record);
         record.reset();
         auto name = nameOf(feature);

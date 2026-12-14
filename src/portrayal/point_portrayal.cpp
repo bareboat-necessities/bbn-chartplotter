@@ -3,7 +3,7 @@
 */
 
 #include "portrayal/portrayal.hpp"
-#include "enc/s57_crosswalk.hpp"
+#include "enc/s57_vocabulary.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/feature_names.hpp"
 #include "portrayal/portrayal_bundle.hpp"
@@ -37,115 +37,9 @@ namespace {
 
 using namespace std::string_view_literals;
 
-// S-65 Annex B 2.1.0 feature relationships. Branching conversions are below.
-// The feature codes name the IHO portrayal modules, which choose the exact SVGs.
-constexpr std::pair<std::string_view, const char*> feature_codes[]{
-    {"ACHARE", "AnchorageArea"}, {"ACHBRT", "AnchorBerth"}, {"AIRARE", "AirportAirfield"},
-    {"BCNCAR", "CardinalBeacon"}, {"BCNISD", "IsolatedDangerBeacon"}, {"BCNLAT", "LateralBeacon"},
-    {"BCNSAW", "SafeWaterBeacon"}, {"BCNSPP", "SpecialPurposeGeneralBeacon"},
-    {"BERTHS", "Berth"}, {"BOYCAR", "CardinalBuoy"}, {"BOYINB", "InstallationBuoy"},
-    {"BOYISD", "IsolatedDangerBuoy"}, {"BOYLAT", "LateralBuoy"}, {"BOYSAW", "SafeWaterBuoy"},
-    {"BOYSPP", "SpecialPurposeGeneralBuoy"}, {"BUAARE", "BuiltUpArea"}, {"BUISGL", "Building"},
-    {"CGUSTA", "CoastGuardStation"}, {"CHKPNT", "Checkpoint"}, {"CRANES", "Crane"},
-    {"CTNARE", "CautionArea"}, {"CTSARE", "CargoTranshipmentArea"}, {"CURENT", "CurrentNonGravitational"},
-    {"DAYMAR", "Daymark"}, {"DISMAR", "DistanceMark"},
-    {"DMPGRD", "DumpingGround"}, {"FOGSIG", "FogSignal"}, {"FORSTC", "FortifiedStructure"},
-    {"FSHFAC", "FishingFacility"}, {"GATCON", "Gate"}, {"GRIDRN", "Gridiron"},
-    {"HRBFAC", "HarbourFacility"}, {"HULKES", "Hulk"}, {"LNDARE", "LandArea"},
-    {"LNDELV", "LandElevation"}, {"LNDRGN", "LandRegion"}, {"LITFLT", "LightFloat"},
-    {"LITVES", "LightVessel"}, {"LOCMAG", "LocalMagneticAnomaly"}, {"LOGPON", "LogPond"},
-    {"MAGVAR", "MagneticVariation"}, {"MARCUL", "MarineFarmCulture"}, {"MIPARE", "MilitaryPracticeArea"},
-    {"OBSTRN", "Obstruction"}, {"OFSPLF", "OffshorePlatform"}, {"PILBOP", "PilotBoardingPlace"},
-    {"PILPNT", "Pile"}, {"PRCARE", "PrecautionaryArea"}, {"PRDARE", "ProductionStorageArea"},
-    {"PYLONS", "PylonBridgeSupport"}, {"RADRFL", "RadarReflector"}, {"RADSTA", "RadarStation"},
-    {"RAPIDS", "Rapids"}, {"RDOCAL", "RadioCallingInPoint"}, {"RDOSTA", "RadioStation"},
-    {"RCTLPT", "RecommendedTrafficLanePart"},
-    {"RETRFL", "Retroreflector"}, {"RSCSTA", "RescueStation"}, {"RTPBCN", "RadarTransponderBeacon"},
-    {"SBDARE", "SeabedArea"}, {"SEAARE", "SeaAreaNamedWaterArea"}, {"SILTNK", "SiloTank"},
-    {"SISTAT", "SignalStationTraffic"}, {"SISTAW", "SignalStationWarning"},
-    {"SLCONS", "ShorelineConstruction"}, {"SLOGRD", "SlopingGround"},
-    {"SMCFAC", "SmallCraftFacility"}, {"SNDWAV", "Sandwave"}, {"SPLARE", "SeaplaneLandingArea"},
-    {"SPRING", "Spring"}, {"SWPARE", "HighConfidenceDepthArea"},
-    {"TS_FEB", "TidalStreamFloodEbb"}, {"TS_PAD", "TidalStreamPanelData"},
-    {"UWTROC", "UnderwaterAwashRock"}, {"VEGATN", "Vegetation"}, {"WATFAL", "Waterfall"},
-    {"WATTUR", "WaterTurbulence"}, {"WEDKLP", "WeedKelp"}, {"WRECKS", "Wreck"},
-};
-
-constexpr std::pair<std::string_view, const char*> geometry_codes[]{
-    {"ADMARE", "AdministrationArea"}, {"ARCSLN", "ArchipelagicSeaLaneArea"}, {"ASLXIS", "ArchipelagicSeaLaneAxis"},
-    {"BRIDGE", "Bridge"},
-    {"CANALS", "Canal"}, {"CAUSWY", "Causeway"}, {"CBLARE", "CableArea"},
-    {"CBLOHD", "CableOverhead"}, {"CBLSUB", "CableSubmarine"},
-    {"COALNE", "Coastline"}, {"CONVYR", "Conveyor"}, {"CONZNE", "ContiguousZone"},
-    {"COSARE", "ContinentalShelfArea"}, {"CUSZNE", "CustomZone"}, {"DAMCON", "Dam"},
-    {"DEPCNT", "DepthContour"}, {"DEPARE", "DepthArea"}, {"DOCARE", "DockArea"},
-    {"DRGARE", "DredgedArea"}, {"DRYDOC", "DryDock"}, {"DWRTCL", "DeepWaterRouteCentreline"},
-    {"DWRTPT", "DeepWaterRoutePart"},
-    {"DYKCON", "Dyke"},
-    {"EXEZNE", "ExclusiveEconomicZone"}, {"FAIRWY", "Fairway"}, {"FERYRT", "FerryRoute"},
-    {"FLODOC", "FloatingDock"}, {"FNCLNE", "FenceWall"}, {"FSHGRD", "FishingGround"},
-    {"FSHZNE", "FisheryZone"}, {"HRBARE", "HarbourAreaAdministrative"}, {"ICEARE", "IceArea"},
-    {"ISTZNE", "InshoreTrafficZone"}, {"LAKARE", "Lake"}, {"LOKBSN", "LockBasin"},
-    {"M_QUAL", "QualityOfBathymetricData"},
-    {"NAVLNE", "NavigationLine"}, {"OILBAR", "OilBarrier"},
-    {"OSPARE", "OffshoreProductionArea"}, {"PIPARE", "SubmarinePipelineArea"},
-    {"PIPOHD", "PipelineOverhead"}, {"PIPSOL", "PipelineSubmarineOnLand"},
-    {"PONTON", "Pontoon"},
-    {"RADLNE", "RadarLine"}, {"RADRNG", "RadarRange"}, {"RAILWY", "Railway"},
-    {"RCRTCL", "RecommendedRouteCentreline"}, {"RECTRC", "RecommendedTrack"}, {"RIVERS", "River"}, {"ROADWY", "Road"},
-    {"RUNWAY", "Runway"}, {"SLOTOP", "SlopeTopline"}, {"STSLNE", "StraightTerritorialSeaBaseline"},
-    {"TESARE", "TerritorialSeaArea"},
-    {"TSEZNE", "SeparationZoneOrLine"}, {"TSSBND", "TrafficSeparationSchemeBoundary"},
-    {"TSSCRS", "TrafficSeparationSchemeCrossing"},
-    {"TSSLPT", "TrafficSeparationSchemeLanePart"}, {"TSSRON", "TrafficSeparationSchemeRoundabout"},
-    {"TUNNEL", "Tunnel"}, {"TWRTPT", "TwoWayRoutePart"}, {"UNSARE", "UnsurveyedArea"},
-};
-
-constexpr Attribute attributes[]{
-    {"BCNSHP", "beaconShape", ValueKind::integer}, {"BOYSHP", "buoyShape", ValueKind::integer},
-    {"CATAIR", "categoryOfAirportAirfield", ValueKind::list}, {"CATACH", "categoryOfAnchorage", ValueKind::list},
-    {"CATCAM", "categoryOfCardinalMark", ValueKind::integer}, {"CATCOA", "categoryOfCoastline", ValueKind::integer},
-    {"CATCON", "categoryOfConveyor", ValueKind::integer}, {"CATCRN", "categoryOfCrane", ValueKind::integer},
-    {"CATDOC", "categoryOfDock", ValueKind::integer},
-    {"CATDAM", "categoryOfDam", ValueKind::integer}, {"CATDIS", "categoryOfDistanceMark", ValueKind::integer},
-    {"CATDPG", "categoryOfDumpingGround", ValueKind::list}, {"CATFIF", "categoryOfFishingFacility", ValueKind::integer},
-    {"CATFOG", "categoryOfFogSignal", ValueKind::integer}, {"CATGAT", "categoryOfGate", ValueKind::integer},
-    {"CATHAF", "categoryOfHarbourFacility", ValueKind::list},
-    {"CATLAM", "categoryOfLateralMark", ValueKind::integer}, {"CATLIT", "categoryOfLight", ValueKind::list},
-    {"CATLMK", "categoryOfLandmark", ValueKind::list}, {"CATLND", "categoryOfLandRegion", ValueKind::list},
-    {"CATMFA", "categoryOfMarineFarm", ValueKind::integer}, {"CATOBS", "categoryOfObstruction", ValueKind::integer},
-    {"CATOFP", "categoryOfOffshorePlatform", ValueKind::list},
-    {"CATPIL", "categoryOfPilotBoardingPlace", ValueKind::integer}, {"CATPLE", "categoryOfPile", ValueKind::integer},
-    {"CATPRA", "categoryOfProductionArea", ValueKind::integer}, {"CATRAS", "categoryOfRadarStation", ValueKind::integer},
-    {"CATROS", "categoryOfRadioStation", ValueKind::list}, {"CATRSC", "categoryOfRescueStation", ValueKind::list},
-    {"CATSIL", "categoryOfSiloTank", ValueKind::integer}, {"CATSLC", "categoryOfShorelineConstruction", ValueKind::integer},
-    {"CATSLO", "categoryOfSlope", ValueKind::integer}, {"CATSPM", "categoryOfSpecialPurposeMark", ValueKind::list},
-    {"CATVEG", "categoryOfVegetation", ValueKind::list}, {"CATWRK", "categoryOfWreck", ValueKind::integer},
-    {"CAT_TS", "categoryOfTidalStream", ValueKind::integer},
-    {"COLOUR", "colour", ValueKind::list}, {"COLPAT", "colourPattern", ValueKind::list},
-    {"COMCHA", "communicationChannel", ValueKind::text_list}, {"CONDTN", "condition", ValueKind::integer},
-    {"CONRAD", "radarConspicuous", ValueKind::radar_conspicuous},
-    {"CONVIS", "visualProminence", ValueKind::integer},
-    {"DRVAL1", "depthRangeMinimumValue", ValueKind::scaled},
-    {"DRVAL2", "depthRangeMaximumValue", ValueKind::scaled}, {"ELEVAT", "elevation", ValueKind::scaled},
-    {"EXPSOU", "expositionOfSounding", ValueKind::integer}, {"FUNCTN", "function", ValueKind::list},
-    {"HEIGHT", "height", ValueKind::scaled}, {"MARSYS", "marksNavigationalSystemOf", ValueKind::integer},
-    {"NATCON", "natureOfConstruction", ValueKind::list}, {"NATQUA", "natureOfSurfaceQualifyingTerms", ValueKind::list},
-    {"NATSUR", "natureOfSurface", ValueKind::list}, {"ORIENT", "orientationValue", ValueKind::scaled},
-    {"PRODCT", "product", ValueKind::list}, {"QUASOU", "qualityOfVerticalMeasurement", ValueKind::list},
-    {"RESTRN", "restriction", ValueKind::list}, {"SIGGEN", "signalGeneration", ValueKind::list},
-    {"STATUS", "status", ValueKind::list}, {"SURROUNDING_DEPTH", "surroundingDepth", ValueKind::scaled},
-    {"TECSOU", "techniqueOfVerticalMeasurement", ValueKind::list}, {"TOPSHP", "topmarkDaymarkShape", ValueKind::integer},
-    {"TRAFIC", "trafficFlow", ValueKind::integer},
-    {"VALACM", "valueOfAnnualChangeInMagneticVariation", ValueKind::scaled},
-    {"VALMAG", "valueOfMagneticVariation", ValueKind::scaled},
-    {"VALNMR", "valueOfNominalRange", ValueKind::scaled},
-    {"VALDCO", "valueOfDepthContour", ValueKind::scaled}, {"VALSOU", "valueOfSounding", ValueKind::scaled},
-    {"WATLEV", "waterLevelEffect", ValueKind::integer}, {"LITVIS", "lightVisibility", ValueKind::list},
-    {"CATCBL", "categoryOfCable", ValueKind::integer}, {"CATPIP", "categoryOfPipelinePipe", ValueKind::list},
-    {"CATROD", "categoryOfRoad", ValueKind::integer}, {"CATFRY", "categoryOfFerry", ValueKind::list},
-    {"SCAMIN", "scaleMinimum", ValueKind::integer},
-};
+using s57::attributes;
+using s57::feature_codes;
+using s57::geometry_codes;
 
 constexpr std::string_view host = R"(
 PrimitiveType = {None = 0, Point = 1, Curve = 2, Surface = 3, MultiPoint = 4}
@@ -1330,7 +1224,7 @@ public:
             found = soundings_.emplace(key, evaluate_sounding(key)).first;
         }
         for (const auto& symbol : found->second.symbols) {
-            emit(symbol.c_str(), found->second.offset);
+            emit(symbol->c_str(), found->second.offset);
         }
     }
 
@@ -1355,7 +1249,7 @@ private:
         }
     };
     struct SoundingSymbols {
-        std::vector<std::string> symbols;
+        std::vector<const std::string*> symbols;
         float offset{};
     };
 
@@ -1394,7 +1288,7 @@ private:
         for (std::size_t index = 1; index <= lua_rawlen(state, -1); ++index) {
             lua_geti(state, -1, static_cast<lua_Integer>(index));
             if (const auto* symbol = lua_tostring(state, -1)) {
-                result.symbols.emplace_back(symbol);
+                result.symbols.push_back(&*soundingGlyphs_.emplace(symbol).first);
             }
             lua_pop(state, 1);
         }
@@ -1421,6 +1315,8 @@ private:
     std::optional<PortrayalDateRange> date_range_;
     std::unordered_set<std::string> loaded_;
     int context_{LUA_NOREF};
+    // References to set elements survive rehash. The rule state owns both caches.
+    std::unordered_set<std::string> soundingGlyphs_;
     std::unordered_map<SoundingKey, SoundingSymbols, SoundingKeyHash> soundings_;
 };
 
@@ -1742,7 +1638,7 @@ public:
     PointGeometry(const EncPoint& point, const PortrayalAtlas& atlas, EncScene& scene, bool enabled,
                   bool runtime)
         : origin_{point.x, point.y}, atlas_(atlas), triangles_(scene.triangles),
-          metadata_(scene.pointTriangleVisibility), runtime_(runtime),
+          metadata_(scene.pointRuns), firstRun_(metadata_.size()), runtime_(runtime),
           scale_(enabled ? number<double>(get(point, "PORTRAYAL_METRES_PER_MM")).value_or(14.0) : 0.0),
           source_record_(point.source_record) {}
 
@@ -1816,7 +1712,15 @@ private:
                                   .color = color_, .layer = ChartLayer::symbols, .max_scale = max_scale_,
                                   .source_record = source_record_});
         }
-        if (runtime_) metadata_.insert(metadata_.end(), 2, visibility_);
+        if (runtime_) {
+            const auto first = triangles_.size() / 3 - 2;
+            if (metadata_.size() == firstRun_ || metadata_.back().visibility != visibility_ ||
+                metadata_.back().first + metadata_.back().count != first) {
+                metadata_.push_back({first, 2, visibility_});
+            } else {
+                metadata_.back().count += 2;
+            }
+        }
     }
 
     bool arc() {
@@ -1856,7 +1760,8 @@ private:
     PlanePoint origin_;
     const PortrayalAtlas& atlas_;
     std::vector<ChartVertex>& triangles_;
-    std::vector<VisibilityMetadata>& metadata_;
+    std::vector<PointTriangleRun>& metadata_;
+    std::size_t firstRun_;
     bool runtime_;
     double scale_;
     std::uint32_t source_record_;
@@ -3087,6 +2992,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         }
         auto* location = light ? &light_locations.at(position_key(point)) : nullptr;
         const auto* colocated_light = location ? location->neighbor(point) : nullptr;
+        const auto firstRun = scene.pointRuns.size();
         PointGeometry geometry(point, atlas, scene, light, visibility_layout);
         std::optional<ChartBounds> directional_flare;
         Placement placement{.max_scale = max_scale, .world_units_per_pixel = point.world_units_per_pixel};
@@ -3253,9 +3159,8 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             }
         }
         if (!name_drawn) name_drawn = emit_name(point, max_scale, named_point);
-        if (scene.pointTriangleControllers.size() < scene.pointTriangleVisibility.size()) {
-            scene.pointTriangleControllers.resize(scene.pointTriangleVisibility.size(),
-                                                   lightController.value_or(VisibilityController{}));
+        if (lightController) {
+            for (auto i = firstRun; i < scene.pointRuns.size(); ++i) scene.pointRuns[i].controller = *lightController;
         }
         if (symbol_drawn || label_drawn || name_drawn || !signal_caption.empty()) {
             output.stats.mapped_points += 1 + additional_sectors.size();
@@ -3330,7 +3235,8 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
     // The mesh may page in a sector without its offscreen point tiles. Retain
     // the emitted support's own scale and portrayal rules with the light.
     std::map<std::pair<std::uint64_t, std::uint64_t>, VisibilityMetadata> sectorSupports;
-    for (const auto& controller : scene.pointTriangleControllers) {
+    for (const auto& run : scene.pointRuns) {
+        const auto& controller = run.controller;
         if (controller.visibility.parent && controller.visibility.parent != controller.visibility.feature) {
             sectorSupports.try_emplace({controller.visibility.parent,
                 position_key(static_cast<float>(controller.anchor.x), static_cast<float>(controller.anchor.y))});
@@ -3347,7 +3253,8 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                 if (found != sectorSupports.end() && !found->second.feature) found->second = visibility;
             }
         }
-        for (auto& controller : scene.pointTriangleControllers) {
+        for (auto& run : scene.pointRuns) {
+            auto& controller = run.controller;
             if (!controller.visibility.parent) continue;
             const auto found = sectorSupports.find({controller.visibility.parent,
                 position_key(static_cast<float>(controller.anchor.x), static_cast<float>(controller.anchor.y))});

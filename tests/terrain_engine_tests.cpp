@@ -346,7 +346,7 @@ void testPersistentCertificatesPreventUnnecessaryLoads() {
     const View view{.center = terrainTileBounds(detail).center(), .metersPerPixel = 15, .tilt = 65};
     const auto reference = deepWater(root);
     auto snapshot = std::make_shared<TerrainErrorCertificates>();
-    snapshot->generations[intermediate.zoom] = reference->contributions.front().generation;
+    snapshot->generations[intermediate.zoom] = reference->contributions.front().generation.text();
     snapshot->generations[detail.zoom] = snapshot->generations[intermediate.zoom];
     snapshot->edges.emplace(intermediate, *terrainSurfaceApproximation(*deepWater(intermediate), *deepWater(coarse)));
     snapshot->edges.emplace(detail, *terrainSurfaceApproximation(*deepWater(detail), *deepWater(intermediate)));

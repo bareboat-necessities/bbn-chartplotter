@@ -114,6 +114,12 @@ struct FeatureInfo {
     std::vector<std::uint8_t> geometry;
 };
 
+struct PointTriangleRun {
+    std::size_t first, count;
+    VisibilityMetadata visibility;
+    VisibilityController controller{};
+};
+
 struct EncScene {
     ChartBounds bounds;
     EncOrigin origin;
@@ -126,10 +132,8 @@ struct EncScene {
     PortrayalRejections rejected{};
     bool inland{};
     std::uint8_t usage_band{};
-    // Metadata for the suffix of triangles emitted by point portrayal only.
-    std::vector<VisibilityMetadata> pointTriangleVisibility;
-    // One optional locally anchored primary-light controller per triangle above.
-    std::vector<VisibilityController> pointTriangleControllers;
+    // Absolute triangle ordinals. Unclassified primitives need no entry.
+    std::vector<PointTriangleRun> pointRuns;
 };
 
 struct SymbolInstance {

@@ -113,10 +113,10 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             unshifted.y < tile.bounds.south || unshifted.y > tile.bounds.north) return false;
         const auto end = fill.firstVertex + fill.vertexCount;
         for (auto vertex = fill.firstVertex; vertex < end; vertex += 3) {
-            const auto* triangle = tile.vertices.data() + vertex;
+            const auto triangle = tile.vertices.triangle(vertex);
             const std::array<Point, 3> corners{{{triangle[0].x, triangle[0].y},
                 {triangle[1].x, triangle[1].y}, {triangle[2].x, triangle[2].y}}};
-            if (triangleDistance(corners, triangle, local, 0, nullptr) == 0) return true;
+            if (triangleDistance(corners, triangle.data(), local, 0, nullptr) == 0) return true;
         }
         return false;
     };
@@ -155,10 +155,10 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             Point position = projected;
             for (auto vertex = end; vertex > first && best > 0;) {
                 vertex -= 3;
-                const auto* triangle = tile.vertices.data() + vertex;
+                const auto triangle = tile.vertices.triangle(vertex);
                 if (triangle[0].u >= 0 && !frame.atlasAlpha) result.truncated = true;
                 const auto distance = triangleDistance({at(triangle[0]), at(triangle[1]), at(triangle[2])},
-                    triangle, centered, tolerance, frame.atlasAlpha.get());
+                    triangle.data(), centered, tolerance, frame.atlasAlpha.get());
                 if (distance >= best) continue;
                 const bool anchored = triangle[0].x == triangle[1].x && triangle[0].x == triangle[2].x &&
                     triangle[0].y == triangle[1].y && triangle[0].y == triangle[2].y;

@@ -50,7 +50,7 @@ void attributes(std::ostream& out, std::string_view heading, const std::vector<F
     out << heading << '\n';
     for (const auto& field : fields) {
         if (out.tellp() >= 6400) return;
-        out << "  " << known(field.code, 80) << " = " << known(attributeText(field.value)) << '\n';
+        out << "  " << known(field.code, 80) << " = " << known(attributeText(field.value())) << '\n';
     }
 }
 

@@ -389,7 +389,7 @@ void CatalogueMarkSpool::placeChartOneLabels(float scale, std::stop_token stop) 
     execute(database, "COMMIT");
 }
 
-void CatalogueMarkSpool::appendTriangle(std::uint64_t source, std::span<const ChartVertex, 3> vertices,
+void CatalogueMarkSpool::appendTriangles(std::uint64_t source, std::span<const ChartVertex> vertices,
                                        const VisibilityMetadata& visibility, const VisibilityController& controller) {
     const auto controllerBytes = controller.visibility.feature ? objectBytes(std::span(&controller, 1))
                                                                : std::span<const std::uint8_t>{};
@@ -411,11 +411,11 @@ void CatalogueMarkSpool::replayTriangles(
     while (triangles.next()) {
         checkStop(stop);
         auto encoded = triangles.blob(0);
-        const auto triangle = take<std::array<ChartVertex, 3>>(encoded);
         auto metadata = triangles.blob(1);
         auto controller = triangles.blob(2);
-        consume(triangle, take<VisibilityMetadata>(metadata),
-                controller.empty() ? VisibilityController{} : take<VisibilityController>(controller));
+        const auto visibility = take<VisibilityMetadata>(metadata);
+        const auto anchor = controller.empty() ? VisibilityController{} : take<VisibilityController>(controller);
+        while (!encoded.empty()) consume(take<std::array<ChartVertex, 3>>(encoded), visibility, anchor);
     }
 }
 

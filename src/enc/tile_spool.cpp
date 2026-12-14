@@ -126,7 +126,7 @@ public:
     TilePayload& operator=(const TilePayload&) = delete;
 
     off_t append(const Tile& tile) {
-        std::array buffers{payloadBytes(std::span(tile.vertices)), payloadBytes(std::span(tile.reliefRanges)),
+        std::array buffers{payloadBytes(std::span(tile.vertices.expanded())), payloadBytes(std::span(tile.reliefRanges)),
                            payloadBytes(std::span(tile.layoutRanges)), payloadBytes(std::span(tile.featureRanges)),
                            payloadBytes(std::span(tile.visibilityControllers))};
         std::size_t bytes{};
@@ -148,7 +148,7 @@ public:
         const auto offset = sqlite3_column_int64(row, 6);
         if (offset < 0 || offset >= size_) throw std::runtime_error("Invalid staged ENC tile payload offset");
         auto remaining = static_cast<std::size_t>(std::min<std::uint64_t>(largestChunk_, size_ - offset));
-        std::array buffers{resizePayload(tile.vertices, sqlite3_column_int64(row, 7), remaining),
+        std::array buffers{resizePayload(tile.vertices.expanded(), sqlite3_column_int64(row, 7), remaining),
                            resizePayload(tile.reliefRanges, sqlite3_column_int64(row, 8), remaining),
                            resizePayload(tile.layoutRanges, sqlite3_column_int64(row, 9), remaining),
                            resizePayload(tile.featureRanges, sqlite3_column_int64(row, 10), remaining),
@@ -189,8 +189,8 @@ void appendRanges(std::vector<Range>& output, const std::vector<Range>& ranges, 
 
 void appendGeometry(Tile& frame, const Tile& chunk, std::size_t offset, std::size_t count) {
     const auto frameOffset = frame.vertices.size();
-    const auto vertices = std::span(chunk.vertices).subspan(offset, count);
-    frame.vertices.insert(frame.vertices.end(), vertices.begin(), vertices.end());
+    const auto vertices = std::span(chunk.vertices.expanded()).subspan(offset, count);
+    frame.vertices.expanded().insert(frame.vertices.expanded().end(), vertices.begin(), vertices.end());
     frame.bounds.merge(chunk.bounds);
     appendRanges(frame.reliefRanges, chunk.reliefRanges, offset, count, frameOffset);
     appendRanges(frame.layoutRanges, chunk.layoutRanges, offset, count, frameOffset, [&](LayoutRange& range) {

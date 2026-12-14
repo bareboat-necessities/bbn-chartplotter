@@ -188,36 +188,46 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
                                         std::span<const VisibleTile> draws, bool uprightOffsets, bool reliefFill,
                                         const Texture* palette, bool protectDepth) const {
     if (draws.empty()) return 0;
-    const auto pipeline = protectDepth ? reliefChartFillPipeline_ : reliefFill ? reliefFillPipeline_ : pipeline_;
-    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline ? pipeline : pipeline_);
+    const auto& pipeline = protectDepth ? reliefChartFillPipeline_ : reliefFill ? reliefFillPipeline_ : pipeline_;
+    VkPipeline boundPipeline{};
     vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_,
                             0, 1, &(palette ? palette : symbolTexture_.get())->descriptor, 0, nullptr);
     const double scaleX = 2.0 / (width * view.metersPerPixel);
     const double scaleY = -2.0 / (height * view.metersPerPixel);
     const auto oriented = view.rotation != 0.0 || view.tilt != 0.0 ? 1U : 0U;
-    const VkDeviceSize bufferOffset{};
-    const Page* boundPage{};
+    const Tile* boundTile{};
     std::size_t drawCount{};
     for (std::size_t index = 0; index < draws.size();) {
         const auto& draw = draws[index++];
         if (!draw.geometry.page) continue;
-        const auto firstVertex = draw.geometry.firstVertex + draw.firstVertex;
+        const auto firstVertex = draw.firstVertex;
         auto count = draw.vertexCount;
-        // Contiguous tiles with identical transforms can share a draw without changing paint order.
+        // Contiguous index ranges with identical transforms can share a draw without changing paint order.
         while (index < draws.size()) {
             const auto& next = draws[index];
-            if (next.geometry.page != draw.geometry.page || next.shift != draw.shift ||
+            if (next.tile != draw.tile || !next.geometry.page || next.shift != draw.shift ||
                 next.tile->origin.x != draw.tile->origin.x || next.tile->origin.y != draw.tile->origin.y ||
                 next.layoutOffset != draw.layoutOffset || next.glyphScale != draw.glyphScale ||
-                next.geometry.firstVertex + next.firstVertex != firstVertex + count) {
+                next.firstVertex != firstVertex + count) {
                 break;
             }
             count += next.vertexCount;
             ++index;
         }
-        if (boundPage != draw.geometry.page) {
-            boundPage = draw.geometry.page;
-            vkCmdBindVertexBuffers(commands, 0, 1, &boundPage->geometry.buffer, &bufferOffset);
+        const auto& stream = draw.tile->vertices;
+        if (boundTile != draw.tile) {
+            boundTile = draw.tile;
+            const auto selected = (pipeline ? pipeline : pipeline_)[stream.format()];
+            if (boundPipeline != selected) {
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, selected);
+                boundPipeline = selected;
+            }
+            const auto buffer = draw.geometry.page->geometry.buffer;
+            vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &draw.geometry.byteOffset);
+            if (stream.indexCount()) {
+                vkCmdBindIndexBuffer(commands, buffer, draw.geometry.byteOffset + stream.vertexBytes().size(),
+                                     stream.wide() ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+            }
         }
         const Point delta{draw.tile->origin.x + draw.shift - view.center.x,
                           draw.tile->origin.y - view.center.y};
@@ -230,9 +240,16 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
             {static_cast<float>(basis.vertical.x), static_cast<float>(basis.vertical.y)},
             static_cast<float>(1.0 / view.metersPerPixel), oriented, uprightOffsets ? 1U : 0U,
             reliefFill ? (palette ? 2U : 1U) : 0U,
-            {static_cast<float>(draw.layoutOffset.x), static_cast<float>(draw.layoutOffset.y)}, draw.glyphScale};
+            {static_cast<float>(draw.layoutOffset.x), static_cast<float>(draw.layoutOffset.y)}, draw.glyphScale,
+            stream.uniformColor()};
         vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
-        vkCmdDraw(commands, count, 1, firstVertex, 0);
+        if (stream.format() == VertexFormat::glyph) {
+            vkCmdDraw(commands, 6, count / 6, 0, firstVertex / 6);
+        } else if (stream.indexCount()) {
+            vkCmdDrawIndexed(commands, count, 1, firstVertex, 0, 0);
+        } else {
+            vkCmdDraw(commands, count, 1, firstVertex, 0);
+        }
         ++drawCount;
     }
     return drawCount;

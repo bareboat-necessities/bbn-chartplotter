@@ -6,6 +6,9 @@
 
 #include "chart_frag_spv.hpp"
 #include "chart_vert_spv.hpp"
+#include "solid_vert_spv.hpp"
+#include "uniform_vert_spv.hpp"
+#include "glyph_vert_spv.hpp"
 #include "raster_frag_spv.hpp"
 #include "raster_vert_spv.hpp"
 #include "terrain_frag_spv.hpp"
@@ -301,8 +304,10 @@ VkFormat Renderer::Impl::depthFormat(VkSampleCountFlagBits samples, VkExtent2D e
 }
 
 void Renderer::Impl::destroyPipelines(PipelineSet& set) const {
-    for (auto pipeline : {set.chart, set.raster, set.reliefFill, set.reliefChartFill,
-                          set.terrain, set.terrainShade}) {
+    for (const auto* group : {&set.chart, &set.reliefFill, &set.reliefChartFill}) {
+        for (auto pipeline : group->formats) vkDestroyPipeline(device_, pipeline, nullptr);
+    }
+    for (auto pipeline : {set.raster, set.terrain, set.terrainShade}) {
         vkDestroyPipeline(device_, pipeline, nullptr);
     }
     vkDestroyRenderPass(device_, set.renderPass, nullptr);
@@ -413,7 +418,14 @@ void Renderer::Impl::createPipeline(VkFormat format) {
     }
 }
 
-void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeline& output) const {
+void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, ChartPipelines& output) const {
+    for (unsigned i = 0; i < output.formats.size(); ++i) {
+        createDrawPipeline(format, pass, output.formats[i], static_cast<VertexFormat>(i));
+    }
+}
+
+void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeline& output,
+                                        VertexFormat vertices) const {
     const auto started = terrain_trace::now();
     using Words = std::span<const std::uint32_t>;
     const bool rasterOverlay = pass == DrawPass::raster;
@@ -421,8 +433,10 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     const bool reliefFill = pass == DrawPass::reliefFill || reliefChartFill;
     const bool terrainShade = pass == DrawPass::terrainShade;
     const bool terrain = pass == DrawPass::terrain || terrainShade;
+    const std::array variants{Words(chart_vert_spv), Words(solid_vert_spv), Words(uniform_vert_spv),
+                              Words(glyph_vert_spv)};
     const Shader vertex(device_, terrain ? Words(terrain_vert_spv) :
-                        rasterOverlay ? Words(raster_vert_spv) : Words(chart_vert_spv));
+                        rasterOverlay ? Words(raster_vert_spv) : variants[static_cast<unsigned>(vertices)]);
     const Shader fragment(device_, terrain ? Words(terrain_frag_spv) :
                           rasterOverlay ? Words(raster_frag_spv) : Words(chart_frag_spv));
     const VkBool32 srgbTarget = srgbFormat(format);
@@ -443,11 +457,15 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = fragment.module;
     stages[1].pName = "main";
+    // These streams have no atlas coordinates. Specialize out the atlas
+    // derivatives and filtering even in the ordinary chart pass.
+    const bool fill = pass == DrawPass::reliefFill || vertices == VertexFormat::solid ||
+                      vertices == VertexFormat::uniform;
     stages[1].pSpecializationInfo = terrain ? &terrainSpecialization :
-        pass == DrawPass::reliefFill ? &fillSpecialization : &specialization;
+        fill ? &fillSpecialization : &specialization;
 
-    const VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    const std::array<VkVertexInputAttributeDescription, 5> attributes{{
+    VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    std::array<VkVertexInputAttributeDescription, 6> attributes{{
         {0, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, x)},
         {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, offsetX)},
         {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(Vertex, rgba)},
@@ -459,7 +477,23 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     if (!rasterOverlay && !terrain) {
         vertexInput.vertexBindingDescriptionCount = 1;
         vertexInput.pVertexBindingDescriptions = &binding;
-        vertexInput.vertexAttributeDescriptionCount = attributes.size();
+        vertexInput.vertexAttributeDescriptionCount = 5;
+        if (vertices == VertexFormat::solid) {
+            binding.stride = sizeof(SolidVertex);
+            attributes[1] = {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(SolidVertex, rgba)};
+            vertexInput.vertexAttributeDescriptionCount = 2;
+        } else if (vertices == VertexFormat::uniform) {
+            binding.stride = sizeof(LocalPosition);
+            vertexInput.vertexAttributeDescriptionCount = 1;
+        } else if (vertices == VertexFormat::glyph) {
+            binding = {0, sizeof(GlyphInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
+            attributes[1] = {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GlyphInstance, u0)};
+            attributes[2] = {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(GlyphInstance, rgba)};
+            attributes[3] = {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GlyphInstance, offsets)};
+            attributes[4] = {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GlyphInstance, offsets) + 16};
+            attributes[5] = {5, 0, VK_FORMAT_R32_SFLOAT, offsetof(GlyphInstance, scale)};
+            vertexInput.vertexAttributeDescriptionCount = 6;
+        }
         vertexInput.pVertexAttributeDescriptions = attributes.data();
     }
     auto assembly = vkInfo<VkPipelineInputAssemblyStateCreateInfo>(
@@ -797,7 +831,7 @@ void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferP
     info.size = capacity;
     switch (purpose) {
     case BufferPurpose::geometry:
-        info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         break;
     case BufferPurpose::overlay:
         info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;

@@ -58,8 +58,8 @@ template<class Append>
 void visitReferences(const std::vector<FeatureAttribute>& attributes, bool source, const Append& append) {
     for (const auto& attribute : attributes) {
         if (!referenceAttribute(attribute.code, source)) continue;
-        if (const auto* text = std::get_if<std::string>(&attribute.value); text && !text->empty()) append(attribute.code, *text);
-        if (const auto* texts = std::get_if<std::vector<std::string>>(&attribute.value)) {
+        if (const auto* text = std::get_if<std::string>(&attribute.value()); text && !text->empty()) append(attribute.code, *text);
+        if (const auto* texts = std::get_if<std::vector<std::string>>(&attribute.value())) {
             for (const auto& text : *texts) if (!text.empty()) append(attribute.code, text);
         }
     }

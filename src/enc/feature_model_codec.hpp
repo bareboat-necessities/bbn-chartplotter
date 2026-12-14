@@ -51,7 +51,11 @@ public:
     void attributes(const std::vector<FeatureAttribute>& values) {
         list(values, [&](const FeatureAttribute& item) {
             string(item.code);
-            std::visit([&](const auto& value) { attribute(value); }, item.value);
+            std::visit([&](const auto& value) {
+                if constexpr (!std::is_same_v<std::decay_t<decltype(value)>, std::shared_ptr<const SharedField>>) {
+                    attribute(value);
+                }
+            }, item.value());
         });
     }
     [[nodiscard]] const Bytes& data() const { return output_; }
@@ -60,6 +64,7 @@ public:
 
 private:
     void tag(AttributeTag value) { byte(static_cast<std::uint8_t>(value)); }
+    void attribute(const std::shared_ptr<const SharedField>&) = delete;
     void attribute(std::monostate) { tag(AttributeTag::absent); }
     void attribute(std::int64_t value) {
         tag(AttributeTag::integer);
@@ -115,10 +120,11 @@ public:
     }
     double number() { return std::bit_cast<double>(word()); }
     std::int64_t integer() { return std::bit_cast<std::int64_t>(word()); }
-    std::string string() {
+    std::string_view text() {
         const auto bytes = take(word());
-        return std::string(bytes.begin(), bytes.end());
+        return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
     }
+    std::string string() { return std::string(text()); }
     Bytes bytes() {
         const auto value = take(word());
         return Bytes(value.begin(), value.end());
@@ -135,7 +141,7 @@ public:
         return values;
     }
     std::vector<FeatureAttribute> attributes() {
-        return list([&] { return FeatureAttribute{string(), attribute()}; });
+        return list([&] { return FeatureAttribute{FeatureName(text()), attribute()}; });
     }
     void finish() const { if (!input_.empty()) invalidModel(); }
 
@@ -180,6 +186,24 @@ inline void writeFeatureModel(ModelWriter& writer, const ChartFeature& feature) 
 inline void readFeatureModel(ModelReader& reader, ChartFeature& feature) {
     feature.attributes = reader.attributes();
     feature.sourceAttributes = reader.attributes();
+    // The persistent model remains self-contained. Rejoin only exact values,
+    // preserving signed zeros and distinct floating-point bit patterns.
+    // Cap the scan for pathological extension lists. The other values
+    // remain independent, exactly as they were decoded.
+    const auto candidates = std::span(feature.sourceAttributes).first(
+        std::min<std::size_t>(feature.sourceAttributes.size(), 256));
+    for (auto& field : feature.attributes) {
+        if (!field.shareable()) continue;
+        for (auto& source : candidates) {
+            if (field.value() != source.value()) continue;
+            if (const auto* numbers = std::get_if<std::vector<double>>(&field.value())) {
+                const auto& other = std::get<std::vector<double>>(source.value());
+                if (std::memcmp(numbers->data(), other.data(), numbers->size() * sizeof(double))) continue;
+            }
+            field = source.alias(field.code);
+            break;
+        }
+    }
     if (reader.flag()) {
         feature.bounds = FeatureBounds{reader.number(), reader.number(), reader.number(), reader.number()};
     }

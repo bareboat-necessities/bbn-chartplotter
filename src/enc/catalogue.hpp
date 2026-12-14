@@ -42,7 +42,7 @@ class CatalogueCompiler {
 public:
     CatalogueCompiler(const std::filesystem::path& cacheDirectory,
                       const std::filesystem::path& catalogue, bool offline, ChartPalette palette,
-                      std::stop_token stop);
+                      std::stop_token stop, bool retainPixels);
     ~CatalogueCompiler();
 
     // Vertex colors are palette tokens, which the renderer resolves.

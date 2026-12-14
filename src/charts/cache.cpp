@@ -153,7 +153,7 @@ bool validLayer(ChartLayer layer, SoundingUnit unit) {
         (unit <= SoundingUnit::fathoms && (layer == ChartLayer::symbols || layer == ChartLayer::soundings)));
 }
 
-bool validVertices(std::span<const Vertex> vertices) {
+bool validVertices(const TileVertices& vertices) {
     const auto validVertex = [](const Vertex& vertex) {
         if (!std::isfinite(vertex.x) || !std::isfinite(vertex.y) || !std::isfinite(vertex.offsetX) ||
             !std::isfinite(vertex.offsetY) || !std::isfinite(vertex.offsetScale)) {
@@ -163,7 +163,7 @@ bool validVertices(std::span<const Vertex> vertices) {
                (vertex.u >= 0 && vertex.u <= 1 && vertex.v >= 0 && vertex.v <= 1);
     };
     for (std::size_t index = 0; index < vertices.size(); index += 3) {
-        const auto triangle = vertices.subspan(index, 3);
+        const auto triangle = vertices.triangle(index);
         const bool textured = triangle.front().u >= 0;
         if (!std::ranges::all_of(triangle, [&](const Vertex& vertex) {
                 return (vertex.u >= 0) == textured && validVertex(vertex);
@@ -189,7 +189,7 @@ bool validReliefRanges(const Tile& tile) {
             range.vertexCount > tile.vertices.size() - range.firstVertex) return false;
         end = static_cast<std::size_t>(range.firstVertex) + range.vertexCount;
         if (range.kind != ReliefKind::area) {
-            const auto vertices = std::span(tile.vertices).subspan(range.firstVertex, range.vertexCount);
+            const auto vertices = tile.vertices.range(range.firstVertex, range.vertexCount);
             const auto& anchor = vertices.front();
             if (!std::ranges::all_of(vertices, [&](const Vertex& vertex) {
                     return vertex.x == anchor.x && vertex.y == anchor.y;
@@ -230,7 +230,7 @@ bool validLayoutRanges(const Tile& tile) {
                 controller && controller->visibility.feature != range.visibility.parent) return false;
             continue;
         }
-        const auto corners = std::span(tile.vertices).subspan(range.firstVertex, range.vertexCount);
+        const auto corners = tile.vertices.range(range.firstVertex, range.vertexCount);
         const auto& anchor = corners.front();
         if (!std::ranges::all_of(corners, [&](const Vertex& vertex) {
                 return (vertex.u >= 0 || range.visibility.feature) && vertex.x == anchor.x && vertex.y == anchor.y;
@@ -446,7 +446,7 @@ TileHeader encodeTile(Payload& payload, const Tile& geometry, std::stop_token st
     constexpr std::uint32_t fullBit = 1U << 31U;
     std::vector<std::uint32_t> indices;
     indices.reserve(geometry.vertices.size());
-    for (const auto& vertex : geometry.vertices) {
+    for (const auto& vertex : geometry.vertices.range(0, vertexCount)) {
         if (indices.size() % 4096 == 0 && stop.stop_requested()) {
             throw std::runtime_error("Chart preparation cancelled");
         }
@@ -456,7 +456,8 @@ TileHeader encodeTile(Payload& payload, const Tile& geometry, std::stop_token st
             : BitsHash<8>{}(std::bit_cast<std::array<std::uint32_t, 8>>(vertex));
         auto slot = hash & (capacity - 1);
         while (slots[slot] != empty &&
-               std::memcmp(&geometry.vertices[slots[slot]], &vertex, sizeof(Vertex)) != 0) {
+               std::bit_cast<std::array<std::uint32_t, 8>>(geometry.vertices[slots[slot]]) !=
+                   std::bit_cast<std::array<std::uint32_t, 8>>(vertex)) {
             slot = (slot + 1) & (capacity - 1);
         }
         if (slots[slot] != empty) {
@@ -534,7 +535,9 @@ std::size_t tilePayloadBytes(const TileHeader& tile) {
 }
 
 std::size_t tileResidentBytes(const TileHeader& tile) {
-    return static_cast<std::size_t>(tile.vertexCount) * sizeof(Vertex) +
+    const auto distinct = std::size_t{tile.plainCount} + tile.fullCount;
+    return distinct * (tile.fullCount ? sizeof(Vertex) : sizeof(SolidVertex)) +
+        tile.vertexCount * (distinct <= 65536 ? sizeof(std::uint16_t) : sizeof(std::uint32_t)) +
         static_cast<std::size_t>(tile.reliefRangeCount) * sizeof(ReliefRange) +
         static_cast<std::size_t>(tile.layoutRangeCount) * sizeof(LayoutRange) +
         static_cast<std::size_t>(tile.controllerCount) * sizeof(VisibilityController) +
@@ -548,13 +551,16 @@ bool intersectsPage(Bounds region, Bounds tile) {
     return region.intersects(tile);
 }
 
-std::size_t tileWorkspaceBytes(const TileHeader& tile, std::size_t payload) {
-    // Annotation, relief, feature ranges and controllers decode directly into resident storage.
-    const auto residentPayload = static_cast<std::size_t>(tile.reliefRangeCount) * sizeof(ReliefRangeHeader) +
-        static_cast<std::size_t>(tile.layoutRangeCount) * (sizeof(LayoutRangeHeader) + sizeof(VisibilityHeader)) +
-        static_cast<std::size_t>(tile.controllerCount) * (sizeof(ControllerHeader) + sizeof(VisibilityHeader)) +
-        static_cast<std::size_t>(tile.featureRangeCount) * sizeof(FeatureRange);
-    return payload - residentPayload;
+std::size_t tileWorkspaceBytes(const TileHeader& tile) {
+    // Full vertices, indices and metadata decode into their final buffers.
+    // Solid pages temporarily hold three component arrays. Only pure full
+    // pages can build instances while their indexed stream is still alive.
+    if (tile.plainCount) return tile.plainCount * sizeof(SolidVertex);
+    if (tile.vertexCount % 6) return 0;
+    const auto instances = tile.vertexCount / 6 * sizeof(GlyphInstance);
+    const auto indexed = tile.fullCount * sizeof(Vertex) +
+        tile.vertexCount * (tile.fullCount <= 65536 ? sizeof(std::uint16_t) : sizeof(std::uint32_t));
+    return instances < indexed ? instances : 0;
 }
 
 void decodeTile(Cursor& cursor, const TileHeader& tile, Tile& geometry) {
@@ -570,20 +576,29 @@ void decodeTile(Cursor& cursor, const TileHeader& tile, Tile& geometry) {
     const auto xs = cursor.takeArray<float>(tile.plainCount);
     const auto ys = cursor.takeArray<float>(tile.plainCount);
     const auto colors = cursor.takeArray<std::uint32_t>(tile.plainCount);
-    const auto full = cursor.takeArray<Vertex>(tile.fullCount);
-    const auto narrowIndices = cursor.takeArray<std::uint16_t>(narrow ? tile.vertexCount : 0);
-    const auto wideIndices = cursor.takeArray<std::uint32_t>(narrow ? 0 : tile.vertexCount);
-    geometry.vertices.resize(tile.vertexCount);
-    for (std::size_t i = 0; i < geometry.vertices.size(); ++i) {
-        const std::uint32_t index = narrow ? narrowIndices[i] : wideIndices[i];
-        if (index < tile.plainCount) {
-            geometry.vertices[i] = Vertex{xs[index], ys[index], 0, 0, colors[index]};
-        } else if (index < distinct) {
-            geometry.vertices[i] = full[index - tile.plainCount];
-        } else {
+    // Decode mixed pages into their final allocation with plain vertices
+    // first. Inserting a prefix later can double the reserved capacity.
+    std::vector<Vertex> full;
+    if (tile.fullCount) {
+        full.resize(distinct);
+        cursor.take(full.data() + tile.plainCount, tile.fullCount * sizeof(Vertex));
+        for (std::size_t i = 0; i < tile.plainCount; ++i) full[i] = {xs[i], ys[i], 0, 0, colors[i]};
+    }
+    const auto load = [&]<class I>() {
+        auto indices = cursor.takeArray<I>(tile.vertexCount);
+        if (std::ranges::any_of(indices, [distinct](auto i) { return i >= distinct; })) {
             throw std::runtime_error("Invalid ENC render cache vertex index");
         }
-    }
+        if (!tile.fullCount) {
+            std::vector<SolidVertex> solid(tile.plainCount);
+            for (std::size_t i = 0; i < solid.size(); ++i) solid[i] = {xs[i], ys[i], colors[i]};
+            geometry.vertices.indexed(std::move(solid), std::move(indices));
+        } else {
+            geometry.vertices.indexed(std::move(full), std::move(indices));
+        }
+    };
+    if (narrow) load.template operator()<std::uint16_t>();
+    else load.template operator()<std::uint32_t>();
     geometry.reliefRanges.reserve(tile.reliefRangeCount);
     for (std::uint32_t i = 0; i < tile.reliefRangeCount; ++i) {
         const auto range = cursor.take<ReliefRangeHeader>();
@@ -685,7 +700,18 @@ public:
 
     void append(const TileHeader& tile, Cursor& cursor) {
         claim(tileResidentBytes(tile));
-        decodeTile(cursor, tile, chart.tiles.emplace_back());
+        auto& geometry = chart.tiles.emplace_back();
+        decodeTile(cursor, tile, geometry);
+        // Do not split glyphs across independently hidden/movable ranges.
+        const auto aligned = [](const auto& r) { return !(r.firstVertex % 6 || r.vertexCount % 6); };
+        if (!tile.plainCount && std::ranges::all_of(geometry.layoutRanges, aligned) &&
+            std::ranges::all_of(geometry.featureRanges, aligned) &&
+            std::ranges::all_of(geometry.reliefRanges, aligned)) {
+            const auto before = geometry.vertices.capacityBytes();
+            geometry.vertices.tryGlyphs();
+            used_ -= before - geometry.vertices.capacityBytes();
+            if (resources_) resident_.shrink(used_);
+        }
     }
 
     Chart finish(bool hasCoverageTiles) {
@@ -840,7 +866,7 @@ Chart readPaged(std::FILE& input, const ResourceManager* resources, std::stop_to
             }
             selected.push_back({entry, offset});
             largestPayload = std::max(largestPayload, payload);
-            largestTileWorkspace = std::max(largestTileWorkspace, tileWorkspaceBytes(entry.tile, payload));
+            largestTileWorkspace = std::max(largestTileWorkspace, tileWorkspaceBytes(entry.tile));
         }
         offset += static_cast<std::size_t>(entry.frame.frameBytes) + sizeof(std::uint64_t);
         if (offset > directoryOffset) fail();

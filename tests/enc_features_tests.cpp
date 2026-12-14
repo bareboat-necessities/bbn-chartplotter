@@ -1086,7 +1086,7 @@ void testGeometryScale(bool safetyBenchmark = false) {
     };
     const auto hasSafetyContour = [](const chart::Chart& chart) {
         return std::ranges::any_of(chart.tiles, [](const chart::Tile& tile) {
-            return tile.layer == chart::ChartLayer::contours && std::ranges::any_of(tile.vertices, [](const auto& vertex) {
+            return tile.layer == chart::ChartLayer::contours && std::ranges::any_of(tile.vertices.range(0, tile.vertices.size()), [](const auto& vertex) {
                 return vertex.rgba == chart::color(25, 46, 56);
             });
         });
@@ -1107,7 +1107,8 @@ void testGeometryScale(bool safetyBenchmark = false) {
     };
     const auto equalTile = [&](const chart::Tile& left, const chart::Tile& right) {
         return left.origin == right.origin && left.bounds == right.bounds && left.order == right.order &&
-               std::ranges::equal(left.vertices, right.vertices, {}, vertexValues, vertexValues);
+               std::ranges::equal(left.vertices.range(0, left.vertices.size()),
+                                  right.vertices.range(0, right.vertices.size()), {}, vertexValues, vertexValues);
     };
     require(std::ranges::any_of(initial.tiles, staticAreas) && std::ranges::equal(
                 initial.tiles | std::views::filter(staticAreas), changed.tiles | std::views::filter(staticAreas), equalTile),

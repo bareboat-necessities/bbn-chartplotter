@@ -56,15 +56,21 @@ if(NOT BBN_SANITIZER STREQUAL "none")
 endif()
 
 set(SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-foreach(SHADER chart.vert chart.frag raster.vert raster.frag terrain.vert terrain.frag)
+foreach(SHADER chart.vert solid.vert uniform.vert glyph.vert chart.frag raster.vert raster.frag terrain.vert terrain.frag)
     string(REPLACE "." "_" SYMBOL "${SHADER}")
     set(SPV "${SHADER_DIR}/${SHADER}.spv")
     set(HEADER "${SHADER_DIR}/${SYMBOL}_spv.hpp")
     set(INPUT "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}")
+    set(SHADER_DEFINES)
+    if(SHADER MATCHES "^(solid|uniform|glyph)[.]vert$")
+        string(TOUPPER "${CMAKE_MATCH_1}" VERTEX_FORMAT)
+        set(INPUT "${CMAKE_CURRENT_SOURCE_DIR}/shaders/chart.vert")
+        set(SHADER_DEFINES "-DFORMAT_${VERTEX_FORMAT}=1")
+    endif()
     add_custom_command(
         OUTPUT "${HEADER}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADER_DIR}"
-        COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.0 -o "${SPV}" "${INPUT}"
+        COMMAND "${GLSLANG_VALIDATOR}" ${SHADER_DEFINES} -V --target-env vulkan1.0 -o "${SPV}" "${INPUT}"
         COMMAND "${CMAKE_COMMAND}" "-DINPUT=${SPV}" "-DOUTPUT=${HEADER}"
             "-DSYMBOL=${SYMBOL}_spv" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spirv.cmake"
         DEPENDS "${INPUT}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spirv.cmake"
@@ -205,7 +211,7 @@ target_link_libraries(chart-pdf-export
 
 # Prepared PDF scenes are reused while the sources that build them are unchanged.
 set(SCENE_INPUTS
-    src/enc/feature_model.cpp src/enc/feature_model.hpp src/enc/s57_crosswalk.hpp
+    src/enc/feature_model.cpp src/enc/feature_model.hpp src/enc/s57_crosswalk.hpp src/enc/s57_vocabulary.hpp
     src/portrayal/scene.hpp src/portrayal/enc.cpp src/portrayal/feature_names.hpp
     src/portrayal/chart_projection.hpp src/portrayal/chart1_scene.cpp src/portrayal/safety_edges.cpp
     src/portrayal/safety_edges.hpp src/portrayal/point_portrayal.cpp src/portrayal/chart1_instructions.cpp
@@ -461,3 +467,6 @@ if(BUILD_TESTING)
     target_link_libraries(world-coastline-tests PRIVATE chart-data)
     add_test(NAME world-coastline-tests COMMAND world-coastline-tests)
 endif()
+
+add_executable(chart-memory-benchmark EXCLUDE_FROM_ALL tools/benchmark_chart_memory.cpp)
+target_link_libraries(chart-memory-benchmark PRIVATE chart-data)

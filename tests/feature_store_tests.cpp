@@ -7,6 +7,7 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "enc/feature_model.hpp"
+#include "enc/feature_model_codec.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "util/gdal_registration.hpp"
@@ -20,6 +21,8 @@
 #include <algorithm>
 #include <array>
 #include <fstream>
+#include <future>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -30,6 +33,55 @@ namespace {
 
 void require(bool condition, std::string_view message) {
     if (!condition) throw std::runtime_error(std::string(message));
+}
+
+void testVocabularyOwnership() {
+    using namespace chart;
+    static_assert(sizeof(FeatureAttribute) == 48);
+    const auto read = [] {
+        FeatureVocabulary vocabulary;
+        ChartFeature feature;
+        feature.type = "CardinalBuoy";
+        feature.sourceType = "BOYCAR";
+        feature.sourceAttributes = {
+            {"NATIONAL_INLAND_EXTENSION", std::vector<std::string>{"", "Lahn", "ä"}},
+            {"NATIONAL_INLAND_EXTENSION", std::monostate{}}, {"EMPTY", std::string{}},
+            {"LONG", std::string(150, 'x')}, {"rawHeights", std::vector<double>(8, -0.0)}};
+        feature.attributes.push_back(feature.sourceAttributes[0].alias("list"));
+        feature.attributes.push_back(feature.sourceAttributes[3].alias("text"));
+        feature.attributes.emplace_back("heights", std::vector<double>(8, 0.0));
+        return feature;
+    };
+    auto worker = std::async(std::launch::async, read);
+    const auto a = read();
+    auto b = worker.get();
+    require(a.type.c_str() == b.type.c_str() && a.sourceType.c_str() == b.sourceType.c_str(),
+            "Fixed feature vocabulary was copied per reader");
+    require(a.sourceAttributes[0].code.c_str() == a.sourceAttributes[1].code.c_str() &&
+            a.sourceAttributes[0].code.c_str() != b.sourceAttributes[0].code.c_str(),
+            "Unknown field names escaped their dataset scope");
+    const auto bytes = feature_model_codec::encode(b);
+    b = {};
+    feature_model_codec::decode(b, bytes);
+    require(feature_model_codec::encode(b) == bytes && b.sourceAttributes[0].code == "NATIONAL_INLAND_EXTENSION" &&
+            std::holds_alternative<std::monostate>(b.sourceAttributes[1].value()) &&
+            std::get<std::string>(b.sourceAttributes[2].value()).empty() &&
+            std::signbit(std::get<std::vector<double>>(b.sourceAttributes[4].value()).front()) &&
+            !std::signbit(std::get<std::vector<double>>(b.attributes[2].value()).front()),
+            "Attribute codec changed empty, missing, unknown or transformed values");
+    for (const auto* record : {&a, static_cast<const ChartFeature*>(&b)}) {
+        require(&record->attributes[0].value() == &record->sourceAttributes[0].value() &&
+                &record->attributes[1].value() == &record->sourceAttributes[3].value(),
+                "Identical long string or list buffers were duplicated");
+    }
+    auto saved = b.attributes[0];
+    b = {};
+    require(std::get<std::vector<std::string>>(saved.value()).at(2) == "ä", "A retained field lost its owner");
+    for (auto text : Conversion::descriptions) {
+        Conversion status;
+        status = text;
+        require(std::string_view(status) == text, "Conversion explanation changed");
+    }
 }
 
 void testNewDatabaseDirectory(const std::filesystem::path& path) {
@@ -70,7 +122,7 @@ chart::ChartFeature feature(std::string id, std::string name, const OGRGeometry*
 bool sameAttributes(const std::vector<chart::FeatureAttribute>& left,
                     const std::vector<chart::FeatureAttribute>& right) {
     return std::ranges::equal(left, right, [](const auto& a, const auto& b) {
-        return a.code == b.code && a.value == b.value;
+        return a.code == b.code && a.value() == b.value();
     });
 }
 
@@ -651,7 +703,7 @@ void testStreamedGeneration(const std::filesystem::path& root) {
     ChartDataset matching{expected.metadata, {}}, selected{replay->metadata, {}};
     std::vector<std::size_t> expectedOrdinals, selectedOrdinals;
     for (std::size_t index = 0; index < expected.features.size(); ++index) {
-        if (std::ranges::find(sourceTypes, expected.features[index].sourceType) == sourceTypes.end()) continue;
+        if (std::ranges::find(sourceTypes, std::string_view(expected.features[index].sourceType)) == sourceTypes.end()) continue;
         matching.features.push_back(expected.features[index]);
         expectedOrdinals.push_back(index + 1);
     }
@@ -1059,6 +1111,7 @@ int main() {
     int code = 0;
     try {
         const std::filesystem::path root(directory);
+        testVocabularyOwnership();
         testNewDatabaseDirectory(root / "new" / "nested" / "features.sqlite");
         run(root / "features.sqlite");
         testRoundTrip(root / "roundtrip.sqlite");

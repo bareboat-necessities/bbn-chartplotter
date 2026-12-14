@@ -116,21 +116,21 @@ std::string rawIdentity(const ReliefRaster& source) {
 }
 
 bool eligible(const RegionalReliefRaster& source) noexcept {
-    return regionalTerrainProvider(source.raster) == source.provider;
+    return regionalTerrainProvider(source.raster()) == source.provider;
 }
 
 bool sameRaster(const RegionalReliefRaster& a, const RegionalReliefRaster& b) {
-    return a.provider == b.provider && a.raster.path == b.raster.path &&
-           a.raster.identity == b.raster.identity && a.raster.datum == b.raster.datum &&
-           a.raster.source == b.raster.source;
+    return a.provider == b.provider && a.raster().path == b.raster().path &&
+           a.raster().identity == b.raster().identity && a.raster().datum == b.raster().datum &&
+           a.raster().source == b.raster().source;
 }
 
 bool samePath(const RegionalReliefRaster& a, const RegionalReliefRaster& b) {
-    return a.raster.path == b.raster.path;
+    return a.raster().path == b.raster().path;
 }
 
 bool rasterOrder(const RegionalReliefRaster& a, const RegionalReliefRaster& b) {
-    return a.raster.path < b.raster.path;
+    return a.raster().path < b.raster().path;
 }
 
 std::vector<RegionalReliefRaster> validatedCandidates(const RegionalReliefInputs& inputs, bool* replaced = nullptr) {
@@ -139,8 +139,8 @@ std::vector<RegionalReliefRaster> validatedCandidates(const RegionalReliefInputs
     for (const auto& source : inputs.rasters) {
         if (candidates.size() == maxCandidates) break;
         if (!eligible(source)) continue;
-        const auto identity = rawIdentity(source.raster);
-        if (identity == source.raster.identity) candidates.push_back(source);
+        const auto identity = rawIdentity(source.raster());
+        if (identity == source.raster().identity) candidates.push_back(source);
         else if (replaced && !identity.empty()) *replaced = true;
     }
     std::ranges::sort(candidates, rasterOrder);
@@ -230,8 +230,8 @@ public:
     RegionalReader(const RegionalReliefRaster& source, TerrainTileId id)
         : input_(open(source, id), GDALClose), toRaster_(nullptr, OGRCoordinateTransformation::DestroyCT), id_(id) {
         const terrain_trace::Scope setup("regional_raster_metadata", id_);
-        if (!input_) throw std::runtime_error("Cannot open regional elevation raster " + source.raster.path.string());
-        const auto netcdf = source.raster.path.extension() == ".nc";
+        if (!input_) throw std::runtime_error("Cannot open regional elevation raster " + source.raster().path.string());
+        const auto netcdf = source.raster().path.extension() == ".nc";
         const auto width = input_->GetRasterXSize();
         const auto height = input_->GetRasterYSize();
         if (width < 1 || width > maxRasterDimension || height < 1 || height > maxRasterDimension ||
@@ -239,12 +239,12 @@ public:
             !std::ranges::all_of(affine_, [](double value) { return std::isfinite(value); }) ||
             (input_->GetRasterCount() != 1 &&
              (input_->GetRasterCount() != 2 || input_->GetRasterBand(2)->GetColorInterpretation() != GCI_AlphaBand))) {
-            throw InvalidRegionalRaster("Invalid regional elevation raster " + source.raster.path.string());
+            throw InvalidRegionalRaster("Invalid regional elevation raster " + source.raster().path.string());
         }
 
         const auto* reference = input_->GetSpatialRef();
         if (source.provider == ReliefProvider::gebco && !nativeGebcoGrid(*input_, affine_)) {
-            throw InvalidRegionalRaster("Invalid native GEBCO grid " + source.raster.path.string());
+            throw InvalidRegionalRaster("Invalid native GEBCO grid " + source.raster().path.string());
         }
         if (netcdf && source.provider == ReliefProvider::etopo && (!reference || reference->IsGeographic())) {
             restoreEtopoCellCenters(*input_, affine_);
@@ -304,7 +304,7 @@ public:
         auto maskFlags = elevation_->GetMaskFlags();
         if ((maskFlags & (GMF_ALL_VALID | GMF_NODATA)) == 0) mask_ = elevation_->GetMaskBand();
         if (input_->GetRasterCount() == 2) alpha_ = input_->GetRasterBand(2);
-        landOnly_ = source.raster.landOnly;
+        landOnly_ = source.raster().landOnly;
     }
 
     Observation sample(Point position, GeoPoint geographic) {
@@ -382,9 +382,9 @@ private:
             registerGdalDrivers();
         }
         const terrain_trace::Scope opening("regional_raster_open", id);
-        const auto netcdf = source.raster.path.extension() == ".nc";
+        const auto netcdf = source.raster().path.extension() == ".nc";
         const std::array drivers{netcdf ? "netCDF" : "GTiff", static_cast<const char*>(nullptr)};
-        return static_cast<GDALDataset*>(GDALOpenEx(source.raster.path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
+        return static_cast<GDALDataset*>(GDALOpenEx(source.raster().path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
                                                   drivers.data(), nullptr, nullptr));
     }
 
@@ -475,7 +475,7 @@ std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster
 
 const ReliefRaster* regionalTerrainRaster(const RegionalReliefInputs& inputs) noexcept {
     const auto candidate = std::ranges::find_if(inputs.rasters, eligible);
-    return candidate != inputs.rasters.end() ? &candidate->raster : nullptr;
+    return candidate != inputs.rasters.end() ? &candidate->raster() : nullptr;
 }
 
 namespace {
@@ -593,9 +593,11 @@ struct RegionalTerrainInventory::Impl {
 
     bool registerSource(TerrainTileId domain, const RegionalReliefRaster& source) {
         auto& entry = levels[domain.zoom][domain];
-        auto [prior, inserted] = entry.try_emplace(source.raster.path, source);
-        if (!inserted && sameRaster(prior->second, source)) return false;
-        if (!inserted) prior->second = source;
+        if (const auto prior = entry.find(source); prior != entry.end()) {
+            if (sameRaster(*prior, source)) return false;
+            entry.erase(prior);
+        }
+        entry.insert(source);
         hasRegisteredSources.store(true);
         return true;
     }
@@ -604,7 +606,14 @@ struct RegionalTerrainInventory::Impl {
         TerrainTileId domain;
         RegionalReliefRaster source;
     };
-    using Sources = std::map<fs::path, RegionalReliefRaster>;
+    // The record owns the only absolute path, including after replacement
+    // while a composition job still holds an older inventory snapshot.
+    struct ByPath {
+        bool operator()(const RegionalReliefRaster& a, const RegionalReliefRaster& b) const {
+            return a.path() < b.path();
+        }
+    };
+    using Sources = std::set<RegionalReliefRaster, ByPath>;
     std::array<std::map<TerrainTileId, Sources>, maximumTerrainZoom + 1> levels;
     std::atomic<bool> hasRegisteredSources{};
     mutable std::shared_mutex mutex;
@@ -636,7 +645,7 @@ struct RegionalTerrainInventory::Impl {
             " OR source_catalog.datum <> excluded.datum");
         for (const auto& [relative, entry] : changes) {
             if (stop.stop_requested()) return;
-            const auto& raster = entry.source.raster;
+            const auto& raster = entry.source.raster();
             if (rawIdentity(raster) != raster.identity) continue;
             auto* statement = insert.get();
             catalogText(db, statement, 1, relative.native());
@@ -667,10 +676,10 @@ std::vector<TerrainTileId> RegionalTerrainInventory::registerSources(std::span<c
     for (const auto& item : inputs) {
         for (const auto& source : item.rasters) {
             if (!eligible(source) || !impl_->providers[static_cast<std::size_t>(source.provider)]) continue;
-            const auto domain = sourceDomain(source.raster, item.tile);
+            const auto domain = sourceDomain(source.raster(), item.tile);
             if (domain.zoom < 1 || !validTerrainTileId(domain) || !impl_->registerSource(domain, source)) continue;
             if (!impl_->cache.empty()) {
-                if (auto relative = relativeSourcePath(source.raster.path, impl_->cache)) {
+                if (auto relative = relativeSourcePath(source.raster().path, impl_->cache)) {
                     impl_->pending.insert_or_assign(std::move(*relative), Impl::Entry{domain, source});
                 }
             }
@@ -728,7 +737,7 @@ std::vector<TerrainTileId> RegionalTerrainInventory::refresh(std::stop_token sto
                 .identity = catalogText(query.get(), 1), .coverage = static_cast<ReliefRasterCoverage>(coverage),
                 .nativePreview = static_cast<ReliefNativePreview>(preview),
             }};
-            if (eligible(source) && rawIdentity(source.raster) == source.raster.identity) {
+            if (eligible(source) && rawIdentity(source.raster()) == source.raster().identity) {
                 fresh.push_back({domain, std::move(source)});
             }
         }
@@ -744,7 +753,7 @@ std::vector<TerrainTileId> RegionalTerrainInventory::refresh(std::stop_token sto
             }
         }
         for (const auto& entry : fresh) {
-            const auto relative = relativeSourcePath(entry.source.raster.path, impl_->cache);
+            const auto relative = relativeSourcePath(entry.source.raster().path, impl_->cache);
             if (relative && impl_->pending.contains(*relative)) continue;
             if (impl_->registerSource(entry.domain, entry.source)) invalidateDomain(changed, entry.domain);
         }
@@ -769,11 +778,11 @@ RegionalReliefInputs RegionalTerrainInventory::sources(TerrainTileId id) const {
         return std::tuple{std::max(a.zoom - id.zoom, 0), -a.zoom, a} <
                std::tuple{std::max(b.zoom - id.zoom, 0), -b.zoom, b};
     });
-    std::set<fs::path> paths;
+    std::set<std::string_view> paths;
     for (const auto domain : domains) {
         const auto& entry = impl_->levels[domain.zoom].at(domain);
-        for (const auto& [path, source] : entry) {
-            if (!paths.insert(path).second) continue;
+        for (const auto& source : entry) {
+            if (!paths.insert(source.path().native()).second) continue;
             result.rasters.push_back(source);
             if (result.rasters.size() == maxCandidates) return result;
         }
@@ -809,9 +818,9 @@ std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, co
     for (const auto& source : candidates) {
         addText(hash, reliefProviderInfo(source.provider).key);
         addText(hash, reliefProviderInfo(source.provider).version);
-        addText(hash, source.raster.path.native());
-        addText(hash, source.raster.identity);
-        addText(hash, source.raster.datum.id);
+        addText(hash, source.raster().path.native());
+        addText(hash, source.raster().identity);
+        addText(hash, source.raster().datum.id);
     }
     addText(hash, world.provenance.source);
     addText(hash, world.provenance.version);
@@ -819,13 +828,16 @@ std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, co
     const std::array coordinates{world.id.zoom, world.id.x, world.id.y};
     hash.add(coordinates.data(), sizeof(coordinates));
     hash.add(world.elevations.data(), sizeof(world.elevations));
-    hash.add(world.classification.data(), sizeof(world.classification));
+    // Preserve the published generation hash across the in-memory packing change.
+    std::array<TerrainSurface, HeightTile::side * HeightTile::side> surfaces;
+    for (std::size_t i = 0; i < surfaces.size(); ++i) surfaces[i] = world.classification[i];
+    hash.add(surfaces.data(), sizeof(surfaces));
     const std::array accuracy{world.maximumError, world.provenance.resolutionMetres,
                               world.provenance.uncertaintyMetres, world.provenance.effectiveResolutionMetres};
     hash.add(accuracy.data(), sizeof(accuracy));
     hash.add(&world.provenance.datumStatus, sizeof(world.provenance.datumStatus));
     for (const auto& contribution : world.contributions) {
-        addText(hash, contribution.generation);
+        addText(hash, contribution.generation.text());
         addText(hash, contribution.datum);
     }
     return std::string(normalizationVersion) + ':' + std::to_string(hash.value());
@@ -843,18 +855,18 @@ struct Candidate {
 };
 
 bool sameLayer(const Candidate& a, const Candidate& b) {
-    return a.source.provider == b.source.provider && a.source.raster.datum == b.source.raster.datum &&
+    return a.source.provider == b.source.provider && a.source.raster().datum == b.source.raster().datum &&
            a.scaleClass == b.scaleClass;
 }
 
 bool compatibleVisualDatum(const Candidate& a, const Candidate& b, TerrainSurface surface) {
-    if (a.source.raster.datum == b.source.raster.datum) return true;
+    if (a.source.raster().datum == b.source.raster().datum) return true;
     // The admitted combined models are used in a common approximate sea
     // level frame for exploration. This is neither a datum transformation
     // nor evidence that any elevation is authoritative navigational depth.
-    if (a.source.raster.landOnly || b.source.raster.landOnly) return surface == TerrainSurface::land;
-    const auto& aDatum = a.source.raster.datum.id;
-    const auto& bDatum = b.source.raster.datum.id;
+    if (a.source.raster().landOnly || b.source.raster().landOnly) return surface == TerrainSurface::land;
+    const auto& aDatum = a.source.raster().datum.id;
+    const auto& bDatum = b.source.raster().datum.id;
     return aDatum == "regional:GEBCO:2026_NOMINAL_MSL" || bDatum == "regional:GEBCO:2026_NOMINAL_MSL";
 }
 
@@ -879,7 +891,8 @@ float geometricError(const HeightTile& tile) {
 } // namespace
 
 std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world, const RegionalReliefInputs& inputs,
-                                                        std::stop_token stop, bool* complete) {
+                                                        std::stop_token stop, bool* complete,
+                                                        RegionalTerrainNames* vocabulary) {
     if (complete) *complete = true;
     if (world.id.zoom < 1 || !validTerrainTileId(world.id) || stop.stop_requested()) return {};
     std::vector<Candidate> candidates;
@@ -930,7 +943,7 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
                 }
             }
             if (std::ranges::any_of(candidate.grid, [](const auto& sample) { return std::isfinite(sample.height); }) &&
-                rawIdentity(candidate.source.raster) == candidate.source.raster.identity) {
+                rawIdentity(candidate.source.raster()) == candidate.source.raster().identity) {
                 candidates.push_back(std::move(candidate));
             }
         } catch (const InvalidRegionalRaster&) {
@@ -945,7 +958,7 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
         const auto priorityA = std::pair{a.scaleClass, -static_cast<int>(a.source.provider)};
         const auto priorityB = std::pair{b.scaleClass, -static_cast<int>(b.source.provider)};
         return priorityA != priorityB ? priorityA < priorityB :
-            std::tie(a.source.raster.datum, a.source.raster.path) < std::tie(b.source.raster.datum, b.source.raster.path);
+            std::tie(a.source.raster().datum, a.source.raster().path) < std::tie(b.source.raster().datum, b.source.raster().path);
     });
 
     if (complete && error) *complete = false;
@@ -979,7 +992,7 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
                 const auto sample = source->grid[i];
                 const auto sampleMaterial = material(sample.height);
                 if (sampleMaterial == TerrainSurface::unknown ||
-                    (source->source.raster.landOnly && surface != TerrainSurface::land) ||
+                    (source->source.raster().landOnly && surface != TerrainSurface::land) ||
                     (chosen != TerrainSurface::unknown && sampleMaterial != chosen)) continue;
                 const auto contribution = std::min(sample.weight, 1.0F - weight);
                 if (!first || contribution > most) {
@@ -1039,7 +1052,7 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
                     height = std::lerp(height, observation, alpha);
                     if (alpha >= 0.5F) owners[i] = index;
                     support = alpha >= 1.0F ? layerSources : support | layerSources;
-                    approximate |= alpha < 1.0F && (!lower || first->source.raster.datum != lower->source.raster.datum);
+                    approximate |= alpha < 1.0F && (!lower || first->source.raster().datum != lower->source.raster().datum);
                 }
             }
             lower = first;
@@ -1057,12 +1070,18 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
     }
 
     result->maximumError = geometricError(*result);
+    std::unique_lock<std::mutex> nameLock;
+    std::optional<NameScope> scope;
+    if (vocabulary) {
+        nameLock = std::unique_lock(vocabulary->mutex);
+        scope.emplace(vocabulary->names);
+    }
     std::set<ReliefProvider> providers;
     std::set<std::string> datums;
     std::array<std::uint8_t, maxCandidates + 1> mapped{};
     mapped.fill(HeightTile::unknownSource);
     result->contributions.clear();
-    result->sampleSources.assign(count, HeightTile::unknownSource);
+    result->sampleSources.clear();
     const auto addContribution = [&](std::size_t index, TerrainSourceContribution entry) {
         mapped[index] = static_cast<std::uint8_t>(result->contributions.size());
         result->contributions.push_back(std::move(entry));
@@ -1081,6 +1100,8 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
         provenance.version.clear();
         provenance.resolutionMetres = -1.0F;
     }
+    auto sourceName = provenance.source.text();
+    auto version = provenance.version.text();
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         const auto index = i + 1;
         if ((contributors & (std::uint32_t{1} << index)) == 0) continue;
@@ -1088,39 +1109,47 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
         result->maximumError = std::max(result->maximumError, candidate.subgridError);
         const auto provider = candidate.source.provider;
         if (providers.insert(provider).second) {
-            if (!provenance.source.empty()) provenance.source += " / ";
-            provenance.source += reliefProviderInfo(provider).name;
-            if (!provenance.version.empty()) provenance.version += " / ";
-            provenance.version += reliefProviderInfo(provider).version;
+            if (!sourceName.empty()) sourceName += " / ";
+            sourceName += reliefProviderInfo(provider).name;
+            if (!version.empty()) version += " / ";
+            version += reliefProviderInfo(provider).version;
         }
         if (provider == ReliefProvider::copernicus30) result->landRefinement = TerrainLandRefinement::copernicus30;
         if (provider == ReliefProvider::copernicus90 && result->landRefinement == TerrainLandRefinement::none) {
             result->landRefinement = TerrainLandRefinement::copernicus90;
         }
-        datums.insert(candidate.source.raster.datum.id);
+        datums.insert(candidate.source.raster().datum.id);
         provenance.resolutionMetres = provenance.resolutionMetres < 0 ? candidate.resolution :
                                       std::min(provenance.resolutionMetres, candidate.resolution);
         Xxh64 sourceId;
-        addText(sourceId, candidate.source.raster.path.native());
-        addText(sourceId, candidate.source.raster.identity);
+        addText(sourceId, candidate.source.raster().path.native());
+        addText(sourceId, candidate.source.raster().identity);
         addContribution(index, {
-            .source = candidate.source.raster.source,
-            .generation = std::to_string(sourceId.value()),
-            .datum = candidate.source.raster.datum.id,
+            .source = candidate.source.raster().source,
+            .generation = sourceId.value(),
+            .datum = candidate.source.raster().datum.id,
             .nativeResolutionMetres = candidate.resolution,
             .datumStatus = TerrainDatumStatus::native,
         });
     }
-    for (std::size_t i = 0; i < owners.size(); ++i) {
-        if (owners[i] == HeightTile::unknownSource) continue;
-        const auto id = mapped[owners[i]];
-        result->sampleSources[i] = id;
-        if (id != HeightTile::unknownSource) ++result->contributions[id].sampleCount;
-    }
-    provenance.effectiveResolutionMetres = std::max(provenance.resolutionMetres, static_cast<float>(groundSpacing));
-    provenance.uncertaintyMetres = -1.0F;
+    provenance.source = sourceName;
+    provenance.version = version;
     const bool native = !approximate && !fallback && datums.size() == 1;
     provenance.datum = native ? *datums.begin() : std::string(visualDatum);
+    scope.reset();
+    if (nameLock) nameLock.unlock();
+    // Remap in place and allocate only when the implicit attribution
+    // would lose information, including unowned observations.
+    bool implicit = true;
+    for (std::size_t i = 0; i < owners.size(); ++i) {
+        auto& id = owners[i];
+        if (id != HeightTile::unknownSource) id = mapped[id];
+        if (id != HeightTile::unknownSource) ++result->contributions[id].sampleCount;
+        if (result->sampleSource(i) != id) implicit = false;
+    }
+    if (!implicit) result->sampleSources.assign(owners.begin(), owners.end());
+    provenance.effectiveResolutionMetres = std::max(provenance.resolutionMetres, static_cast<float>(groundSpacing));
+    provenance.uncertaintyMetres = -1.0F;
     provenance.datumStatus = native ? TerrainDatumStatus::native : TerrainDatumStatus::approximate;
     return result;
 }

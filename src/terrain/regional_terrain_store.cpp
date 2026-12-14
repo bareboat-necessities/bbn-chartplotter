@@ -84,7 +84,7 @@ RegionalTerrainTile RegionalTerrainStore::load(const HeightTile& base, const Reg
     if (resources_) {
         constexpr auto samples = HeightTile::side * HeightTile::side;
         const auto donors = std::ranges::count_if(inputs.rasters, [](const auto& input) {
-            return regionalTerrainProvider(input.raster) == input.provider;
+            return regionalTerrainProvider(input.raster()) == input.provider;
         });
         const auto donorBytes = static_cast<std::size_t>(donors) * samples * 2 * sizeof(float);
         work = resources_->tryReserve(ResourceKind::elevation, 512 * 1024 + samples * 152 + donorBytes);
@@ -92,7 +92,7 @@ RegionalTerrainTile RegionalTerrainStore::load(const HeightTile& base, const Reg
     }
     const auto started = Clock::now();
     bool complete{};
-    auto tile = composeRegionalTerrain(base, inputs, stop, &complete);
+    auto tile = composeRegionalTerrain(base, inputs, stop, &complete, &vocabulary_);
     if (stop.stop_requested()) return {};
     // Keep the resident surface until a replacement generation is verified.
     if (regionalTerrainGeneration(base, inputs, &replaced) != key || replaced) {

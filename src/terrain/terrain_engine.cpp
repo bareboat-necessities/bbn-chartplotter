@@ -122,7 +122,8 @@ bool bordersCoarsenedRegion(TerrainTileId region, TerrainTileId tile) {
 
 bool mixedSurface(const HeightTile& tile) {
     bool land{}, water{};
-    for (const auto material : tile.classification) {
+    for (std::size_t i = 0; i < tile.classification.size(); ++i) {
+        const auto material = tile.classification[i];
         if (material == TerrainSurface::drying) return true;
         land |= material == TerrainSurface::land;
         water |= material == TerrainSurface::water;
@@ -579,10 +580,10 @@ private:
                         if (reservation) {
                             auto dynamicBytes = tile->sampleSources.capacity() +
                                 tile->contributions.capacity() * sizeof(TerrainSourceContribution) +
-                                tile->provenance.source.capacity() + tile->provenance.version.capacity() +
-                                tile->provenance.datum.capacity();
+                                tile->provenance.source.storageBytes() + tile->provenance.version.storageBytes() +
+                                tile->provenance.datum.storageBytes();
                             for (const auto& source : tile->contributions) {
-                                dynamicBytes += source.source.capacity() + source.generation.capacity() + source.datum.capacity();
+                                dynamicBytes += source.source.storageBytes() + source.generation.storageBytes() + source.datum.storageBytes();
                             }
                             if (!reservation->tryGrow(dynamicBytes)) throw ResourcePressure("Terrain provenance");
                             const auto* address = tile.get();

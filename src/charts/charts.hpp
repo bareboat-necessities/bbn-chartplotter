@@ -143,7 +143,8 @@ void downloadChartsForRadius(const ChartSources& sources, Point longitudeLatitud
 
 class ChartLoader {
 public:
-    explicit ChartLoader(WorkerPool& pool);
+    enum class Purpose { display, preparation };
+    explicit ChartLoader(WorkerPool& pool, Purpose purpose = Purpose::display);
     ~ChartLoader();
 
     // Share the immutable portrayal assets before starting an independent

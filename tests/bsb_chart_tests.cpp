@@ -282,6 +282,25 @@ void testRasterTileDiskCache() {
     auto original = std::make_shared<ChartRasterTile>();
     original->bounds = interior;
     original->raster = {padded, edge, edge, std::vector<std::uint8_t>(edge * edge * 4, 133)};
+    {
+        RasterTileCache cache({});
+        const auto put = [&](int x) {
+            cache.remember({generation, 9, x, 3}, original);
+        };
+        const auto get = [&](int x) {
+            return cache.lookup({generation, 9, x, 3}, interior, padded, edge, edge);
+        };
+        for (int x = 0; x < 100; ++x) put(x);
+        require(get(0) == original && get(2) == original, "Raster lookup used an expired temporary digest");
+        for (int x = 100; x < 150; ++x) put(x);
+        require(get(0) == original && !get(1), "LRU splice or eviction invalidated the wrong raster key");
+        auto replacement = std::make_shared<ChartRasterTile>();
+        replacement->bounds = interior;
+        replacement->raster = {padded, 1, 1, {1, 2, 3, 4}};
+        cache.remember(key, replacement);
+        require(cache.lookup(key, interior, padded, 1, 1) == replacement && !get(2),
+                "Replacing a geometry under the same digest left a dangling index");
+    }
     auto memory = resources.tryReserve(ResourceKind::decodedChart, original->raster.rgba.size());
     require(memory.has_value(), "Cannot reserve fixture tile pixels");
     original->memory = std::make_shared<ResourceReservation>(std::move(*memory));

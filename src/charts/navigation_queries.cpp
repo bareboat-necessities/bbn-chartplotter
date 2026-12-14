@@ -575,7 +575,7 @@ bool bathymetricDanger(const FeatureSearchResult& f) {
 }
 
 bool restrictionIncludesProhibition(const FeatureAttribute* restrictions, bool inland) {
-    return encodedObservationCode(restrictions ? &restrictions->value : nullptr, [inland](std::int64_t code) {
+    return encodedObservationCode(restrictions ? &restrictions->value() : nullptr, [inland](std::int64_t code) {
         if (inland) {
             // Inland ENC 2.4 defines a separate enumeration for lowercase restrn.
             switch (code) {
@@ -706,7 +706,7 @@ void observations(const Geos& geos, const std::vector<QueryPart>& parts, const O
         const auto* quality = chartAttribute(record, {"QUASOU", "qualityOfVerticalMeasurement"});
         const auto depth = chartNumber(source);
         auto kind = ChartedValueKind::unknownDepth;
-        switch (chartedHazardDepthKind(depth, quality ? &quality->value : nullptr)) {
+        switch (chartedHazardDepthKind(depth, quality ? &quality->value() : nullptr)) {
         case ChartedHazardDepth::leastDepth: kind = ChartedValueKind::leastDepth; break;
         case ChartedHazardDepth::clearance: kind = ChartedValueKind::clearanceAtUnknownLeastDepth; break;
         case ChartedHazardDepth::reported: kind = ChartedValueKind::reportedDepth; break;
@@ -901,7 +901,7 @@ bool invertMetricGeometry(OGRGeometry& shape, const Projection& projection) {
 
 bool metadataAssociation(const ResolvedFeatureLink& link) {
     const auto& input = link.link;
-    const std::string_view layer = link.target ? link.target->sourceType : input.targetLayer;
+    const std::string_view layer = link.target ? link.target->sourceType : input.targetLayer.text();
     return input.kind == RecordKind::spatial ||
         (input.kind == RecordKind::information && (input.association == "SpatialAssociation" || layer == "SpatialQuality")) ||
         (input.kind == RecordKind::feature && (layer == "QualityOfSurvey" || layer == "M_SREL"));
