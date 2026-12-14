@@ -234,7 +234,7 @@ void Renderer::Impl::createTextureResources() {
     check(vkCreateDescriptorSetLayout(device_, &descriptors, nullptr, &textureDescriptors_),
           "Vulkan chart texture descriptor layout creation");
     const std::array symbolBindings{textureBinding, VkDescriptorSetLayoutBinding{
-        1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}};
+        1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
     descriptors.bindingCount = static_cast<std::uint32_t>(symbolBindings.size());
     descriptors.pBindings = symbolBindings.data();
     check(vkCreateDescriptorSetLayout(device_, &descriptors, nullptr, &symbolDescriptors_),
@@ -990,16 +990,27 @@ std::unique_ptr<Texture> Renderer::Impl::createWritableTexture(VkExtent2D extent
     writes[0].pImageInfo = &descriptor;
     VkDescriptorBufferInfo palette{};
     if (symbols) {
-        // chart.vert reads the token colors as uvec4 tokens[64].
-        std::array<std::uint32_t, paletteTokenCount> colors{};
+        // Matches the std140 Palette block in chart.vert and chart.frag.
+        struct ShaderPalette {
+            std::array<std::uint32_t, paletteTokenCount> colors{};
+            std::array<float, 4> uv{}, sizeAndRepeat{}, inkAndShift{};
+        } data;
+        static_assert(sizeof(data) == 67 * 16);
+        auto& colors = data.colors;
         for (std::uint32_t index = 0; index < colors.size(); ++index) {
             colors[index] = index < symbols->palette.size() ? symbols->palette[index] : paletteToken(index);
         }
         colors[worldCoastlinePaletteIndex] = worldCoastlineColor(symbols->background);
-        createBuffer(texture->palette, sizeof(colors), BufferPurpose::uniform, priority);
+        const auto& pattern = symbols->waterPattern;
+        texture->waterPattern = pattern;
+        data.uv = pattern.uv;
+        data.sizeAndRepeat = {pattern.glyphSize[0], pattern.glyphSize[1], pattern.repeat[0], pattern.repeat[1]};
+        const auto channel = [&](unsigned shift) { return static_cast<float>((pattern.ink >> shift) & 255U) / 255; };
+        data.inkAndShift = {channel(0), channel(8), channel(16), pattern.rowShift};
+        createBuffer(texture->palette, sizeof(data), BufferPurpose::uniform, priority);
         if (!texture->palette.mapped) throw std::runtime_error("No host-visible memory for the Vulkan palette");
-        std::memcpy(texture->palette.mapped, colors.data(), sizeof(colors));
-        palette = {texture->palette.buffer, 0, sizeof(colors)};
+        std::memcpy(texture->palette.mapped, &data, sizeof(data));
+        palette = {texture->palette.buffer, 0, sizeof(data)};
         writes[1] = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
         writes[1].dstSet = texture->descriptor;
         writes[1].dstBinding = 1;

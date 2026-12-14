@@ -1,7 +1,7 @@
 # European OpenSeaMap community charts
 
-**For evaluation only. Unsafe for navigation.** Blue water indicates unknown
-depth. Community coverage cannot establish hydrographic survey coverage in a
+**For evaluation only. Unsafe for navigation.** The staggered blue dashes
+mark water with unknown depth. Community coverage cannot establish hydrographic survey coverage in a
 navigation query. These tiles contain no official soundings. The source model
 uses S-101 feature names and has provisional mappings.
 
@@ -61,6 +61,20 @@ The renderer applies collision handling to community marks, draws only real
 polygon edges and places labels on the owning fragment. Raw OSM tags,
 identifiers and associations remain available for inspection. Some extension
 records have no native portrayal.
+
+## Incompletely surveyed water
+
+BBN applies the S-101 `PRTSUR01` incompletely surveyed area pattern to every
+community water polygon, including offshore tiles. The OSEA preview's optional
+`reducePattern` hint never supplies a measured depth. The feature store retains
+`UnsurveyedArea` and depth queries continue to report unknown depth.
+
+The renderer reads the `PRTSUR01P` glyph and row spacing from the IHO portrayal
+catalogue. The community palette uses a blue tint for this glyph. Vulkan repeats
+it in chart coordinates, so the dashes meet across tile boundaries and follow
+the chart during rotation and panning. The pattern is clipped to the water
+triangles. Land, the separate OSM basemap and official chart fills keep their
+own portrayal rules.
 
 ## Vulkan examples
 

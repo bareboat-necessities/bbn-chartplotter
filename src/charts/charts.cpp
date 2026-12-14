@@ -1364,7 +1364,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (publishing) observe({SourceAvailability::local});
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
         const auto prepared = generation->bundle() / "prepared" / configuration;
-        const auto selector = fingerprintSources({}, stop, member);
+        // Keep the community water token out of the ordinary ENC cache key.
+        const auto selector = fingerprintSources({}, stop,
+            provider == ChartProvider::openseamap ? "osea-1-prtsur01" : member);
         // Polygon triangulation depends on normalized geometry and the cell
         // projection, independently of the active portrayal catalogue and safety profile.
         const auto areaGeometry = generation->bundle() / "geometry" / "enc-areas-1" / (selector + ".sqlite");

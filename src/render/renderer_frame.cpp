@@ -195,6 +195,16 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
     const double scaleX = 2.0 / (width * view.metersPerPixel);
     const double scaleY = -2.0 / (height * view.metersPerPixel);
     const auto oriented = view.rotation != 0.0 || view.tilt != 0.0 ? 1U : 0U;
+    // Maintain the same global lattice on both sides of a tile boundary.
+    // Reduce the large Mercator coordinates in double precision on the CPU.
+    const auto& pattern = (palette ? palette : symbolTexture_.get())->waterPattern;
+    Point phase{};
+    if (pattern.repeat[0] > 0 && pattern.repeat[1] > 0) {
+        const double y = -view.center.y / view.metersPerPixel;
+        const auto row = std::floor(y / pattern.repeat[1]);
+        phase.x = std::fmod(view.center.x / view.metersPerPixel - row * pattern.rowShift, pattern.repeat[0]);
+        phase.y = y - row * pattern.repeat[1];
+    }
     const Tile* boundTile{};
     std::size_t drawCount{};
     for (std::size_t index = 0; index < draws.size();) {
@@ -241,7 +251,8 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
             static_cast<float>(1.0 / view.metersPerPixel), oriented, uprightOffsets ? 1U : 0U,
             reliefFill ? (palette ? 2U : 1U) : 0U,
             {static_cast<float>(draw.layoutOffset.x), static_cast<float>(draw.layoutOffset.y)}, draw.glyphScale,
-            stream.uniformColor()};
+            stream.uniformColor(), {static_cast<float>(delta.x), static_cast<float>(-delta.y)},
+            {static_cast<float>(phase.x), static_cast<float>(phase.y)}};
         vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
         if (stream.format() == VertexFormat::glyph) {
             vkCmdDraw(commands, 6, count / 6, 0, firstVertex / 6);

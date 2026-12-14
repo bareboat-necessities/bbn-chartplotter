@@ -1191,8 +1191,10 @@ public:
             // Never infer depth, land or a second coastline from facility tags.
             if (object.scaleMinimum == 0 && (acronym == "UNSARE" || acronym == "LNDARE")) {
                 const bool land = acronym == "LNDARE";
-                read_geometry(*geometry, acronym, feature,
-                    {.fill = chart_one_color(land ? "LANDA" : "DEPMD", patterns_), .pass = land ? Pass::land : Pass::water});
+                // A dedicated palette token lets the fragment shader repeat
+                // PRTSUR01 on water triangles only, at every zoom level.
+                const auto fill = land ? chart_one_color("LANDA", patterns_) : paletteToken(communityWaterPaletteIndex);
+                read_geometry(*geometry, acronym, feature, {.fill = fill, .pass = land ? Pass::land : Pass::water});
                 return;
             }
             if (acronym.starts_with("osea:")) return; // Extension records remain inspectable.

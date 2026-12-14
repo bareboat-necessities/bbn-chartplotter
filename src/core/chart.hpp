@@ -84,6 +84,8 @@ constexpr std::uint32_t color(unsigned r, unsigned g, unsigned b, unsigned a = 2
 // looks tokens up in the symbol atlas's palette, so chart geometry, the mesh
 // cache and GPU buffers are the same for the day, dusk and night palettes.
 inline constexpr std::size_t paletteTokenCount = 256;
+// Reserved for unsounded community water. Keep chart.vert in sync.
+inline constexpr unsigned communityWaterPaletteIndex = 250;
 inline constexpr unsigned basemapWaterPaletteIndex = 251;
 inline constexpr unsigned basemapLandPaletteIndex = 252;
 inline constexpr unsigned basemapInlandWaterPaletteIndex = 253;
@@ -255,6 +257,17 @@ struct SymbolAtlas {
     // Never infer a shoreline from the RGB of a display palette.
     enum class Surface : std::uint8_t { unknown, land, water, drying };
     std::array<Surface, paletteTokenCount> surfaces{};
+
+    // S-101 PRTSUR01. Spacing is in logical pixels and the glyph is
+    // sampled from this palette's symbol atlas.
+    struct WaterPattern {
+        std::array<float, 4> uv{};
+        std::array<float, 2> glyphSize{};
+        std::array<float, 2> repeat{};
+        float rowShift{};
+        std::uint32_t ink{};
+    };
+    WaterPattern waterPattern{};
 };
 
 struct EncSource {

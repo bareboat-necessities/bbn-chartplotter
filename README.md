@@ -56,6 +56,7 @@ See [provider access and limitations](docs/chart-provider-access.md).
 ## OpenSeaMap community tiles for Europe
 
 **Evaluation only. Water depth is unknown. Do not use these tiles for navigation.**
+The staggered blue `PRTSUR01` pattern marks community water at every scale.
 The viewer automatically checks the [published coverage](https://github.com/bareboat-necessities/osm-chart-tiles/releases/tag/tiles-europe-v1)
 at European coastal and harbour scales. Official vector charts take priority.
 OpenSeaMap fills uncovered areas. To see only the community chart, try Helsinki.

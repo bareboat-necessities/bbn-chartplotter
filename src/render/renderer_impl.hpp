@@ -252,6 +252,7 @@ struct Texture {
     std::optional<std::weak_ptr<const void>> rasterSource;
     Bounds bounds;
     Buffer staging;
+    SymbolAtlas::WaterPattern waterPattern{};
     // The token colors of a symbol atlas's palette, written once.
     Buffer palette;
     std::uint64_t uploadSerial{};
@@ -489,6 +490,9 @@ struct ChartTransform {
     std::array<float, 2> layoutOffset;
     float glyphScale{1};
     std::uint32_t uniformColor{};
+    // Tile offset in metres and the world lattice phase at the view centre.
+    std::array<float, 2> waterOffset{};
+    std::array<float, 2> waterPhase{};
 };
 
 struct RasterTransform {
@@ -617,7 +621,7 @@ inline std::uint32_t terrainIndexCount(const TerrainDraw& draw) {
 
 enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade };
 
-static_assert(sizeof(ChartTransform) == 72);
+static_assert(sizeof(ChartTransform) == 88);
 static_assert(sizeof(RasterTransform) == 48);
 static_assert(sizeof(TerrainTransform) == 128);
 static_assert(offsetof(TerrainTransform, sunDirection) == 64);

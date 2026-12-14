@@ -90,6 +90,25 @@ std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas, bool retai
     if (atlas.prepared) {
         const auto tokens = PaletteColors::tokens(atlas.prepared->stylesheets.at(std::string(palette_name(ChartPalette::day))));
         using Surface = SymbolAtlas::Surface;
+        // The community profile reuses the catalogue's incompletely surveyed
+        // area lattice and glyph. Its blue ink is distinct from depth bands.
+        const auto definitions = chart1_definitions(*atlas.prepared);
+        if (const auto fill = definitions->fills.find("PRTSUR01"); fill != definitions->fills.end()) {
+            const auto& spec = fill->second;
+            const auto& glyph = atlas.symbols.at(spec.glyph);
+            const auto water = atlas.palette == ChartPalette::day ? color(189, 223, 242) :
+                               atlas.palette == ChartPalette::dusk ? color(56, 95, 117) : color(24, 48, 63);
+            const auto ink = atlas.palette == ChartPalette::day ? color(108, 163, 197) :
+                             atlas.palette == ChartPalette::dusk ? color(36, 66, 89) : color(12, 30, 45);
+            result.palette[communityWaterPaletteIndex] = water;
+            result.surfaces[communityWaterPaletteIndex] = Surface::water;
+            result.waterPattern = {
+                {glyph.u0, glyph.v0, glyph.u1, glyph.v1}, {glyph.width, glyph.height},
+                {static_cast<float>(spec.repeat_x * portrayal_pixels_per_mm),
+                 static_cast<float>(spec.repeat_y * portrayal_pixels_per_mm)},
+                // The catalogue uses northing while glyph rows run south.
+                static_cast<float>(-spec.stagger_x * portrayal_pixels_per_mm), ink};
+        }
         for (const auto* name : {"LANDA", "LANDF", "DEPIT", "DEPVS", "DEPMS", "DEPMD", "DEPDW"}) {
             if (const auto token = tokens.color(name)) {
                 const std::string_view key(name);
