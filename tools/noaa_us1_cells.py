@@ -25,7 +25,7 @@ GCO = "{http://www.isotc211.org/2005/gco}"
 
 
 def download(url, limit):
-    headers = {"User-Agent": "chart-experiment3 NOAA ENC catalog (+https://github.com/bareboat-necessities/chart-experiment3)"}
+    headers = {"User-Agent": "curl/8.14.1"}
     for attempt in range(3):
         try:
             with urlopen(Request(url, headers=headers), timeout=25) as response:

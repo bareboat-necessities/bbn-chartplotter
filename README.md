@@ -192,7 +192,7 @@ Click or tap a displayed ENC object to highlight it immediately. Tab or another 
 
 `FeatureInspector` exposes the generation lease, selected source ordinal, individual observation, spatial metadata provenance, and paged association results. Its worker serializes reads through one reusable SQLite connection and retains one pending request and one published result. Association pages carry up to 16 links and support lazy expansion to a bounded path depth with cycle detection. The SDL viewer shows a marker when the source outline exceeds 384 vertices. Coincident soundings whose rounded plot anchors and depths are indistinguishable retain their plotted depth and report an unresolved coordinate identity.
 
-Use `chartplotter --profile` to report worker queue and processing time for real selections. The optional `build/feature-inspection-tests --benchmark` measures end-to-end latency, event-thread submission time, managed memory, and process peak RSS on a compact offline fixture.
+Use `chartplotter --profile` to report worker queue and processing time for real selections.
 
 ### Center-crosshair touch controls
 
@@ -258,20 +258,6 @@ The scale cutoffs follow [OpenCPN's source](https://opencpn-manuals.github.io/ma
 Allow space for the extracted sources, prepared databases and the archive and staging data in progress. An update also needs room for the currently installed edition. New mesh generations normally use 30°, 5°, 2°, 1° and 0.5° base partitions from Crude through Full. Full can use 0.25° partitions for unusually dense sources, and existing 0.25° Full generations remain usable. Dense partitions subdivide into independently compressed pages with a decoded land-vertex target below 2 MiB. The source manifest and catalogue live under `CACHE/basemap/`. Its `sources/` directory holds validated shapefile families, `prepared/` holds indexed SQLite meshes, and `downloads/` holds interrupted transfers and their metadata. Disposable chart-cache pruning leaves this data installed. Explicit imports and updates reclaim superseded source editions once no preparation is using them. `--basemap-status` reports source, prepared and temporary storage. `--profile` reports preparation phase timings and viewport paging statistics. Basemap workers and Vulkan geometry use the chartplotter's managed resource budgets. The current archives require about 65 MiB for XZ decoding. Installation, including offline recovery of a downloaded archive, defaults to at least 80 MiB of temporary memory. For a smaller explicit preparation budget, import already extracted shapefiles.
 
 The basemap draws underneath nautical charts. Use `--layer basemap-water` or `--layer basemap-land` to inspect either surface. Coastlines follow the land polygon edges and inland water appears through polygon holes. The source represents coastal land and some inland water, including the Great Lakes. Inland coverage varies by level and location. The Full 2024.4 source depicts central Venice’s lagoon as land, so the Venice comparison uses the Lido coastline. Treat all basemap water as unknown depth and use official chart data for navigation. Basemap data © OpenStreetMap contributors, available under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/). See the [OpenStreetMap attribution and license notice](https://www.openstreetmap.org/copyright).
-
-### Basemap preparation and paging measurements
-
-The initial BBN implementation prepared the original 2024.4 shapefiles on Debian Trixie amd64 with eight requested workers and a 64 MiB managed preparation limit. This baseline started with the extracted sources and empty prepared caches. A separate archive extraction and validation test took 55.35 s for all five levels, excluding network transfer.
-
-| Resolution | Cold mesh preparation | Prepared database | Land pages |
-| --- | ---: | ---: | ---: |
-| Crude | 0.092 s | 1,179,648 B | 69 |
-| Low | 0.171 s | 4,608,000 B | 1,464 |
-| Medium | 0.638 s | 16,347,136 B | 6,911 |
-| High | 27.072 s | 193,662,976 B | 24,903 |
-| Full | 249.138 s | 1,247,494,144 B | 349,097 |
-
-The faster preparation path built the authentic Full dataset in **45.8 s**, down from **232.5 s** in the earlier same-host run with eight workers and a 64 MiB preparation budget. With all five raw sources installed, the new build prepared all levels in **51.2 s**, including **4.5 s** for High. The Full database shrank from **1.25 GB to 1.14 GB**. These are amd64 measurements with network transfer and archive extraction outside the timer. Physical Raspberry Pi 4/5, microSD and SSD performance is unmeasured. See the [benchmark setup, algorithm comparisons and visual results](docs/basemap-visual-validation.md).
 
 ### Compare the OSM basemap with OpenCPN
 
@@ -350,20 +336,6 @@ The decoded chart cache budgets one eighth of physical memory by default, betwee
 The interactive viewport loads prepared mesh tiles that intersect its footprint, with a margin for symbols and short pans. The full cell and exact coverage remain in the inventory. A larger pan or zoom requests a new page, and areas that exceed the memory budget are reported as incomplete. The `ENCPAG13` format keeps source record numbers, visibility metadata, and sounding depths with each tile. The mesh directory and each loaded tile frame are checked independently. Obsolete prepared meshes are rebuilt from locally available ENC sources.
 
 First-time S-57 preparation decodes source records and their topology in bounded groups. Normalized records, intermediate portrayal data, and completed tile chunks spill to disk. The prepared cache is published after its frames and directory are complete. Headless preparation reads the directory to report geometry counts. S-101 uses the installed GDAL driver's source-size admission estimate during decoding, followed by disk-backed portrayal and cache writing.
-
-Measure prepared mesh paging with the optional offline benchmark in `chart-tests`. It writes a deterministic fixture with 64 tiles and 60,000 vertices per tile. The viewport reads four tiles. Run each read in a fresh process so peak RSS is measured separately, and compare it with the resource manager's accounting.
-
-```bash
-paging_fixture_dir=$(mktemp -d)
-build/chart-tests --benchmark-mesh write "$paging_fixture_dir/cell.mesh"
-for run in 1 2 3 4 5; do
-    build/chart-tests --benchmark-mesh full "$paging_fixture_dir/cell.mesh"
-    build/chart-tests --benchmark-mesh viewport "$paging_fixture_dir/cell.mesh"
-done
-rm -r -- "$paging_fixture_dir"
-```
-
-On Debian Trixie amd64 in a Release build, five alternating four-tile reads of the same fixture took a median of 48.8 ms with a single compressed frame and 7.8 ms with independent tile frames. The decoder read 21.9 MiB and 1.7 MiB of compressed payload, respectively. The cache file grew from 21.9 MiB to 27.4 MiB. These counts exclude filesystem read-ahead. Physical Raspberry Pi and cold-portrayal timings were not measured.
 
 Launch without `--area`, `--cell`, `--view`, or a local input to restore the last native NOAA view, including zoom, rotation, and tilt. `--offline` reopens its cached cells and prepared meshes. Supplied chart locations override the saved view. Local-only imports and batch snapshots use the supplied inputs.
 
@@ -482,8 +454,6 @@ Bounding boxes use west, south, east and north in degrees. West greater than eas
 
 `--prepare-cached-relief` reads previously downloaded rasters, stores compatible regional heightfields independently of chart coverage and warms the worldwide cache. It uses the configured preparation workers and reports built, reused, skipped and failed tiles. A valid regional raster without drawable coverage is reported separately. An unreadable cached source can make preparation fail. `--prepare-relief` without a view uses the same batch path offline. Use `--relief-cache-prune` with `--disk-cache-mib` to trim the normalized cache. Original downloads stay available for offline reuse.
 
-The preparation benchmark compares fresh and reopened caches on identical input. The render benchmark records frame-time percentiles, CPU and GPU resource use, storage I/O and viewport stress. Add `--expect-pi` to require a Raspberry Pi 4 or 5 using V3DV. [Benchmark commands and results](docs/terrain-benchmarks.md)
-
 ### Terrain examples
 
 The world view and North Atlantic run offline with the GEBCO 2026 grid in the Debian package. Compare the mountain ranges on land with the ridges crossing the ocean floor. All five images are 1200 × 675 Vulkan captures from the Release viewer in **Terrain exploration** mode with the default zoom-dependent exaggeration.
@@ -594,7 +564,7 @@ Pass `--portrayal noaa` to opt into rendered images from the [NOAA ENC Viewer](h
 
 Use `--prepare-only --portrayal noaa --size 1280x800` to cache the first official view without opening a window. Open later with the same chart selection and size to reuse it.
 
-The native renderer uses the S-101 portrayal engine in `src/portrayal`, taken from [Chart Experiment 2 at revision `6903c13`](https://github.com/bareboat-necessities/chart-experiment2/commit/6903c1394c865ce932f063c7910ad3a4119e151c). The signed IHO S-101 2.1.0 catalogue is downloaded and its hash verified on first use. The first use also compiles the catalogue's Lua rules to bytecode and stores them, with its patterns and palettes, in a prepared bundle in the cache. Later runs read the bundle and do not open the catalogue ZIP again. Pass `--catalogue /path/to/Signed101_PC_2.1.0.zip` to prepare with a local copy. Once the default catalogue and charts are cached, native views run offline. Selecting explicit native portrayal or custom portrayal settings requires the catalogue.
+The native renderer uses the S-101 portrayal engine in `src/portrayal`. The signed IHO S-101 2.1.0 catalogue is downloaded and its hash verified on first use. The first use also compiles the catalogue's Lua rules to bytecode and stores them, with its patterns and palettes, in a prepared bundle in the cache. Later runs read the bundle and do not open the catalogue ZIP again. Pass `--catalogue /path/to/Signed101_PC_2.1.0.zip` to prepare with a local copy. Once the default catalogue and charts are cached, native views run offline. Selecting explicit native portrayal or custom portrayal settings requires the catalogue.
 
 To make the one catalogue download and all preparation happen up front, run:
 
@@ -631,8 +601,6 @@ In the native viewer, press **F7** for the safety contour or **F8** for the safe
 Each cell selects the requested contour or its next deeper encoded contour, following [IHO S-52 §3.2.2](https://iho.int/uploads/user/pubs/standards/s-52/S-52%20Edition%206.1.1%20-%20June%202015.pdf#page=40) and [IHO S-98 §11.6.1](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf#page=29). If neither contour is encoded, the cell reports its contour as unavailable and uses the requested threshold in the existing depth-area rules. Sounding emphasis uses the independently configured safety depth. The generation includes shallow and deep contours, depth shading and patterns, shallow-water dangers, and the other compile-time portrayal inputs. Palette and sounding display units use their immediate viewer controls. Apply layer changes in the Layers panel.
 
 Preparation holds one finite viewport selection while the camera remains usable. Movement can temporarily leave part of the view waiting for coverage. After activation, newly visible cells load under the effective generation. A newer safety request cancels its predecessor. If a required cell fails validation or the old and new sets exceed the decoded chart budget, the previous generation stays active. Re-enter the requested value to retry a failed change. The `enc-pages-13` mesh cache stores the selected contour alongside the requested contour and sounding threshold. Cold preparations replay the existing normalized records and rebuild complete affected meshes because the current mesh format bakes conditional symbology into tiles. Subsequent visits to an already prepared profile can reopen its cached pages and reuse the existing feature generation and atlas.
-
-Run `build/enc-features-tests --benchmark-safety` for an offline, two-cell measurement of profile preparation, viewer handoff, and peak CPU memory. Two Debian Trixie amd64 runs measured 10–11 ms cold preparation and 1–7 ms warm preparation, including inventory validation. The main-loop handoff completed in 11–12 ms cold and 2–9 ms warm. Peak managed CPU usage was 6.3 MiB and process RSS peaked at 78.3 MiB. The fixture uses basic S-57 portrayal and measures the SDL handoff without Vulkan, so the numbers describe the small offline fixture. Vulkan tile admission still happens while drawing, and the title reports missing GPU tiles if admission fails.
 
 Keep `.001`, `.002` and other update files beside their `.000` base cell when importing extracted data. GDAL applies available updates during preprocessing. Select cell IDs from the [NOAA individual ENC list](https://charts.noaa.gov/ENCs/ENCsIndv.shtml) or download a ZIP from the [regional download page](https://charts.noaa.gov/ENCs/ENCs.shtml). NOAA publishes the [ENC User Agreement](https://charts.noaa.gov/ENCs/ENC_Agreement.shtml).
 
@@ -832,7 +800,7 @@ For side-by-side review, pass `--reference-dir DIR` with reference PNGs named `p
 | `tests` | Unit tests run by `ctest`, the Vulkan and navigation checks run in CI, and in `tests/pdf` the S-57 fixtures for the PDF additions. |
 | `tools` | Scripts for the NOAA US1 renders, the portrayal comparisons, the relief views and the Chart 1 PDF renders. |
 
-Includes are written relative to `src`, for example `#include "enc/catalogue.hpp"`. The code was brought together from [Chart Experiment 3](https://github.com/bareboat-necessities/chart-experiment3) at [`909a82f`](https://github.com/bareboat-necessities/chart-experiment3/commit/909a82f). `src/portrayal` and `src/pdf` come from [Chart Experiment 2](https://github.com/bareboat-necessities/chart-experiment2) at [`6903c13`](https://github.com/bareboat-necessities/chart-experiment2/commit/6903c1394c865ce932f063c7910ad3a4119e151c) and `src/terrain` from [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) at [`489b427`](https://github.com/bareboat-necessities/chart-experiment1/commit/489b427865371f9c1820612bcf28a2e395e89482).
+Includes are written relative to `src`, for example `#include "enc/catalogue.hpp"`.
 
 ## How it works
 

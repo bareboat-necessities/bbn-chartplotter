@@ -324,7 +324,7 @@ void write_pdf(const std::filesystem::path& destination, double width, double he
         check_cairo(cairo_surface_status(surface.get()));
         const std::string document_title(title);
         cairo_pdf_surface_set_metadata(surface.get(), CAIRO_PDF_METADATA_TITLE, document_title.c_str());
-        cairo_pdf_surface_set_metadata(surface.get(), CAIRO_PDF_METADATA_CREATOR, "chart-experiment2");
+        cairo_pdf_surface_set_metadata(surface.get(), CAIRO_PDF_METADATA_CREATOR, "BBN Chartplotter");
         const Context context(cairo_create(surface.get()), &cairo_destroy);
         check_cairo(cairo_status(context.get()));
 
