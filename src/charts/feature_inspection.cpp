@@ -4,7 +4,7 @@
 
 #include "charts/feature_inspection.hpp"
 
-#include "cache/dataset_generation.hpp"
+#include "charts/dataset_generation.hpp"
 #include "enc/chart_observations.hpp"
 #include "scheduler/worker_pool.hpp"
 

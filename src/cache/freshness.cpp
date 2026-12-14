@@ -2,12 +2,13 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/freshness.hpp"
-#include "cache/cache_file.hpp"
+#include "freshness.hpp"
+#include "cache_file.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <fstream>
-#include <sstream>
+#include <utility>
 
 namespace chart {
 namespace {
@@ -52,7 +53,7 @@ void noteRefresh(const std::filesystem::path& source, std::string failure) {
         writeRefreshStatus(source, status);
     } catch (const std::exception&) {
         // Status is auxiliary. A full or read-only cache must not discard
-        // a previously installed chart or invalidate a download in use.
+        // a previously saved entry or invalidate a download in use.
     }
 }
 

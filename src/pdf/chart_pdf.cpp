@@ -3,14 +3,13 @@
 */
 
 // Vector PDF generator for S-57 charts portrayed with the S-101 catalogue.
-#include "cache/cache_paths.hpp"
 #include "charts/charts.hpp"
 #include "downloader/enc_sources.hpp"
 #include "pdf/chart_furniture_data.hpp"
 #include "pdf/chart_reference_services.hpp"
 #include "pdf/pdf_export.hpp"
 #include "pdf/pdf_tide_tables.hpp"
-#include "cache/scene_cache.hpp"
+#include "pdf/scene_cache.hpp"
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/chart1_scene.hpp"
 #include "portrayal/enc.hpp"

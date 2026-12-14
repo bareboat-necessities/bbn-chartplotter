@@ -2,11 +2,10 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/source_fingerprint.hpp"
-#include "cache/raster_tile_cache.hpp"
+#include "raster/raster_tile_cache.hpp"
 
-#include "scheduler/resource_manager.hpp"
-#include "cache/dataset_generation.hpp"
+#include "cache/source_fingerprint.hpp"
+#include "charts/dataset_generation.hpp"
 #include "cache/cache_file.hpp"
 #include "util/xxhash64.hpp"
 #include "util/zstd_codec.hpp"
@@ -78,7 +77,7 @@ std::string tileId(const RasterTileKey& key) {
     if (generation.empty() || generation.size() > 256 || key.x < 0 || key.y < 0) return {};
     auto source = std::string(keyVersion);
     source += generation + '\n' + std::to_string(key.level) + ',' + std::to_string(key.x) + ',' + std::to_string(key.y);
-    return encSourcesFingerprint({}, {}, source);
+    return fingerprintSources({}, {}, source);
 }
 
 std::uint64_t pixelChecksum(std::span<const std::uint8_t> rgba) {

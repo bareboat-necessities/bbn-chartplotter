@@ -2,8 +2,6 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/cache_paths.hpp"
-#include "cache/noaa_session.hpp"
 #include "app/viewer.hpp"
 #include "charts/inventory_store.hpp"
 #include "core/navigation.hpp"
@@ -68,11 +66,11 @@ namespace {
 
 bool cachedNoaaArchive(const std::filesystem::path& cacheDirectory, const std::string& cell) {
     std::error_code error;
-    return std::filesystem::is_regular_file(cache_paths::noaaArchive(cacheDirectory, cell), error);
+    return std::filesystem::is_regular_file(cacheDirectory / "noaa" / (cell + ".zip"), error);
 }
 
 bool hasInstalledRegionalCharts(const chart::ChartSources& sources) {
-    const auto database = cache_paths::inventory(sources.cacheDirectory);
+    const auto database = sources.cacheDirectory / "chart-inventory.sqlite";
     std::error_code error;
     if (!std::filesystem::is_regular_file(database, error)) return false;
     try {
@@ -138,7 +136,7 @@ StartupPlan resolveStartup(const Options& options) {
     const bool cachedCatalog = startupSources.providerCatalogue ||
         (brazilEnabled && chart::hasCachedBrazilRasterSnapshot(startupSources.cacheDirectory)) ||
         (options.sources.enableNoaa && std::filesystem::is_regular_file(
-        cache_paths::noaaCatalogue(options.sources.cacheDirectory), catalogError)) ||
+        options.sources.cacheDirectory / "noaa" / "catalog-v1.txt", catalogError)) ||
         std::ranges::any_of(options.sources.providers, [&](const auto provider) {
             return std::filesystem::is_regular_file(chart::providerCataloguePath(options.sources.cacheDirectory, provider),
                                                     catalogError);

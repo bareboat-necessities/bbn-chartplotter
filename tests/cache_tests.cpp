@@ -4,7 +4,6 @@
 
 #include "cache/cache_file.hpp"
 #include "cache/cache_lock.hpp"
-#include "cache/cache_paths.hpp"
 #include "cache/freshness.hpp"
 #include "cache/source_fingerprint.hpp"
 
@@ -39,9 +38,7 @@ struct Scratch {
 };
 
 void publication(const fs::path& root) {
-    const auto file = cache_paths::noaaCatalogue(root);
-    expect(file == root / "noaa/catalog-v1.txt" && cache_paths::inventory(root) == root / "chart-inventory.sqlite" &&
-           cache_paths::noaaArchive(root, "US5TESTA") == root / "noaa/US5TESTA.zip", "Cache layout changed");
+    const auto file = root / "nested" / "entry.bin";
     const std::vector<std::uint8_t> initial{1, 2, 3};
     publishFile(file, {initial});
     fs::path abandoned;
@@ -83,26 +80,26 @@ void locks(const fs::path& root) {
 void fingerprints(const fs::path& root) {
     const auto file = root / "fixture.dat";
     std::ofstream(file) << "abc";
-    const auto key = encSourcesFingerprint({file}, {}, {}, root);
+    const auto key = fingerprintSources({file}, {}, {}, root);
     expect(key == "4cce98f1c8fbdd4625b26d6de58a620ec93d690c815bb7a951673a2a4801d837",
            "The filename, size or content digest encoding changed");
     expect(isCacheDigest(key) && !isCacheDigest("a") && !isCacheDigest(std::string(64, 'A')),
            "Only lowercase SHA-256 keys should be accepted");
     expect(fs::is_directory(root / "fingerprints") && !fs::is_empty(root / "fingerprints"),
            "The source digest was not published");
-    expect(encSourcesFingerprint({file}, {}, {}, root) == key &&
-           encSourcesFingerprint({file}, {}, "edition", root) != key, "Source context was lost");
+    expect(fingerprintSources({file}, {}, {}, root) == key &&
+           fingerprintSources({file}, {}, "edition", root) != key, "Source context was lost");
     const auto timestamp = fs::last_write_time(file);
     const auto replacement = root / "replacement";
     std::ofstream(replacement) << "xyz";
     fs::last_write_time(replacement, timestamp);
     fs::rename(replacement, file);
-    expect(encSourcesFingerprint({file}, {}, {}, root) != key, "A replacement reused a stale digest");
+    expect(fingerprintSources({file}, {}, {}, root) != key, "A replacement reused a stale digest");
 }
 
 void freshness(const fs::path& root) {
     using namespace std::chrono_literals;
-    const auto source = cache_paths::noaaCatalogue(root);
+    const auto source = root / "entry.dat";
     const RefreshStatus status{RefreshTime{200s}, RefreshTime{100s}, "offline"};
     writeRefreshStatus(source, status);
     const auto saved = readRefreshStatus(source);

@@ -2,15 +2,11 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/cache_paths.hpp"
-#include "cache/source_fingerprint.hpp"
-#include "noaa/catalogue_refresh.hpp"
-#include "cache/resident_chart_cache.hpp"
 #include "charts/charts.hpp"
 #include "charts/supporting_text.hpp"
-#include "cache/chart_cache.hpp"
+#include "charts/cache.hpp"
 #include "charts/chart_plan.hpp"
-#include "cache/dataset_generation.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "core/raster.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
@@ -21,15 +17,17 @@
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/portrayal_sqlite.hpp"
+#include "noaa/catalogue_refresh.hpp"
 #include "noaa/noaa_cell.hpp"
-#include "cache/area_geometry_cache.hpp"
+#include "portrayal/area_geometry_cache.hpp"
 #include "raster/brazil_chart_import.hpp"
 #include "raster/raster_generation.hpp"
-#include "cache/raster_tile_cache.hpp"
+#include "raster/raster_tile_cache.hpp"
 #include "scheduler/job_window.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "cache/cache_file.hpp"
 #include "cache/cache_lock.hpp"
+#include "cache/source_fingerprint.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE
 #include "charts/feature_store.hpp"
@@ -193,7 +191,7 @@ fs::path remoteArchive(const ChartSources& sources, const std::string& id) {
     if (const auto* provider = remoteProviderCell(sources, id)) {
         return providerPackagePath(sources.cacheDirectory, *provider);
     }
-    return cache_paths::noaaArchive(sources.cacheDirectory, normalizeNoaaCell(id));
+    return sources.cacheDirectory / "noaa" / (normalizeNoaaCell(id) + ".zip");
 }
 
 std::string cachedPackageVersion(const fs::path& path) {
@@ -268,7 +266,7 @@ public:
         std::iota(order_.begin(), order_.end(), std::size_t{0});
         fs::create_directories(directory_);
         if (offline_) return;
-        if (preparation_) inventory_.emplace(cache_paths::inventory(sources.cacheDirectory));
+        if (preparation_) inventory_.emplace(sources.cacheDirectory / "chart-inventory.sqlite");
         if (inventory_ && !refresh_ && !sources.refreshCachedCells) {
             const auto cold = std::stable_partition(order_.begin(), order_.end(), [&](std::size_t index) {
                 checkStop(stop);
@@ -650,7 +648,7 @@ std::string portrayalKey(const NativePortrayalOptions& portrayal, std::string_vi
             << ',' << portrayal.date_range->last.time_since_epoch().count();
     }
     if (portrayal.labelScale != 100) key << ":labels=" << portrayal.labelScale;
-    return encSourcesFingerprint({}, stop, key.str());
+    return fingerprintSources({}, stop, key.str());
 }
 
 bool chartOneCell(const fs::path& path) {
@@ -729,7 +727,7 @@ public:
     ChartCompiler(WorkerPool& workers, const ChartSources& sources, std::stop_token stop,
                   std::shared_ptr<const VectorPortrayal> portrayal)
         : workers_(workers), portrayal_(sources.portrayal), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))),
-          resources_(sources.resources), inventory_(cache_paths::inventory(cacheDirectory_)),
+          resources_(sources.resources), inventory_(cacheDirectory_ / "chart-inventory.sqlite"),
           rasterCache_(cacheDirectory_, resources_.get()), vectorPortrayal_(std::move(portrayal)) {
         checkStop(stop);
     }
@@ -746,7 +744,7 @@ public:
         vector->featureStore.emplace(vector->featureDatabase, FeatureStore::Mode::readWrite,
                                      FeatureStore::Options{.resources = resources_});
         vector->featureDatabase = fs::canonical(vector->featureDatabase);
-        vector->featureStore->bindInventory(cache_paths::inventory(cacheDirectory_));
+        vector->featureStore->bindInventory(cacheDirectory_ / "chart-inventory.sqlite");
 #else
         static_cast<void>(parallelIndexReads);
         if (!sources.featureDatabase.empty()) {
@@ -989,7 +987,7 @@ private:
         if (!catalogue && portrayal != NativePortrayalOptions{}) {
             configuration += '-' + portrayalKey(portrayal, {}, stop);
         }
-        return cacheDirectory_ / cache_paths::meshDirectory / CHART_CACHE_VERSION / configuration;
+        return cacheDirectory_ / "meshes" / CHART_CACHE_VERSION / configuration;
     }
 
     WorkerPool& workers_;
@@ -1176,7 +1174,7 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
         auto& output = staged.emplace_back(temporary.path() / file.filename());
         copyGenerationInput(file, output, stop);
     }
-    if (encSourcesFingerprint(staged, stop) != generation.version().fingerprint ||
+    if (fingerprintSources(staged, stop) != generation.version().fingerprint ||
         !fs::is_regular_file(temporary.path() / input.filename())) {
         throw std::runtime_error("Chart source changed while copying " + input.string());
     }
@@ -1318,7 +1316,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     const InventoryGenerationKey lifecycle{"installed", identity, key};
     const auto needsPublication = !installed || installed->cell.fingerprint != key ||
                                   installed->generationManifest.empty();
-    const auto meshRoot = compiler.cacheDirectory() / cache_paths::meshDirectory;
+    const auto meshRoot = compiler.cacheDirectory() / "meshes";
     const auto baseName = member.empty() ? input.filename() : fs::path(member).filename();
     const auto meshes = compiler.meshesFor(baseName, stop);
     const auto configuration = meshes.lexically_relative(meshRoot);
@@ -1338,7 +1336,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (publishing) observe({SourceAvailability::local});
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
         const auto prepared = generation->bundle() / "prepared" / configuration;
-        const auto selector = encSourcesFingerprint({}, stop, member);
+        const auto selector = fingerprintSources({}, stop, member);
         // Polygon triangulation depends on normalized geometry and the cell
         // projection, independently of the active portrayal catalogue and safety profile.
         const auto areaGeometry = generation->bundle() / "geometry" / "enc-areas-1" / (selector + ".sqlite");
@@ -1446,7 +1444,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         std::optional<ResourceReservation> writeWorkspace;
         if ((needsIndex || needsPublication) && !generation->featureDatabase().empty()) {
             const auto database = generation->featureDatabase().string();
-            const auto ledger = generation->bundle() / "feature-stores" / encSourcesFingerprint({}, stop, database);
+            const auto ledger = generation->bundle() / "feature-stores" / fingerprintSources({}, stop, database);
             if (!fs::is_regular_file(ledger)) {
                 publishFile(ledger, {std::span(reinterpret_cast<const std::uint8_t*>(database.data()), database.size())}, true);
             }
@@ -1567,7 +1565,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         }
         checkStop(stop);
         if (revision) {
-            if (encSourcesFingerprint(encSourceFiles({input, archiveIndex, key}), stop, {}, compiler.cacheDirectory()) != key) {
+            if (fingerprintSources(encSourceFiles({input, archiveIndex, key}), stop, {}, compiler.cacheDirectory()) != key) {
                 throw std::runtime_error("ENC source changed during preprocessing: " + origin.string());
             }
             const auto manifest = prepared / (selector + ".manifest");
@@ -1624,7 +1622,7 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
                               std::stop_token stop, std::string& refreshFailure,
                               const StagedNoaaCell* staged = nullptr, bool warmOnly = false,
                               bool downloadedAlias = false) {
-    const auto saved = cache_paths::noaaArchive(compiler.cacheDirectory(), cell);
+    const auto saved = compiler.cacheDirectory() / "noaa" / (cell + ".zip");
     std::optional<CacheLock> lock;
     if (!staged) lock.emplace(saved.string() + ".lock", stop);
     const auto installed = compiler.inventory().active("installed", cell, /*includeCoverage=*/false);
@@ -1634,7 +1632,7 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
         // A download-only refresh can advance the raw archive independently
         // of the installed mesh. Check it during an explicit cache sweep.
         if (warmOnly && sources.meshRequest.verifyFrames && fs::is_regular_file(saved)) {
-            key = encSourcesFingerprint({saved}, stop, {}, compiler.cacheDirectory());
+            key = fingerprintSources({saved}, stop, {}, compiler.cacheDirectory());
         }
         if (key.empty() || key == installed->cell.fingerprint) {
             return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
@@ -1645,7 +1643,7 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
         observeLifecycle(compiler.inventory(), {"installed", cell, {}}, {SourceAvailability::missing});
         throw std::runtime_error("No cached NOAA cell to prepare for " + cell);
     }
-    if (key.empty()) key = encSourcesFingerprint({input}, stop, {}, compiler.cacheDirectory());
+    if (key.empty()) key = fingerprintSources({input}, stop, {}, compiler.cacheDirectory());
     std::vector<fs::path> paths;
     try {
         paths = listEncArchiveCells(input, stop);
@@ -1703,7 +1701,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     std::optional<CacheLock> packageLock;
     try {
         packageLock.emplace(saved.string() + ".lock", stop, LOCK_SH);
-        const auto key = encSourcesFingerprint({saved}, stop, {}, compiler.cacheDirectory());
+        const auto key = fingerprintSources({saved}, stop, {}, compiler.cacheDirectory());
         auto available = cell;
         available.packageVersion = cachedPackageVersion(saved);
         const bool currentPackage = !available.packageVersion.empty() && available.packageVersion == cell.packageVersion;
@@ -1784,7 +1782,7 @@ fs::path localLockDirectory(const ChartCompiler& compiler) {
 }
 
 fs::path localArchiveLock(const fs::path& lockDir, const fs::path& origin, std::stop_token stop) {
-    return lockDir / ("archive-" + encSourcesFingerprint({}, stop, origin.generic_string()));
+    return lockDir / ("archive-" + fingerprintSources({}, stop, origin.generic_string()));
 }
 
 std::optional<Chart> loadLocalGeneration(const ChartCompiler& compiler, const fs::path& source,
@@ -1796,11 +1794,11 @@ std::optional<Chart> loadLocalGeneration(const ChartCompiler& compiler, const fs
     const auto lockDir = localLockDirectory(compiler);
     std::optional<CacheLock> archiveLock;
     if (archiveIndex) archiveLock.emplace(localArchiveLock(lockDir, origin, stop), stop, LOCK_SH);
-    const CacheLock lock(lockDir / encSourcesFingerprint({}, stop, identity), stop);
+    const CacheLock lock(lockDir / fingerprintSources({}, stop, identity), stop);
     const auto installed = compiler.inventory().active("installed", identity, /*includeCoverage=*/false);
     try {
         const auto files = encSourceFiles({origin, archiveIndex});
-        const auto key = encSourcesFingerprint(files, stop, {}, compiler.cacheDirectory());
+        const auto key = fingerprintSources(files, stop, {}, compiler.cacheDirectory());
         if (!expectedFingerprint.empty() && key != expectedFingerprint) {
             throw std::runtime_error("ENC source changed after inventory discovery: " + origin.string());
         }
@@ -1831,7 +1829,7 @@ Chart loadInventoryCell(const ChartInventoryCell& cell, const ChartCompiler& com
 void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, WorkerPool& pool,
                         const std::function<void(Chart)>& onChart, std::stop_token stop, const ChartMeshRequest& request) {
     const auto origin = fs::absolute(source).lexically_normal();
-    const auto key = encSourcesFingerprint({origin}, stop, {}, compiler.cacheDirectory());
+    const auto key = fingerprintSources({origin}, stop, {}, compiler.cacheDirectory());
     const auto archive = fs::path("/vsizip/{" + origin.string() + '}');
     auto paths = listEncArchiveCells(origin, stop);
     for (auto& path : paths) path = path.lexically_relative(archive);
@@ -1854,7 +1852,7 @@ void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, W
     members.reserve(paths.size());
     for (const auto& path : paths) members.insert(path.native());
     const CacheLock archiveLock(localArchiveLock(localLockDirectory(compiler), origin, stop), stop);
-    if (encSourcesFingerprint({origin}, stop, {}, compiler.cacheDirectory()) != key ||
+    if (fingerprintSources({origin}, stop, {}, compiler.cacheDirectory()) != key ||
         !compiler.inventory().reconcileLocalArchive(origin, key, members, stop)) {
         throw std::runtime_error("ENC archive changed during preprocessing: " + origin.string());
     }
@@ -1866,6 +1864,11 @@ std::vector<fs::path> encSourceFiles(const EncSource& source) {
     if (source.path.empty()) return {};
     if (source.path.extension() == ".000") return localCellUpdates(source.path);
     return {source.path};
+}
+
+std::string encSourcesFingerprint(const std::vector<fs::path>& paths, std::stop_token stop,
+                                  std::string_view context, const fs::path& cacheDirectory) {
+    return fingerprintSources(paths, stop, context, cacheDirectory);
 }
 
 std::vector<ChartProvider> requestedProviderCatalogues(const ChartSources& sources) {
@@ -1891,7 +1894,7 @@ bool noaaCatalogueForView(const ChartSources& sources, bool regional) {
     if (!sources.enableNoaa) return false;
     if (!sources.offline && (!sources.automaticRegionalProviders || !regional)) return true;
     std::error_code ignored;
-    return fs::is_regular_file(cache_paths::noaaCatalogue(sources.cacheDirectory), ignored);
+    return fs::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
 }
 
 std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSources& sources,
@@ -1978,7 +1981,7 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
     // regional display preference is not a download selection rule.
     const bool includeNoaa = sources.enableNoaa &&
         (!sources.offline || !sources.automaticRegionalProviders ||
-         fs::is_regular_file(cache_paths::noaaCatalogue(sources.cacheDirectory)));
+         fs::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt"));
     if (sources.offline && !includeNoaa && regional.empty()) {
         throw std::runtime_error("Offline chart coverage checks require a cached chart catalogue");
     }
@@ -2031,6 +2034,18 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
     if (failures && !stop.stop_requested()) {
         throw std::runtime_error("Some chart catalogues or packages could not be cached");
     }
+}
+
+fs::path defaultCacheDirectory() {
+    const char* xdg = std::getenv("XDG_CACHE_HOME");
+    if (xdg && fs::path(xdg).is_absolute()) {
+        return fs::path(xdg) / "chartplotter";
+    }
+    const char* home = std::getenv("HOME");
+    if (home && *home) {
+        return fs::path(home) / ".cache" / "chartplotter";
+    }
+    throw std::runtime_error("Set HOME or provide --cache-dir");
 }
 
 CellCancellation::CellCancellation(const std::vector<std::string>& cells,
@@ -2469,12 +2484,12 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
         attempt([&] { if (!remoteProviderCell(sources, id)) throw std::invalid_argument("Unknown chart cell: " + id);
                       addCell(id); });
     }
-    const auto noaaIndex = cache_paths::noaaCatalogue(sources.cacheDirectory);
+    const auto noaaIndex = sources.cacheDirectory / "noaa" / "catalog-v1.txt";
     const bool useInstalledNoaa = sources.optionalAreaCoverage && sources.area && sources.enableNoaa &&
                                   !fs::exists(noaaIndex);
     if (useInstalledNoaa) {
         // Without an offline catalogue, installed generations still have indexed coverage.
-        const auto inventoryPath = cache_paths::inventory(sources.cacheDirectory);
+        const auto inventoryPath = sources.cacheDirectory / "chart-inventory.sqlite";
         if (fs::is_regular_file(inventoryPath)) {
             const auto& area = *sources.area;
             const Bounds view{area.west, area.south, area.east < area.west ? area.east + 360 : area.east, area.north};

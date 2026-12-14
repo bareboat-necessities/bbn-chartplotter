@@ -2,8 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/resident_chart_cache.hpp"
 #include "app/loader_selection.hpp"
+#include "charts/chart_plan.hpp"
 #include "core/raster.hpp"
 
 #include <algorithm>

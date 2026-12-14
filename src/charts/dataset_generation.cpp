@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/dataset_generation.hpp"
+#include "charts/dataset_generation.hpp"
 #include "cache/source_fingerprint.hpp"
 
 #include <fcntl.h>

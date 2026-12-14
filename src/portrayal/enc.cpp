@@ -5,7 +5,7 @@
 #include "portrayal/enc.hpp"
 #include "charts/chart_viewport.hpp"
 #include "enc/feature_model_gdal.hpp"
-#include "cache/area_geometry_cache.hpp"
+#include "portrayal/area_geometry_cache.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/chart_projection.hpp"

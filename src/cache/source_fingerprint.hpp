@@ -18,9 +18,9 @@ namespace chart {
 
 // With a cache directory, digests are remembered by file identity (device,
 // inode, size, modification and change times), so unchanged files are not read again.
-std::string encSourcesFingerprint(const std::vector<std::filesystem::path>& paths,
-                                  std::stop_token stop, std::string_view context = {},
-                                  const std::filesystem::path& cacheDirectory = {});
+std::string fingerprintSources(const std::vector<std::filesystem::path>& paths,
+                               std::stop_token stop, std::string_view context = {},
+                               const std::filesystem::path& cacheDirectory = {});
 
 // A successful publication may change ctime. Reuse the known digest only
 // when the filename component that participates in the hash is unchanged.

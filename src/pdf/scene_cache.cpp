@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/scene_cache.hpp"
+#include "pdf/scene_cache.hpp"
 
 #include <openssl/evp.h>
 #include <unistd.h>

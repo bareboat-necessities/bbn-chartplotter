@@ -82,7 +82,7 @@ configure_file(cmake/world_coastline_data.hpp.in generated/world_coastline_data.
 set(PORTRAYAL_SOURCES
     src/enc/feature_model.cpp
     src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_scene.cpp
-    src/portrayal/enc.cpp
+    src/portrayal/area_geometry_cache.cpp src/portrayal/enc.cpp
     src/portrayal/feature_info.cpp src/portrayal/palette.cpp src/portrayal/point_portrayal.cpp
     src/portrayal/portrayal.cpp src/portrayal/portrayal_dates.cpp src/portrayal/safety_edges.cpp)
 # Terrain sampling: elevation rasters and ENC soundings, contours and land areas.
@@ -91,8 +91,8 @@ set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chartplotter")
 set(TERRAIN_SOURCES
     src/terrain/elevation_raster.cpp src/terrain/terrain.cpp
     src/terrain/terrain_canvas.cpp src/terrain/terrain_engine.cpp src/terrain/terrain_source.cpp
-    src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp
-    src/terrain/terrain_trace.cpp)
+    src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp
+    src/terrain/regional_terrain_store.cpp src/terrain/terrain_trace.cpp)
 
 add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
 target_include_directories(chart-scheduler PUBLIC src)
@@ -109,20 +109,13 @@ add_library(chart-spatial-partition STATIC src/charts/spatial_partition.cpp)
 target_include_directories(chart-spatial-partition PUBLIC src)
 target_link_libraries(chart-spatial-partition PRIVATE chart-scheduler PkgConfig::CHART_DATA)
 
-# Shared file and digest operations have no dependency on the viewer or chart decoders.
+# Only consumers get the src include path. The cache itself uses its own headers.
 add_library(chart-cache STATIC
-    src/cache/cache_file.cpp src/cache/cache_paths.cpp src/cache/freshness.cpp src/cache/source_fingerprint.cpp)
-target_include_directories(chart-cache PUBLIC src)
+    src/cache/cache_file.cpp src/cache/freshness.cpp src/cache/source_fingerprint.cpp)
+target_include_directories(chart-cache INTERFACE src)
 target_link_libraries(chart-cache PRIVATE OpenSSL::Crypto Threads::Threads)
 
-set(CACHE_SOURCES
-    src/cache/area_geometry_cache.cpp src/cache/cache_pruning.cpp src/cache/cached_coverage.cpp
-    src/cache/chart_cache.cpp src/cache/dataset_generation.cpp src/cache/noaa_session.cpp src/cache/raster_tile_cache.cpp
-    src/cache/regional_terrain_store.cpp src/cache/relief_cache.cpp src/cache/resident_chart_cache.cpp
-    src/cache/terrain_store.cpp)
-
 add_library(chart-data STATIC
-    ${CACHE_SOURCES}
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
     src/core/navigation.cpp src/core/coordinates.cpp
@@ -135,17 +128,19 @@ add_library(chart-data STATIC
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
     src/enc/catalogue.cpp src/enc/catalogue_mark_spool.cpp src/enc/enc.cpp src/enc/enc_signals.cpp
     src/enc/enc_text.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
+    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/cached_coverage.cpp
     src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
-    src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
+    src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
     src/charts/world_coastline.cpp
     src/charts/basemap_sources.cpp src/charts/basemap_mesh.cpp src/charts/basemap_runtime.cpp
-    src/raster/bsb_chart.cpp src/raster/raster_generation.cpp
+    src/raster/bsb_chart.cpp src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
     src/raster/brazil_chart_inputs.cpp
     src/relief/enc_relief_constraints.cpp src/relief/relief_loader.cpp
     src/relief/vertical_datum.cpp src/relief/gebco_grid.cpp src/relief/world_relief.cpp
     src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
-    src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp src/relief/ibcao_relief.cpp)
+    src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp src/relief/ibcao_relief.cpp
+    src/relief/relief_cache.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
 target_compile_definitions(chart-data PRIVATE
@@ -203,7 +198,7 @@ endif()
 add_library(chart-pdf-export STATIC
     src/pdf/chart_furniture_data.cpp src/pdf/chart_reference_services.cpp src/pdf/pdf_caution_notes.cpp
     src/pdf/pdf_chart_furniture.cpp src/pdf/pdf_export.cpp src/pdf/pdf_graticule.cpp src/pdf/pdf_isogonic.cpp
-    src/pdf/pdf_symbols.cpp src/pdf/pdf_tide_tables.cpp src/cache/scene_cache.cpp)
+    src/pdf/pdf_symbols.cpp src/pdf/pdf_tide_tables.cpp src/pdf/scene_cache.cpp)
 target_link_libraries(chart-pdf-export
     PUBLIC chart-data PkgConfig::PDF
     PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE OpenSSL::Crypto)
@@ -251,6 +246,7 @@ if(BUILD_TESTING)
     target_link_libraries(cache-tests PRIVATE chart-cache)
     add_test(NAME cache-tests COMMAND cache-tests)
     set_tests_properties(cache-tests PROPERTIES TIMEOUT 10)
+
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME terrain-lod-benchmark-tests

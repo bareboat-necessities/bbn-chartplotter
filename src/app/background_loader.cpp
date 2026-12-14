@@ -2,16 +2,14 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/cache_paths.hpp"
-#include "noaa/catalogue_refresh.hpp"
-#include "cache/resident_chart_cache.hpp"
 #include "app/background_loader.hpp"
 #include "app/loader_selection.hpp"
-#include "cache/dataset_generation.hpp"
+#include "charts/dataset_generation.hpp"
 #include "core/raster.hpp"
-#include "cache/cache_pruning.hpp"
+#include "charts/cache_pruning.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "noaa/catalogue_refresh.hpp"
 #include "noaa/noaa_cell.hpp"
 
 #include <SDL.h>
@@ -208,7 +206,7 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
             // The watcher only reads existing metadata. The new visible batch owns cold catalogue discovery.
             std::error_code ignored;
             const bool cachedNoaa = includeNoaa && std::filesystem::is_regular_file(
-                cache_paths::noaaCatalogue(sources.cacheDirectory), ignored);
+                sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
             selection = chartCellsForViewportAndNearby(next.viewport, cells, sources.cacheDirectory, cachedNoaa,
                                                        false, sources.offline, done, 0, {}, unavailable);
         } catch (const std::exception&) {
@@ -534,7 +532,7 @@ struct ProviderInventory {
             return withNoaaCatalogueRefresh(sources.cacheDirectory, sources.catalogueRefresh, sources.offline,
                 token, selectCells, [&](std::string) {
                     sources.refreshStatus("NOAA catalogue",
-                        readRefreshStatus(cache_paths::noaaCatalogue(sources.cacheDirectory)));
+                        readRefreshStatus(sources.cacheDirectory / "noaa" / "catalog-v1.txt"));
                 });
         } catch (const std::exception& failure) {
             if (combined.empty() || token.stop_requested()) throw;

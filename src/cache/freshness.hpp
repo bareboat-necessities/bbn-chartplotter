@@ -32,7 +32,7 @@ struct RefreshStatus {
     }
 };
 
-// Status is attached to a canonical cached source or catalogue path and
+// Status is attached to the cached file and
 // atomically replaced without modifying the downloaded data or validators.
 [[nodiscard]] RefreshStatus readRefreshStatus(const std::filesystem::path& source);
 void writeRefreshStatus(const std::filesystem::path& source, const RefreshStatus& status);

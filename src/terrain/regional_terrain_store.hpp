@@ -5,7 +5,7 @@
 #pragma once
 
 #include "terrain/height_tile.hpp"
-#include "cache/terrain_store.hpp"
+#include "terrain/terrain_store.hpp"
 
 #include <array>
 #include <atomic>

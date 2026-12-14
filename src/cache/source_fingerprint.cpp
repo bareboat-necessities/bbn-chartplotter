@@ -2,8 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/source_fingerprint.hpp"
-#include "cache/cache_file.hpp"
+#include "source_fingerprint.hpp"
+#include "cache_file.hpp"
 
 #include <openssl/evp.h>
 #include <sys/stat.h>
@@ -130,8 +130,8 @@ void rememberDigest(const std::string& identity, const std::string& digest, cons
 
 // Digests are kept in memory and in the cache, keyed by the files' identity,
 // so unchanged sources are hashed once.
-std::string encSourcesFingerprint(const std::vector<fs::path>& paths, std::stop_token stop,
-                                  std::string_view context, const fs::path& cacheDirectory) {
+std::string fingerprintSources(const std::vector<fs::path>& paths, std::stop_token stop,
+                               std::string_view context, const fs::path& cacheDirectory) {
     if (paths.empty()) return hashSources(paths, stop, context);
     const auto identity = sourceIdentity(paths, context);
     if (!identity) return hashSources(paths, stop, context);

@@ -2,10 +2,9 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/source_fingerprint.hpp"
 #include "charts/feature_store.hpp"
 #include "charts/charts.hpp"
-#include "cache/dataset_generation.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "enc/feature_model.hpp"
 #include "scheduler/resource_manager.hpp"

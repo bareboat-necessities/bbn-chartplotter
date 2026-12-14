@@ -2,21 +2,19 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/cache_paths.hpp"
-#include "cache/source_fingerprint.hpp"
-#include "cache/resident_chart_cache.hpp"
 #include "raster/raster_generation.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
-#include "cache/dataset_generation.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "downloader/enc_archive.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "raster/brazil_chart_import.hpp"
 #include "raster/bsb_chart.hpp"
-#include "cache/raster_tile_cache.hpp"
+#include "raster/raster_tile_cache.hpp"
 #include "cache/cache_file.hpp"
 #include "cache/cache_lock.hpp"
+#include "cache/source_fingerprint.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -723,7 +721,7 @@ RasterInstallResult installRasterGeneration(const ProviderCell& cell, const fs::
     RasterTileCache* tileCache, Stage stage) {
     if (!datasetGenerationFingerprint(sourceFingerprint)) throw std::invalid_argument("Invalid raster source fingerprint");
     const auto identity = cell.id();
-    const auto fingerprint = encSourcesFingerprint({}, stop,
+    const auto fingerprint = fingerprintSources({}, stop,
         std::string(manifestVersion) + '\n' + identity + '\n' + std::string(sourceFingerprint));
     const auto reopen = [&](const InventoryRevision& previous) {
         return RasterInstallResult{loadPublishedRaster(previous, cache, request, warmOnly,
@@ -865,7 +863,7 @@ RasterInstallResult importRasterSheet(const BrazilRasterSheetInputs& sheet, cons
     }
     if (!panels) throw std::runtime_error("Raster sheet contains no KAP panel");
 
-    const auto fingerprint = encSourcesFingerprint(files, stop, importedVersionPrefix, cache);
+    const auto fingerprint = fingerprintSources(files, stop, importedVersionPrefix, cache);
     cell.packageVersion = std::string(importedVersionPrefix) + fingerprint;
     return installRasterGeneration(cell, package, sourceBytes, fingerprint, cache, inventory, installed,
         {}, true, 0, resources, stop, nullptr,
@@ -881,7 +879,7 @@ RasterInstallResult importRasterSheet(const BrazilRasterSheetInputs& sheet, cons
                 if (needsCopy) stageImportedMember(files[i], copy, linkSnapshotFiles, disk);
                 copies.push_back(copy);
             }
-            if (encSourcesFingerprint(copies, stop, importedVersionPrefix) != fingerprint) {
+            if (fingerprintSources(copies, stop, importedVersionPrefix) != fingerprint) {
                 throw std::runtime_error("Local raster source changed during import");
             }
             return members;
@@ -920,7 +918,7 @@ std::optional<Chart> loadRasterGeneration(const ProviderCell& cell, const fs::pa
             const auto manifest = readChartArchiveManifest(saved, stop, maxChartArchiveExpandedBytes, resources);
             auto members = packageMembers(manifest, stop);
             if (needsCopy) extractChartArchiveFiles(saved, manifest, source, members, stop, resources);
-            if (encSourcesFingerprint({saved}, stop, {}, cache) != packageFingerprint) {
+            if (fingerprintSources({saved}, stop, {}, cache) != packageFingerprint) {
                 throw std::runtime_error("Raster package changed during preparation");
             }
             return members;
@@ -937,7 +935,7 @@ static BrazilRasterImportSummary importBrazilRasterSheets(std::span<const Brazil
     bool linkSnapshotFiles) {
     if (sheets.empty()) throw std::runtime_error("No Brazilian BSB/KAP sheets to import");
     fs::create_directories(cache);
-    InventoryStore inventory(cache_paths::inventory(cache));
+    InventoryStore inventory(cache / "chart-inventory.sqlite");
     BrazilRasterImportSummary summary;
     for (const auto& sheet : sheets) {
         checkStop(stop);
@@ -995,7 +993,7 @@ void installBrazilRasterSnapshotSheet(const fs::path& cache, std::string_view ch
     const auto directory = brazilRasterSnapshotPath(cache).parent_path();
     fs::create_directories(directory);
     const CacheLock lock(directory / (std::string(chartNumber) + ".snapshot-sheet.lock"), stop);
-    InventoryStore inventory(cache_paths::inventory(cache));
+    InventoryStore inventory(cache / "chart-inventory.sqlite");
     const auto installed = [&] {
         const auto revision = inventory.active("installed", "brasil:" + std::string(chartNumber), false);
         return revision && !revision->generationManifest.empty() &&

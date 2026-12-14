@@ -432,8 +432,8 @@ c++ -std=c++20 -O3 -DNDEBUG -Isrc -DBBN_TERRAIN_HDF5 \
   '-DBBN_PROJ_DATA_DIR="/usr/share/proj"' \
   $(pkg-config --cflags gdal libzstd sqlite3 libcrypto hdf5-serial) \
   tools/benchmark_world_source.cpp \
-  src/terrain/{terrain_source,world_elevation_raster,terrain_trace}.cpp \
-  src/scheduler/scheduler.cpp src/util/{gdal_registration,zstd_codec}.cpp src/cache/{cache_file,terrain_store}.cpp \
+  src/terrain/{terrain_source,world_elevation_raster,terrain_store,terrain_trace}.cpp \
+  src/scheduler/scheduler.cpp src/util/{gdal_registration,zstd_codec,cache_file}.cpp \
   $(pkg-config --libs gdal libzstd sqlite3 libcrypto hdf5-serial) -pthread \
   -o /tmp/benchmark-world-source
 

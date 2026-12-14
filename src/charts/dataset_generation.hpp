@@ -4,5 +4,46 @@
 
 #pragma once
 
-// Keep the disconnected ENC observation pipeline independently restorable.
-#include "cache/dataset_generation.hpp"
+#include "enc/feature_model.hpp"
+
+#include <filesystem>
+#include <span>
+#include <stop_token>
+
+namespace chart {
+
+// A shared advisory lease protects immutable generation artifacts across
+// threads and processes, including an offline relief job holding a chart.
+class DatasetGeneration {
+public:
+    DatasetGeneration(const std::filesystem::path& cacheDirectory, DatasetVersionRef version,
+                      std::filesystem::path featureDatabase, std::stop_token stop = {});
+    ~DatasetGeneration();
+    DatasetGeneration(const DatasetGeneration&) = delete;
+    DatasetGeneration& operator=(const DatasetGeneration&) = delete;
+
+    [[nodiscard]] const DatasetVersionRef& version() const { return version_; }
+    [[nodiscard]] const std::filesystem::path& featureDatabase() const { return featureDatabase_; }
+    [[nodiscard]] const std::filesystem::path& bundle() const { return bundle_; }
+
+private:
+    DatasetVersionRef version_;
+    std::filesystem::path featureDatabase_;
+    std::filesystem::path bundle_;
+    int lease_{-1};
+};
+
+inline constexpr std::string_view generationDirectory = "dataset-generations";
+
+[[nodiscard]] bool datasetGenerationFingerprint(std::string_view fingerprint);
+// The lease file is outside the bundle and is never unlinked by normal
+// pruning, so a waiting opener and a collector always lock the same inode.
+[[nodiscard]] std::filesystem::path datasetGenerationLock(const std::filesystem::path& bundle);
+// Open a regular lease file. The caller owns the descriptor or receives -1 and errno.
+[[nodiscard]] int openDatasetGenerationLease(const std::filesystem::path& bundle, bool create = false);
+// Flush the artifact and its directories through the cache root before any
+// SQLite transaction can make a reference to it visible.
+void syncGenerationArtifact(const std::filesystem::path& artifact, const std::filesystem::path& cacheRoot);
+void syncGenerationArtifacts(std::span<const std::filesystem::path> artifacts, const std::filesystem::path& cacheRoot);
+
+} // namespace chart

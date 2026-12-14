@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "cache/cached_coverage.hpp"
+#include "charts/cached_coverage.hpp"
 
 #include <condition_variable>
 #include <cstdint>

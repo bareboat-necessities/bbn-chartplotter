@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/regional_terrain_store.hpp"
+#include "terrain/regional_terrain_store.hpp"
 
 #include "relief/relief_loader.hpp"
 #include "scheduler/resource_manager.hpp"

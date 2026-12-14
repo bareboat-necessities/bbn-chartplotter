@@ -3,7 +3,7 @@
 */
 
 #include "charts/inventory_store.hpp"
-#include "cache/dataset_generation.hpp"
+#include "charts/dataset_generation.hpp"
 
 #include <sqlite3.h>
 #include <sys/file.h>

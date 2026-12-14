@@ -2,7 +2,6 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/source_fingerprint.hpp"
 #include "charts/charts.hpp"
 #include "charts/supporting_text.hpp"
 #include "downloader/enc_archive.hpp"

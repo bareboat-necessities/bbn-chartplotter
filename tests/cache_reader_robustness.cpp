@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/chart_cache.hpp"
+#include "charts/cache.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "cache/cache_file.hpp"
 #include "util/zstd_codec.hpp"

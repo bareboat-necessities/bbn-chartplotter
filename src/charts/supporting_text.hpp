@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "cache/dataset_generation.hpp"
+#include "charts/dataset_generation.hpp"
 #include "scheduler/resource_manager.hpp"
 
 #include <cstddef>

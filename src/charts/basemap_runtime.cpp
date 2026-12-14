@@ -2,11 +2,10 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/resident_chart_cache.hpp"
 #include "charts/basemap_runtime.hpp"
 
 #include "charts/basemap_mesh.hpp"
-#include "cache/chart_cache.hpp"
+#include "charts/cache.hpp"
 #include "charts/chart_plan.hpp"
 #include "core/navigation.hpp"
 #include "scheduler/resource_manager.hpp"

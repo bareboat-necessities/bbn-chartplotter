@@ -2,8 +2,9 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/chart_cache.hpp"
+#include "charts/cache.hpp"
 #include "core/navigation.hpp"
+#include "noaa/noaa_cell.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "cache/cache_file.hpp"
 #include "util/xxhash64.hpp"
@@ -19,6 +20,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iomanip>
+#include <locale>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -33,6 +36,7 @@ constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', '1', '3'};
 constexpr std::size_t maxCacheBytes = 512ULL * 1024 * 1024;
 constexpr std::size_t maxNameBytes = 1024;
 constexpr std::size_t maxTiles = 250'000;
+constexpr auto sessionMagic = "NOAA-INTERACTIVE-VIEW-2";
 
 static_assert(std::endian::native == std::endian::little);
 static_assert(std::numeric_limits<double>::is_iec559 && std::numeric_limits<float>::is_iec559);
@@ -246,6 +250,12 @@ bool validFeatureRanges(const Tile& tile) {
         end = static_cast<std::size_t>(range.firstVertex) + range.vertexCount;
     }
     return true;
+}
+
+bool validView(const View& view) {
+    return std::isfinite(view.metersPerPixel) && view.metersPerPixel > 0.0 && view.metersPerPixel <= worldWidth &&
+           std::abs(view.center.x) <= worldWidth * 0.5 && std::abs(view.center.y) <= worldWidth * 0.5 &&
+           std::abs(view.rotation) <= 180.0 && view.tilt >= 0.0 && view.tilt <= maximumViewTilt;
 }
 
 struct FileHeader {
@@ -1035,6 +1045,56 @@ void writeCache(const fs::path& path, const Chart& chart, std::stop_token stop) 
     ChartCacheWriter writer(path, stop);
     for (const auto& tile : chart.tiles) writer.append(tile);
     writer.finish(chart);
+}
+
+std::optional<NoaaSession> readNoaaSession(const fs::path& cacheDirectory) {
+    const auto path = cacheDirectory / "last-noaa-view";
+    std::error_code error;
+    if (!fs::is_regular_file(fs::symlink_status(path, error)) ||
+        fs::file_size(path, error) > 1024 || error) {
+        return std::nullopt;
+    }
+    std::ifstream input(path);
+    input.imbue(std::locale::classic());
+    NoaaSession session;
+    auto& view = session.view;
+    std::string format;
+    std::size_t count{};
+    if (!(input >> format >> view.center.x >> view.center.y >> view.metersPerPixel)) {
+        return std::nullopt;
+    }
+    if (format != sessionMagic || !(input >> view.rotation >> view.tilt)) return std::nullopt;
+    if (!(input >> count) || !validView(view) || count > maxNoaaSessionCells) {
+        return std::nullopt;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        std::string cell;
+        if (!(input >> cell)) return std::nullopt;
+        try {
+            session.cells.push_back(normalizeNoaaCell(cell));
+        } catch (const std::runtime_error&) {
+            return std::nullopt;
+        }
+    }
+    if (input >> format || input.bad()) return std::nullopt;
+    return session;
+}
+
+void writeNoaaSession(const fs::path& cacheDirectory, const NoaaSession& session) {
+    if (!validView(session.view) || session.cells.size() > maxNoaaSessionCells) {
+        throw std::runtime_error("Invalid NOAA session view or cell count");
+    }
+    StagedFile publication(cacheDirectory / "last-noaa-view");
+    std::ofstream output(publication.path());
+    output.imbue(std::locale::classic());
+    output.exceptions(std::ios::badbit | std::ios::failbit);
+    const auto& view = session.view;
+    output << sessionMagic << '\n' << std::setprecision(std::numeric_limits<double>::max_digits10)
+           << view.center.x << ' ' << view.center.y << ' ' << view.metersPerPixel << ' '
+           << view.rotation << ' ' << view.tilt << ' ' << session.cells.size() << '\n';
+    for (const auto& cell : session.cells) output << normalizeNoaaCell(cell) << '\n';
+    output.close();
+    publication.publish();
 }
 
 } // namespace chart

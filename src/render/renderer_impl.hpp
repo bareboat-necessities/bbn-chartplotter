@@ -8,7 +8,7 @@
 #include "render/overlay_scene.hpp"
 #include "charts/basemap_runtime.hpp"
 #include "charts/chart_plan.hpp"
-#include "cache/dataset_generation.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/world_coastline.hpp"
 #include "core/coordinates.hpp"
 #include "core/navigation.hpp"

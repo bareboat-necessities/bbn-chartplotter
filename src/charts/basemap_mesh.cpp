@@ -4,7 +4,7 @@
 
 #include "charts/basemap_mesh.hpp"
 
-#include "cache/chart_cache.hpp"
+#include "charts/cache.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "third_party/mapbox/earcut.hpp"

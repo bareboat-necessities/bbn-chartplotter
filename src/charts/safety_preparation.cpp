@@ -2,7 +2,6 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/resident_chart_cache.hpp"
 #include "charts/safety_preparation.hpp"
 
 #include <functional>

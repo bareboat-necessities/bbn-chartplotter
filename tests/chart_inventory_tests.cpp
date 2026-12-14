@@ -2,10 +2,10 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/cache_pruning.hpp"
-#include "cache/cached_coverage.hpp"
+#include "charts/cache_pruning.hpp"
+#include "charts/cached_coverage.hpp"
 #include "charts/chart_plan.hpp"
-#include "cache/dataset_generation.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "cache/freshness.hpp"
 #include "noaa/noaa_catalog.hpp"

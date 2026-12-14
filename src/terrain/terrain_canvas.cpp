@@ -8,7 +8,7 @@
 #include "scheduler/worker_pool.hpp"
 #include "terrain/chart_surface.hpp"
 #include "terrain/regional_terrain.hpp"
-#include "cache/regional_terrain_store.hpp"
+#include "terrain/regional_terrain_store.hpp"
 #include "terrain/terrain_source.hpp"
 #include "terrain/terrain_lod.hpp"
 #include "terrain/terrain_trace.hpp"

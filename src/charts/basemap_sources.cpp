@@ -2,7 +2,6 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/source_fingerprint.hpp"
 #include "charts/basemap_sources.hpp"
 #include "charts/basemap_mesh.hpp"
 
@@ -12,6 +11,7 @@
 #include "scheduler/resource_manager.hpp"
 #include "cache/cache_file.hpp"
 #include "cache/cache_lock.hpp"
+#include "cache/source_fingerprint.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <archive.h>

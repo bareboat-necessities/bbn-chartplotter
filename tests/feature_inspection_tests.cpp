@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/dataset_generation.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/feature_inspection.hpp"
 #include "charts/inventory_store.hpp"
 #include "scheduler/worker_pool.hpp"

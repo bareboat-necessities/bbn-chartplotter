@@ -4,7 +4,7 @@
 
 #include "relief/world_relief.hpp"
 #include "terrain/terrain_source.hpp"
-#include "cache/terrain_store.hpp"
+#include "terrain/terrain_store.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <gdal_priv.h>

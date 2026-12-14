@@ -2,13 +2,12 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/cache_paths.hpp"
 #include "app/background_loader.hpp"
 #include "app/viewer.hpp"
 #include "charts/basemap_mesh.hpp"
 #include "charts/basemap_sources.hpp"
-#include "cache/chart_cache.hpp"
-#include "cache/cache_pruning.hpp"
+#include "charts/cache.hpp"
+#include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
@@ -16,14 +15,14 @@
 #include "portrayal/portrayal_dates.hpp"
 #include "raster/brazil_chart_import.hpp"
 #include "raster/brazil_chart_inputs.hpp"
-#include "cache/relief_cache.hpp"
+#include "relief/relief_cache.hpp"
 #include "relief/relief_loader.hpp"
 #include "relief/world_relief.hpp"
 #include "render/renderer.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/terrain_canvas.hpp"
-#include "cache/terrain_store.hpp"
+#include "terrain/terrain_store.hpp"
 #include <unistd.h>
 
 #include <algorithm>
@@ -1388,7 +1387,7 @@ int main(int argc, char** argv) {
                               provider != chart::ChartProvider::noaa ? "automatic" : "enabled") : "disabled")
                           << "  " << descriptor.terms << '\n';
                 const auto catalogue = provider == chart::ChartProvider::noaa
-                    ? chart::cache_paths::noaaCatalogue(options.sources.cacheDirectory)
+                    ? options.sources.cacheDirectory / "noaa" / "catalog-v1.txt"
                     : chart::providerCataloguePath(options.sources.cacheDirectory, provider);
                 const auto status = chart::readRefreshStatus(catalogue);
                 if (status.lastSuccess != chart::RefreshTime{}) std::cout << "  Last successful check " << status.lastSuccess << '\n';

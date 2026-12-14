@@ -2,15 +2,15 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/source_fingerprint.hpp"
 #include "terrain/terrain_source.hpp"
 
 #include "relief/world_relief.hpp"
 #include "scheduler/resource_manager.hpp"
-#include "cache/terrain_store.hpp"
+#include "terrain/terrain_store.hpp"
 #include "terrain/terrain_trace.hpp"
 #include "terrain/world_elevation_raster.hpp"
 #include "cache/cache_file.hpp"
+#include "cache/source_fingerprint.hpp"
 
 #include <cpl_error.h>
 #include <openssl/evp.h>

@@ -2,7 +2,6 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "cache/noaa_session.hpp"
 #include "app/viewer.hpp"
 #include "app/viewer_interaction.hpp"
 #include "app/viewer_status.hpp"

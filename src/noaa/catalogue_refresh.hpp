@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include "cache/cache_paths.hpp"
 #include "cache/freshness.hpp"
 
 #include <functional>
@@ -16,7 +15,7 @@ template <class Select>
 auto withNoaaCatalogueRefresh(const std::filesystem::path& cache, RefreshPolicy policy, bool offline,
                               std::stop_token stop, Select select,
                               const std::function<void(std::string)>& warn = {}) {
-    const auto index = cache_paths::noaaCatalogue(cache);
+    const auto index = cache / "noaa" / "catalog-v1.txt";
     if (offline) return select(false);
     std::error_code ignored;
     const bool installed = std::filesystem::is_regular_file(index, ignored);
