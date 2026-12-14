@@ -2,6 +2,8 @@
 
 BBN Chartplotter is a C++20 embeddable nautical Vulkan chart engine for open source chartplotters for vector ENCs and BSB/KAP raster charts. It downloads and prepares selected charts for offline use and lets you pan, zoom, rotate, and tilt the chart. It targets Debian 13 Trixie on PCs and 64-bit Raspberry Pi 4 and 5 desktops.
 
+[See terrain examples from the world overview to individual islands](#terrain-examples) · [Harbor and river charts](#harbor-and-river-charts)
+
 ## Running
 
 The following commands download and prepare charts within 100 NM of New York.
@@ -464,17 +466,53 @@ Bounding boxes use west, south, east and north in degrees. West greater than eas
 
 The preparation benchmark compares fresh and reopened caches on identical input. The render benchmark records frame-time percentiles, CPU and GPU resource use, storage I/O and viewport stress. Add `--expect-pi` to require a Raspberry Pi 4 or 5 using V3DV. [Benchmark commands and results](docs/terrain-benchmarks.md)
 
-### Relief views
+### Terrain examples
 
-![Terrain exploration at continent and ocean-basin scale in the Andes, Himalayas, North Atlantic and western Pacific](docs/terrain-large-area-previews.jpg)
+The world view and North Atlantic run offline with the GEBCO 2026 grid in the Debian package. Compare the mountain ranges on land with the ridges crossing the ocean floor. All five images are 1200 × 675 Vulkan captures from the Release viewer in **Terrain exploration** mode with the default zoom-dependent exaggeration.
 
-These views use the bundled GEBCO 2026 grid offline with automatic vertical exaggeration. [Full-world view](docs/terrain-world-preview.jpg) · [GEBCO attribution and terms](assets/GEBCO-NOTICE.md)
+[![World relief with the Andes along western South America, the Himalayas in Asia and the Atlantic and Indian Ocean ridges](docs/terrain-views/globe.jpg)](docs/terrain-views/globe.jpg)
 
-The [terrain benchmark report](docs/terrain-benchmarks.md) documents the current algorithm experiments, matched captures, cache reuse, and replay. The [earlier worldwide relief benchmarks](docs/world-relief-benchmarks.md) document the CPU mesh baseline and regional providers. The [Worldwide relief visual regression workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/world-relief-visuals.yml) publishes render captures, interaction checkpoints, and profiles.
+| North Atlantic | Andes and the Peru–Chile Trench |
+| --- | --- |
+| [![North Atlantic basin between the Americas and western Africa, with the Mid-Atlantic Ridge crossing the sea floor](docs/terrain-views/atlantic.jpg)](docs/terrain-views/atlantic.jpg) | [![High Andes above the narrow coastal shelf and deep trench off Peru and Chile](docs/terrain-views/andes.jpg)](docs/terrain-views/andes.jpg) |
+| Follow the Mid-Atlantic Ridge between the continents. | Trace the deep trench parallel to the Andes. |
 
-![Matched offline Hawaii views with the GEBCO draft and ETOPO refinement](docs/world-relief-hawaii.png)
+| Puerto Rico and the Virgin Islands | Island of Hawaiʻi |
+| --- | --- |
+| [![Island shelves around Puerto Rico and the Virgin Islands with a steep drop into the Caribbean](docs/terrain-views/trench.jpg)](docs/terrain-views/trench.jpg) | [![Volcanic summits and the underwater flanks of the island of Hawaiʻi, with Maui in the distance](docs/terrain-views/hawaii.jpg)](docs/terrain-views/hawaii.jpg) |
+| Compare the shallow shelf around the islands with the steep slopes to the south. | Follow the volcanic slopes from the summits down to the Pacific floor. |
 
-The [native portrayal comparison workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/native-portrayal-comparison.yml) renders these views with `tools/render_relief_views.py` after each push to `main` and refreshes them here. They show the harbors from the [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) screenshots. Each view loads the NOAA cells in its area with the default zoom-dependent land and seabed exaggeration. The [relief manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/relief/manifest.json) records the code revision and any elevation source that was unavailable during the render.
+Select an image to see it at full size. The Andes, Puerto Rico and Hawaiʻi captures had the medium and full GEBCO grids installed. The same commands work with the bundled grid, with less detail at close range. To add the finer grids, run `chartplotter --download-relief-world --relief-resolution medium` and optionally `chartplotter --download-relief-world --relief-resolution full` while online.
+
+```sh
+# World overview
+chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+  --view=-179,-67,179,67 --tilt 50
+
+# North Atlantic
+chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+  --view=-78,0,-7,49 --tilt 65
+
+# Andes and the Peru–Chile Trench
+chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+  --view=-90,-36,-55,-10 --tilt 65
+
+# Puerto Rico and the Virgin Islands
+chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+  --view=-69,16,-62,21 --tilt 65
+
+# Island of Hawaiʻi
+chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+  --view=-156.4,18.8,-154.45,20.3 --tilt 65
+```
+
+Terrain data from the [GEBCO Bathymetric Compilation Group 2026](assets/GEBCO-NOTICE.md). Use the nautical chart for depths, hazards and safety contours. Omit `--basemap-only` and choose `--relief-mode 3d` to display the chart over terrain where you have chart coverage.
+
+[Himalayas, western Pacific and other wide views](docs/terrain-large-area-previews.jpg) · [Hawaiʻi with regional ETOPO refinement](docs/world-relief-hawaii.png) · [Release measurements](docs/terrain-final-software-validation.md#release-check-after-the-cancellation-fix) · [Worldwide visual regression](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/world-relief-visuals.yml)
+
+### Harbor and river charts
+
+The [native portrayal comparison workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/native-portrayal-comparison.yml) refreshes these four views after each push to `main`. Each one revisits a [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) location with local NOAA cells and the default zoom-dependent land and seabed exaggeration. The [relief manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/relief/manifest.json) records the code revision and any elevation source that was unavailable during the render.
 
 #### New York Harbor
 

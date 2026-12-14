@@ -66,6 +66,29 @@ python3 tools/benchmark_world_relief.py /usr/bin/chartplotter pi-hardware-720p \
   --size 1280x720 --runs 5 --frames 80 --prepare-jobs 4 --timing-only
 ```
 
+## Release check after the cancellation fix
+
+Three paired launches per camera compared the Trixie amd64 packages at
+`290ace73` and `8c8e0b4`. They used the same Release settings, inputs and
+warm presentation protocol as the five-pair series below. Each entry gives
+the median in milliseconds, reference → candidate. The first four timings
+start at relief activation. Admission requires a fully admitted regional
+tile, while settling waits for remaining work and transitions.
+
+| Camera | Coarse | Regional contribution | Admission | Settled | CPU p95 | GPU p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hawaii | 67.5 → 43.6 | 133.7 → 108.4 | 179.5 → 154.0 | 193.6 → 191.1 | 17.13 → 17.36 | 16.47 → 14.39 |
+| New York Harbor | 81.3 → 58.8 | 133.3 → 120.8 | 169.1 → 160.8 | 177.1 → 169.1 | 11.95 → 12.93 | 11.47 → 12.70 |
+| Pacific abyssal plain | 67.9 → 40.5 | — | — | 148.3 → 125.4 | 5.15 → 3.15 | 3.90 → 2.86 |
+| Worldwide | 71.1 → 55.1 | — | — | 161.2 → 148.9 | 15.75 → 18.54 | 15.51 → 16.29 |
+
+Median uploads matched the preceding series. Coarse presentation stayed
+below 100 ms at the median. Regional detail remained slightly above the
+150 ms goal, and New York and worldwide frame tails were slower than the
+reference. These launches start directly in relief. They measure the
+integrated viewer and cannot attribute differences to the cancellation
+fix, which takes effect when leaving relief.
+
 ## Matched Release validation for PR #105
 
 The reference was the Trixie amd64 package at `290ace73`. The viewer in

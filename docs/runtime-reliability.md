@@ -192,7 +192,8 @@ python3 tools/stress_terrain_memory.py build/chartplotter ./terrain-30min \
 
 python3 tools/stress_terrain_memory.py build/chartplotter ./terrain-2h \
   --cache-dir ./terrain-test-cache --duration 7200 --size 1920x1080 --sample-every 20 \
-  --workers 2 --msaa 4 --cpu-mib 96 --gpu-mib 96 --prepare-mib 24 \
+  --workers 2 --msaa 4 --cpu-mib 96 --gpu-mib 128 --prepare-mib 24 \
+  --view boston-harbor --bounds=-71.04,42.34,-70.99,42.37 --cell US5BOSCD --cell US5BOSCE \
   --replacement-grid "$terrain_packaged_grid" --replacement-grid "$terrain_medium_grid" \
   --refresh-every 300 --require-terrain-coverage
 ```
@@ -229,8 +230,8 @@ source generation to separate working-set changes from sustained growth.
 Check `samples.jsonl` for which memory, cache, handle or worker counts grow
 with repeated tours. A flat managed ledger alone cannot establish a process
 memory plateau. The terrain coverage check applies to sampled presented
-frames. Use it for terrain-only replays and run the consecutive Vulkan
-capture separately to check the full sequence during transitions.
+frames. Use the consecutive Vulkan fixtures separately to check transitions
+between checkpoints.
 
 ### 30-minute retention checkpoint
 
@@ -311,15 +312,19 @@ for most of the large reduction in total RSS. The last row is a partial
 window. Within the 14 individual replacement intervals, the largest
 late-minus-early anonymous PSS increase was 8.5 MiB and the largest
 decrease was 13.1 MiB. The same camera was revisited throughout each
-interval after a 30-second source refresh guard. The uninterrupted two-hour
-criterion remains open. An instrumented retry during the build workload
-recorded a viewer exit with SIGKILL. The updated sampler reports a process
-exit separately from an F9 timeout.
+interval after a 30-second source refresh guard. This partial run did not
+reach two hours. An instrumented retry during the build workload recorded
+a viewer exit with SIGKILL. The updated sampler reports a process exit
+separately from an F9 timeout.
 
 A Release repeat without Vulkan validation reached 288.1 seconds and 79
 tours. All 84 sampled relief frames drew terrain before the viewer exited
 with SIGKILL. The executor's system-wide OOM-kill count rose from 42 to 44
-during the replay. The local two-hour run remains incomplete.
+during the replay. Swap was disabled and available memory fell from
+1,928,880 to 1,066,168 KiB. The local executor exposed no cgroup memory
+events or kernel log to identify a victim. Its shell imposed no CPU-time
+or address-space limit. The counter is consistent with host memory
+pressure, but cannot establish why that viewer was killed.
 
 Apply `terrain-endurance` to run one isolated two-hour Trixie Release
 session on the PR head at 1920 × 1080. A separate seed cache verifies
@@ -478,7 +483,7 @@ matched their Release counterparts byte for byte. The six CodeRabbit
 inline threads were resolved when inspected on the pull request.
 [PR #105](https://github.com/bareboat-necessities/bbn-chartplotter/pull/105)
 
-### Final packaged real-provider replay
+### Earlier packaged real-provider replay
 
 The Debian Trixie amd64 Release viewer with SHA-256 prefix
 `28ef22e9220b` ran the local-seed vector and raster checks at 640×400.
@@ -519,3 +524,26 @@ decoded cache rejected one Pittsburgh mesh. The 64 MiB preparation
 budget rejected the Peru archive before extraction because the RAR
 reader reserves 128 MiB for its dictionary and filter buffer. Both
 providers completed at the larger budgets in the table.
+
+### Release verification after the cancellation fix
+
+The `8c8e0b4` Trixie amd64 package has viewer SHA-256
+`f1cf21ef5bdd7387168f3f48fa793d301e8cce403a9872c1a7d63a67200012f9`.
+All 33 provider captures were regenerated with the same source
+archives, budgets and Vulkan synchronization checks. Each matched its
+reference byte for byte. The Trixie ASan and UBSan build repeated the eight
+Brazil and Peru captures with identical results. Local LeakSanitizer could
+not attach to the process threads. Hosted leak checks passed on the CPU,
+Vulkan and live NOAA, ELWIS and USACE fixtures.
+
+A separate 47.6-second Boston replay exercised the new cancellation path
+at 1920 × 1080 with the same managed budgets as the hosted Boston replay.
+It completed 12 tours, three live grid replacements and 453 frames.
+All 36 sampled relief-active frames drew terrain. All six home checkpoints
+reported chart candidates. The viewer closed in 161 ms with zero current
+managed allocations, pending reservations, queued jobs or results.
+
+[Debian packages and CLI](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/49179281072) ·
+[Sanitizers and live charts](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/49179281151) ·
+[Worldwide visual regression](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/49179280984) ·
+[Matched timings](terrain-final-software-validation.md#release-check-after-the-cancellation-fix)
