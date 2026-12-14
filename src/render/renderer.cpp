@@ -1253,7 +1253,7 @@ private:
     void freePage(const Page& page);
     [[nodiscard]] VkDeviceSize basemapBufferLimit() const;
     void releaseEmptyPages();
-    void releaseUnusedPages();
+    bool releaseUnusedPages(bool reclaimOne = false);
     void recordUploads(Frame& frame);
     void releaseCompletedTextures();
     bool pollCompletedFrames();
@@ -2323,6 +2323,7 @@ void Renderer::Impl::createFramebuffers() {
             std::clog << "Vulkan relief depth attachment unavailable\n";
         }
     }
+    if (depthFormat_ != configuredDepth) selectedView_.reset();
     if (samples_ != configuredSamples || depthFormat_ != configuredDepth) createPipeline(format_);
     for (auto& entry : images_) {
         const bool multisampled = samples_ != VK_SAMPLE_COUNT_1_BIT;
@@ -3353,7 +3354,19 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         }
     };
     const auto retryUpload = [&] {
+        // A pan or a switch to terrain can leave whole chart pages idle
+        // below the chart cache limit but above the shared GPU allowance.
         if (reclaimTerrain()) terrainUploadPending_ = true;
+        else if (!blockedReliefHeadroom_) {
+            // Reclaim at most one extra chart page per frame. Never wait on
+            // the render thread for a previous submission to finish.
+            if (releaseUnusedPages(true)) terrainUploadPending_ = true;
+            for (const auto& page : pages_) {
+                if (!page->basemap && page->lastUse > completedSerial_ && page->lastUse < serial_) {
+                    blockedReliefOffscreen_ = std::min(page->lastUse, blockedReliefOffscreen_.value_or(page->lastUse));
+                }
+            }
+        }
         const auto headroom = gpuUploadHeadroom();
         blockedReliefHeadroom_ = std::min(headroom, blockedReliefHeadroom_.value_or(headroom));
         for (const auto& [cached, entry] : terrain_) {
@@ -3745,9 +3758,12 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
                                         int width, int height, std::span<const VisibleTile> coastline,
                                         std::span<const VisibleTile> fills) const {
     const bool protectChart = protectsNauticalCoverage(view);
-    if (visibleTerrain_.empty()) {
+    if (visibleTerrain_.empty() || view.relief.opacity <= 0.0F ||
+        (!view.relief.showLand && !view.relief.showWater)) {
+        // Fills are selected only when nautical overlays are enabled. Keep
+        // them as a fallback while waiting for the first drawable patch.
         return recordBackground(commands, view, basis, width, height, coastline, false) +
-               (protectChart ? recordNative(commands, view, basis, width, height, fills) : 0);
+               recordNative(commands, view, basis, width, height, fills);
     }
 
     const auto depthRange = [&](float minimum, float maximum) {
@@ -3756,8 +3772,9 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
         vkCmdSetViewport(commands, 0, 1, &viewport);
     };
     std::size_t draws{};
-    if (view.relief.opacity < 1.0F) {
+    if (view.relief.opacity < 1.0F || !view.relief.showLand || !view.relief.showWater) {
         draws += recordBackground(commands, view, basis, width, height, coastline, false);
+        if (!protectChart) draws += recordNative(commands, view, basis, width, height, fills);
     }
     constexpr float chartDepth = 0.5F;
     if (protectChart) {
@@ -4022,13 +4039,19 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         }
     };
 
+    // Avoid uploading hidden coverage and area meshes at the expense of
+    // terrain. Keep the chart for startup, disabled surfaces and transparency.
+    const bool showFills = showNautical && (protectsNauticalCoverage(view) || depthFormat_ == VK_FORMAT_UNDEFINED ||
+        wantedTerrain_.empty() || visibleTerrain_.empty() || view.relief.opacity < 1.0F ||
+        !view.relief.showLand || !view.relief.showWater);
+
     // Areas and lines stay in chart paint order. Only annotated ranges are
     // reordered for collision arbitration, then emitted in their original order.
     forEachVisibleTile(active_, footprint, [&](std::size_t chartIndex, const Tile& tile, double shift) {
         const auto makeDraw = [&](std::uint32_t first, std::uint32_t count) {
             return VisibleTile{&tile, shift, first, count, {}, {}, chartIndex};
         };
-        if (relief && showNautical && tile.layer == ChartLayer::coverage) {
+        if (relief && showFills && tile.layer == ChartLayer::coverage) {
             // M_COVR/DataCoverage already subtracts the chart's no-data
             // rings. Keep its geometry even if the coverage layer is hidden.
             visible_.push_back(makeDraw(0, static_cast<std::uint32_t>(tile.vertices.size())));
@@ -4065,7 +4088,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             return;
         }
 
-        if (showNautical) {
+        if (showFills) {
             for (const auto& range : tile.reliefRanges) {
                 if (range.kind == ReliefKind::area) visible_.push_back(makeDraw(range.firstVertex, range.vertexCount));
             }
@@ -4851,10 +4874,11 @@ void Renderer::Impl::releaseEmptyPages() {
     });
 }
 
-void Renderer::Impl::releaseUnusedPages() {
+bool Renderer::Impl::releaseUnusedPages(bool reclaimOne) {
+    const auto before = cachedBytes_;
     releaseEmptyPages();
     // The current viewport can exceed the budget, in which case visible pages are kept.
-    while (cachedBytes_ - cachedBasemapBytes_ > options_.cacheMiB * mebibyte) {
+    while ((reclaimOne && cachedBytes_ == before) || cachedBytes_ - cachedBasemapBytes_ > options_.cacheMiB * mebibyte) {
         const auto oldest = std::ranges::min_element(pages_, {}, [](const auto& page) {
             return page->basemap ? std::numeric_limits<std::uint64_t>::max() : page->lastUse;
         });
@@ -4867,6 +4891,7 @@ void Renderer::Impl::releaseUnusedPages() {
         freePage(**oldest);
         pages_.erase(oldest);
     }
+    return cachedBytes_ < before;
 }
 
 void Renderer::Impl::recordUploads(Frame& frame) {
@@ -5621,7 +5646,11 @@ bool Renderer::Impl::draw(View view) {
     prepareOverlays(frame);
     prepareChartRasters(chartRasters);
     prepareBasemap(frame, view, width, height);
+    const bool terrainWasEmpty = visibleTerrain_.empty();
     visibilityReport_.resourceLimitedRelief = prepareTerrain(view, width, height);
+    const bool fillFallbackChanged = needRelief && !protectsNauticalCoverage(view) &&
+        terrainWasEmpty != visibleTerrain_.empty() && !active_.empty();
+    if (fillFallbackChanged) selectedView_.reset();
     if (!visibleTerrain_.empty()) {
         if (shadesChart(view)) {
             if (!terrainShadePipeline_) createDrawPipeline(format_, DrawPass::terrainShade, terrainShadePipeline_);
@@ -5642,7 +5671,7 @@ bool Renderer::Impl::draw(View view) {
         prepareOverlays(frame);
         reservationsChanged = !selectedView_;
     }
-    visibilityReport_.terrainTransitionPending = terrainTransitionPending_ || reservationsChanged;
+    visibilityReport_.terrainTransitionPending = terrainTransitionPending_ || reservationsChanged || fillFallbackChanged;
     visibilityReport_.terrainAwaitingHierarchy = terrainStartup_ == TerrainStartup::staging;
     visibilityReport_.visibleDraftRelief = std::ranges::count(visibleTerrain_, false, &TerrainDraw::outsideClip);
     visibilityReport_.submittedTerrainTriangles = 0;

@@ -223,8 +223,8 @@ constexpr std::array terrainModes{
     TerrainPresentationOption{chart::ReliefPresentation::automatic, "auto", "Terrain follows tilt"},
     TerrainPresentationOption{chart::ReliefPresentation::standard, "standard", "Standard nautical chart"},
     TerrainPresentationOption{chart::ReliefPresentation::shaded, "shaded", "2D shaded relief"},
-    TerrainPresentationOption{chart::ReliefPresentation::nautical3d, "3d", "3D nautical chart"},
-    TerrainPresentationOption{chart::ReliefPresentation::exploration, "exploration", "Terrain exploration"},
+    TerrainPresentationOption{chart::ReliefPresentation::nautical3d, "3d", "3D with chart fills"},
+    TerrainPresentationOption{chart::ReliefPresentation::exploration, "exploration", "3D terrain exploration"},
 };
 
 struct TerrainLayerOption {
@@ -339,6 +339,8 @@ Headless terrain commands
 
 Terrain settings
   --relief-mode MODE             Select auto, standard, shaded, 3d or exploration.
+                                  Auto tilt and exploration show terrain under
+                                  chart overlays. 3d keeps opaque ENC fills.
   --relief-providers LIST         Use comma-separated provider IDs, or none.
   --relief-auto-download          Allow background terrain downloads (default).
   --no-relief-auto-download       Keep terrain viewing and preparation offline.
@@ -592,6 +594,7 @@ Options parse(int argc, char** argv) {
     bool positional = false;
     bool nativeOptions = false;
     bool explicitProviders = false;
+    bool explicitReliefProviders = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view input = argv[i];
         const auto separator = !positional && input.starts_with("--") ? input.find('=') : std::string_view::npos;
@@ -821,6 +824,7 @@ Options parse(int argc, char** argv) {
             if (!options.reliefProviderInfo) throw std::invalid_argument("Unknown relief provider " + std::string(provider));
         } else if (argument == "--relief-providers") {
             options.reliefProviders = chart::parseReliefProviders(next());
+            explicitReliefProviders = true;
         } else if (argument == "--relief-auto-download") {
             options.reliefAutoDownload = true;
         } else if (argument == "--no-relief-auto-download") {
@@ -912,6 +916,9 @@ Options parse(int argc, char** argv) {
         options.prepareCachedRelief = true;
         options.prepareRelief = false;
         options.prepareOnly = false;
+    }
+    if (options.prepareCachedRelief && !explicitReliefProviders) {
+        options.reliefProviders = chart::allCachedReliefProviders;
     }
     if (options.wrapBasemapAntimeridian && options.basemapImport.empty()) {
         throw std::invalid_argument("--wrap-basemap-antimeridian requires --import-basemap");

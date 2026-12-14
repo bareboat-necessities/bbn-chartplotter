@@ -32,7 +32,10 @@ inline constexpr double chartSymbolMarginPixels = 96.0;
 }
 
 [[nodiscard]] constexpr bool protectsNauticalCoverage(View view) {
-    return view.relief.mode != ReliefPresentation::exploration || view.relief.showNautical;
+    // Only the explicit nautical 3D presentation reserves depth for opaque
+    // ENC areas. Automatic tilt and exploration draw chart annotations over
+    // terrain, so they must acquire terrain even inside full chart coverage.
+    return view.relief.mode == ReliefPresentation::nautical3d;
 }
 
 // A screen size whose flat footprint holds all that can appear on screen.

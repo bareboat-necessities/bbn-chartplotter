@@ -9,6 +9,7 @@
 #include "relief/relief_cache.hpp"
 #include "relief/relief_loader.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "util/gdal_cancellation.hpp"
 
 #include <gdal_priv.h>
 #include <ogr_spatialref.h>
@@ -270,11 +271,35 @@ void writeGebcoFixture(const std::filesystem::path& path, const char* name, GDAL
     if (!output) throw std::runtime_error("Publishing a GEBCO source type fixture failed");
 }
 
+void testGdalCancellationDiagnostics() {
+    std::vector<CPLErrorNum> seen;
+    const CPLErrorHandlerPusher capture([](CPLErr, CPLErrorNum code, const char*) {
+        static_cast<std::vector<CPLErrorNum>*>(CPLGetErrorHandlerUserData())->push_back(code);
+    }, &seen);
+    std::stop_source operation;
+    {
+        const chart::GdalCancellationScope scope(operation.get_token());
+        CPLError(CE_Failure, CPLE_UserInterrupt, "Unexpected interruption");
+        operation.request_stop();
+        CPLError(CE_Failure, CPLE_UserInterrupt, "User terminated");
+        CPLError(CE_Failure, CPLE_HttpResponse, "HTTP 502");
+    }
+    CPLError(CE_Failure, CPLE_UserInterrupt, "Outside cancellation scope");
+    CPLErrorReset();
+    if (seen != std::vector<CPLErrorNum>{CPLE_UserInterrupt, CPLE_HttpResponse, CPLE_UserInterrupt}) {
+        throw std::runtime_error("GDAL must only suppress interruptions from intentionally cancelled work");
+    }
+}
+
 void testWorldwideReliefProviderSelection(const std::filesystem::path& cache) {
     const auto index = [](chart::ReliefProvider provider) { return static_cast<std::size_t>(provider); };
     const auto defaults = chart::defaultReliefProviders();
     if (!defaults[index(chart::ReliefProvider::gebco)] || defaults[index(chart::ReliefProvider::etopo)]) {
         throw std::runtime_error("Global relief providers should not download duplicate defaults");
+    }
+    if (!defaults[index(chart::ReliefProvider::noaaCrm)] || defaults[index(chart::ReliefProvider::usgs)] ||
+        defaults[index(chart::ReliefProvider::bluetopo)]) {
+        throw std::runtime_error("Coastal views should acquire NOAA CRM without raw-only USGS and BlueTopo requests");
     }
     const auto empty = chart::parseReliefProviders("none");
     const auto selected = chart::parseReliefProviders("gebco, copernicus");
@@ -674,6 +699,7 @@ int main(int argc, char** argv) {
         cache = temporary;
         testRawReliefDownload(cache / "raw-download");
         testAuxiliaryReliefTransport(cache / "raw-auxiliary");
+        testGdalCancellationDiagnostics();
         testWorldwideReliefProviderSelection(cache / "raw-worldwide");
         testGebcoTypeIdentifiers(cache / "gebco-types");
         testReliefCacheVerification(cache / "verify-cache");

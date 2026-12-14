@@ -3,6 +3,7 @@
 */
 
 #include "terrain/elevation_raster.hpp"
+#include "util/gdal_cancellation.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <algorithm>
@@ -183,6 +184,7 @@ void mergeRaster(const std::filesystem::path& source, GDALDataset& target, const
     auto* targetBand = target.GetRasterBand(1);
     GDALWarpOperation operation;
     if (stop.stop_requested()) return;
+    const chart::GdalCancellationScope cancellation(stop);
     const bool warped = targetBand->Fill(missing) == CE_None &&
                         operation.Initialize(options.get()) == CE_None &&
                         operation.ChunkAndWarpImage(0, 0, width, height) == CE_None;

@@ -22,6 +22,7 @@
 #include "terrain/terrain_source.hpp"
 #include "terrain/terrain_trace.hpp"
 #include "util/cache_file.hpp"
+#include "util/gdal_cancellation.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <algorithm>
@@ -1058,6 +1059,7 @@ RawRaster completeCachedGlo30(const fs::path& cache, Source source, ReliefTile t
 RawRaster fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const ReliefDownload& download,
                    RawGridChecks& checks, CopernicusRelief* copernicus, ReliefProviderSelection enabled,
                    std::stop_token stop) {
+    const GdalCancellationScope cancellation(stop);
     if (auto existing = cachedRaw(cache, source, tile, checks, stop)) return existing;
     if (auto finer = completeCachedGlo30(cache, source, tile, checks, enabled, stop); finer) return finer;
     const bool netcdf = globalSource(source);
@@ -2370,9 +2372,6 @@ void ReliefLoader::cancel() { impl_->cancel(); }
 ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const fs::path& cache,
     std::shared_ptr<ResourceManager> resources,
     const ReliefDownloadProgress& progress, std::stop_token stop, ReliefProviderSelection providers) {
-    // By default prepare every installed raw provider. An explicit subset
-    // limits both inventory discovery and normalization to those sources.
-    if (providers == defaultReliefProviders()) providers.fill(true);
     const auto cached = cachedReliefTiles(cache, providers, stop);
     const auto checkStop = [&] {
         if (stop.stop_requested()) throw std::runtime_error("Cached relief preparation canceled");

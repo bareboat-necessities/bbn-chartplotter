@@ -258,7 +258,8 @@ void testOfflineAcquisitionAndPreparation(const FixtureDirectory& fixture) {
     WorkerPool workers(2);
     ReliefLoader loader(workers, cache, true, true, 0, {}, {.providers = providers});
     const auto bounds = terrainTileBounds(id);
-    const View view{bounds.center(), (bounds.east - bounds.west) / 512.0, 0, 65};
+    View view{bounds.center(), (bounds.east - bounds.west) / 512.0, 0, 65};
+    view.relief.mode = ReliefPresentation::nautical3d;
     constexpr Point size{192, 96};
     loader.requestViewport(view, size, Activity::idle, true);
     loader.wait();
@@ -276,21 +277,24 @@ void testOfflineAcquisitionAndPreparation(const FixtureDirectory& fixture) {
     expect(charted && charted->size() == 1 && charted->front().charted && regionalTerrainRaster(charted->front()),
            "Exact ENC coverage should leave cached terrain sources available");
 
-    auto exploration = view;
-    exploration.relief.mode = ReliefPresentation::exploration;
-    exploration.relief.showNautical = false;
-    loader.requestViewport(exploration, size, Activity::idle, true);
-    const auto unmasked = loader.takeTerrainInputs();
-    expect(unmasked && !unmasked->front().charted && regionalTerrainRaster(unmasked->front()),
-           "Exploration with nautical portrayal disabled must offer the underlying regional terrain");
-
     auto wrapped = view;
     wrapped.center.x += worldWidth;
-    loader.requestViewport(wrapped, size, Activity::idle, true);
-    loader.wait();
-    const auto wrappedCoverage = loader.takeTerrainInputs();
-    expect(wrappedCoverage && wrappedCoverage->front().charted,
-           "The same exact coverage must suppress terrain in an adjacent world copy");
+    for (const auto mode : {ReliefPresentation::automatic, ReliefPresentation::exploration}) {
+        auto tilted = view;
+        tilted.relief.mode = mode;
+        loader.requestViewport(tilted, size, Activity::idle, true);
+        loader.wait();
+        const auto unmasked = loader.takeTerrainInputs();
+        expect(unmasked && unmasked->size() == 1 && !unmasked->front().charted &&
+                   regionalTerrainRaster(unmasked->front()),
+               "Chart annotations must not suppress regional terrain in tilted and exploration views");
+
+        loader.requestViewport(wrapped, size, Activity::idle, true);
+        loader.wait();
+        const auto wrappedCoverage = loader.takeTerrainInputs();
+        expect(wrappedCoverage && wrappedCoverage->size() == 1 && wrappedCoverage->front().charted,
+               "Nautical 3D must restore the exact chart mask in the adjacent world copy");
+    }
 
     const std::array withHole{coverageChart(outer, {
         {outer.west, outer.south, middle.x - 32, outer.north},

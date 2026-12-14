@@ -440,7 +440,7 @@ The default read limit is eight references and 64 KiB of decoded text per object
 
 ## Shaded terrain and sea floor
 
-The Debian package includes a 1.84 MB GEBCO 2026 draft. Open a view offline and choose **2D shaded relief**, **3D nautical chart**, or **Terrain exploration** in **Layers** (Shift+L). The default follows the camera tilt. Terrain is available where the chart cache is empty.
+The Debian package includes a 1.84 MB GEBCO 2026 draft. For harbor relief, press **W** to tilt past 60° or use **Shift+L** and choose **3D terrain exploration**. Both show terrain beneath chart overlays. Choose **3D with chart fills** to preserve opaque chart colors within ENC coverage, or **2D shaded relief** for a planar view. Terrain also works with an empty chart cache.
 
 ```sh
 chartplotter --offline --view=-158.7,18.7,-154.3,22.3 --relief-mode shaded
@@ -453,9 +453,9 @@ The packaged ice-surface grid is sampled every 64 native cells, about 30 km at t
 
 Workers normalize elevation into cached quadtree tiles. Continuous Distance-Dependent Level of Detail (CDLOD) displaces a shared grid on the GPU. Several detail levels can appear together. Resident parents cover each part of the view while their finer tiles load or upload. [Terrain architecture](docs/terrain-architecture.md)
 
-Areas outside exact active ENC coverage can refine from compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model crops. Copernicus GLO-30 or GLO-90 can refine the land portion of the composed surface. The source cache retains original provider data and metadata, including optional GEBCO Type Identifier files. Areas without a compatible crop retain worldwide terrain. [Regional provider coverage and terms](docs/world-relief-providers.md)
+The terrain can refine from compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model crops. Copernicus GLO-30 or GLO-90 can refine the land portion of the composed surface. The source cache retains original provider data and metadata, including optional GEBCO Type Identifier files. Areas without a compatible crop retain worldwide terrain. [Regional provider coverage and terms](docs/world-relief-providers.md)
 
-In the 3D nautical chart, exact active ENC coverage retains its ordinary chart colors, shorelines, small islands, drying areas and navigation features. Chart coverage gaps can show regional terrain even within a chart’s bounding rectangle. Terrain heights are visual. Charted soundings, least depths, hazards and safety contours retain their own sources and datums. [Charted depth and terrain datums](docs/relief-datum-boundaries.md)
+In **3D with chart fills** (`--relief-mode 3d`), exact active ENC coverage retains its ordinary chart colors, shorelines, small islands, drying areas and navigation features. Chart coverage gaps can show regional terrain even within a chart’s bounding rectangle. Terrain heights are visual. Charted soundings, least depths, hazards and safety contours retain their own sources and datums. [Charted depth and terrain datums](docs/relief-datum-boundaries.md)
 
 Vertical exaggeration increases smoothly as you zoom out so mountain ranges, valleys and seabed ridges remain visible. Use the Layers panel to adjust the land and seabed strengths independently. Their default base values are 2 and 12. Lighting, opacity and detail also have separate controls.
 
@@ -521,7 +521,15 @@ Terrain data from the [GEBCO Bathymetric Compilation Group 2026](assets/GEBCO-NO
 
 ### Harbor and river charts
 
-These four [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) locations use **Terrain exploration** with the normal zoom-dependent exaggeration. The 3D nautical chart keeps opaque chart colors inside ENC coverage. To see the terrain there, use `--relief-mode exploration --relief-nautical off`. Geographic labels and mandatory symbols remain visible. Use the nautical chart for navigation.
+Open New York Harbor online once to cache the local charts and elevation. The packaged world draft is too coarse to show harbor channels. NOAA Coastal Relief Models download automatically where available. Repeat with `--offline` after regional detail appears.
+
+```sh
+chartplotter --area=-74.07,40.55,-73.99,40.62 --rotation 340 --tilt 76
+```
+
+![New York Harbor at 76 degrees in automatic mode, with chart contours, buoys and labels over the seabed](docs/terrain-views/new-york-automatic.png)
+
+The automatic view above uses cached NOAA Northeast relief and seven ENC cells at 1200 × 800. The four [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) views below use **3D terrain exploration** with the normal zoom-dependent exaggeration. The examples turn off optional nautical overlays to make the slopes easier to see. Geographic labels and mandatory symbols remain visible. Use the nautical chart for navigation.
 
 To reproduce New York Harbor, run the following command. For the other views, replace the last line with the area, rotation and tilt below each image.
 

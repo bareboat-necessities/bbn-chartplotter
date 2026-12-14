@@ -81,10 +81,18 @@ struct ReliefPreparationResult {
     std::size_t failed{};
 };
 
+// With no explicit filter, prewarm every installed provider, including
+// sources that are disabled for automatic downloads.
+inline constexpr auto allCachedReliefProviders = [] {
+    ReliefProviderSelection providers{};
+    providers.fill(true);
+    return providers;
+}();
+
 [[nodiscard]] ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const std::filesystem::path& cache,
     std::shared_ptr<ResourceManager> resources,
     const ReliefDownloadProgress& progress = {}, std::stop_token stop = {},
-    ReliefProviderSelection providers = defaultReliefProviders());
+    ReliefProviderSelection providers = allCachedReliefProviders);
 
 struct RegionalReliefRaster {
     ReliefProvider provider;
