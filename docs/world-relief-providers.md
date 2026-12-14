@@ -6,6 +6,8 @@ The provider catalogue printed by `chartplotter --list-relief-providers` identif
 
 Select acquisition sources using provider IDs such as `chs-nonna`, `linz-coastal`, `ibcao`, `ibcso`, `ausbathytopo`, `noaa-crm`, `dep-bathymetry`, `mapzen`, `nasadem`, `srtm`, and `aw3d30`. The default avoids duplicate acquisitions. CDLOD composes compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model crops independently of chart coverage. Copernicus GLO-30 and GLO-90 can refine positive land samples where the composed surface classifies land. Other provider data stays in the raw cache. Compatible sparse samples can refine portions of a tile, with the worldwide heightfield filling gaps. Rendered regional heights are approximate and retain their provenance.
 
+By default, the viewer requests GEBCO, NOAA Coastal Relief Models inside their coverage, and Copernicus GLO-30 and GLO-90. USGS 3DEP and NOAA BlueTopo are raw-cache sources. Request them explicitly with `--relief-providers 3dep,bluetopo` for acquisition. A National Map outage only affects requests that include 3DEP.
+
 ## Worldwide land and ocean
 
 | Source | Version and coverage | Access and datum | Reuse |

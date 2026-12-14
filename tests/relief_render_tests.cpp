@@ -544,7 +544,8 @@ void testChartAdmissionAfterTerrainRetirement(SDL_Window* window) {
     using namespace chart;
     const auto resources = std::make_shared<ResourceManager>();
     Renderer renderer(window, {.samples = 1, .resources = resources});
-    constexpr View view{{}, 1, 0, 70};
+    View view{{}, 1, 0, 70};
+    view.relief.mode = ReliefPresentation::nautical3d;
     constexpr auto geometry = static_cast<std::size_t>(ResourceKind::gpuGeometry);
     auto official = testChart();
     official.tiles.resize(1);
@@ -2995,11 +2996,24 @@ void testExactNauticalCoverageOnTerrain(SDL_Window* window) {
                at(nautical, {280, 0}) == at(uncovered, {280, 0}),
            "The ENC no-data hole and the area outside coverage must keep their terrain fallback");
 
+    auto tilted = view;
+    tilted.relief.mode = ReliefPresentation::automatic;
+    const auto automatic = snapshot(renderer, tilted);
+    expect(at(automatic, {-150, 0}) == at(uncovered, {-150, 0}) &&
+               at(automatic, {150, 0}) == at(uncovered, {150, 0}),
+           "Automatic tilt must reveal terrain inside the loaded ENC with overlays on");
+    tilted.relief.opacity = 0;
+    expect(at(snapshot(renderer, tilted), {-150, 0}) == chartInk,
+           "The chart must supply the fill when the terrain is invisible");
+
     auto exploration = view;
     exploration.relief.mode = ReliefPresentation::exploration;
+    const auto annotated = snapshot(renderer, exploration);
     exploration.relief.showNautical = false;
     const auto terrainOnly = snapshot(renderer, exploration);
     renderer.setActiveCharts({});
+    expect(annotated.rgba == terrainOnly.rgba,
+           "Nautical annotations must not bring back opaque chart fills in exploration");
     expect(terrainOnly.rgba == snapshot(renderer, exploration).rgba &&
                at(terrainOnly, {-150, 0}) != chartInk,
            "Exploration with nautical content hidden must reveal terrain under ENC coverage");

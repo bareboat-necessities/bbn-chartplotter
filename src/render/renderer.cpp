@@ -3745,9 +3745,12 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
                                         int width, int height, std::span<const VisibleTile> coastline,
                                         std::span<const VisibleTile> fills) const {
     const bool protectChart = protectsNauticalCoverage(view);
-    if (visibleTerrain_.empty()) {
+    if (visibleTerrain_.empty() || view.relief.opacity <= 0.0F ||
+        (!view.relief.showLand && !view.relief.showWater)) {
+        // Fills are selected only when nautical overlays are enabled. Keep
+        // them as a fallback while waiting for the first drawable patch.
         return recordBackground(commands, view, basis, width, height, coastline, false) +
-               (protectChart ? recordNative(commands, view, basis, width, height, fills) : 0);
+               recordNative(commands, view, basis, width, height, fills);
     }
 
     const auto depthRange = [&](float minimum, float maximum) {
@@ -3756,8 +3759,9 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
         vkCmdSetViewport(commands, 0, 1, &viewport);
     };
     std::size_t draws{};
-    if (view.relief.opacity < 1.0F) {
+    if (view.relief.opacity < 1.0F || !view.relief.showLand || !view.relief.showWater) {
         draws += recordBackground(commands, view, basis, width, height, coastline, false);
+        if (!protectChart) draws += recordNative(commands, view, basis, width, height, fills);
     }
     constexpr float chartDepth = 0.5F;
     if (protectChart) {
@@ -4022,13 +4026,18 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         }
     };
 
+    // Avoid uploading hidden coverage and area meshes at the expense of
+    // terrain. Keep the chart for startup, disabled surfaces and transparency.
+    const bool showFills = showNautical && (protectsNauticalCoverage(view) || wantedTerrain_.empty() ||
+        visibleTerrain_.empty() || view.relief.opacity < 1.0F || !view.relief.showLand || !view.relief.showWater);
+
     // Areas and lines stay in chart paint order. Only annotated ranges are
     // reordered for collision arbitration, then emitted in their original order.
     forEachVisibleTile(active_, footprint, [&](std::size_t chartIndex, const Tile& tile, double shift) {
         const auto makeDraw = [&](std::uint32_t first, std::uint32_t count) {
             return VisibleTile{&tile, shift, first, count, {}, {}, chartIndex};
         };
-        if (relief && showNautical && tile.layer == ChartLayer::coverage) {
+        if (relief && showFills && tile.layer == ChartLayer::coverage) {
             // M_COVR/DataCoverage already subtracts the chart's no-data
             // rings. Keep its geometry even if the coverage layer is hidden.
             visible_.push_back(makeDraw(0, static_cast<std::uint32_t>(tile.vertices.size())));
@@ -4065,7 +4074,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             return;
         }
 
-        if (showNautical) {
+        if (showFills) {
             for (const auto& range : tile.reliefRanges) {
                 if (range.kind == ReliefKind::area) visible_.push_back(makeDraw(range.firstVertex, range.vertexCount));
             }
@@ -5621,7 +5630,11 @@ bool Renderer::Impl::draw(View view) {
     prepareOverlays(frame);
     prepareChartRasters(chartRasters);
     prepareBasemap(frame, view, width, height);
+    const bool terrainWasEmpty = visibleTerrain_.empty();
     visibilityReport_.resourceLimitedRelief = prepareTerrain(view, width, height);
+    const bool fillFallbackChanged = needRelief && !protectsNauticalCoverage(view) &&
+        terrainWasEmpty != visibleTerrain_.empty() && !active_.empty();
+    if (fillFallbackChanged) selectedView_.reset();
     if (!visibleTerrain_.empty()) {
         if (shadesChart(view)) {
             if (!terrainShadePipeline_) createDrawPipeline(format_, DrawPass::terrainShade, terrainShadePipeline_);
@@ -5642,7 +5655,7 @@ bool Renderer::Impl::draw(View view) {
         prepareOverlays(frame);
         reservationsChanged = !selectedView_;
     }
-    visibilityReport_.terrainTransitionPending = terrainTransitionPending_ || reservationsChanged;
+    visibilityReport_.terrainTransitionPending = terrainTransitionPending_ || reservationsChanged || fillFallbackChanged;
     visibilityReport_.terrainAwaitingHierarchy = terrainStartup_ == TerrainStartup::staging;
     visibilityReport_.visibleDraftRelief = std::ranges::count(visibleTerrain_, false, &TerrainDraw::outsideClip);
     visibilityReport_.submittedTerrainTriangles = 0;

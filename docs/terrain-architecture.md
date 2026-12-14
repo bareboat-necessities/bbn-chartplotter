@@ -5,7 +5,9 @@ The terrain surface uses Continuous Distance-Dependent Level of Detail
 2026 draft and its attribution. Switching terrain on can use the package
 with an empty chart and relief cache. The regional adapter also supplies
 compatible GEBCO, ETOPO, AusBathyTopo and NOAA coastal relief rasters.
-The renderer draws CDLOD behind the exact active ENC fill in nautical mode.
+Automatic tilt and terrain exploration keep the heightfield visible under
+chart overlays. Only explicit nautical 3D reserves depth for opaque ENC fills
+and skips downloads in fully covered tiles.
 
 ```mermaid
 flowchart TD

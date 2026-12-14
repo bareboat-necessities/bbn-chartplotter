@@ -18,8 +18,8 @@ from render_world_relief import LIGHT, PROBE_LIGHT, check_shading
 
 
 SIZE = (1200, 800)
-# Automatic and nautical modes keep opaque chart fills over covered terrain.
-# These captures are for terrain exploration, with local ENC labels retained.
+# The published close-ups use fine terrain and local ENC labels. Also check
+# ordinary tilt with the viewer's default providers, grid and chart overlays.
 RELIEF_ARGS = ("--relief-mode", "exploration", "--relief-nautical", "off",
                "--relief-providers", "noaa-crm", "--relief-lod-error", "1",
                "--prefetch-nm", "0")
@@ -83,14 +83,15 @@ def check_png(path):
     return rgb
 
 
-def snapshot(view, viewer, output, probe=False):
-    stem = view.name + ("-opposite-light" if probe else "")
+def snapshot(view, viewer, output, probe=False, *, automatic=False):
+    stem = view.name + ("-auto" if automatic else "") + ("-opposite-light" if probe else "")
+    settings = ("--prefetch-nm", "0") if automatic else RELIEF_ARGS
     raw = output / "logs" / f"{stem}-snapshot.png"
     log_path = output / "logs" / f"{stem}-vulkan.log"
     command = [*viewer, "--portrayal", "native", "--size", f"{SIZE[0]}x{SIZE[1]}",
-               "--snapshot", raw, "--profile", *RELIEF_ARGS, *view.arguments(),
+               "--snapshot", raw, "--profile", *settings, *view.arguments(),
                "--relief-light-azimuth", str(PROBE_LIGHT if probe else LIGHT)]
-    if probe:
+    if probe or automatic:
         command.append("--offline")
     log = run(command, log_path)
     cells = re.search(r"^Ready with (\d+) ENC cell\(s\)", log, flags=re.MULTILINE)
@@ -115,6 +116,13 @@ def capture(view, viewer, output):
         raise RuntimeError(f"{view.title} ENC coverage changed between lighting checks")
     fraction = check_shading(view.title, image, probe, min_delta=5)
     print(f"{view.title} shading check changed {fraction:.2%} of pixels", flush=True)
+    automatic, auto_cells, _ = snapshot(view, viewer, output, automatic=True)
+    opposite, opposite_cells, _ = snapshot(view, viewer, output, probe=True, automatic=True)
+    if cells != auto_cells or cells != opposite_cells:
+        raise RuntimeError(f"{view.title} automatic tilt changed ENC coverage")
+    auto_fraction = check_shading(f"{view.title} automatic tilt", automatic, opposite, min_delta=5)
+    print(f"{view.title} automatic tilt changed {auto_fraction:.2%} of pixels", flush=True)
+    automatic.save(output / "logs" / f"{view.name}-auto.png")
     unavailable = sorted(set(re.findall(r"^Relief ([a-z][a-z0-9-]*): ", log, flags=re.MULTILINE)) - {"counters", "memory"})
 
     metadata = PngImagePlugin.PngInfo()
@@ -128,7 +136,7 @@ def capture(view, viewer, output):
         "id": view.name, "title": view.title, "caption": view.caption,
         "area_lonlat": view.area, "rotation": view.rotation, "tilt": view.tilt, "image_size": SIZE,
         "enc_cells": cells, "unavailable_elevation_sources": unavailable,
-        "shaded_fraction": fraction,
+        "shaded_fraction": fraction, "automatic_shaded_fraction": auto_fraction,
         "image": str(image_path.relative_to(output)), "sha256": sha256(image_path),
     }
 
@@ -146,11 +154,12 @@ def write_report(output, viewer, revision, views):
     for view in views:
         gap = view["unavailable_elevation_sources"]
         note = f" ({', '.join(gap)} elevation partly unavailable)" if gap else ""
-        entries.append(f"- [{view['title']}]({view['image']}) · {view['shaded_fraction']:.1%} of pixels changed{note}")
+        entries.append(f"- [{view['title']}]({view['image']}) · {view['shaded_fraction']:.1%} in exploration, "
+                       f"{view['automatic_shaded_fraction']:.1%} in automatic tilt{note}")
     (output / "summary.md").write_text(
         "## 3D shaded relief views\n\n"
         "Each view uses NOAA Northeast coastal relief and local ENC labels in Terrain exploration. "
-        "An offline second pass reverses the light to verify visible slopes.\n\n" + "\n".join(entries) + "\n",
+        "Offline checks measure how many pixels change when the light reverses, including automatic tilt with overlays.\n\n" + "\n".join(entries) + "\n",
         encoding="utf-8",
     )
 

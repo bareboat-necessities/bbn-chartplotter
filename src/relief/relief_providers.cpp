@@ -46,7 +46,7 @@ constexpr std::array<ReliefProviderInfo, reliefProviderCount> known{{
      "Coastal model footprints in the US Northeast, California, the Pacific Northwest, Puerto Rico and Hawaii",
      "EGM2008 for mainland volumes and dataset-specific mean sea level for Hawaii and Puerto Rico",
      "NOAA public data; cite NOAA NCEI and DOI 10.25921/5ZN5-KN44",
-     "https://www.ncei.noaa.gov/products/coastal-relief-model", 30, false, false, false},
+     "https://www.ncei.noaa.gov/products/coastal-relief-model", 30, true, false, false},
     {ReliefProvider::pacificBathymetry, "dep-bathymetry", "Digital Earth Pacific satellite-derived bathymetry", "0.0.1",
      "Optically visible shallow water in published Pacific Island COG footprints", "Unspecified; visual estimates",
      "CC BY 4.0; credit Digital Earth Pacific and ESA Sentinel-2",
@@ -79,7 +79,7 @@ constexpr std::array<ReliefProviderInfo, reliefProviderCount> known{{
     {ReliefProvider::bluetopo, "bluetopo", "NOAA BlueTopo", "rolling",
      "Published NOAA bathymetric tile footprints", "NAVD88 where verified in source metadata",
      "CC0 1.0; credit NOAA and the original contributing surveys",
-     "https://nauticalcharts.noaa.gov/data/bluetopo.html", 0, true, false, true},
+     "https://nauticalcharts.noaa.gov/data/bluetopo.html", 0, false, false, true},
     {ReliefProvider::srtm, "srtm", "NASA SRTM land DEM", "v3 (GMT archive)",
      "Published land tiles from about 56° S to 60° N", "EGM96",
      "NASA and USGS public data; credit the SRTM mission and GMT distribution",
@@ -102,7 +102,7 @@ constexpr std::array<ReliefProviderInfo, reliefProviderCount> known{{
      "https://registry.opendata.aws/copernicus-dem/", 30, true, true, false},
     {ReliefProvider::usgs, "3dep", "USGS 3DEP", "rolling", "Published United States elevation mosaic",
      "Per-mosaic catalogue metadata", "USGS public data; acknowledge USGS and source contributors",
-     "https://www.usgs.gov/3d-elevation-program", 0, true, true, false},
+     "https://www.usgs.gov/3d-elevation-program", 0, false, true, false},
 }};
 
 constexpr auto providerIndex(ReliefProvider provider) { return static_cast<std::size_t>(provider); }

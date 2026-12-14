@@ -30,7 +30,8 @@ queries retain the encoded depth, source units and source attributes.
 
 Regional elevation crops are cached in their native reference. The visual
 normalizer builds regional tiles independently of chart portrayal and records
-the approximate status of the result. The renderer exposes the regional surface
+the approximate status of the result. Automatic tilt and exploration show this
+surface beneath nautical overlays. The explicit 3D chart mode shows terrain
 where exact active ENC coverage leaves gaps. The composer uses the best available compatible observation at each shared
 lattice point. It carries source and sample attribution, datum compatibility
 and approximate blending status into the normalized tile. It keeps a break

@@ -223,8 +223,8 @@ constexpr std::array terrainModes{
     TerrainPresentationOption{chart::ReliefPresentation::automatic, "auto", "Terrain follows tilt"},
     TerrainPresentationOption{chart::ReliefPresentation::standard, "standard", "Standard nautical chart"},
     TerrainPresentationOption{chart::ReliefPresentation::shaded, "shaded", "2D shaded relief"},
-    TerrainPresentationOption{chart::ReliefPresentation::nautical3d, "3d", "3D nautical chart"},
-    TerrainPresentationOption{chart::ReliefPresentation::exploration, "exploration", "Terrain exploration"},
+    TerrainPresentationOption{chart::ReliefPresentation::nautical3d, "3d", "3D with chart fills"},
+    TerrainPresentationOption{chart::ReliefPresentation::exploration, "exploration", "3D terrain exploration"},
 };
 
 struct TerrainLayerOption {
@@ -339,6 +339,8 @@ Headless terrain commands
 
 Terrain settings
   --relief-mode MODE             Select auto, standard, shaded, 3d or exploration.
+                                  Auto tilt and exploration show terrain under
+                                  chart overlays. 3d keeps opaque ENC fills.
   --relief-providers LIST         Use comma-separated provider IDs, or none.
   --relief-auto-download          Allow background terrain downloads (default).
   --no-relief-auto-download       Keep terrain viewing and preparation offline.
