@@ -6,6 +6,7 @@
 
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "terrain/chart_surface.hpp"
 #include "terrain/regional_terrain.hpp"
 #include "terrain/regional_terrain_store.hpp"
 #include "terrain/terrain_source.hpp"
@@ -62,7 +63,10 @@ public:
     std::uint64_t worldRevision() const { return world_.revision(); }
     double availableWorldResolution() const { return world_.availableResolutionMetres(); }
     std::shared_ptr<const TerrainErrorCertificates> errorCertificates() const { return world_.errorCertificates(); }
-    bool certificateEligible(TerrainTileId id) const { return !inventory_.mayContribute(id); }
+    void setSurface(std::shared_ptr<const ChartSurface> surface) { surface_.store(std::move(surface)); }
+    bool certificateEligible(TerrainTileId id) const {
+        return !inventory_.mayContribute(id) && !surface_.load()->intersects(id);
+    }
     void recordErrorCertificate(const HeightTile& tile, const TerrainSurfaceApproximation& error) {
         world_.recordErrorCertificate(tile, error);
     }
@@ -83,9 +87,14 @@ public:
         }
         const auto input = inventory_.sources(id);
         auto base = world_.load(id, stop);
-        if (!base || input.rasters.empty() || stop.stop_requested()) return base;
-        const auto composed = regional_.load(*base, input, stop).tile;
-        if (!composed || stop.stop_requested()) return base;
+        if (!base || stop.stop_requested()) return base;
+        const auto surface = surface_.load();
+        if (input.rasters.empty()) return surface->apply(std::move(base), stop);
+        auto composed = regional_.load(*base, input, stop).tile;
+        if (stop.stop_requested()) return {};
+        if (!composed) return surface->apply(std::move(base), stop);
+        composed = surface->apply(std::move(composed), stop);
+        if (!composed) return {};
 
         const std::lock_guard lock(presentationMutex_);
         std::erase_if(regionalTiles_, [](const auto& entry) { return entry.second.expired(); });
@@ -113,6 +122,7 @@ private:
     RegionalTerrainStore regional_;
     std::function<void()> wake_;
     std::atomic<std::shared_ptr<const HeightTile>> packagedRoot_;
+    std::atomic<std::shared_ptr<const ChartSurface>> surface_;
     mutable std::mutex presentationMutex_;
     std::map<TerrainTileId, std::weak_ptr<const HeightTile>> regionalTiles_;
 };
@@ -125,6 +135,7 @@ public:
         : preparation_(preparation), options_(std::move(options)) {
         if (std::ranges::any_of(options_.providers, [](bool enabled) { return enabled; })) {
             source_ = std::make_shared<CanvasTerrainSource>(options_);
+            source_->setSurface(surface_);
             engine_ = std::make_unique<TerrainEngine>(preparation_, TerrainEngineOptions{
                 .load = [source = source_](TerrainTileId id, std::stop_token stop) { return source->load(id, stop); },
                 .wake = options_.wake,
@@ -140,6 +151,10 @@ public:
                 .recordErrorCertificate = [source = source_](const auto& tile, const auto& error) {
                     source->recordErrorCertificate(tile, error);
                 },
+                .surfaceDetailZoom = [this](TerrainTileId id) {
+                    // At z15 the water mask has a projected sample every 38 m.
+                    return surface_->intersects(id) ? 15 : 0;
+                },
             });
         }
     }
@@ -150,8 +165,14 @@ public:
     }
 
     void setCharts(std::span<const std::shared_ptr<const Chart>> charts) {
+        if (std::ranges::equal(charts_, charts)) return;
         charts_.assign(charts.begin(), charts.end());
         if (regional_) regional_->setCharts(charts_);
+        if (engine_) {
+            const auto previous = std::exchange(surface_, std::make_shared<const ChartSurface>(charts));
+            source_->setSurface(surface_);
+            engine_->invalidateTiles([&](TerrainTileId id) { return surface_->differs(*previous, id); });
+        }
     }
 
     TerrainCanvasFrame update(View view, Point size, Activity charts, bool active, bool approaching, bool regional,
@@ -273,6 +294,7 @@ private:
     WorkerPool& preparation_;
     TerrainCanvasOptions options_;
     std::shared_ptr<CanvasTerrainSource> source_;
+    std::shared_ptr<const ChartSurface> surface_ = std::make_shared<const ChartSurface>();
     std::unique_ptr<TerrainEngine> engine_;
     std::vector<std::shared_ptr<const Chart>> charts_;
     std::unique_ptr<ReliefLoader> regional_;

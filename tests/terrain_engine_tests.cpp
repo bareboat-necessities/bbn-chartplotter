@@ -622,6 +622,46 @@ void testFlatOceanUsesCoarserCoverage() {
            "The roughness-based source limit must retain more detail in steep terrain than in smooth water");
 }
 
+void testChartSurfaceRefinement() {
+    WorkerPool workers(2, {}, WorkerPool::CountPolicy::headless);
+    Wake wake;
+    const TerrainTileId region{2, 1, 1};
+    const View view{.center = terrainTileBounds(region).center(), .metersPerPixel = 1000};
+    const auto ready = [](const TerrainFrame& frame) { return has(frame, root) && !frame.pending; };
+    bool charted = false;
+    std::atomic<int> measurements{};
+    TerrainEngine engine(workers, {
+        .load = [](TerrainTileId id, std::stop_token) {
+            auto product = tile(id);
+            product->provenance.resolutionMetres = 2'000'000;
+            if (id.zoom == 2) product->classification[HeightTile::sampleIndex(16, 16)] = TerrainSurface::land;
+            return product;
+        },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 3,
+        .projectedErrorPixels = 0.25,
+        .recordErrorCertificate = [&](const auto&, const auto&) { ++measurements; },
+        .surfaceDetailZoom = [&](TerrainTileId) { return charted ? 2 : 0; },
+    });
+    const auto coarse = wake.until(engine, view, ready);
+    expect(coarse.tiles.size() == 1, "The coarse height source should initially cap refinement");
+    charted = true;
+    const auto local = [](TerrainTileId id) { return id.zoom >= 2; };
+    engine.invalidateTiles(local);
+    const auto detailed = wake.until(engine, view, ready);
+    expect(has(detailed, region) && detailed.tiles.front() == coarse.tiles.front() && !measurements,
+           "Chart boundaries must refine a coarse DEM without publishing local error to the world cache");
+    engine.invalidateTiles(local);
+    const auto replacing = engine.frame(view, screen, true);
+    expect(replacing.tiles == detailed.tiles && replacing.pending,
+           "Updating a chart surface must keep the preceding terrain until its replacement arrives");
+    const auto refreshed = wake.until(engine, view, ready);
+    expect(refreshed.tiles != detailed.tiles && refreshed.tiles.front() == coarse.tiles.front(),
+           "Chart replacement did not selectively reload the affected surface");
+    charted = false;
+    engine.invalidateTiles(local);
+    expect(wake.until(engine, view, ready).tiles == coarse.tiles, "Removing chart detail kept forcing DEM refinement");
+}
+
 void testRegionalHierarchyAndSelectiveInvalidation() {
     WorkerPool workers(2, {}, WorkerPool::CountPolicy::headless);
     Wake wake;
@@ -840,6 +880,7 @@ int main() {
         testFastPanCancelsObsoleteWork();
         testResolutionAndUnavailableSource();
         testFlatOceanUsesCoarserCoverage();
+        testChartSurfaceRefinement();
         testRegionalHierarchyAndSelectiveInvalidation();
         testRegionalDomainSupportsWrappedBoundary();
         testRegionalDetailDecodesWhileParentLoads();

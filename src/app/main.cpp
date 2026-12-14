@@ -201,6 +201,7 @@ struct BuiltInLayer {
 };
 
 constexpr std::array builtInLayers{
+    BuiltInLayer{chart::ChartLayer::relief, "relief", "3D relief"},
     BuiltInLayer{chart::ChartLayer::areas, "areas", "Chart areas"},
     BuiltInLayer{chart::ChartLayer::contours, "contours", "Contours"},
     BuiltInLayer{chart::ChartLayer::symbols, "symbols", "Chart symbols"},
@@ -236,11 +237,11 @@ struct TerrainLayerOption {
 constexpr std::array terrainLayers{
     TerrainLayerOption{&chart::ReliefStyle::showLand, "--relief-land", "Land relief"},
     TerrainLayerOption{&chart::ReliefStyle::showWater, "--relief-water", "Seabed relief"},
-    TerrainLayerOption{&chart::ReliefStyle::showNautical, "--relief-nautical", "Nautical overlays"},
     TerrainLayerOption{&chart::ReliefStyle::showLabels, "--relief-labels", "Geographic labels"},
 };
 
 constexpr std::uint64_t terrainModeStart = std::uint64_t{1} << 48;
+constexpr std::uint64_t nauticalLayerId = terrainModeStart - 1;
 constexpr std::uint64_t terrainLayerStart = terrainModeStart + terrainModes.size();
 constexpr std::uint64_t terrainSettingStart = terrainLayerStart + terrainLayers.size();
 
@@ -355,7 +356,7 @@ Terrain settings
   --relief-lod-error PX          Set the target terrain grid spacing (1–24 pixels).
   --relief-land on|off           Toggle land relief.
   --relief-water on|off          Toggle seabed relief.
-  --relief-nautical on|off       Toggle nautical overlays in exploration mode.
+  --relief-nautical on|off       Show or hide nautical charts in every mode.
   --relief-labels on|off         Toggle geographic labels over terrain.
 
 Portrayal and inspection
@@ -387,8 +388,8 @@ Portrayal and inspection
   --sounding-density PERCENT      Set sounding density (25-200, default 100).
   --soundings on|off              Toggle depth soundings (default on).
   --sounding-units UNIT           Use meters, feet or fathoms for vector depths.
-  --layer NAME                    Isolate areas, contours, symbols, soundings,
-                                  coverage, coastline, basemap-water,
+  --layer NAME                    Isolate relief, nautical, areas, contours,
+                                  symbols, soundings, coverage, coastline, basemap-water,
                                   basemap-land, basemap-inland-water or
                                   basemap-coastline. Use all to show every layer.
 
@@ -568,6 +569,7 @@ std::string_view declutterLabel(chart::DeclutterMode mode) {
 
 unsigned inspectionMask(std::string_view name) {
     if (name == "all") return chart::allChartLayers;
+    if (name == "nautical") return chart::nauticalChartLayers;
     if (const auto layer = std::ranges::find(builtInLayers, name, &BuiltInLayer::option);
         layer != builtInLayers.end()) return chart::layerBit(layer->layer);
     throw std::invalid_argument("Unrecognized --layer value: " + std::string(name));
@@ -689,12 +691,16 @@ Options parse(int argc, char** argv) {
             options.reliefStyle.lodErrorPixels = terrainSetting(next(), argument, 1, 24);
         } else if (argument == "--relief-land" || argument == "--relief-water" ||
                    argument == "--relief-nautical" || argument == "--relief-labels") {
-            const auto option = std::ranges::find(terrainLayers, argument, &TerrainLayerOption::option);
             const auto value = next();
             if (value != "on" && value != "off") {
                 throw std::invalid_argument(std::string(argument) + " requires on or off");
             }
-            options.reliefStyle.*(option->enabled) = value == "on";
+            if (argument == "--relief-nautical") {
+                options.display.nautical = value == "on";
+            } else {
+                const auto option = std::ranges::find(terrainLayers, argument, &TerrainLayerOption::option);
+                options.reliefStyle.*(option->enabled) = value == "on";
+            }
         } else if (argument == "--portrayal") {
             const auto value = next();
             if (value == "noaa") {
@@ -749,7 +755,9 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--sounding-units") {
             options.display.soundingUnit = soundingUnit(nativeValue());
         } else if (argument == "--layer") {
-            options.display.layers = inspectionMask(nativeValue());
+            const auto layer = next();
+            options.display.layers = inspectionMask(layer);
+            if (layer != "relief" && layer != "nautical" && layer != "all") nativeOptions = true;
         } else if (argument == "--msaa") {
             const auto samples = integer(next(), argument, 1, 4);
             if (samples == 3) throw std::invalid_argument("--msaa requires 1, 2 or 4");
@@ -1033,6 +1041,17 @@ Options parse(int argc, char** argv) {
     }
     if (!options.reliefEnabled && options.prepareRelief) {
         throw std::invalid_argument("--no-relief cannot be combined with --prepare-relief or --relief-radius");
+    }
+    if (options.display.layers == chart::layerBit(chart::ChartLayer::relief)) {
+        if (!options.reliefEnabled || options.reliefStyle.mode == chart::ReliefPresentation::standard) {
+            throw std::invalid_argument("--layer relief requires relief to be enabled");
+        }
+        if (options.reliefStyle.mode == chart::ReliefPresentation::automatic) {
+            options.reliefStyle.mode = chart::ReliefPresentation::exploration;
+        }
+    }
+    if (options.reliefStyle.mode == chart::ReliefPresentation::standard) {
+        options.display.layers &= ~chart::layerBit(chart::ChartLayer::relief);
     }
     if (!options.reliefEnabled && options.reliefStyle.mode != chart::ReliefPresentation::automatic) {
         throw std::invalid_argument("Choose one of --no-relief and --relief-mode");
@@ -1838,8 +1857,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     }
     const auto& requestedView = options.view ? options.view : options.sources.area;
     // A camera position alone may have no installed nautical coverage.
-    const bool optionalNauticalCoverage = options.basemapEnabled && options.view && !hasSources(options.sources) &&
-                                          options.portrayal != Portrayal::noaa;
+    const bool optionalNauticalCoverage =
+        (options.basemapEnabled && options.view && !hasSources(options.sources) && options.portrayal != Portrayal::noaa) ||
+        (!options.display.showsNautical() && options.display.shows(chart::ChartLayer::relief) && requestedView &&
+         options.sources.localInputs.empty() && options.sources.noaaCells.empty() && options.sources.remoteCells.empty());
     startupSources.optionalAreaCoverage = optionalNauticalCoverage;
     // A batch view given up front stays put, so its elevation can download
     // while the charts load.
@@ -1888,10 +1909,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     auto reliefStyle = options.reliefStyle;
     const auto refreshLayerMenu = [&] {
         std::vector<chart::LayerMenuEntry> entries;
-        entries.reserve(builtInLayers.size() + terrainModes.size() + terrainLayers.size() + terrainSettings.size());
+        entries.reserve(1 + builtInLayers.size() + terrainModes.size() + terrainLayers.size() + terrainSettings.size());
+        entries.push_back({nauticalLayerId, "Nautical charts", display.showsNautical(), true});
         for (const auto& entry : builtInLayers) {
+            if (entry.layer == chart::ChartLayer::relief && !options.reliefEnabled) continue;
             const chart::ChartDisplay withoutLayer{.layers = chart::allChartLayers & ~chart::layerBit(entry.layer)};
-            entries.push_back({entry.id(), std::string(entry.label), display.shows(entry.layer),
+            entries.push_back({entry.id(), std::string(entry.label), (display.layers & chart::layerBit(entry.layer)) != 0,
                                withoutLayer.inspecting()});
         }
         if (options.reliefEnabled) {
@@ -1925,8 +1948,10 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     const bool followViewport = !batchMode && !options.basemapOnly && (!options.sources.localInputs.empty() ||
         !options.sources.offline || cachedCatalog || !options.sources.noaaCells.empty() ||
         !options.sources.remoteCells.empty());
+    const auto camera = chart::presentationView(interaction.view(), display);
     const auto startupView = requestedView || saved
-        ? std::optional{chartViewport(window.get(), interaction.view(), windowSize(window.get()))} : std::nullopt;
+        ? std::optional{chartViewport(window.get(), camera, windowSize(window.get()))} : std::nullopt;
+    const bool localTerrain = chart::usesRelief(camera) && !chart::usesWorldOverview(camera, windowSize(window.get()));
     if (saved && (cachedCatalog || startupSources.noaaCells.empty())) {
         startupSources.area = startupView->area;
     }
@@ -1938,8 +1963,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     } else if (!hasSources(startupSources) && !options.basemapOnly) {
         const bool canUseCatalogue = !startupSources.offline || cachedCatalog;
         if (requestedView && canUseCatalogue &&
-            !chart::chartProvidersForView(startupSources.providers, *startupView).empty()) {
-            startupSources.area = requestedView;
+            ((localTerrain && startupSources.enableNoaa && cachedCatalog) ||
+             !chart::chartProvidersForView(startupSources.providers, *startupView).empty())) {
+            startupSources.area = localTerrain ? startupView->area : *requestedView;
         } else if (startupSources.enableNoaa && (!requestedView || options.portrayal == Portrayal::noaa ||
                                                  (batchMode && !optionalNauticalCoverage))) {
             auto cell = defaultCell(startupSources, resume);
@@ -1949,6 +1975,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }
     }
     if (startupView) {
+        // A tilted frame reaches outside its fitted rectangle. Match the
+        // interactive selection so a cell boundary cannot cut a river in
+        // half in the first frame or snapshot. Preserve explicit area+view.
+        if (startupSources.area && !options.view && camera.tilt > 0 && startupView->maxUsageBand > 1) {
+            startupSources.area = startupView->area;
+        }
         if (startupSources.area) startupSources.areaView = *startupView;
         if (followViewport || std::ranges::any_of(startupSources.providers, chart::isRasterProvider)) {
             startupSources.meshRequest.viewport = startupView->meshViewport;
@@ -2212,9 +2244,16 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (layerMenu.handle(event)) {
             interaction.cancelGesture();
             if (!menuWasOpen && layerMenu.open()) crosshair.cancelGesture();
-            const auto previous = display.layers;
+            const auto previous = display;
             const auto previousReliefStyle = reliefStyle;
             for (const auto& change : layerMenu.takeChanges()) {
+                if (change.id == nauticalLayerId) {
+                    display.nautical = change.visible;
+                    if (change.visible && !(display.layers & chart::nauticalChartLayers)) {
+                        display.layers |= chart::nauticalChartLayers;
+                    }
+                    continue;
+                }
                 if (change.number && change.id >= terrainSettingStart &&
                     change.id < terrainSettingStart + terrainSettings.size()) {
                     reliefStyle.*(terrainSettings[change.id - terrainSettingStart].value) = *change.number;
@@ -2225,19 +2264,30 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                     continue;
                 }
                 if (change.id >= terrainModeStart && change.id < terrainLayerStart) {
-                    if (change.visible) reliefStyle.mode = terrainModes[change.id - terrainModeStart].mode;
+                    if (change.visible) {
+                        reliefStyle.mode = terrainModes[change.id - terrainModeStart].mode;
+                        if (reliefStyle.mode == chart::ReliefPresentation::standard) {
+                            display.layers &= ~chart::layerBit(chart::ChartLayer::relief);
+                        } else {
+                            display.layers |= chart::layerBit(chart::ChartLayer::relief);
+                        }
+                    }
                     continue;
                 }
                 const auto layer = std::ranges::find(builtInLayers, change.id, &BuiltInLayer::id);
                 if (layer == builtInLayers.end()) continue;
                 const auto bit = chart::layerBit(layer->layer);
+                if (change.visible && layer->layer == chart::ChartLayer::relief &&
+                    !chart::usesRelief(interaction.view())) {
+                    reliefStyle.mode = chart::ReliefPresentation::exploration;
+                }
                 if (change.visible) display.layers |= bit;
                 else display.layers &= ~bit;
             }
-            if (display.layers != previous || reliefStyle != previousReliefStyle) {
+            if (display != previous || reliefStyle != previousReliefStyle) {
                 refreshLayerMenu();
                 renderer.setChartDisplay(display);
-                interaction.setReliefStyle(reliefStyle);
+                if (reliefStyle != previousReliefStyle) interaction.setReliefStyle(reliefStyle);
                 if (crosshair.enabled()) crosshair.invalidate(renderer, inspector, true);
                 else inspector.clear(renderer);
             }
@@ -2324,7 +2374,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (SDL_WaitEventTimeout(&event, waitMs)) {
                     handle(event);
                 }
-            } else if (const bool refreshTerrain = visible && terrain && chart::usesRelief(interaction.view());
+            } else if (const bool refreshTerrain = visible && terrain &&
+                           chart::usesRelief(chart::presentationView(interaction.view(), display));
                        basemapEnabled || refreshTerrain) {
                 if (SDL_WaitEventTimeout(&event, refreshTerrain ? 2000 : 4000)) handle(event);
             } else if (SDL_WaitEvent(&event)) {
@@ -2417,10 +2468,12 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 if (terrain) {
                     std::vector<std::shared_ptr<const chart::Chart>> terrainCharts;
                     terrainCharts.reserve(drawOrder.size());
-                    for (const auto& owner : charts) {
-                        if (!owner->rasterPage && std::ranges::find(drawOrder, owner.get()) != drawOrder.end()) {
-                            terrainCharts.push_back(owner);
-                        }
+                    for (const auto* active : drawOrder) {
+                        if (active->rasterPage) continue;
+                        const auto owner = std::ranges::find_if(charts, [active](const auto& item) {
+                            return item.get() == active;
+                        });
+                        if (owner != charts.end()) terrainCharts.push_back(*owner);
                     }
                     terrain->setCharts(terrainCharts);
                 }
@@ -2491,19 +2544,17 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         if (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) {
             continue;
         }
-        const chart::View view = interaction.view();
+        const chart::View view = chart::presentationView(interaction.view(), display);
         const auto logical = windowSize(window.get());
         if (basemap.update(view, logical, metresPerDrawablePixel(window.get(), view, logical))) {
             renderer.setBasemap(basemap.renderSet());
             dirty = true;
         }
-        constexpr auto basemapMask = chart::allChartLayers & ~chart::nauticalChartLayers;
-        updateAttribution(basemap.usingOsm() && (display.layers & basemapMask) != 0, logical);
+        updateAttribution(basemap.usingOsm() && (display.layers & chart::basemapLayers) != 0, logical);
         dirty |= cacheCoverage.update(renderer, view, logical, !options.basemapOnly && !display.inspecting());
-        const bool worldOverview = !display.inspecting() && chart::usesWorldOverview(view, logical);
-        auto reliefDisplay = display;
-        reliefDisplay.layers |= chart::layerBit(chart::ChartLayer::coverage);
-        const bool reliefAllowed = options.reliefEnabled && !reliefDisplay.inspecting();
+        const bool worldOverview = (!display.inspecting() || !display.showsNautical()) &&
+                                   chart::usesWorldOverview(view, logical);
+        const bool reliefAllowed = options.reliefEnabled && display.shows(chart::ChartLayer::relief);
         const bool reliefActive = reliefAllowed && chart::usesRelief(view);
         const bool reliefSoon = reliefAllowed && view.relief.mode == chart::ReliefPresentation::automatic &&
             view.tilt > std::max(0.0, view.relief.tiltThreshold - 15.0);
@@ -2630,7 +2681,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             label << " | " << declutterLabel(display.visibility.mode);
         }
         if (layerMenu.open()) label << " | Layers menu";
-        if (display.layers != chart::allChartLayers) {
+        if (display.layers != chart::allChartLayers || !display.nautical) {
             label << " | Layers ";
             std::string_view separator;
             for (const auto& entry : builtInLayers) {
@@ -2669,7 +2720,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (gpuLimitedRelief) label << " | " << gpuLimitedRelief << " relief tile(s) limited by GPU memory";
         }
         const auto& plan = activation.plan();
-        if (std::ranges::any_of(plan.charts, [](const auto& entry) { return bool(entry.chart->rasterPage); })) {
+        if (!display.inspecting() && std::ranges::any_of(plan.charts, [](const auto& entry) {
+                return bool(entry.chart->rasterPage);
+            })) {
             label << " | BSB raster";
         }
         const bool customSafety = requestedSafety.revision || requestedSafety.portrayal.safety_depth ||

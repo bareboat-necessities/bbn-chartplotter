@@ -41,6 +41,8 @@ struct TerrainEngineOptions {
     std::function<bool(TerrainTileId)> certificateEligible{};
     // Worker callback for a verified child/parent measurement.
     std::function<void(const HeightTile&, const TerrainSurfaceApproximation&)> recordErrorCertificate{};
+    // Local material boundaries can be finer than the elevation source.
+    std::function<int(TerrainTileId)> surfaceDetailZoom{};
 };
 
 struct TerrainFrame {
@@ -76,6 +78,7 @@ public:
     // source domains. Regional sources can contribute to ancestors below the
     // worldwide root and refine multiple descendant tiles.
     void invalidateRegions(std::span<const TerrainTileId> domains);
+    void invalidateTiles(const std::function<bool(TerrainTileId)>& affected);
 
     // Permit selection to reach finer sources through coarse ancestors.
     // Once discovered, detail continues according to the source's resolution.

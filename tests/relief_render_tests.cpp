@@ -678,6 +678,28 @@ void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
                "Overlapping buoy footprints should produce exactly one marker at close range");
     }
 
+    const chart::View closeView{{0, 0}, 2, 0, 80};
+    chart::ChartDisplay display;
+    display.layers &= ~chart::layerBit(chart::ChartLayer::contours);
+    renderer.setChartDisplay(display);
+    const auto filtered = snapshot(renderer, closeView);
+    expect(hasColor(filtered, labelColor) && renderer.presentedTerrainTile(terrain->id, terrain.get()),
+           "Filtering an individual chart layer disabled relief");
+    display.nautical = false;
+    renderer.setChartDisplay(display);
+    const auto onlyTerrain = snapshot(renderer, closeView);
+    expect(!hasColor(onlyTerrain, labelColor) && !hasColor(onlyTerrain, separateBuoyColor) &&
+               renderer.presentedTerrainTile(terrain->id, terrain.get()),
+           "Disabling the chart must hide all its annotations and retain terrain");
+    display.nautical = true;
+    renderer.setChartDisplay(display);
+    expect(snapshot(renderer, closeView).rgba == filtered.rgba,
+           "Restoring the chart must preserve the filtered portrayal and camera");
+    renderer.setChartDisplay({.layers = chart::nauticalChartLayers});
+    const auto chartOnly = snapshot(renderer, closeView);
+    expect(!renderer.presentedTerrainTile(terrain->id, terrain.get()) && hasColor(chartOnly, areaColor) &&
+               hasColor(chartOnly, labelColor), "Isolated nautical charts still used the terrain surface");
+    renderer.setChartDisplay({});
     renderer.setTerrainTiles({});
     const auto noDem = snapshot(renderer, {{0, 0}, 2, 0, 80});
     expect(hasColor(noDem, areaColor), "Nautical fills must retain their chart colors while terrain is unavailable");
@@ -3014,8 +3036,10 @@ void testExactNauticalCoverageOnTerrain(SDL_Window* window) {
     auto exploration = view;
     exploration.relief.mode = ReliefPresentation::exploration;
     const auto annotated = snapshot(renderer, exploration);
-    exploration.relief.showNautical = false;
+    renderer.setChartDisplay({.layers = layerBit(ChartLayer::relief)});
     const auto terrainOnly = snapshot(renderer, exploration);
+    expect(snapshot(renderer, view).rgba == terrainOnly.rgba,
+           "Disabling the nautical layer must also disable the opaque 3D coverage mask");
     renderer.setActiveCharts({});
     expect(annotated.rgba == terrainOnly.rgba,
            "Nautical annotations must not bring back opaque chart fills in exploration");
