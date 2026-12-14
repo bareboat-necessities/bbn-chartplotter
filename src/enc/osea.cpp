@@ -144,7 +144,7 @@ void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const Chart
             for (const auto& sector : rhythm.at("lightSector")) {
                 auto part = record;
                 if (count++) part.sourceId += "/" + std::to_string(count);
-                for (const auto key : {"lightCharacteristic", "signalPeriod"}) {
+                for (const auto key : {"lightCharacteristic", "signalPeriod", "signalGroup"}) {
                     if (rhythm.contains(key)) attribute(part.attributes, std::string("rhythmOfLight.") + key, rhythm.at(key));
                 }
                 for (const auto key : {"colour", "valueOfNominalRange"}) {

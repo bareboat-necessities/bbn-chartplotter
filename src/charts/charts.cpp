@@ -204,12 +204,12 @@ std::string cachedPackageVersion(const fs::path& path) {
 
 bool advertisedPackageVersion(const fs::path& path, const ProviderCell& source) {
     const auto installed = cachedPackageVersion(path);
-    return !installed.empty() && installed == source.packageVersion;
+    return !installed.empty() && installed == (source.osea ? source.packageId : source.packageVersion);
 }
 
 void writePackageVersion(const fs::path& path, const ProviderCell& cell) {
-    const auto handle = std::span(reinterpret_cast<const std::uint8_t*>(cell.packageVersion.data()),
-                                  cell.packageVersion.size());
+    const auto& version = cell.osea ? cell.packageId : cell.packageVersion;
+    const auto handle = std::span(reinterpret_cast<const std::uint8_t*>(version.data()), version.size());
     publishFile(path.string() + ".version", {handle});
 }
 
@@ -1366,7 +1366,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         const auto prepared = generation->bundle() / "prepared" / configuration;
         // Keep the community water token out of the ordinary ENC cache key.
         const auto selector = fingerprintSources({}, stop,
-            provider == ChartProvider::openseamap ? "osea-1-place-labels" : member);
+            provider == ChartProvider::openseamap ? "osea-1-signal-groups" : member);
         // Polygon triangulation depends on normalized geometry and the cell
         // projection, independently of the active portrayal catalogue and safety profile.
         const auto areaGeometry = generation->bundle() / "geometry" / "enc-areas-1" / (selector + ".sqlite");
@@ -1730,7 +1730,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     const bool localGenerationOnly = (cell.snapshotOnly || (!sources.refresh && !sources.refreshCachedCells)) &&
         !fs::is_regular_file(saved, archiveError);
     if (!useCachedArchive && installed && !installed->generationManifest.empty() &&
-        (cell.installedOnly() || sources.offline || !refreshFailure.empty() || localGenerationOnly)) {
+        (cell.installedOnly() || (sources.offline && !cell.osea) || !refreshFailure.empty() || localGenerationOnly)) {
         return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
     }
     std::optional<CacheLock> packageLock;

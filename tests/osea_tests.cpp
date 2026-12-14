@@ -4,6 +4,7 @@
 
 #include "charts/chart_plan.hpp"
 #include "downloader/osea_catalog.hpp"
+#include "enc/feature_model_gdal.hpp"
 #include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
 
@@ -46,9 +47,9 @@ std::string digest(const std::string& data) {
     return result;
 }
 
-// One island in unsurveyed water, one real shoreline and one scale-limited buoy.
+// An island in unsurveyed water, a real shoreline, a buoy and grouped lights.
 // Construct the actual on-disk format so this test needs no network or Python codecs.
-std::string tile() {
+std::string tile(const std::string& name = "B42") {
     const auto empty = Json::array();
     const auto fields = Json::object();
     const Json shore = {2, 500000, 500500000, 500000, 0, 0, 500000, -500000, 0, 0, -500000};
@@ -60,7 +61,15 @@ std::string tile() {
     const Json sea = {"water", 1, fields, empty, empty, empty, nullptr, false, {outer, hole}, empty, ""};
     const Json buoy = {"n42", 2, {{"scaleMinimum", 7999}, {"colour", {4}}, {"categoryOfLateralMark", 2}},
                        {{3, 4}}, empty, empty, {1250000, 501250000}, true, {{0, 1250000, 501250000}}, empty, "harbour"};
-    const Json dictionary = {"LandArea", "UnsurveyedArea", "LateralBuoy", "seamark:name", "B42"};
+    const Json rhythm = {{"lightCharacteristic", 2}, {"signalPeriod", 9}, {"signalGroup", {"3"}}};
+    auto sector = rhythm;
+    sector["lightSector"] = Json::array({Json{{"colour", {3}}}, Json{{"colour", {4}}}});
+    const Json around = {"n43", 5, {{"scaleMinimum", 7999}, {"rhythmOfLight", rhythm}},
+                         empty, empty, empty, {1260000, 501250000}, true, {{0, 1260000, 501250000}}, empty, ""};
+    const Json sectored = {"n44", 6, {{"scaleMinimum", 7999}, {"sectorCharacteristics", {sector}}},
+                           empty, empty, empty, {1270000, 501250000}, true, {{0, 1270000, 501250000}}, empty, ""};
+    const Json dictionary = {"LandArea", "UnsurveyedArea", "LateralBuoy", "seamark:name", name,
+                             "LightAllAround", "LightSectored"};
     std::string header = "OSEA", frames;
     const auto put = [&](std::uint32_t value, unsigned width = 4) {
         for (unsigned i = 0; i < width; ++i) header += static_cast<char>(value >> (8 * i));
@@ -72,7 +81,7 @@ std::string tile() {
     put(6);
     for (unsigned i = 0; i < 6; ++i) {
         const bool thematic = i == 5;
-        const auto rows = thematic ? Json::array({buoy}) : Json::array({land, sea});
+        const auto rows = thematic ? Json::array({buoy, around, sectored}) : Json::array({land, sea});
         const auto raw = Json::to_cbor(Json::array({dictionary, rows}));
         std::string frame(ZSTD_compressBound(raw.size()), 0);
         const auto size = ZSTD_compress(frame.data(), frame.size(), raw.data(), raw.size(), 1);
@@ -120,14 +129,15 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
 
 void run(const fs::path& cache) {
     const auto data = tile();
-    const auto pack = "gap" + data;
+    const auto prior = tile("B41");
+    const auto pack = prior + data;
     const auto name = digest(pack) + ".pack";
     const auto path = cache / name;
     const auto index = cache / "catalog.json";
     const auto output = cache / "0_500000000.osea";
     const Json asset = {{"bytes", pack.size()}, {"sha256", digest(pack)},
-                        {"url", std::string(oseaRelease) + name}, {"unused", {{0, 3}}}};
-    const Json entry = {{"id", output.filename().string()}, {"pack", name}, {"offset", 3},
+                        {"url", std::string(oseaRelease) + name}, {"unused", {{0, prior.size()}}}};
+    const Json entry = {{"id", output.filename().string()}, {"pack", name}, {"offset", prior.size()},
                         {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
                         {"display", {-.1, 50, .25, 50.25}}};
     Json catalog = {{"format", 1}, {"schema", 1}, {"extensions", 1}, {"grid", .25},
@@ -137,9 +147,19 @@ void run(const fs::path& cache) {
     const auto cells = readOseaCatalogue(index, {});
     require(cells.size() == 1 && cells.front().id() == "openseamap:0_500000000", "Tile identity lost");
     const auto& cell = cells.front();
+    auto earlier = catalog;
+    earlier["assets"][name]["unused"] = {{prior.size(), data.size()}};
+    earlier["tiles"][0]["offset"] = 0;
+    earlier["tiles"][0]["length"] = prior.size();
+    earlier["tiles"][0]["sha256"] = digest(prior);
+    std::ofstream(index) << earlier;
+    const auto previous = readOseaCatalogue(index, {}).at(0);
+    require(providerPackagePath(cache, previous) == providerPackagePath(cache, cell) &&
+            previous.packageVersion != cell.packageVersion, "A different slice reused the installed tile revision");
+    std::ofstream(index) << catalog;
     validateOseaPack(path, cell, {});
     extractOseaTile(path, cell, output, {});
-    unsigned count = 0;
+    unsigned count = 0, aroundCount = 0, sectorCount = 0;
     const auto info = readOseaRecords(output, [&](const ChartFeature& row) {
         ++count;
         if (row.type == "DataCoverage") require(row.sourceType == "osea:DataCoverage", "Lost community origin");
@@ -152,11 +172,20 @@ void run(const fs::path& cache) {
             require(row.scaleMinimum == 7999 && featureAttribute(row.sourceAttributes, "osea:anchor") &&
                     featureAttribute(row.attributes, "marksNavigationalSystemOf") &&
                     featureAttribute(row.sourceAttributes, "seamark:name"), "Lost mark metadata");
+        } else if (row.type == "LightAllAround" || row.type == "LightSectored") {
+            if (row.type == "LightSectored") ++sectorCount;
+            else ++aroundCount;
+            const auto* group = featureAttribute(row.attributes, "rhythmOfLight.signalGroup");
+            const auto legacy = makePortrayalRecord(row, EncStandard::s101);
+            require(group && attributeText(*group) == "3" &&
+                    std::string_view(legacy->GetFieldAsString("SIGGRP")) == "3" &&
+                    legacy->GetFieldAsDouble("SIGPER") == 9, "Lost light group or period during portrayal");
         } else if (row.type == "Coastline") {
             require(row.sourceType == "osea:boundary", "Synthetic coastline");
         } else require(row.type == "LandArea", "Unexpected record");
     }, {});
-    require(count == 5 && info.cell == cell.cell && info.depthUnits.empty(), "Unexpected surface or depth metadata");
+    require(count == 8 && aroundCount == 1 && sectorCount == 2 &&
+            info.cell == cell.cell && info.depthUnits.empty(), "Unexpected light, surface or depth metadata");
     selection(cache, cell);
     ProviderCatalogue neighbours;
     const ChartViewport view{{-.18, 50.1, -.15, 50.12}, 5};

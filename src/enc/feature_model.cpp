@@ -731,6 +731,19 @@ std::vector<FeatureAttribute> nativeLegacyFields(const ChartFeature& feature, in
     if (feature.type == "MooringBuoy") fields.push_back({"CATMOR", std::int64_t{7}});
     for (const auto& field : feature.attributes) {
         if (field.code == "scaleMinimum") continue;
+        if (field.code == "rhythmOfLight.signalGroup") {
+            // SIGGRP is a scalar string. OGR string-list formatting would
+            // turn a three-flash group into "(1:3)" in the portrayal rule.
+            const auto* groups = std::get_if<std::vector<std::string>>(&field.value());
+            if (groups && groups->size() > 1) {
+                std::string ordered;
+                for (const auto& group : *groups) ordered += '(' + group + ')';
+                fields.emplace_back("SIGGRP", std::move(ordered));
+            } else {
+                fields.emplace_back("SIGGRP", attributeText(field.value()));
+            }
+            continue;
+        }
         const auto* mapped = s101Attribute(field.code);
         const auto alias = std::ranges::find(additionalAliases, std::string_view(field.code), &FieldAlias::second);
         if (mapped || alias != std::end(additionalAliases)) {

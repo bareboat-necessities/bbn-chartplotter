@@ -72,7 +72,9 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
         if (asset.at("sha256") != cell.packageId || asset.at("url") != cell.packageUrl) {
             throw std::runtime_error("Invalid OpenSeaMap pack identity");
         }
-        cell.packageVersion = cell.packageId;
+        // The pack is shared by multiple cells and may retain older slices
+        // of this same cell. Only the selected bytes identify the revision.
+        cell.packageVersion = tile.sha256;
         cell.coverage.push_back(bounds(tile.bounds));
         cell.compilationScale = oseaPortrayalScale;
         cell.osea = std::make_shared<OseaSlice>(tile.offset, tile.length, std::move(tile.sha256), bounds(tile.display));
