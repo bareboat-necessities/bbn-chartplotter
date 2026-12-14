@@ -31,6 +31,16 @@ inline constexpr double chartSymbolMarginPixels = 96.0;
     return mode == ReliefPresentation::standard || mode == ReliefPresentation::shaded;
 }
 
+// Resolve the camera and layer switches identically for acquisition and
+// rendering. Hiding the chart also removes its opaque 3D coverage mask.
+[[nodiscard]] constexpr View presentationView(View view, const ChartDisplay& display) {
+    if (!display.shows(ChartLayer::relief)) view.relief.mode = ReliefPresentation::standard;
+    else if ((view.relief.mode == ReliefPresentation::nautical3d && !display.shows(ChartLayer::areas)) ||
+             (view.relief.mode == ReliefPresentation::shaded && !display.showsNautical()))
+        view.relief.mode = ReliefPresentation::exploration;
+    return view;
+}
+
 [[nodiscard]] constexpr bool protectsNauticalCoverage(View view) {
     // Only the explicit nautical 3D presentation reserves depth for opaque
     // ENC areas. Automatic tilt and exploration draw chart annotations over

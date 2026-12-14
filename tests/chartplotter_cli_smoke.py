@@ -227,6 +227,13 @@ def run_suite(args, work):
         "--snapshot", relief, expect="Presented 2 frame(s)", headless=False,
         extra_env={"BBN_TERRAIN_TRACE": str(terrain_trace), "BBN_TERRAIN_FRAME_CAPTURE": str(terrain_frames)})
     png(relief)
+    cli("isolated terrain", *relief_view, "--layer", "relief",
+        expect="Relief draft first frame after", headless=False)
+    nautical = cli("isolated nautical chart", *cache, *offline, cell, "--layer", "nautical",
+                   "--size", "320x200", "--frames", "2", "--profile", "--tilt", "72",
+                   expect="Presented 2 frame(s)", headless=False)
+    if "Relief draft first frame" in nautical:
+        raise AssertionError("Nautical isolation left terrain enabled")
     trace = json.loads(terrain_trace.read_text(encoding="utf-8"))
     stage_names = {event["name"] for event in trace["traceEvents"]}
     expected_stages = {"terrain_presentation_started", "first_coarse_terrain_frame", "first_settled_terrain_frame",

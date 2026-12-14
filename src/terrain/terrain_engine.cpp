@@ -277,12 +277,15 @@ public:
 
     void invalidateRegions(std::span<const TerrainTileId> domains) {
         if (domains.empty()) return;
-        const auto affected = [&](TerrainTileId id) {
+        invalidateTiles([&](TerrainTileId id) {
             if (id == rootTile) return false;
             return std::ranges::any_of(domains, [id](const auto domain) {
                 return validTerrainTileId(domain) && (tileContains(id, domain) || tileContains(domain, id));
             });
-        };
+        });
+    }
+
+    void invalidateTiles(const std::function<bool(TerrainTileId)>& affected) {
         const auto generation = ++generationSequence_;
         for (const auto& [id, tile] : resident_) {
             if (affected(id)) tileGenerations_.insert_or_assign(id, generation);
@@ -523,7 +526,8 @@ private:
             for (int quadrant = 0; quadrant < 4; ++quadrant) {
                 const auto id = child(next.id, quadrant);
                 // Known sources can normalize independently of their ancestors.
-                if (capped && !detailPaths_.contains(id) && !transitionPaths.contains(id)) continue;
+                if (capped && !detailPaths_.contains(id) && !transitionPaths.contains(id) &&
+                    (!options_.surfaceDetailZoom || id.zoom > options_.surfaceDetailZoom(id))) continue;
                 const auto childBounds = terrainTileBounds(id);
                 if (!intersectsView(childBounds, footprint)) continue;
                 const auto distance = terrainLodDistance(camera, childBounds);
@@ -546,9 +550,13 @@ private:
         const auto coarse = options_.projectedErrorPixels > 0 && id.zoom ? resident_.find(parent(id)) : resident_.end();
         auto measureAgainst = coarse != resident_.end() && coarse->second.generation == generation(coarse->first) ?
             coarse->second.tile : nullptr;
+        // Only persist error bounds for unmodified world data. The worker
+        // may see a different chart set after a later canvas update.
+        const bool localSurface = options_.surfaceDetailZoom &&
+            (options_.surfaceDetailZoom(id) || (id.zoom && options_.surfaceDetailZoom(parent(id))));
         auto run = [id, stamp = generation(id), token, queued = terrain_trace::now(), load = options_.load, wake = options_.wake,
                     resources = options_.resources, active = std::make_shared<ActiveJob>(work_),
-                    measureAgainst = std::move(measureAgainst), recordCertificate = options_.recordErrorCertificate] {
+                    measureAgainst = std::move(measureAgainst), recordCertificate = localSurface ? nullptr : options_.recordErrorCertificate] {
             terrain_trace::duration("worker_queue_wait", queued, id);
             const terrain_trace::Scope worker("tile_worker", id);
             Completion result{id, stamp, LoadStatus::missing, {}, {}, {}};
@@ -742,6 +750,9 @@ TerrainFrame TerrainEngine::frame(View view, Point logicalSize, bool enabled, bo
 
 void TerrainEngine::invalidate() { impl_->invalidate(); }
 
+void TerrainEngine::invalidateTiles(const std::function<bool(TerrainTileId)>& affected) {
+    impl_->invalidateTiles(affected);
+}
 void TerrainEngine::invalidateRegions(std::span<const TerrainTileId> domains) { impl_->invalidateRegions(domains); }
 
 void TerrainEngine::setDetailDomains(std::span<const TerrainTileId> domains) { impl_->setDetailDomains(domains); }

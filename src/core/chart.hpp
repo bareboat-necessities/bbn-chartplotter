@@ -8,6 +8,7 @@
 #include "core/scale_visibility.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -265,6 +266,10 @@ struct SymbolAtlas {
     std::string layout{};
     // Texture origins for point symbols whose spacing depends on view scale.
     std::vector<DetailSymbol> detailSymbols{};
+    // Semantic background fills, indexed by the immutable catalogue token.
+    // Never infer a shoreline from the RGB of a display palette.
+    enum class Surface : std::uint8_t { unknown, land, water, drying };
+    std::array<Surface, paletteTokenCount> surfaces{};
 };
 
 struct EncSource {
@@ -354,7 +359,6 @@ struct ReliefStyle {
     float lodErrorPixels{6.0F};
     bool showLand{true};
     bool showWater{true};
-    bool showNautical{true};
     bool showLabels{true};
 
     bool operator==(const ReliefStyle&) const = default;

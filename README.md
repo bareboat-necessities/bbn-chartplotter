@@ -186,7 +186,7 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | `F11` | Toggle fullscreen |
 | `Esc` | Dismiss the Layers panel or exit the viewer |
 
-Press **Shift+L** to see which vector chart and basemap layers are enabled. Click or tap a row to change its check box, or use the arrow keys and **Space**. Choose **Apply** to update the chart, **Show all** then **Apply** to restore all layers, or **Esc** to discard pending selections. The chart shows a **Layers hidden** notice while a filter is active. Hiding a vector layer other than soundings also pauses raster charts and terrain so you can inspect the selected vector layers.
+Press **Shift+L** to see the nautical chart, 3D relief and basemap layers. Click or tap a row to change its check box, or use the arrow keys and **Space**. Choose **Apply** to update the chart, **Show all** then **Apply** to restore all layers, or **Esc** to discard pending selections. The chart shows a **Layers hidden** notice while a filter is active. The **Nautical charts** switch hides chart fills, contours, labels, symbols, soundings and raster charts together. Turn it back on to restore your individual chart selections. The **3D relief** switch controls the terrain independently. Filtering individual vector layers other than soundings pauses raster charts because they are precomposed images.
 
 Click or tap a displayed ENC object to highlight it immediately. Tab or another tap cycles overlapping objects, and Delete clears the selection. The viewer retrieves the exact displayed record on the shared worker pool and reports its edition, update, attributes, and metadata at the selection position. A sounding reports the stored point and original depth when its plotted anchor identifies one record coordinate, including when portrayal suppresses the depth. The viewer loads the first association page after initial inspection. Press A or tap More at the end of the touch details panel to advance. Supporting documents are read from the selected immutable generation on the worker, within each page's 8-document and 64 KiB limits. Center-cursor tracking requests only the feature label until you ask for details. `--pick-tolerance` sets the tolerance in logical pixels. Use `chart-query` for analysis independent of the chart view.
 
@@ -440,7 +440,16 @@ The default read limit is eight references and 64 KiB of decoded text per object
 
 ## Shaded terrain and sea floor
 
-The Debian package includes a 1.84 MB GEBCO 2026 draft. For harbor relief, press **W** to tilt past 60° or use **Shift+L** and choose **3D terrain exploration**. Both show terrain beneath chart overlays. Choose **3D with chart fills** to preserve opaque chart colors within ENC coverage, or **2D shaded relief** for a planar view. Terrain also works with an empty chart cache.
+The Debian package includes a 1.84 MB GEBCO 2026 draft. For harbor relief, press **W** to tilt past 60° or use **Shift+L** and choose **3D terrain exploration**. Both show terrain beneath chart overlays. Choose **3D with chart fills** to preserve opaque chart colors within ENC coverage, or **2D shaded relief** for a planar view. Terrain also works with an empty chart cache. To compare the same area, run either of these commands with cached charts and elevation data.
+
+```sh
+chartplotter --offline --area=-73.789,42.603,-73.72,42.67 --tilt 72 --layer relief
+chartplotter --offline --area=-73.789,42.603,-73.72,42.67 --tilt 72 --layer nautical
+```
+
+To hide nautical overlays while keeping your basemap and terrain settings, use `--relief-nautical off`. This applies in every presentation mode.
+
+For a top-down shaded view or a tilted chart with opaque fills, use the following commands.
 
 ```sh
 chartplotter --offline --view=-158.7,18.7,-154.3,22.3 --relief-mode shaded
@@ -529,13 +538,13 @@ chartplotter --area=-74.07,40.55,-73.99,40.62 --rotation 340 --tilt 76
 
 ![New York Harbor at 76 degrees in automatic mode, with chart contours, buoys and labels over the seabed](docs/terrain-views/new-york-automatic.png)
 
-The automatic view above uses cached NOAA Northeast relief and seven ENC cells at 1200 × 800. The four [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) views below use **3D terrain exploration** with the normal zoom-dependent exaggeration. The examples turn off optional nautical overlays to make the slopes easier to see. Geographic labels and mandatory symbols remain visible. Use the nautical chart for navigation.
+The automatic view above uses cached NOAA Northeast relief and 19 ENC cells at 1200 × 800. The five views below isolate **3D relief** with the normal zoom-dependent exaggeration. This hides the entire nautical chart, including mandatory symbols and geographic labels. Turn **Nautical charts** back on for chart information.
 
 To reproduce New York Harbor, run the following command. For the other views, replace the last line with the area, rotation and tilt below each image.
 
 ```sh
 chartplotter --portrayal native --size 1200x800 --prefetch-nm 0 \
-  --relief-mode exploration --relief-nautical off \
+  --layer relief \
   --relief-providers noaa-crm --relief-lod-error 1 \
   --area=-74.07,40.55,-73.99,40.62 --rotation 340 --tilt 76
 ```
@@ -566,6 +575,17 @@ The ridges of Mount Desert Island above the Porcupine Islands in Frenchman Bay. 
 
 The Hudson River between Storm King, West Point and Breakneck Ridge. `--area=-74.02,41.36,-73.92,41.44 --rotation 0 --tilt 72`
 
+#### Hudson River at Albany
+
+The three frames use the same camera at the Port of Albany. Use `--area=-73.789,42.603,-73.72,42.67 --rotation 0 --tilt 72` and the layer setting below.
+
+| Nautical chart only | Chart over terrain | Relief only |
+| --- | --- | --- |
+| ![Charted Hudson River at Albany](docs/terrain-views/albany-nautical.png) | ![Channel features over the Hudson River terrain](docs/terrain-views/albany-automatic.png) | ![Hudson River relief without nautical overlays](docs/terrain-views/relief/albany.png) |
+| `--layer nautical` | `--layer all` | `--layer relief` |
+
+An inland river can sit above sea level. Where a loaded vector chart identifies water, the terrain uses that boundary even with the nautical layer hidden. It keeps the original elevation values. The river outline depends on the available chart coverage and terrain grid spacing. The color does not indicate a measured depth.
+
 ## Chart portrayal
 
 By default, the chartplotter downloads NOAA ENC cells, prepares their vector geometry locally, and draws it with Vulkan. Local S-57 imports use the same renderer. `--offline` opens downloaded cells and prepared charts from the cache.
@@ -594,7 +614,7 @@ It downloads the catalogue if needed, compiles its rules and builds the symbol a
 | `--sounding-density PERCENT` | Adjust the selection density of original vector soundings. Range 25–200, default 100. |
 | `--soundings on\|off` | Show depth soundings. Defaults to on. |
 | `--sounding-units meters\|feet\|fathoms` | Set the units for vector chart depth labels. Press `U` to cycle units while the chart is open. Safety thresholds remain in metres. |
-| `--layer NAME` | Start with one vector chart or basemap layer, or use `all`. Run `chartplotter --help` for layer names. |
+| `--layer NAME` | Use `relief` for terrain alone, `nautical` for charts alone, `all` for every layer, or select an individual layer listed by `chartplotter --help`. |
 | `--boundaries symbolized\|plain` | Select the area boundary style. |
 | `--safety-depth M` and `--safety-contour M` | Set the sounding and contour thresholds. |
 | `--shallow-contour M`, `--deep-contour M` and `--depth-shades 2\|4` | Set the depth shading. |

@@ -81,9 +81,21 @@ std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas) {
             identifiers.push_back({symbol->second.u0, symbol->second.v0, detail});
         }
     }
-    return std::make_shared<const SymbolAtlas>(SymbolAtlas{
+    SymbolAtlas result{
         std::move(atlas.image.rgba), atlas.image.width, atlas.image.height, atlas.colors.color("NODTA"),
-        paletteTokenColors(atlas.colors), atlas.layout_digest, std::move(identifiers)});
+        paletteTokenColors(atlas.colors), atlas.layout_digest, std::move(identifiers)};
+    if (atlas.prepared) {
+        const auto tokens = PaletteColors::tokens(atlas.prepared->stylesheets.at(std::string(palette_name(ChartPalette::day))));
+        using Surface = SymbolAtlas::Surface;
+        for (const auto* name : {"LANDA", "LANDF", "DEPIT", "DEPVS", "DEPMS", "DEPMD", "DEPDW"}) {
+            if (const auto token = tokens.color(name)) {
+                const std::string_view key(name);
+                result.surfaces[(token >> 16) & 255U] = key.starts_with("LAN") ? Surface::land :
+                    key == "DEPIT" ? Surface::drying : Surface::water;
+            }
+        }
+    }
+    return std::make_shared<const SymbolAtlas>(std::move(result));
 }
 
 class Tiles {
@@ -493,8 +505,8 @@ struct CatalogueCompiler::Impl {
             if (name.starts_with("BOY")) buoyBodies.emplace(symbol.u0, symbol.v0);
             if (name.starts_with("TOPMAR")) topmarks.emplace(symbol.u0, symbol.v0);
         }
-        for (const auto* name : {"LANDA", "LANDF", "DEPIT", "DEPVS", "DEPMS", "DEPMD", "DEPDW"}) {
-            if (const auto fill = engine.colors.color(name)) reliefFills.insert(fill);
+        for (unsigned i = 0; i < pixels->surfaces.size(); ++i) {
+            if (pixels->surfaces[i] != SymbolAtlas::Surface::unknown) reliefFills.insert(paletteToken(i));
         }
     }
 

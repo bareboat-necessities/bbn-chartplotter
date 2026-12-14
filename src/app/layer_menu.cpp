@@ -466,7 +466,7 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
         const bool suppressesComposites = std::ranges::any_of(entries, [&](const LayerMenuEntry& entry) {
             return entry.suppressesCompositesWhenHidden && !model_.visible(&entry - entries.data());
         });
-        const auto message = suppressesComposites ? "Filtering disables raster charts and 3D relief" :
+        const auto message = suppressesComposites ? "Filtering disables composite chart images" :
             "Changes take effect with Apply";
         label({headingX, layout.panel.south + 34 * scaling}, message, headingWidth, 13, true);
         for (auto index = layout.first; index < std::min(layout.first + layout.rows, count); ++index) {

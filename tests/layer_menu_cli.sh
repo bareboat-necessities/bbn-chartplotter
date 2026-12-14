@@ -52,7 +52,7 @@ open_menu() {
     wait_for_menu
 }
 
-"$plotter" --offline --basemap-only --no-basemap --no-relief --view=-10,40,10,55 \
+"$plotter" --offline --basemap-only --no-basemap --view=-10,40,10,55 \
     --touch-crosshair --size 800x600 --cache-dir "$work/cache" > "$work/plotter.log" 2>&1 &
 plotter_pid=$!
 window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
@@ -65,11 +65,12 @@ xdotool key --delay 150 space Escape
 wait_for 'the unchanged view after cancel' title_equals "$normal_title"
 
 open_menu
-# At 800x600 the first row controls depth areas and Apply is in the footer.
-xdotool mousemove --window "$window" 622 72 click 1
+# At 800x600 the first page has twelve rows and a pager. The chart and
+# relief master switches precede Chart areas. Apply is below the pager.
+xdotool mousemove --window "$window" 622 144 click 1
 sleep 0.15
-xdotool mousemove --window "$window" 734 433 click 1
-wait_for 'the applied layer filter' title_contains ' | Layers contours,'
+xdotool mousemove --window "$window" 734 533 click 1
+wait_for 'the applied layer filter' title_contains ' | Layers relief, contours,'
 filtered_title=$(xdotool getwindowname "$window")
 
 # Rotation acknowledges that the viewer processed the previous key even when
@@ -88,6 +89,18 @@ wait_for_menu
 xdotool key --delay 150 End shift+Tab shift+Tab Return End Return
 wait_for 'all layers restored' title_equals "$normal_title"
 
+# Each top-level switch is independent. The first operation hides nautical
+# content, the next hides terrain, then only the chart comes back.
+open_menu
+xdotool key --delay 100 Home space End Return
+wait_for 'terrain without nautical charts' title_contains ' | Layers relief, coastline,'
+open_menu
+xdotool key --delay 100 Home Down space End Return
+wait_for 'both layers hidden' title_contains ' | Layers coastline,'
+open_menu
+xdotool key --delay 100 Home space End Return
+wait_for 'nautical charts without terrain' title_contains ' | Layers areas, contours,'
+
 xdotool key Escape
 deadline=$((SECONDS + 10))
 while kill -0 "$plotter_pid" 2>/dev/null; do
@@ -103,4 +116,4 @@ plotter_pid=
 if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work/plotter.log"; then
     exit 1
 fi
-printf '%s\n' 'Layer menu mouse controls, keyboard cancel and restore, and removed number shortcuts passed.'
+printf '%s\n' 'Layer menu mouse controls, keyboard cancel and restore, independent chart and terrain switches, and removed number shortcuts passed.'

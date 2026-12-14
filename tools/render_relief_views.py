@@ -12,15 +12,15 @@ import re
 import shlex
 import subprocess
 
-from PIL import Image, PngImagePlugin
+from PIL import Image, ImageChops, PngImagePlugin
 
 from render_world_relief import LIGHT, PROBE_LIGHT, check_shading
 
 
 SIZE = (1200, 800)
-# The published close-ups use fine terrain and local ENC labels. Also check
+# The published close-ups isolate fine terrain without chart overlays. Also check
 # ordinary tilt with the viewer's default providers, grid and chart overlays.
-RELIEF_ARGS = ("--relief-mode", "exploration", "--relief-nautical", "off",
+RELIEF_ARGS = ("--layer", "relief",
                "--relief-providers", "noaa-crm", "--relief-lod-error", "1",
                "--prefetch-nm", "0")
 
@@ -54,6 +54,9 @@ VIEWS = (
     View("hudson-highlands", "Hudson Highlands",
          "The Hudson River between Storm King, West Point and Breakneck Ridge.",
          (-74.02, 41.36, -73.92, 41.44), 0, 72),
+    View("albany", "Hudson River at Albany",
+         "The inland river channel through the Port of Albany.",
+         (-73.789, 42.603, -73.72, 42.67), 0, 72),
 )
 
 
@@ -91,7 +94,7 @@ def snapshot(view, viewer, output, probe=False, *, automatic=False):
     command = [*viewer, "--portrayal", "native", "--size", f"{SIZE[0]}x{SIZE[1]}",
                "--snapshot", raw, "--profile", *settings, *view.arguments(),
                "--relief-light-azimuth", str(PROBE_LIGHT if probe else LIGHT)]
-    if probe or automatic:
+    if probe or not automatic:
         command.append("--offline")
     log = run(command, log_path)
     cells = re.search(r"^Ready with (\d+) ENC cell\(s\)", log, flags=re.MULTILINE)
@@ -103,6 +106,20 @@ def snapshot(view, viewer, output, probe=False, *, automatic=False):
         if f"Relief {stage} first frame after" not in log:
             raise RuntimeError(f"{view.title} missed terrain stage '{stage}' in {log_path}")
     image = check_png(raw)
+    if view.name == "albany":
+        # Sample two parts of the channel, including the neighbouring cell
+        # beyond the southern edge of the fitted area. In the day palette
+        # both terrain modes have blue-green water and warmer land.
+        for region in ((380, 200, 960, 600), (335, 690, 780, 800)):
+            pixels = image.crop(region)
+            red, green, blue = pixels.split()
+            blue_mask = ImageChops.subtract(blue, red).point(lambda value: 255 if value > 10 else 0)
+            green_mask = ImageChops.subtract(green, red).point(lambda value: 255 if value > 5 else 0)
+            water = ImageChops.darker(blue_mask, green_mask).histogram()[255]
+            if water < 0.03 * pixels.width * pixels.height:
+                raise RuntimeError(f"Hudson channel is missing within {region} in {log_path}")
+    if not automatic and not re.search(r"\bannotation_rendered=0\b", log):
+        raise RuntimeError(f"Chart annotations leaked into isolated relief in {log_path}")
     raw.unlink()
     return image, int(cells.group(1)), log
 
@@ -110,13 +127,14 @@ def snapshot(view, viewer, output, probe=False, *, automatic=False):
 def capture(view, viewer, output):
     print(f"Capturing {view.title}", flush=True)
     image_path = output / "relief" / f"{view.name}.png"
+    # Warm the regional and nautical caches through the usual viewer path.
+    automatic, auto_cells, _ = snapshot(view, viewer, output, automatic=True)
     image, cells, log = snapshot(view, viewer, output)
     probe, probe_cells, _ = snapshot(view, viewer, output, probe=True)
     if cells != probe_cells:
         raise RuntimeError(f"{view.title} ENC coverage changed between lighting checks")
     fraction = check_shading(view.title, image, probe, min_delta=5)
     print(f"{view.title} shading check changed {fraction:.2%} of pixels", flush=True)
-    automatic, auto_cells, _ = snapshot(view, viewer, output, automatic=True)
     opposite, opposite_cells, _ = snapshot(view, viewer, output, probe=True, automatic=True)
     if cells != auto_cells or cells != opposite_cells:
         raise RuntimeError(f"{view.title} automatic tilt changed ENC coverage")
@@ -158,7 +176,7 @@ def write_report(output, viewer, revision, views):
                        f"{view['automatic_shaded_fraction']:.1%} in automatic tilt{note}")
     (output / "summary.md").write_text(
         "## 3D shaded relief views\n\n"
-        "Each view uses NOAA Northeast coastal relief and local ENC labels in Terrain exploration. "
+        "Each view isolates NOAA Northeast coastal relief with the nautical layer hidden. "
         "Offline checks measure how many pixels change when the light reverses, including automatic tilt with overlays.\n\n" + "\n".join(entries) + "\n",
         encoding="utf-8",
     )

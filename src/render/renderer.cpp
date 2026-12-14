@@ -1192,13 +1192,11 @@ public:
 
 private:
     [[nodiscard]] bool showsWorldOverview(View view, int width, int height) const {
-        return !display_.inspecting() && usesWorldOverview(
+        return (!display_.inspecting() || !display_.showsNautical()) && usesWorldOverview(
             view, {static_cast<double>(width), static_cast<double>(height)});
     }
     [[nodiscard]] bool showsRelief(View view, int width, int height) const {
-        auto reliefDisplay = display_;
-        reliefDisplay.layers |= layerBit(ChartLayer::coverage);
-        return !reliefDisplay.inspecting() && usesRelief(view) &&
+        return display_.shows(ChartLayer::relief) && usesRelief(view) &&
             (!showsWorldOverview(view, width, height) || !wantedTerrain_.empty());
     }
     void createInstance();
@@ -1233,7 +1231,7 @@ private:
                                                           VkMemoryPropertyFlags flags) const;
     void selectTiles(View view, int width, int height);
     void selectChartAnnotations(const ViewFootprint& footprint, ViewBasis basis, Bounds screen, bool relief,
-                                bool world, bool showNautical, bool showLabels);
+                                bool world, bool showLabels);
     [[nodiscard]] bool coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const;
     void inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause,
                            double scaleLimit = 0);
@@ -3813,7 +3811,7 @@ void Renderer::Impl::inspectAnnotation(const Chart& chart, LayoutKind kind, Boun
 }
 
 void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, ViewBasis basis, Bounds screen,
-                                             bool relief, bool world, bool showNautical, bool showLabels) {
+                                             bool relief, bool world, bool showLabels) {
     const auto start = Clock::now();
     const auto view = footprint.view();
     const double groundMpp = groundMetresPerPixel(view);
@@ -3940,7 +3938,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         auto feature = range.visibility;
         const bool geographical = feature.category == VisibilityClass::geographic ||
                                   feature.category == VisibilityClass::majorGeographic;
-        if (!feature.mandatory && (geographical ? !showLabels : !showNautical)) return;
+        if (!feature.mandatory && geographical && !showLabels) return;
         // The catalogue emits unit-specific digits on the symbols layer.
         // Keep the hazard body and its depth readout as separate footprints.
         const bool hazardDepth = settings.mode != DeclutterMode::full && feature.feature != 0 &&
@@ -4041,9 +4039,9 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
 
     // Avoid uploading hidden coverage and area meshes at the expense of
     // terrain. Keep the chart for startup, disabled surfaces and transparency.
-    const bool showFills = showNautical && (protectsNauticalCoverage(view) || depthFormat_ == VK_FORMAT_UNDEFINED ||
+    const bool showFills = protectsNauticalCoverage(view) || depthFormat_ == VK_FORMAT_UNDEFINED ||
         wantedTerrain_.empty() || visibleTerrain_.empty() || view.relief.opacity < 1.0F ||
-        !view.relief.showLand || !view.relief.showWater);
+        !view.relief.showLand || !view.relief.showWater;
 
     // Areas and lines stay in chart paint order. Only annotated ranges are
     // reordered for collision arbitration, then emitted in their original order.
@@ -4051,7 +4049,8 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         const auto makeDraw = [&](std::uint32_t first, std::uint32_t count) {
             return VisibleTile{&tile, shift, first, count, {}, {}, chartIndex};
         };
-        if (relief && showFills && tile.layer == ChartLayer::coverage) {
+        if (relief && showFills && tile.layer == ChartLayer::coverage &&
+            (protectsNauticalCoverage(view) || display_.shows(ChartLayer::coverage))) {
             // M_COVR/DataCoverage already subtracts the chart's no-data
             // rings. Keep its geometry even if the coverage layer is hidden.
             visible_.push_back(makeDraw(0, static_cast<std::uint32_t>(tile.vertices.size())));
@@ -4093,7 +4092,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                 if (range.kind == ReliefKind::area) visible_.push_back(makeDraw(range.firstVertex, range.vertexCount));
             }
         }
-        if (tile.layer == ChartLayer::contours && showNautical) {
+        if (tile.layer == ChartLayer::contours) {
             // Explicit chart contours, including derived ENC safety contours,
             // stay in the nautical overlay even when the relief supplies the fill.
             const VisibilityMetadata feature{.category = VisibilityClass::routing};
@@ -4114,7 +4113,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                 return tag.kind == ReliefKind::geographicLabel ||
                     (tag.kind == ReliefKind::buoy && groundMpp <= reliefBuoyGroundLimit);
             };
-            if (range.visibility.mandatory || (tile.layer == ChartLayer::contours && showNautical)) {
+            if (range.visibility.mandatory || tile.layer == ChartLayer::contours) {
                 collect(range, makeDraw(range.firstVertex, range.vertexCount));
                 continue;
             }
@@ -4431,6 +4430,13 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
         });
     }
     coastlineTileCount_ = visible_.size();
+    if (!display_.showsNautical()) {
+        // Skip the entire portrayal, including mandatory annotations and
+        // geographic names. This also keeps hidden features out of picking.
+        reliefAreaCount_ = coastlineTileCount_;
+        visibilityProbe_.reset();
+        return;
+    }
     for (const auto* chart : active_) {
         visibilityReport_.dateFeatures += chart->chart->rejected.date;
         visibilityReport_.categoryFeatures += chart->chart->rejected.category;
@@ -4439,7 +4445,6 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
     const bool terrainView = showsRelief(view, width, height);
     selectChartAnnotations(footprint, viewBasis(view), screen, terrainView && !shadesChart(view),
                            showsWorldOverview(view, width, height) && display_.visibility.mode != DeclutterMode::full,
-                           view.relief.mode != ReliefPresentation::exploration || view.relief.showNautical,
                            !terrainView || view.relief.showLabels);
     visibilityProbe_.reset();
 }
@@ -5583,6 +5588,7 @@ void Renderer::Impl::printProfile(double idleTime) {
 }
 
 bool Renderer::Impl::draw(View view) {
+    view = presentationView(view, display_);
     const terrain_trace::Scope frameScope("renderer_frame");
     const auto start = Clock::now();
     if (!std::isfinite(view.center.x) || !std::isfinite(view.center.y) ||

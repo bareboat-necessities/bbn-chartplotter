@@ -8,6 +8,7 @@
 #include "relief/relief_loader.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
+#include "terrain/chart_surface.hpp"
 #include "terrain/regional_terrain.hpp"
 #include "terrain/regional_terrain_store.hpp"
 #include "util/gdal_registration.hpp"
@@ -823,10 +824,74 @@ void copernicusRefinesLandIndependently(const FixtureDirectory& fixture) {
            "Land refinement depended on a GEBCO crop or absence of chart coverage");
 }
 
+void testInlandWater() {
+    auto base = std::make_shared<HeightTile>();
+    base->id = fixtureTile(-73.756, 42.64);
+    base->elevations.fill(14);
+    base->classification.fill(TerrainSurface::land);
+    base->classification[HeightTile::sampleIndex(15, 10)] = TerrainSurface::drying;
+    base->elevations[HeightTile::sampleIndex(16, 10)] = HeightTile::noData;
+    const auto original = *base;
+    auto atlas = std::make_shared<SymbolAtlas>();
+    atlas->surfaces[8] = SymbolAtlas::Surface::water;
+    atlas->surfaces[9] = SymbolAtlas::Surface::land;
+    atlas->surfaces[10] = SymbolAtlas::Surface::drying;
+    const auto bounds = terrainTileBounds(base->id);
+    const auto step = static_cast<float>((bounds.east - bounds.west) / HeightTile::intervals);
+    const auto rectangle = [&](int token, int left, int top, int right, int bottom) {
+        auto cell = std::make_shared<Chart>();
+        cell->atlas = atlas;
+        auto& batch = cell->tiles.emplace_back();
+        batch.origin = {bounds.west, bounds.north};
+        for (const auto [x, y] : std::array{Point{0, 0}, Point{1, 0}, Point{0, 1},
+                                            Point{1, 1}, Point{1, 0}, Point{0, 1}}) {
+            const auto dx = static_cast<float>(left + x * (right - left)) * step;
+            const auto dy = -static_cast<float>(top + y * (bottom - top)) * step;
+            batch.vertices.push_back({dx, dy, 0, 0, paletteToken(token)});
+            batch.bounds.include({batch.origin.x + dx, batch.origin.y + dy});
+        }
+        batch.markRelief(ReliefKind::area, 0);
+        cell->bounds = batch.bounds;
+        return ChartSurface::Owner(cell);
+    };
+    const std::array cells{rectangle(8, 10, -3, 22, 36), rectangle(9, 13, 13, 18, 19),
+                           rectangle(10, 11, 22, 19, 26)};
+    const ChartSurface surface(cells);
+    const auto result = surface.apply(base);
+    const auto material = [&](int x, int y) { return result->classification[HeightTile::sampleIndex(x, y)]; };
+    expect(result != base && *base == original && base->elevations == result->elevations &&
+               result->provenance == base->provenance,
+           "The water mask must leave source elevations, datum and cached tiles intact");
+    expect(material(14, 8) == TerrainSurface::water && material(20, 30) == TerrainSurface::water &&
+               material(12, 0) == TerrainSurface::water && material(18, 33) == TerrainSurface::water,
+           "Above-sea-level chart water must cover both triangle windings and the sample halo");
+    expect(material(4, 8) == TerrainSurface::land && material(16, 16) == TerrainSurface::land &&
+               material(14, 24) == TerrainSurface::land && material(15, 10) == TerrainSurface::drying &&
+               material(16, 10) == TerrainSurface::land,
+           "Water evidence crossed land, island, drying or missing observations");
+    auto neighbour = std::make_shared<HeightTile>(*base);
+    ++neighbour->id.y;
+    const auto adjacent = surface.apply(neighbour);
+    for (int x = 0; x <= HeightTile::intervals; ++x) {
+        expect(material(x, 32) == adjacent->classification[HeightTile::sampleIndex(x, 0)],
+               "The river classification differs at a shared CDLOD edge");
+    }
+    const ChartSurface empty;
+    auto far = base->id;
+    far.x += 3;
+    expect(empty.apply(base) == base && surface.differs(empty, base->id) &&
+               !surface.differs(empty, far) && !surface.differs(ChartSurface(cells), base->id),
+           "Chart replacement must only invalidate affected terrain");
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    expect(!surface.apply(base, cancelled.get_token()), "Cancelled water classification continued");
+}
+
 } // namespace
 
 int main() {
     try {
+        testInlandWater();
         const FixtureDirectory fixture;
         regionalTileIsContinuous(fixture, "etopo.tif");
         regionalTileIsContinuous(fixture, "etopo.nc");

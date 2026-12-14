@@ -157,7 +157,7 @@ jobs:
         env:
           REVIEW_URL: ${{ steps.relief-review.outputs.artifact-url }}
         run: |
-          printf '\n[Four 3D relief views, manifest and Vulkan logs](%s)\n' "$REVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf '\n[Five 3D relief views, manifest and Vulkan logs](%s)\n' "$REVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     name: Refresh README images
@@ -205,7 +205,7 @@ jobs:
           done
           install -m 0644 enc-comparison/manifest.json previews/manifest.json
           git -C previews add -- manifest.json
-          for view in new-york-harbor boston-harbor bar-harbor hudson-highlands; do
+          for view in new-york-harbor boston-harbor bar-harbor hudson-highlands albany; do
             image="relief/${view}.png"
             install -D -m 0644 "relief-views/$image" "previews/$image"
             git -C previews add -- "$image"
