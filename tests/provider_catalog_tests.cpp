@@ -254,8 +254,8 @@ void testRegionalDiscovery() {
            "A coastal viewport can discover Brazil in Uruguay or Chile");
     expect(discover({-77.21, -12.08, -77.12, -12.00}) == std::vector{ChartProvider::peru},
            "A settled Callao view must discover Peru without loading foreign catalogues");
-    expect(discover({13.65, 53.83, 13.73, 53.88}) == std::vector{ChartProvider::elwis},
-           "A settled Anklam view must discover ELWIS without loading foreign catalogues");
+    expect(discover({13.65, 53.83, 13.73, 53.88}) == std::vector{ChartProvider::elwis, ChartProvider::openseamap},
+           "A settled Anklam view must discover ELWIS and European community tiles");
     expect(discover({-180, -80, 180, 80}, 1).empty() &&
                discover({-175, -8, 150, 8}).empty(),
            "World and very wide views must not start regional downloads");

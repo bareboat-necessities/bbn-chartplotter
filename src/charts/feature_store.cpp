@@ -1167,7 +1167,10 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         insertRecord.bind(5, record.sourceType);
         insertRecord.bind(6, record.type);
         insertRecord.bind(7, record.conversion);
-        if (record.kind == RecordKind::feature) {
+        // A clipped polygon's real edge is retained for portrayal replay.
+        // Index the parent facility only once, and keep actual coasts searchable.
+        const bool portrayalEdge = record.sourceType == "osea:boundary" && record.type != "Coastline";
+        if (record.kind == RecordKind::feature && !portrayalEdge) {
             // The searchable row already holds the exact WKB, including Z.
             insertRecord.bind(8, indexFeature(record));
         } else {

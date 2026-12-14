@@ -1185,7 +1185,33 @@ public:
             return;
         }
         const auto primitive = static_cast<int>(number(feature, "PRIM").value_or(0));
-        if (patterns_ && primitive >= 2 && primitive <= 3 && underwater_hazard(acronym)) {
+        community_ = object.sourceType.starts_with("osea:");
+        if (community_) {
+            // OSEA supplies complementary, hole-preserving surface polygons.
+            // Never infer depth, land or a second coastline from facility tags.
+            if (object.scaleMinimum == 0 && (acronym == "UNSARE" || acronym == "LNDARE")) {
+                const bool land = acronym == "LNDARE";
+                read_geometry(*geometry, acronym, feature,
+                    {.fill = chart_one_color(land ? "LANDA" : "DEPMD", patterns_), .pass = land ? Pass::land : Pass::water});
+                return;
+            }
+            if (acronym.starts_with("osea:")) return; // Extension records remain inspectable.
+            if (acronym == "LIGHTS" && primitive > 1) {
+                if (object.sourceType == "osea:boundary") return;
+                // A light attached to a polygonal structure is still a point.
+                const auto* field = featureAttribute(object.sourceAttributes, "osea:anchor");
+                const auto* anchor = field ? std::get_if<std::vector<std::int64_t>>(field) : nullptr;
+                if (anchor && anchor->size() == 2) {
+                    auto light = feature_point(projection_((*anchor)[0] / 1e7, (*anchor)[1] / 1e7), acronym, feature);
+                    light.attributes.emplace(light.attributes.begin(), "PRIM", "1");
+                    emitPoint(std::move(light));
+                }
+                return;
+            }
+            if (primitive == 1 && !featureAttribute(object.sourceAttributes, "osea:anchor") &&
+                acronym != "LIGHTS" && acronym != "RTPBCN" && acronym != "RADRFL") return;
+        }
+        if (!community_ && patterns_ && primitive >= 2 && primitive <= 3 && underwater_hazard(acronym)) {
             // Hazard portrayal needs the deepest surrounding depth over its full geometry.
             // Capture the geometry and anchor now, then style it after the depth index runs.
             const auto first = scene_.points.size();
@@ -1230,7 +1256,34 @@ public:
         // safety contour remains available as the view scale changes.
         style.max_scale = safety_line || number(feature, "GRUP") == 1 ? 0 : feature_scale_limit(feature);
         const bool inlandWaterwayLine = acronym == "WTWAXS" || acronym == "WTWPRF";
-        if (patterns_ && (inlandWaterwayLine || acronym == "HRBBSN")) {
+        if (community_ && object.sourceType == "osea:boundary") {
+            // A real polygon edge is a stroke, never a new point or curve
+            // feature for a surface-only catalogue rule.
+            if (acronym == "LNDARE" || acronym == "SEAARE" || acronym == "BUISGL") return;
+            if (!style.edge) style.edge = chart_one_color("CHGRD", patterns_);
+            if (acronym == "RESARE" || acronym == "TSSBND") {
+                style.edge = chart_one_color("CHMGD", patterns_);
+                style.dashed = true;
+                style.width_mm = 0.24;
+            }
+        } else if (community_ && primitive == 2 &&
+                   (acronym == "FERYRT" || acronym == "RECTRC" || acronym == "NAVLNE" ||
+                    acronym == "FAIRWY" || acronym == "RESARE" || acronym == "SMCFAC" ||
+                    acronym == "HRBFAC" || acronym == "SEAARE")) {
+            // OSM often has only a centreline, and several ferry variants
+            // can share that line. Avoid repeated ship and direction motifs.
+            if (acronym == "SEAARE") return;
+            if (acronym == "FERYRT" || acronym == "RECTRC" || acronym == "NAVLNE" || acronym == "RESARE") {
+                style.edge = chart_one_color(acronym == "RESARE" ? "CHMGD" : "CHGRD", patterns_);
+                style.dashed = true;
+                style.width_mm = 0.2;
+            } else {
+                style.edge = chart_one_color("CHGRD", patterns_);
+            }
+        } else if (community_ && (acronym == "TSSBND" || acronym == "BUISGL") && primitive == 3) {
+            // The boundary has its own line record. Plain building footprints
+            // need only the simple palette fill.
+        } else if (patterns_ && (inlandWaterwayLine || acronym == "HRBBSN")) {
             // Inland ENC 2.4 line and area lookups leave depth fills to their own objects.
             style.catalogue_strokes.push_back(simple_stroke(inlandWaterwayLine ? "dot,0.32,CHGRD" : "dash,0.32,CHGRF"));
         } else if (patterns_ && patterns_->geometry_portrayal && primitive >= 2 && primitive <= 3 &&
@@ -1255,6 +1308,32 @@ public:
                 }
             }
             style.edge = 0;
+        }
+        if (community_ && primitive >= 2) {
+            // Clipped fragments share one pre-clip anchor. Draw the geometry
+            // of every fragment but place the assembly only in its owner.
+            if (object.sourceType != "osea:boundary") {
+                const auto* field = featureAttribute(object.sourceAttributes, "osea:anchor");
+                const auto* anchor = field ? std::get_if<std::vector<std::int64_t>>(field) : nullptr;
+                if (anchor && anchor->size() == 2) {
+                    const auto position = projection_((*anchor)[0] / 1e7, (*anchor)[1] / 1e7);
+                    catalogue_marks(position, feature, style, acronym);
+                    if (style.surface_symbol || underwater_hazard(acronym)) {
+                        symbol(position, acronym, feature, GeosGeometry(nullptr, GeosDeleter{geos_.context}));
+                    }
+                }
+            }
+            style.catalogue_symbols.clear();
+            style.catalogue_text.clear();
+            style.surface_symbol = false;
+            if (primitive == 3) {
+                style.edge = 0;
+                style.complex_line = {};
+                style.catalogue_strokes.clear();
+                if (acronym == "LNDARE") style.fill = 0;
+            }
+            read_geometry(*geometry, acronym, feature, style, false);
+            return;
         }
         const auto name = !settings_.chart_one && primitive >= 2 && primitive <= 3 &&
                                   geographic_name_class(acronym)
@@ -1738,6 +1817,15 @@ private:
                 const auto* value = featureAttribute(attributes, code);
                 return value ? attributeText(*value) : std::string{};
             };
+            if (current_feature_->sourceType.starts_with("osea:")) {
+                point.attributes.emplace_back("PORTRAYAL_FEATURE_ID", current_feature_->sourceId);
+                point.attributes.emplace_back("PORTRAYAL_OSEA", "1");
+                if (acronym == "BRIDGE" && number(feature, "PRIM") == 1) point.s101_type.clear();
+                if (current_feature_->type == "LightSectored") {
+                    point.attributes.emplace_back("PORTRAYAL_SECTOR_GROUP",
+                        current_feature_->sourceId.substr(0, current_feature_->sourceId.find('/')));
+                }
+            }
             const auto agency = field("producingAgency");
             const auto id = field("featureIdentificationNumber");
             const auto subdivision = field("featureIdentificationSubdivision");
@@ -1860,10 +1948,14 @@ private:
         if (!place_name.empty()) point.attributes.emplace_back("ENC_PLACE_NAME", place_name);
         if (!place_class.empty()) point.attributes.emplace_back("ENC_PLACE_CLASS", place_class);
         point.attributes.emplace_back("PORTRAYAL_SOURCE_SCALE", std::to_string(number(feature, "SCAMIN").value_or(0)));
+        if (community_) {
+            unbounded_base = false;
+            if (catalogue_text) max_scale = stricter_scale_limit(max_scale, 22000);
+        }
         if (max_scale > 0 && !unbounded_base) {
             point.attributes.emplace_back("PORTRAYAL_RULE_SCALE", std::to_string(max_scale));
         }
-        if (display_base) point.attributes.emplace_back("PORTRAYAL_DISPLAY_BASE", "1");
+        if (display_base && !community_) point.attributes.emplace_back("PORTRAYAL_DISPLAY_BASE", "1");
         if (unbounded_base) point.attributes.emplace_back("PORTRAYAL_UNBOUNDED_BASE", "1");
         const auto scamin = unbounded_base ? 0.F : stricter_scale_limit(feature_scale_limit(feature), max_scale);
         if (scamin > 0) {
@@ -2658,6 +2750,7 @@ private:
 
     Projection projection_;
     const ChartFeature* current_feature_{};
+    bool community_{};
     std::uint32_t source_record_{};
     EncStandard current_standard_{EncStandard::s57};
     std::vector<std::pair<int, std::unique_ptr<OGRGeometry>>> buoyage_systems_;

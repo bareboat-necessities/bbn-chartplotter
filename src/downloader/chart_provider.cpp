@@ -10,6 +10,7 @@
 #include "downloader/enc_archive.hpp"
 #include "downloader/elwis_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
+#include "downloader/osea_catalog.hpp"
 #include "downloader/usace_catalog.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "raster/brazil_chart_import.hpp"
@@ -46,6 +47,17 @@ constexpr ProviderDescriptor peru{ChartProvider::peru, "peru", "bsb-kap", "Peru 
     peruRasterProducer, peruRasterTermsUrl, peruRasterCatalogueUrl, ProductProfile::rasterBsb,
     DeliveryProtection::none, peruRasterCatalogueBytes, 128ULL << 20, 2,
     readPeruRasterCatalogue, "catalog-v1.html", ".rar", peruRasterCoverageIntersects};
+
+// The coastal plan envelope only gates discovery. The grid coordinates
+// of the released catalogue determine which cells actually exist.
+bool oseaRegion(Bounds view) {
+    return providerCoverageIntersects({-32, 27, 74, 83}, view);
+}
+
+constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", "osea-v1",
+    "OpenSeaMap community tiles (evaluation only)", "© OpenStreetMap contributors",
+    "https://www.openstreetmap.org/copyright", oseaCatalogUrl, ProductProfile::osea, DeliveryProtection::none,
+    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "catalog.json", ".pack", oseaRegion};
 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(
@@ -119,6 +131,7 @@ const ProviderDescriptor& chartProvider(ChartProvider provider) {
     case ChartProvider::elwis: return elwis;
     case ChartProvider::brasil: return brasil;
     case ChartProvider::peru: return peru;
+    case ChartProvider::openseamap: return openseamap;
     default: throw std::invalid_argument("Unsupported chart provider");
     }
 }
@@ -152,11 +165,33 @@ std::vector<ChartProvider> chartProvidersForView(std::span<const ChartProvider> 
     std::vector<ChartProvider> result;
     for (const auto provider : enabled) {
         const auto& descriptor = chartProvider(provider);
+        if (provider == ChartProvider::openseamap && viewport.maxUsageBand < 3) continue;
         if (descriptor.readCatalogue && (!descriptor.overlapsCoverageHint || descriptor.overlapsCoverageHint(view))) {
             result.push_back(provider);
         }
     }
     return result;
+}
+
+void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderCatalogue& catalogue,
+                         const fs::path& cache, const ChartViewport& viewport) {
+    const auto& area = viewport.area;
+    Bounds view{area.west, area.south, area.east, area.north};
+    if (view.east < view.west) view.east += 360;
+    for (const auto& [id, cell] : catalogue) {
+        // A 200 NM prefetch circle can contain thousands of quarter-degree
+        // tiles. Limit community work to the view and symbols reaching it.
+        if (cell.provider == ChartProvider::openseamap) {
+            if (viewport.maxUsageBand < 3) continue;
+            if (cell.osea && !providerCoverageIntersects(cell.coverage.front(), view) &&
+                !providerCoverageIntersects(cell.osea->display, view)) continue;
+        }
+        auto& item = cells.emplace_back(cell.inventoryCell(cache));
+        if (cell.osea && !providerCoverageIntersects(item.coverage.front(), view)) {
+            item.coverage = {cell.osea->display};
+            item.symbolReachOnly = true;
+        }
+    }
 }
 
 std::string ProviderCell::id() const {
@@ -201,11 +236,23 @@ static std::shared_ptr<const ProviderCatalogue> openRemoteProviderCatalogue(Char
     fs::create_directories(path.parent_path());
     const CacheLock lock(path.string() + ".lock", stop);
     std::optional<ResourceReservation> memory;
-    if (resources) {
-        memory = resources->reserve(ResourceKind::download, descriptor.catalogLimit * 2, stop,
+    const auto reserveCatalogue = [&](std::uint64_t bytes) {
+        if (!resources) return;
+        memory.reset();
+        memory = resources->reserve(ResourceKind::download, bytes, stop,
                                     Priority::visibleChart, std::chrono::milliseconds(350));
         if (!memory) throw ResourcePressure("Chart catalogue memory limit");
-    }
+    };
+    const auto read = [&](const fs::path& file) {
+        // The 32 MiB OSEA limit is a transfer ceiling. A small release
+        // must remain usable on boards with a 32 MiB preparation budget.
+        if (provider == ChartProvider::openseamap) {
+            const auto size = std::min<std::uint64_t>(fs::file_size(file), descriptor.catalogLimit);
+            reserveCatalogue(std::max<std::uint64_t>(256 * 1024, size * 6));
+        }
+        return readCatalogue(descriptor, file, stop);
+    };
+    reserveCatalogue(provider == ChartProvider::openseamap ? 256 * 1024 : descriptor.catalogLimit * 2);
     const bool cached = fs::is_regular_file(path);
     auto status = readRefreshStatus(path);
     const bool retry = status.failure.empty() || refreshNow() - status.lastAttempt >= policy.retryAfter;
@@ -213,7 +260,7 @@ static std::shared_ptr<const ProviderCatalogue> openRemoteProviderCatalogue(Char
         StagedFile stage(path);
         try {
             if (downloadChartCatalogue(descriptor.catalogUrl, stage.path(), descriptor.catalogLimit, stop, path)) {
-                const auto catalogue = readCatalogue(descriptor, stage.path(), stop);
+                const auto catalogue = read(stage.path());
                 if (indexCatalogue) publishCatalogue(descriptor, stage.path(), cache, *catalogue, stop);
                 commitChartDownload(stage.path(), path);
                 noteRefresh(path);
@@ -228,7 +275,7 @@ static std::shared_ptr<const ProviderCatalogue> openRemoteProviderCatalogue(Char
         }
     }
     if (!cached) throw std::runtime_error(std::string(descriptor.title) + " catalogue unavailable: " + status.failure);
-    const auto catalogue = readCatalogue(descriptor, path, stop);
+    const auto catalogue = read(path);
     if (!offline && indexCatalogue) publishCatalogue(descriptor, path, cache, *catalogue, stop);
     return catalogue;
 }
@@ -276,9 +323,10 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     const bool brazil = provider == ChartProvider::brasil;
     const bool peru = provider == ChartProvider::peru;
-    const bool inland = chartProvider(provider).profile == ProductProfile::inlandEnc24;
+    const bool installedFallback = chartProvider(provider).profile == ProductProfile::inlandEnc24 ||
+                                   provider == ChartProvider::openseamap;
     const bool includeSnapshot = brazil && (!offline || hasCachedBrazilRasterSnapshot(cache));
-    if (!brazil && !inland && !peru) {
+    if (!brazil && !installedFallback && !peru) {
         return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
     }
     auto installed = brazil || peru || offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
@@ -290,6 +338,9 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
     }
     try {
         const auto remote = openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
+        // A valid OSEA catalog is authoritative, even offline. Superseded
+        // slices can still exist in packs and in rollback generations.
+        if (provider == ChartProvider::openseamap && !remote->empty()) return remote;
         if ((!installed || installed->empty()) && !includeSnapshot) return remote;
         if (!brazil || (!offline && policy.manualSince != RefreshTime{})) {
             // Prefer publisher metadata over the installed fallback. Imported
@@ -362,6 +413,9 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
                 describedPackages.insert(cell.packageId);
             }
         }
+        // Only the catalog identifies live slices. A retained pack may
+        // contain superseded bytes that must never be rediscovered.
+        if (provider == ChartProvider::openseamap) continue;
         for (const auto& [package, path] : packages) {
             checkCacheDiscoveryStop(stop);
             // USACE packages named by the catalogue contain one cell. A waterway

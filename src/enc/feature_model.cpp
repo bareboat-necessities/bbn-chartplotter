@@ -3,6 +3,7 @@
 */
 
 #include "enc/feature_model_gdal.hpp"
+#include "enc/osea.hpp"
 #include "enc/feature_model_codec.hpp"
 #include "enc/s57_crosswalk.hpp"
 #include "enc/s57_slices.hpp"
@@ -720,6 +721,13 @@ std::vector<FeatureAttribute> nativeLegacyFields(const ChartFeature& feature, in
     if (feature.scaleMinimum > 0) fields.push_back({"SCAMIN", feature.scaleMinimum});
     const auto acronym = portrayalAcronym(feature, EncStandard::s101);
     if (acronym == "M_COVR") fields.push_back({"CATCOV", std::int64_t{1}});
+    if (feature.sourceType.starts_with("osea:")) {
+        if (feature.type == "Dolphin") fields.emplace_back("CATMOR", std::int64_t{1});
+        if (feature.type == "Bollard") fields.emplace_back("CATMOR", std::int64_t{3});
+        if (const auto* top = featureAttribute(feature.attributes, "topmark.topmarkDaymarkShape")) {
+            fields.emplace_back("TOPSHP", *top);
+        }
+    }
     if (feature.type == "MooringBuoy") fields.push_back({"CATMOR", std::int64_t{7}});
     for (const auto& field : feature.attributes) {
         if (field.code == "scaleMinimum") continue;
@@ -793,6 +801,13 @@ ChartDataset readChartDataset(const std::filesystem::path& path, std::stop_token
     const auto standard = isS101Cell(path) ? EncStandard::s101 : EncStandard::s57;
     auto input = openChartDataset(path, standard);
     return readChartDataset(*input, path, standard, stop);
+}
+
+ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
+                                  std::stop_token stop) {
+    auto spool = std::make_shared<NormalizedSpool>(workspace);
+    auto metadata = spool->write([&](const auto& append) { return readOseaRecords(path, append, stop); });
+    return spoolSource(std::move(metadata), std::move(spool), stop);
 }
 
 ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,

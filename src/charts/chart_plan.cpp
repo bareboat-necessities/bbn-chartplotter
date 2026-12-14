@@ -252,9 +252,10 @@ ChartRole roleFor(const Chart& chart, const DesiredCharts& desired) {
 // then preferred charts with the finest on top. Every chart has a distinct key
 // unless it is the same source, so arrival order never decides the result.
 bool paintsBelow(const ActiveChart& left, const ActiveChart& right) {
-    if (left.role != right.role) return left.role < right.role;
     const auto& a = *left.chart;
     const auto& b = *right.chart;
+    if (isCommunityChart(a.id()) != isCommunityChart(b.id())) return isCommunityChart(a.id());
+    if (left.role != right.role) return left.role < right.role;
     const auto source = [](const Chart& chart) {
         return std::tuple{std::string_view(chart.name), std::string_view(chart.encSource.path.native()),
                           chart.encSource.archiveIndex.value_or(std::numeric_limits<std::size_t>::max()),
@@ -343,7 +344,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
     CoverageSelection result;
     unsigned coarsest = std::numeric_limits<unsigned>::max();
     for (const auto* candidate : ordered) {
-        if (candidate->usable) coarsest = std::min(coarsest, candidate->band);
+        if (candidate->usable && !isCommunityChart(candidate->id)) coarsest = std::min(coarsest, candidate->band);
     }
     result.targetBand = coarsest == std::numeric_limits<unsigned>::max()
         ? request.displayBand : std::max(request.displayBand, coarsest);
@@ -362,7 +363,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
     // charts paint over coarser ones within their exact coverage.
     for (const auto* candidate : ordered) {
         checkStop(stop);
-        if (candidate->usable && candidate->band <= result.targetBand) {
+        if (candidate->usable && !isCommunityChart(candidate->id) && candidate->band <= result.targetBand) {
             result.charts.push_back(candidate->id);
             if (hasGaps()) claim(*candidate);
         }
@@ -372,16 +373,35 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
     for (const auto* candidate : ordered) {
         checkStop(stop);
         if (!hasGaps()) break;
-        if (candidate->usable && candidate->band > result.targetBand && fillsGap(*candidate)) {
+        if (candidate->usable && !isCommunityChart(candidate->id) && candidate->band > result.targetBand && fillsGap(*candidate)) {
             result.charts.push_back(candidate->id);
             claim(*candidate);
         }
     }
+    // Symbol reach may overlap a gap but never supplies surface coverage.
+    // Queue these behind the actual cells without consuming any gaps.
+    std::vector<const CoverageCandidate*> symbols;
+    if (hasGaps()) {
+        for (const auto* candidate : ordered) {
+            if (candidate->usable && candidate->symbolReachOnly && fillsGap(*candidate)) symbols.push_back(candidate);
+        }
+    }
+    // Only fill gaps after every usable official band has had a chance.
+    // The community compilation scale is for symbol sizing, not priority.
+    for (const auto* candidate : ordered) {
+        checkStop(stop);
+        if (!hasGaps()) break;
+        if (candidate->usable && !candidate->symbolReachOnly && isCommunityChart(candidate->id) && fillsGap(*candidate)) {
+            result.charts.push_back(candidate->id);
+            claim(*candidate);
+        }
+    }
+    for (const auto* candidate : symbols) result.charts.push_back(candidate->id);
     // What is left uncovered and could have been covered.
     for (const auto* candidate : ordered) {
         checkStop(stop);
         if (!hasGaps()) break;
-        if (!candidate->usable && fillsGap(*candidate)) {
+        if (!candidate->usable && !candidate->symbolReachOnly && fillsGap(*candidate)) {
             result.unavailable.push_back(candidate->id);
             claim(*candidate);
         }

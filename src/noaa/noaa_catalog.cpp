@@ -610,10 +610,11 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         orientedFootprint.emplace(*viewport.view, *viewport.logicalSize, chartSymbolMarginPixels);
     }
     const auto add = [&](std::string id, unsigned band, bool available, std::span<const Bounds> coverage,
-                         const std::vector<CoveragePolygon>& polygons) {
+                         const std::vector<CoveragePolygon>& polygons, bool symbolReachOnly = false) {
         checkStop(stop);
         CoverageCandidate candidate;
         candidate.id = std::move(id);
+        candidate.symbolReachOnly = symbolReachOnly;
         candidate.band = band;
         candidate.distance = std::numeric_limits<double>::infinity();
         for (const auto box : coverage) {
@@ -667,10 +668,10 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         const bool sameVersion = localCell ? active && active->cell.fingerprint == cell.fingerprint
             : active && (cell.edition.empty() || (active->cell.edition == cell.edition && active->cell.update == cell.update));
         const auto* prepared = active && active->quality == CoverageQuality::cellPolygon &&
-            (sameVersion || (offline && hasManifest)) ? active : nullptr;
+            !cell.symbolReachOnly && (sameVersion || (offline && hasManifest)) ? active : nullptr;
         add(id, localBand(prepared ? prepared->cell : cell), localCell || !offline || hasManifest ||
             fs::is_regular_file(cell.source), prepared ? prepared->cell.coverage : cell.coverage,
-            prepared ? prepared->polygons : noPolygons);
+            prepared ? prepared->polygons : noPolygons, cell.symbolReachOnly);
     }
     return selectCoverage({bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)}, ordered, stop);
 }
@@ -881,7 +882,7 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
                                   viewport.maxUsageBand, motion, viewport.view);
     // Prefetch skips charts that failed recently, as loading does.
     std::erase_if(selection.nearby, [&](const std::string& cell) {
-        return std::ranges::find(unavailable, cell) != unavailable.end();
+        return isCommunityChart(cell) || std::ranges::find(unavailable, cell) != unavailable.end();
     });
     selection.targetBand = visible.targetBand;
     selection.unavailable = std::move(visible.unavailable);

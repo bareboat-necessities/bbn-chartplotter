@@ -753,6 +753,9 @@ void addCoverage(const Geos& geos, std::vector<QueryPart>& parts, const IndexedF
         issue(result, NavigationQueryIssue::uncertainCoverage);
         return;
     }
+    // The OSEA rectangle controls drawing only. It provides no evidence
+    // of hydrographic survey coverage for a navigation query.
+    if (candidate.summary.sourceType == "osea:DataCoverage") return;
     bool exclusion = false;
     if (candidate.summary.sourceType == "M_COVR") {
         const auto* source = chartAttribute(details.record, {"CATCOV", "categoryOfCoverage"});

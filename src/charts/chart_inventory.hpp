@@ -18,7 +18,7 @@ namespace chart {
 
 class ResourceManager;
 
-enum class ChartProvider { noaa, local, usace, elwis, euris, brasil, peru };
+enum class ChartProvider { noaa, local, usace, elwis, euris, brasil, peru, openseamap };
 
 // A discoverable base cell. This record owns no decoded features or meshes.
 // Coverage boxes are candidate hints in WGS84 degrees, with unwrapped east
@@ -35,6 +35,8 @@ struct ChartInventoryCell {
     std::uint32_t usageBand{};
     std::vector<Bounds> coverage;
     std::optional<std::size_t> archiveIndex;
+    // Transient viewport hint for symbols whose anchor is in another tile.
+    bool symbolReachOnly{};
 
     [[nodiscard]] std::string id() const;
 };

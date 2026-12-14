@@ -1,0 +1,207 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "charts/chart_plan.hpp"
+#include "downloader/osea_catalog.hpp"
+#include "enc/osea.hpp"
+#include "noaa/noaa_catalog.hpp"
+
+#include <nlohmann/json.hpp>
+#include <ogr_geometry.h>
+#include <openssl/sha.h>
+#include <zstd.h>
+
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+
+namespace {
+
+using namespace chart;
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+
+void require(bool success, const char* error) {
+    if (!success) throw std::runtime_error(error);
+}
+
+void rejects(auto action) {
+    try {
+        action();
+    } catch (const std::exception&) {
+        return;
+    }
+    throw std::runtime_error("Invalid input was accepted");
+}
+
+std::string digest(const std::string& data) {
+    unsigned char bytes[32];
+    SHA256(reinterpret_cast<const unsigned char*>(data.data()), data.size(), bytes);
+    std::string result;
+    for (auto c : bytes) {
+        result += "0123456789abcdef"[c >> 4];
+        result += "0123456789abcdef"[c & 15];
+    }
+    return result;
+}
+
+// One island in unsurveyed water, one real shoreline and one scale-limited buoy.
+// Construct the actual on-disk format so this test needs no network or Python codecs.
+std::string tile() {
+    const auto empty = Json::array();
+    const auto fields = Json::object();
+    const Json shore = {2, 500000, 500500000, 500000, 0, 0, 500000, -500000, 0, 0, -500000};
+    auto hole = shore;
+    hole[0] = 3;
+    const Json outer = {2, 0, 500000000, 2500000, 0, 0, 2500000, -2500000, 0, 0, -2500000};
+    const Json land = {"land", 0, fields, empty, empty, empty, nullptr, false, {shore},
+                       {{1, 500000, 500500000, 500000, 0}}, ""};
+    const Json sea = {"water", 1, fields, empty, empty, empty, nullptr, false, {outer, hole}, empty, ""};
+    const Json buoy = {"n42", 2, {{"scaleMinimum", 7999}, {"colour", {4}}, {"categoryOfLateralMark", 2}},
+                       {{3, 4}}, empty, empty, {1250000, 501250000}, true, {{0, 1250000, 501250000}}, empty, "harbour"};
+    const Json dictionary = {"LandArea", "UnsurveyedArea", "LateralBuoy", "seamark:name", "B42"};
+    std::string header = "OSEA", frames;
+    const auto put = [&](std::uint32_t value, unsigned width = 4) {
+        for (unsigned i = 0; i < width; ++i) header += static_cast<char>(value >> (8 * i));
+    };
+    const auto bounds = [&] { for (auto n : {0, 500000000, 2500000, 502500000}) put(n); };
+    put(1, 2);
+    put(1, 2);
+    bounds();
+    put(6);
+    for (unsigned i = 0; i < 6; ++i) {
+        const bool thematic = i == 5;
+        const auto rows = thematic ? Json::array({buoy}) : Json::array({land, sea});
+        const auto raw = Json::to_cbor(Json::array({dictionary, rows}));
+        std::string frame(ZSTD_compressBound(raw.size()), 0);
+        const auto size = ZSTD_compress(frame.data(), frame.size(), raw.data(), raw.size(), 1);
+        require(!ZSTD_isError(size), "Cannot compress fixture");
+        put(thematic, 1);
+        put(thematic ? 0 : i, 1);
+        put(rows.size(), 2);
+        put(thematic ? 7999 : 0);
+        bounds();
+        put(28 + 36 * 6 + frames.size());
+        put(size);
+        put(raw.size());
+        frames.append(frame.data(), size);
+    }
+    return header + frames;
+}
+
+void selection(const fs::path& cache, const ProviderCell& cell) {
+    const ChartViewport viewport{{-.08, 50.1, -.02, 50.2}, 5};
+    ProviderCatalogue catalogue{{cell.id(), cell}};
+    std::vector<ChartInventoryCell> inventory;
+    appendViewportCells(inventory, catalogue, cache, viewport);
+    require(inventory.size() == 1 && inventory.front().symbolReachOnly, "Missing cross-tile light reach");
+    auto west = cell.inventoryCell(cache);
+    west.cell = "-2500000_500000000";
+    west.coverage = {{-.25, 50, 0, 50.25}};
+    inventory.push_back(west);
+    auto visible = [&] {
+        return chartCellsForViewportAndNearby(viewport, inventory, cache, false, false, false, {}, 200);
+    };
+    const auto both = visible();
+    require(both.visible.size() == 2 && both.nearby.empty(), "Light reach displaced the underlying tile");
+    auto official = west;
+    official.provider = ChartProvider::elwis;
+    official.cell = "TEST";
+    official.usageBand = 6;
+    inventory.push_back(official);
+    const auto covered = visible();
+    require(covered.visible == std::vector{official.id()} && covered.nearby.empty(),
+            "Community data displaced official coverage or triggered extra downloads");
+    inventory.clear();
+    appendViewportCells(inventory, catalogue, cache, {viewport.area, 2});
+    require(inventory.empty(), "World view requested detailed community tiles");
+}
+
+void run(const fs::path& cache) {
+    const auto data = tile();
+    const auto pack = "gap" + data;
+    const auto name = digest(pack) + ".pack";
+    const auto path = cache / name;
+    const auto index = cache / "catalog.json";
+    const auto output = cache / "0_500000000.osea";
+    const Json asset = {{"bytes", pack.size()}, {"sha256", digest(pack)},
+                        {"url", std::string(oseaRelease) + name}, {"unused", {{0, 3}}}};
+    const Json entry = {{"id", output.filename().string()}, {"pack", name}, {"offset", 3},
+                        {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
+                        {"display", {-.1, 50, .25, 50.25}}};
+    Json catalog = {{"format", 1}, {"schema", 1}, {"extensions", 1}, {"grid", .25},
+                    {"assets", {{name, asset}}}, {"tiles", Json::array({entry})}};
+    std::ofstream(index) << catalog;
+    std::ofstream(path, std::ios::binary) << pack;
+    const auto cells = readOseaCatalogue(index, {});
+    require(cells.size() == 1 && cells.front().id() == "openseamap:0_500000000", "Tile identity lost");
+    const auto& cell = cells.front();
+    validateOseaPack(path, cell, {});
+    extractOseaTile(path, cell, output, {});
+    unsigned count = 0;
+    const auto info = readOseaRecords(output, [&](const ChartFeature& row) {
+        ++count;
+        if (row.type == "DataCoverage") require(row.sourceType == "osea:DataCoverage", "Lost community origin");
+        else if (row.type == "UnsurveyedArea") {
+            OGRPolygon water;
+            std::size_t consumed{};
+            require(water.importFromWkb(row.geometry.data(), row.geometry.size(), wkbVariantIso, consumed) == OGRERR_NONE &&
+                    water.getNumInteriorRings() == 1, "Water covered the island");
+        } else if (row.type == "LateralBuoy") {
+            require(row.scaleMinimum == 7999 && featureAttribute(row.sourceAttributes, "osea:anchor") &&
+                    featureAttribute(row.attributes, "marksNavigationalSystemOf") &&
+                    featureAttribute(row.sourceAttributes, "seamark:name"), "Lost mark metadata");
+        } else if (row.type == "Coastline") {
+            require(row.sourceType == "osea:boundary", "Synthetic coastline");
+        } else require(row.type == "LandArea", "Unexpected record");
+    }, {});
+    require(count == 5 && info.cell == cell.cell && info.depthUnits.empty(), "Unexpected surface or depth metadata");
+    selection(cache, cell);
+    ProviderCatalogue neighbours;
+    const ChartViewport view{{-.18, 50.1, -.15, 50.12}, 5};
+    for (int i = 0; i < 6; ++i) {
+        auto neighbour = cell;
+        neighbour.cell = std::to_string(i) + "_test";
+        neighbours.emplace(neighbour.id(), neighbour);
+    }
+    require(oseaReadAhead(neighbours, cache, view, 200, {}).empty(), "Prefetch requested a new pack");
+    const auto saved = providerPackagePath(cache, cell);
+    fs::create_directories(saved.parent_path());
+    fs::copy_file(path, saved);
+    require(oseaReadAhead(neighbours, cache, view, 200, {}).size() == 4, "Unbounded or missing read-ahead");
+    for (auto radius : {0, 1}) {
+        require(oseaReadAhead(neighbours, cache, view, radius, {}).empty(), "Ignored prefetch radius");
+    }
+    require(oseaReadAhead(neighbours, cache, {{-2, 50.1, -1.8, 50.2}, 5}, 200, {}).empty(),
+            "Unrelated harbour entered the idle queue");
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    rejects([&] { readOseaCatalogue(index, cancelled.get_token()); });
+    rejects([&] { readOseaRecords(output, [](const auto&) {}, cancelled.get_token()); });
+    std::ofstream(path, std::ios::binary) << pack.substr(0, pack.size() - 1) << char(pack.back() ^ 1);
+    rejects([&] { validateOseaPack(path, cell, {}); });
+    rejects([&] { extractOseaTile(path, cell, output, {}); });
+    catalog["assets"][name]["url"] = "https://example.org/" + name;
+    std::ofstream(index) << catalog;
+    rejects([&] { readOseaCatalogue(index, {}); });
+    catalog["assets"][name] = asset;
+    catalog["assets"][name].erase("unused");
+    std::ofstream(index) << catalog;
+    rejects([&] { readOseaCatalogue(index, {}); });
+}
+
+} // namespace
+
+int main() {
+    auto pattern = (fs::temp_directory_path() / "bbn-osea-XXXXXX").string();
+    if (!mkdtemp(pattern.data())) return 1;
+    try {
+        run(pattern);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        fs::remove_all(pattern);
+        return 1;
+    }
+    fs::remove_all(pattern);
+}

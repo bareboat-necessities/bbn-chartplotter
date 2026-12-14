@@ -132,9 +132,10 @@ Chart selection and access
   --area WEST,SOUTH,EAST,NORTH    Select charts intersecting a box in degrees.
   --cell CELL                     Select a NOAA ENC cell. Repeat for more cells.
   --chart-cell PROVIDER:CELL      Select a cell from an enabled non-NOAA source.
-  --chart-provider ID             Enable noaa, usace, elwis, brasil or peru.
+  --chart-provider ID             Enable noaa, usace, elwis, brasil, peru or openseamap.
                                   Repeat to enable multiple. Replaces defaults.
-                                  Default providers are NOAA, ELWIS, Brazil, Peru.
+                                  Defaults are NOAA, ELWIS, Brazil, Peru and OpenSeaMap.
+                                  OpenSeaMap uses European .osea community tiles.
   --list-chart-providers          List providers and cached access status.
   --cache-dir DIR                 Store charts, terrain and settings in DIR.
                                   Default is $XDG_CACHE_HOME/chartplotter or
@@ -282,7 +283,8 @@ Viewer controls
   F9 reports chart visibility and cache usage. Esc closes the panel or viewer.
 
 Without inputs, the viewer reopens the last view or starts at US5NYCBG.
-OSM basemap © OpenStreetMap contributors, ODbL.
+OSM basemap and OpenSeaMap © OpenStreetMap contributors, ODbL.
+OpenSeaMap is evaluation data only. Water depth is unknown.
   https://www.openstreetmap.org/copyright
 )";
 
