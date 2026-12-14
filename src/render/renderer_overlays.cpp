@@ -1,0 +1,475 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "render/renderer_impl.hpp"
+
+namespace chart {
+namespace {
+
+std::optional<std::uint32_t> overlayVertexStart(const Frame& frame, const OverlayDraw& draw) {
+    if (frame.packedOverlays) {
+        const auto start = frame.packedOverlayOffsets.find(draw.id);
+        if (start == frame.packedOverlayOffsets.end()) return {};
+        return start->second;
+    }
+    return draw.firstVertex;
+}
+
+double terrainAdmission(std::uint32_t packed, int index) {
+    return static_cast<double>((packed >> (8 * index)) & 255U) / 255.0;
+}
+
+double overlayTerrainMorph(const OverlayTerrainPatch& patch, const std::array<std::int32_t, 4>& grid,
+                           int x, int y, TerrainLodCamera camera, Point position) {
+    const auto zoom = patch.tile->id.zoom;
+    if (zoom == 0) return 0.0;
+    const auto blend = patch.startupRoot ? static_cast<double>(patch.replacementPhase) / 65535.0 : 1.0;
+    const auto distance = terrainLodMorphFactor(terrainLodDistance(camera, position), zoom) * blend;
+    const bool west = x == grid[0];
+    const bool east = x == grid[2];
+    const bool north = y == grid[1];
+    const bool south = y == grid[3];
+    if ((west || east) && (north || south)) {
+        const auto corner = north ? (west ? 0 : 1) : (west ? 3 : 2);
+        if (patch.pinnedCorners & (1U << corner)) return 0.0;
+        return std::max(distance, terrainAdmission(patch.cornerAdmissions, corner));
+    }
+    const auto side = y == grid[1] ? 0 : x == grid[2] ? 1 : y == grid[3] ? 2 : x == grid[0] ? 3 : -1;
+    if (side < 0) return std::max(distance, static_cast<double>(patch.admissionMorph));
+    switch (static_cast<TerrainEdge>((patch.edgeModes >> (2 * side)) & 3U)) {
+        case TerrainEdge::collapse: return 1.0;
+        case TerrainEdge::pin: return 0.0;
+        default: return std::max(distance, terrainAdmission(patch.edgeAdmissions, side));
+    }
+}
+
+double terrainShoreline(TerrainSurface material, double elevation) {
+    if (material == TerrainSurface::land) return std::max(std::abs(elevation), 1.0);
+    if (material == TerrainSurface::water || material == TerrainSurface::drying) return -std::abs(elevation);
+    return elevation;
+}
+
+std::optional<double> sampleOverlayTerrain(const OverlayTerrainPatch& patch, Point position,
+                                           const ReliefProjection& projection, TerrainLodCamera camera,
+                                           const ReliefStyle& style) {
+    constexpr auto intervals = HeightTile::intervals;
+    const auto bounds = terrainTileBounds(patch.tile->id);
+    const auto step = (bounds.east - bounds.west) / intervals;
+    const Point origin{bounds.west + patch.shift, bounds.north};
+    const Point probe{(position.x - origin.x) / step, (origin.y - position.y) / step};
+    const auto grid = terrainGridBounds(patch.quadrant);
+    constexpr double epsilon = 1e-8;
+    if (probe.x < grid[0] - epsilon || probe.x > grid[2] + epsilon ||
+        probe.y < grid[1] - epsilon || probe.y > grid[3] + epsilon) return {};
+
+    struct Sample { Point grid; double height, shoreline; };
+    const auto surface = [&](const HeightTile& tile, const HeightTile* previous, std::size_t index, double northing) {
+        const auto z = tile.elevations[index];
+        auto height = projection.height(z, northing);
+        auto shoreline = terrainShoreline(tile.classification[index], z);
+        if (previous) {
+            const auto oldElevation = previous->elevations[index];
+            const auto factor = static_cast<double>(patch.replacementPhase) / 65535.0;
+            height = std::lerp(projection.height(oldElevation, northing), height, factor);
+            shoreline = std::lerp(terrainShoreline(previous->classification[index], oldElevation), shoreline, factor);
+        }
+        return std::pair{height, shoreline};
+    };
+    const auto vertex = [&](int x, int y) {
+        const auto northing = origin.y - y * step;
+        const auto morph = overlayTerrainMorph(patch, grid, x, y, camera, {origin.x + x * step, northing});
+        const auto [height, shoreline] = surface(*patch.tile, patch.previousTile.get(),
+                                                  HeightTile::sampleIndex(x, y), northing);
+        Sample sample{{x - (x % 2) * morph, y - (y % 2) * morph}, height, shoreline};
+        if (morph > 0.0) {
+            const auto id = patch.tile->id;
+            const auto parentIndex = HeightTile::sampleIndex((id.x % 2) * (intervals / 2) + x / 2,
+                                                            (id.y % 2) * (intervals / 2) + y / 2);
+            const auto [parentHeight, parentShoreline] = surface(*patch.parent, patch.previousParent.get(),
+                                                                parentIndex, northing + (y % 2) * step);
+            sample.height = std::lerp(sample.height, parentHeight, morph);
+            sample.shoreline = std::lerp(sample.shoreline, parentShoreline, morph);
+        }
+        if (patch.startupRoot) {
+            const auto id = patch.tile->id;
+            const auto rootScale = std::ldexp(1.0, -id.zoom);
+            const Point rootGrid{(id.x * intervals + sample.grid.x) * rootScale,
+                                 (id.y * intervals + sample.grid.y) * rootScale};
+            const int rootX = std::min(intervals - 1, static_cast<int>(std::floor(rootGrid.x)));
+            const int rootY = std::min(intervals - 1, static_cast<int>(std::floor(rootGrid.y)));
+            const auto u = rootGrid.x - rootX;
+            const auto v = rootGrid.y - rootY;
+            const auto rootStep = worldWidth / intervals;
+            const auto oldSurface = [&](int column, int row) {
+                return surface(*patch.startupRoot, nullptr, HeightTile::sampleIndex(rootX + column, rootY + row),
+                               worldWidth * 0.5 - (rootY + row) * rootStep);
+            };
+            const auto [ne, neShoreline] = oldSurface(1, 0);
+            const auto [sw, swShoreline] = oldSurface(0, 1);
+            const bool southeast = u + v > 1.0;
+            const auto [opposite, oppositeShoreline] = oldSurface(southeast, southeast);
+            const auto a = southeast ? 1.0 - v : u;
+            const auto b = southeast ? 1.0 - u : v;
+            const auto c = 1.0 - a - b;
+            const auto phase = static_cast<double>(patch.replacementPhase) / 65535.0;
+            sample.height = std::lerp(a * ne + b * sw + c * opposite, sample.height, phase);
+            sample.shoreline = std::lerp(a * neShoreline + b * swShoreline + c * oppositeShoreline,
+                                         sample.shoreline, phase);
+        }
+        return sample;
+    };
+
+    // Odd knots only move one interval west or north, so at most four
+    // nearby cells can contribute to the sample after the CDLOD morph.
+    const auto x = std::clamp(static_cast<int>(std::floor(probe.x)), grid[0], grid[2] - 1);
+    const auto y = std::clamp(static_cast<int>(std::floor(probe.y)), grid[1], grid[3] - 1);
+    const auto lastX = std::min(x + 1, grid[2] - 1);
+    const auto lastY = std::min(y + 1, grid[3] - 1);
+    std::array<std::array<Sample, 3>, 3> samples{};
+    for (int row = y; row <= lastY + 1; ++row) {
+        for (int column = x; column <= lastX + 1; ++column) {
+            samples[row - y][column - x] = vertex(column, row);
+        }
+    }
+    std::optional<double> highest;
+    const auto sampleTriangle = [&](const Sample& a, const Sample& b, const Sample& c) {
+        const auto determinant = [](Point u, Point v) { return u.x * v.y - u.y * v.x; };
+        const Point ab{b.grid.x - a.grid.x, b.grid.y - a.grid.y};
+        const Point ac{c.grid.x - a.grid.x, c.grid.y - a.grid.y};
+        const Point ap{probe.x - a.grid.x, probe.y - a.grid.y};
+        const auto area = determinant(ab, ac);
+        if (std::abs(area) < epsilon) return;
+        const auto v = determinant(ap, ac) / area;
+        const auto w = determinant(ab, ap) / area;
+        const auto u = 1.0 - v - w;
+        if (std::min({u, v, w}) < -epsilon) return;
+        const auto land = (a.shoreline * u + b.shoreline * v + c.shoreline * w) > 0.0;
+        if (!(land ? style.showLand : style.showWater)) return;
+        const auto height = a.height * u + b.height * v + c.height * w;
+        if (!highest || height > *highest) highest = height;
+    };
+    for (int row = 0; row <= lastY - y; ++row) {
+        for (int column = 0; column <= lastX - x; ++column) {
+            const auto& nw = samples[row][column];
+            const auto& ne = samples[row][column + 1];
+            const auto& sw = samples[row + 1][column];
+            const auto& se = samples[row + 1][column + 1];
+            sampleTriangle(nw, ne, sw);
+            sampleTriangle(ne, sw, se);
+        }
+    }
+    return highest;
+}
+
+} // namespace
+
+void Renderer::Impl::setRaster(const Raster& raster) {
+    if (!raster.bounds.valid() || raster.bounds.west == raster.bounds.east ||
+        raster.bounds.south == raster.bounds.north) {
+        throw std::invalid_argument("Invalid NOAA raster bounds");
+    }
+    std::unique_ptr<Texture> texture;
+    try {
+        texture = createTexture({raster.width, raster.height}, raster.rgba);
+        texture->pickAlpha = makePickAlpha(texture->extent, raster.rgba, options_, ResourceKind::overlayRaster);
+    } catch (const GpuBudgetExceeded& error) {
+        std::clog << "Chart raster upload deferred. " << error.what() << '\n';
+        return;
+    }
+    texture->bounds = raster.bounds;
+    if (renderPass_ && !rasterPipeline_) {
+        createDrawPipeline(format_, DrawPass::raster, rasterPipeline_);
+    }
+    pendingRaster_ = std::move(texture);
+}
+
+void Renderer::Impl::clearRaster() {
+    pendingRaster_.reset();
+    if (activeRaster_) {
+        retiredTextures_.push_back(std::move(activeRaster_));
+    }
+    releaseCompletedTextures();
+}
+
+OverlayBatchResult Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
+    if (batch.upsert.empty() && batch.remove.empty()) return {};
+    const auto started = Clock::now();
+    const auto limit = deviceProperties_.limits.maxImageDimension2D;
+    for (const auto& overlay : batch.upsert) {
+        const auto* raster = std::get_if<OverlayRaster>(&overlay.geometry);
+        if (raster && raster->image && (raster->image->width > limit || raster->image->height > limit)) {
+            throw std::invalid_argument("Overlay image exceeds the Vulkan device image size");
+        }
+    }
+    auto report = overlays_.apply(std::move(batch));
+    overlayView_.reset();
+    retireUnusedOverlayTextures();
+    geometryActivity_.overlayUpdateMilliseconds += millis(Clock::now() - started);
+    return report;
+}
+
+void Renderer::Impl::retireUnusedOverlayTextures() {
+    for (auto it = overlayTextures_.begin(); it != overlayTextures_.end();) {
+        if (!it->second->overlaySource.expired() && overlays_.containsImage(it->first)) {
+            ++it;
+        } else {
+            retiredTextures_.push_back(std::move(it->second));
+            it = overlayTextures_.erase(it);
+        }
+    }
+}
+
+bool Renderer::Impl::updateOverlayTerrain(View view) {
+    const terrain_trace::Scope preparation("terrain_overlay_surface");
+    std::vector<OverlayTerrainPatch> next;
+    if (!visibleTerrain_.empty() && !shadesChart(view) && view.tilt > 0.0 && view.relief.opacity > 0.0F &&
+        (view.relief.showLand || view.relief.showWater) && overlays_.hasTerrainOverlays()) {
+        next.reserve(visibleTerrain_.size());
+        for (const auto& draw : visibleTerrain_) {
+            auto tile = draw.geometry->source.lock();
+            auto parent = draw.parent->source.lock();
+            if (!tile || !parent) continue;
+            next.push_back({std::move(tile), std::move(parent),
+                            draw.geometry->previous ? draw.geometry->previous->source : nullptr,
+                            draw.parent->previous ? draw.parent->previous->source : nullptr,
+                            draw.startupBlend ? terrain_.at(TerrainTileId{}).source.lock() : nullptr,
+                            draw.quadrant, draw.edgeModes, draw.edgeAdmissions, draw.cornerAdmissions,
+                            draw.pinnedCorners, draw.replacementPhase, draw.admissionMorph, draw.shift});
+        }
+    }
+    if (next == overlayTerrain_) return false;
+    overlayTerrain_ = std::move(next);
+    ++overlayTerrainRevision_;
+    overlayView_.reset();
+    return true;
+}
+
+void Renderer::Impl::projectOverlays(View view, int width, int height, Point drawable) {
+    const Point logical{static_cast<double>(width), static_cast<double>(height)};
+    if (overlayView_ == view && overlaySize_ == logical && overlayDrawable_ == drawable &&
+        !overlays_.projectionPending()) return;
+    const terrain_trace::Scope projectionScope("overlay_projection");
+    const auto started = Clock::now();
+    const ChartCoordinates coordinates(view, logical, drawable);
+    OverlayScene::TerrainProjector terrain;
+    if (!overlayTerrain_.empty() && showsRelief(view, width, height) && !shadesChart(view) && view.relief.opacity > 0.0F) {
+        const ReliefProjection projection(view, height);
+        const auto eye = terrainLodCamera(view);
+        const bool protectChart = protectsNauticalCoverage(view);
+        terrain = [this, view, &coordinates, projection, eye, protectChart](Point projected) {
+            auto pixel = coordinates.screenAtProjected(projected);
+            if (protectChart && std::ranges::any_of(active_, [&](const auto* entry) {
+                    const auto& chart = *entry->chart;
+                    if (chart.rasterPage) return false;
+                    const auto point = nearestWorldCopy(projected, chart.bounds.center().x);
+                    return chart.bounds.intersects({point.x, point.y, point.x, point.y}) &&
+                        coverageContains(chart, projected);
+                })) return pixel;
+
+            for (const auto& patch : overlayTerrain_) {
+                if (const auto height = sampleOverlayTerrain(patch, projected, projection, eye, view.relief)) {
+                    pixel.y -= *height * projection.sine / view.metersPerPixel;
+                    break;
+                }
+            }
+            return pixel;
+        };
+    }
+    overlays_.project(coordinates, view, logical, {}, overlayTerrainRevision_, terrain);
+    // DPI-only changes can replace generated UI masks without an overlay batch.
+    // Retire the superseded textures through the normal in-flight frame fence.
+    retireUnusedOverlayTextures();
+    geometryActivity_.overlayProjectionMilliseconds += millis(Clock::now() - started);
+    geometryActivity_.overlayRebuiltMeshes = overlays_.rebuiltMeshes();
+    geometryActivity_.overlayRebuiltVertices = overlays_.rebuiltVertices();
+    overlayView_ = view;
+    overlaySize_ = logical;
+    overlayDrawable_ = drawable;
+    ++overlayGeneration_;
+
+    overlayObstacles_.clear();
+    for (const auto box : overlays_.reservations()) {
+        overlayObstacles_.push_back({box.west - width * 0.5, height * 0.5 - box.north,
+                                     box.east - width * 0.5, height * 0.5 - box.south});
+    }
+    if (!std::ranges::equal(chartLayoutObstacles_, overlayObstacles_, [](Bounds a, Bounds b) {
+            return a.west == b.west && a.south == b.south && a.east == b.east && a.north == b.north;
+        })) {
+        chartLayoutObstacles_.swap(overlayObstacles_);
+        selectedView_.reset();
+    }
+}
+
+void Renderer::Impl::prepareOverlays(Frame& frame) {
+    limitedOverlays_.assign(overlays_.resourceLimited().begin(), overlays_.resourceLimited().end());
+    const auto draws = overlays_.draws();
+    if (draws.empty()) {
+        if (overlays_.vertexCapacity() == 0) {
+            frame.overlayVertices.reset();
+            frame.overlayMeshRevisions.clear();
+            frame.packedOverlayOffsets.clear();
+        }
+        return;
+    }
+    const auto bytes = static_cast<VkDeviceSize>(overlays_.vertexCapacity()) * sizeof(Vertex);
+    const auto allocate = [&](VkDeviceSize capacity, Priority priority = Priority::visibleChart) {
+        for (;;) {
+            try {
+                createBuffer(frame.overlayVertices, capacity, BufferPurpose::overlay, priority);
+                frame.overlayMeshRevisions.clear();
+                return true;
+            } catch (const GpuBudgetExceeded&) {
+                if (priority != Priority::criticalOverlay || !reclaimBasemapGeometry()) return false;
+            }
+        }
+    };
+    if (frame.overlayVertices.capacity < bytes) {
+        constexpr VkDeviceSize chunk = 64 * 1024;
+        allocate(((bytes - 1) / chunk + 1) * chunk);
+    }
+    const auto wasPacked = std::exchange(frame.packedOverlays, frame.overlayVertices.capacity < bytes);
+    if (wasPacked || frame.packedOverlays) frame.overlayMeshRevisions.clear();
+    if (frame.packedOverlays) {
+        // Under pressure, use the space available in this frame for essential
+        // overlays first. Keep the independent paint order when recording.
+        VkDeviceSize criticalBytes{}, visibleBytes{};
+        for (const auto& draw : draws) {
+            visibleBytes += draw.vertices.size_bytes();
+            if (draw.safetyCritical) criticalBytes += draw.vertices.size_bytes();
+        }
+        const auto previous = frame.overlayVertices.capacity;
+        if (previous < visibleBytes && !allocate(visibleBytes)) {
+            // The frame fence has completed. Its old allocation is safe to
+            // release, and must not block admission for the replacement.
+            frame.overlayVertices.reset();
+            if (!allocate(visibleBytes) &&
+                !(criticalBytes && allocate(std::max(criticalBytes, previous), Priority::criticalOverlay)) &&
+                !(criticalBytes && allocate(criticalBytes, Priority::criticalOverlay)) && previous) {
+                allocate(previous, Priority::criticalOverlay);
+            }
+        }
+        frame.packedOverlayOffsets.clear();
+        std::uint32_t used{};
+        for (const bool critical : {true, false}) {
+            for (const auto& draw : draws) {
+                if (draw.safetyCritical != critical) continue;
+                if ((static_cast<VkDeviceSize>(used) + draw.vertexCount) * sizeof(Vertex) >
+                    frame.overlayVertices.capacity) continue;
+                frame.packedOverlayOffsets.emplace(draw.id, used);
+                used += draw.vertexCount;
+            }
+        }
+    }
+    const SymbolAtlas unusedPalette;
+    std::uint64_t written{};
+    // Admit safety-critical raster textures first. Their paint order remains unchanged.
+    for (auto it = draws.rbegin(); it != draws.rend(); ++it) {
+        const auto& draw = *it;
+        const auto start = overlayVertexStart(frame, draw);
+        if (!start) {
+            limitedOverlays_.push_back(draw.id);
+            continue;
+        }
+        const auto offset = static_cast<VkDeviceSize>(*start) * sizeof(Vertex);
+        auto& revision = frame.overlayMeshRevisions[*start];
+        if (revision != draw.meshRevision) {
+            std::memcpy(static_cast<std::byte*>(frame.overlayVertices.mapped) + offset,
+                        draw.vertices.data(), draw.vertices.size_bytes());
+            written += draw.vertices.size_bytes();
+            revision = draw.meshRevision;
+        }
+        if (!draw.image || overlayTextures_.contains(draw.image.get())) continue;
+        const auto& image = *draw.image;
+        for (unsigned attempt = 0;; ++attempt) {
+            try {
+                const auto priority = draw.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
+                auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette, priority);
+                texture->overlaySource = draw.image;
+                overlayTextures_.emplace(draw.image.get(), std::move(texture));
+                break;
+            } catch (const GpuBudgetExceeded&) {
+                // A DPI replacement may fit by itself but not alongside the
+                // previous texture. Reclaim completed work first, then wait
+                // only an older submitted frame if its retirement is blocking
+                // admission. Normal frames never take this extra fence wait.
+                if (attempt == 0) {
+                    releaseCompletedTextures();
+                    continue;
+                }
+                if (attempt == 1 && waitForRetiredTextures()) continue;
+                if (draw.safetyCritical && reclaimBasemapGeometry()) continue;
+                limitedOverlays_.push_back(draw.id);
+                break;
+            }
+        }
+    }
+    if (written) {
+        ++geometryActivity_.overlayUploads;
+        geometryActivity_.overlayVertexUploadBytes += written;
+    }
+    frame.overlayGeneration = overlayGeneration_;
+}
+
+void Renderer::Impl::uploadOverlayImages(const Frame& frame) {
+    if (frame.overlayGeneration != overlayGeneration_) return;
+    for (const auto& draw : overlays_.draws()) {
+        if (!draw.image || !overlayVertexStart(frame, draw)) continue;
+        const auto found = overlayTextures_.find(draw.image.get());
+        if (found == overlayTextures_.end()) continue;
+        auto& texture = *found->second;
+        if (texture.uploadSerial == 0) {
+            uploadTexture(frame.commands, texture);
+            geometryActivity_.overlayImageUploadBytes += draw.image->rgba.size();
+        }
+        texture.lastUse = serial_;
+    }
+}
+
+std::size_t Renderer::Impl::recordOverlays(const Frame& frame, int width, int height) const {
+    const auto objects = overlays_.draws();
+    if (objects.empty() || !frame.overlayVertices.buffer || frame.overlayGeneration != overlayGeneration_) return 0;
+    const auto commands = frame.commands;
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+    constexpr VkDeviceSize offset{};
+    vkCmdBindVertexBuffers(commands, 0, 1, &frame.overlayVertices.buffer, &offset);
+    // Geometry is projected to SDL pixels by ChartCoordinates. The flag
+    // tells the shader that these colors are literal rather than ENC tokens.
+    constexpr unsigned literalColors = 2;
+    ChartTransform transform{{-1, -1}, {2.0F / width, 2.0F / height}, {2.0F / width, 2.0F / height},
+                                   {1, 0}, {0, 1}, 1, 0, literalColors, 0, {}};
+    Point translation{std::numeric_limits<double>::infinity(), 0};
+    const Texture* bound = nullptr;
+    std::size_t calls{};
+    for (std::size_t i = 0; i < objects.size();) {
+        const auto& object = objects[i++];
+        const auto start = overlayVertexStart(frame, object);
+        if (!start) continue;
+        const auto* texture = symbolTexture_.get();
+        if (object.image) {
+            const auto found = overlayTextures_.find(object.image.get());
+            if (found == overlayTextures_.end()) continue;
+            texture = found->second.get();
+        }
+        if (texture != bound) {
+            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_,
+                                    0, 1, &texture->descriptor, 0, nullptr);
+            bound = texture;
+        }
+        if (object.translation != translation) {
+            translation = object.translation;
+            transform.layoutOffset = {static_cast<float>(translation.x), static_cast<float>(translation.y)};
+            vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
+        }
+        auto count = object.vertexCount;
+        while (i < objects.size() && objects[i].image == object.image &&
+               objects[i].translation == translation && overlayVertexStart(frame, objects[i]) == *start + count) {
+            count += objects[i++].vertexCount;
+        }
+        vkCmdDraw(commands, count, 1, *start, 0);
+        ++calls;
+    }
+    return calls;
+}
+
+} // namespace chart

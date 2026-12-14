@@ -1,0 +1,958 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#pragma once
+
+#include "render/renderer.hpp"
+#include "render/overlay_scene.hpp"
+#include "charts/basemap_runtime.hpp"
+#include "charts/chart_plan.hpp"
+#include "charts/dataset_generation.hpp"
+#include "charts/world_coastline.hpp"
+#include "core/coordinates.hpp"
+#include "core/navigation.hpp"
+#include "portrayal/palette.hpp"
+#include "terrain/height_tile.hpp"
+#include "terrain/terrain_lod.hpp"
+#include "terrain/terrain_trace.hpp"
+#include "render/screen_layout.hpp"
+#include "scheduler/resource_manager.hpp"
+
+#include <SDL.h>
+#include <SDL_vulkan.h>
+#include <vulkan/vulkan.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <compare>
+#include <cstddef>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <numbers>
+#include <numeric>
+#include <optional>
+#include <ranges>
+#include <set>
+#include <span>
+#include <stdexcept>
+#include <string_view>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace chart {
+namespace render_detail {
+
+inline constexpr auto waitForever = std::numeric_limits<std::uint64_t>::max();
+inline constexpr std::size_t framesInFlight = 2;
+inline constexpr VkDeviceSize mebibyte = 1024U * 1024;
+inline constexpr VkDeviceSize pageBytes = 2 * mebibyte;
+inline constexpr VkDeviceSize basemapBufferBytes = 512 * 1024;
+inline constexpr VkDeviceSize inactiveRasterTileBytes = 16 * mebibyte;
+inline constexpr double reliefBuoyGroundLimit = 4.0;
+inline constexpr std::size_t maxOptionalAnnotations = 65'536;
+inline constexpr std::size_t noAnnotation = std::numeric_limits<std::size_t>::max();
+inline constexpr VkFormat textureFormat = VK_FORMAT_R8G8B8A8_UNORM;
+
+inline void check(VkResult result, const char* operation) {
+    if (result != VK_SUCCESS) {
+        throw std::runtime_error(std::string(operation) + " failed (VkResult " +
+                                 std::to_string(result) + ")");
+    }
+}
+
+template<class T>
+inline T vkInfo(VkStructureType type) {
+    T info{};
+    info.sType = type;
+    return info;
+}
+
+constexpr bool srgbFormat(VkFormat format) {
+    return format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_R8G8B8A8_SRGB ||
+           format == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+}
+
+constexpr bool bgraFormat(VkFormat format) {
+    return format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
+}
+
+constexpr bool snapshotFormat(VkFormat format) {
+    return bgraFormat(format) || format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_R8G8B8A8_SRGB ||
+           format == VK_FORMAT_A8B8G8R8_UNORM_PACK32 || format == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+}
+
+struct QueueFamilies {
+    std::uint32_t graphics;
+    std::uint32_t present;
+};
+
+struct Buffer {
+    VkDevice device{};
+    VkBuffer buffer{};
+    VkDeviceMemory memory{};
+    std::byte* mapped{};
+    VkDeviceSize capacity{};
+    ResourceReservation reservation;
+
+    Buffer() = default;
+    Buffer(const Buffer&) = delete;
+    Buffer& operator=(const Buffer&) = delete;
+    ~Buffer() { reset(); }
+
+    void reset() {
+        if (!device) {
+            return;
+        }
+        if (mapped) {
+            vkUnmapMemory(device, memory);
+        }
+        vkDestroyBuffer(device, buffer, nullptr);
+        vkFreeMemory(device, memory, nullptr);
+        device = {};
+        buffer = {};
+        memory = {};
+        mapped = nullptr;
+        capacity = 0;
+        reservation.reset();
+    }
+
+    void swap(Buffer& other) noexcept {
+        std::swap(device, other.device);
+        std::swap(buffer, other.buffer);
+        std::swap(memory, other.memory);
+        std::swap(mapped, other.mapped);
+        std::swap(capacity, other.capacity);
+        std::swap(reservation, other.reservation);
+    }
+};
+
+enum class BufferPurpose { geometry, overlay, terrainIndex, upload, readback, uniform };
+
+class GpuBudgetExceeded : public std::exception {
+public:
+    explicit GpuBudgetExceeded(const char* operation = "Vulkan managed memory budget exhausted") noexcept
+        : operation_(operation) {}
+    const char* what() const noexcept override { return operation_; }
+
+private:
+    const char* operation_;
+};
+
+inline bool gpuMemoryExhausted(VkResult result) {
+    return result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY;
+}
+
+inline void checkGpuAllocation(VkResult result, const char* operation) {
+    if (gpuMemoryExhausted(result)) throw GpuBudgetExceeded(operation);
+    check(result, operation);
+}
+
+inline ResourceReservation reserveGpu(const RendererOptions& options, ResourceKind kind, VkDeviceSize bytes,
+                               Priority priority = currentJobPriority()) {
+    if (!options.resources) return {};
+    if (bytes > std::numeric_limits<std::size_t>::max()) throw GpuBudgetExceeded{};
+    auto reservation = options.resources->tryReserve(kind, static_cast<std::size_t>(bytes), priority);
+    if (!reservation) throw GpuBudgetExceeded{};
+    return std::move(*reservation);
+}
+
+// Match the atlas and raster samplers: linear filtering and a single clamped mip level.
+template<class ReadAlpha>
+inline double sampledAlpha(VkExtent2D extent, double u, double v, ReadAlpha readAlpha) {
+    const auto position = [](double coordinate, std::uint32_t size) {
+        return std::clamp(coordinate * size - 0.5, 0.0, static_cast<double>(size - 1));
+    };
+    const double x = position(u, extent.width), y = position(v, extent.height);
+    const auto x0 = static_cast<std::size_t>(x), y0 = static_cast<std::size_t>(y);
+    const auto x1 = std::min<std::size_t>(x0 + 1, extent.width - 1);
+    const auto y1 = std::min<std::size_t>(y0 + 1, extent.height - 1);
+    const auto row = [&](std::size_t i) {
+        return std::lerp(readAlpha(i * extent.width + x0), readAlpha(i * extent.width + x1), x - x0);
+    };
+    return std::lerp(row(y0), row(y1), y - y0);
+}
+
+inline Point rasterCoordinates(Bounds bounds, Point point) {
+    return {(point.x - bounds.west) / (bounds.east - bounds.west),
+            (bounds.north - point.y) / (bounds.north - bounds.south)};
+}
+
+struct PickAlpha {
+    VkExtent2D extent{};
+    ResourceReservation reservation;
+    std::vector<std::uint8_t> texels;
+    bool opaque{};
+
+    [[nodiscard]] double sample(double u, double v) const {
+        return opaque ? 255 : sampledAlpha(extent, u, v, [&](std::size_t index) { return texels[index]; });
+    }
+};
+
+inline std::shared_ptr<const PickAlpha> makePickAlpha(VkExtent2D extent, std::span<const std::uint8_t> rgba,
+                                               const RendererOptions& options, ResourceKind kind) {
+    const auto pixels = rgba.size() / 4;
+    if (!pixels) return {};
+    auto alpha = std::make_shared<PickAlpha>();
+    alpha->extent = extent;
+    alpha->opaque = true;
+    for (std::size_t i = 3; i < rgba.size(); i += 4) {
+        if (rgba[i] != 255) {
+            alpha->opaque = false;
+            break;
+        }
+    }
+    if (!alpha->opaque) {
+        if (options.resources) {
+            auto reserved = options.resources->tryReserve(kind, pixels, Priority::visibleChart);
+            if (!reserved) return {};
+            alpha->reservation = std::move(*reserved);
+        }
+        alpha->texels.resize(pixels);
+        for (std::size_t i = 0; i < pixels; ++i) alpha->texels[i] = rgba[4 * i + 3];
+    }
+    return alpha;
+}
+
+struct TextureDescriptorPool {
+    VkDevice device;
+    VkDescriptorPool handle{};
+
+    explicit TextureDescriptorPool(VkDevice owner) : device(owner) {}
+    TextureDescriptorPool(const TextureDescriptorPool&) = delete;
+    TextureDescriptorPool& operator=(const TextureDescriptorPool&) = delete;
+    ~TextureDescriptorPool() { vkDestroyDescriptorPool(device, handle, nullptr); }
+};
+
+struct Texture {
+    VkDevice device;
+    VkImage image{};
+    VkDeviceMemory memory{};
+    ResourceReservation reservation;
+    VkImageView view{};
+    VkDescriptorPool descriptors{};
+    VkDescriptorSet descriptor{};
+    std::shared_ptr<TextureDescriptorPool> sharedDescriptors;
+    VkExtent2D extent{};
+    std::shared_ptr<const PickAlpha> pickAlpha;
+    // Validate the original ownership generation before reusing a raw-address
+    // cache key. A newly allocated image can occupy a retired image's address.
+    std::weak_ptr<const OverlayImage> overlaySource;
+    // A cached raster is owned by its tile or by a legacy single-image chart.
+    std::optional<std::weak_ptr<const void>> rasterSource;
+    Bounds bounds;
+    Buffer staging;
+    // The token colors of a symbol atlas's palette, written once.
+    Buffer palette;
+    std::uint64_t uploadSerial{};
+    std::uint64_t lastUse{};
+
+    [[nodiscard]] bool rasterSourceExpired() const { return rasterSource && rasterSource->expired(); }
+
+    explicit Texture(VkDevice owner) : device(owner) {}
+    Texture(const Texture&) = delete;
+    Texture& operator=(const Texture&) = delete;
+    ~Texture() {
+        if (sharedDescriptors && descriptor) vkFreeDescriptorSets(device, sharedDescriptors->handle, 1, &descriptor);
+        vkDestroyDescriptorPool(device, descriptors, nullptr);
+        vkDestroyImageView(device, view, nullptr);
+        vkDestroyImage(device, image, nullptr);
+        vkFreeMemory(device, memory, nullptr);
+    }
+};
+
+struct Shader {
+    VkDevice device;
+    VkShaderModule module{};
+
+    Shader(VkDevice owner, std::span<const std::uint32_t> code) : device(owner) {
+        auto info = vkInfo<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+        info.codeSize = code.size_bytes();
+        info.pCode = code.data();
+        check(vkCreateShaderModule(device, &info, nullptr, &module), "Vulkan shader creation");
+    }
+    Shader(const Shader&) = delete;
+    Shader& operator=(const Shader&) = delete;
+    ~Shader() { vkDestroyShaderModule(device, module, nullptr); }
+};
+
+struct Page {
+    Buffer geometry;
+    VkDeviceSize used{};
+    std::uint64_t lastUse{};
+    std::vector<const Tile*> tiles;
+    bool basemap{};
+};
+
+struct ResidentTile {
+    Page* page{};
+    std::uint32_t firstVertex{};
+    std::uint32_t pageIndex{};
+};
+
+struct VisibleTile {
+    const Tile* tile{};
+    double shift{};
+    std::uint32_t firstVertex{};
+    std::uint32_t vertexCount{};
+    ResidentTile geometry;
+    Point layoutOffset{};
+    std::optional<std::size_t> chartIndex{};
+    float glyphScale{1};
+};
+
+struct BasemapDrawGroup {
+    std::size_t end{};
+    const Chart* geometry{};
+    bool target{};
+};
+
+struct BlockedBasemapUpload {
+    std::size_t headroom{};
+    std::uint64_t completed{}, frame{};
+    VkDeviceSize reusableBytes{std::numeric_limits<VkDeviceSize>::max()};
+};
+
+using RasterTextureKey = std::variant<const Chart*, const ChartRasterTile*>;
+using RasterTextureCache = std::unordered_map<RasterTextureKey, std::unique_ptr<Texture>>;
+
+struct ChartRasterDraw {
+    const Chart* chart;
+    std::shared_ptr<const ChartRasterTile> tile;
+    Texture* texture{};
+    std::shared_ptr<const Chart> retainedChart{};
+    std::optional<Bounds> retainedBounds{};
+
+    [[nodiscard]] RasterTextureKey key() const {
+        if (tile) return tile.get();
+        return chart;
+    }
+
+    [[nodiscard]] const Raster& raster() const { return tile ? tile->raster : chart->rasterPage->raster; }
+    [[nodiscard]] Bounds bounds() const { return retainedBounds.value_or(tile ? tile->bounds : raster().bounds); }
+};
+
+struct ChartRasterSelection {
+    struct Sheet {
+        std::vector<ChartRasterDraw> requested;
+        std::vector<ChartRasterDraw> retained;
+    };
+    std::vector<Sheet> sheets;
+    // Oldest at the back, so pressure can reclaim one at a time.
+    std::vector<RasterTextureKey> inactive;
+};
+
+struct PresentedChartRaster {
+    std::shared_ptr<const Chart> chart;
+    const ChartRasterTile* tile{}; // Owned by the presented chart's raster page.
+    Bounds bounds;
+};
+
+struct PresentedView {
+    View camera;
+    Point logical;
+    Point framebuffer;
+    bool relief{};
+    std::optional<Bounds> raster;
+    std::shared_ptr<const PickAlpha> rasterAlpha;
+    std::vector<PresentedChartRaster> chartRasters;
+    std::optional<Bounds> chartRasterClip;
+    std::shared_ptr<const PickAlpha> atlasAlpha;
+    std::vector<std::shared_ptr<const Chart>> charts;
+    std::vector<VisibleTile> tiles;
+    std::size_t reliefAreaCount{};
+    std::vector<OverlayId> limitedOverlays;
+};
+
+struct ScreenAnnotation {
+    std::size_t chartIndex;
+    double shift;
+    std::uint64_t order;
+    std::uint64_t stable;
+    Point anchor;
+    Bounds pixels;
+    float rank;
+    LayoutKind kind;
+    bool movable;
+    VisibilityMetadata visibility;
+    int priority{};
+    std::optional<Point> position;
+    std::size_t association{};
+    bool obsolete{};
+    std::size_t firstDraw{noAnnotation};
+    const VisibilityController* controller{};
+    bool hazardDepth{};
+    bool compactable{};
+    SymbolAtlas::PointDetail detail{};
+    float glyphScale{1};
+};
+
+struct AnnotationDraw {
+    VisibleTile draw;
+    std::size_t annotation{noAnnotation};
+    std::size_t sequence{};
+    std::size_t paintBefore{noAnnotation};
+    std::size_t next{noAnnotation};
+};
+
+struct Upload {
+    Page* page{};
+    std::span<const Vertex> vertices;
+    VkBufferCopy copy{};
+};
+
+struct Frame {
+    VkCommandBuffer commands{};
+    VkSemaphore imageAvailable{};
+    VkFence ready{};
+    Buffer staging;
+    Buffer overlayVertices;
+    // Each mapped buffer is written only after its frame fence has completed.
+    std::unordered_map<std::uint32_t, std::uint64_t> overlayMeshRevisions;
+    std::unordered_map<OverlayId, std::uint32_t> packedOverlayOffsets;
+    bool packedOverlays{};
+    std::uint64_t overlayGeneration{};
+    std::uint64_t serial{};
+    std::vector<TerrainTileId> profiledTerrainUploads;
+    terrain_trace::TimePoint terrainSubmitted{};
+    std::uint64_t profiledTerrainFrame{};
+    bool gpuTimePending{};
+};
+
+struct SwapImage {
+    VkImage image{};
+    VkImageView view{};
+    VkFramebuffer framebuffer{};
+    VkSemaphore presentReady{};
+};
+
+struct AttachmentImage {
+    VkImage image{};
+    VkDeviceMemory memory{};
+    VkImageView view{};
+    VkDeviceSize bytes{};
+    ResourceReservation reservation;
+};
+
+using Clock = std::chrono::steady_clock;
+inline double millis(Clock::duration duration) { return std::chrono::duration<double, std::milli>(duration).count(); }
+
+struct Profile {
+    std::size_t frames{}, draws{}, gpuFrames{}, reliefUploads{}, terrainTriangles{};
+    std::size_t stalls{};
+    double cpu{}, wait{}, tiles{}, record{}, present{}, gpu{}, slowest{}, slowestGpu{}, reliefUpload{};
+    VkDeviceSize geometry{}, basemapGeometry{}, staging{}, multisample{}, reliefUploadBytes{};
+    VkDeviceSize vectorUploadBytes{};
+    double annotationLayout{};
+    std::vector<double> frameTimes{};
+    std::vector<double> gpuTimes{};
+};
+
+// A render pass and its pipelines for one attachment configuration.
+struct PipelineSet {
+    VkFormat format{VK_FORMAT_UNDEFINED};
+    VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
+    VkFormat depth{VK_FORMAT_UNDEFINED};
+    VkRenderPass renderPass{};
+    VkPipeline chart{}, raster{}, reliefFill{}, reliefChartFill{};
+    VkPipeline terrain{}, terrainShade{};
+};
+
+struct ChartTransform {
+    std::array<float, 2> tileCenter;
+    std::array<float, 2> worldToClip;
+    std::array<float, 2> pixelToClip;
+    std::array<float, 2> cameraRight;
+    std::array<float, 2> cameraUp;
+    float pixelsPerMeter;
+    std::uint32_t oriented;
+    std::uint32_t flags;
+    std::uint32_t reliefFill;
+    std::array<float, 2> layoutOffset;
+    float glyphScale{1};
+};
+
+struct RasterTransform {
+    std::array<std::array<float, 2>, 4> corners;
+    std::array<float, 2> textureStart;
+    std::array<float, 2> textureEnd;
+};
+
+struct TerrainTransform {
+    std::array<float, 2> origin;
+    std::array<float, 2> right;
+    std::array<std::int32_t, 2> startupOffset{};
+    std::array<float, 2> worldToClip;
+    float step{};
+    float cosine;
+    float sine;
+    float depthScale;
+    float centerNorthing;
+    float heightLimit;
+    float landExaggeration;
+    float depthExaggeration;
+    std::array<float, 3> sunDirection;
+    float shading;
+    float opacity;
+    float paletteLight;
+    std::uint32_t flags;
+    std::uint32_t edgeModes{};
+    std::array<float, 2> lodEyeOffset{};
+    float lodEyeHeight{};
+    float inverseLodEnd{};
+    std::uint32_t patchAdmission{};
+    std::uint32_t edgeAdmissions{};
+    std::array<std::int32_t, 2> latticeOrigin{};
+};
+
+inline constexpr auto terrainRefinementDuration = std::chrono::milliseconds(40);
+inline constexpr auto terrainSourceTransitionDuration = std::chrono::milliseconds(100);
+inline constexpr auto terrainStartupStagingDuration = std::chrono::milliseconds(48);
+
+struct TerrainPreviousSurface {
+    std::shared_ptr<const HeightTile> source;
+    std::unique_ptr<Texture> texture;
+};
+
+struct TerrainGeometry {
+    std::weak_ptr<const HeightTile> source;
+    std::unique_ptr<Texture> texture;
+    std::optional<Clock::time_point> exposed{};
+    std::optional<TerrainPreviousSurface> previous{};
+    std::uint64_t lastDraw{};
+    bool admissionReported{};
+};
+
+struct TerrainDraw {
+    TerrainTileId id;
+    TerrainGeometry* geometry;
+    TerrainGeometry* parent;
+    int quadrant;
+    std::array<std::size_t, 4> edgeGroups{};
+    std::array<std::size_t, 4> cornerGroups{};
+    std::array<int, 4> cornerLocks{-1, -1, -1, -1};
+    std::uint32_t edgeModes{};
+    std::uint32_t edgeAdmissions{};
+    std::uint32_t cornerAdmissions{};
+    std::uint32_t pinnedCorners{};
+    float admissionMorph{};
+    std::uint32_t replacementPhase{65535};
+    bool startupBlend{};
+    bool parentGrid{};
+    double shift{};
+    bool sourceContributes{};
+    bool sourceAdmitted{};
+    bool outsideClip{};
+};
+
+struct PresentedTerrainTile {
+    TerrainTileId id;
+    std::weak_ptr<const HeightTile> admitted;
+    std::weak_ptr<const HeightTile> entering;
+};
+
+struct OverlayTerrainPatch {
+    std::shared_ptr<const HeightTile> tile;
+    std::shared_ptr<const HeightTile> parent;
+    std::shared_ptr<const HeightTile> previousTile;
+    std::shared_ptr<const HeightTile> previousParent;
+    std::shared_ptr<const HeightTile> startupRoot;
+    int quadrant;
+    std::uint32_t edgeModes, edgeAdmissions, cornerAdmissions, pinnedCorners, replacementPhase;
+    float admissionMorph;
+    double shift;
+
+    bool operator==(const OverlayTerrainPatch&) const = default;
+};
+
+inline constexpr int wholeTerrainTile = 4;
+inline constexpr std::uint32_t terrainIndicesPerQuadrant = HeightTile::intervals * HeightTile::intervals * 6 / 4;
+inline constexpr std::uint32_t parentIndicesPerQuadrant = terrainIndicesPerQuadrant / 4;
+static_assert(HeightTile::intervals % 4 == 0);
+enum class TerrainEdge : std::uint32_t { natural, collapse, pin };
+enum class TerrainReclaim { inactive, detail, fallback };
+enum class TerrainStartup { awaitingRoot, staging, blending, complete };
+enum class ChartGeometryLimit { none, other, coverage };
+
+inline std::array<std::int32_t, 4> terrainGridBounds(int quadrant) {
+    const auto intervals = HeightTile::intervals;
+    if (quadrant == wholeTerrainTile) return {0, 0, intervals, intervals};
+    const auto half = intervals / 2;
+    const auto west = (quadrant % 2) * half;
+    const auto north = (quadrant / 2) * half;
+    return {west, north, west + half, north + half};
+}
+
+inline TerrainTileId terrainParent(TerrainTileId id) {
+    return {id.zoom - 1, id.x / 2, id.y / 2};
+}
+
+inline std::uint32_t terrainIndexCount(const TerrainDraw& draw) {
+    const auto quadrant = draw.parentGrid ? parentIndicesPerQuadrant : terrainIndicesPerQuadrant;
+    return (draw.quadrant == wholeTerrainTile ? 4 : 1) * quadrant;
+}
+
+[[nodiscard]] inline bool shadesChart(View view) {
+    return view.relief.mode == ReliefPresentation::shaded;
+}
+
+enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade };
+
+static_assert(sizeof(ChartTransform) == 68);
+static_assert(sizeof(RasterTransform) == 48);
+static_assert(sizeof(TerrainTransform) == 128);
+static_assert(offsetof(TerrainTransform, sunDirection) == 64);
+static_assert(offsetof(TerrainTransform, lodEyeOffset) == 96);
+static_assert(offsetof(TerrainTransform, patchAdmission) == 112);
+static_assert(offsetof(TerrainTransform, latticeOrigin) == 120);
+// Keep the CDLOD constants shared with terrain.vert in sync.
+static_assert(worldWidth == 40075016.68557849 && terrainLodMorphStart == 0.75);
+inline double dot(Point a, Point b) {
+    return a.x * b.x + a.y * b.y;
+}
+
+
+} // namespace render_detail
+
+using namespace render_detail;
+
+class Renderer::Impl {
+public:
+    Impl(SDL_Window* window, RendererOptions options) : window_(window), options_(options), overlays_(options.resources) {}
+    ~Impl();
+
+    void initialize();
+    void addChart(const Chart& chart);
+    void addChart(std::shared_ptr<const Chart> chart);
+    void removeChart(const Chart& chart);
+    void setActiveCharts(std::span<const Chart* const> charts, std::optional<ChartRasterViewport> rasterViewport);
+    void setBasemap(const BasemapRenderSet& basemap);
+    void setBasemapPalette(ChartPalette palette);
+    void setChartDisplay(ChartDisplay display) {
+        if (display_ == display) return;
+        if (display_.visibility != display.visibility) recentlyVisible_.clear();
+        display_ = display;
+        selectedView_.reset();
+        basemapSelectedView_.reset();
+        overlayView_.reset();
+    }
+    void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles, std::optional<bool> hierarchyPending);
+    void setAtlas(const SymbolAtlas& atlas);
+    void setRaster(const Raster& raster);
+    void clearRaster();
+    OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
+    [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point point, double tolerance) const {
+        auto hits = overlays_.pickPresented(point, tolerance);
+        const auto& limited = presentedView_.limitedOverlays;
+        if (!limited.empty()) {
+            std::erase_if(hits, [&](const OverlayHit& hit) {
+                return std::ranges::find(limited, hit.id) != limited.end();
+            });
+        }
+        return hits;
+    }
+    [[nodiscard]] GeometryActivity geometryActivity() const { return geometryActivity_; }
+    [[nodiscard]] std::span<const OverlayId> unavailableOverlays() const {
+        return presentedView_.limitedOverlays;
+    }
+    [[nodiscard]] PresentedPick pick(Point pixel, double logicalTolerance, PixelSpace space) const;
+    void inspectVisibility(Point pixel) {
+        visibilityProbe_ = pixel;
+        selectedView_.reset();
+    }
+    [[nodiscard]] VisibilityReport visibilityReport() const { return visibilityReport_; }
+    [[nodiscard]] RenderResourceCounts resourceCounts() const;
+    [[nodiscard]] bool presentedTerrainTile(TerrainTileId id, const HeightTile* source, bool includeTransition) const;
+    [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const { return visibilityFindings_; }
+    [[nodiscard]] bool reliefUploadMayRetry();
+    [[nodiscard]] bool terrainHierarchyMayAdvance() const;
+    [[nodiscard]] bool prepareDrawable();
+    [[nodiscard]] bool chartGeometryUploadPending() const {
+        return blockedChartGeometryTerrain_.has_value() || blockedChartGeometryHeadroom_.has_value();
+    }
+    [[nodiscard]] bool chartGeometryUploadMayRetry();
+    [[nodiscard]] bool chartRasterUploadMayRetry();
+    [[nodiscard]] bool basemapUploadMayRetry();
+    [[nodiscard]] bool basemapViewReady() const { return basemapViewReady_; }
+    [[nodiscard]] std::span<const Chart* const> supersededBasemapPages() const { return supersededBasemapPages_; }
+    [[nodiscard]] std::span<const Chart* const> presentedBasemapPages() const { return presentedBasemapPages_; }
+    void requestSnapshot() {
+        snapshot_.reset();
+        snapshotRequested_ = true;
+    }
+    [[nodiscard]] std::optional<Raster> takeSnapshot() { return std::exchange(snapshot_, std::nullopt); }
+    bool draw(View view);
+    void resize() { swapchainDirty_ = true; }
+    [[nodiscard]] std::string deviceName() const { return deviceProperties_.deviceName; }
+
+private:
+    [[nodiscard]] bool showsWorldOverview(View view, int width, int height) const {
+        return (!display_.inspecting() || !display_.showsNautical()) && usesWorldOverview(
+            view, {static_cast<double>(width), static_cast<double>(height)});
+    }
+    [[nodiscard]] bool showsRelief(View view, int width, int height) const {
+        return display_.shows(ChartLayer::relief) && usesRelief(view) &&
+            (!showsWorldOverview(view, width, height) || !wantedTerrain_.empty());
+    }
+    void createInstance();
+    void selectDevice();
+    void createDevice();
+    void createFrames();
+    void createTextureResources();
+    [[nodiscard]] VkSampleCountFlagBits sampleCount(VkFormat format, VkExtent2D extent) const;
+    [[nodiscard]] VkFormat depthFormat(VkSampleCountFlagBits samples, VkExtent2D extent) const;
+    void createPipeline(VkFormat format);
+    void destroyPipelines(PipelineSet& set) const;
+    void createDrawPipeline(VkFormat format, DrawPass pass, VkPipeline& output) const;
+    bool createAttachment(AttachmentImage& attachment, VkFormat format, VkImageUsageFlags usage,
+                          VkImageAspectFlags aspect);
+    void destroyAttachment(AttachmentImage& attachment);
+    void destroyImages();
+    bool recreateSwapchain(int width, int height);
+    void createImages();
+    void createFramebuffers();
+    void destroyFramebuffers();
+    void chooseAttachments();
+    void createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferPurpose purpose,
+                      Priority priority = currentJobPriority()) const;
+    [[nodiscard]] std::unique_ptr<Texture> createWritableTexture(VkExtent2D extent, const SymbolAtlas* symbols,
+                                                                 Priority priority,
+                                                                 std::shared_ptr<TextureDescriptorPool> sharedPool = {},
+                                                                 std::optional<TerrainTileId> terrainId = {}) const;
+    [[nodiscard]] std::unique_ptr<Texture> createTexture(VkExtent2D extent, std::span<const std::uint8_t> rgba,
+                                                        const SymbolAtlas* symbols = nullptr,
+                                                        Priority priority = currentJobPriority()) const;
+    [[nodiscard]] std::optional<std::uint32_t> memoryType(std::uint32_t allowed,
+                                                          VkMemoryPropertyFlags flags) const;
+    void selectTiles(View view, int width, int height);
+    void selectChartAnnotations(const ViewFootprint& footprint, ViewBasis basis, Bounds screen, bool relief,
+                                bool world, bool showLabels);
+    [[nodiscard]] bool coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const;
+    void inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause,
+                           double scaleLimit = 0);
+    void prepareGeometry(Frame& frame, std::vector<RasterTextureKey>& inactiveRasters);
+    void selectBasemap(View view, int width, int height);
+    void prepareBasemap(Frame& frame, View view, int width, int height);
+    void projectOverlays(View view, int width, int height, Point drawable);
+    bool updateOverlayTerrain(View view);
+    void retireUnusedOverlayTextures();
+    void prepareOverlays(Frame& frame);
+    void uploadOverlayImages(const Frame& frame);
+    ResidentTile uploadTile(const Tile& tile, Frame& frame, bool basemap = false);
+    Page* recyclePage(VkDeviceSize size, bool atLimit, bool basemap);
+    bool reclaimBasemapGeometry();
+    [[nodiscard]] std::optional<std::uint64_t> pendingTerrainFence() const;
+    void forgetTile(const Tile& tile);
+    void freePage(const Page& page);
+    [[nodiscard]] VkDeviceSize basemapBufferLimit() const;
+    void releaseEmptyPages();
+    bool releaseUnusedPages(bool reclaimOne = false);
+    void recordUploads(Frame& frame);
+    void releaseCompletedTextures();
+    bool pollCompletedFrames();
+    [[nodiscard]] std::size_t gpuUploadHeadroom() const;
+    bool waitForSubmittedFrame(std::uint64_t lastUse);
+    bool waitForRetiredTextures();
+    void uploadTexture(VkCommandBuffer commands, Texture& texture,
+                       VkPipelineStageFlags sampling = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT) const;
+    void uploadRaster(VkCommandBuffer commands);
+    [[nodiscard]] std::optional<Bounds> chartRasterClip(View view) const;
+    ChartRasterSelection selectChartRasters(View view, int width, int height);
+    RasterTextureCache::iterator retireChartRasterTexture(RasterTextureCache::iterator item);
+    bool reclaimRasterTextureBudget(std::vector<RasterTextureKey>& inactive);
+    void prepareChartRasters(ChartRasterSelection& selection);
+    void uploadChartRasters(VkCommandBuffer commands);
+    std::size_t prepareTerrain(View view, int width, int height);
+    void buildTerrainCoverage(View view, int height, Bounds viewport, Clock::time_point now);
+    void advanceTerrainStartup(Clock::time_point now, Bounds viewport, bool canAdmitLateHierarchy);
+    void finishTerrainStartup(Clock::time_point now);
+    bool reclaimTerrain(TerrainReclaim scope = TerrainReclaim::inactive);
+    void retireTerrainTexture(std::unique_ptr<Texture> texture);
+    [[nodiscard]] std::unique_ptr<Texture> createTerrainTexture(const HeightTile& tile);
+    [[nodiscard]] std::vector<TerrainTileId> terrainReplacementBatch(std::size_t uploadLimit) const;
+    std::size_t recordTerrain(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height) const;
+    std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
+                             std::span<const VisibleTile> coastline, std::span<const VisibleTile> fills) const;
+    std::size_t recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view, ViewBasis basis,
+                             int width, int height, std::optional<Bounds> clip = {}) const;
+    std::size_t recordNative(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
+                             std::span<const VisibleTile> draws, bool uprightOffsets = false,
+                             bool reliefFill = false, const Texture* palette = nullptr,
+                             bool protectDepth = false) const;
+    std::size_t recordBackground(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
+                                  std::span<const VisibleTile> coastline, bool reliefFill) const;
+    std::size_t recordOverlays(const Frame& frame, int width, int height) const;
+    std::size_t recordChart(const Frame& frame, std::uint32_t image, View view,
+                            int width, int height);
+    void readGpuTime(std::size_t frame);
+    void printProfile(double idleTime);
+    void recordPresentation(VkCommandBuffer commands, VkImage image, bool capture) const;
+    void completeSnapshot(const Frame& frame, View view, int width, int height);
+
+    SDL_Window* window_;
+    RendererOptions options_;
+    ChartDisplay display_;
+    Profile profile_;
+    VkQueryPool timestamps_{};
+    std::uint32_t timestampBits_{};
+    // Registered charts, and the ones the active plan draws in paint order.
+    std::unordered_map<const Chart*, ChartTiles> charts_;
+    std::unordered_map<const Chart*, std::shared_ptr<const Chart>> chartOwners_;
+    std::vector<const ChartTiles*> active_;
+    const ChartTiles coastline_{chartTiles(worldCoastline())};
+    BasemapRenderSet basemap_;
+    ChartPalette requestedBasemapPalette_{ChartPalette::day};
+    std::optional<ChartPalette> basemapPalette_;
+    std::unique_ptr<Texture> basemapTexture_;
+    std::optional<View> basemapSelectedView_;
+    int basemapSelectedWidth_{}, basemapSelectedHeight_{};
+    std::vector<VisibleTile> basemapVisible_, basemapDraws_;
+    std::vector<BasemapDrawGroup> basemapGroups_;
+    std::vector<const Chart*> supersededBasemapPages_;
+    std::vector<const Chart*> presentedBasemapPages_;
+    std::optional<BlockedBasemapUpload> blockedBasemapUpload_;
+    bool basemapReadyToPresent_{};
+    bool basemapViewReady_{};
+    VkInstance instance_{};
+    VkSurfaceKHR surface_{};
+    VkPhysicalDevice physical_{};
+    VkPhysicalDeviceProperties deviceProperties_{};
+    VkPhysicalDeviceMemoryProperties memoryProperties_{};
+    QueueFamilies queues_{};
+    VkDevice device_{};
+    VkQueue graphicsQueue_{};
+    VkQueue presentQueue_{};
+    VkCommandPool commandPool_{};
+    std::array<Frame, framesInFlight> frames_;
+    std::size_t frameIndex_{};
+    VkSwapchainKHR swapchain_{};
+    VkExtent2D extent_{};
+    VkFormat format_{VK_FORMAT_UNDEFINED};
+    VkSampleCountFlagBits samples_{VK_SAMPLE_COUNT_1_BIT};
+    bool snapshotSupported_{};
+    bool snapshotRequested_{};
+    Buffer snapshotBuffer_;
+    std::optional<Raster> snapshot_;
+    VkPipelineLayout pipelineLayout_{};
+    VkRenderPass renderPass_{};
+    VkPipeline pipeline_{};
+    VkSampler textureSampler_{};
+    VkDescriptorSetLayout textureDescriptors_{};
+    VkDescriptorSetLayout symbolDescriptors_{};
+    VkPipelineLayout rasterLayout_{};
+    VkPipeline rasterPipeline_{};
+    VkPipeline reliefFillPipeline_{};
+    VkPipeline reliefChartFillPipeline_{};
+    VkPipelineLayout terrainLayout_{};
+    VkPipeline terrainPipeline_{};
+    VkPipeline terrainShadePipeline_{};
+    std::shared_ptr<TextureDescriptorPool> terrainDescriptors_;
+    Buffer terrainIndices_;
+    std::uint64_t terrainIndicesLastUse_{};
+    std::map<TerrainTileId, std::shared_ptr<const HeightTile>> wantedTerrain_;
+    std::map<TerrainTileId, TerrainGeometry> terrain_;
+    std::vector<TerrainDraw> terrainCoverage_;
+    std::size_t terrainCornerGroupCount_{};
+    std::vector<TerrainDraw> visibleTerrain_;
+    std::optional<std::tuple<View, int, int>> settledTerrainView_;
+    std::vector<PresentedTerrainTile> presentedTerrainTiles_;
+    // GPU cache entries can outlive their CPU source. Pin only the surfaces
+    // used by the last presented frame so a replacement can retain both.
+    std::vector<std::shared_ptr<const HeightTile>> presentedTerrainSources_;
+    bool presentedTerrainRootOnly_{};
+    std::uint64_t lastTerrainDraw_{};
+    std::optional<Clock::time_point> terrainReplacementStart_;
+    std::uint32_t terrainReplacementPhase_{};
+    std::uint32_t terrainReplacementPresentedPhase_{};
+    TerrainStartup terrainStartup_{TerrainStartup::awaitingRoot};
+    std::optional<Clock::time_point> terrainStartupTime_;
+    std::map<TerrainTileId, std::shared_ptr<const HeightTile>> terrainStartupTiles_;
+    std::set<TerrainTileId> terrainStartupPresented_;
+    std::uint32_t terrainStartupPhase_{};
+    std::uint32_t terrainStartupPresentedPhase_{};
+    std::optional<bool> terrainHierarchyPending_;
+    Bounds terrainCoverageViewport_;
+    bool terrainCoverageDirty_{true};
+    bool terrainTransitionPending_{};
+    std::optional<Clock::time_point> nextTerrainAdmission_;
+    bool terrainUploadPending_{};
+    double terrainDepthHalfSpan_{1};
+    VkFormat depthFormat_{VK_FORMAT_UNDEFINED};
+    std::optional<std::size_t> blockedReliefHeadroom_;
+    std::optional<std::uint64_t> blockedReliefOffscreen_;
+    std::unique_ptr<Texture> symbolTexture_;
+    bool symbolAtlasLoaded_{};
+    std::uint32_t background_{color(218, 226, 226)};
+    std::unique_ptr<Texture> pendingRaster_;
+    std::unique_ptr<Texture> activeRaster_;
+    RasterTextureCache chartRasterTextures_;
+    std::vector<ChartRasterDraw> chartRasterDraws_;
+    std::optional<std::size_t> blockedChartRasterHeadroom_;
+    std::optional<std::size_t> blockedChartGeometryHeadroom_;
+    std::optional<std::uint64_t> blockedChartGeometryTerrain_;
+    std::optional<std::uint64_t> blockedChartRasterTerrain_;
+    ChartGeometryLimit chartGeometryLimit_{};
+    std::optional<ChartRasterViewport> chartRasterViewport_;
+    std::vector<std::unique_ptr<Texture>> retiredTextures_;
+    std::vector<SwapImage> images_;
+    AttachmentImage multisampleColor_;
+    AttachmentImage depth_;
+    bool swapchainDirty_{true};
+    bool mailboxReported_{};
+    // Attachment configuration of the active pipelines, and inactive sets kept for reuse.
+    VkFormat pipelineFormat_{VK_FORMAT_UNDEFINED};
+    VkSampleCountFlagBits pipelineSamples_{VK_SAMPLE_COUNT_1_BIT};
+    VkFormat pipelineDepth_{VK_FORMAT_UNDEFINED};
+    std::vector<PipelineSet> pipelineSets_;
+    std::vector<VisibleTile> visible_;
+    ScreenLayout screenLayout_;
+    SoundingGrid soundingGrid_;
+    std::vector<ScreenAnnotation> screenAnnotations_;
+    std::vector<AnnotationDraw> annotationDraws_;
+    std::vector<std::size_t> freeAnnotationDraws_;
+    std::vector<VisibleTile> annotationPaint_;
+    std::vector<std::size_t> annotationOrder_;
+    std::unordered_set<std::uint64_t> recentlyVisible_, visibleHistory_;
+    std::vector<Bounds> chartLayoutObstacles_;
+    std::vector<Bounds> overlayObstacles_;
+    OverlayScene overlays_;
+    std::vector<OverlayTerrainPatch> overlayTerrain_;
+    std::optional<View> overlayView_;
+    Point overlaySize_;
+    Point overlayDrawable_;
+    std::uint64_t overlayTerrainRevision_{};
+    std::uint64_t overlayGeneration_{};
+    GeometryActivity geometryActivity_;
+    std::vector<OverlayId> limitedOverlays_;
+    std::unordered_map<const OverlayImage*, std::unique_ptr<Texture>> overlayTextures_;
+    VisibilityReport visibilityReport_;
+    std::optional<Point> visibilityProbe_;
+    std::vector<VisibilityFinding> visibilityFindings_;
+    std::size_t coastlineTileCount_{};
+    std::size_t reliefAreaCount_{};
+    std::optional<View> selectedView_;
+    PresentedView presentedView_;
+    bool hasPresentedView_{};
+    bool presentedGeometryDirty_{true};
+    int selectedWidth_{}, selectedHeight_{};
+    std::vector<std::unique_ptr<Page>> pages_;
+    std::unordered_map<const Tile*, ResidentTile> resident_;
+    std::vector<Upload> uploads_;
+    VkDeviceSize cachedBytes_{};
+    VkDeviceSize cachedBasemapBytes_{};
+    VkDeviceSize uploadBytes_{};
+    std::uint64_t serial_{};
+    std::uint64_t completedSerial_{};
+};
+
+} // namespace chart

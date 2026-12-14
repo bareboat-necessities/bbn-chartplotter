@@ -1,0 +1,669 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "render/renderer_impl.hpp"
+
+namespace chart {
+namespace {
+
+// A source feature can have more than one portrayal location in a cell.
+using AnchoredFeatureKey = std::tuple<std::size_t, double, std::uint64_t, double, double>;
+
+AnchoredFeatureKey anchoredFeature(const ScreenAnnotation& entry, std::uint64_t feature) {
+    return {entry.chartIndex, entry.shift, feature, entry.anchor.x, entry.anchor.y};
+}
+
+bool isPointSymbol(LayoutKind kind) {
+    return kind == LayoutKind::aid || kind == LayoutKind::symbol;
+}
+
+std::uint64_t visibilityKey(const Chart& chart, std::uint64_t feature, LayoutKind kind) {
+    const auto cell = std::hash<std::string_view>{}(chart.id());
+    return (feature ^ (cell + 0x9e3779b97f4a7c15ULL + (feature << 6U) + (feature >> 2U))) * 31U +
+        static_cast<unsigned>(kind);
+}
+
+std::uint64_t visibilityKey(const Chart& chart, const LayoutRange& range) {
+    return visibilityKey(chart, range.visibility.feature ? range.visibility.feature : range.group, range.kind);
+}
+
+Bounds annotationBounds(const VisibleTile& draw, View view, ViewBasis basis, bool uprightOffsets = true) {
+    const Point origin{draw.tile->origin.x + draw.shift, draw.tile->origin.y};
+    const auto vertices = std::span{draw.tile->vertices}.subspan(draw.firstVertex, draw.vertexCount);
+    Bounds bounds;
+    for (const auto& vertex : vertices) {
+        bounds.include(annotationPixel(vertex, origin, view, basis, uprightOffsets));
+    }
+    return bounds;
+}
+
+} // namespace
+
+bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const {
+    for (auto i = active_.size(); i > chartIndex + 1; --i) {
+        const auto& chart = *active_[i - 1]->chart;
+        if (chart.rasterPage) continue;
+        if (!chartMeshCovers(chart.bounds, chart.meshPage, viewport)) continue;
+        const auto shift = std::round((anchor.x - chart.bounds.center().x) / worldWidth) * worldWidth;
+        const Point local{anchor.x - shift, anchor.y};
+        if (chart.bounds.west <= local.x && local.x <= chart.bounds.east &&
+            chart.bounds.south <= local.y && local.y <= chart.bounds.north &&
+            coverageContains(chart, anchor)) return true;
+    }
+    return false;
+}
+
+void Renderer::Impl::inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause,
+                                        double scaleLimit) {
+    if (!visibilityProbe_ || visibilityFindings_.size() >= 16) return;
+    const auto [x, y] = *visibilityProbe_;
+    if (bounds.intersects({x - 6, y - 6, x + 6, y + 6})) {
+        visibilityFindings_.push_back({chart.name, cause, kind, scaleLimit});
+    }
+}
+
+void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, ViewBasis basis, Bounds screen,
+                                             bool relief, bool world, bool showLabels) {
+    const auto start = Clock::now();
+    const auto view = footprint.view();
+    const double groundMpp = groundMetresPerPixel(view);
+    const auto settings = display_.visibility;
+    auto& candidates = screenAnnotations_;
+    auto& draws = annotationDraws_;
+    auto& ordered = annotationOrder_;
+    auto& freeDraws = freeAnnotationDraws_;
+    auto& paint = annotationPaint_;
+    candidates.clear();
+    draws.clear();
+    ordered.clear();
+    freeDraws.clear();
+    paint.clear();
+    visibleHistory_.clear();
+    std::unordered_map<std::uint64_t, std::size_t> groups;
+    std::map<AnchoredFeatureKey, std::size_t> hazardDepthGroups;
+    std::map<AnchoredFeatureKey, std::size_t> bodies;
+    std::size_t lastChart = active_.size();
+    double lastShift{};
+    std::uint64_t syntheticGroup = std::uint64_t{1} << 32U;
+    std::size_t sequence{}, optionalCount{};
+    bool pressured = false;
+    bool reordered = false;
+    bool chartGeometry = false;
+    const bool probe = visibilityProbe_.has_value();
+    const auto hazardGeneralization = settings.mode == DeclutterMode::full ? 0.0 :
+        std::clamp(std::log2(std::max(1.0, groundMpp / 2)) / 2, 0.0, 1.0);
+
+    const auto priorityRank = [&](const ScreenAnnotation& entry) {
+        return std::tuple{-entry.priority, entry.rank, active_.size() - entry.chartIndex,
+                          entry.stable, entry.anchor.x, entry.anchor.y, entry.order};
+    };
+    const auto compare = [&](std::size_t a, std::size_t b) {
+        return std::tuple{priorityRank(candidates[a]), a} < std::tuple{priorityRank(candidates[b]), b};
+    };
+    std::set<std::size_t, decltype(compare)> optionalPriority(compare);
+    const auto assessment = [&](const VisibilityMetadata& feature, std::uint64_t stable) {
+        return evaluateVisibility(feature, groundMpp, settings, recentlyVisible_.contains(stable));
+    };
+    const auto explain = [&](const Chart& chart, const LayoutRange& range, const VisibleTile& draw,
+                             VisibilityAssessment decision, float tileLimit = 0) {
+        if (!probe || visibilityFindings_.size() >= 16) return;
+        auto cause = VisibilityCause::scale;
+        switch (decision.reason()) {
+        case VisibilityRejection::none: break;
+        case VisibilityRejection::sourceScale:
+            cause = range.visibility.source == ScaleSource::s101 ? VisibilityCause::scaleMinimum
+                                                                 : VisibilityCause::sourceScamin;
+            break;
+        case VisibilityRejection::ruleScale: cause = VisibilityCause::portrayalScale; break;
+        case VisibilityRejection::compilationScale: cause = VisibilityCause::compilationScale; break;
+        case VisibilityRejection::semanticScale: cause = VisibilityCause::semanticScale; break;
+        case VisibilityRejection::displayMode: cause = VisibilityCause::displayMode; break;
+        }
+        inspectAnnotation(chart, range.kind, annotationBounds(draw, view, basis, relief), cause,
+                          decision.rejected ? decision.limit : tileLimit);
+    };
+    const auto addDraw = [&](std::size_t index, const VisibleTile& draw) {
+        auto& candidate = candidates[index];
+        const bool geometry = !relief && candidate.kind == LayoutKind::geometry;
+        chartGeometry |= geometry;
+        const AnnotationDraw item{draw, index, sequence++, geometry ? visible_.size() : noAnnotation,
+                                  candidate.firstDraw};
+        if (freeDraws.empty()) {
+            candidate.firstDraw = draws.size();
+            draws.push_back(item);
+        } else {
+            candidate.firstDraw = freeDraws.back();
+            freeDraws.pop_back();
+            draws[candidate.firstDraw] = item;
+        }
+    };
+    const auto limitCandidate = [&](const ScreenAnnotation& entry) {
+        ++visibilityReport_.limitedAnnotations;
+        if (probe) inspectAnnotation(*active_[entry.chartIndex]->chart, entry.kind, entry.pixels,
+                                     VisibilityCause::annotationBudget);
+    };
+    const auto admit = [&](ScreenAnnotation entry) -> std::optional<std::size_t> {
+        if (entry.visibility.mandatory || optionalCount < maxOptionalAnnotations) {
+            const auto index = candidates.size();
+            candidates.push_back(entry);
+            if (!entry.visibility.mandatory) {
+                ++optionalCount;
+                if (pressured) optionalPriority.insert(index);
+            }
+            return index;
+        }
+        // Allocate an ordered admission index only when the optional budget fills.
+        // Required marks never enter it.
+        if (!pressured) {
+            pressured = true;
+            for (std::size_t index = 0; index < candidates.size(); ++index) {
+                if (!candidates[index].visibility.mandatory) optionalPriority.insert(index);
+            }
+        }
+        const auto lowest = std::prev(optionalPriority.end());
+        const auto index = *lowest;
+        const auto& displaced = candidates[index];
+        if (!(priorityRank(entry) < priorityRank(displaced))) {
+            limitCandidate(entry);
+            return {};
+        }
+        limitCandidate(displaced);
+        optionalPriority.erase(lowest);
+        if (displaced.hazardDepth) {
+            hazardDepthGroups.erase(anchoredFeature(displaced, displaced.visibility.feature));
+        } else if (displaced.chartIndex == lastChart && displaced.shift == lastShift) {
+            groups.erase(displaced.order);
+        }
+        for (auto item = displaced.firstDraw; item != noAnnotation; item = draws[item].next) {
+            draws[item].annotation = noAnnotation;
+            freeDraws.push_back(item);
+        }
+        candidates[index] = entry;
+        optionalPriority.insert(index);
+        reordered = true;
+        return index;
+    };
+    const auto collect = [&](const LayoutRange& range, const VisibleTile& draw) {
+        const auto chartIndex = *draw.chartIndex;
+        const auto& chart = *active_[chartIndex]->chart;
+        const auto& tile = *draw.tile;
+        auto feature = range.visibility;
+        const bool geographical = feature.category == VisibilityClass::geographic ||
+                                  feature.category == VisibilityClass::majorGeographic;
+        if (!feature.mandatory && geographical && !showLabels) return;
+        // The catalogue emits unit-specific digits on the symbols layer.
+        // Keep the hazard body and its depth readout as separate footprints.
+        const bool hazardDepth = settings.mode != DeclutterMode::full && feature.feature != 0 &&
+            tile.layer == ChartLayer::symbols &&
+            tile.soundingUnit != SoundingUnit::any && isPointSymbol(range.kind) &&
+            (feature.category == VisibilityClass::hazard || feature.category == VisibilityClass::localMark);
+        const auto kind = hazardDepth ? LayoutKind::text : range.kind;
+        if (hazardDepth) {
+            feature.mandatory = false;
+            feature.category = VisibilityClass::sounding;
+        }
+        ++visibilityReport_.annotationCandidates;
+        if (world && groundMpp > 2'000 && !feature.mandatory &&
+            feature.category != VisibilityClass::majorGeographic) {
+            ++visibilityReport_.semanticAnnotations;
+            if (probe) inspectAnnotation(chart, range.kind, annotationBounds(draw, view, basis, relief),
+                                         VisibilityCause::worldView);
+            return;
+        }
+        const auto stable = hazardDepth ? visibilityKey(chart, feature.feature, kind) : visibilityKey(chart, range);
+        if (const auto decision = assessment(feature, stable); decision.rejected) {
+            if (decision.reason() == VisibilityRejection::sourceScale ||
+                decision.reason() == VisibilityRejection::ruleScale) {
+                ++visibilityReport_.scaleAnnotations;
+            } else {
+                ++visibilityReport_.semanticAnnotations;
+            }
+            explain(chart, range, draw, decision);
+            return;
+        }
+        if (lastChart != chartIndex || lastShift != draw.shift) {
+            groups.clear();
+            lastChart = chartIndex;
+            lastShift = draw.shift;
+        }
+        const auto& corner = tile.vertices[draw.firstVertex];
+        const Point anchor{tile.origin.x + draw.shift + corner.x, tile.origin.y + corner.y};
+        using enum SymbolAtlas::PointDetail;
+        auto detail = none;
+        if (hazardGeneralization > 0 && isPointSymbol(kind) && tile.layer == ChartLayer::symbols && chart.atlas) {
+            const auto& details = chart.atlas->detailSymbols;
+            const auto found = std::ranges::find_if(details, [&](const SymbolAtlas::DetailSymbol& symbol) {
+                return corner.u == symbol.u && corner.v == symbol.v;
+            });
+            if (found != details.end()) detail = found->detail;
+        }
+        const bool compactable = hazardGeneralization > 0 && isPointSymbol(kind) &&
+            std::ranges::all_of(std::span{tile.vertices}.subspan(draw.firstVertex, draw.vertexCount),
+                [&](const Vertex& vertex) {
+                    return vertex.x == corner.x && vertex.y == corner.y && vertex.offsetScale <= 0;
+                });
+        const auto group = kind == LayoutKind::geometry ? syntheticGroup++ : range.group;
+        const AnchoredFeatureKey depthKey{chartIndex, draw.shift, feature.feature, anchor.x, anchor.y};
+        std::optional<std::size_t> grouped;
+        if (hazardDepth) {
+            if (const auto found = hazardDepthGroups.find(depthKey); found != hazardDepthGroups.end()) {
+                grouped = found->second;
+            }
+        } else if (const auto found = groups.find(group); found != groups.end()) {
+            grouped = found->second;
+        }
+        if (grouped) {
+            auto& candidate = candidates[*grouped];
+            candidate.pixels.merge(annotationBounds(draw, view, basis, relief));
+            candidate.compactable &= compactable && candidate.anchor == anchor;
+            if (candidate.detail == none) candidate.detail = detail;
+            if (!candidate.visibility.mandatory) {
+                if (pressured) optionalPriority.erase(*grouped);
+                candidate.visibility.mandatory = feature.mandatory;
+                if (feature.mandatory) --optionalCount;
+                candidate.priority = std::max(candidate.priority, visibilityPriority(feature, groundMpp));
+                if (pressured && !feature.mandatory) optionalPriority.insert(*grouped);
+            }
+            addDraw(*grouped, draw);
+            return;
+        }
+        // Associated geometry inherits coverage at its controlling symbol. The first
+        // point of a sector triangle is not necessarily the light's position.
+        if (!feature.dependentGeometry && coveredByHigherChart(chartIndex, anchor, footprint.bounds())) {
+            ++visibilityReport_.coveredAnnotations;
+            if (probe) inspectAnnotation(chart, range.kind, annotationBounds(draw, view, basis, relief),
+                                         VisibilityCause::coverage);
+            return;
+        }
+        const auto bounds = annotationBounds(draw, view, basis, relief);
+        if (!bounds.intersects(screen) && !isPointSymbol(kind)) return;
+        const auto rank = std::isfinite(range.rank) ? range.rank : std::numeric_limits<float>::max();
+        if (const auto index = admit({chartIndex, draw.shift, group, stable, anchor, bounds, rank, kind,
+                                     range.movable, feature, visibilityPriority(feature, groundMpp), {}, 0,
+                                     false, noAnnotation, tile.geometryController(range), hazardDepth, compactable,
+                                     detail})) {
+            candidates[*index].association = *index + 1;
+            if (hazardDepth) hazardDepthGroups.emplace(depthKey, *index);
+            else groups.emplace(group, *index);
+            addDraw(*index, draw);
+        }
+    };
+
+    // Avoid uploading hidden coverage and area meshes at the expense of
+    // terrain. Keep the chart for startup, disabled surfaces and transparency.
+    const bool showFills = protectsNauticalCoverage(view) || depthFormat_ == VK_FORMAT_UNDEFINED ||
+        wantedTerrain_.empty() || visibleTerrain_.empty() || view.relief.opacity < 1.0F ||
+        !view.relief.showLand || !view.relief.showWater;
+
+    // Areas and lines stay in chart paint order. Only annotated ranges are
+    // reordered for collision arbitration, then emitted in their original order.
+    forEachVisibleTile(active_, footprint, [&](std::size_t chartIndex, const Tile& tile, double shift) {
+        const auto makeDraw = [&](std::uint32_t first, std::uint32_t count) {
+            return VisibleTile{&tile, shift, first, count, {}, {}, chartIndex};
+        };
+        if (relief && showFills && tile.layer == ChartLayer::coverage &&
+            (protectsNauticalCoverage(view) || display_.shows(ChartLayer::coverage))) {
+            // M_COVR/DataCoverage already subtracts the chart's no-data
+            // rings. Keep its geometry even if the coverage layer is hidden.
+            visible_.push_back(makeDraw(0, static_cast<std::uint32_t>(tile.vertices.size())));
+            return;
+        }
+        if (!display_.shows(tile.layer, tile.soundingUnit)) {
+            ++visibilityReport_.layerTiles;
+            if (probe && (tile.soundingUnit == SoundingUnit::any || tile.soundingUnit == display_.soundingUnit)) {
+                for (const auto& range : tile.layoutRanges) {
+                    if (visibilityFindings_.size() >= 16) break;
+                    const auto draw = makeDraw(range.firstVertex, range.vertexCount);
+                    inspectAnnotation(*active_[chartIndex]->chart, range.kind,
+                                      annotationBounds(draw, view, basis, relief), VisibilityCause::layer);
+                }
+            }
+            return;
+        }
+        if (!probe && settings.mode != DeclutterMode::full && tile.maxStandardMpp > 0 &&
+            groundMpp > tile.maxStandardMpp) {
+            visibilityReport_.annotationCandidates += tile.layoutRanges.size();
+            visibilityReport_.semanticAnnotations += tile.layoutRanges.size();
+            return;
+        }
+        if (!relief) {
+            std::uint32_t first = 0;
+            for (const auto& range : tile.layoutRanges) {
+                if (!world && range.firstVertex > first) visible_.push_back(makeDraw(first, range.firstVertex - first));
+                first = range.firstVertex + range.vertexCount;
+                collect(range, makeDraw(range.firstVertex, range.vertexCount));
+            }
+            if (!world && first < tile.vertices.size()) {
+                visible_.push_back(makeDraw(first, static_cast<std::uint32_t>(tile.vertices.size()) - first));
+            }
+            return;
+        }
+
+        if (showFills) {
+            for (const auto& range : tile.reliefRanges) {
+                if (range.kind == ReliefKind::area) visible_.push_back(makeDraw(range.firstVertex, range.vertexCount));
+            }
+        }
+        if (tile.layer == ChartLayer::contours) {
+            // Explicit chart contours, including derived ENC safety contours,
+            // stay in the nautical overlay even when the relief supplies the fill.
+            const VisibilityMetadata feature{.category = VisibilityClass::routing};
+            if (tile.layoutRanges.empty() && !tile.vertices.empty()) {
+                const auto count = static_cast<std::uint32_t>(tile.vertices.size());
+                collect({0, 0, count, 0, LayoutKind::geometry, false, feature}, makeDraw(0, count));
+                return;
+            }
+        }
+
+        auto eligible = tile.reliefRanges.begin();
+        for (const auto& range : tile.layoutRanges) {
+            const auto end = range.firstVertex + range.vertexCount;
+            while (eligible != tile.reliefRanges.end() && eligible->firstVertex + eligible->vertexCount <= range.firstVertex) {
+                ++eligible;
+            }
+            const auto allowed = [&](const ReliefRange& tag) {
+                return tag.kind == ReliefKind::geographicLabel ||
+                    (tag.kind == ReliefKind::buoy && groundMpp <= reliefBuoyGroundLimit);
+            };
+            if (range.visibility.mandatory || tile.layer == ChartLayer::contours) {
+                collect(range, makeDraw(range.firstVertex, range.vertexCount));
+                continue;
+            }
+            bool tagged = false;
+            for (auto tag = eligible; tag != tile.reliefRanges.end() && tag->firstVertex < end; ++tag) {
+                if (!allowed(*tag)) continue;
+                tagged = true;
+                const auto begin = std::max(tag->firstVertex, range.firstVertex);
+                const auto last = std::min(tag->firstVertex + tag->vertexCount, end);
+                collect(range, makeDraw(begin, last - begin));
+            }
+            if (!tagged && probe && visibilityFindings_.size() < 16) {
+                const auto draw = makeDraw(range.firstVertex, range.vertexCount);
+                inspectAnnotation(*active_[chartIndex]->chart, range.kind, annotationBounds(draw, view, basis, relief),
+                                  VisibilityCause::reliefView);
+            }
+        }
+    }, &visibilityReport_.scaleTiles, [&](std::size_t chartIndex, const Tile& tile, double shift) {
+        if (!display_.shows(tile.layer, tile.soundingUnit)) return;
+        visibilityReport_.annotationCandidates += tile.layoutRanges.size();
+        visibilityReport_.scaleAnnotations += tile.layoutRanges.size();
+        if (!probe) return;
+        const auto& chart = *active_[chartIndex]->chart;
+        for (const auto& range : tile.layoutRanges) {
+            if (visibilityFindings_.size() >= 16) break;
+            const VisibleTile draw{&tile, shift, range.firstVertex, range.vertexCount, {}, {}, chartIndex};
+            explain(chart, range, draw, assessment(range.visibility, visibilityKey(chart, range)), tile.maxMetersPerPixel);
+        }
+        if (tile.layoutRanges.empty() && visibilityFindings_.size() < 16) {
+            Bounds pixels;
+            for (const double x : {tile.bounds.west, tile.bounds.east}) {
+                for (const double y : {tile.bounds.south, tile.bounds.north}) {
+                    const auto p = logicalPixelAtProjected(view, basis, {}, {x + shift, y});
+                    pixels.include({p.x, -p.y});
+                }
+            }
+            inspectAnnotation(chart, LayoutKind::none, pixels, VisibilityCause::scale, tile.maxMetersPerPixel);
+        }
+    });
+
+    reliefAreaCount_ = visible_.size();
+    optionalPriority.clear();
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const auto& entry = candidates[i];
+        if (entry.visibility.feature && isPointSymbol(entry.kind) && !entry.visibility.dependentGeometry) {
+            bodies.try_emplace(anchoredFeature(entry, entry.visibility.feature), i);
+        }
+    }
+    const auto bodyAt = [&](const ScreenAnnotation& entry, std::uint64_t feature) -> std::optional<std::size_t> {
+        const auto it = bodies.find(anchoredFeature(entry, feature));
+        if (it == bodies.end()) return {};
+        return it->second;
+    };
+    const auto parentOf = [&](const ScreenAnnotation& entry, std::uint64_t feature) -> std::optional<std::size_t> {
+        if (!feature) return {};
+        if (const auto exact = bodyAt(entry, feature)) return exact;
+        // Sectors and linked annotations may have an anchor displaced from
+        // their parent. Keep that fallback separate from self-ownership.
+        constexpr auto first = -std::numeric_limits<double>::infinity();
+        const auto it = bodies.lower_bound({entry.chartIndex, entry.shift, feature, first, first});
+        if (it == bodies.end()) return {};
+        const auto& [chart, shift, id, x, y] = it->first;
+        if (chart != entry.chartIndex || shift != entry.shift || id != feature) return {};
+        return it->second;
+    };
+    const auto ownerOf = [&](std::size_t index) -> std::optional<std::size_t> {
+        const auto& entry = candidates[index];
+        auto owner = index;
+        // Encoded references can be cyclic or incomplete. Ignore unresolved
+        // optional dependencies and cap traversal of malformed chains.
+        for (unsigned hop = 0; hop < 8; ++hop) {
+            const auto& node = candidates[owner];
+            const auto id = node.visibility.parent;
+            const auto parent = id && id != node.visibility.feature ? parentOf(node, id)
+                : bodyAt(node, node.visibility.feature);
+            if (parent && *parent == owner) return owner;
+            if (!parent) return entry.visibility.parent ? std::nullopt : std::optional{index};
+            owner = *parent;
+        }
+        return {};
+    };
+    const auto offscreenController = [&](const ScreenAnnotation& entry) {
+        const auto* controller = entry.controller;
+        if (!controller || controller->visibility.feature != entry.visibility.parent) return false;
+        const Point anchor{controller->anchor.x + entry.shift, controller->anchor.y};
+        if (!std::isfinite(anchor.x) || !std::isfinite(anchor.y)) return false;
+        if (footprint.intersects({anchor.x, anchor.y, anchor.x, anchor.y}, 0)) return false;
+        if (coveredByHigherChart(entry.chartIndex, anchor, footprint.bounds())) return false;
+        const auto& chart = *active_[entry.chartIndex]->chart;
+        const auto eligible = [&](const VisibilityMetadata& symbol) {
+            if (world && groundMpp > 2'000 && !symbol.mandatory &&
+                symbol.category != VisibilityClass::majorGeographic) return false;
+            const bool retained = recentlyVisible_.contains(visibilityKey(chart, symbol.feature, LayoutKind::aid)) ||
+                recentlyVisible_.contains(visibilityKey(chart, symbol.feature, LayoutKind::symbol));
+            return !evaluateVisibility(symbol, groundMpp, settings, retained).rejected;
+        };
+        const auto& primary = controller->visibility;
+        if (primary.parent && primary.parent != primary.feature) {
+            const auto support = parentOf(entry, primary.parent);
+            if (support) {
+                const auto owner = ownerOf(*support);
+                if (!owner || !candidates[*owner].position) return false;
+            } else if (controller->support.feature != primary.parent || !eligible(controller->support)) {
+                return false;
+            }
+        }
+        return eligible(primary);
+    };
+
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        auto& entry = candidates[i];
+        if (entry.hazardDepth) {
+            if (const auto body = bodyAt(entry, entry.visibility.feature)) {
+                entry.association = *body + 1;
+            }
+        }
+        if (!isPointSymbol(entry.kind)) continue;
+        const auto owner = ownerOf(i);
+        if (!owner && !entry.visibility.mandatory) {
+            entry.obsolete = true;
+            if (probe) inspectAnnotation(*active_[entry.chartIndex]->chart, entry.kind, entry.pixels,
+                                         VisibilityCause::hiddenParent);
+            continue;
+        }
+        if (!owner || *owner == i) continue;
+        entry.association = *owner + 1;
+        auto& body = candidates[*owner];
+        body.pixels.merge(entry.pixels);
+        body.compactable &= entry.compactable && body.anchor == entry.anchor;
+        if (body.detail == SymbolAtlas::PointDetail::none) body.detail = entry.detail;
+        body.priority = std::max(body.priority, entry.priority);
+        body.visibility.mandatory |= entry.visibility.mandatory;
+    }
+
+    if (hazardGeneralization > 0) {
+        using enum SymbolAtlas::PointDetail;
+        std::size_t required = 0;
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            const auto& entry = candidates[i];
+            const bool requiredMark = entry.visibility.mandatory &&
+                (entry.visibility.category == VisibilityClass::hazard || entry.detail != none);
+            if (!(requiredMark || entry.detail == shoreline) || !entry.compactable || entry.obsolete ||
+                entry.association != i + 1 || !entry.pixels.intersects(screen)) continue;
+            ordered.push_back(i);
+            required += requiredMark;
+        }
+        if (required > 1) {
+            // Reserve unscaled footprints for every marker before sizing
+            // any of them so both sides of an overlap get the same treatment.
+            screenLayout_.reset(screen);
+            for (const auto i : ordered) {
+                if (candidates[i].visibility.mandatory) screenLayout_.reserve(candidates[i].pixels, i + 1);
+            }
+        }
+        const double maximumReduction = settings.mode == DeclutterMode::overview ? 0.42 : 0.38;
+        for (const auto i : ordered) {
+            auto& entry = candidates[i];
+            const auto overlap = required > 1 && entry.visibility.mandatory
+                ? screenLayout_.overlapFraction(entry.pixels, i + 1) : 0.0;
+            const auto reduction = std::max(entry.detail == shoreline ? 0.22 : 0.0,
+                                            std::min(overlap, maximumReduction));
+            if (reduction == 0) continue;
+            const auto origin = annotationPixel({}, entry.anchor, view, basis);
+            // A required marker anchored beyond the screen can still have a
+            // visible edge. Leave that edge at its original size.
+            if (!screen.contains({origin.x, origin.y, origin.x, origin.y})) continue;
+            entry.glyphScale = static_cast<float>(1 - hazardGeneralization * reduction);
+            const auto scale = entry.glyphScale;
+            auto& box = entry.pixels;
+            box = {std::lerp(origin.x, box.west, scale), std::lerp(origin.y, box.south, scale),
+                   std::lerp(origin.x, box.east, scale), std::lerp(origin.y, box.north, scale)};
+        }
+        ordered.clear();
+    }
+
+    soundingGrid_.reset(view.metersPerPixel, soundingSpacingPixels(groundMpp, settings));
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const auto& entry = candidates[i];
+        if (entry.kind == LayoutKind::sounding && !entry.visibility.mandatory && entry.pixels.intersects(screen)) {
+            soundingGrid_.consider(entry.anchor, entry.rank, entry.stable, i, entry.visibility.isolatedSounding);
+        }
+        if (!entry.obsolete) ordered.push_back(i);
+    }
+    std::ranges::sort(ordered, {}, [&](std::size_t index) {
+        const auto& candidate = candidates[index];
+        const bool dependent = candidate.association != index + 1 || candidate.visibility.dependentGeometry ||
+            (!isPointSymbol(candidate.kind) && candidate.visibility.parent != 0);
+        return std::tuple{dependent, priorityRank(candidate)};
+    });
+
+    screenLayout_.reset(screen, chartLayoutObstacles_);
+    for (const auto i : ordered) {
+        auto& entry = candidates[i];
+        const auto inspect = [&](VisibilityCause cause) {
+            if (probe) inspectAnnotation(*active_[entry.chartIndex]->chart, entry.kind, entry.pixels, cause);
+        };
+        if (isPointSymbol(entry.kind) && entry.association != i + 1) {
+            const auto& owner = candidates[entry.association - 1];
+            entry.position = owner.position;
+            entry.glyphScale = owner.glyphScale;
+            continue;
+        }
+        if (entry.hazardDepth && entry.association != i + 1) {
+            const auto& body = candidates[entry.association - 1];
+            if (body.obsolete || !candidates[body.association - 1].position) {
+                inspect(VisibilityCause::hiddenParent);
+                continue;
+            }
+            entry.association = body.association;
+        } else if (entry.visibility.parent && !isPointSymbol(entry.kind)) {
+            const auto parent = parentOf(entry, entry.visibility.parent);
+            const auto owner = parent ? ownerOf(*parent) : std::nullopt;
+            if (owner && candidates[*owner].position) {
+                entry.association = *owner + 1;
+            } else if (!entry.visibility.mandatory && (owner || !offscreenController(entry))) {
+                inspect(VisibilityCause::hiddenParent);
+                continue;
+            }
+        }
+        if (entry.visibility.dependentGeometry || entry.kind == LayoutKind::geometry) {
+            if (entry.pixels.intersects(screen)) entry.position = Point{};
+            continue;
+        }
+        if (!entry.pixels.intersects(screen)) {
+            // An otherwise eligible light just outside the screen can still
+            // own an on-screen sector. Its glyph reserves no screen space.
+            if (isPointSymbol(entry.kind)) entry.position = Point{};
+            continue;
+        }
+        if (entry.kind == LayoutKind::sounding && !entry.visibility.mandatory &&
+            !soundingGrid_.selected(entry.anchor, i)) {
+            ++visibilityReport_.soundingDensityRejected;
+            inspect(VisibilityCause::soundingDensity);
+            continue;
+        }
+        auto placementBounds = entry.pixels;
+        if (!entry.visibility.mandatory && isPointSymbol(entry.kind) &&
+            (entry.visibility.category == VisibilityClass::hazard || entry.detail != SymbolAtlas::PointDetail::none)) {
+            const auto gap = (entry.detail == SymbolAtlas::PointDetail::none ? 3 : 6) * hazardGeneralization;
+            placementBounds = {placementBounds.west - gap, placementBounds.south - gap,
+                               placementBounds.east + gap, placementBounds.north + gap};
+        }
+        entry.position = screenLayout_.place(placementBounds, entry.movable, entry.visibility.mandatory,
+                                             entry.association, isPointSymbol(entry.kind));
+        if (!entry.position) {
+            ++visibilityReport_.collidingAnnotations;
+            inspect(VisibilityCause::collision);
+        } else if (entry.glyphScale < 1) {
+            if (entry.detail == SymbolAtlas::PointDetail::shoreline) ++visibilityReport_.compactedShorelinePoints;
+            else ++visibilityReport_.compactedHazards;
+        }
+    }
+    if (reordered) std::ranges::sort(draws, {}, &AnnotationDraw::sequence);
+    const auto accepted = [&](const AnnotationDraw& item) {
+        if (item.annotation == noAnnotation) return false;
+        const auto& entry = candidates[item.annotation];
+        return entry.position && entry.pixels.intersects(screen);
+    };
+    if (chartGeometry) {
+        // Merge accepted world geometry back into the chart traversal. Higher
+        // coverage fills still mask lower rays and sectors they cross.
+        const std::span background(visible_);
+        std::size_t first = 0;
+        const auto appendBackground = [&](std::size_t end) {
+            const auto batch = background.subspan(first, end - first);
+            paint.insert(paint.end(), batch.begin(), batch.end());
+            first = end;
+        };
+        for (const auto& item : draws) {
+            if (item.paintBefore == noAnnotation || !accepted(item)) continue;
+            appendBackground(item.paintBefore);
+            paint.push_back(item.draw);
+        }
+        if (!paint.empty()) {
+            appendBackground(background.size());
+            visible_.swap(paint);
+        }
+    }
+    for (auto& item : draws) {
+        if (!accepted(item)) continue;
+        const auto& entry = candidates[item.annotation];
+        if (item.paintBefore == noAnnotation) {
+            item.draw.layoutOffset = *entry.position;
+            item.draw.glyphScale = entry.glyphScale;
+            visible_.push_back(item.draw);
+        }
+        ++visibilityReport_.renderedAnnotations;
+        visibilityReport_.mandatoryAnnotations += entry.visibility.mandatory;
+        if (visibleHistory_.size() < maxOptionalAnnotations && entry.visibility.feature) {
+            visibleHistory_.insert(entry.stable);
+        }
+    }
+    recentlyVisible_.swap(visibleHistory_);
+    if (options_.profile) {
+        visibilityReport_.annotationLayoutMilliseconds = millis(Clock::now() - start);
+        profile_.annotationLayout += visibilityReport_.annotationLayoutMilliseconds;
+    }
+}
+
+} // namespace chart

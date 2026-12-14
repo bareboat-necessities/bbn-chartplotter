@@ -164,7 +164,10 @@ set(CACHE_VERSION "enc-pages-13")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 
 add_library(chart-renderer STATIC
-    src/render/overlay_scene.cpp src/render/renderer.cpp src/render/screen_layout.cpp
+    src/render/overlay_scene.cpp src/render/screen_layout.cpp
+    src/render/renderer.cpp src/render/renderer_device.cpp src/render/renderer_overlays.cpp
+    src/render/renderer_terrain.cpp src/render/renderer_annotations.cpp src/render/renderer_geometry.cpp
+    src/render/renderer_rasters.cpp src/render/renderer_picking.cpp src/render/renderer_frame.cpp
     src/render/screen_text.cpp src/render/screen_stroke.cpp ${SHADER_HEADERS})
 target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
 target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL
