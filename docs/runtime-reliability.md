@@ -27,7 +27,7 @@ cmake --build build-memcheck --parallel 4
 bash tests/leak_check.sh build-memcheck
 ```
 
-Memcheck runs the loader, viewer, chart planning, scheduler, terrain store,
+Memcheck runs the cache, loader, viewer, chart planning, scheduler, terrain store,
 basemap and BSB fixtures. It also prepares a generated ENC twice with a
 feature database, then opens that cell under Xvfb and presents two frames
 with Mesa lavapipe. All chart inputs are local.

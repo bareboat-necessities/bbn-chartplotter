@@ -42,7 +42,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_CXX_FLAGS_RELWITHDEBINFO='-O2 -g1 -DNDEBUG -fno-omit-frame-pointer'
           cmake --build build --parallel 4 --target chartplotter relief-datum-tests \
-            loader-selection-tests viewer-tests chart-plan-tests scheduler-tests \
+            cache-tests loader-selection-tests viewer-tests chart-plan-tests scheduler-tests \
             terrain-store-tests basemap-runtime-tests bsb-chart-tests
 
       - name: Check for leaks in offline tests and the Vulkan viewer

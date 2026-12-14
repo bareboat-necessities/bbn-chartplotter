@@ -5,7 +5,7 @@
 #include "downloader/usace_catalog.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
-#include "charts/dataset_generation.hpp"
+#include "cache/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "charts/charts.hpp"
 

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "cache/cache_paths.hpp"
 #include "app/cached_coverage_overlay.hpp"
 #include "downloader/chart_provider.hpp"
 #include "raster/brazil_chart_inputs.hpp"
@@ -40,10 +41,11 @@ std::vector<fs::file_time_type> cacheStamp(const fs::path& cache) {
         std::error_code error;
         stamp.push_back(fs::last_write_time(path, error));
     };
-    note(cache / "chart-inventory.sqlite");
-    note(cache / "chart-inventory.sqlite-wal");
+    const auto inventory = cache_paths::inventory(cache);
+    note(inventory);
+    note(inventory.string() + "-wal");
     note(cache / "noaa");
-    note(cache / "noaa" / "catalog-v1.txt");
+    note(cache_paths::noaaCatalogue(cache));
     note(brazilRasterSnapshotPath(cache));
     for (const auto provider : activeChartProviders) {
         if (provider == ChartProvider::noaa) continue;

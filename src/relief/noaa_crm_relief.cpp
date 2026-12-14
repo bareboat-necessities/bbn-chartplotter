@@ -5,7 +5,7 @@
 #include "relief/noaa_crm_relief.hpp"
 
 #include "downloader/http_fetch.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 #include "util/gdal_registration.hpp"
 #include "util/gdal_write.hpp"
 

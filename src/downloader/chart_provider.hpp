@@ -6,7 +6,7 @@
 
 #include "charts/chart_inventory.hpp"
 #include "charts/chart_viewport.hpp"
-#include "noaa/freshness.hpp"
+#include "cache/freshness.hpp"
 
 #include <array>
 #include <map>

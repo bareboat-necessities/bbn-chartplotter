@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "charts/cache_pruning.hpp"
+#include "cache/cache_pruning.hpp"
 #include "raster/bsb_chart.hpp"
 
 #include <filesystem>

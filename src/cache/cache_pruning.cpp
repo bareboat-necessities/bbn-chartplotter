@@ -2,13 +2,14 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "charts/cache_pruning.hpp"
-#include "charts/dataset_generation.hpp"
+#include "cache/cache_paths.hpp"
+#include "cache/cache_pruning.hpp"
+#include "cache/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "portrayal/portrayal.hpp"
-#include "raster/raster_tile_cache.hpp"
+#include "cache/raster_tile_cache.hpp"
 #include "relief/world_relief.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE
 #include "charts/feature_store.hpp"
@@ -139,7 +140,7 @@ public:
 
     void generations(const fs::path& cacheDirectory) {
         const auto directory = cacheDirectory / generationDirectory;
-        const auto inventoryPath = cacheDirectory / "chart-inventory.sqlite";
+        const auto inventoryPath = cache_paths::inventory(cacheDirectory);
         if (!fs::is_regular_file(inventoryPath)) return;
         InventoryStore inventory(inventoryPath);
         for (const auto& bundle : entries(directory)) {
@@ -307,7 +308,7 @@ ChartCacheQuota trimPreparedCharts(const fs::path& cacheDirectory, std::uintmax_
     ChartCacheQuota result;
     std::vector<Candidate> entries;
     std::error_code error;
-    for (fs::recursive_directory_iterator it(cacheDirectory / "meshes", error), end;
+    for (fs::recursive_directory_iterator it(cacheDirectory / cache_paths::meshDirectory, error), end;
          !error && it != end && !stop.stop_requested(); it.increment(error)) {
         const auto type = it->symlink_status(error);
         if (fs::is_directory(type) && leftoverName(it->path().filename().string())) {
@@ -375,7 +376,7 @@ ChartCacheBytes chartCacheBytes(const fs::path& cacheDirectory, std::stop_token 
         // footprint above counts hard links to the same file only once.
         const auto relative = it->path().lexically_relative(cacheDirectory);
         if (relative.begin() == relative.end()) continue;
-        if (*relative.begin() == "meshes" && relative.extension() == ".mesh") usage.meshes += bytes;
+        if (*relative.begin() == cache_paths::meshDirectory && relative.extension() == ".mesh") usage.meshes += bytes;
         if (*relative.begin() == rasterTileCacheDirectory && relative.extension() == ".tile") {
             usage.rasterTiles += bytes;
         }
@@ -430,7 +431,7 @@ CachePruneResult pruneCache(const fs::path& cacheDirectory, Clock::time_point no
     Pruner pruner(now, unusedBefore);
     pruner.leftovers(cacheDirectory);
     pruner.leftovers(cacheDirectory / worldReliefCacheDirectory);
-    pruner.meshes(cacheDirectory / "meshes");
+    pruner.meshes(cacheDirectory / cache_paths::meshDirectory);
     for (const auto& entry : fs::directory_iterator(cacheDirectory, error)) {
         const auto name = entry.path().filename().string();
         if (name.starts_with("relief-enc-")) pruner.entriesOf(entry.path());

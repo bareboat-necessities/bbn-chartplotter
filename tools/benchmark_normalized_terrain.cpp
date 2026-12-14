@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Isolates the normalized cache from raster I/O and Vulkan presentation.
-#include "terrain/terrain_store.hpp"
+#if __has_include("cache/terrain_store.hpp")
+#include "cache/terrain_store.hpp"
+#else
+#include "terrain/terrain_store.hpp" // Historical benchmark checkout.
+#endif
 
 #include <chrono>
 #include <filesystem>

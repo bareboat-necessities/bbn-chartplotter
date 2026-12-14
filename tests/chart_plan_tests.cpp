@@ -9,8 +9,9 @@
 // catalog selection -> desired charts -> activation plan -> the tiles the
 // renderer draws (forEachVisibleTile), with residency and arrival order varied.
 
+#include "cache/resident_chart_cache.hpp"
 #include "charts/chart_plan.hpp"
-#include "charts/dataset_generation.hpp"
+#include "cache/dataset_generation.hpp"
 #include "charts/safety_preparation.hpp"
 #include "core/navigation.hpp"
 #include "core/raster.hpp"

@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "portrayal/area_geometry_cache.hpp"
+#include "cache/area_geometry_cache.hpp"
 
 #include "enc/portrayal_sqlite.hpp"
 #include "scheduler/resource_manager.hpp"

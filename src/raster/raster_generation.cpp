@@ -2,18 +2,21 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "cache/cache_paths.hpp"
+#include "cache/source_fingerprint.hpp"
+#include "cache/resident_chart_cache.hpp"
 #include "raster/raster_generation.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
-#include "charts/dataset_generation.hpp"
+#include "cache/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "downloader/enc_archive.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "raster/brazil_chart_import.hpp"
 #include "raster/bsb_chart.hpp"
-#include "raster/raster_tile_cache.hpp"
-#include "util/cache_file.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/raster_tile_cache.hpp"
+#include "cache/cache_file.hpp"
+#include "cache/cache_lock.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -934,7 +937,7 @@ static BrazilRasterImportSummary importBrazilRasterSheets(std::span<const Brazil
     bool linkSnapshotFiles) {
     if (sheets.empty()) throw std::runtime_error("No Brazilian BSB/KAP sheets to import");
     fs::create_directories(cache);
-    InventoryStore inventory(cache / "chart-inventory.sqlite");
+    InventoryStore inventory(cache_paths::inventory(cache));
     BrazilRasterImportSummary summary;
     for (const auto& sheet : sheets) {
         checkStop(stop);
@@ -992,7 +995,7 @@ void installBrazilRasterSnapshotSheet(const fs::path& cache, std::string_view ch
     const auto directory = brazilRasterSnapshotPath(cache).parent_path();
     fs::create_directories(directory);
     const CacheLock lock(directory / (std::string(chartNumber) + ".snapshot-sheet.lock"), stop);
-    InventoryStore inventory(cache / "chart-inventory.sqlite");
+    InventoryStore inventory(cache_paths::inventory(cache));
     const auto installed = [&] {
         const auto revision = inventory.active("installed", "brasil:" + std::string(chartNumber), false);
         return revision && !revision->generationManifest.empty() &&

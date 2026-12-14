@@ -2,11 +2,11 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "charts/cache.hpp"
+#include "cache/chart_cache.hpp"
 #include "charts/basemap_runtime.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
-#include "charts/dataset_generation.hpp"
+#include "cache/dataset_generation.hpp"
 #include "charts/world_coastline.hpp"
 #include "core/navigation.hpp"
 #include "portrayal/palette.hpp"

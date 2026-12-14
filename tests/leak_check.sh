@@ -26,7 +26,7 @@ check() {
     fi
 }
 
-for fixture in loader-selection viewer chart-plan scheduler terrain-store basemap-runtime bsb-chart; do
+for fixture in cache loader-selection viewer chart-plan scheduler terrain-store basemap-runtime bsb-chart; do
     check "$fixture" "${memcheck[@]}" "$build/$fixture-tests"
 done
 

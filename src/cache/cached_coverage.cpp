@@ -2,7 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "charts/cached_coverage.hpp"
+#include "cache/cache_paths.hpp"
+#include "cache/cached_coverage.hpp"
 #include "charts/inventory_store.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/chart_provider.hpp"
@@ -182,7 +183,7 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
             std::clog << "Cached chart coverage (" << name << "): " << error.what() << '\n';
         }
     };
-    const auto database = cache / "chart-inventory.sqlite";
+    const auto database = cache_paths::inventory(cache);
     if (regularFile(database)) read("installed", [&] {
         for (const auto& revision : InventoryStore(database).candidates("installed", footprint.value_or(world))) {
             checkStop(stop);

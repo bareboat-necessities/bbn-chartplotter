@@ -599,7 +599,7 @@ c++ -std=c++20 -O3 -DNDEBUG -I"$old/src" tools/benchmark_normalized_terrain.cpp 
   "$old/src/terrain/terrain_store.cpp" "$old/src/util/zstd_codec.cpp" \
   -lsqlite3 -lzstd -o "$runs/old"
 c++ -std=c++20 -O3 -DNDEBUG -DBBN_BENCHMARK_BATCH -Isrc tools/benchmark_normalized_terrain.cpp \
-  src/terrain/{terrain_store,terrain_trace}.cpp src/util/zstd_codec.cpp -lsqlite3 -lzstd -o "$runs/current"
+  src/cache/terrain_store.cpp src/terrain/terrain_trace.cpp src/util/zstd_codec.cpp -lsqlite3 -lzstd -o "$runs/current"
 for run in 1 2 3 4 5 6 7; do
   "$runs/old" "$runs/old-$run.sqlite" 3000
   "$runs/current" "$runs/single-$run.sqlite" 3000
@@ -963,8 +963,8 @@ g++ -std=c++20 -O3 -DNDEBUG -Isrc \
     "-DBBN_BUILD_TERRAIN_GRID_PATH=\"$PWD/assets/gebco-2026-coarse.nc\"" \
     '-DBBN_PROJ_DATA_DIR="/usr/share/proj"' \
     $(pkg-config --cflags gdal libzstd sqlite3 libcrypto) \
-    "$bench_source" src/terrain/{terrain_source,world_elevation_raster,terrain_store,terrain_trace}.cpp \
-    src/scheduler/scheduler.cpp src/util/{gdal_registration,zstd_codec,cache_file}.cpp \
+    "$bench_source" src/terrain/{terrain_source,world_elevation_raster,terrain_trace}.cpp \
+    src/scheduler/scheduler.cpp src/util/{gdal_registration,zstd_codec}.cpp src/cache/{cache_file,terrain_store}.cpp \
     $(pkg-config --libs gdal libzstd sqlite3 libcrypto) -pthread -o benchmark-world-source
 ```
 

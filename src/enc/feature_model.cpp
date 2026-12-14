@@ -7,7 +7,7 @@
 #include "enc/s57_crosswalk.hpp"
 #include "enc/s57_slices.hpp"
 #include "portrayal/scene.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <cpl_conv.h>

@@ -8,7 +8,7 @@
 #include "downloader/chart_provider.hpp"
 #include "enc/native_portrayal_options.hpp"
 #include "noaa/noaa_catalog.hpp"
-#include "noaa/freshness.hpp"
+#include "cache/freshness.hpp"
 #include "scheduler/scheduler.hpp"
 
 #include <exception>
@@ -76,18 +76,10 @@ struct LoadProgress {
     std::string label;
 };
 
-std::filesystem::path defaultCacheDirectory();
-
 // Input files used by the chart mesh cache, including sibling updates and
 // regular TXT supporting documents for a loose cell. The fingerprint lets
 // relief reject edits made after chart load and keeps text editions coherent.
 std::vector<std::filesystem::path> encSourceFiles(const EncSource& source);
-// With a cache directory, digests are remembered by file identity (device,
-// inode, size, modification and change times), so unchanged files are not read again.
-std::string encSourcesFingerprint(const std::vector<std::filesystem::path>& paths,
-                                  std::stop_token stop, std::string_view context = {},
-                                  const std::filesystem::path& cacheDirectory = {});
-
 // Lets a viewport change cancel the cells of a batch that it no longer
 // shows while the rest of the batch keeps preparing. A cancelled cell stays
 // cancelled for the batch; a later batch prepares it again if needed. Thread safe.

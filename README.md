@@ -788,7 +788,8 @@ For side-by-side review, pass `--reference-dir DIR` with reference PNGs named `p
 | --- | --- |
 | `src/app` | The `chartplotter` executable: command line, SDL window and event loop, and the background chart and NOAA image loaders. |
 | `src/core` | Shared chart, tile, view and raster types, Web Mercator helpers and view navigation. |
-| `src/charts` | Chart loading, selection and residency, the prepared mesh cache, coastline and optional SQLite feature store. |
+| `src/cache` | Shared file operations, locks, paths, source fingerprints, refresh state, disk quotas and decoded chart residency. Stores prepared meshes, raster tiles, terrain, geometry, PDF scenes and saved views. |
+| `src/charts` | Chart loading and selection, coastline, inventory and optional SQLite feature store. |
 | `src/enc` | S-57 and S-101 ingest, normalized feature model, and compilation to chart tiles. |
 | `src/portrayal` | S-101 catalogue rules, the merged ECDIS Chart 1 scene, palettes, patterns and symbol atlases. |
 | `src/pdf` | The `chart-pdf` executable and vector PDF export: chart pages, the paper layout with graticule, compass rose, isogonic lines and datum notes, tide and service tables, caution notes and the prepared scene cache. |

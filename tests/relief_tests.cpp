@@ -5,7 +5,7 @@
 #include "core/navigation.hpp"
 #include "relief_fixtures.hpp"
 #include "relief/pacific_relief.hpp"
-#include "relief/relief_cache.hpp"
+#include "cache/relief_cache.hpp"
 #include "relief/relief_loader.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/gdal_cancellation.hpp"

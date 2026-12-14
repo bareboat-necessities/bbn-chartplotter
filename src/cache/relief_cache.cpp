@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "relief/relief_cache.hpp"
+#include "cache/relief_cache.hpp"
 
 #include "relief/gebco_grid.hpp"
 

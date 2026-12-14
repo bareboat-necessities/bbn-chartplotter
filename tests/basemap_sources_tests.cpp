@@ -7,7 +7,7 @@
 #include "downloader/downloads.hpp"
 #include "downloader/http_fetch.hpp"
 #include "scheduler/resource_manager.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_lock.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>

@@ -6,10 +6,10 @@
 
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
-#include "noaa/freshness.hpp"
+#include "cache/freshness.hpp"
 #include "scheduler/resource_manager.hpp"
-#include "util/cache_file.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_file.hpp"
+#include "cache/cache_lock.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>

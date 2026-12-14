@@ -2,6 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "cache/source_fingerprint.hpp"
+#include "cache/resident_chart_cache.hpp"
 #include "app/background_loader.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
@@ -14,14 +16,14 @@
 #include "enc/feature_model_codec.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "enc/s57_slices.hpp"
-#include "portrayal/area_geometry_cache.hpp"
+#include "cache/area_geometry_cache.hpp"
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/chart_projection.hpp"
 #include "portrayal/enc.hpp"
 #include "portrayal/portrayal.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_lock.hpp"
 
 #include <algorithm>
 #include <array>

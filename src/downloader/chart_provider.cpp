@@ -2,6 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "cache/cache_paths.hpp"
+#include "cache/source_fingerprint.hpp"
 #include "downloader/chart_provider.hpp"
 #include "charts/charts.hpp"
 #include "charts/inventory_store.hpp"
@@ -15,8 +17,8 @@
 #include "raster/brazil_chart_import.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "scheduler/resource_manager.hpp"
-#include "util/cache_file.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_file.hpp"
+#include "cache/cache_lock.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -105,7 +107,7 @@ void publishCatalogue(const ProviderDescriptor& provider, const fs::path& path, 
         revision.sourceBytes = cell.packageBytes;
         revisions.push_back(std::move(revision));
     }
-    InventoryStore inventory(cache / "chart-inventory.sqlite");
+    InventoryStore inventory(cache_paths::inventory(cache));
     inventory.replaceCatalogue(std::string(provider.id) + " provider catalogue",
                                encSourcesFingerprint({path}, stop, provider.product), revisions, stop, true);
 }
@@ -236,7 +238,7 @@ static std::shared_ptr<const ProviderCatalogue> openRemoteProviderCatalogue(Char
 static std::shared_ptr<ProviderCatalogue> openInstalledProviderCatalogue(ChartProvider provider, const fs::path& cache,
                                                                         std::stop_token stop) {
     auto result = std::make_shared<ProviderCatalogue>();
-    const auto database = cache / "chart-inventory.sqlite";
+    const auto database = cache_paths::inventory(cache);
     if (!fs::is_regular_file(database)) return result;
     const InventoryStore inventory(database);
     const bool brazil = provider == ChartProvider::brasil;
@@ -386,7 +388,7 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
         }
     }
     std::error_code error;
-    const auto database = cache / "chart-inventory.sqlite";
+    const auto database = cache_paths::inventory(cache);
     if (fs::is_regular_file(database, error)) {
         const auto enabled = [&](ChartProvider provider) {
             if (provider == ChartProvider::local) return true;

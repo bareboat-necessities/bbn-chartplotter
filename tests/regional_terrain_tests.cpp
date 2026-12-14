@@ -4,13 +4,13 @@
 
 #include "core/coordinates.hpp"
 #include "relief/raster_sidecars.hpp"
-#include "relief/relief_cache.hpp"
+#include "cache/relief_cache.hpp"
 #include "relief/relief_loader.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/chart_surface.hpp"
 #include "terrain/regional_terrain.hpp"
-#include "terrain/regional_terrain_store.hpp"
+#include "cache/regional_terrain_store.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <gdal_priv.h>

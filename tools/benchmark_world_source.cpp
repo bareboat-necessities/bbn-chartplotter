@@ -4,7 +4,11 @@
 
 #include "relief/world_relief.hpp"
 #include "terrain/terrain_source.hpp"
-#include "terrain/terrain_store.hpp"
+#if __has_include("cache/terrain_store.hpp")
+#include "cache/terrain_store.hpp"
+#else
+#include "terrain/terrain_store.hpp" // Historical benchmark checkout.
+#endif
 
 #include <gdal_priv.h>
 

@@ -6,7 +6,7 @@
 #include "core/raster.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE
-#include "charts/dataset_generation.hpp"
+#include "cache/dataset_generation.hpp"
 #endif
 
 #include <algorithm>

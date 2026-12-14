@@ -2,12 +2,14 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "charts/cache.hpp"
+#include "cache/noaa_session.hpp"
+#include "cache/resident_chart_cache.hpp"
+#include "cache/chart_cache.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "charts/chart_inventory.hpp"
 #include "charts/chart_plan.hpp"
-#include "charts/cache_pruning.hpp"
-#include "charts/dataset_generation.hpp"
+#include "cache/cache_pruning.hpp"
+#include "cache/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
@@ -19,8 +21,8 @@
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"
-#include "terrain/terrain_store.hpp"
-#include "util/cache_file.hpp"
+#include "cache/terrain_store.hpp"
+#include "cache/cache_file.hpp"
 
 #include <algorithm>
 #include <array>

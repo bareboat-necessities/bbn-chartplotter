@@ -3,7 +3,7 @@
 */
 
 #include "charts/basemap_mesh.hpp"
-#include "charts/cache.hpp"
+#include "cache/chart_cache.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "util/gdal_registration.hpp"
 

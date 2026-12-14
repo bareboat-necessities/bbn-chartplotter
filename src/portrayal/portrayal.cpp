@@ -6,7 +6,7 @@
 #include "downloader/downloads.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/portrayal_bundle.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 #include "util/zstd_codec.hpp"
 
 #include <archive.h>

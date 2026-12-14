@@ -2,11 +2,12 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "raster/raster_tile_cache.hpp"
+#include "cache/source_fingerprint.hpp"
+#include "cache/raster_tile_cache.hpp"
 
-#include "charts/charts.hpp"
-#include "charts/dataset_generation.hpp"
-#include "util/cache_file.hpp"
+#include "scheduler/resource_manager.hpp"
+#include "cache/dataset_generation.hpp"
+#include "cache/cache_file.hpp"
 #include "util/xxhash64.hpp"
 #include "util/zstd_codec.hpp"
 

@@ -2,8 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "noaa/freshness.hpp"
-#include "util/cache_file.hpp"
+#include "cache/freshness.hpp"
+#include "cache/cache_file.hpp"
 
 #include <cstdint>
 #include <fstream>

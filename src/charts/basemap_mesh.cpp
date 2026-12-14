@@ -4,12 +4,12 @@
 
 #include "charts/basemap_mesh.hpp"
 
-#include "charts/cache.hpp"
+#include "cache/chart_cache.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "third_party/mapbox/earcut.hpp"
-#include "util/cache_file.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_file.hpp"
+#include "cache/cache_lock.hpp"
 #include "util/gdal_registration.hpp"
 #include "util/xxhash64.hpp"
 #include "util/zstd_codec.hpp"

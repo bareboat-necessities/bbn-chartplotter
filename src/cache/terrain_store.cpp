@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "terrain/terrain_store.hpp"
+#include "cache/terrain_store.hpp"
 
 #include "terrain/terrain_trace.hpp"
 #include "util/zstd_codec.hpp"

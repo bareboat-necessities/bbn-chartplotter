@@ -2,6 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "cache/cache_paths.hpp"
+#include "cache/source_fingerprint.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "downloader/chart_provider.hpp"
 #include "charts/chart_plan.hpp"
@@ -380,7 +382,7 @@ private:
 };
 
 std::vector<Record> loadCatalog(const fs::path& directory, bool refresh, bool offline, std::stop_token stop) {
-    const auto index = directory / "catalog-v1.txt";
+    const auto index = directory / cache_paths::noaaCatalogueName;
     if ((!refresh || offline) && fs::is_regular_file(index)) {
         try {
             return readIndex(index, stop);
@@ -468,7 +470,7 @@ std::shared_ptr<const Catalog> openCatalog(const fs::path& directory, bool refre
     };
     static std::mutex mutex;
     static std::map<fs::path, Loaded> loaded;
-    const auto index = directory / "catalog-v1.txt";
+    const auto index = directory / cache_paths::noaaCatalogueName;
     const auto identity = [&]() -> std::optional<std::pair<std::uintmax_t, fs::file_time_type>> {
         std::error_code error;
         const auto size = fs::file_size(index, error);
@@ -487,7 +489,7 @@ std::shared_ptr<const Catalog> openCatalog(const fs::path& directory, bool refre
     auto records = loadCatalog(directory, download, offline, stop);
     const auto fingerprint = encSourcesFingerprint({index}, stop, catalogFormat);
     auto catalogue = std::shared_ptr<Catalog>(new Catalog{std::move(records),
-        InventoryStore(directory.parent_path() / "chart-inventory.sqlite"), fingerprint});
+        InventoryStore(cache_paths::inventory(directory.parent_path())), fingerprint});
     const auto revisions = inventoryRecords(catalogue->records, directory, fingerprint);
     catalogue->inventory.replaceCatalogue(catalogCollection, fingerprint, revisions, stop);
     if (const auto current = identity()) {
@@ -594,7 +596,7 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
     const auto advertised = catalogue ? catalogue->inventory.candidates(catalogCollection, bounds)
                                       : std::vector<InventoryRevision>{};
     std::optional<InventoryStore> localInventory;
-    const auto inventoryPath = downloadDir.parent_path() / "chart-inventory.sqlite";
+    const auto inventoryPath = cache_paths::inventory(downloadDir.parent_path());
     if (!catalogue && !local.empty() && fs::is_regular_file(inventoryPath)) localInventory.emplace(inventoryPath);
     const auto installed = catalogue ? catalogue->inventory.candidates("installed", bounds)
         : localInventory ? localInventory->candidates("installed", bounds)
@@ -903,7 +905,7 @@ std::vector<std::string> chartCellsWithinRadius(Point longitudeLatitude, double 
 
 std::vector<InventoryRevision> cachedNoaaChartFootprints(const fs::path& cacheDir, std::stop_token stop) {
     const auto downloads = cacheDir / "noaa";
-    const auto index = downloads / "catalog-v1.txt";
+    const auto index = downloads / cache_paths::noaaCatalogueName;
     std::error_code error;
     if (!fs::is_regular_file(index, error)) return {};
     auto records = readIndex(index, stop);

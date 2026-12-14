@@ -5,7 +5,7 @@
 #include "charts/feature_store.hpp"
 #include "charts/inventory_store.hpp"
 #include "terrain/terrain.hpp"
-#include "util/cache_file.hpp"
+#include "cache/cache_file.hpp"
 
 #include <gdal_priv.h>
 #include <ogrsf_frmts.h>

@@ -2,16 +2,18 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "cache/source_fingerprint.hpp"
+#include "cache/resident_chart_cache.hpp"
 #include "raster/bsb_chart.hpp"
 #include "raster/brazil_chart_import.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "raster/raster_generation.hpp"
-#include "raster/raster_tile_cache.hpp"
+#include "cache/raster_tile_cache.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
-#include "charts/dataset_generation.hpp"
+#include "cache/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
-#include "util/cache_lock.hpp"
+#include "cache/cache_lock.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>
