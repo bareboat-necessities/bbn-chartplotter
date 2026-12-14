@@ -767,6 +767,10 @@ void testSharedResourceRetry() {
     });
     const View view{.center = {}};
     wake.until(engine, view, [](const auto& frame) { return frame.resourceLimited == 1 && !frame.pending; });
+    std::this_thread::sleep_for(55ms);
+    const auto retry = engine.frame(view, screen, true);
+    expect(retry.pending && retry.resourceLimited == 1, "A pending retry cannot clear the memory warning");
+    wake.until(engine, view, [](const auto& frame) { return frame.resourceLimited == 1 && !frame.pending; });
     chart.reset();
     std::this_thread::sleep_for(55ms);
     const auto ready = wake.until(engine, view, [](const auto& frame) { return has(frame, root) && !frame.pending; });

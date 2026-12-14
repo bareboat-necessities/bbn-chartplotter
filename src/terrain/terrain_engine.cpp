@@ -239,9 +239,11 @@ public:
         const auto now = Clock::now();
         for (const auto id : required) {
             const auto retry = retries_.find(id);
-            if (retry == retries_.end() || retry->second.after <= now) continue;
+            if (retry == retries_.end()) continue;
+            // A retry in flight is still waiting for memory until the worker
+            // confirms admission. Keep the title stable between attempts.
             if (retry->second.status == LoadStatus::limited) ++result.resourceLimited;
-            else ++result.missing;
+            else if (retry->second.after > now) ++result.missing;
         }
         for (const auto& tile : result.tiles) resident_.at(tile->id).lastUse = sequence_;
         updateJobs(required, active, view, screen);
@@ -634,9 +636,14 @@ private:
                     std::min(5U, previous->second.failures + 1);
                 auto delay = options_.retryDelay;
                 if (entry.status == LoadStatus::failed) delay = std::min(delay, std::chrono::milliseconds(1000));
-                if (entry.status == LoadStatus::limited) delay = std::min(delay, std::chrono::milliseconds(250));
-                else delay = std::min(delay * (1 << failures),
-                                      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::minutes(30)));
+                if (entry.status == LoadStatus::limited) {
+                    // Try once promptly, then back off to one attempt every
+                    // two seconds while the same chart set remains pinned.
+                    delay = std::min(delay, std::chrono::milliseconds(250 * (1 << std::min(3U, failures))));
+                } else {
+                    delay = std::min(delay * (1 << failures),
+                                     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::minutes(30)));
+                }
                 retries_.insert_or_assign(entry.id, Retry{now + delay, entry.status, failures});
             }
         }
