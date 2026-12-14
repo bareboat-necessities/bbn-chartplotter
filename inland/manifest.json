@@ -1,6 +1,6 @@
 {
-  "revision": "d071ee7d20176a8554b4e01f7dd9dfdb71cbb9aa",
-  "plotter_sha256": "5c7736b82b4dc730a6279307787bc50f7d3dcd8e05453b7f060d11448e64b882",
+  "revision": "7ef6e256543fe8ffddf6c4d7eb1641624ac46e3a",
+  "plotter_sha256": "a25df6c85b19f1479721e6f3f602193690ba3962e2a1ac4ef24b60fd82a0c041",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-14T02:18:38.216896+00:00",
+      "retrieved_utc": "2026-12-14T03:55:58.141927+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "1c621ceb51ad7e9f4da19219575a1936ddb5183df6f307cfe086127c687db11e"
@@ -102,7 +102,7 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-14T02:18:45.429281+00:00",
+      "retrieved_utc": "2026-12-14T03:56:08.260676+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
         "sha256": "e111f82b9ba753b5963798dd4ed6b0e627f680091db6fde656874606683b1095"
@@ -178,7 +178,7 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-14T02:19:02.349153+00:00",
+      "retrieved_utc": "2026-12-14T03:56:23.126444+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
         "sha256": "fb4cd6ab8d070f6b2d6a6700bfb937de00d954155e407441a4ab72b976b3597e"
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-14T02:19:06.579775+00:00",
+      "retrieved_utc": "2026-12-14T03:56:27.406290+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "c6f261265af5569ae3f40a7ea5babf8eb7b3b9c2d0d2fe3b99b96494c9d4bce7"
