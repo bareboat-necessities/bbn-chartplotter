@@ -965,13 +965,13 @@ std::size_t Renderer::Impl::gpuUploadHeadroom() const {
     return std::min(gpuFree, sharedFree);
 }
 
-bool Renderer::Impl::pollCompletedFrames() {
+bool Renderer::Impl::pollCompletedFrames(const char* operation) {
     const auto previous = completedSerial_;
     for (const auto& frame : frames_) {
         if (frame.serial <= completedSerial_) continue;
         const auto status = vkGetFenceStatus(device_, frame.ready);
         if (status == VK_NOT_READY) continue;
-        check(status, "Vulkan relief retirement frame status");
+        check(status, operation);
         completedSerial_ = frame.serial;
     }
     return completedSerial_ != previous;

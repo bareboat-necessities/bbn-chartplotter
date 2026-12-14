@@ -759,7 +759,7 @@ private:
     bool releaseUnusedPages(bool reclaimOne = false);
     void recordUploads(Frame& frame);
     void releaseCompletedTextures();
-    bool pollCompletedFrames();
+    bool pollCompletedFrames(const char* operation = "Vulkan relief retirement frame status");
     [[nodiscard]] std::size_t gpuUploadHeadroom() const;
     bool waitForSubmittedFrame(std::uint64_t lastUse);
     bool waitForRetiredTextures();

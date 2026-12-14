@@ -98,6 +98,7 @@ void startup() {
 
     options = Options{};
     options.sources.cacheDirectory = cache.path;
+    options.sources.providers = {ChartProvider::elwis};
     options.basemapOnly = true;
     const auto basemap = resolve();
     expect(!basemap.sources.enableNoaa && basemap.sources.providers.empty() && !basemap.followViewport &&

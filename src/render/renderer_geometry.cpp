@@ -394,15 +394,7 @@ bool Renderer::Impl::chartGeometryUploadMayRetry() {
 
 bool Renderer::Impl::basemapUploadMayRetry() {
     if (!blockedBasemapUpload_) return false;
-    const auto previous = completedSerial_;
-    for (const auto& frame : frames_) {
-        if (frame.serial <= completedSerial_) continue;
-        const auto status = vkGetFenceStatus(device_, frame.ready);
-        if (status == VK_NOT_READY) continue;
-        check(status, "Vulkan basemap retirement frame status");
-        completedSerial_ = frame.serial;
-    }
-    if (completedSerial_ != previous) {
+    if (pollCompletedFrames("Vulkan basemap retirement frame status")) {
         releaseCompletedTextures();
         releaseEmptyPages();
     }

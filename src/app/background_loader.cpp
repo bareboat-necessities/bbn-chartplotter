@@ -415,24 +415,21 @@ struct BackgroundLoader::LoaderResidency {
         if (owner.followViewport_ && !chart.rasterPage && chart.portrayalRevision != sources.portrayalRevision) return;
         syncResidency();
         const auto id = chart.id();
-        if (chart.meshPage && owner.viewport_ && owner.viewport_->viewport.meshViewport) {
-            const auto& request = *owner.viewport_->viewport.meshViewport;
-            const auto required = chart.rasterPage ? request.rasterRequired.value_or(request.required) : request.required;
-            if (!chartMeshCovers(chart.bounds, chart.meshPage, required) ||
-                (chart.rasterPage && !sameRasterScale(chart.rasterPage->requestedMetresPerPixel, request.metresPerPixel,
-                                                      chart.rasterPage->minimumProjectedMetresPerPixel))) {
-                // A newer view needs a different page extent or raster level.
-                supersededPages.insert(id);
-                return;
-            }
-        }
-        const auto rasterScale = chart.rasterPage ? chart.rasterPage->requestedMetresPerPixel : 0.0;
-        const auto samplingFloor = chart.rasterPage ? chart.rasterPage->minimumProjectedMetresPerPixel : 0.0;
         const auto& fingerprint = chart.generation ? chart.generation->version().fingerprint : chart.encSource.fingerprint;
+        loader_detail::ResidentChart candidate{
+            fingerprint, chart.bounds, chart.meshPage, chart.portrayalRevision, chart.sourcePackageVersion,
+            bool(chart.rasterPage), chart.rasterPage ? chart.rasterPage->requestedMetresPerPixel : 0.0,
+            chart.rasterPage ? chart.rasterPage->minimumProjectedMetresPerPixel : 0.0};
+        if (candidate.page && owner.viewport_ && !loader_detail::covers(candidate, owner.viewport_->viewport)) {
+            // A newer view needs a different page extent or raster level.
+            supersededPages.insert(id);
+            return;
+        }
         const auto prior = residentCharts.find(id);
         if (owner.followViewport_ && prior != residentCharts.end() && prior->second.fingerprint == fingerprint &&
             prior->second.portrayalRevision == chart.portrayalRevision &&
-            (!prior->second.page || prior->second.page == chart.meshPage) && prior->second.rasterRequestScale == rasterScale &&
+            (!prior->second.page || prior->second.page == chart.meshPage) &&
+            prior->second.rasterRequestScale == candidate.rasterRequestScale &&
             prior->second.packageVersion == chart.sourcePackageVersion) {
             return;
         }
@@ -455,8 +452,7 @@ struct BackgroundLoader::LoaderResidency {
                     std::erase_if(update.charts, [&](const auto& entry) { return entry.id() == id; });
                     update.retiredCells.push_back(id);
                 }
-                residentCharts[id] = {fingerprint, chart.bounds, chart.meshPage, chart.portrayalRevision,
-                                      chart.sourcePackageVersion, bool(chart.rasterPage), rasterScale, samplingFloor};
+                residentCharts.insert_or_assign(id, std::move(candidate));
                 resourceLimited.erase(id);
                 update.resourceLimits.erase(id);
                 std::erase_if(update.resourceLimitedCells, [&](const auto& entry) { return entry.first == id; });
