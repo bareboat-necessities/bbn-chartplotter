@@ -1268,6 +1268,14 @@ public:
                 style.dashed = true;
                 style.width_mm = 0.24;
             }
+        } else if (community_ && primitive == 2 && (acronym == "LOKBSN" || acronym == "TSSLPT")) {
+            // OSM may only have an axis. Keep its line style without
+            // submitting a curve to a surface-only portrayal rule.
+        } else if (community_ && primitive == 2 && (acronym == "CANALS" || acronym == "RIVERS")) {
+            // OSM waterway axes run down the middle of the surface polygon.
+            // Use a fine dotted line instead of drawing a second bank.
+            style.edge = 0;
+            style.catalogue_strokes.push_back(simple_stroke("dot,0.20,CHGRD"));
         } else if (community_ && primitive == 2 &&
                    (acronym == "FERYRT" || acronym == "RECTRC" || acronym == "NAVLNE" ||
                     acronym == "FAIRWY" || acronym == "RESARE" || acronym == "SMCFAC" ||
@@ -1311,6 +1319,30 @@ public:
             }
             style.edge = 0;
         }
+        const auto name = !settings_.chart_one && primitive >= 2 && primitive <= 3 &&
+                                  geographic_name_class(acronym)
+            ? encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"))
+            : std::string{};
+        const auto placeText = [&] {
+            PositionedText name_text{.label = name, .offset_y = 0};
+            const auto berth_name = acronym == "ACHBRT" ? "Nr " + name : std::string{};
+            bool has_catalogue_style = false;
+            std::erase_if(style.catalogue_text, [&](const PositionedText& text) {
+                if (text.depth_unit != SoundingUnit::any) return false;
+                const auto label = encoded_feature_name(text.label);
+                if (label != name && (berth_name.empty() || label != berth_name)) return false;
+                if (!has_catalogue_style) {
+                    name_text = text;
+                    name_text.label = label == name ? name : berth_name;
+                    has_catalogue_style = true;
+                }
+                return true;
+            });
+            if (!has_catalogue_style && (acronym == "ACHARE" || acronym == "SEAARE")) {
+                name_text.font_size = 8;
+            }
+            return name_text;
+        };
         if (community_ && primitive >= 2) {
             // Clipped fragments share one pre-clip anchor. Draw the geometry
             // of every fragment but place the assembly only in its owner.
@@ -1319,6 +1351,13 @@ public:
                 const auto* anchor = field ? std::get_if<std::vector<std::int64_t>>(field) : nullptr;
                 if (anchor && anchor->size() == 2) {
                     const auto position = projection_((*anchor)[0] / 1e7, (*anchor)[1] / 1e7);
+                    if (!name.empty()) {
+                        // Use the same collision-aware geographic labels as ENC.
+                        // A shared tile anchor produces one label at a seam.
+                        const auto text = placeText();
+                        add_chart_instruction(position, feature, catalogue_text_instruction(text),
+                                              true, text.max_scale, name, acronym);
+                    }
                     catalogue_marks(position, feature, style, acronym);
                     if (style.surface_symbol || underwater_hazard(acronym)) {
                         symbol(position, acronym, feature, GeosGeometry(nullptr, GeosDeleter{geos_.context}));
@@ -1337,10 +1376,6 @@ public:
             read_geometry(*geometry, acronym, feature, style, false);
             return;
         }
-        const auto name = !settings_.chart_one && primitive >= 2 && primitive <= 3 &&
-                                  geographic_name_class(acronym)
-            ? encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"))
-            : std::string{};
         if (name.empty()) {
             read_geometry(*geometry, acronym, feature, style);
             return;
@@ -1348,23 +1383,7 @@ public:
 
         PlaceName placement;
         style.place_name = &placement;
-        PositionedText name_text{.label = name, .offset_y = 0};
-        const auto berth_name = acronym == "ACHBRT" ? "Nr " + name : std::string{};
-        bool has_catalogue_style = false;
-        std::erase_if(style.catalogue_text, [&](const PositionedText& text) {
-            if (text.depth_unit != SoundingUnit::any) return false;
-            const auto label = encoded_feature_name(text.label);
-            if (label != name && (berth_name.empty() || label != berth_name)) return false;
-            if (!has_catalogue_style) {
-                name_text = text;
-                name_text.label = label == name ? name : berth_name;
-                has_catalogue_style = true;
-            }
-            return true;
-        });
-        if (!has_catalogue_style && (acronym == "ACHARE" || acronym == "SEAARE")) {
-            name_text.font_size = 8;
-        }
+        const auto name_text = placeText();
         read_geometry(*geometry, acronym, feature, style);
         if (placement.anchor) {
             const auto instruction = catalogue_text_instruction(name_text);
@@ -1822,7 +1841,9 @@ private:
             if (current_feature_->sourceType.starts_with("osea:")) {
                 point.attributes.emplace_back("PORTRAYAL_FEATURE_ID", current_feature_->sourceId);
                 point.attributes.emplace_back("PORTRAYAL_OSEA", "1");
-                if (acronym == "BRIDGE" && number(feature, "PRIM") == 1) point.s101_type.clear();
+                if ((acronym == "BRIDGE" || acronym == "DAMCON") && number(feature, "PRIM") == 1) {
+                    point.s101_type.clear(); // Use the point landmark conversion for these structures.
+                }
                 if (current_feature_->type == "LightSectored") {
                     point.attributes.emplace_back("PORTRAYAL_SECTOR_GROUP",
                         current_feature_->sourceId.substr(0, current_feature_->sourceId.find('/')));
@@ -1952,7 +1973,9 @@ private:
         point.attributes.emplace_back("PORTRAYAL_SOURCE_SCALE", std::to_string(number(feature, "SCAMIN").value_or(0)));
         if (community_) {
             unbounded_base = false;
-            if (catalogue_text) max_scale = stricter_scale_limit(max_scale, 22000);
+            // Keep local captions at harbour scale. Named geography already
+            // carries a producer scale based on the feature's extent.
+            if (catalogue_text && place_name.empty()) max_scale = stricter_scale_limit(max_scale, 22000);
         }
         if (max_scale > 0 && !unbounded_base) {
             point.attributes.emplace_back("PORTRAYAL_RULE_SCALE", std::to_string(max_scale));

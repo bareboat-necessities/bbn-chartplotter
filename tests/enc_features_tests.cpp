@@ -190,6 +190,51 @@ void testInlandProfile(const std::filesystem::path& workspace) {
             "Stream a valid mesh display band while leaving the Inland ENC's own usage in the semantic model");
 }
 
+void testCommunityPlaceName(const std::filesystem::path& workspace) {
+    chart::ChartDataset dataset;
+    dataset.metadata.cell = "ISLAND";
+    dataset.metadata.standard = chart::EncStandard::s101;
+    dataset.metadata.compilationScale = 22'000;
+    dataset.metadata.usageBand = 5;
+    OGRLinearRing ring;
+    ring.addPoint(24.95, 60.12);
+    ring.addPoint(24.99, 60.12);
+    ring.addPoint(24.99, 60.15);
+    ring.closeRings();
+    OGRPolygon island;
+    island.addRing(&ring);
+    chart::ChartFeature area;
+    area.type = "LandArea";
+    area.sourceType = "osea:LandArea";
+    area.sourceId = "r1/LandArea";
+    area.scaleMinimum = 119'999;
+    area.bounds = chart::FeatureBounds{24.95, 60.12, 24.99, 60.15};
+    area.geometry.resize(island.WkbSize());
+    require(static_cast<const OGRGeometry&>(island).exportToWkb(wkbNDR, area.geometry.data(), wkbVariantIso) == OGRERR_NONE,
+            "Cannot encode OSEA island");
+    area.attributes.emplace_back("featureName.name", std::string("Vallisaari"));
+    dataset.features.push_back(area); // Neighbouring fragment without ownership.
+    area.sourceAttributes.emplace_back("osea:anchor", std::vector<std::int64_t>{249800000, 601300000});
+    dataset.features.push_back(area);
+
+    chart::EncCellLayout layout;
+    chart::EncSceneConsumer consumer;
+    unsigned names{};
+    consumer.point = [&](chart::EncPoint point) {
+        const auto field = [&](std::string_view name) -> std::string {
+            const auto i = std::ranges::find(point.attributes, name, &std::pair<std::string, std::string>::first);
+            return i == point.attributes.end() ? std::string{} : i->second;
+        };
+        if (field("ENC_PLACE_NAME") != "Vallisaari") return;
+        ++names;
+        require(field("ENC_PLACE_CLASS") == "LNDARE" && std::stod(field("SCAMIN")) == 119999,
+                "Community geography inherited the local caption scale");
+    };
+    consumer.sounding = [](chart::Sounding) {};
+    chart::read_enc_streamed("ISLAND.osea", &layout, nullptr, {}, chart::chartRecords(dataset), workspace, consumer);
+    require(names == 1, "Only the owning fragment should label the island");
+}
+
 void writeS57Feature(GDALDataset& dataset, const char* name, const OGRGeometry* geometry,
                      NumericFields fields, int edgeId = 0, StringListFields lists = {}) {
     auto* layer = dataset.GetLayerByName(name);
@@ -1812,6 +1857,7 @@ int main(int argc, char** argv) {
             testInlandProfile(scratch.path);
         }
         testInlandLineScale();
+        testCommunityPlaceName(ScratchDirectory("osea-geography").path);
         testGeometryScale();
         testAreaGeometryLockRejectsFifo();
         testAreaGeometryCacheRejectsIncompatibleSchema();

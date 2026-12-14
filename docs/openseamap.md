@@ -58,7 +58,9 @@ store and prepared mesh. This avoids raw OSM imports and a second shoreline
 download. The same cached Full mesh serves all supported scales. Feature
 visibility changes as the view crosses the tile's SCAMIN thresholds.
 The renderer applies collision handling to community marks, draws only real
-polygon edges and places labels on the owning fragment. Raw OSM tags,
+polygon edges and places labels on the owning fragment. Geographic names
+follow the tile's scale limits even beyond the 1:22,000 cutoff for local
+captions. Canal and river axes use a fine dotted line. Raw OSM tags,
 identifiers and associations remain available for inspection. Some extension
 records have no native portrayal.
 
@@ -78,7 +80,7 @@ own portrayal rules.
 
 ## Vulkan examples
 
-The snapshots below use the December 14, 2026 validation release, the day
+The release snapshots below use the December 14, 2026 validation tiles, the day
 palette, 980 × 636 pixels and software Vulkan on amd64. These views have no
 separately installed OSM basemap. Run the following commands after caching
 the Helsinki and Venice packs to reproduce them.
@@ -94,10 +96,21 @@ chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
 
 ### Helsinki approaches
 
-The view spans the 25° E tile boundary. Local rocks, buildings and short-range
-mark labels drop out at this scale.
+The view spans the 25° E tile boundary. The validation release contains
+thematic data from a small sample around Suomenlinna. Shoreline coverage
+extends beyond the area sampled for lights, marks and place names.
 
 ![Helsinki approaches with offshore marks and islands](openseamap/helsinki-approach.png)
+
+The same view with two locally generated regional tiles shows the difference
+in coverage and scale thresholds. This preview used the December 12
+[Helsinki extract](https://download.bbbike.org/osm/bbbike/Helsinki/) and
+the generator changes from [regional processing](https://github.com/bareboat-necessities/osm-chart-tiles/pull/3)
+and [approach visibility](https://github.com/bareboat-necessities/osm-chart-tiles/pull/4).
+The download command can reproduce this level of detail only once the
+corresponding regional data is published.
+
+![Helsinki with regional coverage, navigation marks and geographic names](openseamap/helsinki-regional.png)
 
 ### Suomenlinna
 
