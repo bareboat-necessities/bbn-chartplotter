@@ -2690,6 +2690,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             label << " | Layers ";
             std::string_view separator;
             for (const auto& entry : builtInLayers) {
+                if (entry.layer == chart::ChartLayer::relief && !options.reliefEnabled) continue;
                 if (!display.shows(entry.layer)) continue;
                 label << separator << entry.option;
                 separator = ", ";
