@@ -521,29 +521,40 @@ Terrain data from the [GEBCO Bathymetric Compilation Group 2026](assets/GEBCO-NO
 
 ### Harbor and river charts
 
-The [native portrayal comparison workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/native-portrayal-comparison.yml) refreshes these four views after each push to `main`. Each one revisits a [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) location with local NOAA cells and the default zoom-dependent land and seabed exaggeration. The [relief manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/relief/manifest.json) records the code revision and any elevation source that was unavailable during the render.
+These four [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) locations use **Terrain exploration** with the normal zoom-dependent exaggeration. The 3D nautical chart keeps opaque chart colors inside ENC coverage. To see the terrain there, use `--relief-mode exploration --relief-nautical off`. Geographic labels and mandatory symbols remain visible. Use the nautical chart for navigation.
+
+To reproduce New York Harbor, run the following command. For the other views, replace the last line with the area, rotation and tilt below each image.
+
+```sh
+chartplotter --portrayal native --size 1200x800 --prefetch-nm 0 \
+  --relief-mode exploration --relief-nautical off \
+  --relief-providers noaa-crm --relief-lod-error 1 \
+  --area=-74.07,40.55,-73.99,40.62 --rotation 340 --tilt 76
+```
+
+Terrain comes from NOAA NCEI’s [Coastal Relief Model](https://doi.org/10.25921/5ZN5-KN44), Northeast US, Volume 1 (2023), over the [GEBCO 2026](assets/GEBCO-NOTICE.md) global grid. The [capture manifest](docs/terrain-views/relief/manifest.json) records the renderer revision and lighting checks. The [comparison workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/native-portrayal-comparison.yml) also publishes [fresh renders from main](https://github.com/bareboat-necessities/bbn-chartplotter/tree/chart-comparisons/relief) after validating that reversing the light changes the terrain shading.
 
 #### New York Harbor
 
-![Shaded seabed of the Narrows and the Lower Bay channels between Staten Island and Brooklyn](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/relief/new-york-harbor.png)
+![Shaded seabed of the Narrows and the Lower Bay channels between Staten Island and Brooklyn](docs/terrain-views/relief/new-york-harbor.png)
 
 The Narrows and the Lower Bay channels between Staten Island and Brooklyn. `--area=-74.07,40.55,-73.99,40.62 --rotation 340 --tilt 76`
 
 #### Boston Harbor
 
-![Channels and shoals around the Boston Harbor islands, with Massachusetts Bay beyond](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/relief/boston-harbor.png)
+![Channels and shoals around the Boston Harbor islands, with Massachusetts Bay beyond](docs/terrain-views/relief/boston-harbor.png)
 
 President Roads and the harbor islands, looking out to Massachusetts Bay. `--area=-71.03,42.30,-70.94,42.36 --rotation 300 --tilt 76`
 
 #### Bar Harbor
 
-![Shaded ridges of Mount Desert Island above the Porcupine Islands and Frenchman Bay](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/relief/bar-harbor.png)
+![Shaded ridges of Mount Desert Island above the Porcupine Islands and Frenchman Bay](docs/terrain-views/relief/bar-harbor.png)
 
 The ridges of Mount Desert Island above the Porcupine Islands in Frenchman Bay. `--area=-68.24,44.36,-68.16,44.42 --rotation 0 --tilt 72`
 
 #### Hudson Highlands
 
-![Hills of the Hudson Highlands on both sides of the charted river channel](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/relief/hudson-highlands.png)
+![Hills of the Hudson Highlands on both sides of the charted river channel](docs/terrain-views/relief/hudson-highlands.png)
 
 The Hudson River between Storm King, West Point and Breakneck Ridge. `--area=-74.02,41.36,-73.92,41.44 --rotation 0 --tilt 72`
 

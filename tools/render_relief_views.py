@@ -12,10 +12,18 @@ import re
 import shlex
 import subprocess
 
-from PIL import Image, PngImagePlugin
+from PIL import Image, ImageChops, PngImagePlugin
 
 
 SIZE = (1200, 800)
+# Automatic and nautical modes keep opaque chart fills over covered terrain.
+# These captures are for terrain exploration, with local ENC labels retained.
+RELIEF_ARGS = ("--relief-mode", "exploration", "--relief-nautical", "off",
+               "--relief-providers", "noaa-crm", "--relief-lod-error", "1",
+               "--prefetch-nm", "0")
+LIGHT = 246
+PROBE_LIGHT = (LIGHT + 180) % 360
+MIN_SHADED_FRACTION = 0.05
 
 
 @dataclass(frozen=True)
@@ -76,22 +84,48 @@ def check_png(path):
     return rgb
 
 
-def capture(view, viewer, output):
-    print(f"Capturing {view.title}", flush=True)
-    raw = output / "logs" / f"{view.name}-snapshot.png"
-    image_path = output / "relief" / f"{view.name}.png"
-    log_path = output / "logs" / f"{view.name}-vulkan.log"
-    log = run([*viewer, "--portrayal", "native", "--size", f"{SIZE[0]}x{SIZE[1]}",
-               "--snapshot", raw, "--profile", *view.arguments()], log_path)
+def snapshot(view, viewer, output, probe=False):
+    stem = view.name + ("-opposite-light" if probe else "")
+    raw = output / "logs" / f"{stem}-snapshot.png"
+    log_path = output / "logs" / f"{stem}-vulkan.log"
+    command = [*viewer, "--portrayal", "native", "--size", f"{SIZE[0]}x{SIZE[1]}",
+               "--snapshot", raw, "--profile", *RELIEF_ARGS, *view.arguments(),
+               "--relief-light-azimuth", str(PROBE_LIGHT if probe else LIGHT)]
+    if probe:
+        command.append("--offline")
+    log = run(command, log_path)
     cells = re.search(r"^Ready with (\d+) ENC cell\(s\)", log, flags=re.MULTILINE)
     if cells is None or int(cells.group(1)) == 0 or "Saved Vulkan snapshot" not in log:
         raise RuntimeError(f"Expected ENC cells and a Vulkan snapshot in {log_path}")
     if re.search(r"Validation Error|VUID-[^ ]+|SYNC-HAZARD", log):
         raise RuntimeError(f"Vulkan validation reported a problem in {log_path}")
-    if "Relief draft first frame after" not in log:
-        raise RuntimeError(f"{view.title} did not present terrain in {log_path}")
-    # Elevation services can be briefly unavailable. The relief then falls back to
-    # coarser sources, so record the gap rather than fail the view.
+    for stage in ("regional contribution", "detail", "settled"):
+        if f"Relief {stage} first frame after" not in log:
+            raise RuntimeError(f"{view.title} missed terrain stage '{stage}' in {log_path}")
+    image = check_png(raw)
+    raw.unlink()
+    return image, int(cells.group(1)), log
+
+
+def check_shading(title, image, probe):
+    # Rotating a directional light around the vertical leaves a flat plane
+    # unchanged. Check the actual framebuffer, including opaque ENC fills.
+    difference = ImageChops.difference(image.convert("L"), probe.convert("L"))
+    fraction = sum(difference.histogram()[5:]) / (image.width * image.height)
+    if fraction < MIN_SHADED_FRACTION:
+        raise RuntimeError(f"{title} has too little visible terrain shading ({fraction:.2%})")
+    return fraction
+
+
+def capture(view, viewer, output):
+    print(f"Capturing {view.title}", flush=True)
+    image_path = output / "relief" / f"{view.name}.png"
+    image, cells, log = snapshot(view, viewer, output)
+    probe, probe_cells, _ = snapshot(view, viewer, output, probe=True)
+    if cells != probe_cells:
+        raise RuntimeError(f"{view.title} ENC coverage changed between lighting checks")
+    fraction = check_shading(view.title, image, probe)
+    print(f"{view.title} shading check changed {fraction:.2%} of pixels", flush=True)
     unavailable = sorted(set(re.findall(r"^Relief ([a-z][a-z0-9-]*): ", log, flags=re.MULTILINE)) - {"counters", "memory"})
 
     metadata = PngImagePlugin.PngInfo()
@@ -99,12 +133,13 @@ def capture(view, viewer, output):
     metadata.add_text("Area", ",".join(format(value, "g") for value in view.area))
     metadata.add_text("Rotation", format(view.rotation, "g"))
     metadata.add_text("Tilt", format(view.tilt, "g"))
-    check_png(raw).save(image_path, pnginfo=metadata, optimize=True)
-    raw.unlink()
+    metadata.add_text("Source", "NOAA NCEI Coastal Relief Model, Northeast 2023, DOI 10.25921/5ZN5-KN44")
+    image.save(image_path, pnginfo=metadata, optimize=True)
     return {
         "id": view.name, "title": view.title, "caption": view.caption,
         "area_lonlat": view.area, "rotation": view.rotation, "tilt": view.tilt, "image_size": SIZE,
-        "enc_cells": int(cells.group(1)), "unavailable_elevation_sources": unavailable,
+        "enc_cells": cells, "unavailable_elevation_sources": unavailable,
+        "shaded_fraction": fraction,
         "image": str(image_path.relative_to(output)), "sha256": sha256(image_path),
     }
 
@@ -112,6 +147,7 @@ def capture(view, viewer, output):
 def write_report(output, viewer, revision, views):
     manifest = {
         "revision": revision, "plotter_sha256": sha256(viewer),
+        "relief_arguments": RELIEF_ARGS, "light_azimuth": LIGHT, "probe_light_azimuth": PROBE_LIGHT,
         "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
         "retrieved_utc": datetime.now(timezone.utc).isoformat(),
         "relief_views": views,
@@ -121,11 +157,11 @@ def write_report(output, viewer, revision, views):
     for view in views:
         gap = view["unavailable_elevation_sources"]
         note = f" ({', '.join(gap)} elevation partly unavailable)" if gap else ""
-        entries.append(f"- [{view['title']}]({view['image']}){note}")
+        entries.append(f"- [{view['title']}]({view['image']}) · {view['shaded_fraction']:.1%} of pixels changed{note}")
     (output / "summary.md").write_text(
         "## 3D shaded relief views\n\n"
-        "Each view loads the NOAA ENC cells in its area and the elevation rasters around it, "
-        "then captures the tilted Vulkan relief.\n\n" + "\n".join(entries) + "\n",
+        "Each view uses NOAA Northeast coastal relief and local ENC labels in Terrain exploration. "
+        "An offline second pass reverses the light to verify visible slopes.\n\n" + "\n".join(entries) + "\n",
         encoding="utf-8",
     )
 
