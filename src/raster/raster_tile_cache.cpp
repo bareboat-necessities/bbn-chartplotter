@@ -496,8 +496,6 @@ double RasterTileCache::minimumProjectedMetresPerPixel(const fs::path& panel, st
     return impl_->readers.minimumProjectedMetresPerPixel(panel, stop);
 }
 
-void RasterTileCache::clear() { impl_->clear(); }
-
 void RasterTileCache::flushWrites() {
     std::unique_lock lock(impl_->mutex);
     impl_->flushing = true;

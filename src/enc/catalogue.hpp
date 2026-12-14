@@ -20,7 +20,6 @@
 namespace chart {
 
 class AreaGeometryCache;
-struct ChartDataset;
 struct ChartRecordSource;
 
 // Download the pinned IHO catalogue if it is missing, then build its compiled
@@ -47,9 +46,6 @@ public:
     ~CatalogueCompiler();
 
     // Vertex colors are palette tokens, which the renderer resolves.
-    Chart compile(const std::filesystem::path& base, const PortrayalSettings& settings,
-                  std::stop_token stop, const NativePortrayalOptions& portrayal,
-                  const ChartDataset* ingested = nullptr) const;
     Chart compileStreamed(const std::filesystem::path& base, const PortrayalSettings& settings,
                           std::stop_token stop, const NativePortrayalOptions& portrayal,
                           const ChartRecordSource& records, const std::filesystem::path& stagingDirectory,

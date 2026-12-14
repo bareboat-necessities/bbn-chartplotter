@@ -652,11 +652,6 @@ SoundingMetadata SpatialMetadataResolver::soundingAt(GeoPoint point, MetadataQue
     }
 }
 
-SpatialMetadata SpatialMetadataResolver::inRegions(std::span<const std::size_t> regions, const ChartFeature* feature,
-    std::span<const ChartFeature> associated) const {
-    return inRegions(regions, {feature, associated, {}, false, {}});
-}
-
 SpatialMetadata SpatialMetadataResolver::inRegions(std::span<const std::size_t> regions, MetadataQuery query) const {
     return impl_->resolve(regions, query, true);
 }

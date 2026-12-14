@@ -2367,7 +2367,6 @@ bool ReliefLoader::requestViewport(View view, Point logicalSize, Activity charts
 std::optional<ReliefUpdate> ReliefLoader::take() { return impl_->take(); }
 std::shared_ptr<const RegionalReliefCoverage> ReliefLoader::takeTerrainInputs() { return impl_->takeTerrainInputs(); }
 void ReliefLoader::wait() { impl_->wait(); }
-void ReliefLoader::cancel() { impl_->cancel(); }
 
 ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const fs::path& cache,
     std::shared_ptr<ResourceManager> resources,

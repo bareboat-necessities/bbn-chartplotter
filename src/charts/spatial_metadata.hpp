@@ -107,8 +107,6 @@ public:
         std::span<const ChartFeature> associated = {}) const;
     [[nodiscard]] SpatialMetadata at(GeoPoint point, MetadataQuery query) const;
     [[nodiscard]] SoundingMetadata soundingAt(GeoPoint point, MetadataQuery query = {}) const;
-    [[nodiscard]] SpatialMetadata inRegions(std::span<const std::size_t> regions,
-        const ChartFeature* feature = nullptr, std::span<const ChartFeature> associated = {}) const;
     [[nodiscard]] SpatialMetadata inRegions(std::span<const std::size_t> regions, MetadataQuery query) const;
     void batch(std::span<const GeoPoint> points,
         const std::function<void(std::size_t, const SpatialMetadata&)>& consume, MetadataQuery query = {},

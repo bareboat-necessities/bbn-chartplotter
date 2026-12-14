@@ -140,7 +140,6 @@ public:
     [[nodiscard]] std::optional<ReliefUpdate> take();
     [[nodiscard]] std::shared_ptr<const RegionalReliefCoverage> takeTerrainInputs();
     void wait();
-    void cancel();
 
 private:
     friend ReliefPreparationResult prepareCachedRelief(WorkerPool&, const std::filesystem::path&,

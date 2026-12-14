@@ -901,32 +901,6 @@ std::vector<std::string> chartCellsWithinRadius(Point longitudeLatitude, double 
     return nearestCells(longitudeLatitude, records, {}, downloads, /*offline=*/false, stop, radiusNm).nearby;
 }
 
-std::vector<ChartInventoryCell> noaaChartInventory(const fs::path& cacheDir, bool refresh, bool offline,
-                                                   std::stop_token stop) {
-    const auto downloads = cacheDir / "noaa";
-    const auto catalog = openCatalog(downloads, refresh, offline, stop);
-    std::map<std::string_view, ChartInventoryCell> byCell;
-    for (const auto& record : catalog->records) {
-        checkStop(stop);
-        if (record.polygon.exclusion || withdrawn(record.status)) continue;
-        auto [entry, inserted] = byCell.try_emplace(record.cell);
-        auto& cell = entry->second;
-        if (inserted) {
-            cell.provider = ChartProvider::noaa;
-            cell.source = downloads / (record.cell + ".zip");
-            cell.cell = record.cell;
-            cell.usageBand = record.band();
-            cell.edition = record.edition;
-            cell.compilationScale = record.compilationScale;
-        }
-        cell.coverage.push_back(record.coverage);
-    }
-    std::vector<ChartInventoryCell> result;
-    result.reserve(byCell.size());
-    for (auto& [name, cell] : byCell) result.push_back(std::move(cell));
-    return result;
-}
-
 std::vector<InventoryRevision> cachedNoaaChartFootprints(const fs::path& cacheDir, std::stop_token stop) {
     const auto downloads = cacheDir / "noaa";
     const auto index = downloads / "catalog-v1.txt";

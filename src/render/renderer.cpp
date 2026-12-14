@@ -1156,11 +1156,6 @@ public:
         return presentedView_.limitedOverlays;
     }
     [[nodiscard]] PresentedPick pick(Point pixel, double logicalTolerance, PixelSpace space) const;
-    void setLayoutObstacles(std::span<const Bounds> pixels) {
-        layoutObstacles_.assign(pixels.begin(), pixels.end());
-        selectedView_.reset();
-        overlayView_.reset();
-    }
     void inspectVisibility(Point pixel) {
         visibilityProbe_ = pixel;
         selectedView_.reset();
@@ -1418,7 +1413,6 @@ private:
     std::vector<VisibleTile> annotationPaint_;
     std::vector<std::size_t> annotationOrder_;
     std::unordered_set<std::uint64_t> recentlyVisible_, visibleHistory_;
-    std::vector<Bounds> layoutObstacles_;
     std::vector<Bounds> chartLayoutObstacles_;
     std::vector<Bounds> overlayObstacles_;
     OverlayScene overlays_;
@@ -2649,11 +2643,6 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
     const terrain_trace::Scope projectionScope("overlay_projection");
     const auto started = Clock::now();
     const ChartCoordinates coordinates(view, logical, drawable);
-    overlayObstacles_.clear();
-    for (const auto box : layoutObstacles_) {
-        overlayObstacles_.push_back({box.west + width * 0.5, height * 0.5 - box.north,
-                                     box.east + width * 0.5, height * 0.5 - box.south});
-    }
     OverlayScene::TerrainProjector terrain;
     if (!overlayTerrain_.empty() && showsRelief(view, width, height) && !shadesChart(view) && view.relief.opacity > 0.0F) {
         const ReliefProjection projection(view, height);
@@ -2678,7 +2667,7 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
             return pixel;
         };
     }
-    overlays_.project(coordinates, view, logical, overlayObstacles_, overlayTerrainRevision_, terrain);
+    overlays_.project(coordinates, view, logical, {}, overlayTerrainRevision_, terrain);
     // DPI-only changes can replace generated UI masks without an overlay batch.
     // Retire the superseded textures through the normal in-flight frame fence.
     retireUnusedOverlayTextures();
@@ -2690,7 +2679,7 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
     overlayDrawable_ = drawable;
     ++overlayGeneration_;
 
-    overlayObstacles_.assign(layoutObstacles_.begin(), layoutObstacles_.end());
+    overlayObstacles_.clear();
     for (const auto box : overlays_.reservations()) {
         overlayObstacles_.push_back({box.west - width * 0.5, height * 0.5 - box.north,
                                      box.east - width * 0.5, height * 0.5 - box.south});
@@ -5940,7 +5929,6 @@ GeometryActivity Renderer::geometryActivity() const { return impl_->geometryActi
 
 std::span<const OverlayId> Renderer::unavailableOverlays() const { return impl_->unavailableOverlays(); }
 
-void Renderer::setLayoutObstacles(std::span<const Bounds> pixels) { impl_->setLayoutObstacles(pixels); }
 
 VisibilityReport Renderer::visibilityReport() const { return impl_->visibilityReport(); }
 

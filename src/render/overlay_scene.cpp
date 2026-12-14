@@ -923,10 +923,6 @@ std::vector<OverlayHit> pickOverlayDraws(std::span<const OverlayDraw> draws, Poi
 
 } // namespace
 
-std::vector<OverlayHit> OverlayScene::pick(Point point, double tolerance) const {
-    return pickOverlayDraws(draws_, point, tolerance);
-}
-
 void OverlayScene::present() {
     if (!presentationPending_) return;
     presentedMeshes_ = drawnMeshes_;

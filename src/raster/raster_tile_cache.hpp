@@ -44,9 +44,6 @@ public:
         unsigned width, unsigned height, std::stop_token stop = {});
     [[nodiscard]] double minimumProjectedMetresPerPixel(const std::filesystem::path& panel, std::stop_token stop = {});
 
-    // Release idle tiles and readers. Tiles already held by the renderer or
-    // currently being persisted keep their reservations.
-    void clear();
     // Wait for queued publications and their quota pass. Closing cancels pending writes.
     void flushWrites();
 

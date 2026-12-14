@@ -2014,13 +2014,6 @@ std::vector<fs::path> encSourceFiles(const EncSource& source) {
     return {source.path};
 }
 
-fs::path stageReissuedEncForDriver(const fs::path& base, const fs::path& directory, std::stop_token stop) {
-    const auto updates = updateFiles(base);
-    if (updates.empty() || updates.front() == 1 || isS101Cell(base)) return {};
-    fs::create_directories(directory);
-    return reissuedDriverPath(base, updates, directory, stop);
-}
-
 std::string encSourcesFingerprint(const std::vector<fs::path>& paths, std::stop_token stop,
                                   std::string_view context, const fs::path& cacheDirectory) {
     return fingerprint(paths, stop, context, cacheDirectory);

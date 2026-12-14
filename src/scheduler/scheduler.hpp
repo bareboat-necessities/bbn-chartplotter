@@ -83,8 +83,6 @@ public:
     // request cooperative cancellation through the job's stop token.
     bool cancelQueued(JobId job);
     bool prioritize(JobId job, Priority priority);
-    // Moves the jobs queued at one priority behind those queued at another.
-    void requeue(Priority from, Priority to);
     // Keeps `workers` of the workers free of jobs less urgent than `priority`,
     // so work at that priority starts without waiting for a long job to end.
     // At least one worker always stays available. Zero releases them.

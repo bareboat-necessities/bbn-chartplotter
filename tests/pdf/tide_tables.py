@@ -6,7 +6,7 @@ from pathlib import Path
 
 from osgeo import gdal, ogr
 
-from shallow_pattern import create_feature
+from s57_fixture import create_feature
 
 
 def write_example(cell, stations):

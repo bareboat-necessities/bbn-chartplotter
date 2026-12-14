@@ -88,7 +88,6 @@ inline bool isDepthPortrayalSymbol(std::string_view symbol) {
 
 class S101GeometryPortrayal {
 public:
-    S101GeometryPortrayal(const std::filesystem::path& catalogue, const PortrayalSettings& settings);
     S101GeometryPortrayal(std::shared_ptr<const PreparedCatalogue> catalogue, const PortrayalSettings& settings);
     ~S101GeometryPortrayal();
 
