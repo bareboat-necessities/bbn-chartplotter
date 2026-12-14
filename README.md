@@ -628,12 +628,14 @@ Overlay vertices use persistent buffers per frame in flight. The renderer batche
 
 ## Performance controls
 
+On Raspberry Pi, the CPU and GPU share physical memory. A **relief tile waiting for CPU memory** means the viewer deferred work within its configured budgets. It keeps available coarser terrain and retries automatically. Use `--profile` to see whether height tiles or regional downloads are waiting, together with current and maximum managed memory. If this happens often, try `--prefetch-nm 0 --prepare-jobs 2` to reduce background work and concurrent preparation. Keep the cache so downloaded data stays available.
+
 | Option | Effect |
 | --- | --- |
 | `--msaa 1\|2\|4` | Limit Vulkan multisampling. The automatic setting uses up to 4 samples for the chart and 1 for steep relief. Set 4 explicitly to retain multisampling in relief. Atlas glyph filtering also works with 1 sample. |
 | `--gpu-cache-mib MIB` | Target size of the Vulkan geometry cache. Defaults to 128 MiB. Geometry needed by the current view or in-flight frames can exceed the target. |
 | `--chart-cache-mib MIB` | Decoded chart memory budget for viewport loading. Defaults to one eighth of physical memory, clamped to 64–1,024 MiB. Visible charts take precedence over predicted pan and zoom targets. Explicitly pinned NOAA cells stay loaded. |
-| `--prepare-memory-mib MIB` | Budget for concurrent chart preparation reservations. The automatic range is 32–192 MiB. |
+| `--prepare-memory-mib MIB` | Budget for concurrent chart preparation reservations. The automatic range is 32–192 MiB for the viewer and up to 352 MiB for High and Full basemap installation. |
 | `--managed-cpu-mib MIB` | Combined estimated chart residency and preparation budget. Temporary allocations retain headroom inside the total. |
 | `--gpu-memory-mib MIB` | Total budget for tracked Vulkan allocations. Defaults to the geometry cache target plus 256 MiB for attachments, staging and textures. Allocations stay charged until their owning GPU work retires. |
 | `--disk-cache-mib MIB` | Quota for disposable chart meshes and raster tiles. Defaults to 2,048 MiB. Eviction skips locked meshes and preserves downloaded chart and relief data, normalized terrain, and installed chart generations. |

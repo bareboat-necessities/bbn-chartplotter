@@ -1996,6 +1996,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool reportedRasterError = false;
     bool reliefReady = true;
     std::size_t reliefLimited{};
+    auto nextReliefMemoryReport = std::chrono::steady_clock::time_point::min();
     bool normalizedRegionalResident = false;
     bool draftAvailable = false;
     bool draftSettled = true;
@@ -2561,7 +2562,25 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 const bool draftChanged = std::exchange(draftSettled, nowSettled) != nowSettled;
                 const bool detailChanged = std::exchange(reliefReady, frame.regionalReady) != frame.regionalReady;
                 dirty |= batchMode && reliefActive && (draftChanged || detailChanged);
+                // A denied download can recover without changing any visible
+                // geometry. Refresh the title even if the camera stays still.
+                dirty |= reliefActive && reliefLimited != frame.resourceLimited;
                 reliefLimited = frame.resourceLimited;
+                if (reliefActive && reliefLimited && options.rendering.profile &&
+                    std::chrono::steady_clock::now() >= nextReliefMemoryReport) {
+                    nextReliefMemoryReport = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    const auto usage = options.sources.resources->snapshot();
+                    std::clog << "Relief memory | height tiles deferred " << frame.surface.resourceLimited
+                              << " | regional downloads deferred " << reliefLimited - frame.surface.resourceLimited
+                              << " | CPU KiB " << usage.cpuBytes / 1024 << '/' << usage.budget.cpuBytes / 1024
+                              << " | preparation KiB " << usage.temporaryBytes / 1024 << '/'
+                              << usage.budget.temporaryBytes / 1024;
+                    if (usage.budget.sharedBytes) {
+                        std::clog << " | shared KiB " << (usage.cpuBytes + usage.gpuBytes) / 1024
+                                  << '/' << usage.budget.sharedBytes / 1024;
+                    }
+                    std::clog << '\n';
+                }
                 if (frame.surface.changed || draftChanged || detailChanged) {
                     draftAvailable = !frame.surface.tiles.empty();
                     renderer.setTerrainTiles(std::move(frame.surface.tiles), !nowSettled || (detailedReliefActive && !reliefReady));
@@ -2638,7 +2657,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (normalizedRegionalResident) label << " | Shaded relief";
             else if (draftAvailable) label << " | Worldwide draft relief";
             else if (reliefReady) label << " | Relief unavailable";
-            if (reliefLimited) label << " | " << reliefLimited << " relief tile(s) limited by CPU memory";
+            if (reliefLimited) label << " | " << reliefLimited << " relief tile(s) waiting for CPU memory";
             else if (detailedReliefActive && !reliefReady) label << " | Loading relief detail";
             if (gpuLimitedRelief) label << " | " << gpuLimitedRelief << " relief tile(s) limited by GPU memory";
         }

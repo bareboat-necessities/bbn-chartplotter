@@ -6,6 +6,7 @@
 #include "relief/raster_sidecars.hpp"
 #include "relief/relief_cache.hpp"
 #include "relief/relief_loader.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/regional_terrain.hpp"
 #include "terrain/regional_terrain_store.hpp"
@@ -16,7 +17,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <thread>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -208,6 +212,38 @@ std::shared_ptr<const Chart> coverageChart(Bounds bounds, std::initializer_list<
     }
     chart.tiles.push_back(std::move(fill));
     return std::make_shared<const Chart>(std::move(chart));
+}
+
+void testVisibleAcquisitionMemoryRetry(const FixtureDirectory& fixture) {
+    using namespace std::chrono_literals;
+    const SourceFixture source;
+    const auto bounds = terrainTileBounds(source.id);
+    const View view{bounds.center(), (bounds.east - bounds.west) / 512.0, 0, 65};
+    auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 4U << 20});
+    auto held = resources->tryReserve(ResourceKind::preparation, 4U << 20, Priority::visibleChart);
+    expect(held.has_value(), "Could not occupy the transfer budget");
+    WorkerPool workers(2, resources);
+    std::atomic<unsigned> calls{};
+    ReliefLoader loader(workers, fixture.path / "transfer-pressure", false, true, 0, {}, {
+        .download = [&](std::string_view, const fs::path& path, std::stop_token) {
+            ++calls;
+            (void)rasterFixture(source.id, path, -3100, source);
+        }, .retry = 30s, .providers = parseReliefProviders("etopo")}, resources);
+    loader.requestViewport(view, {192, 96}, Activity::idle, true);
+    const auto waitFor = [&](bool limited) {
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        do {
+            if (auto update = loader.take(); update && update->ready &&
+                (update->resourceLimited != 0) == limited) return true;
+            std::this_thread::sleep_for(5ms);
+        } while (std::chrono::steady_clock::now() < deadline);
+        return false;
+    };
+    expect(waitFor(true) && calls == 0, "An exhausted transfer budget must postpone the visible download");
+    held.reset();
+    expect(waitFor(false) && calls == 1, "Memory recovery should not wait for network backoff or another pan");
+    const auto inputs = loader.takeTerrainInputs();
+    expect(inputs && !inputs->empty() && regionalTerrainRaster(inputs->front()), "The retried raster was lost");
 }
 
 void testOfflineAcquisitionAndPreparation(const FixtureDirectory& fixture) {
@@ -815,6 +851,7 @@ int main() {
         persistentRegionalInventory(fixture);
         sparseRegionalSources(fixture);
         copernicusRefinesLandIndependently(fixture);
+        testVisibleAcquisitionMemoryRetry(fixture);
         testOfflineAcquisitionAndPreparation(fixture);
         std::cout << "Regional source composition, attribution, and shared terrain sampling passed\n";
     } catch (const std::exception& error) {

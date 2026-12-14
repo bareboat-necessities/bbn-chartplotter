@@ -723,6 +723,35 @@ void testDeferredAdmission() {
     expect(deferred.tiles.empty() && deferred.pending == 1, "A full chart queue must report deferred terrain work");
 }
 
+void testVisibleTerrainWithResidentCharts() {
+    constexpr std::size_t mib = 1024 * 1024;
+    auto resources = std::make_shared<ResourceManager>(ResourceBudgets{
+        .cpuBytes = 96 * mib, .temporaryBytes = 32 * mib, .gpuBytes = 64 * mib, .sharedBytes = 96 * mib});
+    auto charts = resources->tryReserve(ResourceKind::decodedChart, 54 * mib, Priority::visibleChart);
+    auto gpu = resources->tryReserve(ResourceKind::gpuTexture, 32 * mib, Priority::visibleChart);
+    expect(charts && gpu, "Could not simulate shared chart and GPU memory");
+    WorkerPool workers(2, resources, WorkerPool::CountPolicy::headless);
+    Wake wake;
+    TerrainEngine engine(workers, {
+        .load = [](TerrainTileId id, std::stop_token) { return tile(id); },
+        .wake = [&] { wake.signal(); }, .resources = resources, .maxZoom = 1,
+    });
+    const View view{.center = {}, .metersPerPixel = 8000.0, .tilt = 65.0};
+    const auto frame = wake.until(engine, view, [](const auto& frame) {
+        return !frame.pending && (frame.resourceLimited || frame.tiles.size() > 1);
+    });
+    expect(!frame.resourceLimited && has(frame, root) && frame.tiles.size() > 1,
+           "Resident charts blocked visible heights despite spare shared memory");
+    expect(!resources->tryReserve(ResourceKind::relief, 1, Priority::nearbyChart),
+           "Offscreen terrain used the visible allowance");
+    expect(!resources->tryReserve(ResourceKind::relief, 2 * mib, Priority::visibleRelief),
+           "Visible heightfields took an unbounded share of chart headroom");
+    auto fill = resources->tryReserve(ResourceKind::gpuTexture, 10 * mib -
+        resources->snapshot().bytes[static_cast<std::size_t>(ResourceKind::relief)], Priority::visibleChart);
+    expect(fill && !resources->tryReserve(ResourceKind::relief, 1, Priority::visibleRelief),
+           "Visible terrain exceeded the physical memory shared with Vulkan");
+}
+
 void testSharedResourceRetry() {
     ResourceBudgets limits;
     limits.cpuBytes = 16 * 1024;
@@ -796,6 +825,7 @@ int main() {
         testRegionalDomainSupportsWrappedBoundary();
         testRegionalDetailDecodesWhileParentLoads();
         testDeferredAdmission();
+        testVisibleTerrainWithResidentCharts();
         testSharedResourceRetry();
         testWarmFallbackOnlyLoadsRoot();
     } catch (const std::exception& error) {

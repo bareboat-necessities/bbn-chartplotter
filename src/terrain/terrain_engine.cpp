@@ -253,7 +253,7 @@ public:
             schedulerFull = true;
         }
         branches_ = std::move(branches);
-        prune(required, view);
+        prune(required, view, result.resourceLimited != 0);
         std::ranges::sort(result.tiles, {}, [](const auto& tile) { return tile->id; });
         result.pending += jobs_.size();
         result.changed = result.tiles != lastFrame_;
@@ -666,10 +666,17 @@ private:
         }
     }
 
-    void prune(const std::set<TerrainTileId>& required, View view) {
+    void prune(const std::set<TerrainTileId>& required, View view, bool limited) {
         const bool pressure = options_.resources && options_.resources->snapshot().pressured();
+        // A visible reservation can be denied before the global pressure
+        // threshold. Release offscreen grids immediately for the next retry.
         const auto limit = pressure ? std::min(options_.maxResidentTiles, required.size() + 8) : options_.maxResidentTiles;
         std::size_t evicted{};
+        if (limited) {
+            evicted = std::erase_if(resident_, [&](const auto& item) {
+                return item.first != rootTile && !required.contains(item.first);
+            });
+        }
         while (resident_.size() > limit) {
             auto victim = resident_.end();
             for (auto entry = resident_.begin(); entry != resident_.end(); ++entry) {
