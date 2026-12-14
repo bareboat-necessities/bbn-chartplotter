@@ -67,7 +67,7 @@ One desktop CLI run fetched 12 bounded AusBathyTopo crops in 7.51 seconds. The c
 
 ## Reproduce the comparisons
 
-Run the capture tool in an X11 environment with Vulkan. The workflow publishes PNGs, renderer profiles, provider transfer durations and individual logs. It captures each view with a clean baseline cache, an installed draft, one local ETOPO tile, four adjacent ETOPO tiles and the prepared cache reopened in a new process. The refined and reopened snapshots must match, and the second process must leave the prepared terrain database unchanged. The Hawaii case tests a corrupt local raster and checks that the draft stays available.
+Run the capture tool in an X11 environment with Vulkan. The workflow imports the bundled GEBCO coarse grid and publishes PNGs, renderer profiles, provider transfer durations and individual logs. Use `--world-grid PATH` to test a different local NetCDF. A second pass reverses the light to check that terrain shading is visible even when the baseline and draft match. It captures each view with a clean baseline cache, an installed draft, one local ETOPO tile, four adjacent ETOPO tiles and the prepared cache reopened in a new process. The refined and reopened snapshots must match, and the second process must leave the prepared terrain database unchanged. The Hawaii case tests a corrupt local raster and checks that the draft stays available.
 
 ```sh
 xvfb-run -a python3 tools/render_world_relief.py ./build/chartplotter ./world-relief-visuals \

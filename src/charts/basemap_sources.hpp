@@ -51,6 +51,7 @@ struct BasemapArchiveProfile {
     std::uint64_t outputBytes{};
     std::chrono::steady_clock::duration readTime{}, decodeTime{}, hashTime{}, writeTime{}, syncTime{};
     bool readAhead{};
+    unsigned decoders{1};
 };
 
 struct BasemapSourceProgress {
@@ -73,7 +74,8 @@ std::size_t largestBasemapShapefileRecord(const std::filesystem::path& shapefile
 
 struct BasemapInstallOptions {
     unsigned downloadJobs{2};
-    bool profile{}, readAhead{};
+    bool profile{};
+    unsigned decodeJobs{1};
 };
 
 std::vector<BasemapSource> installBasemapSources(

@@ -23,6 +23,8 @@ import time
 
 WIDTH, HEIGHT, TILT = 640, 400, 65
 TILE_PIXELS = 460
+LIGHT = 246
+PROBE_LIGHT = (LIGHT + 180) % 360
 ETOPO = "https://oceanwatch.pifsc.noaa.gov/erddap/griddap/ETOPO_2022_v1_15s.nc?z"
 VALIDATION_ERROR = re.compile(r"Validation Error|VUID-[^ ]+|SYNC-HAZARD|ERROR: (Address|Leak|Thread)Sanitizer|runtime error:")
 RELIEF_EVENT = re.compile(r"^Relief (.+?) after ([\d.e+-]+) s", re.MULTILINE)
@@ -255,17 +257,19 @@ def renderer_metrics(text):
 
 
 def capture(binary, case, phase, cache, output, frames=12, measure_resources=False, *,
-            size=(WIDTH, HEIGHT), tilt=TILT, rotation=0, cells=(), providers=None, snapshot=True, prepare_jobs=2):
+            size=(WIDTH, HEIGHT), tilt=TILT, rotation=0, cells=(), providers=None, snapshot=True, prepare_jobs=2,
+            light=None):
     width, height = size
     chart_args = [item for cell in cells for item in ("--cell", cell)] if cells else ["--basemap-only"]
     provider_args = [] if providers is None else ["--relief-providers", providers]
+    light_args = [] if light is None else ["--relief-light-azimuth", str(light)]
     tag = f"{case.name}-{phase}"
     log = output / "logs" / f"{tag}.log"
     image = output / "images" / f"{tag}.png"
     image_args = ["--snapshot", image] if snapshot else []
     process_usage = {} if measure_resources else None
     text, time_seconds = run(
-        [binary, "--offline", *chart_args, *provider_args,
+        [binary, "--offline", *chart_args, *provider_args, *light_args,
          "--cache-dir", cache, case.view_argument(), "--size", f"{width}x{height}",
          "--tilt", str(tilt), "--rotation", str(rotation), "--prefetch-nm", "0",
          "--prepare-jobs", str(prepare_jobs), "--profile", "--frames", str(frames), *image_args],
@@ -442,6 +446,18 @@ def replay_contact_sheet(directory):
     sheet.save(directory / "contact-sheet.png")
 
 
+def check_shading(title, image, probe, *, min_delta):
+    from PIL import ImageChops
+
+    # Rotating a directional light around the vertical leaves a flat plane
+    # unchanged. Check the actual framebuffer, including opaque ENC fills.
+    difference = ImageChops.difference(image.convert("L"), probe.convert("L"))
+    fraction = sum(difference.histogram()[min_delta:]) / (image.width * image.height)
+    if fraction < 0.05:
+        raise RuntimeError(f"{title} has too little visible terrain shading ({fraction:.2%})")
+    return fraction
+
+
 def verify_refinement(case, captures):
     draft = captures["draft"]
     if "draft first frame" not in draft["relief_events_seconds"]:
@@ -449,8 +465,12 @@ def verify_refinement(case, captures):
     for phase in ("partial", "refined", "warm"):
         if phase in captures and "detail first frame" not in captures[phase]["relief_events_seconds"]:
             raise RuntimeError(f"{case.name}: {phase} detailed relief was not presented")
-    if "baseline" in captures and captures["baseline"]["sha256"] == draft["sha256"]:
-        raise RuntimeError(f"{case.name}: draft relief did not change the baseline image")
+    # Current main already displays the bundled global terrain. An identical
+    # PR capture is valid unless the comparison binary lacked draft relief.
+    baseline = captures.get("baseline")
+    if (baseline and "draft first frame" not in baseline["relief_events_seconds"]
+            and baseline["sha256"] == draft["sha256"]):
+        raise RuntimeError(f"{case.name}: draft relief did not change the flat baseline image")
     if "refined" in captures and captures["refined"]["sha256"] == draft["sha256"]:
         raise RuntimeError(f"{case.name}: drafted and refined images agree")
     if "warm" in captures and captures["refined"]["sha256"] != captures["warm"]["sha256"]:
@@ -516,8 +536,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plotter", type=Path)
     parser.add_argument("output", type=Path, help="new output directory")
-    parser.add_argument("--baseline", type=Path, help="optional pre-world-relief chartplotter binary")
-    parser.add_argument("--world-grid", type=Path, help="optional previously downloaded GEBCO NetCDF")
+    parser.add_argument("--baseline", type=Path, help="optional comparison revision of chartplotter")
+    parser.add_argument("--world-grid", type=Path,
+                        default=Path(__file__).resolve().parents[1] / "assets" / "gebco-2026-coarse.nc",
+                        help="GEBCO NetCDF to import (default: bundled coarse grid)")
     parser.add_argument("--regional-cache", type=Path, help="reuse existing ETOPO crops for matched offline captures")
     parser.add_argument("--all-geographies", action="store_true", help="also render the extended draft views")
     parser.add_argument("--stress", action="store_true", help="exercise live viewport changes using X11 and xdotool")
@@ -532,12 +554,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="bbn-world-relief-") as working:
         work = Path(working)
         world = work / "world"
-        if args.world_grid:
-            install = ["--import-relief-world", args.world_grid.resolve(strict=True)]
-        else:
-            install = ["--download-relief-world", "--relief-resolution", "coarse"]
-        _, elapsed = run([binary, "--cache-dir", world, *install], output / "logs/world-install.log",
-                         attempts=1 if args.world_grid else 3)
+        # Use the same pinned draft on every runner, even when the live
+        # GEBCO subset service is unavailable.
+        _, elapsed = run([binary, "--cache-dir", world, "--import-relief-world", args.world_grid.resolve(strict=True)],
+                         output / "logs/world-install.log")
         status, _ = run([binary, "--offline", "--cache-dir", world, "--relief-cache-status"],
                         output / "logs/world-status.log")
         for case in CASES + (MORE_CASES if args.all_geographies else ()):
@@ -546,7 +566,17 @@ def main():
             captures = {}
             if baseline and case in CASES:
                 captures["baseline"] = capture(baseline, case, "baseline", work / "baseline", output)
-            captures["draft"] = capture(binary, case, "draft", cache, output)
+            draft = captures["draft"] = capture(binary, case, "draft", cache, output, light=LIGHT)
+            if case in CASES:
+                from PIL import Image
+
+                probe = captures["opposite-light"] = capture(binary, case, "opposite-light", cache, output,
+                                                             light=PROBE_LIGHT)
+                if "draft first frame" not in probe["relief_events_seconds"]:
+                    raise RuntimeError(f"{case.name}: missing relief during the lighting check")
+                # 30 km global samples have subtle slopes in close-up views such as New York.
+                with Image.open(output / draft["image"]) as image, Image.open(output / probe["image"]) as other:
+                    draft["shaded_fraction"] = check_shading(case.name, image, other, min_delta=2)
             if case.name == "hawaii":
                 verify_hawaii_surface(output / captures["draft"]["image"])
             downloads = []
@@ -598,7 +628,8 @@ def main():
         rows.append("| " + " | ".join([name, *cells]) + " |")
     (output / "summary.md").write_text(
         "## Worldwide relief visual comparisons\n\n"
-        "The offline captures use the same Vulkan camera. Partial adds one cached ETOPO subset. "
+        "The offline captures use the same Vulkan camera. A second draft with reversed light verifies visible slopes. "
+        "Partial adds one cached ETOPO subset. "
         "Refined adds three adjacent subsets. Restart reopens the resulting cache.\n\n"
         + "\n".join(rows) + "\n"
         + ("\n[Hawaii viewport replay contact sheet](replay/contact-sheet.png)\n" if args.stress else ""),

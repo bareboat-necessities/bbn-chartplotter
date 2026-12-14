@@ -156,8 +156,22 @@ struct State {
             return bytes <= optional - (totalOnly ? 0 : std::min(used, optional));
         };
         switch (domain(kind)) {
-        case Domain::cpu: return enough(snapshot.budget.cpuBytes -
-            std::min(snapshot.budget.temporaryBytes, snapshot.budget.cpuBytes), snapshot.cpuBytes - snapshot.temporaryBytes);
+        case Domain::cpu: {
+            const auto capacity = snapshot.budget.cpuBytes -
+                std::min(snapshot.budget.temporaryBytes, snapshot.budget.cpuBytes);
+            const auto used = snapshot.cpuBytes - snapshot.temporaryBytes;
+            if (enough(capacity, used)) return true;
+            // A full chart cache can exceed the optional-work cutoff on its
+            // own. Let visible height grids retain a bounded working set while
+            // keeping at least 1/16 of the resident budget for essential work.
+            // fits() still enforces the joint host/Vulkan ceiling.
+            if (kind != ResourceKind::relief || priority != Priority::visibleRelief) return false;
+            const auto heights = snapshot.bytes[static_cast<std::size_t>(ResourceKind::relief)];
+            const auto allowance = std::min<std::size_t>(capacity / 32, 4U << 20);
+            const auto ceiling = capacity - capacity / 16;
+            return bytes <= allowance - (totalOnly ? 0 : std::min(heights, allowance)) &&
+                   bytes <= ceiling - (totalOnly ? 0 : std::min(used, ceiling));
+        }
         case Domain::temporary: return enough(snapshot.budget.temporaryBytes, snapshot.temporaryBytes);
         case Domain::gpu: return enough(snapshot.budget.gpuBytes, snapshot.gpuBytes);
         default: return true;

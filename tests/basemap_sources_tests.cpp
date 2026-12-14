@@ -224,11 +224,11 @@ fs::path packagePath(const fs::path& cache, std::string_view level) {
         (sha256(packageUrl(version, level) + std::string(timestamp)) + ".tar.xz");
 }
 
-void createArchive(const fs::path& package, const fs::path& source, bool unsafe = false) {
+void createArchive(const fs::path& package, const fs::path& source, bool unsafe = false, bool compress = true) {
     fs::create_directories(package.parent_path());
     const std::unique_ptr<archive, decltype(&archive_write_free)> writer(archive_write_new(), archive_write_free);
     require(writer && archive_write_set_format_ustar(writer.get()) == ARCHIVE_OK &&
-        archive_write_add_filter_xz(writer.get()) == ARCHIVE_OK &&
+        (!compress || archive_write_add_filter_xz(writer.get()) == ARCHIVE_OK) &&
         archive_write_open_filename(writer.get(), package.c_str()) == ARCHIVE_OK, "Cannot create XZ/TAR fixture");
     for (const auto& file : fs::directory_iterator(source)) {
         if (!file.is_regular_file()) continue;
@@ -305,6 +305,65 @@ void localImport(const Scratch& scratch) {
         "Explicit maintenance reclaims superseded raw source geometry after the lease ends");
 }
 
+void checkConcatenatedStreams(const Scratch& scratch) {
+    const auto source = scratch.directory / "stream-source";
+    (void)shapefile(source, crudeStem, 0.0, ShapeRecords::polygons, 18000);
+    const auto tar = scratch.directory / "uncompressed.tar";
+    createArchive(tar, source, false, false);
+    std::ifstream input(tar, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(input)), {});
+    std::string archive;
+    const auto append = [&](std::string_view chunk) {
+        std::vector<std::uint8_t> encoded(lzma_stream_buffer_bound(chunk.size()));
+        std::size_t count{};
+        require(lzma_easy_buffer_encode(0, LZMA_CHECK_CRC64, nullptr,
+            reinterpret_cast<const std::uint8_t*>(chunk.data()), chunk.size(),
+            encoded.data(), &count, encoded.size()) == LZMA_OK, "Cannot encode a basemap stream");
+        archive.append(reinterpret_cast<const char*>(encoded.data()), count);
+        archive.append(4, '\0');
+    };
+    // Split in the middle of headers and members. An empty intermediate
+    // stream must not signal end of TAR. Exercise more streams than slots.
+    append(std::string_view(bytes).substr(0, 73));
+    append("");
+    constexpr std::size_t chunkBytes = 333333;
+    for (std::size_t offset = 73; offset < bytes.size(); offset += chunkBytes) {
+        append(std::string_view(bytes).substr(offset, chunkBytes));
+    }
+    const auto tail = archive.size();
+    append(std::string(4096, '\0'));
+    const auto entry = catalogueEntry("basemap_c", packageUrl(version, "crude"), timestamp);
+    const auto run = [&](std::string_view name, unsigned jobs, unsigned mib, unsigned expected) {
+        const auto cache = scratch.directory / name;
+        write(cache / "basemap" / "catalogue.xml", catalogue(entry));
+        write(packagePath(cache, "crude"), archive);
+        chart::ResourceBudgets budget;
+        budget.temporaryBytes = mib << 20;
+        const chart::ResourceManager resources(budget);
+        std::optional<chart::BasemapArchiveProfile> profile;
+        const auto result = chart::installBasemapSources(cache, BasemapResolution::crude, true, false, {}, &resources,
+            [&](const auto& update) {
+                if (update.archiveProfile) {
+                    require(update.bytes == archive.size(), "Incorrect total for concatenated XZ input");
+                    profile = update.archiveProfile;
+                }
+            }, {.profile = true, .decodeJobs = jobs});
+        require(profile && profile->decoders == expected && result.size() == 1 &&
+            resources.snapshot().peakTemporaryBytes <= budget.temporaryBytes && resources.snapshot().temporaryBytes == 0,
+            "XZ concurrency or reservation does not match the worker and memory limits");
+        return result.front().fingerprint;
+    };
+    const auto serial = run("streams-serial", 1, 80, 1);
+    require(run("streams-small", 4, 80, 1) == serial && run("streams-two", 2, 256, 2) == serial &&
+            run("streams-four", 8, 384, 4) == serial, "Parallel XZ changed an installed source component");
+    // Leave the index and footer valid but corrupt the last XZ block after
+    // the TAR terminator. All stream checks must finish before publication.
+    archive[tail + 25] ^= 1;
+    require(rejects([&] { (void)run("streams-corrupt", 4, 384, 4); }) &&
+        chart::installedBasemapSources(scratch.directory / "streams-corrupt").empty(),
+        "A damaged trailing XZ stream was published");
+}
+
 void recoverDownload(const Scratch& scratch) {
     const auto cache = scratch.directory / "recover-cache";
     const auto source = scratch.directory / "archive-source";
@@ -341,7 +400,7 @@ void recoverDownload(const Scratch& scratch) {
     fs::resize_file(incomplete, fs::file_size(incomplete) - 10);
     require(rejects([&] {
         (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, nullptr, {},
-                                           {.readAhead = true});
+                                           {.decodeJobs = 2});
     }),
         "Reject a truncated XZ even if the TAR members have already been decoded");
     require(chart::installedBasemapSources(cache).size() == 1,
@@ -361,7 +420,7 @@ void recoverDownload(const Scratch& scratch) {
     std::stop_source canceled;
     require(rejects([&] {
         (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, canceled.get_token(), &readAhead,
-            [&](const auto& update) { if (update.phase == Phase::extracting) canceled.request_stop(); }, {.readAhead = true});
+            [&](const auto& update) { if (update.phase == Phase::extracting) canceled.request_stop(); }, {.decodeJobs = 2});
     }) && fs::is_regular_file(incomplete) && chart::installedBasemapSources(cache).size() == 1,
         "Canceling extraction keeps its complete archive and the previously installed resolution");
 
@@ -374,7 +433,7 @@ void recoverDownload(const Scratch& scratch) {
         ReadAheadCancellation fullWindow;
         require(rejects([&] {
             (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, fullWindow.stop.get_token(),
-                                               &readAhead, {}, {.readAhead = true});
+                                               &readAhead, {}, {.decodeJobs = 2});
         }) && fullWindow.stop.stop_requested() && fullWindow.expandedBlocks == readAheadCapacity,
             "Cancel extraction after the worker has filled the read-ahead window");
     }
@@ -384,7 +443,7 @@ void recoverDownload(const Scratch& scratch) {
 
     progress.clear();
     const auto completed = chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &adequate,
-                                                       report, {.profile = true, .readAhead = true});
+                                                       report, {.profile = true, .decodeJobs = 2});
     require(completed.size() == 2 && completed[1].resolution == BasemapResolution::low && !fs::exists(incomplete),
         "Complete the recovery when the catalogue only lists the level still missing");
     require(!progress.empty() && progress.front().phase == Phase::catalogue &&
@@ -406,7 +465,7 @@ void recoverDownload(const Scratch& scratch) {
     write(readAheadCache / "basemap" / "catalogue.xml", catalogue(crude));
     createArchive(packagePath(readAheadCache, "crude"), source);
     const auto threaded = chart::installBasemapSources(readAheadCache, BasemapResolution::crude, true, false, {},
-                                                      &readAhead, report, {.profile = true, .readAhead = true});
+                                                      &readAhead, report, {.profile = true, .decodeJobs = 2});
     require(threaded.size() == 1 && threaded[0].fingerprint == installed[0].fingerprint &&
         std::ranges::any_of(progress, [](const auto& update) {
             return update.archiveProfile && update.archiveProfile->readAhead;
@@ -456,6 +515,7 @@ int main() {
         checkDownloadCheckpointLimit(scratch);
         localImport(scratch);
         recoverDownload(scratch);
+        checkConcatenatedStreams(scratch);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -1973,7 +1973,8 @@ private:
 
     void publish() {
         const auto limited = std::ranges::count_if(visible_, [&](ReliefTile id) {
-            return std::ranges::any_of(tiles_.at(id)->parts, &Part::resourceLimited);
+            const auto& tile = *tiles_.at(id);
+            return !tile.charted && std::ranges::any_of(tile.parts, &Part::resourceLimited);
         });
         ReliefUpdate result{visible_, ready(), static_cast<std::size_t>(limited), normalized_};
         const bool statusChanged = !status_ || *status_ != result;
@@ -2087,7 +2088,7 @@ private:
         std::unique_lock lock(mutex_);
         std::shared_ptr<Tile> tile;
         bool warned = false;
-        unsigned failedTransfers{};
+        unsigned failedTransfers{}, memoryDeferrals{};
         Clock::time_point retryAfter{}, typesRetryAfter{};
         const bool optionalTypes = source == Source::gebco && enabledSources_[index] && !offline_ && !viewportOnly_;
         const auto backoff = [&] {
@@ -2202,16 +2203,27 @@ private:
                     }
                 } else if (fetching) {
                     std::optional<ResourceReservation> buffer;
-                    if (resources_) buffer = resources_->tryReserve(ResourceKind::download, transferMemory(source),
-                                                                    Priority::visibleRelief);
+                    if (resources_) {
+                        // This is a dedicated provider thread. A short cancellable
+                        // wait avoids losing a visible transfer to a busy chart
+                        // worker. Prefetch must never queue ahead of visible work.
+                        buffer = onScreen
+                            ? resources_->reserve(ResourceKind::download, transferMemory(source), token,
+                                                  Priority::visibleRelief, std::chrono::milliseconds(100))
+                            : resources_->tryReserve(ResourceKind::download, transferMemory(source), Priority::nearbyChart);
+                    }
                     if (!resources_ || buffer) {
+                        memoryDeferrals = 0;
                         raster = fetchRaw(cache_, source, requested, download_, checks, copernicus.get(), enabledSources_, token);
                         cachedNoCoverage = raster && !raster.hasElevation();
-                    }
-                    else {
+                    } else if (!token.stop_requested()) {
                         failed = true;
                         resourceLimited = true;
-                        retryAfter = Clock::now() + rasterRetry_;
+                        // Memory can become available as soon as another tile
+                        // finishes. Keep network failure backoff independent.
+                        const auto delay = std::chrono::milliseconds(250 * (1 << memoryDeferrals));
+                        memoryDeferrals = std::min(3U, memoryDeferrals + 1);
+                        retryAfter = Clock::now() + std::min(rasterRetry_, Clock::duration(delay));
                     }
                 } else {
                     // A download failed moments ago: go ahead without the raster for now.

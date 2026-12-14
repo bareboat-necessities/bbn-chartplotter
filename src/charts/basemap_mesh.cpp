@@ -18,6 +18,7 @@
 #include <geos_c.h>
 #include <ogrsf_frmts.h>
 #include <sqlite3.h>
+#include <zstd.h>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -845,10 +846,15 @@ public:
         : db_(file, SQLITE_OPEN_READWRITE | SQLITE_OPEN_PRIVATECACHE), stop_(stop), parent_(file.parent_path()),
           grid_(grid), resources_(resources) {
         checkDiskSpace(0);
+        if (!encoder_) throw std::runtime_error("Cannot allocate basemap frame encoder");
+        compressed_.resize(ZSTD_compressBound(maxFrameVertices * sizeof(Position)));
         db_.exec("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY;"
                  " PRAGMA locking_mode=EXCLUSIVE; PRAGMA cache_size=-4096;");
         db_.exec(("PRAGMA user_version=" + std::to_string(grid_.formatVersion)).c_str());
         db_.exec(("PRAGMA application_id=" + std::to_string(applicationId)).c_str());
+        // Append payloads by increasing ordinal so an out-of-order page
+        // never forces SQLite to rebalance a tree of large blobs. The
+        // compact page index includes the rowid (ordinal) for ordered reads.
         db_.exec("BEGIN;"
                  " CREATE TABLE metadata(resolution,version,fingerprint,generation,pages,frames,vertices,peak_work,"
                  " elapsed,source_time,clip_time,triangle_time,zstd_time,write_time,crs,attribution,license,"
@@ -856,8 +862,9 @@ public:
                  " CREATE TABLE geometry_options(wrap_antimeridian INTEGER NOT NULL);"
                  " CREATE TABLE pages(id INTEGER PRIMARY KEY,vertices INTEGER,frames INTEGER,max_compressed INTEGER);"
                  " CREATE TABLE subdivisions(id INTEGER PRIMARY KEY);"
-                 " CREATE TABLE frames(id INTEGER, ordinal INTEGER, vertices INTEGER, checksum INTEGER, payload BLOB,"
-                 " PRIMARY KEY(id, ordinal)) WITHOUT ROWID;");
+                 " CREATE TABLE frames(id INTEGER, ordinal INTEGER PRIMARY KEY, vertices INTEGER,"
+                 " checksum INTEGER, payload BLOB);"
+                 " CREATE INDEX frames_by_page ON frames(id);");
         frame_ = std::make_unique<Query>(db_, "INSERT INTO frames VALUES(?1,?2,?3,?4,?5)");
         page_ = std::make_unique<Query>(db_, "INSERT INTO pages VALUES(?1,?2,1,?3)"
             " ON CONFLICT(id) DO UPDATE SET vertices=vertices+excluded.vertices, frames=frames+1,"
@@ -974,8 +981,13 @@ private:
             checkStop(stop_);
             const auto positions = remaining.first(std::min(maxFrameVertices, remaining.size()));
             const auto* bytes = reinterpret_cast<const std::uint8_t*>(positions.data());
-            std::vector<std::uint8_t> compressed;
-            timeWork(stats.compression, [&] { compressed = zstdCompress({bytes, positions.size_bytes()}, 3); });
+            std::span<const std::uint8_t> compressed;
+            timeWork(stats.compression, [&] {
+                const auto size = ZSTD_compressCCtx(encoder_.get(), compressed_.data(), compressed_.size(),
+                                                    bytes, positions.size_bytes(), 1);
+                if (ZSTD_isError(size)) throw std::runtime_error(ZSTD_getErrorName(size));
+                compressed = std::span(compressed_).first(size);
+            });
             // IDs remain unique across migrations even when final frame count shrinks.
             const auto ordinal = serial_++;
             const auto count = static_cast<sqlite3_int64>(positions.size());
@@ -1103,7 +1115,7 @@ private:
             std::vector<Position> old;
             old.reserve(vertices);
             {
-                Query frames(db_, "SELECT vertices,payload FROM frames WHERE id=?1");
+                Query frames(db_, "SELECT vertices,payload FROM frames WHERE id=?1 ORDER BY ordinal");
                 frames.bind(1, id);
                 while (frames.next()) {
                     checkStop(stop_);
@@ -1146,6 +1158,8 @@ private:
     const ResourceManager& resources_;
     std::optional<ResourceReservation> bufferMemory_;
     std::list<BufferedPage> buffered_;
+    std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> encoder_{ZSTD_createCCtx(), ZSTD_freeCCtx};
+    std::vector<std::uint8_t> compressed_;
     std::int64_t serial_{};
     std::size_t diskAllowance_{};
     std::unordered_set<sqlite3_int64> splits_;

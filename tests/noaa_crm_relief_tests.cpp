@@ -62,7 +62,10 @@ void fixture(std::string_view url, const fs::path& response, Fixture kind) {
     const int width = 1 + (east - west) / strideX;
     double latitude = 37., longitude = -127.;
     float depth = -125;
-    if (name == "crm_vol8_2025") {
+    if (name == "crm_vol1_2023") {
+        latitude = 39.;
+        longitude = -77.;
+    } else if (name == "crm_vol8_2025") {
         latitude = 44.;
         depth = -250;
     } else if (name == "crm_vol9_2023") {
@@ -91,6 +94,26 @@ Dataset openCrop(const fs::path& file) {
     Dataset result(static_cast<GDALDataset*>(GDALOpen(file.c_str(), GA_ReadOnly)), &GDALClose);
     check(static_cast<bool>(result), "NOAA CRM adapter did not write a readable raster");
     return result;
+}
+
+void coversNortheastHarbors(const fs::path& directory) {
+    const Bounds boston{-71.03, 42.30, -70.94, 42.36};
+    check(noaaCrmMayCover(boston) && noaaCrmMayCover({-74.07, 40.55, -73.99, 40.62}) &&
+          noaaCrmMayCover({-68.24, 44.36, -68.16, 44.42}) && noaaCrmMayCover({-74.02, 41.36, -73.92, 41.44}) &&
+          !noaaCrmMayCover({-71., 46., -70., 46.1}), "Incorrect Northeast CRM coverage");
+    const auto file = directory / "boston.tif";
+    check(noaa_crm_detail::downloadCrop(boston, file, {}, [](std::string_view url, const auto& response, auto) {
+        check(url.find("/crm_vol1_2023.nc.dods?z") != url.npos, "Wrong NOAA volume for Boston");
+        fixture(url, response, Fixture::good);
+    }), "Missing Boston CRM crop");
+    auto raster = openCrop(file);
+    const auto* datum = raster->GetMetadataItem("VERTICAL_DATUM");
+    check(datum && std::string_view(datum) == "EGM2008", "Wrong Northeast CRM datum");
+    double transform[6]{};
+    check(raster->GetGeoTransform(transform) == CE_None && transform[0] <= boston.west &&
+          transform[0] + transform[1] * raster->GetRasterXSize() >= boston.east &&
+          transform[3] >= boston.north && transform[3] + transform[5] * raster->GetRasterYSize() <= boston.south,
+          "Northeast CRM crop missed part of Boston Harbor");
 }
 
 void validatesAndJoinsMainlandVolumes(const fs::path& directory) {
@@ -149,6 +172,7 @@ int main() {
     const auto directory = fs::temp_directory_path() / ("bbn-noaa-crm-tests-" + std::to_string(getpid()));
     try {
         fs::create_directories(directory);
+        coversNortheastHarbors(directory);
         validatesAndJoinsMainlandVolumes(directory);
         clipsIslandCoverageAndChecksResponse(directory);
         fs::remove_all(directory);

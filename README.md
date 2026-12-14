@@ -211,11 +211,14 @@ Details text and the center target use antialiasing at the display's actual pixe
 The viewer can draw the same five worldwide coastal polygon datasets that OpenCPN supports. Install them separately from nautical charts. The bundled Natural Earth coastline provides immediate fallback coverage while basemap pages load or when a suitable resolution is unavailable.
 
 ```sh
-# Install and prepare Crude through High.
-chartplotter --install-basemap high --prepare-jobs 8
+# Start with Crude through High for faster setup.
+chartplotter --install-basemap high
 
-# Add Full, or install all five levels on a fresh system.
+# Add Full later, or install all five levels on a fresh system.
 chartplotter --install-basemap all
+
+# Time downloads, extraction and mesh preparation.
+chartplotter --install-basemap all --profile
 
 # Check for a newer source edition and prepare changed data.
 chartplotter --install-basemap all --refresh
@@ -234,7 +237,13 @@ chartplotter --offline --no-basemap
 
 All basemap commands honor `--cache-dir DIR`. Import expects `basemap_crude_10x10.shp`, `basemap_low.shp`, `basemap_medium.shp`, `basemap_high.shp`, and `basemap_full.shp` for the levels you have. Keep each shapefile's `.shx`, `.dbf`, and WGS 84 `.prj` alongside it. Imports use the shapefile’s planar longitude coordinates. For custom geographic rings that deliberately cross 180° by the shortest longitude path, add `--wrap-basemap-antimeridian`. OpenCPN’s distributed archives already split geometry at 180°. `--prepare-cached` also prepares installed basemap sources. Matching prepared generations reopen without reading their source geometry. Viewer startup and radius-based chart downloads leave global basemap downloads to `--install-basemap`.
 
-Installation starts parallel archive transfers within the disk and memory budgets and extracts one completed archive at a time. Extraction overlaps XZ decoding with ordered hashing and writes using about 1 MiB of read-ahead when a second worker and enough memory are available. If concurrent transfers encounter a transient network error or rate limit, the installer resumes serially. Use `--download-jobs 1` to transfer one archive at a time. Interrupted transfers with a saved HTTP validator can resume, and completed archives remain available until extraction and installation succeed. Add `--profile` to see time spent reading, decoding, hashing, writing, and syncing each archive. The command also reports which resolution it is preparing and when it is syncing the finished database. With `all`, Full preparation follows High. OpenCPN tessellates visible polygons during drawing. BBN prepares the complete mesh databases up front so viewport changes can read compressed pages without reopening the shapefiles. [OpenCPN basemap drawing source](https://opencpn-manuals.github.io/main/api-docs/shapefile__basemap_8cpp_source.html#l00469)
+**For a faster first install**, choose `high`. The 2024.4 download through High is about 157 MB. Full adds another 634 MB and 1.89 GB of extracted data. It is selected at 1:10,000 and closer. You can run `--install-basemap all` later to add Full. Leave your cache in place. The installer reuses completed levels, and `--basemap-status` shows which ones are ready.
+
+Installation starts parallel archive transfers within the disk and memory budgets and extracts one completed archive at a time. If concurrent transfers encounter a transient network error or rate limit, the installer resumes serially. Use `--download-jobs 1` to transfer one archive at a time. Interrupted transfers with a saved HTTP validator can resume, and completed archives remain available until extraction and installation succeed.
+
+For High and Full, the installer can decode independent XZ streams in parallel while hashing and writing each component in order. Automatic settings allow up to 352 MiB of managed preparation memory for these installations, scaled down on smaller machines. Use `--prepare-memory-mib 80` for a small single-decoder window or `--prepare-jobs 1` to disable read-ahead. Add `--profile` to see the decoder count, extraction timings and mesh preparation costs. Summed decoder and geometry worker times can exceed elapsed time.
+
+BBN prepares the complete mesh databases up front so viewport changes can read compressed pages without reopening the shapefiles. With `all`, Full preparation follows High. The command reports progress for each level and when it is syncing the finished database. [OpenCPN basemap drawing source](https://opencpn-manuals.github.io/main/api-docs/shapefile__basemap_8cpp_source.html#l00469)
 
 The scale cutoffs follow [OpenCPN's source](https://opencpn-manuals.github.io/main/api-docs/shapefile__basemap_8cpp_source.html#l00193). BBN applies approximately 15% hysteresis and selects the nearest installed coarser resolution when the requested level is missing. The table lists measured archive and extracted source sizes for the [2024.4 release](https://github.com/chartcatalogs/shapefiles/releases/tag/2024.4). The installer reads the current [upstream catalogue](https://raw.githubusercontent.com/chartcatalogs/catalogs/master/OSMSHP_Catalog.xml) rather than pinning an edition.
 
@@ -512,29 +521,40 @@ Terrain data from the [GEBCO Bathymetric Compilation Group 2026](assets/GEBCO-NO
 
 ### Harbor and river charts
 
-The [native portrayal comparison workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/native-portrayal-comparison.yml) refreshes these four views after each push to `main`. Each one revisits a [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) location with local NOAA cells and the default zoom-dependent land and seabed exaggeration. The [relief manifest](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/relief/manifest.json) records the code revision and any elevation source that was unavailable during the render.
+These four [Chart Experiment 1](https://github.com/bareboat-necessities/chart-experiment1) locations use **Terrain exploration** with the normal zoom-dependent exaggeration. The 3D nautical chart keeps opaque chart colors inside ENC coverage. To see the terrain there, use `--relief-mode exploration --relief-nautical off`. Geographic labels and mandatory symbols remain visible. Use the nautical chart for navigation.
+
+To reproduce New York Harbor, run the following command. For the other views, replace the last line with the area, rotation and tilt below each image.
+
+```sh
+chartplotter --portrayal native --size 1200x800 --prefetch-nm 0 \
+  --relief-mode exploration --relief-nautical off \
+  --relief-providers noaa-crm --relief-lod-error 1 \
+  --area=-74.07,40.55,-73.99,40.62 --rotation 340 --tilt 76
+```
+
+Terrain comes from NOAA NCEI’s [Coastal Relief Model](https://doi.org/10.25921/5ZN5-KN44), Northeast US, Volume 1 (2023), over the [GEBCO 2026](assets/GEBCO-NOTICE.md) global grid. The [capture manifest](docs/terrain-views/relief/manifest.json) records the renderer revision and lighting checks. The [comparison workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/native-portrayal-comparison.yml) also publishes [fresh renders from main](https://github.com/bareboat-necessities/bbn-chartplotter/tree/chart-comparisons/relief) after validating that reversing the light changes the terrain shading.
 
 #### New York Harbor
 
-![Shaded seabed of the Narrows and the Lower Bay channels between Staten Island and Brooklyn](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/relief/new-york-harbor.png)
+![Shaded seabed of the Narrows and the Lower Bay channels between Staten Island and Brooklyn](docs/terrain-views/relief/new-york-harbor.png)
 
 The Narrows and the Lower Bay channels between Staten Island and Brooklyn. `--area=-74.07,40.55,-73.99,40.62 --rotation 340 --tilt 76`
 
 #### Boston Harbor
 
-![Channels and shoals around the Boston Harbor islands, with Massachusetts Bay beyond](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/relief/boston-harbor.png)
+![Channels and shoals around the Boston Harbor islands, with Massachusetts Bay beyond](docs/terrain-views/relief/boston-harbor.png)
 
 President Roads and the harbor islands, looking out to Massachusetts Bay. `--area=-71.03,42.30,-70.94,42.36 --rotation 300 --tilt 76`
 
 #### Bar Harbor
 
-![Shaded ridges of Mount Desert Island above the Porcupine Islands and Frenchman Bay](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/relief/bar-harbor.png)
+![Shaded ridges of Mount Desert Island above the Porcupine Islands and Frenchman Bay](docs/terrain-views/relief/bar-harbor.png)
 
 The ridges of Mount Desert Island above the Porcupine Islands in Frenchman Bay. `--area=-68.24,44.36,-68.16,44.42 --rotation 0 --tilt 72`
 
 #### Hudson Highlands
 
-![Hills of the Hudson Highlands on both sides of the charted river channel](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/relief/hudson-highlands.png)
+![Hills of the Hudson Highlands on both sides of the charted river channel](docs/terrain-views/relief/hudson-highlands.png)
 
 The Hudson River between Storm King, West Point and Breakneck Ridge. `--area=-74.02,41.36,-73.92,41.44 --rotation 0 --tilt 72`
 
@@ -608,12 +628,14 @@ Overlay vertices use persistent buffers per frame in flight. The renderer batche
 
 ## Performance controls
 
+On Raspberry Pi, the CPU and GPU share physical memory. A **relief tile waiting for CPU memory** means the viewer deferred work within its configured budgets. It keeps available coarser terrain and retries automatically. Use `--profile` to see whether height tiles or regional downloads are waiting, together with current and maximum managed memory. If this happens often, try `--prefetch-nm 0 --prepare-jobs 2` to reduce background work and concurrent preparation. Keep the cache so downloaded data stays available.
+
 | Option | Effect |
 | --- | --- |
 | `--msaa 1\|2\|4` | Limit Vulkan multisampling. The automatic setting uses up to 4 samples for the chart and 1 for steep relief. Set 4 explicitly to retain multisampling in relief. Atlas glyph filtering also works with 1 sample. |
 | `--gpu-cache-mib MIB` | Target size of the Vulkan geometry cache. Defaults to 128 MiB. Geometry needed by the current view or in-flight frames can exceed the target. |
 | `--chart-cache-mib MIB` | Decoded chart memory budget for viewport loading. Defaults to one eighth of physical memory, clamped to 64–1,024 MiB. Visible charts take precedence over predicted pan and zoom targets. Explicitly pinned NOAA cells stay loaded. |
-| `--prepare-memory-mib MIB` | Budget for concurrent chart preparation reservations. The automatic range is 32–192 MiB. |
+| `--prepare-memory-mib MIB` | Budget for concurrent chart preparation reservations. The automatic range is 32–192 MiB for the viewer and up to 352 MiB for High and Full basemap installation. |
 | `--managed-cpu-mib MIB` | Combined estimated chart residency and preparation budget. Temporary allocations retain headroom inside the total. |
 | `--gpu-memory-mib MIB` | Total budget for tracked Vulkan allocations. Defaults to the geometry cache target plus 256 MiB for attachments, staging and textures. Allocations stay charged until their owning GPU work retires. |
 | `--disk-cache-mib MIB` | Quota for disposable chart meshes and raster tiles. Defaults to 2,048 MiB. Eviction skips locked meshes and preserves downloaded chart and relief data, normalized terrain, and installed chart generations. |

@@ -239,9 +239,11 @@ public:
         const auto now = Clock::now();
         for (const auto id : required) {
             const auto retry = retries_.find(id);
-            if (retry == retries_.end() || retry->second.after <= now) continue;
+            if (retry == retries_.end()) continue;
+            // A retry in flight is still waiting for memory until the worker
+            // confirms admission. Keep the title stable between attempts.
             if (retry->second.status == LoadStatus::limited) ++result.resourceLimited;
-            else ++result.missing;
+            else if (retry->second.after > now) ++result.missing;
         }
         for (const auto& tile : result.tiles) resident_.at(tile->id).lastUse = sequence_;
         updateJobs(required, active, view, screen);
@@ -253,7 +255,7 @@ public:
             schedulerFull = true;
         }
         branches_ = std::move(branches);
-        prune(required, view);
+        prune(required, view, result.resourceLimited != 0);
         std::ranges::sort(result.tiles, {}, [](const auto& tile) { return tile->id; });
         result.pending += jobs_.size();
         result.changed = result.tiles != lastFrame_;
@@ -634,9 +636,14 @@ private:
                     std::min(5U, previous->second.failures + 1);
                 auto delay = options_.retryDelay;
                 if (entry.status == LoadStatus::failed) delay = std::min(delay, std::chrono::milliseconds(1000));
-                if (entry.status == LoadStatus::limited) delay = std::min(delay, std::chrono::milliseconds(250));
-                else delay = std::min(delay * (1 << failures),
-                                      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::minutes(30)));
+                if (entry.status == LoadStatus::limited) {
+                    // Try once promptly, then back off to one attempt every
+                    // two seconds while the same chart set remains pinned.
+                    delay = std::min(delay, std::chrono::milliseconds(250 * (1 << std::min(3U, failures))));
+                } else {
+                    delay = std::min(delay * (1 << failures),
+                                     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::minutes(30)));
+                }
                 retries_.insert_or_assign(entry.id, Retry{now + delay, entry.status, failures});
             }
         }
@@ -666,10 +673,17 @@ private:
         }
     }
 
-    void prune(const std::set<TerrainTileId>& required, View view) {
+    void prune(const std::set<TerrainTileId>& required, View view, bool limited) {
         const bool pressure = options_.resources && options_.resources->snapshot().pressured();
+        // A visible reservation can be denied before the global pressure
+        // threshold. Release offscreen grids immediately for the next retry.
         const auto limit = pressure ? std::min(options_.maxResidentTiles, required.size() + 8) : options_.maxResidentTiles;
         std::size_t evicted{};
+        if (limited) {
+            evicted = std::erase_if(resident_, [&](const auto& item) {
+                return item.first != rootTile && !required.contains(item.first);
+            });
+        }
         while (resident_.size() > limit) {
             auto victim = resident_.end();
             for (auto entry = resident_.begin(); entry != resident_.end(); ++entry) {

@@ -1996,6 +1996,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     bool reportedRasterError = false;
     bool reliefReady = true;
     std::size_t reliefLimited{};
+    auto nextReliefMemoryReport = std::chrono::steady_clock::time_point::min();
     bool normalizedRegionalResident = false;
     bool draftAvailable = false;
     bool draftSettled = true;
@@ -2561,7 +2562,25 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                 const bool draftChanged = std::exchange(draftSettled, nowSettled) != nowSettled;
                 const bool detailChanged = std::exchange(reliefReady, frame.regionalReady) != frame.regionalReady;
                 dirty |= batchMode && reliefActive && (draftChanged || detailChanged);
+                // A denied download can recover without changing any visible
+                // geometry. Refresh the title even if the camera stays still.
+                dirty |= reliefActive && reliefLimited != frame.resourceLimited;
                 reliefLimited = frame.resourceLimited;
+                if (reliefActive && reliefLimited && options.rendering.profile &&
+                    std::chrono::steady_clock::now() >= nextReliefMemoryReport) {
+                    nextReliefMemoryReport = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    const auto usage = options.sources.resources->snapshot();
+                    std::clog << "Relief memory | height tiles deferred " << frame.surface.resourceLimited
+                              << " | regional downloads deferred " << reliefLimited - frame.surface.resourceLimited
+                              << " | CPU KiB " << usage.cpuBytes / 1024 << '/' << usage.budget.cpuBytes / 1024
+                              << " | preparation KiB " << usage.temporaryBytes / 1024 << '/'
+                              << usage.budget.temporaryBytes / 1024;
+                    if (usage.budget.sharedBytes) {
+                        std::clog << " | shared KiB " << (usage.cpuBytes + usage.gpuBytes) / 1024
+                                  << '/' << usage.budget.sharedBytes / 1024;
+                    }
+                    std::clog << '\n';
+                }
                 if (frame.surface.changed || draftChanged || detailChanged) {
                     draftAvailable = !frame.surface.tiles.empty();
                     renderer.setTerrainTiles(std::move(frame.surface.tiles), !nowSettled || (detailedReliefActive && !reliefReady));
@@ -2638,7 +2657,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
             if (normalizedRegionalResident) label << " | Shaded relief";
             else if (draftAvailable) label << " | Worldwide draft relief";
             else if (reliefReady) label << " | Relief unavailable";
-            if (reliefLimited) label << " | " << reliefLimited << " relief tile(s) limited by CPU memory";
+            if (reliefLimited) label << " | " << reliefLimited << " relief tile(s) waiting for CPU memory";
             else if (detailedReliefActive && !reliefReady) label << " | Loading relief detail";
             if (gpuLimitedRelief) label << " | " << gpuLimitedRelief << " relief tile(s) limited by GPU memory";
         }
@@ -3240,7 +3259,7 @@ void reportBasemapSourceProgress(const chart::BasemapSourceProgress& progress) {
              << " B | read " << seconds(profile->readTime) << " s | XZ decode " << seconds(profile->decodeTime)
              << " s | SHA-256 " << seconds(profile->hashTime) << " s | write " << seconds(profile->writeTime)
              << " s | sync " << seconds(profile->syncTime) << " s | read-ahead "
-             << (profile->readAhead ? "on" : "off") << std::endl;
+             << (profile->readAhead ? "on" : "off") << " | XZ decoders " << profile->decoders << std::endl;
     }
 }
 
@@ -3461,8 +3480,15 @@ int main(int argc, char** argv) {
         const auto decoded = chart::decodedChartBudget(options.chartCacheMiB);
         // OpenCPN's XZ archives need a 64 MiB dictionary plus decoder memory.
         const auto minimumTemporary = (options.basemapInstall ? 80 : 32) * mebibyte;
-        const auto temporary = options.preparationMiB ? options.preparationMiB * mebibyte :
-            std::clamp(decoded / 2, minimumTemporary, 192 * mebibyte);
+        // Allow two dictionaries and one buffered 192 MiB stream on larger
+        // hosts. Keep explicit limits and the smaller default on low RAM.
+        const bool parallelArchives = options.basemapInstall &&
+            *options.basemapInstall >= chart::BasemapResolution::high &&
+            options.preparationJobs.value_or(0) != 1 && !options.managedCpuMiB;
+        const auto automaticTemporary = parallelArchives
+            ? std::clamp(decoded, minimumTemporary, 352 * mebibyte)
+            : std::clamp(decoded / 2, minimumTemporary, 192 * mebibyte);
+        const auto temporary = options.preparationMiB ? options.preparationMiB * mebibyte : automaticTemporary;
         const auto cpu = options.managedCpuMiB ? options.managedCpuMiB * mebibyte :
             decoded + temporary + 64 * mebibyte;
         if (cpu <= temporary) {
@@ -3534,7 +3560,7 @@ int main(int argc, char** argv) {
                 sources = chart::installBasemapSources(cache, *options.basemapInstall, options.sources.offline,
                     options.sources.refresh, {}, options.sources.resources.get(), reportBasemapSourceProgress,
                     {.downloadJobs = options.sources.downloadJobs, .profile = options.rendering.profile,
-                     .readAhead = preparation.size() > 1});
+                     .decodeJobs = preparation.size()});
                 std::erase_if(sources, [&](const auto& source) { return source.resolution > *options.basemapInstall; });
             } else if (!options.basemapImport.empty()) {
                 sources = chart::importBasemapSources(cache, options.basemapImport, {},
