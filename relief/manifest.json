@@ -1,6 +1,6 @@
 {
-  "revision": "7ef6e256543fe8ffddf6c4d7eb1641624ac46e3a",
-  "plotter_sha256": "a25df6c85b19f1479721e6f3f602193690ba3962e2a1ac4ef24b60fd82a0c041",
+  "revision": "4bc65a8872ff308479375ab9c8fa2bb2f4228e05",
+  "plotter_sha256": "871497f21080b3d12da2a10f84f7d9571b889f3baceb3bf5adb6fbd15b004e46",
   "relief_arguments": [
     "--layer",
     "relief",
@@ -14,7 +14,7 @@
   "light_azimuth": 246,
   "probe_light_azimuth": 66,
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
-  "retrieved_utc": "2026-12-14T03:57:36.811368+00:00",
+  "retrieved_utc": "2026-12-14T19:00:29.658822+00:00",
   "relief_views": [
     {
       "id": "new-york-harbor",
@@ -127,7 +127,7 @@
       "enc_cells": 7,
       "unavailable_elevation_sources": [],
       "shaded_fraction": 0.7012708333333333,
-      "automatic_shaded_fraction": 0.7008791666666667,
+      "automatic_shaded_fraction": 0.7008833333333333,
       "image": "relief/albany.png",
       "sha256": "8a1ebb8cdbafa7284f485b9e385dd9725d7116f84521d0cd50400f5636b6b13f"
     }
