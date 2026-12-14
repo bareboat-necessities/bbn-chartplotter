@@ -15,7 +15,6 @@
 #include "core/navigation.hpp"
 #include "core/raster.hpp"
 #include "noaa/noaa_catalog.hpp"
-#include "relief/relief_loader.hpp"
 
 #include <algorithm>
 #include <array>
@@ -206,7 +205,6 @@ public:
         const auto& added = charts_.emplace_back(decode(cell));
         cache_.add(cell, chart::residentBytes(added));
         activation_.addResident(added);
-        relief_.add(added);
     }
 
     // Loads what the plan is waiting for, in the given order if any.
@@ -241,7 +239,6 @@ public:
     }
 
     const chart::NoaaViewSelection& selection() const { return selection_; }
-    const chart::EncReliefSources& relief() const { return relief_; }
     chart::ChartActivation& activation() { return activation_; }
 
     // Charts decode from the catalog rectangle unless a test supplies a shape.
@@ -261,7 +258,6 @@ private:
     std::list<chart::Chart> charts_; // Stable addresses, as in the app.
     chart::ChartActivation activation_;
     chart::ResidentChartCache cache_;
-    chart::EncReliefSources relief_;
 };
 
 constexpr std::size_t unlimited = std::size_t{1} << 40;
@@ -885,55 +881,6 @@ void testLateAndFailedResults(const fs::path& root) {
            "G: reselection did not cover the failed chart's area");
 }
 
-// --- H: relief independence ---------------------------------------------------------
-
-void testReliefIndependence(const fs::path& root) {
-    const Catalog catalog(root, mixedCells());
-    Session session(catalog, tightBudget);
-    for (const auto& view : {harborView, coastView, westView}) {
-        session.select(view);
-        session.loadPending();
-        session.evict();
-    }
-    const auto generation = session.relief().generation();
-    const std::vector<chart::EncReliefCell> before(session.relief().cells().begin(), session.relief().cells().end());
-    // The harbor chart is neither drawn nor resident, but relief keeps its source.
-    const auto drawn = planNames(session.plan());
-    const auto resident = session.resident();
-    expect(std::ranges::find(drawn, "US5HARBA") == drawn.end() &&
-           std::ranges::find(resident, "US5HARBA") == resident.end(), "H: the harbor chart is still loaded");
-    expect(std::ranges::find(before, "US5HARBA", &chart::EncReliefCell::name) != before.end(),
-           "H: relief lost the finest ENC when the 2D band changed");
-
-    // Coming back reloads the 2D chart, but relief inputs stay the same: no new preparation.
-    for (const auto& view : {westView, harborView, coastView}) {
-        session.select(view);
-        session.loadPending();
-        session.evict();
-    }
-    expect(session.relief().generation() == generation, "H: reloading a 2D chart changed the relief inputs");
-
-    // Arrival order does not change relief inputs, and a new edition replaces the old.
-    chart::EncReliefSources forward, backward;
-    const std::array charts{makeChart("US3RELFA", {0, 0, 1, 1}), makeChart("US5RELFB", {0, 0, 0.1, 0.1}),
-                            makeChart("US4RELFC", {0, 0, 0.5, 0.5})};
-    for (const auto& entry : charts) forward.add(entry);
-    for (auto entry = charts.rbegin(); entry != charts.rend(); ++entry) backward.add(*entry);
-    expect(std::ranges::equal(forward.cells(), backward.cells(), [](const auto& left, const auto& right) {
-        return left.name == right.name && left.source == right.source;
-    }), "H: relief inputs depend on arrival order");
-    const auto stable = forward.generation();
-    expect(!forward.add(charts[1]) && forward.generation() == stable, "H: an unchanged source was re-registered");
-    expect(forward.add(makeChart("US5RELFB", {0, 0, 0.1, 0.1}, {}, 0.0F, "edition-2")) &&
-           forward.cells().size() == 3, "H: a new edition did not replace the old source");
-    const auto replaced = std::ranges::find(forward.cells(), std::string("US5RELFB"), &chart::EncReliefCell::name);
-    expect(replaced != forward.cells().end() && replaced->source.fingerprint == "edition-2",
-           "H: relief kept the old edition of a source");
-    auto local = makeChart("US5LOCAL", {0, 0, 1, 1});
-    local.encSource = {};
-    expect(!forward.add(local), "H: a chart without an ENC source was registered for relief");
-}
-
 // --- I: explicit cells, local inputs and fixed-view batch renders ------------------------
 
 void testExplicitInputs(const fs::path& root) {
@@ -1098,7 +1045,6 @@ int main() {
         testVectorPagePan();
         testManyCells(root / "f");
         testLateAndFailedResults(root / "g");
-        testReliefIndependence(root / "h");
         testExplicitInputs(root / "i");
         testSafetyActivation(root / "safety");
     } catch (const std::exception& error) {

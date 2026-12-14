@@ -3,7 +3,6 @@
 */
 
 #include "core/coordinates.hpp"
-#include "relief/relief_mesh.hpp"
 
 #include <array>
 #include <cmath>
@@ -31,7 +30,7 @@ void testCamera() {
     expect(close(toGeographic(unwrapped).longitude, geographic.longitude),
            "Inverse Mercator projection did not normalize at the antimeridian");
 
-    for (const auto view : {View{centre, 150, 0, 0}, View{centre, 150, 90, 0},
+    for (const auto& view : {View{centre, 150, 0, 0}, View{centre, 150, 90, 0},
                             View{centre, 150, -73, 46}, View{centre, 150, 125, 77}}) {
         const ChartCoordinates coordinates(view, logicalSize, framebufferSize);
         const auto pixel = coordinates.screenAtGeo(geographic);
@@ -50,6 +49,40 @@ void testCamera() {
         const auto legacy = navigation.worldAt(pixel);
         expect(close(projected.x, legacy.x) && close(projected.y, legacy.y),
                "The input and coordinate service used different view transforms");
+    }
+}
+
+void testPanAcrossTerrainModes() {
+    using namespace chart;
+    constexpr Point viewport{800, 600};
+    constexpr Point anchor{310, 250};
+    constexpr double tilt = 72;
+    // Mouse and one-finger drags use two-axis logical-pixel deltas. Arrow keys
+    // use 12% of the shorter viewport dimension along one axis.
+    constexpr std::array offsets{Point{37, 100}, Point{-80, -48}, Point{72, 0}, Point{0, -72}};
+    const auto panFromAnchor = [&](Navigation& navigation) {
+        for (const auto offset : offsets) {
+            const auto before = navigation.worldAt(anchor);
+            navigation.pan(offset);
+            const auto after = navigation.worldAt({anchor.x + offset.x, anchor.y + offset.y});
+            expect(close(before.x, after.x) && close(before.y, after.y),
+                   "A pan did not keep the chart point under the moved screen position");
+        }
+    };
+
+    Navigation navigation;
+    navigation.restore(View{{1000, 2000}, 150, 31, tilt}, viewport);
+    for (const auto tilted : {ReliefPresentation::nautical3d, ReliefPresentation::exploration}) {
+        navigation.setReliefStyle(ReliefStyle{.mode = tilted});
+        expect(navigation.view().tilt == tilt, "Switching 3D presentation changed the stored tilt");
+        panFromAnchor(navigation);
+        for (const auto planar : {ReliefPresentation::standard, ReliefPresentation::shaded}) {
+            navigation.setReliefStyle(ReliefStyle{.mode = planar});
+            expect(navigation.view().tilt == 0, "A planar terrain mode retained a tilted camera");
+            panFromAnchor(navigation);
+            navigation.setReliefStyle(ReliefStyle{.mode = tilted});
+            expect(navigation.view().tilt == tilt, "The 3D view did not restore its tilt after a planar pan");
+        }
     }
 }
 
@@ -74,6 +107,41 @@ void testGeodesics() {
     }
 }
 
+void testOverviewStretch() {
+    using namespace chart;
+    constexpr double viewportHeight = 800;
+    const View harbor{{0, 0}, 20, 0, 65};
+    auto view = harbor;
+    view.relief.landExaggeration = 3;
+    view.relief.depthExaggeration = 8;
+    const ReliefProjection near(view, viewportHeight);
+    expect(std::abs(near.landExaggeration - 3) < 0.001 && std::abs(near.depthExaggeration - 8) < 0.001,
+           "The near-scale exaggeration moved away from its configured strength");
+
+    view.metersPerPixel = 120;
+    const ReliefProjection coastal(view, viewportHeight);
+    view.metersPerPixel = 120.1;
+    const ReliefProjection next(view, viewportHeight);
+    expect(coastal.landExaggeration > near.landExaggeration && coastal.depthExaggeration > near.depthExaggeration &&
+           next.landExaggeration > coastal.landExaggeration && next.landExaggeration - coastal.landExaggeration < 0.001,
+           "Vertical exaggeration did not increase continuously at coastal scales");
+
+    view.metersPerPixel = 1000;
+    const ReliefProjection regional(view, viewportHeight);
+    view.metersPerPixel = 30'000;
+    const ReliefProjection ocean(view, viewportHeight);
+    expect(regional.landExaggeration > near.landExaggeration &&
+           ocean.landExaggeration > regional.landExaggeration &&
+           regional.depthExaggeration > near.depthExaggeration &&
+           ocean.depthExaggeration > regional.depthExaggeration,
+           "Overview exaggeration did not increase smoothly with ground scale");
+    expect(ocean.height(2000, 0) / view.metersPerPixel > 10 &&
+           (ocean.height(-3000, 0) - ocean.height(-5000, 0)) / view.metersPerPixel > 6,
+           "The overview scale flattened mountains or seabed ridges");
+    expect(ocean.height(100'000, 0) <= ocean.heightLimit && ocean.height(-100'000, 0) >= -ocean.heightLimit,
+           "Overview exaggeration bypassed viewport height bounds");
+}
+
 void testPortrayalScale() {
     using namespace chart;
     constexpr std::array centers{GeoPoint{-80.2, 25.8}, GeoPoint{-74.0, 40.7},
@@ -83,7 +151,7 @@ void testPortrayalScale() {
     for (const auto center : centers) {
         const auto projected = toProjected(center);
         const double metresPerPixel = groundResolution / std::cos(center.latitude * std::numbers::pi / 180.0);
-        for (const auto view : {View{projected, metresPerPixel}, View{projected, metresPerPixel, 30, 74}}) {
+        for (const auto& view : {View{projected, metresPerPixel}, View{projected, metresPerPixel, 30, 74}}) {
             expect(close(groundMetresPerPixel(view), groundResolution), "Equivalent ground view changed with latitude or tilt");
             expect(close(displayedScale(view), scale), "ENC scale changed with latitude or tilt");
             expect(close(displayedScale(view, metresPerPixel / 2), scale / 2),
@@ -92,56 +160,39 @@ void testPortrayalScale() {
     }
 }
 
-chart::ReliefMesh terrain(chart::Point origin, float elevation) {
-    chart::ReliefMesh mesh;
-    mesh.origin = origin;
-    mesh.bounds = {origin.x - 400, origin.y - 400, origin.x + 400, origin.y + 400};
-    mesh.minimumElevation = mesh.maximumElevation = elevation;
-    mesh.vertices = {{-400, -400, elevation, 0, 0, 1}, {400, -400, elevation, 0, 0, 1},
-                     {0, 400, elevation, 0, 0, 1}};
-    mesh.indices = {0, 1, 2};
-    return mesh;
-}
-
-void testTerrainRay() {
+void testVisualReliefProjection() {
     using namespace chart;
-    const Point origin{-worldWidth * 0.5 + 75, 0};
-    const Point displayed{origin.x + worldWidth, origin.y};
     const View view{{worldWidth * 0.5 - 20, 0}, 2.0, 32, 74};
+    const auto point = nearestWorldCopy({-worldWidth * 0.5 + 75, 0}, view.center.x);
     const ChartCoordinates coordinates(view, {640, 480}, {1280, 960});
-    auto front = terrain(origin, 12);
-    const auto back = terrain(origin, 0);
-    front.physical = {8, 8, 8};
-    front.frame = "fixture-datum";
-    const std::array meshes{&back, static_cast<const ReliefMesh*>(&front)};
-    const auto pixel = coordinates.screenAtRelief(displayed, 12, PixelSpace::framebuffer);
-    const auto plane = coordinates.projectedAtScreen(pixel, PixelSpace::framebuffer);
-    expect(std::hypot(plane.x - displayed.x, plane.y - displayed.y) > 50,
-           "Plane picking accidentally used displayed terrain elevation");
-    const auto hit = coordinates.terrainAtScreen(pixel, meshes, PixelSpace::framebuffer);
-    expect(hit && close(hit->projected.x, displayed.x) && close(hit->projected.y, displayed.y),
-           "The nearest terrain triangle in the displayed world copy was missed");
-    expect(hit->physicalElevationMetres && close(*hit->physicalElevationMetres, 8) &&
-           hit->verticalDatum == "fixture-datum" && hit->geo.longitude < -179,
-           "Terrain picking returned an exaggerated elevation or lost its datum");
-    // A visual triangle spans the original 2x2 bathymetry grid. Its center
-    // retains a measured height which the visual vertices cannot represent.
-    front.offshoreGrid.width = 5;
-    front.offshoreGrid.elevations.assign(25, -4000);
-    front.offshoreGrid.elevations[12] = -4030;
-    front.physical.assign(3, -4000);
-    const auto gridded = coordinates.terrainAtScreen(pixel, meshes, PixelSpace::framebuffer);
-    expect(gridded && gridded->physicalElevationMetres && close(*gridded->physicalElevationMetres, -4030),
-           "Simplified offshore triangles lost the original bathymetry under the cursor");
-    front.offshoreGrid.stitched = true;
-    front.physical[0] += 8;
-    const auto stitched = coordinates.terrainAtScreen(pixel, meshes, PixelSpace::framebuffer);
-    expect(stitched && stitched->physicalElevationMetres && close(*stitched->physicalElevationMetres, -4028),
-           "A shared-edge adjustment erased the original interior bathymetry");
-    front.physical.clear();
-    const auto unknown = coordinates.terrainAtScreen(pixel, meshes, PixelSpace::framebuffer);
-    expect(unknown && !unknown->physicalElevationMetres, "Missing terrain elevations were inferred for navigation");
-    expect(!coordinates.terrainAtScreen({0, 0}, meshes), "An uncovered screen ray found terrain");
+    const auto plane = coordinates.screenAtProjected(point, PixelSpace::framebuffer);
+    const auto raised = coordinates.screenAtRelief(point, 12, PixelSpace::framebuffer);
+    const auto lowered = coordinates.screenAtRelief(point, -12, PixelSpace::framebuffer);
+    expect(close(raised.x, plane.x) && close(lowered.x, plane.x) && raised.y < plane.y && lowered.y > plane.y,
+           "Visual heights did not project along the camera's vertical axis at the antimeridian");
+
+    const auto north = toProjected({180.03, 60});
+    const ReliefProjection relief(view, 480);
+    expect(close(relief.height(12, north.y), 2 * relief.height(12, 0)) &&
+           close(relief.height(-3, -north.y), 2 * relief.height(-3, 0)),
+           "Relief displacement must use the local Mercator scale on either side of the equator");
+    expect(close(relief.height(12, worldWidth), relief.height(12, worldWidth / 2)),
+           "A halo beyond the Mercator latitude limit must use the scale at the limit");
+    auto broad = view;
+    broad.metersPerPixel = worldWidth / 640;
+    const ReliefProjection overview(broad, 480);
+    const auto polarHeight = overview.height(12, worldWidth / 2);
+    expect(polarHeight > overview.height(12, 0) && polarHeight < 2 * overview.height(12, 0),
+           "Worldwide relief must bound the latitude distortion of otherwise identical features");
+    auto intermediate = view;
+    intermediate.metersPerPixel = 8000;
+    const ReliefProjection basin(intermediate, 480);
+    expect(overview.latitudeWeight < basin.latitudeWeight && basin.latitudeWeight < relief.latitudeWeight,
+           "Wide view latitude scaling must transition continuously from harbor to worldwide views");
+    const auto northPlane = coordinates.screenAtProjected(north);
+    const auto northRelief = coordinates.screenAtRelief(north, 12);
+    expect(close(northPlane.y - northRelief.y, relief.height(12, north.y) * relief.sine / view.metersPerPixel),
+           "Terrain overlay coordinates must use the same local scale as geometry");
 }
 
 } // namespace
@@ -149,9 +200,11 @@ void testTerrainRay() {
 int main() {
     try {
         testCamera();
+        testPanAcrossTerrainModes();
         testGeodesics();
+        testOverviewStretch();
         testPortrayalScale();
-        testTerrainRay();
+        testVisualReliefProjection();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

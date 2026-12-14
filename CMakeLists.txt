@@ -19,7 +19,7 @@ find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
 find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
 pkg_check_modules(CHART_DATA REQUIRED IMPORTED_TARGET
-    gdal>=3.6 geos>=3.10 proj libcurl>=7.68 libarchive libxml-2.0 cairo libpng)
+    gdal>=3.10 geos>=3.10 proj libcurl>=7.68 libarchive libxml-2.0 cairo libpng)
 pkg_get_variable(PROJ_DATA_DIR proj datadir)
 if(NOT PROJ_DATA_DIR)
     set(PROJ_DATA_DIR "/usr/share/proj")
@@ -28,6 +28,7 @@ pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18)
 pkg_check_modules(CATALOGUE REQUIRED IMPORTED_TARGET librsvg-2.0 lua5.4)
 pkg_check_modules(PDF REQUIRED IMPORTED_TARGET cairo-pdf)
 pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
+pkg_check_modules(TERRAIN_HDF5 QUIET IMPORTED_TARGET hdf5-serial)
 
 option(BBN_FEATURE_DATABASE "Build the SQLite chart feature database when SQLite3 is available" ON)
 option(BBN_CLI_SMOKE_TESTS "Enable the chartplotter CLI smoke test with Python and Xvfb" OFF)
@@ -55,25 +56,15 @@ if(NOT BBN_SANITIZER STREQUAL "none")
 endif()
 
 set(SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-foreach(SHADER chart.vert chart.frag chart_protected.vert chart_protected.frag
-               raster.vert raster.frag relief.vert relief.frag offshore.vert offshore.frag)
+foreach(SHADER chart.vert chart.frag raster.vert raster.frag terrain.vert terrain.frag)
     string(REPLACE "." "_" SYMBOL "${SHADER}")
     set(SPV "${SHADER_DIR}/${SHADER}.spv")
     set(HEADER "${SHADER_DIR}/${SYMBOL}_spv.hpp")
-    set(SOURCE_SHADER "${SHADER}")
-    set(SHADER_FLAGS)
-    if(SHADER MATCHES "^offshore\\.")
-        string(REPLACE "offshore." "relief." SOURCE_SHADER "${SHADER}")
-        set(SHADER_FLAGS -DOFFSHORE_NORMALS=1)
-    elseif(SHADER MATCHES "^chart_protected\\.")
-        string(REPLACE "chart_protected." "chart." SOURCE_SHADER "${SHADER}")
-        set(SHADER_FLAGS -DPROTECTED_CHART_FILL=1)
-    endif()
-    set(INPUT "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SOURCE_SHADER}")
+    set(INPUT "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}")
     add_custom_command(
         OUTPUT "${HEADER}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADER_DIR}"
-        COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.0 ${SHADER_FLAGS} -o "${SPV}" "${INPUT}"
+        COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.0 -o "${SPV}" "${INPUT}"
         COMMAND "${CMAKE_COMMAND}" "-DINPUT=${SPV}" "-DOUTPUT=${HEADER}"
             "-DSYMBOL=${SYMBOL}_spv" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spirv.cmake"
         DEPENDS "${INPUT}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spirv.cmake"
@@ -95,8 +86,13 @@ set(PORTRAYAL_SOURCES
     src/portrayal/feature_info.cpp src/portrayal/palette.cpp src/portrayal/point_portrayal.cpp
     src/portrayal/portrayal.cpp src/portrayal/portrayal_dates.cpp src/portrayal/safety_edges.cpp)
 # Terrain sampling: elevation rasters and ENC soundings, contours and land areas.
+set(TERRAIN_GRID_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/gebco-2026-coarse.nc")
+set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chartplotter")
 set(TERRAIN_SOURCES
-    src/terrain/elevation_raster.cpp src/terrain/enc_features.cpp src/terrain/terrain.cpp)
+    src/terrain/elevation_raster.cpp src/terrain/terrain.cpp
+    src/terrain/terrain_canvas.cpp src/terrain/terrain_engine.cpp src/terrain/terrain_source.cpp
+    src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp
+    src/terrain/regional_terrain_store.cpp src/terrain/terrain_trace.cpp)
 
 add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
 target_include_directories(chart-scheduler PUBLIC src)
@@ -134,16 +130,24 @@ add_library(chart-data STATIC
     src/charts/basemap_sources.cpp src/charts/basemap_mesh.cpp src/charts/basemap_runtime.cpp
     src/raster/bsb_chart.cpp src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
     src/raster/brazil_chart_inputs.cpp
-    src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_coast.cpp src/relief/relief_loader.cpp
-    src/relief/relief_mesh.cpp src/relief/relief_stitch.cpp src/relief/relief_profile.cpp src/relief/vdatum.cpp
+    src/relief/enc_relief.cpp src/relief/enc_relief_constraints.cpp src/relief/relief_loader.cpp
+    src/relief/relief_profile.cpp src/relief/vdatum.cpp
     src/relief/vertical_datum.cpp src/relief/gebco_grid.cpp src/relief/world_relief.cpp
     src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
     src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp src/relief/ibcao_relief.cpp
     src/relief/relief_cache.cpp)
 target_include_directories(chart-data PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
+target_compile_definitions(chart-data PRIVATE
+    "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-coarse.nc\""
+    "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\"")
 target_link_libraries(chart-data PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3
     Threads::Threads)
+if(TERRAIN_HDF5_FOUND)
+    set_property(SOURCE src/terrain/world_elevation_raster.cpp APPEND PROPERTY COMPILE_DEFINITIONS BBN_TERRAIN_HDF5)
+    set_property(SOURCE src/terrain/world_elevation_raster.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${TERRAIN_HDF5_INCLUDE_DIRS}")
+    target_link_libraries(chart-data PRIVATE "$<LINK_ONLY:PkgConfig::TERRAIN_HDF5>")
+endif()
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     target_sources(chart-data PRIVATE src/relief/enc_relief_model.cpp)
@@ -160,9 +164,6 @@ endif()
 # Bump the mesh generation when the stored format, projection or portrayal changes.
 set(CACHE_VERSION "enc-pages-13")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
-# Bump the relief mesh generation when relief sampling or meshing changes.
-set(RELIEF_MESH_VERSION "relief-mesh-9")
-target_compile_definitions(chart-data PRIVATE "RELIEF_MESH_VERSION=\"${RELIEF_MESH_VERSION}\"")
 
 add_library(chart-renderer STATIC
     src/render/overlay_scene.cpp src/render/renderer.cpp src/render/screen_layout.cpp
@@ -171,9 +172,12 @@ target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
 target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL
     PRIVATE PkgConfig::CHART_DATA)
 
+add_executable(terrain-admission-benchmark EXCLUDE_FROM_ALL tools/benchmark_terrain_admission.cpp)
+target_link_libraries(terrain-admission-benchmark PRIVATE chart-renderer)
+
 add_executable(chartplotter src/app/main.cpp src/app/background_loader.cpp src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
     src/app/layer_menu.cpp src/app/palette_loader.cpp src/app/selection_inspector.cpp src/app/touch_crosshair.cpp)
-target_link_libraries(chartplotter PRIVATE chart-renderer)
+target_link_libraries(chartplotter PRIVATE chart-renderer PkgConfig::CHART_DATA)
 if(TARGET chart-feature-store)
     target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp)
     target_link_libraries(chartplotter PRIVATE chart-feature-store)
@@ -212,6 +216,8 @@ target_compile_definitions(chart-pdf PRIVATE "CHART_SCENE_VERSION=\"${SCENE_VERS
 
 install(TARGETS chartplotter chart-pdf RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES COPYING COPYING.LESSER DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+install(FILES "${TERRAIN_GRID_ASSET}" assets/gebco-2026-bootstrap.sqlite3 DESTINATION "${TERRAIN_DATA_DESTINATION}")
+install(FILES assets/GEBCO-NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)
 
 set(CPACK_GENERATOR DEB)
@@ -226,6 +232,32 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
 if(BUILD_TESTING)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME terrain-lod-benchmark-tests
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain_lod_benchmark_tests.py")
+        add_test(NAME terrain-memory-tests
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain_memory_tests.py")
+        add_test(NAME terrain-trace-analysis-tests
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain_trace_analysis_tests.py")
+    endif()
+    add_executable(terrain-store-tests tests/terrain_store_tests.cpp)
+    target_link_libraries(terrain-store-tests PRIVATE chart-data SQLite::SQLite3)
+    add_test(NAME terrain-store-tests COMMAND terrain-store-tests)
+    set_tests_properties(terrain-store-tests PROPERTIES TIMEOUT 15)
+    add_executable(terrain-engine-tests tests/terrain_engine_tests.cpp)
+    target_link_libraries(terrain-engine-tests PRIVATE chart-data)
+    add_test(NAME terrain-engine-tests COMMAND terrain-engine-tests)
+    set_tests_properties(terrain-engine-tests PROPERTIES TIMEOUT 15)
+    add_executable(terrain-source-tests tests/terrain_source_tests.cpp)
+    target_link_libraries(terrain-source-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME terrain-source-tests COMMAND terrain-source-tests "${TERRAIN_GRID_ASSET}")
+    set_tests_properties(terrain-source-tests PROPERTIES TIMEOUT 15)
+    add_executable(regional-terrain-tests tests/regional_terrain_tests.cpp)
+    target_link_libraries(regional-terrain-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    add_test(NAME regional-terrain-tests COMMAND regional-terrain-tests)
+    set_tests_properties(regional-terrain-tests PROPERTIES TIMEOUT 15)
+
     foreach(suite sources mesh runtime)
         add_executable(basemap-${suite}-tests tests/basemap_${suite}_tests.cpp)
         target_link_libraries(basemap-${suite}-tests PRIVATE chart-data chart-scheduler
@@ -296,6 +328,18 @@ if(BUILD_TESTING)
     target_link_libraries(world-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME world-relief-tests COMMAND world-relief-tests)
     set_tests_properties(world-relief-tests PROPERTIES TIMEOUT 20)
+    if(TERRAIN_HDF5_FOUND)
+        pkg_check_modules(TERRAIN_NETCDF QUIET IMPORTED_TARGET netcdf)
+        if(TERRAIN_NETCDF_FOUND)
+            add_executable(native-world-raster-tests tests/native_world_raster_tests.cpp)
+            target_link_libraries(native-world-raster-tests PRIVATE chart-data PkgConfig::CHART_DATA
+                PkgConfig::TERRAIN_HDF5 PkgConfig::TERRAIN_NETCDF)
+            target_link_options(native-world-raster-tests PRIVATE "LINKER:--wrap=GDALOpenEx"
+                "LINKER:--wrap=pread" "LINKER:--wrap=posix_fadvise")
+            add_test(NAME native-world-raster-tests COMMAND native-world-raster-tests)
+            set_tests_properties(native-world-raster-tests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+        endif()
+    endif()
 
     add_executable(auxiliary-relief-tests tests/auxiliary_relief_tests.cpp)
     target_link_libraries(auxiliary-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
@@ -313,9 +357,6 @@ if(BUILD_TESTING)
     add_executable(ibcao-relief-tests tests/ibcao_relief_tests.cpp)
     target_link_libraries(ibcao-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME ibcao-relief-tests COMMAND ibcao-relief-tests)
-
-    add_executable(relief-transfer-benchmark EXCLUDE_FROM_ALL tests/relief_transfer_benchmark.cpp)
-    target_link_libraries(relief-transfer-benchmark PRIVATE chart-data PkgConfig::CHART_DATA)
 
     add_executable(relief-tests tests/relief_tests.cpp)
     target_link_libraries(relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
@@ -345,7 +386,6 @@ if(BUILD_TESTING)
     add_test(NAME relief-constraint-tests COMMAND relief-constraint-tests)
     set_tests_properties(relief-constraint-tests PROPERTIES TIMEOUT 5)
     add_executable(relief-render-tests tests/relief_render_tests.cpp)
-    target_link_options(relief-render-tests PRIVATE "LINKER:--wrap=_Znwm")
     target_link_libraries(relief-render-tests PRIVATE chart-renderer)
     target_link_options(relief-render-tests PRIVATE "LINKER:--wrap=vkAllocateMemory" "LINKER:--wrap=vkGetFenceStatus")
     add_executable(screen-layout-tests tests/screen_layout_tests.cpp)

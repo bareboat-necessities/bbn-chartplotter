@@ -24,20 +24,7 @@ enum class Stage : std::uint8_t {
     encObservations,// Soundings, contours, hazards and shorelines.
     encDepthGrid,   // The charted depth surface and its raster.
     encCacheRead,   // Prepared observations read back from disk.
-    meshPrepare,    // A complete relief tile, including cache reads.
-    meshCacheRead,
-    meshSelect,     // Choosing per-tile ENC observations, shorelines and masks.
-    meshCoast,      // Clipping and uniting the ENC land and water masks.
-    meshSample,     // Sampling and fusing the elevation rasters.
-    meshNetcdf,     // NetCDF to GeoTIFF conversion of regional grids.
-    meshDatum,      // Vertical datum normalization.
-    meshPartition,  // Splitting grid squares along charted coastlines.
-    meshControls,   // Inserting ENC depth observations.
-    meshShorelines, // Pinning shorelines that are not polygon edges.
-    meshFinish,     // Triangulation, normals and presentation.
-    meshCacheWrite,
-    meshStitch,      // Reconciling shared edges, off the render thread.
-    viewportUpdate, // ReliefLoader::requestViewport on the interaction thread.
+    regionalNetcdf, // NetCDF crop conversion for regional elevation sampling.
     datumFetch,     // Waiting for NOAA VDatum to answer a tile's missing nodes.
     count
 };
@@ -45,32 +32,14 @@ enum class Stage : std::uint8_t {
 enum class Counter : std::uint8_t {
     encPrepared,
     encCacheHits,
-    meshesBuilt,
-    meshCacheHits,
-    meshesPublished,
-    meshesDiscarded,   // Finished, but stale or cancelled before publication.
-    rasterSamples,     // Raster sampling passes over a tile grid.
-    controlsConsidered,// ENC observations examined while selecting a tile's inputs.
-    controlsInserted,
-    shorelineSegments, // Shoreline segments examined while selecting a tile's inputs.
-    partitionedCells,
-    datumNormalized,   // Sources or observations moved to a tile's frame by a model.
-    datumIdentity,     // Sources already in the tile's frame.
-    datumUnavailable,  // Sources or observations kept out of fusion.
-    sourceScans,       // ENC relief sources visited while updating the viewport.
-    viewportUpdates,
     vdatumRequests,    // Queries sent to NOAA VDatum.
     vdatumDiskHits,    // Shared, compatible nodes read from the disk cache.
     vdatumRequestsAvoided, // Another worker published an in-flight node.
-    trianglesBuilt,   // Faces emitted by relief mesh builds, excluding cache hits.
-    offshoreTrianglesSaved, // Dense grid faces avoided by simplification.
-    coverageWarps,    // Warps that substituted a certified constant band.
     count
 };
 
 // Memory held by relief at one time, with its peak since the last reset.
 enum class Gauge : std::uint8_t {
-    meshBytes,        // Relief meshes held by the loader for visible tiles.
     observationBytes, // ENC observations decoded into memory.
     count
 };

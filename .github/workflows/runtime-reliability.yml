@@ -22,7 +22,7 @@ jobs:
       contains(github.event.pull_request.labels.*.name, 'runtime-reliability') ||
       contains(github.event.pull_request.labels.*.name, 'runtime-reliability-inland')
     name: ${{ matrix.suite }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -48,8 +48,8 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            build-essential clang-18 libclang-rt-18-dev cmake fonts-dejavu-core glslang-tools ninja-build pkg-config \
-            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev \
+            build-essential clang-21 libclang-rt-21-dev cmake fonts-dejavu-core glslang-tools ninja-build pkg-config \
+            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev liblua5.4-dev libnetcdf-dev \
             libpng-dev librsvg2-dev libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev \
             libzstd-dev mesa-vulkan-drivers vulkan-validationlayers xauth xvfb zlib1g-dev
 
@@ -59,11 +59,12 @@ jobs:
           BBN_SANITIZER: ${{ matrix.sanitizer }}
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_CXX_COMPILER=clang++-18 -DBBN_SANITIZER="$BBN_SANITIZER"
+            -DCMAKE_CXX_COMPILER=clang++-21 -DBBN_SANITIZER="$BBN_SANITIZER"
           if [[ "$BBN_SANITIZER" == thread ]]; then
             cmake --build build --parallel 4 --target scheduler-tests feature-store-tests \
               feature-inspection-tests chart-inventory-tests enc-features-tests normalized-relief-tests \
-              basemap-sources-tests basemap-mesh-tests basemap-runtime-tests world-relief-tests
+              basemap-sources-tests basemap-mesh-tests basemap-runtime-tests world-relief-tests \
+              terrain-engine-tests terrain-store-tests terrain-source-tests regional-terrain-tests native-world-raster-tests
           elif [[ "$BBN_SANITIZER" == none ]]; then
             cmake --build build --parallel 4 --target relief-render-tests chartplotter basemap-mesh-tests
           else
@@ -85,7 +86,7 @@ jobs:
         run: |
           # Keep ASLR enabled on the runner and use a compatible address layout only for these tests.
           setarch "$(uname -m)" -R ctest --test-dir build --output-on-failure \
-            -R '^(scheduler|feature-store|feature-inspection|chart-inventory|enc-features|normalized-relief|basemap-sources|basemap-mesh|basemap-runtime|world-relief)-tests$' \
+            -R '^(scheduler|feature-store|feature-inspection|chart-inventory|enc-features|normalized-relief|basemap-sources|basemap-mesh|basemap-runtime|world-relief|terrain-engine|terrain-store|terrain-source|regional-terrain|native-world-raster)-tests$' \
             --repeat until-fail:5 --timeout 120
 
       - name: Validate Vulkan chart, relief, raster and overlay fixtures
@@ -149,3 +150,56 @@ jobs:
           test -r "$VK_DRIVER_FILES"
           xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
             bash tests/live_inland_sanitizer.sh build/chartplotter
+
+  trixie-raster-replay:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.live_inland) ||
+      (github.event_name == 'pull_request' &&
+       contains(github.event.pull_request.labels.*.name, 'runtime-reliability-inland'))
+    name: Trixie amd64 raster replay binary with ASan and UBSan
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Trixie build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          test "$(dpkg --print-architecture)" = amd64
+          apt-get -o Acquire::Retries=3 update
+          apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential ca-certificates clang-19 libclang-rt-19-dev cmake git glslang-tools ninja-build pkg-config \
+            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev \
+            liblua5.4-dev libnetcdf-dev libpng-dev librsvg2-dev libsdl2-dev libsqlite3-dev libssl-dev \
+            libvulkan-dev libxml2-dev libzstd-dev zlib1g-dev
+
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Build the instrumented viewer at the requested commit
+        env:
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)" = "$SOURCE_REVISION"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_COMPILER=clang++-19 -DBUILD_TESTING=OFF -DBBN_SANITIZER=address-undefined
+          cmake --build build --parallel 2 --target chartplotter
+          mkdir -p replay/bin
+          install -m 755 build/chartplotter replay/bin/chartplotter
+          printf '%s\n' "$SOURCE_REVISION" > replay/source-revision.txt
+          (cd replay && sha256sum bin/chartplotter > SHA256SUMS)
+          tar -C replay -czf build/chartplotter-trixie-amd64-asan-ubsan.tar.gz bin source-revision.txt SHA256SUMS
+
+      - name: Upload the instrumented viewer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chartplotter-trixie-amd64-asan-ubsan
+          path: build/chartplotter-trixie-amd64-asan-ubsan.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

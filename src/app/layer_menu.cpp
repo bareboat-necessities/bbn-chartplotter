@@ -10,8 +10,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iomanip>
 #include <iostream>
 #include <limits>
+#include <locale>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 
 namespace chart {
@@ -37,6 +41,10 @@ OverlayScreenPath rectangle(Bounds bounds) {
     return {{{bounds.west, bounds.south}, {bounds.east, bounds.south},
              {bounds.east, bounds.north}, {bounds.west, bounds.north}}, true};
 }
+
+struct NumberControls {
+    Bounds decrease, increase, value;
+};
 
 struct Layout {
     Layout(Point size, std::size_t page, std::size_t layerCount) {
@@ -77,6 +85,19 @@ struct Layout {
         return {body.west, top, body.east, top + rowHeight - textScale};
     }
 
+    [[nodiscard]] NumberControls numeric(Bounds area) const {
+        const auto width = area.east - area.west;
+        const auto padding = std::min(5 * textScale, width / 20);
+        const auto button = std::min(34 * textScale, width / 6);
+        const auto value = std::min(64 * textScale, width / 3);
+        const auto right = area.east - padding;
+        const auto top = area.south + padding;
+        const auto bottom = area.north - padding;
+        return {{right - 2 * button - value, top, right - button - value, bottom},
+                {right - button, top, right, bottom},
+                {right - button - value, top, right - button, bottom}};
+    }
+
     Bounds panel, body, back, more, badge;
     std::array<Bounds, 3> controls;
     double rowTop{}, rowHeight{}, textScale{};
@@ -88,10 +109,30 @@ struct Layout {
 bool LayerMenuModel::setEntries(std::span<const LayerMenuEntry> entries) {
     if (std::ranges::equal(entries_, entries)) return false;
     std::vector<LayerMenuEntry> replacement(entries.begin(), entries.end());
-    std::erase_if(edits_, [&](const auto& edit) {
-        const auto entry = std::ranges::find(replacement, edit.first, &LayerMenuEntry::id);
-        return entry == replacement.end() || entry->visible == edit.second;
-    });
+    for (const auto& entry : replacement) {
+        if (!entry.number) continue;
+        const auto& n = *entry.number;
+        if (!std::isfinite(n.minimum) || !std::isfinite(n.maximum) || !std::isfinite(n.value) ||
+            !std::isfinite(n.step) || n.step <= 0 || n.minimum > n.value || n.value > n.maximum ||
+            n.precision > 6 || entry.exclusiveGroup) {
+            throw std::invalid_argument("Invalid Layers panel numeric control");
+        }
+    }
+    for (auto edit = edits_.begin(); edit != edits_.end();) {
+        const auto entry = std::ranges::find(replacement, edit->first, &LayerMenuEntry::id);
+        bool retain{};
+        if (entry != replacement.end()) {
+            if (const auto value = std::get_if<float>(&edit->second); value && entry->number) {
+                const auto& number = *entry->number;
+                *value = std::clamp(*value, number.minimum, number.maximum);
+                retain = *value != number.value;
+            } else if (const auto value = std::get_if<bool>(&edit->second); value && !entry->number) {
+                retain = *value != entry->visible;
+            }
+        }
+        if (retain) ++edit;
+        else edit = edits_.erase(edit);
+    }
     entries_ = std::move(replacement);
     return true;
 }
@@ -109,7 +150,14 @@ void LayerMenuModel::cancel() {
 bool LayerMenuModel::visible(std::size_t index) const {
     const auto& entry = entries_[index];
     const auto edit = edits_.find(entry.id);
-    return edit != edits_.end() ? edit->second : entry.visible;
+    return edit != edits_.end() && !entry.number ? std::get<bool>(edit->second) : entry.visible;
+}
+
+std::optional<float> LayerMenuModel::number(std::size_t index) const {
+    if (index >= entries_.size() || !entries_[index].number) return {};
+    const auto& entry = entries_[index];
+    const auto edit = edits_.find(entry.id);
+    return edit != edits_.end() ? std::get<float>(edit->second) : entry.number->value;
 }
 
 void LayerMenuModel::stage(const LayerMenuEntry& entry, bool value) {
@@ -118,19 +166,48 @@ void LayerMenuModel::stage(const LayerMenuEntry& entry, bool value) {
 }
 
 void LayerMenuModel::toggle(std::size_t index) {
-    if (open_ && index < entries_.size()) stage(entries_[index], !visible(index));
+    if (!open_ || index >= entries_.size() || entries_[index].number) return;
+    const auto& selected = entries_[index];
+    if (!selected.exclusiveGroup) {
+        stage(selected, !visible(index));
+        return;
+    }
+    for (const auto& entry : entries_) {
+        if (entry.exclusiveGroup == selected.exclusiveGroup) stage(entry, entry.id == selected.id);
+    }
+}
+
+bool LayerMenuModel::adjust(std::size_t index, int steps) {
+    if (!open_ || steps == 0) return false;
+    const auto old = number(index);
+    if (!old) return false;
+    const auto& entry = entries_[index];
+    const auto& config = *entry.number;
+    const auto scale = std::pow(10.0, config.precision);
+    const auto candidate = std::round((*old + steps * static_cast<double>(config.step)) * scale) / scale;
+    const auto bounded = static_cast<float>(std::clamp(candidate, static_cast<double>(config.minimum),
+                                                       static_cast<double>(config.maximum)));
+    if (bounded == *old) return false;
+    if (bounded == config.value) edits_.erase(entry.id);
+    else edits_.insert_or_assign(entry.id, bounded);
+    return true;
 }
 
 void LayerMenuModel::showAll() {
     if (open_) {
-        for (const auto& entry : entries_) stage(entry, true);
+        for (const auto& entry : entries_) {
+            if (!entry.exclusiveGroup && !entry.number) stage(entry, true);
+        }
     }
 }
 
 std::vector<LayerVisibilityChange> LayerMenuModel::apply() {
     std::vector<LayerVisibilityChange> changes;
     changes.reserve(edits_.size());
-    for (const auto& [id, visible] : edits_) changes.push_back({id, visible});
+    for (const auto& [id, edit] : edits_) {
+        if (const auto value = std::get_if<float>(&edit)) changes.push_back({id, true, *value});
+        else changes.push_back({id, std::get<bool>(edit)});
+    }
     cancel();
     return changes;
 }
@@ -141,7 +218,9 @@ void LayerMenu::setEntries(std::span<const LayerMenuEntry> entries) {
     const auto control = focusedId ? 0 : focus_ - previous.size();
     if (!model_.setEntries(entries)) return;
     const auto current = model_.entries();
-    hidden_ = !std::ranges::all_of(current, &LayerMenuEntry::visible);
+    hidden_ = std::ranges::any_of(current, [](const LayerMenuEntry& entry) {
+        return !entry.exclusiveGroup && !entry.number && !entry.visible;
+    });
     if (focusedId) {
         const auto found = std::ranges::find(current, *focusedId, &LayerMenuEntry::id);
         focus_ = found == current.end() ? 0 : static_cast<std::size_t>(found - current.begin());
@@ -170,7 +249,7 @@ std::vector<LayerVisibilityChange> LayerMenu::takeChanges() {
 void LayerMenu::changeControls() {
     redraw_ = true;
     ready_ = false;
-    if (press_) press_->control.reset();
+    if (press_) press_->target.reset();
 }
 
 void LayerMenu::close() {
@@ -195,8 +274,13 @@ void LayerMenu::turnPage(int direction) {
     if (direction > 0 && page_ + 1 < layout.pageCount) select((page_ + 1) * layout.rows);
 }
 
-void LayerMenu::activate(std::size_t control) {
+void LayerMenu::activate(Target target) {
     const Controls actions(model_.entries().size());
+    const auto control = target.control;
+    if (target.adjustment) {
+        if (model_.adjust(control, target.adjustment)) changeControls();
+        return;
+    }
     if (control < actions.showAll) {
         model_.toggle(control);
         changeControls();
@@ -217,20 +301,27 @@ void LayerMenu::activate(std::size_t control) {
     }
 }
 
-std::optional<std::size_t> LayerMenu::hit(Point position) const {
+std::optional<LayerMenu::Target> LayerMenu::hit(Point position) const {
     if (!ready_) return {};
     const auto count = model_.entries().size();
     const Layout layout(size_, page_, count);
     const Controls actions(count);
-    if (!open()) return statusVisible_ && contains(layout.badge, position) ? std::optional{actions.status} : std::nullopt;
+    if (!open()) return statusVisible_ && contains(layout.badge, position) ? std::optional{Target{actions.status}} : std::nullopt;
     for (auto index = layout.first; index < std::min(layout.first + layout.rows, count); ++index) {
-        if (contains(layout.row(index), position)) return index;
+        const auto area = layout.row(index);
+        if (!contains(area, position)) continue;
+        if (model_.entries()[index].number) {
+            const auto numeric = layout.numeric(area);
+            if (contains(numeric.decrease, position)) return Target{index, -1};
+            if (contains(numeric.increase, position)) return Target{index, 1};
+        }
+        return Target{index};
     }
     for (std::size_t index = 0; index < layout.controls.size(); ++index) {
-        if (contains(layout.controls[index], position)) return actions.showAll + index;
+        if (contains(layout.controls[index], position)) return Target{actions.showAll + index};
     }
-    if (page_ > 0 && contains(layout.back, position)) return actions.previousPage;
-    if (page_ + 1 < layout.pageCount && contains(layout.more, position)) return actions.nextPage;
+    if (page_ > 0 && contains(layout.back, position)) return Target{actions.previousPage};
+    if (page_ + 1 < layout.pageCount && contains(layout.more, position)) return Target{actions.nextPage};
     return {};
 }
 
@@ -262,14 +353,14 @@ bool LayerMenu::pointer(const SDL_Event& event) {
     const bool released = event.type == SDL_MOUSEBUTTONUP || event.type == SDL_FINGERUP;
     if (press_) {
         if (press_->finger != finger || std::hypot(position.x - press_->start.x, position.y - press_->start.y) >= tapSlop) {
-            press_->control.reset();
+            press_->target.reset();
         }
         if (released && press_->finger == finger) {
-            const auto control = press_->control;
+            const auto target = press_->target;
             press_.reset();
-            if (control && hit(position) == control) {
-                if (*control < Controls(model_.entries().size()).focusCount) select(*control);
-                activate(*control);
+            if (target && hit(position) == target) {
+                if (target->control < Controls(model_.entries().size()).focusCount) select(target->control);
+                activate(*target);
             }
         }
         return true;
@@ -297,10 +388,14 @@ bool LayerMenu::handle(const SDL_Event& event) {
         const bool toggle = key == SDLK_l && (modifiers & KMOD_SHIFT) && !modified;
         if (toggle && !event.key.repeat) {
             if (open()) close();
-            else activate(actions.status);
+            else activate({actions.status});
             return true;
         }
         if (!open()) return false;
+        if (!modified && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
+            activate({focus_, key == SDLK_LEFT ? -1 : 1});
+            return true;
+        }
         if (event.key.repeat || modified) return true;
         if (key == SDLK_ESCAPE) close();
         else if (key == SDLK_HOME) select(0);
@@ -312,7 +407,7 @@ bool LayerMenu::handle(const SDL_Event& event) {
         } else if (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN) {
             turnPage(key == SDLK_PAGEUP ? -1 : 1);
         } else if (ready_ && (key == SDLK_SPACE || key == SDLK_RETURN || key == SDLK_KP_ENTER)) {
-            activate(focus_);
+            activate({focus_});
         }
         return true;
     }
@@ -367,7 +462,7 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
         box(layout.panel, panel, 200);
         const auto headingX = layout.body.west + 4 * scaling;
         const auto headingWidth = layout.body.east - headingX - 4 * scaling;
-        label({headingX, layout.panel.south + 14 * scaling}, "Chart layers", headingWidth, 18, true);
+        label({headingX, layout.panel.south + 14 * scaling}, "Layers", headingWidth, 18, true);
         const bool suppressesComposites = std::ranges::any_of(entries, [&](const LayerMenuEntry& entry) {
             return entry.suppressesCompositesWhenHidden && !model_.visible(&entry - entries.data());
         });
@@ -376,14 +471,27 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
         label({headingX, layout.panel.south + 34 * scaling}, message, headingWidth, 13, true);
         for (auto index = layout.first; index < std::min(layout.first + layout.rows, count); ++index) {
             const auto area = layout.row(index);
-            const bool enabled = model_.visible(index);
             const auto padding = 6 * scaling;
+            box(area, index == focus_ ? focus : row, 201);
+            if (const auto value = model_.number(index)) {
+                const auto numeric = layout.numeric(area);
+                const auto& config = *entries[index].number;
+                std::ostringstream text;
+                text.imbue(std::locale::classic());
+                text << std::fixed << std::setprecision(static_cast<int>(config.precision)) << *value << config.suffix;
+                label({area.west + padding, area.center().y}, entries[index].label,
+                      numeric.decrease.west - area.west - 2 * padding, 15, true);
+                button(numeric.decrease, "−", *value > config.minimum ? primary : panel);
+                label(numeric.value.center(), text.str(), numeric.value.east - numeric.value.west, 13);
+                button(numeric.increase, "+", *value < config.maximum ? primary : panel);
+                continue;
+            }
+            const bool enabled = model_.visible(index);
             const auto checkSize = 16 * scaling;
             const auto centerY = area.center().y;
             const Bounds check{area.west + padding, centerY - checkSize / 2,
                                area.west + padding + checkSize, centerY + checkSize / 2};
             const auto stateWidth = std::min(54 * scaling, (area.east - area.west) / 3);
-            box(area, index == focus_ ? focus : row, 201);
             box(check, enabled ? primary : panel, 202);
             if (enabled) {
                 add(OverlayScreenPath{{{check.west + 3 * scaling, centerY},
@@ -393,7 +501,9 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
             }
             label({check.east + padding, centerY}, entries[index].label,
                   area.east - check.east - stateWidth - 2 * padding, 15, true);
-            label({area.east - stateWidth / 2 - padding, centerY}, enabled ? "Shown" : "Hidden",
+            const auto state = entries[index].exclusiveGroup ? (enabled ? "Active" : "") :
+                (enabled ? "Shown" : "Hidden");
+            label({area.east - stateWidth / 2 - padding, centerY}, state,
                   stateWidth, 13, false, enabled ? shownColour : hiddenColour);
         }
         if (entries.empty()) {
@@ -431,7 +541,7 @@ void LayerMenu::presented(Renderer& renderer) {
     ready_ = std::ranges::none_of(overlays_, [&](OverlayId id) {
         return std::ranges::find(unavailable, id) != unavailable.end();
     });
-    if (!ready_ && press_) press_->control.reset();
+    if (!ready_ && press_) press_->target.reset();
 }
 
 } // namespace chart

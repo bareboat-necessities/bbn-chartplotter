@@ -1,15 +1,10 @@
 #version 450
 
-#ifndef PROTECTED_CHART_FILL
 layout(early_fragment_tests) in;
-#endif
 
 layout(location = 0) in vec4 color;
 layout(location = 1) in vec2 texturePosition;
 layout(location = 2) flat in uint usesAtlas;
-#ifdef PROTECTED_CHART_FILL
-layout(location = 3) in vec4 coverageClip;
-#endif
 layout(location = 0) out vec4 outputColor;
 
 layout(set = 0, binding = 0) uniform sampler2D symbolAtlas;
@@ -56,11 +51,6 @@ vec4 sampleAtlas(vec2 position, vec2 dx, vec2 dy) {
 }
 
 void main() {
-#ifdef PROTECTED_CHART_FILL
-    // Discard before the depth write so the draft can still fill the rest
-    // of a chart polygon that crosses the boundary of a protected area.
-    if (any(lessThan(coverageClip.xy, vec2(0.0))) || any(lessThanEqual(coverageClip.zw, vec2(0.0)))) discard;
-#endif
     if (solidAreaFill) {
         outputColor = color;
         return;

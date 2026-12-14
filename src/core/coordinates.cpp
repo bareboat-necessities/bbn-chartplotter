@@ -3,10 +3,8 @@
 */
 
 #include "core/coordinates.hpp"
-#include "relief/relief_mesh.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -33,53 +31,8 @@ double dot(Point a, Point b) {
     return a.x * b.x + a.y * b.y;
 }
 
-Point subtract(Point a, Point b) {
-    return {a.x - b.x, a.y - b.y};
-}
-
-double cross(Point a, Point b) {
-    return a.x * b.y - a.y * b.x;
-}
-
 bool validSize(Point size) {
     return std::isfinite(size.x) && std::isfinite(size.y) && size.x > 0.0 && size.y > 0.0;
-}
-
-struct TerrainCamera {
-    Point center;
-    Point right;
-    Point forward;
-    ReliefProjection projection;
-
-    struct Vertex {
-        Point plane;
-        double depth;
-    };
-
-    // Plane coordinates are in camera metres relative to the view center.
-    Vertex at(Point world, double elevation) const {
-        const auto relative = subtract(world, center);
-        const auto run = dot(relative, forward);
-        const auto height = projection.height(elevation);
-        return {{dot(relative, right), run * projection.cosine + height * projection.sine},
-                run * projection.sine - height * projection.cosine};
-    }
-};
-
-TerrainCamera terrainCamera(Point center, Point right, const ReliefProjection& relief) {
-    return {center, right, {-right.y, right.x}, relief};
-}
-
-bool meshCoversRay(const TerrainCamera& camera, const ReliefMesh& mesh, double shift, Point target) {
-    Bounds bounds;
-    for (const auto x : {mesh.bounds.west, mesh.bounds.east}) {
-        for (const auto y : {mesh.bounds.south, mesh.bounds.north}) {
-            for (const auto elevation : {mesh.minimumElevation, mesh.maximumElevation}) {
-                bounds.include(camera.at({x + shift, y}, elevation).plane);
-            }
-        }
-    }
-    return bounds.intersects({target.x, target.y, target.x, target.y});
 }
 
 } // namespace
@@ -141,18 +94,37 @@ Point ChartCoordinates::screenAtGeo(GeoPoint geo, PixelSpace space) const {
     return screenAtProjected(nearestWorldCopy(toProjected(geo), view_.center.x), space);
 }
 
-ReliefProjection::ReliefProjection(View view, double logicalHeight)
-    : landExaggeration(view.relief.landExaggeration), depthExaggeration(view.relief.depthExaggeration) {
+ReliefProjection::ReliefProjection(View view, double logicalHeight) {
+    const auto groundResolution = groundMetresPerPixel(view);
+    const auto stretch = [groundResolution](double strength, double transitionResolution) {
+        // Small increments keep harbor relief subdued. Sublinear growth
+        // keeps regional landforms visible as their horizontal scale shrinks.
+        const auto scale = groundResolution / transitionResolution;
+        const auto ramp = scale * (scale / (1.0 + scale));
+        const auto gain = std::pow(std::hypot(1.0, ramp), 0.8) - 1.0;
+        constexpr double maximumGainAboveOne = 199.0;
+        return static_cast<float>(strength * (1.0 + maximumGainAboveOne * std::tanh(gain / maximumGainAboveOne)));
+    };
+    landExaggeration = stretch(view.relief.landExaggeration, 180.0);
+    depthExaggeration = stretch(view.relief.depthExaggeration, 1100.0);
+
     const auto angle = view.tilt * radiansPerDegree;
     sine = std::sin(angle);
     cosine = std::cos(angle);
-    groundToMercator = std::cosh(view.center.y / mercatorRadius);
+    // Preserve local scale in regional views and moderate its latitude
+    // gradient when a tilted viewport spans a large part of the globe.
+    const auto span = logicalHeight * view.metersPerPixel / std::max(0.5, cosine);
+    const auto broad = std::clamp((span - 3'000'000.0) / 15'000'000.0, 0.0, 1.0);
+    latitudeWeight = 1.0 - 0.92 * broad * broad * (3.0 - 2.0 * broad);
     heightLimit = sine > 0.0 ? std::max(1.0, heightLimitFraction * logicalHeight * view.metersPerPixel / sine)
                              : std::numeric_limits<double>::infinity();
 }
 
-double ReliefProjection::height(double elevation) const {
-    const auto raw = elevation * (elevation < 0.0 ? depthExaggeration : landExaggeration) * groundToMercator;
+double ReliefProjection::height(double elevation, double projectedNorthing) const {
+    const auto mercatorScale = std::cosh(std::clamp(projectedNorthing / mercatorRadius,
+                                                   -std::numbers::pi, std::numbers::pi));
+    const auto localScale = std::lerp(1.0, mercatorScale, latitudeWeight);
+    const auto raw = elevation * (elevation < 0.0 ? depthExaggeration : landExaggeration) * localScale;
     const auto linearLimit = heightLimit * 0.5;
     if (std::abs(raw) <= linearLimit) return raw;
     const auto excess = std::abs(raw) - linearLimit;
@@ -160,69 +132,12 @@ double ReliefProjection::height(double elevation) const {
 }
 
 Point ChartCoordinates::screenAtRelief(Point projected, double elevation, PixelSpace space) const {
-    const auto camera = terrainCamera(view_.center, basis_.horizontal, relief_);
-    const auto plane = camera.at(projected, elevation).plane;
-    const Point pixel{logicalSize_.x * 0.5 + plane.x / view_.metersPerPixel,
-                      logicalSize_.y * 0.5 - plane.y / view_.metersPerPixel};
+    const Point relative{projected.x - view_.center.x, projected.y - view_.center.y};
+    const Point forward{-basis_.horizontal.y, basis_.horizontal.x};
+    const auto along = dot(relative, forward) * relief_.cosine + relief_.height(elevation, projected.y) * relief_.sine;
+    const Point pixel{logicalSize_.x * 0.5 + dot(relative, basis_.horizontal) / view_.metersPerPixel,
+                      logicalSize_.y * 0.5 - along / view_.metersPerPixel};
     return space == PixelSpace::framebuffer ? logicalToFramebuffer(pixel) : pixel;
-}
-
-std::optional<TerrainHit> ChartCoordinates::terrainAtScreen(Point pixel,
-    std::span<const ReliefMesh* const> meshes, PixelSpace space) const {
-    if (!usesRelief(view_)) return std::nullopt;
-    if (space == PixelSpace::framebuffer) pixel = framebufferToLogical(pixel);
-    if (!(pixel.x >= 0 && pixel.x < logicalSize_.x && pixel.y >= 0 && pixel.y < logicalSize_.y)) {
-        return std::nullopt;
-    }
-    const Point target{(pixel.x - logicalSize_.x * 0.5) * view_.metersPerPixel,
-                       (logicalSize_.y * 0.5 - pixel.y) * view_.metersPerPixel};
-    const auto camera = terrainCamera(view_.center, basis_.horizontal, relief_);
-    const ReliefMesh* hitMesh{};
-    Point hitProjected;
-    std::optional<double> hitElevation;
-    double nearestDepth = std::numeric_limits<double>::infinity();
-    for (const auto* mesh : meshes) {
-        if (!mesh || !mesh->bounds.valid() || mesh->vertices.empty() || mesh->indices.empty()) continue;
-        const auto nearestCopy = std::round((view_.center.x - mesh->bounds.center().x) / worldWidth);
-        for (int copy = -1; copy <= 1; ++copy) {
-            const auto shift = (nearestCopy + copy) * worldWidth;
-            if (!meshCoversRay(camera, *mesh, shift, target)) continue;
-            const auto world = [&](std::uint32_t index) {
-                const auto& vertex = mesh->vertices[index];
-                return Point{mesh->origin.x + shift + vertex.x, mesh->origin.y + vertex.y};
-            };
-            for (std::size_t first = 0; first + 2 < mesh->indices.size(); first += 3) {
-                const std::array indices{mesh->indices[first], mesh->indices[first + 1], mesh->indices[first + 2]};
-                if (std::ranges::any_of(indices, [&](auto index) { return index >= mesh->vertices.size(); })) continue;
-                const auto a = camera.at(world(indices[0]), mesh->vertices[indices[0]].elevation);
-                const auto b = camera.at(world(indices[1]), mesh->vertices[indices[1]].elevation);
-                const auto c = camera.at(world(indices[2]), mesh->vertices[indices[2]].elevation);
-                const auto ab = subtract(b.plane, a.plane);
-                const auto ac = subtract(c.plane, a.plane);
-                const auto triangle = cross(ab, ac);
-                if (!std::isfinite(triangle) || std::abs(triangle) < 1e-10) continue;
-                const auto offset = subtract(target, a.plane);
-                const auto v = cross(offset, ac) / triangle;
-                const auto w = cross(ab, offset) / triangle;
-                const auto u = 1.0 - v - w;
-                constexpr double edgeTolerance = 1e-9;
-                if (std::min({u, v, w}) < -edgeTolerance) continue;
-                const auto depth = u * a.depth + v * b.depth + w * c.depth;
-                if (!(depth < nearestDepth)) continue;
-                nearestDepth = depth;
-                hitMesh = mesh;
-                const auto wa = world(indices[0]), wb = world(indices[1]), wc = world(indices[2]);
-                hitProjected = {u * wa.x + v * wb.x + w * wc.x, u * wa.y + v * wb.y + w * wc.y};
-                hitElevation.reset();
-                if (mesh->physical.size() == mesh->vertices.size()) {
-                    const double physical = mesh->physicalOnTriangle(indices, {u, v, w});
-                    if (std::isfinite(physical)) hitElevation = physical;
-                }
-            }
-        }
-    }
-    if (!hitMesh) return std::nullopt;
-    return TerrainHit{toGeographic(hitProjected), hitProjected, hitElevation, hitMesh->frame};
 }
 
 } // namespace chart

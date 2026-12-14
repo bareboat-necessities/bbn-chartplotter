@@ -36,14 +36,15 @@ struct OverlayDraw {
 // CPU scene in SDL logical pixels. A rendered snapshot supplies matching picks.
 class OverlayScene {
 public:
-    using ElevationSampler = std::function<double(Point)>;
+    using TerrainProjector = std::function<Point(Point)>;
 
     explicit OverlayScene(std::shared_ptr<ResourceManager> resources = {}) : resources_(std::move(resources)) {}
 
     OverlayBatchResult apply(OverlayBatch batch);
     void project(const ChartCoordinates& coordinates, View view, Point size,
                  std::span<const Bounds> occupied, std::uint64_t terrainRevision,
-                 const ElevationSampler& sampleElevation = {});
+                 const TerrainProjector& projectTerrain = {});
+    [[nodiscard]] bool hasTerrainOverlays() const;
     [[nodiscard]] bool containsImage(const OverlayImage* image) const;
     [[nodiscard]] std::vector<OverlayHit> pick(Point logical, double tolerance) const;
     void present();
@@ -105,7 +106,7 @@ private:
 
     [[nodiscard]] std::optional<Entry> prepare(DynamicOverlay overlay, const Entry* previous);
     void rebuild(Entry& entry, const ChartCoordinates& coordinates, View view, Point size,
-                 const ElevationSampler& sampleElevation);
+                 const TerrainProjector& projectTerrain);
     void release(std::uint32_t first, std::uint32_t capacity);
     void allocate(Entry& entry, std::uint32_t vertices);
 

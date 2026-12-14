@@ -3,21 +3,17 @@
 */
 
 #include "terrain/elevation_raster.hpp"
-#include "relief/relief_profile.hpp"
-#include "relief/raster_sidecars.hpp"
 #include "util/gdal_registration.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
-#include <fcntl.h>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <unistd.h>
 
 #include <cpl_conv.h>
 #include <cpl_string.h>
@@ -120,39 +116,10 @@ std::unique_ptr<VRTDataset> sourceWithMask(GDALRasterBand& elevation, std::array
     return proxy;
 }
 
-void mergeRaster(const ElevationRaster& source, GDALDataset& target, const std::string& targetWkt,
-                 std::vector<float>& scratch, std::vector<float>& elevations, std::stop_token stop) {
-    if (!std::isfinite(source.offsetMeters)) {
-        throw std::invalid_argument("Elevation raster offset must be finite");
-    }
-    const auto verifyIdentity = [&] {
-        if (source.coverageValue && chart::relief_detail::rawTiffIdentity(source.path) != source.verifiedIdentity) {
-            throw ElevationRasterChanged(source.path);
-        }
-    };
-    struct CheckedFile {
-        int fd{-1};
-        ~CheckedFile() { if (fd >= 0) ::close(fd); }
-    } certifiedFile;
-    Dataset raster(nullptr, &GDALClose);
-    if (source.coverageValue) {
-        verifyIdentity();
-        certifiedFile.fd = ::open(source.path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-        struct stat held{};
-        if (certifiedFile.fd < 0 || ::fstat(certifiedFile.fd, &held) != 0 ||
-            !S_ISREG(held.st_mode) || chart::relief_detail::rawTiffIdentity(held) != source.verifiedIdentity) {
-            throw ElevationRasterChanged(source.path);
-        }
-        // Certified TIFFs have no external GDAL files. Open the verified inode,
-        // independent of later path replacements or sidecar discovery.
-        const auto pinnedPath = "/proc/self/fd/" + std::to_string(certifiedFile.fd);
-        const char* drivers[]{"GTiff", nullptr};
-        const char* siblings[]{nullptr};
-        raster.reset(static_cast<GDALDataset*>(GDALOpenEx(pinnedPath.c_str(), GDAL_OF_RASTER,
-                                                         drivers, nullptr, siblings)));
-    }
-    const bool pinned = static_cast<bool>(raster);
-    if (!raster) raster = openRaster(source.path);
+void mergeRaster(const std::filesystem::path& source, GDALDataset& target, const std::string& targetWkt,
+                 std::vector<float>& scratch, std::vector<float>& elevations, std::stop_token stop,
+                 ElevationResampling resampling) {
+    const auto raster = openRaster(source);
     auto* band = raster->GetRasterBand(1);
     const auto bandCount = raster->GetRasterCount();
     const bool hasAlpha = bandCount == 2 && raster->GetRasterBand(2)->GetColorInterpretation() == GCI_AlphaBand;
@@ -162,7 +129,7 @@ void mergeRaster(const ElevationRaster& source, GDALDataset& target, const std::
         raster->GetGeoTransform(transform.data()) != CE_None ||
         !std::ranges::all_of(transform, [](double value) { return std::isfinite(value); }) ||
         !GDALInvGeoTransform(transform.data(), inverse.data())) {
-        throw std::runtime_error("Elevation raster needs a georeferenced real-valued band: " + source.path.string());
+        throw std::runtime_error("Elevation raster needs a georeferenced real-valued band: " + source.string());
     }
 
     const auto sourceWkt = horizontalWkt(*reference);
@@ -174,27 +141,17 @@ void mergeRaster(const ElevationRaster& source, GDALDataset& target, const std::
     const double scale = hasScale ? rawScale : 1.0;
     const double offset = hasOffset ? rawOffset : 0.0;
     if (!std::isfinite(scale) || !std::isfinite(offset)) {
-        throw std::runtime_error("Invalid elevation scale or offset in " + source.path.string());
+        throw std::runtime_error("Invalid elevation scale or offset in " + source.string());
     }
     const bool hasExplicitMask = (band->GetMaskFlags() & (GMF_ALL_VALID | GMF_ALPHA | GMF_NODATA)) == 0;
     const auto maskedRaster = hasExplicitMask ? sourceWithMask(*band, transform) : nullptr;
-    std::unique_ptr<VRTDataset> coverage;
-    if (pinned && !hasAlpha && !hasExplicitMask && !band->GetOverviewCount()) {
-        coverage = std::make_unique<VRTDataset>(band->GetXSize(), band->GetYSize());
-        if (coverage->SetSpatialRef(reference) != CE_None || coverage->SetGeoTransform(transform.data()) != CE_None ||
-            coverage->AddBand(GDT_Float32, nullptr) != CE_None) {
-            throw std::runtime_error("Cannot create elevation coverage grid");
-        }
-    }
-    GDALDataset* warpSource = raster.get();
-    if (coverage) warpSource = coverage.get();
-    else if (maskedRaster) warpSource = maskedRaster.get();
+    auto* warpSource = maskedRaster ? maskedRaster.get() : raster.get();
 
     // Transform positions only. The source height unit and datum are handled separately.
     Transform reproject(GDALCreateGenImgProjTransformer(warpSource, sourceWkt.c_str(),
         &target, targetWkt.c_str(), false, 0.0, 0), &GDALDestroyGenImgProjTransformer);
     if (!reproject) {
-        throw std::runtime_error("Cannot reproject elevation raster " + source.path.string());
+        throw std::runtime_error("Cannot reproject elevation raster " + source.string());
     }
 
     WarpOptions options(GDALCreateWarpOptions(), &GDALDestroyWarpOptions);
@@ -205,9 +162,15 @@ void mergeRaster(const ElevationRaster& source, GDALDataset& target, const std::
     GDALWarpInitDefaultBandMapping(options.get(), 1);
     int hasNoData = 0;
     const double noData = band->GetNoDataValue(&hasNoData);
-    GDALWarpInitSrcNoDataReal(options.get(), hasNoData && !coverage ? noData : missing);
+    GDALWarpInitSrcNoDataReal(options.get(), hasNoData ? noData : missing);
     GDALWarpInitDstNoDataReal(options.get(), missing);
     options->papszWarpOptions = CSLSetNameValue(options->papszWarpOptions, "INIT_DEST", "NO_DATA");
+    if (resampling == ElevationResampling::pointwise) {
+        // GDAL normally chooses a scale-dependent kernel for each crop.
+        // A fixed two-by-two kernel keeps shared nodes independent of extent.
+        options->papszWarpOptions = CSLSetNameValue(options->papszWarpOptions, "XSCALE", "1");
+        options->papszWarpOptions = CSLSetNameValue(options->papszWarpOptions, "YSCALE", "1");
+    }
     options->pfnTransformer = GDALGenImgProjTransform;
     options->pTransformerArg = reproject.get();
     options->pfnProgress = [](double, const char*, void* data) {
@@ -226,16 +189,13 @@ void mergeRaster(const ElevationRaster& source, GDALDataset& target, const std::
     if (stop.stop_requested()) return;
     if (!warped || targetBand->RasterIO(GF_Read, 0, 0, width, height, scratch.data(),
                                        width, height, GDT_Float32, 0, 0, nullptr) != CE_None) {
-        throw std::runtime_error("Cannot sample elevation raster " + source.path.string());
+        throw std::runtime_error("Cannot sample elevation raster " + source.string());
     }
-    verifyIdentity();
-    if (coverage) chart::relief_profile::count(chart::relief_profile::Counter::coverageWarps);
 
     for (std::size_t i = 0; i < elevations.size(); ++i) {
         if (i % 256 == 0 && stop.stop_requested()) return;
         if (!std::isfinite(elevations[i]) && std::isfinite(scratch[i])) {
-            const double heightMeters = coverage ? *source.coverageValue :
-                (scratch[i] * scale + offset) * units + source.offsetMeters;
+            const double heightMeters = (scratch[i] * scale + offset) * units;
             if (std::isfinite(heightMeters) && std::abs(heightMeters) <= std::numeric_limits<float>::max()) {
                 elevations[i] = static_cast<float>(heightMeters);
             }
@@ -245,27 +205,10 @@ void mergeRaster(const ElevationRaster& source, GDALDataset& target, const std::
 
 } // namespace
 
-std::vector<std::filesystem::path> elevationRasterDependencies(const std::filesystem::path& path) {
-    const auto raster = openRaster(path);
-    CPLStringList files(raster->GetFileList());
-    std::vector<std::filesystem::path> dependencies{std::filesystem::absolute(path).lexically_normal()};
-    for (int i = 0; i < files.Count(); ++i) {
-        auto dependency = std::filesystem::absolute(files[i]).lexically_normal();
-        if (!std::filesystem::is_regular_file(dependency)) {
-            throw std::runtime_error("Elevation raster dependency is not a local file: " + dependency.string());
-        }
-        dependencies.push_back(std::move(dependency));
-    }
-    std::ranges::sort(dependencies);
-    const auto duplicates = std::ranges::unique(dependencies);
-    dependencies.erase(duplicates.begin(), duplicates.end());
-    return dependencies;
-}
-
-std::vector<float> sampleElevationRasters(std::span<const ElevationRaster> sources,
+std::vector<float> sampleElevationRasters(std::span<const std::filesystem::path> sources,
                                           const OGRSpatialReference& sceneSrs,
                                           double x0, double z0, double step, int width, int height,
-                                          std::stop_token stop) {
+                                          std::stop_token stop, ElevationResampling resampling) {
     if (width < 1 || height < 1 || !std::isfinite(step) || step <= 0.0 ||
         !std::isfinite(x0) || !std::isfinite(z0)) {
         throw std::invalid_argument("Invalid elevation raster target grid");
@@ -291,7 +234,7 @@ std::vector<float> sampleElevationRasters(std::span<const ElevationRaster> sourc
 
     std::vector<float> scratch(count);
     for (const auto& source : sources) {
-        mergeRaster(source, *target, targetWkt, scratch, elevations, stop);
+        mergeRaster(source, *target, targetWkt, scratch, elevations, stop, resampling);
         if (stop.stop_requested()) return {};
     }
     return elevations;

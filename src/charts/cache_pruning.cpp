@@ -433,7 +433,7 @@ CachePruneResult pruneCache(const fs::path& cacheDirectory, Clock::time_point no
     pruner.meshes(cacheDirectory / "meshes");
     for (const auto& entry : fs::directory_iterator(cacheDirectory, error)) {
         const auto name = entry.path().filename().string();
-        if (name.starts_with("relief-mesh-") || name.starts_with("relief-enc-")) pruner.entriesOf(entry.path());
+        if (name.starts_with("relief-enc-")) pruner.entriesOf(entry.path());
     }
     pruner.entriesOf(cacheDirectory / "fingerprints");
     pruner.entriesOf(cacheDirectory / "portrayal", versionedPortrayalFile);

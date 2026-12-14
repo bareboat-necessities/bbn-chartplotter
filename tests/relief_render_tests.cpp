@@ -10,9 +10,10 @@
 #include "charts/world_coastline.hpp"
 #include "core/navigation.hpp"
 #include "portrayal/palette.hpp"
-#include "relief/relief_mesh.hpp"
 #include "render/renderer.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "terrain/height_tile.hpp"
+#include "terrain/terrain_lod.hpp"
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
@@ -28,7 +29,6 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
-#include <new>
 #include <optional>
 #include <numbers>
 #include <set>
@@ -72,7 +72,6 @@ constexpr int width = 640;
 constexpr int height = 400;
 
 constexpr auto areaColor = chart::color(32, 64, 96);
-constexpr auto reliefAreaColor = chart::color(52, 64, 76);
 constexpr auto labelColor = chart::color(250, 0, 250);
 constexpr auto soundingColor = chart::color(0, 250, 250);
 constexpr auto otherSymbolColor = chart::color(250, 110, 0);
@@ -126,27 +125,30 @@ chart::Chart testChart() {
 
     chart::Tile symbols;
     symbols.order = 10;
-    addMarker(symbols, {0, 300}, labelColor, chart::ReliefKind::geographicLabel);
+    const auto addReliefMarker = [&](chart::Point anchor, std::uint32_t ink, chart::ReliefKind tag) {
+        const auto first = static_cast<std::uint32_t>(symbols.vertices.size());
+        addMarker(symbols, anchor, ink, tag);
+        const auto count = static_cast<std::uint32_t>(symbols.vertices.size()) - first;
+        const auto name = tag == chart::ReliefKind::geographicLabel;
+        const auto kind = name ? chart::LayoutKind::name : chart::LayoutKind::symbol;
+        const auto category = name ? chart::VisibilityClass::geographic : chart::VisibilityClass::localMark;
+        symbols.markLayout({first + 1, first, count, 0, kind, false, {.category = category}});
+    };
+    addReliefMarker({0, 300}, labelColor, chart::ReliefKind::geographicLabel);
     addMarker(symbols, {250, -130}, soundingColor);
     addMarker(symbols, {-130, 155}, otherSymbolColor);
-    addMarker(symbols, {-280, 0}, firstBuoyColor, chart::ReliefKind::buoy);
-    addMarker(symbols, {-245, 0}, secondBuoyColor, chart::ReliefKind::buoy);
-    addMarker(symbols, {130, 0}, separateBuoyColor, chart::ReliefKind::buoy);
+    addReliefMarker({-280, 0}, firstBuoyColor, chart::ReliefKind::buoy);
+    addReliefMarker({-245, 0}, secondBuoyColor, chart::ReliefKind::buoy);
+    addReliefMarker({130, 0}, separateBuoyColor, chart::ReliefKind::buoy);
     fixture.tiles.push_back(std::move(symbols));
     return fixture;
 }
 
-std::shared_ptr<chart::ReliefMesh> surface(chart::Bounds bounds, float elevation,
-                                          chart::ReliefMaterial material = chart::ReliefMaterial::inferred) {
-    auto mesh = std::make_shared<chart::ReliefMesh>();
-    mesh->bounds = bounds;
-    mesh->minimumElevation = mesh->maximumElevation = elevation;
-    for (const auto point : triangles(bounds)) {
-        mesh->indices.push_back(static_cast<std::uint32_t>(mesh->vertices.size()));
-        mesh->vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y),
-                                  elevation, 0, 0, 1, material, elevation});
-    }
-    return mesh;
+std::shared_ptr<chart::HeightTile> uniformHeightTile(std::int16_t elevation, chart::TerrainSurface material) {
+    auto tile = std::make_shared<chart::HeightTile>();
+    tile->elevations.fill(elevation);
+    tile->classification.fill(material);
+    return tile;
 }
 
 chart::Raster snapshot(chart::Renderer& renderer, chart::View view) {
@@ -171,222 +173,6 @@ bool hasColor(const chart::Raster& image, std::uint32_t color) {
         if (chart::color(image.rgba[index], image.rgba[index + 1], image.rgba[index + 2]) == color) return true;
     }
     return false;
-}
-
-void testDraftReliefComposition(chart::Renderer& renderer) {
-    using namespace chart;
-    constexpr View steep{{0, 0}, 1, 0, 70};
-    constexpr Point center{width / 2, height / 2};
-    constexpr int outsideDetail = width / 2 + 160;
-    const auto coarse = surface({-1100, -1100, 1100, 1100}, 8, ReliefMaterial::land);
-    const auto detail = surface({-110, -900, 110, 900}, 0, ReliefMaterial::water);
-    renderer.setActiveCharts({});
-    renderer.setRelief({detail});
-    const auto detailOnly = snapshot(renderer, steep);
-    renderer.setRelief({});
-    renderer.setReliefDraft({coarse});
-    const auto draft = snapshot(renderer, steep);
-    expect(renderer.visibilityReport().visibleDraftRelief == 1 && !renderer.pick(center).terrain,
-           "Draft terrain must shade the viewport without a pickable elevation");
-    expect(pixel(draft, width / 2, height / 2) != pixel(detailOnly, width / 2, height / 2),
-           "Draft and detailed test surfaces must use distinct colors");
-
-    renderer.setRelief({detail});
-    const auto refined = snapshot(renderer, steep);
-    expect(pixel(refined, width / 2, height / 2) == pixel(detailOnly, width / 2, height / 2),
-           "A higher draft surface must not occlude refined detail");
-    expect(pixel(refined, outsideDetail, height / 2) == pixel(draft, outsideDetail, height / 2),
-           "Draft relief must remain visible outside the refined region");
-    expect(renderer.pick(center).terrain.has_value(), "Refined terrain must remain pickable");
-
-    const auto chart = testChart();
-    renderer.addChart(chart);
-    const std::array active{&chart};
-    renderer.setActiveCharts(active);
-    const auto incompatible = std::make_shared<ReliefMesh>(*detail);
-    incompatible->bounds.east = 250;
-    incompatible->provenance.push_back({"test datum", "MLLW", DatumStatus::unavailable, 0, 1});
-    renderer.setRelief({incompatible});
-    const auto protectedArea = snapshot(renderer, steep);
-    renderer.setReliefDraft({});
-    const auto flatChartFill = snapshot(renderer, steep);
-    expect(pixel(protectedArea, outsideDetail, height / 2) == pixel(flatChartFill, outsideDetail, height / 2),
-           "Chart fill with unavailable datum conversion must remain visible above draft relief");
-    renderer.removeChart(chart);
-    renderer.setRelief({});
-}
-
-void testEmptyDatumFillProtection(chart::Renderer& renderer) {
-    using namespace chart;
-    constexpr View steep{{}, 1, 0, 70};
-    constexpr int row = height / 2;
-    constexpr int west = width / 2 - 100, east = width / 2 + 100;
-    auto fixture = testChart();
-    fixture.tiles.clear();
-    auto& area = fixture.tiles.emplace_back();
-    area.bounds = {-300, -500, 300, 500};
-    for (const auto point : triangles(area.bounds)) {
-        area.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, areaColor});
-    }
-    area.reliefRanges.push_back({ReliefKind::area, 0, 6});
-    renderer.addChart(fixture);
-    renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
-    renderer.setRelief({});
-    renderer.setReliefDraft({});
-    const auto chartFill = snapshot(renderer, steep);
-
-    const auto coarse = surface({-1100, -1100, 1100, 1100}, 8, ReliefMaterial::land);
-    renderer.setReliefDraft({coarse});
-    const auto draft = snapshot(renderer, steep);
-    expect(pixel(draft, west, row) != pixel(chartFill, west, row) &&
-               pixel(draft, east, row) != pixel(chartFill, east, row),
-           "The fixture should show draft over both uncovered ENC fills");
-
-    renderer.setReliefFillProtection({{-300, -500, 0, 500}});
-    const auto masked = snapshot(renderer, steep);
-    expect(pixel(masked, west, row) == pixel(chartFill, west, row) &&
-               pixel(masked, east, row) == pixel(draft, east, row) &&
-               renderer.visibilityReport().visibleDetailedRelief == 0,
-           "A chart polygon crossing a protected tile edge must leave the neighboring draft visible");
-    constexpr View rotated{{}, 1, 30, 70};
-    const auto rotatedMask = snapshot(renderer, rotated);
-    renderer.setReliefFillProtection({{-300, -500, -40, 500}, {-200, -500, 0, 500}});
-    const auto rotatedUnion = snapshot(renderer, rotated);
-    expect(rotatedUnion.rgba == rotatedMask.rgba,
-           "Projected protection must respect the union of intersecting masks when the chart rotates");
-
-    renderer.setReliefFillProtection({{100, -500, 100.000001, 500}});
-    const auto collapsed = snapshot(renderer, steep);
-    expect(collapsed.rgba == draft.rgba, "A protection rectangle that rounds to zero must not protect an entire fill");
-
-    const auto partial = surface({180, 100, 250, 500}, 0, ReliefMaterial::water);
-    partial->bounds.south = -500;
-    partial->provenance.push_back({"test datum", "MLLW", DatumStatus::partial, 1, 1});
-    renderer.setRelief({partial});
-    renderer.setReliefFillProtection({{-300, -500, 0, 500}});
-    const auto mixed = snapshot(renderer, steep);
-    constexpr int omitted = width / 2 + 215;
-    expect(pixel(mixed, west, row) == pixel(chartFill, west, row) &&
-               pixel(mixed, east, row) == pixel(draft, east, row) &&
-               pixel(mixed, omitted, row) == pixel(chartFill, omitted, row),
-           "Fully and partially omitted tiles must protect their fills without covering the draft between them");
-    renderer.setRelief({});
-    renderer.setReliefFillProtection({});
-    renderer.setReliefDraft({});
-    renderer.removeChart(fixture);
-}
-
-void testReliefEdgeFeather(chart::Renderer& renderer) {
-    using namespace chart;
-    constexpr View steep{{}, 1, 0, 70};
-    constexpr int row = height / 2;
-    constexpr int leftEdge = width / 2 - 110;
-    constexpr int rightEdge = width / 2 + 110;
-    const auto coarse = surface({-1100, -1100, 1100, 1100}, 0, ReliefMaterial::land);
-    const auto detail = surface({-110, -900, 110, 900}, 0, ReliefMaterial::water);
-    detail->frame = "EGM2008";
-    detail->physical.assign(detail->vertices.size(), -14);
-    const auto adjacent = surface({110, -900, 420, 900}, -10, ReliefMaterial::water);
-    adjacent->frame = detail->frame;
-    const auto colorDifference = [](std::uint32_t a, std::uint32_t b) {
-        int difference{};
-        for (unsigned shift : {0U, 8U, 16U}) {
-            difference += std::abs(static_cast<int>((a >> shift) & 255) - static_cast<int>((b >> shift) & 255));
-        }
-        return difference;
-    };
-    renderer.setActiveCharts({});
-    renderer.setReliefDraft({coarse});
-    const auto draft = snapshot(renderer, steep);
-    renderer.setRelief({detail});
-    const auto feathered = snapshot(renderer, steep);
-    const auto draftColor = pixel(draft, leftEdge, row);
-    const auto detailColor = pixel(feathered, width / 2, row);
-    const auto hardStep = colorDifference(draftColor, detailColor);
-    int blendedStep{};
-    for (int x = leftEdge - 1; x < leftEdge + 14; ++x) {
-        blendedStep = std::max(blendedStep, colorDifference(pixel(feathered, x, row), pixel(feathered, x + 1, row)));
-    }
-    expect(hardStep > 32 && blendedStep * 4 < hardStep &&
-               pixel(feathered, leftEdge - 1, row) == draftColor &&
-               pixel(feathered, leftEdge + 18, row) == detailColor,
-           "The draft edge should feather over a narrow band without obscuring the detail interior");
-    const auto terrain = renderer.pick({leftEdge + 5, row}).terrain;
-    expect(terrain && terrain->physicalElevationMetres && std::abs(*terrain->physicalElevationMetres + 14) < 1e-9,
-           "Visual feathering must retain the detailed mesh's physical elevation");
-
-    renderer.setRelief({detail, adjacent});
-    const auto continued = snapshot(renderer, steep);
-    expect(pixel(continued, rightEdge - 1, row) == detailColor &&
-               pixel(continued, rightEdge, row) == pixel(continued, rightEdge + 20, row),
-           "A continuation in the same datum must not expose draft between detailed tiles");
-
-    const auto partial = surface({110, -900, 420, -300}, -10, ReliefMaterial::water);
-    partial->bounds = adjacent->bounds;
-    partial->frame = adjacent->frame;
-    renderer.setRelief({detail, partial});
-    const auto missingEdge = snapshot(renderer, steep);
-    expect(pixel(missingEdge, rightEdge - 3, row) == pixel(feathered, rightEdge - 3, row),
-           "A partial neighbor bounding box must not suppress the feather across its uncovered edge");
-    constexpr int coveredRow = row + 140;
-    expect(pixel(missingEdge, rightEdge - 3, coveredRow) == pixel(continued, rightEdge - 3, coveredRow) &&
-               pixel(continued, rightEdge - 3, coveredRow) != pixel(feathered, rightEdge - 3, coveredRow),
-           "The indexed part of a partial shared edge must remain opaque");
-
-    const auto lower = surface({110, -900, 420, 0}, -10, ReliefMaterial::water);
-    const auto upper = surface({110, 0, 420, 900}, -10, ReliefMaterial::water);
-    lower->frame = upper->frame = detail->frame;
-    renderer.setRelief({detail, lower, upper});
-    const auto subdivided = snapshot(renderer, steep);
-    expect(pixel(subdivided, rightEdge - 3, row) == pixel(continued, rightEdge - 3, row),
-           "Two indexed neighbor edges together must suppress the feather along a shared side");
-
-    const auto separate = std::make_shared<ReliefMesh>(*adjacent);
-    separate->frame = "NAVD88";
-    renderer.setRelief({detail, separate});
-    const auto mixed = snapshot(renderer, steep);
-    expect(colorDifference(pixel(mixed, rightEdge - 1, row), draftColor) < 5 &&
-               colorDifference(pixel(mixed, rightEdge, row), draftColor) < 5 &&
-               pixel(mixed, rightEdge + 20, row) == pixel(continued, rightEdge + 20, row),
-           "Edges in different datums should shade into the draft without moving the detailed surfaces");
-
-    const auto chart = testChart();
-    renderer.addChart(chart);
-    renderer.setActiveCharts(std::array<const Chart*, 1>{&chart});
-    const auto charted = snapshot(renderer, steep);
-    expect(pixel(charted, leftEdge + 4, row) == detailColor,
-           "The displayed draft should leave charted relief edges opaque");
-    renderer.removeChart(chart);
-    renderer.setRelief({});
-    renderer.setReliefDraft({});
-}
-
-void testReliefFeatherOcclusion(chart::Renderer& renderer) {
-    using namespace chart;
-    constexpr View steep{{}, 1, 0, 70};
-    const ChartCoordinates coordinates(steep, {width, height}, {width, height});
-    const auto draft = surface({-1100, -1100, 1100, 1100}, 0, ReliefMaterial::land);
-    const auto near = surface({-450, -550, 450, 0}, 50, ReliefMaterial::water);
-    near->frame = "NAVD88";
-    const auto far = surface({-450, 0, 450, 1000}, -10, ReliefMaterial::water);
-    far->frame = "EGM2008";
-    const auto sampleRow = static_cast<int>(std::round(coordinates.screenAtRelief({0, 0}, 50).y + 5));
-    renderer.setActiveCharts({});
-    renderer.setReliefDraft({draft});
-    renderer.setRelief({near});
-    const auto draftBehindEdge = snapshot(renderer, steep);
-    renderer.setRelief({far});
-    const auto farCore = snapshot(renderer, steep);
-    renderer.setRelief({near, far});
-    const auto nearFirst = snapshot(renderer, steep);
-    renderer.setRelief({far, near});
-    const auto farFirst = snapshot(renderer, steep);
-    const auto blended = pixel(nearFirst, width / 2, sampleRow);
-    expect(nearFirst.rgba == farFirst.rgba && blended != pixel(draftBehindEdge, width / 2, sampleRow) &&
-               blended != pixel(farCore, width / 2, sampleRow),
-           "An overlapping translucent edge must blend over the opaque detail core in either submission order");
-    renderer.setRelief({});
-    renderer.setReliefDraft({});
 }
 
 void testBasemapComposition(chart::Renderer& renderer) {
@@ -415,7 +201,7 @@ void testBasemapComposition(chart::Renderer& renderer) {
     const auto at = [](const Raster& image, int x, int y = 0) { return pixel(image, width / 2 + x, height / 2 - y); };
 
     renderer.setActiveCharts({});
-    renderer.setRelief({});
+    renderer.setTerrainTiles({});
     renderer.setChartDisplay({});
     renderer.setBasemapPalette(ChartPalette::day);
     renderer.setBasemap({{{coarse, false}, {fine, true}}, false});
@@ -463,11 +249,19 @@ void testBasemapComposition(chart::Renderer& renderer) {
            "A rejected land upload must retain old land instead of revealing incomplete refinement water");
 
     renderer.setBasemap({{{coarse, false}, {fine, true}}, true});
-    renderer.setRelief({surface({-45, -140, 45, 140}, 0, ReliefMaterial::land)});
-    const auto relief = snapshot(renderer, {{}, 1, 0, 70});
-    expect(at(relief, 100) == water && at(relief, 0) != water && renderer.basemapViewReady(),
-           "Basemap must shade relief gaps without painting over admitted terrain");
-    renderer.setRelief({});
+    const auto shore = uniformHeightTile(0, TerrainSurface::water);
+    for (int y = 0; y <= shore->intervals; ++y) {
+        for (int x = shore->intervals / 2 + 1; x <= shore->intervals; ++x) {
+            shore->classification[shore->sampleIndex(x, y)] = TerrainSurface::land;
+        }
+    }
+    View steep{{}, 1, 0, 70};
+    steep.relief.showWater = false;
+    renderer.setTerrainTiles({shore});
+    const auto relief = snapshot(renderer, steep);
+    expect(at(relief, -100) == water && at(relief, 100) != water && renderer.basemapViewReady(),
+           "Basemap must remain visible where the terrain material is hidden");
+    renderer.setTerrainTiles({});
     renderer.setBasemap({});
     renderer.setBasemapPalette(ChartPalette::night);
     renderer.setBasemap({{{coarse, false}, {fine, true}}, true});
@@ -536,122 +330,6 @@ void testBasemapGpuPressure() {
     renderer.removeChart(*official);
 }
 
-void testDraftYieldsToEncUnderGpuPressure() {
-    using namespace chart;
-    constexpr std::size_t mib = 1U << 20;
-    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
-        SDL_CreateWindow("Draft GPU pressure test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-                         width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
-    if (!window) throw std::runtime_error(SDL_GetError());
-    ResourceBudgets budgets;
-    budgets.gpuBytes = 96 * mib;
-    const auto resources = std::make_shared<ResourceManager>(budgets);
-    Renderer renderer(window.get(), {.samples = 1, .resources = resources});
-    constexpr View view{{}, 1, 0, 70};
-    const auto paint = [&](const Raster& image) { return pixel(image, width / 2, height / 2); };
-
-    auto official = testChart();
-    official.tiles.resize(1);
-    official.tiles.front().vertices.resize(600'000);
-    const auto addChart = [&] {
-        renderer.addChart(official);
-        renderer.setActiveCharts(std::array<const Chart*, 1>{&official});
-    };
-    const auto baselineColor = paint(snapshot(renderer, view));
-    snapshot(renderer, view);
-    const auto idle = resources->snapshot();
-    addChart();
-    const auto chartColor = paint(snapshot(renderer, view));
-    renderer.removeChart(official);
-    snapshot(renderer, view);
-    snapshot(renderer, view);
-    // Retiring the first page and uploading again takes the other frame slot.
-    // A discrete GPU can keep its transfer staging in both slots after this.
-    addChart();
-    expect(paint(snapshot(renderer, view)) == chartColor, "The second frame slot did not upload the ENC fixture");
-    const auto chartResident = resources->snapshot();
-    expect(chartColor != baselineColor && chartResident.gpuBytes > idle.gpuBytes + 16 * mib,
-           "The pressure fixture must allocate a separately visible ENC page");
-    renderer.removeChart(official);
-    snapshot(renderer, view);
-    snapshot(renderer, view);
-    const auto draft = surface({-1100, -1100, 1100, 1100}, 0, ReliefMaterial::land);
-    draft->vertices.resize(100'000);
-
-    const auto compete = [&](bool deferDraftFence) {
-        const auto pressure = resources->tryReserve(ResourceKind::gpuOther,
-            budgets.gpuBytes - chartResident.gpuBytes, Priority::criticalOverlay);
-        expect(pressure.has_value(), "The fixture could not leave enough memory for exactly one ENC");
-        addChart();
-        if (deferDraftFence) {
-            {
-                const HoldQueriedFences hold;
-                snapshot(renderer, view);
-                const auto report = renderer.visibilityReport();
-                expect(report.resourceLimitedTiles == 1 && report.visibleDraftRelief == 0 &&
-                           renderer.chartGeometryUploadPending() && !renderer.chartGeometryUploadMayRetry(),
-                       "A draft that blocked visible ENC must wait for its preceding fence without resubmitting");
-            }
-            expect(renderer.chartGeometryUploadMayRetry(),
-                   "The completed draft fence must wake the idle ENC retry");
-        }
-        const auto result = snapshot(renderer, view);
-        const auto report = renderer.visibilityReport();
-        expect(paint(result) == chartColor && report.resourceLimitedTiles == 0 && report.visibleDraftRelief == 0,
-               "Optional draft geometry must not block the visible ENC on the same frame");
-        renderer.removeChart(official);
-    };
-    renderer.setReliefDraft({draft});
-    compete(false);
-    snapshot(renderer, view);
-    snapshot(renderer, view);
-    expect(renderer.visibilityReport().visibleDraftRelief == 1,
-           "The draft must become resident once chart pressure is relaxed");
-    compete(true);
-
-    constexpr View flat{{}, 1};
-    renderer.setReliefDraft({});
-    snapshot(renderer, flat);
-    snapshot(renderer, flat);
-    const auto addRaster = [&](const std::shared_ptr<Chart>& chart) {
-        renderer.addChart(chart);
-        renderer.setActiveCharts(std::array<const Chart*, 1>{chart.get()});
-    };
-    auto raster = std::make_shared<Chart>();
-    raster->inventoryId = "fixture:pending-draft-raster";
-    raster->bounds = {-250, -170, 250, 170};
-    auto page = std::make_shared<ChartRasterPage>();
-    constexpr auto rasterSide = 1024;
-    page->raster = {raster->bounds, rasterSide, rasterSide, std::vector<std::uint8_t>(rasterSide * rasterSide * 4, 255)};
-    page->metresPerPixel = 1;
-    raster->rasterPage = std::move(page);
-    addRaster(raster);
-    expect(paint(snapshot(renderer, flat)) == color(255, 255, 255),
-           "The raster pressure fixture did not render its chart page");
-    const auto rasterResident = resources->snapshot();
-    renderer.removeChart(*raster);
-    snapshot(renderer, flat);
-    snapshot(renderer, flat);
-    renderer.setReliefDraft({draft});
-    snapshot(renderer, view);
-    expect(renderer.visibilityReport().visibleDraftRelief == 1, "The raster pressure fixture has no resident draft");
-    const auto rasterPressure = resources->tryReserve(ResourceKind::gpuOther,
-        budgets.gpuBytes - rasterResident.gpuBytes, Priority::criticalOverlay);
-    expect(rasterPressure.has_value(), "The fixture could not leave enough memory for exactly one raster page");
-    {
-        const HoldQueriedFences hold;
-        renderer.setReliefDraft({});
-        addRaster(raster);
-        snapshot(renderer, flat);
-        expect(renderer.visibilityReport().resourceLimitedRasterPages == 1 && !renderer.chartRasterUploadMayRetry(),
-               "The raster should wait when the retired draft's fence has not been observed");
-    }
-    expect(renderer.chartRasterUploadMayRetry(), "The completed draft fence must wake the idle raster retry");
-    expect(paint(snapshot(renderer, flat)) == color(255, 255, 255) &&
-               renderer.visibilityReport().resourceLimitedRasterPages == 0,
-           "The idle raster retry must display the chart after reclaiming the finished draft");
-}
-
 void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
     using namespace chart;
     const View view{{0, 0}, 2, 0, 0};
@@ -701,35 +379,276 @@ void testReliefTiltContinuity(chart::Renderer& renderer) {
     const chart::Point probe{width * 0.5, height * 0.5};
     chart::Navigation navigation;
     navigation.restore({{0, 0}, 2, 0, 61}, viewport);
-    renderer.setRelief({surface({-2000, -2000, 2000, 2000}, 0)});
+    const auto terrain = uniformHeightTile(0, chart::TerrainSurface::land);
+    renderer.setTerrainTiles({terrain});
     snapshot(renderer, navigation.view());
-    expect(renderer.pick(probe).terrain.has_value(), "The tilt fixture did not present relief");
+    expect(renderer.presentedTerrainTile(terrain->id, terrain.get()), "The tilt fixture did not present terrain");
     const auto uploads = renderer.geometryActivity().reliefUploads;
 
     for (double tilt : {59.0, 60.0, 61.0, 59.0}) {
         navigation.orient(7, tilt - navigation.view().tilt, probe);
         snapshot(renderer, navigation.view());
-        expect(renderer.pick(probe).terrain.has_value(), "A small tilt reversal dropped presented relief");
+        expect(renderer.presentedTerrainTile(terrain->id, terrain.get()), "A small tilt reversal dropped presented terrain");
         expect(renderer.geometryActivity().reliefUploads == uploads,
-               "A small tilt reversal uploaded unchanged relief geometry");
+               "A small tilt reversal uploaded an unchanged height tile");
     }
     navigation.orient(0, -1, probe);
     snapshot(renderer, navigation.view());
-    expect(!renderer.pick(probe).terrain.has_value(), "Relief stayed visible at the exit tilt");
+    expect(!renderer.presentedTerrainTile(terrain->id, terrain.get()), "Relief stayed visible at the exit tilt");
     navigation.orient(0, 2, probe);
     snapshot(renderer, navigation.view());
-    expect(!renderer.pick(probe).terrain.has_value(), "Relief reappeared before the entry tilt");
-    renderer.setRelief({});
+    expect(!renderer.presentedTerrainTile(terrain->id, terrain.get()), "Relief reappeared before the entry tilt");
+    renderer.setTerrainTiles({});
+}
+
+chart::Raster settledTerrain(chart::Renderer& renderer, chart::View view);
+
+void testDepthAttachmentUnderGpuPressure(SDL_Window* window) {
+    using namespace chart;
+    constexpr std::size_t mib = 1024 * 1024;
+    constexpr std::size_t gpuBudget = 32 * mib;
+    auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.gpuBytes = gpuBudget});
+    const auto pressure = resources->tryReserve(ResourceKind::gpuOther, gpuBudget - 6 * mib);
+    expect(pressure.has_value(), "Could not reserve GPU memory for the depth attachment test");
+    Renderer renderer(window, {.samples = 4, .resources = resources});
+    View view{{}, 100, 0, 65};
+    view.relief.mode = ReliefPresentation::exploration;
+    const auto root = uniformHeightTile(-600, TerrainSurface::water);
+    renderer.setTerrainTiles({root});
+    const auto image = settledTerrain(renderer, view);
+    expect(!image.rgba.empty() && renderer.presentedTerrainTile(root->id, root.get()),
+           "GPU pressure must reduce multisampling before removing the terrain depth attachment");
+}
+
+void testMultisamplingPreservesChartHeadroom(SDL_Window* window) {
+    using namespace chart;
+    constexpr std::size_t mib = 1024 * 1024;
+    constexpr auto attachmentKind = static_cast<std::size_t>(ResourceKind::gpuOther);
+    std::size_t multisampledBytes{};
+    {
+        const auto resources = std::make_shared<ResourceManager>();
+        Renderer renderer(window, {.samples = 4, .resources = resources});
+        expect(renderer.prepareDrawable(), "Could not prepare the multisample headroom fixture");
+        multisampledBytes = resources->snapshot().bytes[attachmentKind];
+    }
+    auto official = testChart();
+    official.tiles.resize(1);
+    official.tiles.front().layer = ChartLayer::coverage;
+    const auto root = uniformHeightTile(-600, TerrainSurface::water);
+    View view{{}, 100, 0, 65};
+    view.relief.mode = ReliefPresentation::nautical3d;
+    const auto drawScene = [&](Renderer& renderer) {
+        renderer.addChart(official);
+        renderer.setActiveCharts(std::array<const Chart*, 1>{&official});
+        renderer.setTerrainTiles({root});
+        const auto image = settledTerrain(renderer, view);
+        expect(pixel(image, width / 2, height / 2) == areaColor &&
+                   renderer.visibilityReport().resourceLimitedTiles == 0 &&
+                   renderer.presentedTerrainTile(root->id, root.get()),
+               "Multisampling starved chart coverage or fallback terrain");
+    };
+    std::size_t singleSamplePeak{};
+    {
+        const auto resources = std::make_shared<ResourceManager>();
+        Renderer renderer(window, {.samples = 1, .resources = resources});
+        expect(renderer.prepareDrawable(), "Could not prepare the single-sample headroom fixture");
+        if (multisampledBytes <= resources->snapshot().bytes[attachmentKind]) return;
+        drawScene(renderer);
+        singleSamplePeak = resources->snapshot().peakGpuBytes;
+    }
+    // The multisample attachments fit on their own and leave less than one
+    // chart page. The same available memory fits the entire single-sample scene.
+    const auto available = std::max(multisampledBytes + mib, singleSamplePeak + mib / 4);
+    const auto budget = std::max(32 * mib, 2 * available);
+    const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.gpuBytes = budget});
+    const auto pressure = resources->tryReserve(ResourceKind::gpuOther, budget - available);
+    expect(pressure.has_value(), "Could not constrain the multisample headroom fixture");
+    Renderer renderer(window, {.samples = 4, .resources = resources});
+    drawScene(renderer);
+}
+
+void testTerrainReplacementAllocationFailure(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    constexpr View view{{}, 1, 0, 70};
+    const auto original = uniformHeightTile(0, TerrainSurface::water);
+    const auto replacement = uniformHeightTile(0, TerrainSurface::land);
+    renderer.setTerrainTiles({original});
+    const auto initial = snapshot(renderer, view);
+    snapshot(renderer, view);
+    expect(renderer.presentedTerrainTile(original->id, original.get()), "The fixture did not present the old terrain");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+    const auto allocatorCalls = injectedAllocationCalls;
+
+    renderer.setTerrainTiles({replacement});
+    injectedAllocationResult = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    const auto rejected = snapshot(renderer, view);
+    injectedAllocationResult = VK_SUCCESS;
+    expect(injectedAllocationCalls > allocatorCalls && rejected.rgba == initial.rgba &&
+               renderer.presentedTerrainTile(original->id, original.get()) &&
+               renderer.visibilityReport().resourceLimitedRelief == 1 &&
+               renderer.geometryActivity().reliefUploads == uploads,
+           "A failed heightfield replacement must retain the original presented terrain");
+
+    const auto recoveryStart = snapshot(renderer, view);
+    expect(recoveryStart.rgba == initial.rgba && renderer.visibilityReport().terrainTransitionPending,
+           "A successful retry must start from the retained surface");
+    const auto recovered = settledTerrain(renderer, view);
+    expect(recovered.rgba != initial.rgba && renderer.presentedTerrainTile(replacement->id, replacement.get()) &&
+               renderer.visibilityReport().resourceLimitedRelief == 0 &&
+               renderer.geometryActivity().reliefUploads == uploads + 1,
+           "A successful retry must replace the retained heightfield with one upload");
+}
+
+void testTerrainRetryAfterChartRetirement(SDL_Window* window) {
+    using namespace chart;
+    const auto resources = std::make_shared<ResourceManager>();
+    Renderer renderer(window, {.samples = 1, .resources = resources});
+    constexpr View view{{}, 1, 0, 70};
+    constexpr auto geometry = static_cast<std::size_t>(ResourceKind::gpuGeometry);
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    const auto idle = resources->snapshot().bytes[geometry];
+
+    auto official = testChart();
+    official.tiles.resize(1);
+    official.tiles.front().vertices.resize(150'000);
+    renderer.addChart(official);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{&official});
+    snapshot(renderer, view);
+    const auto occupied = resources->snapshot();
+    expect(occupied.bytes[geometry] > idle, "The fixture did not allocate an ENC geometry page");
+    const auto pressure = resources->tryReserve(ResourceKind::gpuOther, occupied.budget.gpuBytes - occupied.gpuBytes,
+                                                Priority::criticalOverlay);
+    expect(pressure.has_value(), "The fixture did not exhaust GPU memory with the ENC page resident");
+
+    const auto terrain = uniformHeightTile(0, TerrainSurface::land);
+    {
+        const HoldQueriedFences hold;
+        renderer.removeChart(official);
+        renderer.setTerrainTiles({terrain});
+        snapshot(renderer, view);
+        expect(renderer.visibilityReport().resourceLimitedRelief == 1 &&
+                   !renderer.presentedTerrainTile(terrain->id, terrain.get()) &&
+                   !renderer.reliefUploadMayRetry(),
+               "A retired ENC page must postpone terrain admission while its fence is pending");
+    }
+    expect(renderer.reliefUploadMayRetry(), "The completed ENC fence must wake the stationary terrain retry");
+    snapshot(renderer, view);
+    expect(renderer.visibilityReport().resourceLimitedRelief == 0 &&
+               renderer.presentedTerrainTile(terrain->id, terrain.get()),
+           "Released ENC geometry memory must admit stationary terrain");
+}
+
+void testChartAdmissionAfterTerrainRetirement(SDL_Window* window) {
+    using namespace chart;
+    const auto resources = std::make_shared<ResourceManager>();
+    Renderer renderer(window, {.samples = 1, .resources = resources});
+    constexpr View view{{}, 1, 0, 70};
+    constexpr auto geometry = static_cast<std::size_t>(ResourceKind::gpuGeometry);
+    auto official = testChart();
+    official.tiles.resize(1);
+    official.tiles.front().layer = ChartLayer::coverage;
+    official.tiles.front().vertices.resize(150'000);
+    const std::array<const Chart*, 1> active{&official};
+
+    renderer.addChart(official);
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    const auto idleGeometry = resources->snapshot().bytes[geometry];
+    std::size_t chartBytes{};
+    // Warm staging buffers in both frame slots on discrete GPUs, retiring
+    // the chart page before each subsequent admission.
+    for (int i = 0; i < 2; ++i) {
+        renderer.setActiveCharts(active);
+        const auto image = snapshot(renderer, view);
+        expect(pixel(image, width / 2, height / 2) == areaColor, "The fixture did not display ENC coverage");
+        chartBytes = resources->snapshot().bytes[geometry] - idleGeometry;
+        renderer.removeChart(official);
+        snapshot(renderer, view);
+        snapshot(renderer, view);
+        renderer.addChart(official);
+    }
+    const auto idle = resources->snapshot();
+    expect(chartBytes > 0 && idle.bytes[geometry] == idleGeometry,
+           "The fixture did not isolate the ENC geometry allocation");
+
+    const auto terrain = uniformHeightTile(0, TerrainSurface::land);
+    renderer.setTerrainTiles({terrain});
+    for (int i = 0; i < 3; ++i) snapshot(renderer, view);
+    const auto occupied = resources->snapshot();
+    expect(renderer.presentedTerrainTile(terrain->id, terrain.get()) && occupied.bytes[geometry] > idleGeometry &&
+           occupied.gpuBytes > idle.gpuBytes && occupied.gpuBytes < idle.gpuBytes + chartBytes,
+           "The fixture did not present the terrain root and index buffer");
+    auto pressure = resources->tryReserve(ResourceKind::gpuOther, idle.budget.gpuBytes - idle.gpuBytes - chartBytes,
+                                          Priority::criticalOverlay);
+    expect(pressure.has_value(), "The fixture could not limit GPU memory to the ENC page or terrain");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+    renderer.setActiveCharts(active);
+    {
+        const HoldQueriedFences hold;
+        snapshot(renderer, view);
+        expect(renderer.visibilityReport().resourceLimitedTiles == 1 && renderer.chartGeometryUploadPending() &&
+               !renderer.chartGeometryUploadMayRetry(), "The ENC retry must wait for the terrain fence");
+    }
+    expect(renderer.chartGeometryUploadMayRetry(), "The completed terrain fence must wake the stationary ENC retry");
+    for (int i = 0; i < 3; ++i) {
+        const auto image = snapshot(renderer, view);
+        expect(pixel(image, width / 2, height / 2) == areaColor &&
+               renderer.visibilityReport().resourceLimitedTiles == 0 &&
+               resources->snapshot().bytes[geometry] == idleGeometry + chartBytes &&
+               renderer.geometryActivity().reliefUploads == uploads,
+               "The ENC must reclaim the terrain index buffer and retain its coverage without upload churn");
+    }
+    pressure.reset();
+    expect(renderer.reliefUploadMayRetry(), "Restored GPU headroom did not wake the stationary terrain retry");
+    const auto restored = snapshot(renderer, view);
+    expect(pixel(restored, width / 2, height / 2) == areaColor &&
+           renderer.presentedTerrainTile(terrain->id, terrain.get()) &&
+           renderer.geometryActivity().reliefUploads == uploads + 1,
+           "Restored terrain must keep the higher-priority ENC coverage visible");
+}
+
+void testChartAdmissionAfterSharedGpuRelease(SDL_Window* window) {
+    using namespace chart;
+    const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.gpuBytes = 64U << 20});
+    Renderer renderer(window, {.samples = 1, .resources = resources});
+    auto official = testChart();
+    official.tiles.resize(1);
+    official.tiles.front().layer = ChartLayer::coverage;
+    official.tiles.front().vertices.resize(150'000);
+    constexpr View view{{}, 1};
+    renderer.addChart(official);
+    snapshot(renderer, view);
+    snapshot(renderer, view);
+    const auto usage = resources->snapshot();
+    expect(usage.budget.gpuBytes > usage.gpuBytes + 1024, "No free GPU memory for the shared reservation");
+    auto other = resources->tryReserve(ResourceKind::gpuOther, usage.budget.gpuBytes - usage.gpuBytes - 1024,
+                                      Priority::criticalOverlay);
+    expect(other.has_value(), "The fixture could not hold the available shared GPU memory");
+    const std::array<const Chart*, 1> active{&official};
+    renderer.setActiveCharts(active);
+    const auto limited = snapshot(renderer, view);
+    expect(renderer.visibilityReport().resourceLimitedTiles == 1 && renderer.chartGeometryUploadPending() &&
+           !renderer.chartGeometryUploadMayRetry() && pixel(limited, width / 2, height / 2) != areaColor,
+           "The stationary ENC must wait for shared memory without repeatedly attempting admission");
+
+    other.reset();
+    expect(renderer.chartGeometryUploadMayRetry(),
+           "Shared GPU memory released on another canvas did not wake the stationary ENC retry");
+    const auto recovered = snapshot(renderer, view);
+    expect(renderer.visibilityReport().resourceLimitedTiles == 0 && !renderer.chartGeometryUploadPending() &&
+           pixel(recovered, width / 2, height / 2) == areaColor,
+           "Released shared GPU memory must admit the ENC at the unchanged camera");
 }
 
 void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
     renderer.addChart(chart);
     const std::array active{&chart};
     renderer.setActiveCharts(active);
-    // Partial DEM coverage puts a symbol in the uncovered area and an isolated
-    // buoy on the shaded surface, so either half of the compositing path is tested.
-    renderer.setRelief({surface({-155, -2400, 155, 2400}, 10)});
-    const auto flat = snapshot(renderer, {{0, 0}, 2, 0, 60});
+    const auto terrain = uniformHeightTile(10, chart::TerrainSurface::land);
+    renderer.setTerrainTiles({terrain});
+    const auto flat = snapshot(renderer, {{0, 0}, 1, 0, 60});
     for (const auto color : {labelColor, soundingColor, otherSymbolColor, firstBuoyColor, secondBuoyColor,
                              separateBuoyColor}) {
         expect(hasColor(flat, color), "The normal chart should render all fixture symbols at 60 degrees");
@@ -743,8 +662,8 @@ void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
 
     for (const double rotation : {0.0, 90.0}) {
         const auto close = snapshot(renderer, {{0, 0}, 2, rotation, 80});
-        expect(hasColor(close, reliefAreaColor) && !hasColor(close, areaColor),
-               "A muted chart area should fill gaps in the relief");
+        expect(renderer.presentedTerrainTile(terrain->id, terrain.get()),
+               "The close chart symbols must be shown with resident terrain");
         expect(hasColor(close, labelColor), "A geographical label should remain visible at close range");
         expect(!hasColor(close, soundingColor) && !hasColor(close, otherSymbolColor),
                "Soundings and unselected symbols should stay hidden at close range");
@@ -753,254 +672,12 @@ void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
                "Overlapping buoy footprints should produce exactly one marker at close range");
     }
 
-    renderer.setRelief({});
+    renderer.setTerrainTiles({});
     const auto noDem = snapshot(renderer, {{0, 0}, 2, 0, 80});
-    expect(hasColor(noDem, reliefAreaColor) && hasColor(noDem, labelColor) &&
-           !hasColor(noDem, soundingColor) && !hasColor(noDem, otherSymbolColor),
+    expect(hasColor(noDem, areaColor), "Nautical fills must retain their chart colors while terrain is unavailable");
+    expect(hasColor(noDem, labelColor) && !hasColor(noDem, soundingColor) && !hasColor(noDem, otherSymbolColor),
            "Steep relief decluttering should also apply while the DEM is unavailable");
     renderer.removeChart(chart);
-}
-
-thread_local std::optional<std::size_t> allocationsBeforeFailure;
-
-struct FailAllocation {
-    explicit FailAllocation(std::size_t after) { allocationsBeforeFailure = after; }
-    ~FailAllocation() { allocationsBeforeFailure.reset(); }
-};
-
-void testReliefReplacementAllocationFailure(chart::Renderer& renderer, const chart::ResourceManager& resources) {
-    using namespace chart;
-    const View view{{0, 0}, 1, 0, 70};
-    constexpr Point centre{width / 2, height / 2};
-    constexpr Point previousProbe{width / 2 + 125, height / 2};
-    constexpr Point replacementProbe{width / 2 - 125, height / 2};
-    const auto kept = surface({-40, -80, 40, 80}, 0, ReliefMaterial::land);
-    const auto previous = surface({100, -80, 150, 80}, 0, ReliefMaterial::land);
-    const auto replacement = surface({-150, -80, -100, 80}, 0, ReliefMaterial::land);
-    renderer.setRelief({kept, previous});
-    snapshot(renderer, view);
-    expect(renderer.pick(centre).terrain && renderer.pick(previousProbe).terrain,
-           "The original terrain must be resident and presented");
-    const auto uploads = renderer.geometryActivity().reliefUploads;
-    for (std::size_t allocation = 0; allocation < 16; ++allocation) {
-        std::vector<std::shared_ptr<const ReliefMesh>> next{kept, replacement};
-        expect(renderer.draw(view), "A frame must submit before replacing its terrain");
-        const auto gpuBytes = resources.snapshot().gpuBytes;
-        try {
-            const FailAllocation fault(allocation);
-            renderer.setRelief(std::move(next));
-        } catch (const std::bad_alloc&) {
-            expect(resources.snapshot().gpuBytes == gpuBytes,
-                   "A failed replacement released GPU resources belonging to the current terrain");
-            snapshot(renderer, view);
-            expect(renderer.pick(centre).terrain && renderer.pick(previousProbe).terrain &&
-                       !renderer.pick(replacementProbe).terrain && renderer.geometryActivity().reliefUploads == uploads,
-                   "A failed replacement must leave both original meshes visible and resident");
-            continue;
-        }
-        expect(allocation > 0, "The fixture must fail at least one replacement allocation");
-        snapshot(renderer, view);
-        expect(renderer.pick(centre).terrain && !renderer.pick(previousProbe).terrain &&
-                   renderer.pick(replacementProbe).terrain && renderer.geometryActivity().reliefUploads == uploads + 1,
-               "A successful retry must upload only newly admitted geometry");
-        renderer.setRelief({});
-        return;
-    }
-    throw std::runtime_error("The fixture could not reach a successful terrain replacement");
-}
-
-double surfaceRow(const chart::Raster& image, int x) {
-    const auto background = pixel(image, x, 0);
-    int count = 0, total = 0;
-    for (int y = 1; y < static_cast<int>(image.height); ++y) {
-        if (pixel(image, x, y) != background) {
-            ++count;
-            total += y;
-        }
-    }
-    expect(count > 0, "A relief elevation test surface was not visible");
-    return static_cast<double>(total) / count;
-}
-
-void testExaggeration(chart::Renderer& renderer) {
-    renderer.setRelief({surface({-160, -80, -100, 80}, 20), surface({-30, -80, 30, 80}, 0),
-                        surface({100, -80, 160, 80}, -5)});
-    const auto image = snapshot(renderer, {{0, 0}, 2, 0, 80});
-    const double seaLevel = surfaceRow(image, width / 2);
-    const double landRise = seaLevel - surfaceRow(image, width / 2 - 65);
-    const double seabedDrop = surfaceRow(image, width / 2 + 65) - seaLevel;
-    // At 2 m/px these shallow offsets measure about 20 px and 30 px
-    // before the renderer tapers the displacement toward its screen limit.
-    expect(landRise >= 18.5 && landRise <= 21, "Land projection should reflect the twofold elevation scale");
-    expect(seabedDrop >= 28.3 && seabedDrop <= 31,
-           "Shallow seabed projection should reflect the twelvefold depth scale");
-}
-
-// A deep tile retains visible lighting after the vertex shader has compressed
-// its elevation displacement. Replacing its dense geometry with two triangles
-// isolates the dense-normal sampling from the geometry reduction policy.
-void testOffshoreLighting(chart::Renderer& renderer) {
-    constexpr std::uint32_t n = 32, width = n + 3;
-    constexpr double step = 100, half = n * step / 2;
-    auto dense = std::make_shared<chart::ReliefMesh>();
-    dense->bounds = {-half, -half, half, half};
-    dense->minimumElevation = -5200;
-    dense->maximumElevation = -4800;
-    const auto heightAt = [](int x, int y) {
-        return static_cast<float>(-5000 + 95 * std::sin(0.43 * x) + 75 * std::cos(0.53 * y));
-    };
-    for (int y = 0; y <= static_cast<int>(n); ++y) {
-        for (int x = 0; x <= static_cast<int>(n); ++x) {
-            const double nx = (heightAt(x - 1, y) - heightAt(x + 1, y)) / (2 * step);
-            const double ny = (heightAt(x, y + 1) - heightAt(x, y - 1)) / (2 * step);
-            const auto length = std::hypot(nx, ny, 1.0);
-            dense->vertices.push_back({static_cast<float>(x * step - half), static_cast<float>(half - y * step),
-                heightAt(x, y), static_cast<float>(nx / length), static_cast<float>(ny / length),
-                static_cast<float>(1.0 / length), chart::ReliefMaterial::inferred, heightAt(x, y)});
-        }
-    }
-    for (std::uint32_t y = 0; y < n; ++y) {
-        for (std::uint32_t x = 0; x < n; ++x) {
-            const auto a = y * (n + 1) + x, b = a + 1, c = a + n + 1, d = c + 1;
-            dense->indices.insert(dense->indices.end(), {a, c, b, b, c, d});
-        }
-    }
-    auto simplified = std::make_shared<chart::ReliefMesh>();
-    simplified->bounds = dense->bounds;
-    simplified->minimumElevation = dense->minimumElevation;
-    simplified->maximumElevation = dense->maximumElevation;
-    for (const auto i : {0U, n, n * (n + 1), n * (n + 1) + n}) {
-        simplified->vertices.push_back(dense->vertices[i]);
-    }
-    simplified->indices = {0, 2, 1, 1, 2, 3};
-    simplified->offshoreGrid.width = width;
-    for (int y = -1; y <= static_cast<int>(n) + 1; ++y) {
-        for (int x = -1; x <= static_cast<int>(n) + 1; ++x) {
-            simplified->offshoreGrid.elevations.push_back(heightAt(x, y));
-        }
-    }
-    for (const double rotation : {0.0, 37.0}) {
-        const chart::View view{{0, 0}, 8, rotation, 70};
-        renderer.setRelief({dense});
-        const auto reference = snapshot(renderer, view);
-        renderer.setRelief({simplified});
-        const auto result = snapshot(renderer, view);
-        const auto background = pixel(reference, 0, 0);
-        unsigned compared = 0, low = 255, high = 0;
-        for (unsigned y = 0; y < reference.height; ++y) {
-            for (unsigned x = 0; x < reference.width; ++x) {
-                if (pixel(reference, x, y) == background || pixel(result, x, y) == background) continue;
-                const auto start = 4 * (y * reference.width + x);
-                low = std::min<unsigned>(low, reference.rgba[start]);
-                high = std::max<unsigned>(high, reference.rgba[start]);
-                for (int c = 0; c < 3; ++c) {
-                    expect(std::abs(int(result.rgba[start + c]) - int(reference.rgba[start + c])) <= 2,
-                           "Offshore normal texture changed dense relief lighting");
-                }
-                ++compared;
-            }
-        }
-        expect(compared > 4000 && high > low + 20, "Offshore lighting fixture must cover a shaded surface");
-    }
-    renderer.setRelief({});
-}
-
-void testResidentOffshorePipeline() {
-    using namespace chart;
-    constexpr std::size_t pixels = width * height;
-    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
-        SDL_CreateWindow("Offshore multisampling test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-                         width, height, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE), SDL_DestroyWindow);
-    if (!window) throw std::runtime_error(SDL_GetError());
-    const auto resources = std::make_shared<ResourceManager>();
-    Renderer renderer(window.get(), {.samples = 4, .resources = resources});
-    auto mesh = surface({-3000, -3000, 3000, 3000}, -3500);
-    mesh->offshoreGrid.width = 5;
-    mesh->offshoreGrid.elevations.assign(25, -3500);
-    renderer.setRelief({mesh});
-    const View view{{0, 0}, 8, 0, 70};
-    for (int frame = 0; frame < 3; ++frame) snapshot(renderer, view);
-    const auto before = resources->snapshot();
-    constexpr auto attachments = static_cast<std::size_t>(ResourceKind::gpuOther);
-    // Some devices cannot create multisampled relief in the first place.
-    if (before.bytes[attachments] < pixels * 16) return;
-    // Growing the drawable under pressure leaves the old attachment budget
-    // available. That admits single-sample depth and readback at the new size.
-    auto pressure = resources->tryReserve(ResourceKind::gpuOther,
-        before.budget.gpuBytes - before.gpuBytes - (128U << 10));
-    expect(pressure.has_value(), "Could not set up multisample attachment pressure");
-    const auto uploads = renderer.geometryActivity().reliefUploads;
-    SDL_SetWindowSize(window.get(), 1120, 700);
-    SDL_PumpEvents();
-    renderer.resize();
-    const auto result = snapshot(renderer, view);
-    const auto singleSampleAttachments = resources->snapshot().bytes[attachments] - pressure->bytes();
-    expect(result.width > width && result.height > height &&
-               singleSampleAttachments > 0 && singleSampleAttachments < before.bytes[attachments] &&
-               renderer.geometryActivity().reliefUploads == uploads &&
-               pixel(result, result.width / 2, result.height * 3 / 4) != pixel(result, 0, 0),
-           "Resident offshore terrain must still draw after the single-sample fallback");
-}
-
-void testChartedMaterials(chart::Renderer& renderer) {
-    renderer.setRelief({surface({-220, -80, -100, 80}, 0, chart::ReliefMaterial::land),
-                        surface({-50, -80, 50, 80}, 0),
-                        surface({100, -80, 220, 80}, 2, chart::ReliefMaterial::water)});
-    const auto image = snapshot(renderer, {{0, 0}, 2, 0, 80});
-    const auto dry = pixel(image, width / 2 - 80, height / 2);
-    const auto seaLevel = pixel(image, width / 2, height / 2);
-    const auto drying = pixel(image, width / 2 + 80, height / 2);
-    expect((dry & 0xffU) > ((dry >> 16) & 0xffU) && dry != seaLevel,
-           "Charted dry land at zero elevation should keep the land color");
-    expect(drying == seaLevel && drying != pixel(image, 0, 0),
-           "A charted drying area above zero should keep the shallow seabed color");
-}
-
-void testInferredCoastlineAfterNormalization(chart::Renderer& renderer) {
-    // The target frame puts the whole rectangle above zero. In the source
-    // frame both triangles cross zero through the middle of the rectangle.
-    auto translated = surface({-200, -160, 200, 160}, 8);
-    for (auto& vertex : translated->vertices) vertex.classificationElevation = vertex.x * 0.05F;
-    renderer.setRelief({translated});
-    const auto image = snapshot(renderer, {{0, 0}, 2, 0, 80});
-    const auto center = static_cast<int>(surfaceRow(image, width / 2));
-    for (int row : {center - 4, center + 4}) {
-        const auto water = pixel(image, width / 2 - 40, row);
-        const auto land = pixel(image, width / 2 + 40, row);
-        expect(water != pixel(image, 0, 0) && land != pixel(image, 0, 0) && water != land &&
-               ((water >> 16) & 0xffU) > (water & 0xffU) && (land & 0xffU) > ((land >> 16) & 0xffU),
-               "An inferred coastline must cross triangle interiors in the source elevation frame");
-    }
-}
-
-void testSteepShoreline(chart::Renderer& renderer) {
-    const chart::Bounds bounds{-280, -180, 280, 180};
-    const chart::View standardView{{0, 0}, 2, 0, 60};
-    const chart::View steepView{{0, 0}, 2, 0, 80};
-    for (const bool withDem : {false, true}) {
-        if (withDem) renderer.setRelief({surface(bounds, 0)});
-        else renderer.setRelief({});
-        const auto standard = snapshot(renderer, standardView);
-        const auto unmarked = snapshot(renderer, steepView);
-
-        auto mesh = withDem ? surface(bounds, 0) : std::make_shared<chart::ReliefMesh>();
-        mesh->bounds = bounds;
-        mesh->shorelines = {{-180, 55, 0, 0, 0, 1}, {180, 55, 0, 0, 0, 1}};
-        renderer.setRelief({mesh});
-        expect(snapshot(renderer, standardView).rgba == standard.rgba,
-               "The steep shoreline pass should leave the standard chart unchanged");
-
-        const auto marked = snapshot(renderer, steepView);
-        // At 2 m/px with 80-degree tilt, the encoded zero-height shoreline
-        // projects near row 195 independently of any relief exaggeration.
-        int coastPixels = 0;
-        for (int y = 190; y < 201; ++y) {
-            for (int x = 240; x < 400; ++x) {
-                coastPixels += pixel(marked, x, y) != pixel(unmarked, x, y);
-            }
-        }
-        expect(coastPixels > 30, "The original shoreline should remain visible at water level in steep relief");
-    }
 }
 
 chart::SymbolAtlas paletteAtlas(std::uint32_t token, std::uint32_t tokenColor, std::uint32_t background) {
@@ -1051,7 +728,7 @@ void testWorldOverview(chart::Renderer& renderer) {
     constexpr auto coverage = chart::color(65, 165, 210);
     constexpr std::array<std::uint8_t, 4> rasterPixel{220, 85, 105, 255};
     constexpr auto rasterInk = chart::color(rasterPixel[0], rasterPixel[1], rasterPixel[2]);
-    renderer.setRelief({});
+    renderer.setTerrainTiles({});
     renderer.setAtlas(paletteAtlas(0, background, background));
 
     // An offshore NOAA overview cell, approximately the width of a region.
@@ -1139,12 +816,17 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture,
     const std::array<const Chart*, 1> active{&fixture};
     renderer.addChart(fixture);
     renderer.setActiveCharts(active);
-    renderer.setRelief({surface({-900, -900, 900, 900}, 18)});
+    const auto terrain = uniformHeightTile(18, TerrainSurface::land);
+    renderer.setTerrainTiles({terrain});
     const View view{{0, 0}, 2, 37, 72};
     const Point size{width, height};
     const ChartCoordinates coordinates(view, size, size);
+    // Complete both frame slots so the terrain upload cannot free staging
+    // memory during the overlay pressure check.
+    snapshot(renderer, view);
     snapshot(renderer, view);
     const auto before = snapshot(renderer, view);
+    expect(renderer.presentedTerrainTile(terrain->id, terrain.get()), "The overlay fixture did not present terrain");
     const auto baseline = renderer.geometryActivity();
     constexpr auto cyan = color(9, 233, 215);
     constexpr auto purple = color(179, 34, 120);
@@ -1265,7 +947,7 @@ void testDynamicOverlays(chart::Renderer& renderer, const chart::Chart& fixture,
     expect(snapshot(renderer, view).rgba == before.rgba, "Removing overlays must restore the original frame");
     renderer.setActiveCharts({});
     renderer.removeChart(fixture);
-    renderer.setRelief({});
+    renderer.setTerrainTiles({});
 }
 
 void testMultipartHighlightAtDateline(chart::Renderer& renderer) {
@@ -2365,97 +2047,6 @@ void testVectorAdmissionAfterRasterPan(chart::Renderer& renderer, const chart::R
     renderer.removeChart(*raster);
 }
 
-void testReliefAdmissionAfterPan(chart::Renderer& renderer, const chart::ResourceManager& resources) {
-    using namespace chart;
-    const View center{{0, 0}, 1, 0, 70};
-    const View near{{-1000, 0}, 1, 0, 70};
-    const View far{{2200, 0}, 1, 0, 70};
-    const auto tile = [](View view) {
-        return surface({view.center.x - 60, -60, view.center.x + 60, 60}, 0, ReliefMaterial::land);
-    };
-    constexpr Point probe{width / 2, height / 2};
-    renderer.setRelief({tile(near), tile(far), tile(center)});
-    snapshot(renderer, far);
-    snapshot(renderer, near);
-    expect(renderer.pick(probe).terrain.has_value(), "Fixture relief did not paint");
-    const auto uploads = renderer.geometryActivity().reliefUploads;
-    const auto account = resources.snapshot();
-    auto pressure = resources.tryReserve(ResourceKind::gpuOther, account.budget.gpuBytes - account.gpuBytes,
-                                         Priority::criticalOverlay);
-    expect(pressure.has_value(), "Fixture did not fill the GPU memory budget");
-
-    snapshot(renderer, center);
-    expect(renderer.pick(probe).terrain.has_value() && renderer.visibilityReport().resourceLimitedRelief == 0 &&
-           renderer.geometryActivity().reliefUploads == uploads + 1,
-           "Offscreen GPU terrain blocked a visible relief tile");
-    pressure.reset();
-    snapshot(renderer, near);
-    expect(renderer.geometryActivity().reliefUploads == uploads + 1,
-           "Terrain admission should prefer evicting the farther offscreen tile");
-    snapshot(renderer, far);
-    expect(renderer.geometryActivity().reliefUploads == uploads + 2,
-           "Evicted GPU terrain should be uploaded on return");
-    renderer.setRelief({});
-
-    snapshot(renderer, center);
-    snapshot(renderer, center);
-    const auto idle = resources.snapshot();
-    pressure = resources.tryReserve(ResourceKind::gpuOther, idle.budget.gpuBytes - idle.gpuBytes,
-                                    Priority::criticalOverlay);
-    expect(pressure.has_value(), "Fixture did not exhaust GPU memory at the stationary view");
-    renderer.setRelief({tile(center)});
-    snapshot(renderer, center);
-    expect(renderer.visibilityReport().resourceLimitedRelief == 1 && !renderer.pick(probe).terrain.has_value(),
-           "Fixture terrain must be denied under GPU pressure");
-    auto cpu = resources.tryReserve(ResourceKind::decodedChart, 4096);
-    expect(cpu.has_value(), "Fixture could not obtain unrelated CPU memory");
-    cpu.reset();
-    expect(!renderer.reliefUploadMayRetry(), "Relief must wait if GPU memory headroom is unchanged");
-    pressure.reset();
-    expect(renderer.reliefUploadMayRetry(), "Released GPU memory must allow a stationary relief retry");
-    snapshot(renderer, center);
-    expect(renderer.visibilityReport().resourceLimitedRelief == 0 && renderer.pick(probe).terrain.has_value() &&
-           !renderer.reliefUploadMayRetry(), "The stationary relief retry did not complete");
-    renderer.setRelief({});
-}
-
-void testReliefRetryAfterChartRetirement(chart::Renderer& renderer, const chart::ResourceManager& resources) {
-    using namespace chart;
-    const View view{{0, 0}, 1, 0, 70};
-    constexpr Point probe{width / 2, height / 2};
-    constexpr auto geometry = static_cast<std::size_t>(ResourceKind::gpuGeometry);
-    snapshot(renderer, view);
-    snapshot(renderer, view);
-    const auto idle = resources.snapshot().bytes[geometry];
-
-    auto chart = testChart();
-    // Give the retiring chart its own page without adding fragment work.
-    chart.tiles.resize(1);
-    chart.tiles.front().vertices.resize(150'000);
-    renderer.addChart(chart);
-    const std::array<const Chart*, 1> active{&chart};
-    renderer.setActiveCharts(active);
-    snapshot(renderer, view);
-    const auto occupied = resources.snapshot();
-    expect(occupied.bytes[geometry] > idle, "Fixture did not allocate a GPU chart geometry page");
-    const auto pressure = resources.tryReserve(ResourceKind::gpuOther, occupied.budget.gpuBytes - occupied.gpuBytes,
-                                               Priority::criticalOverlay);
-    expect(pressure.has_value(), "Fixture did not exhaust GPU memory with the chart page resident");
-
-    renderer.removeChart(chart);
-    renderer.setRelief({surface({-60, -60, 60, 60}, 0, ReliefMaterial::land)});
-    snapshot(renderer, view);
-    expect(renderer.visibilityReport().resourceLimitedRelief == 1 && !renderer.pick(probe).terrain.has_value() &&
-           resources.snapshot().bytes[geometry] == occupied.bytes[geometry],
-           "The retired chart page must block the first relief draw");
-    expect(renderer.reliefUploadMayRetry() && resources.snapshot().bytes[geometry] == idle,
-           "A completed retired chart page should free memory for the idle relief retry");
-    snapshot(renderer, view);
-    expect(renderer.visibilityReport().resourceLimitedRelief == 0 && renderer.pick(probe).terrain.has_value(),
-           "Released chart geometry memory did not restore stationary relief");
-    renderer.setRelief({});
-}
-
 void testCriticalRasterAdmission(chart::Renderer& renderer, const chart::ResourceManager& resources) {
     using namespace chart;
     const View view{{0, 0}, 2, 0, 0};
@@ -2590,19 +2181,832 @@ void testPresentedOverlayAvailability(chart::Renderer& renderer,
     for (int i = 0; i < 3; ++i) snapshot(renderer, view);
 }
 
-} // namespace
-
-// GNU-compatible linker wrappers for scalar operator new in the test binary.
-extern "C" void* __real__Znwm(std::size_t size);
-extern "C" void* __wrap__Znwm(std::size_t size) {
-    if (allocationsBeforeFailure && *allocationsBeforeFailure == 0) {
-        allocationsBeforeFailure.reset();
-        throw std::bad_alloc{};
+std::shared_ptr<chart::HeightTile> syntheticHeightTile(chart::TerrainTileId id) {
+    auto tile = std::make_shared<chart::HeightTile>();
+    tile->id = id;
+    for (int y = -tile->halo; y <= tile->intervals + tile->halo; ++y) {
+        for (int x = -tile->halo; x <= tile->intervals + tile->halo; ++x) {
+            const auto position = chart::terrainTileSample(id, x, y);
+            const double phase = 2 * std::numbers::pi * position.x / chart::worldWidth;
+            const double north = 2 * std::numbers::pi * position.y / chart::worldWidth;
+            const auto index = tile->sampleIndex(x, y);
+            tile->elevations[index] = static_cast<std::int16_t>(-9000 + std::lround(8000 * std::sin(phase + north)));
+            tile->classification[index] = chart::TerrainSurface::water;
+        }
     }
-    if (allocationsBeforeFailure) --*allocationsBeforeFailure;
-    return __real__Znwm(size);
+    return tile;
 }
 
+chart::Raster settledTerrain(chart::Renderer& renderer, chart::View view) {
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        auto image = snapshot(renderer, view);
+        if (!renderer.visibilityReport().terrainTransitionPending) return image;
+        SDL_Delay(16);
+    }
+    throw std::runtime_error("Resident terrain did not finish its CDLOD admission transition");
+}
+
+void testGpuHeightTiles(SDL_Window* window) {
+    using namespace chart;
+    const auto resources = std::make_shared<ResourceManager>();
+    Renderer renderer(window, {.samples = 1, .resources = resources});
+    View view{{worldWidth / 2, worldWidth / 8}, worldWidth / width / 12, 11, 68};
+    view.relief.mode = ReliefPresentation::nautical3d;
+    auto standard = view;
+    standard.relief.mode = ReliefPresentation::standard;
+    const auto flat = snapshot(renderer, standard);
+    const auto root = syntheticHeightTile({});
+    renderer.setTerrainTiles({root});
+    const auto draft = snapshot(renderer, view);
+    const auto initialDraws = renderer.visibilityReport().visibleDraftRelief;
+    expect(initialDraws >= 2 && draft.rgba != flat.rgba, "Root terrain must span both copies of the antimeridian");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+
+    const auto missing = syntheticHeightTile({1, 1, 0});
+    missing->elevations[missing->sampleIndex(10, 10)] = HeightTile::noData;
+    renderer.setTerrainTiles({root, missing});
+    expect(snapshot(renderer, view).rgba == draft.rgba && renderer.geometryActivity().reliefUploads == uploads,
+           "A child with missing height data must keep the parent visible");
+
+    const auto child = syntheticHeightTile({1, 1, 0});
+    renderer.setTerrainTiles({root, child});
+    const auto usage = resources->snapshot();
+    auto pressure = resources->tryReserve(ResourceKind::gpuOther, usage.budget.gpuBytes - usage.gpuBytes - 1024);
+    expect(pressure.has_value(), "Could not reserve GPU memory for terrain pressure test");
+    expect(snapshot(renderer, view).rgba == draft.rgba && renderer.visibilityReport().resourceLimitedRelief > 0,
+           "A denied child upload must leave its resident parent in the presented frame");
+    pressure.reset();
+    expect(renderer.reliefUploadMayRetry(), "Released GPU memory must allow the visible refinement to retry");
+    const auto refined = settledTerrain(renderer, view);
+    expect(renderer.geometryActivity().reliefUploads == uploads + 1 && refined.rgba != draft.rgba,
+           "A GPU-resident child must improve the independently drawn parent quadrant");
+    // A narrow center band straddles the seam between the refined tile and
+    // its coarse neighbor across the antimeridian. The terrain must cover it.
+    for (unsigned y = height / 2 - 24; y < height / 2 + 24; ++y) {
+        for (unsigned x = width / 2 - 8; x < width / 2 + 8; ++x) {
+            expect(pixel(refined, x, y) != pixel(flat, x, y), "Mixed LOD exposed a gap at the antimeridian");
+        }
+    }
+    for (int pixels : {-12, -6, 0, 6, 12}) {
+        auto moved = view;
+        moved.center.x = std::remainder(view.center.x + pixels * view.metersPerPixel, worldWidth);
+        const auto wrapped = snapshot(renderer, moved);
+        for (int x = width / 2 - 16; x < width / 2 + 16; ++x) {
+            expect(pixel(wrapped, x, height / 2) != pixel(flat, x, height / 2),
+                   "Panning across the antimeridian must preserve terrain coverage");
+        }
+    }
+    expect(renderer.geometryActivity().reliefUploads == uploads + 1, "Panning must reuse resident height tiles");
+
+    auto shaded = view;
+    shaded.tilt = 0;
+    shaded.relief.mode = ReliefPresentation::shaded;
+    shaded.relief.depthExaggeration = 50;
+    shaded.relief.lightAzimuth = 225;
+    auto unshaded = shaded;
+    unshaded.relief.mode = ReliefPresentation::standard;
+    expect(snapshot(renderer, shaded).rgba != snapshot(renderer, unshaded).rgba,
+           "Overhead shaded relief must modify the nautical background");
+    expect(snapshot(renderer, view).rgba == refined.rgba && renderer.geometryActivity().reliefUploads == uploads + 1,
+           "Switching mode or tilt must preserve resident height tiles");
+
+    std::vector<std::shared_ptr<const HeightTile>> narrow;
+    TerrainTileId tile{6, 4, 28};
+    auto finest = syntheticHeightTile(tile);
+    for (int y = 4; y < finest->intervals - 4; ++y) {
+        for (int x = 4; x < finest->intervals - 4; ++x) {
+            finest->elevations[finest->sampleIndex(x, y)] = 600;
+            finest->classification[finest->sampleIndex(x, y)] = TerrainSurface::land;
+        }
+    }
+    narrow.push_back(finest);
+    while (tile.zoom > 1) {
+        tile = {tile.zoom - 1, tile.x / 2, tile.y / 2};
+        narrow.push_back(syntheticHeightTile(tile));
+    }
+    narrow.push_back(root);
+    renderer.setTerrainTiles(std::move(narrow));
+    view.center = terrainTileBounds(finest->id).center();
+    view.metersPerPixel = 120;
+    const auto image = settledTerrain(renderer, view);
+    const auto index = (static_cast<std::size_t>(height / 2) * image.width + width / 2) * 4;
+    expect(image.rgba[index] > image.rgba[index + 2], "Offscreen fallback edges must not hold back fine visible terrain");
+
+    auto coast = std::make_shared<HeightTile>();
+    for (int y = -coast->halo; y <= coast->intervals + coast->halo; ++y) {
+        for (int x = -coast->halo; x <= coast->intervals + coast->halo; ++x) {
+            const bool land = x > coast->intervals / 2;
+            const auto sample = coast->sampleIndex(x, y);
+            coast->elevations[sample] = land ? 100 : -300;
+            coast->classification[sample] = land ? TerrainSurface::land : TerrainSurface::water;
+        }
+    }
+    const double spacing = worldWidth / HeightTile::intervals;
+    view.center = {spacing / 2, 0};
+    view.metersPerPixel = spacing / width;
+    view.tilt = 0;
+    view.rotation = 0;
+    const auto landAt = [](const Raster& raster, int x) {
+        const auto i = (static_cast<std::size_t>(height / 2) * raster.width + x) * 4;
+        return raster.rgba[i] > raster.rgba[i + 2];
+    };
+    renderer.setTerrainTiles({coast});
+    const auto shoreline = settledTerrain(renderer, view);
+    expect(!landAt(shoreline, width * 3 / 5) && landAt(shoreline, width * 9 / 10),
+           "Coarse shorelines must cross the grid at the interpolated zero elevation");
+
+    auto explicitMaterials = std::make_shared<HeightTile>(*coast);
+    for (std::size_t i = 0; i < explicitMaterials->classification.size(); ++i) {
+        explicitMaterials->elevations[i] *= -1;
+        if (explicitMaterials->classification[i] == TerrainSurface::water) {
+            explicitMaterials->classification[i] = TerrainSurface::drying;
+        }
+    }
+    renderer.setTerrainTiles({explicitMaterials});
+    const auto chartedShoreline = settledTerrain(renderer, view);
+    expect(!landAt(chartedShoreline, width * 3 / 5) && landAt(chartedShoreline, width * 9 / 10),
+           "Explicit drying and land material must take precedence over the sign of height");
+}
+
+void testCompressedTerrainNormals(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    View view{{}, 15'000, 0, 65};
+    view.relief.mode = ReliefPresentation::nautical3d;
+    view.relief.landExaggeration = 50;
+    view.relief.lightAzimuth = 90;
+    view.relief.lightElevation = 35;
+
+    constexpr std::int16_t summit = 20'000;
+    const auto plateau = uniformHeightTile(summit, TerrainSurface::land);
+    auto slope = std::make_shared<HeightTile>(*plateau);
+    for (int y = -HeightTile::halo; y <= HeightTile::intervals + HeightTile::halo; ++y) {
+        for (int x = -HeightTile::halo; x <= HeightTile::intervals + HeightTile::halo; ++x) {
+            const auto raw = summit + (x - HeightTile::intervals / 2) * 4'000;
+            slope->elevations[HeightTile::sampleIndex(x, y)] = std::clamp(raw, 10'000, 30'000);
+        }
+    }
+
+    // The visible profile is almost flat because both fields are deep into
+    // the height compressor. Raw heights still contain a steep east slope.
+    const Point size{width, height};
+    const auto sample = ChartCoordinates(view, size, size).screenAtRelief(view.center, summit);
+    renderer.setTerrainTiles({plateau});
+    const auto flat = settledTerrain(renderer, view);
+    renderer.setTerrainTiles({slope});
+    const auto compressed = settledTerrain(renderer, view);
+    for (int y = 4; y < 12; ++y) {
+        const auto i = (static_cast<std::size_t>(sample.y + y) * flat.width +
+                        static_cast<std::size_t>(sample.x)) * 4;
+        expect(flat.rgba[i] > flat.rgba[i + 2], "The compressed land fixture was not visible");
+        for (int channel = 0; channel < 3; ++channel) {
+            expect(std::abs(flat.rgba[i + channel] - compressed.rgba[i + channel]) <= 3,
+                   "Terrain lighting still sees the raw slope suppressed by nonlinear displacement");
+        }
+    }
+}
+
+void testTerrainDistanceMorph(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    const auto root = std::make_shared<HeightTile>();
+    root->elevations.fill(-100);
+    root->classification.fill(TerrainSurface::water);
+    auto child = std::make_shared<HeightTile>(*root);
+    child->id = {1, 1, 0};
+    for (int y = 12; y <= 20; ++y) {
+        for (int x = 12; x <= 20; ++x) {
+            const auto i = child->sampleIndex(x, y);
+            child->elevations[i] = 300;
+            child->classification[i] = TerrainSurface::land;
+        }
+    }
+
+    View view{terrainTileBounds(child->id).center(), worldWidth / width / 4, 0, 0};
+    view.relief.mode = ReliefPresentation::nautical3d;
+    view.relief.shadeStrength = 0;
+    const auto setDistance = [&](double fraction) {
+        const auto band = terrainLodEnd(child->id.zoom);
+        view.relief.lodErrorPixels = static_cast<float>(band * fraction /
+            (terrainLodRangeScale * HeightTile::intervals * view.metersPerPixel));
+    };
+    const auto landPixels = [](const Raster& image) {
+        std::size_t total{};
+        for (std::size_t i = 0; i < image.rgba.size(); i += 4) total += image.rgba[i] > image.rgba[i + 2];
+        return total;
+    };
+    setDistance(0.70);
+    renderer.setTerrainTiles({root});
+    const auto parent = snapshot(renderer, view);
+    renderer.setTerrainTiles({root, child});
+    const auto incoming = snapshot(renderer, view);
+    expect(renderer.visibilityReport().terrainTransitionPending &&
+           !renderer.presentedTerrainTile(child->id, child.get()) && landPixels(incoming) == landPixels(parent),
+           "A newly resident child must start from its actual parent's terrain");
+
+    const auto near = settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(child->id, child.get()), "Finished terrain must report its presented identity");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+    const auto detailTriangles = renderer.visibilityReport().submittedTerrainTriangles;
+
+    setDistance(0.90);
+    const auto middle = snapshot(renderer, view);
+    expect(renderer.visibilityReport().submittedTerrainTriangles == detailTriangles,
+           "A partially morphed draw must retain all fine-grid triangles");
+    setDistance(1.05);
+    const auto far = snapshot(renderer, view);
+    expect(!renderer.presentedTerrainTile(child->id, child.get()),
+           "A child fully morphed to its parent cannot replace an independent terrain source");
+    expect(detailTriangles > 0 && renderer.visibilityReport().submittedTerrainTriangles * 4 == detailTriangles,
+           "A fully morphed draw must submit only the nondegenerate parent triangles");
+    const auto nearLand = landPixels(near);
+    const auto middleLand = landPixels(middle);
+    const auto farLand = landPixels(far);
+    const auto parentLand = landPixels(parent);
+    if (!(nearLand > middleLand && middleLand > farLand && farLand == parentLand)) {
+        std::cerr << "CDLOD land pixels: " << nearLand << " near, " << middleLand << " middle, "
+                  << farLand << " far, " << parentLand << " parent\n";
+    }
+    expect(nearLand > middleLand && middleLand > farLand && farLand == parentLand &&
+           renderer.geometryActivity().reliefUploads == uploads,
+           "The same resident child must continuously morph between detailed and parent surfaces by distance");
+}
+
+void testRegionalTerrainBorders(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    const auto root = uniformHeightTile(-900, TerrainSurface::water);
+    const auto region = [&](int column, int row, int elevation, std::string source) {
+        auto tile = uniformHeightTile(elevation, TerrainSurface::land);
+        tile->id = {1, column, row};
+        tile->provenance = {.source = std::move(source), .version = "2026", .datum = "Visual MSL"};
+        return tile;
+    };
+    constexpr double spacing = worldWidth / (2 * HeightTile::intervals);
+    View view{{}, spacing / 20, 0, 0};
+    view.relief.mode = ReliefPresentation::exploration;
+    view.relief.shadeStrength = 0;
+    const auto allLand = [](const Raster& image) {
+        for (int y = -8; y <= 8; ++y) {
+            for (int x = -8; x <= 8; ++x) {
+                const auto i = (static_cast<std::size_t>(height / 2 + y) * image.width + width / 2 + x) * 4;
+                if (image.rgba[i] <= image.rgba[i + 2]) return false;
+            }
+        }
+        return true;
+    };
+    const auto northwest = region(0, 0, 200, "GEBCO");
+    const auto northeast = region(1, 0, 200, "ETOPO");
+    const auto southwest = region(0, 1, 200, "GEBCO");
+    const auto southeast = region(1, 1, 200, "ETOPO");
+    renderer.setTerrainTiles({root, northwest, northeast, southwest, southeast});
+    const auto initial = settledTerrain(renderer, view);
+    expect(allLand(initial), "Matching elevations across four tiles must preserve land through their corner");
+    auto wrapped = view;
+    wrapped.center.x = worldWidth / 2;
+    expect(allLand(snapshot(renderer, wrapped)), "Matching elevation edges must join across the antimeridian");
+    snapshot(renderer, view);
+
+    const auto next = [&](int elevation) {
+        renderer.setTerrainTiles({root, region(0, 0, elevation, "ETOPO"), region(1, 0, elevation, "GEBCO"),
+                                  region(0, 1, elevation, "ETOPO"), region(1, 1, elevation, "GEBCO")});
+    };
+    renderer.setTerrainTiles({root, region(0, 0, 1200, "ETOPO"), northeast, southwest, southeast});
+    const auto partial = snapshot(renderer, view);
+    expect(partial.rgba == initial.rgba && !renderer.visibilityReport().terrainTransitionPending,
+           "A replacement with changed shared samples must wait for its neighboring generation");
+    next(1200);
+    const auto entering = snapshot(renderer, view);
+    expect(renderer.visibilityReport().terrainTransitionPending && entering.rgba == initial.rgba,
+           "Detailed replacement must start at the previously presented surface");
+    SDL_Delay(115);
+    const auto afterStall = snapshot(renderer, view);
+    expect(renderer.visibilityReport().terrainTransitionPending && allLand(afterStall) && afterStall.rgba != entering.rgba,
+           "A delayed draw must present an intermediate replacement without exposing the coarse fallback");
+    next(2400);
+    for (int i = 0; i < 8; ++i) {
+        SDL_Delay(12);
+        expect(allLand(snapshot(renderer, view)),
+               "Replacement and a queued generation must never expose coarse water at the shared corner");
+    }
+    const auto settled = settledTerrain(renderer, view);
+    expect(allLand(settled) && settled.rgba != initial.rgba,
+           "Repeated source replacement must converge to the current elevation generation");
+}
+
+void testDiagonalTerrainBalance(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    const auto tile = [](TerrainTileId id, std::int16_t height) {
+        auto result = uniformHeightTile(height, TerrainSurface::land);
+        result->id = id;
+        return result;
+    };
+    const auto root = tile({}, 10);
+    const auto northwest = tile({1, 0, 0}, 300);
+    const auto northeast = tile({1, 1, 0}, 300);
+    const auto southwest = tile({1, 0, 1}, 300);
+    const auto southeast = tile({1, 1, 1}, 300);
+    const auto detail = tile({2, 1, 1}, 1000);
+    View view{{}, 20'000, 0, 65};
+    view.relief.mode = ReliefPresentation::exploration;
+    renderer.setTerrainTiles({root, northwest, northeast, southwest, detail});
+    settledTerrain(renderer, view);
+    expect(!renderer.presentedTerrainTile(detail->id, detail.get()),
+           "A diagonal two-level gap must retain the common parent at the visible corner");
+
+    renderer.setTerrainTiles({root, northwest, northeast, southwest, southeast, detail});
+    settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(detail->id, detail.get()),
+           "Refining the diagonal must release the waiting detailed corner");
+}
+
+void testRotatedTerrainClip(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    const auto water = [](TerrainTileId id) {
+        auto tile = uniformHeightTile(-400, TerrainSurface::water);
+        tile->id = id;
+        return tile;
+    };
+    const auto raised = [&](TerrainTileId id, std::int16_t elevation) {
+        auto tile = water(id);
+        for (int y = 4; y < HeightTile::intervals - 4; ++y) {
+            for (int x = 4; x < HeightTile::intervals - 4; ++x) {
+                const auto index = HeightTile::sampleIndex(x, y);
+                tile->elevations[index] = elevation;
+                tile->classification[index] = TerrainSurface::land;
+            }
+        }
+        return tile;
+    };
+    const std::vector<std::shared_ptr<const HeightTile>> background{
+        water({}), water({1, 0, 0}), water({1, 1, 0}), water({1, 0, 1}), water({1, 1, 1})};
+    const auto corner = raised({2, 2, 0}, 1200);
+
+    View view{{}, worldWidth / width / 4, 45, 78};
+    view.relief.mode = ReliefPresentation::exploration;
+    const auto bounds = terrainTileBounds(corner->id);
+    expect(viewportBounds(view, displayedSize(view, {width, height})).intersects(bounds),
+           "The rotated test patch must be inside the broad terrain footprint");
+    renderer.setTerrainTiles(background);
+    const auto before = settledTerrain(renderer, view);
+
+    auto detailed = background;
+    detailed.push_back(corner);
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+    renderer.setTerrainTiles(std::move(detailed));
+    const auto clipped = settledTerrain(renderer, view);
+    expect(renderer.geometryActivity().reliefUploads == uploads + 1,
+           "Clipped terrain must stay available in the resident hierarchy");
+    expect(clipped.rgba == before.rgba && !renderer.presentedTerrainTile(corner->id, corner.get()),
+           "A patch outside the rotated clip must not contribute to the presented view");
+
+    view.center = bounds.center();
+    const auto revealed = settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(corner->id, corner.get()) && revealed.rgba != clipped.rgba &&
+           renderer.geometryActivity().reliefUploads == uploads + 1,
+           "Panning into the rotated patch must reveal its detail without another upload");
+
+    const TerrainTileId liftedId{1, 1, 1};
+    constexpr std::int16_t highLand = 10'000;
+    const auto lifted = raised(liftedId, highLand);
+    const auto liftedBounds = terrainTileBounds(liftedId);
+    view.center = {liftedBounds.center().x, liftedBounds.north + 12'400'000};
+    view.rotation = 0;
+    view.metersPerPixel = 12'500;
+    view.relief.landExaggeration = 12;
+    const ChartCoordinates coordinates(view, {width, height}, {width, height});
+    expect(coordinates.screenAtProjected({view.center.x, liftedBounds.north}).y > height,
+           "The tilted test patch must be outside the viewport before displacement");
+    expect(coordinates.screenAtRelief(terrainTileSample(liftedId, HeightTile::intervals / 2, 4), highLand).y < height,
+           "The displaced test patch must reach the viewport");
+    renderer.setTerrainTiles(background);
+    const auto submerged = settledTerrain(renderer, view);
+    auto elevatedTerrain = background;
+    elevatedTerrain.back() = lifted;
+    renderer.setTerrainTiles(std::move(elevatedTerrain));
+    const auto elevated = settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(liftedId, lifted.get()),
+           "The detailed lifted patch must be admitted");
+    expect(elevated.rgba != submerged.rgba,
+           "The vertical clip must retain terrain displaced into the tilted viewport");
+}
+
+void testTerrainAnchoredOverlays(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    constexpr std::int16_t coarse = 30;
+    constexpr std::int16_t native = 230;
+    constexpr TerrainTileId westId{12, 2048, 2047};
+    constexpr TerrainTileId eastId{12, 2049, 2047};
+    const auto tile = [&](TerrainTileId id) {
+        auto result = uniformHeightTile(coarse, TerrainSurface::land);
+        result->id = id;
+        return result;
+    };
+    std::vector<std::shared_ptr<const HeightTile>> ancestors;
+    TerrainTileId parent = westId;
+    while (parent.zoom > 0) {
+        parent = {parent.zoom - 1, parent.x / 2, parent.y / 2};
+        ancestors.push_back(tile(parent));
+    }
+    const auto region = [&](TerrainTileId id) {
+        auto result = tile(id);
+        result->provenance = {.source = "GEBCO world / GEBCO regional", .version = "2026", .datum = "Visual MSL"};
+        result->elevations.fill(native);
+        return result;
+    };
+    auto initial = ancestors;
+    initial.push_back(tile(westId));
+    initial.push_back(tile(eastId));
+    auto replacement = ancestors;
+    replacement.push_back(region(westId));
+    replacement.push_back(region(eastId));
+
+    const auto seam = terrainTileSample(westId, HeightTile::intervals, HeightTile::intervals / 2);
+    const Point onSeaLevel{seam.x - 180, seam.y};
+    const Point atFixedHeight{seam.x + 180, seam.y};
+    View view{seam, 3, 0, 65};
+    view.relief.mode = ReliefPresentation::exploration;
+    const Point size{width, height};
+    const ChartCoordinates coordinates(view, size, size);
+    const OverlayStyle style{.stroke = color(220, 20, 100), .fill = color(220, 20, 100), .sizePixels = 16};
+    constexpr OverlayId draped = 6101, sea = 6102, fixed = 6103;
+    renderer.applyOverlayBatch({{
+        {draped, OverlayPoint{toGeographic(seam)}, style, {.depth = OverlayDepth::terrain}},
+        {sea, OverlayPoint{toGeographic(onSeaLevel)}, style, {}},
+        {fixed, OverlayPoint{toGeographic(atFixedHeight)}, style, {.depth = OverlayDepth::elevation, .elevationMetres = 90}}
+    }, {}});
+    const auto picked = [&](Point point, OverlayId id) {
+        const auto hits = renderer.pickOverlays(point);
+        return std::ranges::any_of(hits, [&](const auto& hit) { return hit.id == id; });
+    };
+    const auto coarsePoint = coordinates.screenAtRelief(seam, coarse);
+    const auto nativePoint = coordinates.screenAtRelief(seam, native);
+    const auto checkOtherDepths = [&] {
+        return picked(coordinates.screenAtProjected(onSeaLevel), sea) &&
+            picked(coordinates.screenAtRelief(atFixedHeight, 90), fixed);
+    };
+    renderer.setTerrainTiles(initial);
+    settledTerrain(renderer, view);
+    expect(picked(coarsePoint, draped) && !picked(nativePoint, draped) && checkOtherDepths(),
+           "An overlay at a shared edge must begin on the coarse surface");
+
+    renderer.setTerrainTiles(replacement);
+    snapshot(renderer, view);
+    expect(renderer.visibilityReport().terrainTransitionPending && picked(coarsePoint, draped),
+           "An overlay at a shared edge must begin replacement on the prior terrain");
+    settledTerrain(renderer, view);
+    expect(picked(nativePoint, draped) && !picked(coarsePoint, draped) && checkOtherDepths(),
+           "A terrain overlay must follow the replacement while other depth modes stay fixed");
+    const auto resting = renderer.geometryActivity();
+    snapshot(renderer, view);
+    expect(renderer.geometryActivity().overlayRebuiltMeshes == resting.overlayRebuiltMeshes,
+           "A settled terrain overlay should reuse its projected mesh");
+
+    renderer.setTerrainTiles(initial);
+    settledTerrain(renderer, view);
+    expect(picked(coarsePoint, draped) && !picked(nativePoint, draped) && checkOtherDepths(),
+           "Returning to the coarse source must also return its anchored overlay");
+}
+
+void testCoordinatedTerrainAdmission(SDL_Window* window, bool pendingAtStartup) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    expect(renderer.prepareDrawable() && !renderer.prepareDrawable(),
+           "An early drawable refresh must leave a reusable swapchain for the first coarse frame");
+    constexpr TerrainTileId detailId{3, 3, 3};
+    const auto tile = [](TerrainTileId id, std::int16_t elevation) {
+        auto result = uniformHeightTile(elevation, TerrainSurface::land);
+        result->id = id;
+        return result;
+    };
+    const auto root = tile({}, 30);
+    // This camera straddles coarse triangle edges. An interpolated height
+    // and normal field must give the same picture on the first fine draw.
+    for (int y = -HeightTile::halo; y <= HeightTile::intervals + HeightTile::halo; ++y) {
+        for (int x = -HeightTile::halo; x <= HeightTile::intervals + HeightTile::halo; ++x) {
+            root->elevations[HeightTile::sampleIndex(x, y)] = static_cast<std::int16_t>(30 + (x * y + x * x) % 70);
+        }
+    }
+    const auto levelOne = tile({1, 0, 0}, 1000);
+    const auto levelTwo = tile({2, 1, 1}, 1400);
+    const auto detail = tile(detailId, 4200);
+    const auto anchor = terrainTileSample(detailId, 16, 16);
+    View view{anchor, 1'800, 25, 65};
+    view.relief.mode = ReliefPresentation::exploration;
+    constexpr OverlayId marker = 6201;
+    const OverlayStyle style{.stroke = color(220, 20, 100), .fill = color(220, 20, 100), .sizePixels = 12};
+    renderer.applyOverlayBatch({{{marker, OverlayPoint{toGeographic(anchor)}, style, {.depth = OverlayDepth::terrain}}}, {}});
+    const Point size{width, height};
+    const ChartCoordinates coordinates(view, size, size);
+    const auto oldPoint = coordinates.screenAtRelief(anchor, root->elevations[HeightTile::sampleIndex(14, 14)]);
+    const auto nativePoint = coordinates.screenAtRelief(anchor, 4200);
+    const auto picked = [&](Point point) {
+        return std::ranges::any_of(renderer.pickOverlays(point), [&](const auto& hit) { return hit.id == marker; });
+    };
+    renderer.setTerrainTiles({root}, pendingAtStartup);
+    const auto coarse = snapshot(renderer, view);
+    expect(renderer.visibilityReport().terrainAwaitingHierarchy == pendingAtStartup &&
+           renderer.presentedTerrainTile({}, root.get()),
+           "Coordinated terrain admission must present the coarse root first");
+
+    renderer.setTerrainTiles({root, levelOne, levelTwo, detail});
+    const auto entering = snapshot(renderer, view);
+    expect(!renderer.visibilityReport().terrainAwaitingHierarchy && renderer.visibilityReport().terrainTransitionPending,
+           "A ready hierarchy must start its coordinated transition immediately");
+    expect(!renderer.presentedTerrainTile(detailId, detail.get(), true),
+           "The target hierarchy must contribute nothing at transition phase zero");
+    std::size_t changed{};
+    for (std::size_t i = 0; i < coarse.rgba.size(); i += 4) {
+        if (std::abs(int(coarse.rgba[i]) - int(entering.rgba[i])) > 2 ||
+            std::abs(int(coarse.rgba[i + 1]) - int(entering.rgba[i + 1])) > 2 ||
+            std::abs(int(coarse.rgba[i + 2]) - int(entering.rgba[i + 2])) > 2) ++changed;
+    }
+    expect(changed < static_cast<std::size_t>(width * height / 1000),
+           "The nested grid must reproduce the already drawn root at phase zero");
+    expect(picked(oldPoint) && !picked(nativePoint),
+           "The terrain overlay must begin the prepared transition at its displayed coarse height");
+
+    const auto late = tile({4, 6, 6}, 4200);
+    const auto uploadsBeforeLate = renderer.geometryActivity().reliefUploads;
+    renderer.setTerrainTiles({root, levelOne, levelTwo, detail, late});
+    SDL_Delay(45);
+    const auto intermediate = snapshot(renderer, view);
+    expect(intermediate.rgba != entering.rgba && renderer.presentedTerrainTile(detailId, detail.get(), true) &&
+           !renderer.presentedTerrainTile(detailId, detail.get()),
+           "An intermediate draw must contribute detail without counting it as fully admitted");
+    const Point blendedPoint{(oldPoint.x + nativePoint.x) / 2, (oldPoint.y + nativePoint.y) / 2};
+    expect(picked(blendedPoint), "The terrain overlay must follow the surface during the coordinated blend");
+    expect(renderer.geometryActivity().reliefUploads == uploadsBeforeLate + 1 &&
+           !renderer.presentedTerrainTile(late->id, late.get(), true),
+           "A late descendant must upload without changing the frozen transition target");
+
+    if (!pendingAtStartup) {
+        auto distant = view;
+        distant.center.x += worldWidth / 3;
+        distant.rotation += 20.0;
+        snapshot(renderer, distant);
+        expect(renderer.presentedTerrainTile({}, root.get()) &&
+               !renderer.presentedTerrainTile(detailId, detail.get(), true),
+               "Motion away from a frozen late admission must preserve the coarse fallback");
+    }
+
+    const auto finished = settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(detailId, detail.get()) && finished.rgba != coarse.rgba,
+           "The coordinated cut must admit the prepared deep terrain and reach its final surface");
+    expect(picked(nativePoint) && !picked(oldPoint),
+           "The terrain overlay must settle at the admitted detail height");
+    expect(!renderer.presentedTerrainTile(levelOne->id, levelOne.get()) &&
+           !renderer.presentedTerrainTile(levelTwo->id, levelTwo.get()),
+           "Intermediate ancestors should remain supporting surfaces in the fully covered viewport");
+    const auto uploads = renderer.geometryActivity().reliefUploads;
+    const auto repeated = snapshot(renderer, view);
+    expect(repeated.rgba == finished.rgba && picked(nativePoint) &&
+           renderer.presentedTerrainTile(detailId, detail.get()),
+           "A reused settled draw list must preserve the detailed surface and its overlay");
+    auto planar = view;
+    planar.relief.mode = ReliefPresentation::standard;
+    const auto flat = snapshot(renderer, planar);
+    expect(flat.rgba != finished.rgba && !renderer.presentedTerrainTile(detailId, detail.get()),
+           "Switching to standard presentation must discard the visible terrain draw list");
+    expect(snapshot(renderer, view).rgba == finished.rgba && picked(nativePoint) &&
+           renderer.geometryActivity().reliefUploads == uploads,
+           "Returning to the unchanged camera must reuse the resident textures and restore its overlay");
+    renderer.resize();
+    expect(renderer.prepareDrawable() && snapshot(renderer, view).rgba == finished.rgba,
+           "Refreshing the drawable must preserve resident terrain and its settled overlay");
+}
+
+void testLateAdmissionBesideSettledFineTerrain(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    const auto tile = [](TerrainTileId id) {
+        auto result = uniformHeightTile(0, TerrainSurface::land);
+        result->id = id;
+        return result;
+    };
+    const auto west = tile({2, 1, 2});
+    const auto east = tile({2, 2, 2});
+    for (const auto& fine : {west, east}) {
+        // Both fine tiles have matching edge and halo samples. The old
+        // coarse edge cannot represent the peaks at the odd knots.
+        for (int y = -HeightTile::halo; y <= HeightTile::intervals + HeightTile::halo; y += 2) {
+            for (int x = -HeightTile::halo; x <= HeightTile::intervals + HeightTile::halo; ++x) {
+                fine->elevations[HeightTile::sampleIndex(x, y)] = 1000;
+            }
+        }
+    }
+    const auto seam = terrainTileSample(east->id, 0, 15);
+    View view{seam, 70, 25, 65};
+    view.relief.mode = ReliefPresentation::exploration;
+    const Point size{width, height};
+    const ChartCoordinates coordinates(view, size, size);
+    const auto coarsePoint = coordinates.screenAtRelief(seam, 0);
+    const auto finePoint = coordinates.screenAtRelief(seam, 1000);
+    expect(std::hypot(finePoint.x - coarsePoint.x, finePoint.y - coarsePoint.y) > 30.0,
+           "The mixed-cut fixture must expose a visible displacement at an odd edge knot");
+    constexpr OverlayId marker = 6202;
+    const OverlayStyle style{.stroke = color(220, 20, 100), .fill = color(220, 20, 100), .sizePixels = 12};
+    renderer.applyOverlayBatch({{{marker, OverlayPoint{toGeographic(seam)}, style, {.depth = OverlayDepth::terrain}}}, {}});
+    const auto picked = [&](Point point) {
+        return std::ranges::any_of(renderer.pickOverlays(point), [&](const auto& hit) { return hit.id == marker; });
+    };
+    std::vector<std::shared_ptr<const HeightTile>> initial{tile({}), tile({1, 0, 1}), tile({1, 1, 1}), east};
+    renderer.setTerrainTiles(initial);
+    settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(east->id, east.get()) && picked(coarsePoint) && !picked(finePoint),
+           "A settled fine neighbor must remain collapsed to the existing coarse edge");
+
+    initial.push_back(west);
+    renderer.setTerrainTiles(initial);
+    snapshot(renderer, view);
+    expect(!renderer.presentedTerrainTile(west->id, west.get(), true) && picked(coarsePoint) && !picked(finePoint),
+           "Late admission must coordinate the shared phase with the settled fine neighbor");
+    settledTerrain(renderer, view);
+    expect(renderer.presentedTerrainTile(west->id, west.get()) && picked(finePoint) && !picked(coarsePoint),
+           "Both edge surfaces must settle on the common fine lattice");
+}
+
+void testVisibleTerrainUploadPriority(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    const auto tile = [](TerrainTileId id) {
+        auto result = uniformHeightTile(-100, TerrainSurface::water);
+        result->id = id;
+        return result;
+    };
+    constexpr TerrainTileId detailId{3, 6, 3};
+    View view{terrainTileBounds(detailId).center(), 250, 0, 65};
+    view.relief.mode = ReliefPresentation::exploration;
+    view.relief.shadeStrength = 0;
+    std::vector<std::shared_ptr<const HeightTile>> tiles{
+        tile({}), tile({1, 0, 0}), tile({1, 0, 1}), tile({1, 1, 0}), tile({1, 1, 1}), tile({2, 3, 1})};
+    renderer.setTerrainTiles(tiles);
+    const auto coarse = settledTerrain(renderer, view);
+
+    // Low-numbered guard-band requests would otherwise fill the first
+    // eight upload slots before the visible fine tile is reached.
+    for (int x = 0; x < 3; ++x) {
+        for (int y = 0; y < 4; ++y) tiles.push_back(tile({2, x, y}));
+    }
+    const auto detail = tile(detailId);
+    for (int y = 10; y <= 22; ++y) {
+        for (int x = 10; x <= 22; ++x) {
+            const auto i = HeightTile::sampleIndex(x, y);
+            detail->elevations[i] = 500;
+            detail->classification[i] = TerrainSurface::land;
+        }
+    }
+    tiles.push_back(detail);
+    renderer.setTerrainTiles(std::move(tiles));
+    snapshot(renderer, view);
+    expect(renderer.visibilityReport().visibleDraftRelief &&
+           !renderer.presentedTerrainTile(detailId, detail.get(), true),
+           "A prioritized tile must still start at its parent's surface");
+    SDL_Delay(10);
+    snapshot(renderer, view);
+    expect(renderer.presentedTerrainTile(detailId, detail.get(), true),
+           "Visible fine terrain must upload before the offscreen guard band");
+    expect(settledTerrain(renderer, view).rgba != coarse.rgba &&
+           renderer.presentedTerrainTile(detailId, detail.get()),
+           "A prioritized tile must finish admission and provide settled detail");
+}
+
+void testSimultaneousRenderers(SDL_Window* window) {
+    using namespace chart;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> otherWindow(
+        SDL_CreateWindow("Second terrain canvas", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
+    expect(otherWindow != nullptr, "Could not create the second terrain window");
+    const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.gpuBytes = 64U << 20});
+    auto first = std::make_unique<Renderer>(window, RendererOptions{.samples = 1, .resources = resources});
+    auto second = std::make_unique<Renderer>(otherWindow.get(), RendererOptions{.samples = 1, .resources = resources});
+    const auto firstRoot = uniformHeightTile(1350, TerrainSurface::land);
+    const auto secondRoot = uniformHeightTile(-1100, TerrainSurface::water);
+    first->setTerrainTiles({firstRoot});
+    second->setTerrainTiles({secondRoot});
+    const View firstView{.center = mercator(-105, 46), .metersPerPixel = 16'000, .rotation = 18,
+        .relief = {.mode = ReliefPresentation::shaded}};
+    auto secondView = View{.center = terrainTileSample({1, 1, 0}, 18, 17), .metersPerPixel = 4'000,
+        .rotation = -27, .tilt = 66, .relief = {.depthExaggeration = 20, .mode = ReliefPresentation::exploration}};
+    const auto firstImage = snapshot(*first, firstView);
+    const auto coarse = snapshot(*second, secondView);
+    expect(first->presentedTerrainTile({}, firstRoot.get()) && !first->presentedTerrainTile({}, secondRoot.get()) &&
+           second->presentedTerrainTile({}, secondRoot.get()) && !second->presentedTerrainTile({}, firstRoot.get()),
+           "Renderers sharing a budget selected another renderer's height tile");
+
+    auto detail = uniformHeightTile(-2700, TerrainSurface::water);
+    detail->id = {1, 1, 0};
+    const auto usage = resources->snapshot();
+    const auto optionalBudget = usage.budget.gpuBytes - usage.budget.gpuBytes / 4;
+    expect(optionalBudget > usage.gpuBytes + 1024,
+           "Two coarse terrain renderers exceeded the test budget");
+    auto pressure = resources->tryReserve(ResourceKind::gpuOther, optionalBudget - usage.gpuBytes - 1024);
+    expect(pressure.has_value(), "Could not reserve shared GPU memory for the pressure test");
+    second->setTerrainTiles({secondRoot, detail});
+    expect(snapshot(*second, secondView).rgba == coarse.rgba &&
+           second->visibilityReport().resourceLimitedRelief > 0,
+           "GPU pressure must keep the second canvas's coarse terrain visible");
+    expect(snapshot(*first, firstView).rgba == firstImage.rgba,
+           "The second canvas's upload retry changed the first canvas's terrain");
+
+    first.reset();
+    expect(second->reliefUploadMayRetry(),
+           "Releasing one canvas's GPU allocations did not unblock terrain admission in the other");
+    const auto refined = settledTerrain(*second, secondView);
+    expect(refined.rgba != coarse.rgba && second->presentedTerrainTile(detail->id, detail.get()),
+           "The surviving canvas did not refine after shared GPU pressure subsided");
+    pressure.reset();
+    auto planar = secondView;
+    planar.relief.mode = ReliefPresentation::standard;
+    expect(snapshot(*second, planar).rgba != refined.rgba && second->visibilityReport().visibleDraftRelief == 0,
+           "Leaving relief after pressure must clear the presented terrain");
+    expect(snapshot(*second, secondView).rgba == refined.rgba,
+           "Re-entering relief must restore the same terrain after pressure");
+
+    SDL_SetWindowSize(otherWindow.get(), width + 64, height + 40);
+    second->resize();
+    secondView.rotation += 16;
+    secondView.tilt -= 4;
+    const auto resized = settledTerrain(*second, secondView);
+    expect(resized.width == width + 64 && resized.height == height + 40 &&
+           second->visibilityReport().visibleDraftRelief > 0,
+           "The surviving canvas lost coverage while enlarging its drawable");
+    second.reset();
+    expect(resources->snapshot().gpuBytes == 0, "Canvas destruction leaked a managed Vulkan allocation");
+}
+
+void testExactNauticalCoverageOnTerrain(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    View view{{}, 1, 0, 70};
+    view.relief.mode = ReliefPresentation::nautical3d;
+    constexpr auto coverageInk = color(68, 136, 67);
+    constexpr auto chartInk = color(126, 59, 142);
+
+    Chart fixture;
+    fixture.bounds = {-230, -220, 230, 220};
+    auto& coverage = fixture.tiles.emplace_back();
+    coverage.bounds = fixture.bounds;
+    coverage.layer = ChartLayer::coverage;
+    const auto addQuad = [](Tile& tile, Bounds bounds, std::uint32_t ink) {
+        for (const auto point : triangles(bounds)) {
+            tile.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, ink});
+        }
+    };
+    // The coverage triangles surround an interior no-data hole.
+    for (const auto quad : {Bounds{-230, -220, -75, 220}, Bounds{75, -220, 230, 220},
+                            Bounds{-75, -220, 75, -65}, Bounds{-75, 65, 75, 220}}) {
+        addQuad(coverage, quad, coverageInk);
+    }
+    auto& area = fixture.tiles.emplace_back();
+    area.bounds = {-210, -55, -105, 55};
+    area.layer = ChartLayer::areas;
+    area.order = 1;
+    addQuad(area, area.bounds, chartInk);
+    area.reliefRanges.push_back({ReliefKind::area, 0, 6});
+
+    const auto terrain = uniformHeightTile(30, TerrainSurface::land);
+    renderer.setTerrainTiles({terrain});
+    const auto uncovered = snapshot(renderer, view);
+    expect(renderer.presentedTerrainTile(terrain->id, terrain.get()), "The fixture did not present its heightfield");
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
+    renderer.setChartDisplay({.layers = allChartLayers & ~layerBit(ChartLayer::coverage)});
+
+    const auto at = [&](const Raster& image, Point projected) {
+        const Point size{width, height};
+        const auto screen = ChartCoordinates(view, size, size).screenAtProjected(projected);
+        return pixel(image, static_cast<int>(screen.x), static_cast<int>(screen.y));
+    };
+    auto standard = view;
+    standard.relief.mode = ReliefPresentation::standard;
+    const auto flat = snapshot(renderer, standard);
+    expect(at(flat, {-150, 0}) == chartInk && at(flat, {150, 0}) != coverageInk,
+           "Hiding the coverage layer must keep the standard chart area fill");
+
+    const auto nautical = snapshot(renderer, view);
+    expect(at(nautical, {-150, 0}) == chartInk && at(nautical, {150, 0}) == coverageInk &&
+               at(nautical, {0, 135}) == coverageInk,
+           "Exact ENC color and coverage must take precedence over heightfields in nautical relief");
+    expect(at(nautical, {0, 0}) == at(uncovered, {0, 0}) &&
+               at(nautical, {280, 0}) == at(uncovered, {280, 0}),
+           "The ENC no-data hole and the area outside coverage must keep their terrain fallback");
+
+    auto exploration = view;
+    exploration.relief.mode = ReliefPresentation::exploration;
+    exploration.relief.showNautical = false;
+    const auto terrainOnly = snapshot(renderer, exploration);
+    renderer.setActiveCharts({});
+    expect(terrainOnly.rgba == snapshot(renderer, exploration).rgba &&
+               at(terrainOnly, {-150, 0}) != chartInk,
+           "Exploration with nautical content hidden must reveal terrain under ENC coverage");
+    renderer.removeChart(fixture);
+}
+
+} // namespace
 
 int main(int argc, char** argv) {
     try {
@@ -2613,22 +3017,30 @@ int main(int argc, char** argv) {
             SDL_CreateWindow("Relief rendering test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                              width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
         if (!window) throw std::runtime_error(SDL_GetError());
+        testGpuHeightTiles(window.get());
+        testCompressedTerrainNormals(window.get());
+        testTerrainDistanceMorph(window.get());
+        testRegionalTerrainBorders(window.get());
+        testDiagonalTerrainBalance(window.get());
+        testRotatedTerrainClip(window.get());
+        testTerrainAnchoredOverlays(window.get());
+        testCoordinatedTerrainAdmission(window.get(), true);
+        testCoordinatedTerrainAdmission(window.get(), false);
+        testLateAdmissionBesideSettledFineTerrain(window.get());
+        testVisibleTerrainUploadPriority(window.get());
+        testExactNauticalCoverageOnTerrain(window.get());
+        testSimultaneousRenderers(window.get());
+        testDepthAttachmentUnderGpuPressure(window.get());
+        testMultisamplingPreservesChartHeadroom(window.get());
+        testTerrainReplacementAllocationFailure(window.get());
+        testTerrainRetryAfterChartRetirement(window.get());
+        testChartAdmissionAfterTerrainRetirement(window.get());
+        testChartAdmissionAfterSharedGpuRelease(window.get());
         const auto fixture = testChart();
         const auto resources = std::make_shared<chart::ResourceManager>();
         chart::Renderer renderer(window.get(), {.samples = 1, .resources = resources});
-        testReliefReplacementAllocationFailure(renderer, *resources);
         testReliefTiltContinuity(renderer);
-        testDraftReliefComposition(renderer);
-        testEmptyDatumFillProtection(renderer);
-        testReliefEdgeFeather(renderer);
-        testReliefFeatherOcclusion(renderer);
         testDecluttering(renderer, fixture);
-        testExaggeration(renderer);
-        testChartedMaterials(renderer);
-        testOffshoreLighting(renderer);
-        testResidentOffshorePipeline();
-        testInferredCoastlineAfterNormalization(renderer);
-        testSteepShoreline(renderer);
         testPaletteSwitch(renderer);
         testWorldOverview(renderer);
         testPresentedPicking(renderer, window.get());
@@ -2645,9 +3057,6 @@ int main(int argc, char** argv) {
         testOverlayReplacementUnderPressure(renderer, *resources);
         testPresentedOverlayAvailability(renderer, *resources);
         testVectorAdmissionAfterRasterPan(renderer, *resources);
-        testReliefAdmissionAfterPan(renderer, *resources);
-        testReliefRetryAfterChartRetirement(renderer, *resources);
-        testDraftYieldsToEncUnderGpuPressure();
         testBasemapComposition(renderer);
         testBasemapGpuPressure();
     } catch (const std::exception& error) {

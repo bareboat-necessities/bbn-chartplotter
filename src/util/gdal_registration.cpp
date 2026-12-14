@@ -4,6 +4,8 @@
 
 #include "util/gdal_registration.hpp"
 
+#include "terrain/terrain_trace.hpp"
+
 #include <cpl_error.h>
 #include <cpl_string.h>
 #include <gdal.h>
@@ -36,6 +38,7 @@ void ensureProjDatabase() {
 
 void chart::registerGdalDrivers() {
     static const bool registered = [] {
+        const terrain_trace::Scope trace("gdal_initialization");
         GDALAllRegister();
         ensureProjDatabase();
         return true;

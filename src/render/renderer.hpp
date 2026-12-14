@@ -16,7 +16,8 @@ struct SDL_Window;
 
 namespace chart {
 
-struct ReliefMesh;
+struct HeightTile;
+struct TerrainTileId;
 struct BasemapRenderSet;
 enum class ChartPalette;
 class ResourceManager;
@@ -54,7 +55,9 @@ struct VisibilityReport {
     std::size_t resourceLimitedTiles{};
     std::size_t resourceLimitedRelief{};
     std::size_t visibleDraftRelief{};
-    std::size_t visibleDetailedRelief{};
+    std::size_t submittedTerrainTriangles{};
+    bool terrainTransitionPending{}; // Request another frame for terrain morphs or updated overlay reservations.
+    bool terrainAwaitingHierarchy{}; // Coarse terrain is shown while staged descendants are being decoded.
     std::size_t resourceLimitedOverlays{};
     std::size_t rejectedOverlayUpdates{};
     std::size_t resourceLimitedRasterPages{};
@@ -65,7 +68,7 @@ struct VisibilityReport {
 };
 
 struct RendererOptions {
-    // Zero uses the automatic sample count for the current view.
+    // Zero chooses the default sample count when creating the swapchain.
     unsigned samples{};
     unsigned cacheMiB{128};
     // Present the newest finished frame at each refresh when the surface
@@ -90,6 +93,14 @@ struct GeometryActivity {
     double overlayProjectionMilliseconds{};
 };
 
+struct RenderResourceCounts {
+    std::size_t textures{};
+    std::size_t textureDescriptorSets{};
+    std::size_t terrainTextures{};
+    std::size_t previousTerrainTextures{};
+    std::size_t retiredTextures{};
+};
+
 struct SoundingPick {
     GeoPoint position;
     std::optional<double> encodedDepth;
@@ -106,7 +117,6 @@ struct ChartFeaturePick {
 
 struct PresentedPick {
     std::optional<GeoPoint> chartPlane;
-    std::optional<TerrainHit> terrain;
     std::vector<OverlayHit> overlays;
     std::vector<ChartFeaturePick> chartFeatures;
     bool truncated{};
@@ -138,12 +148,10 @@ public:
     void setBasemapPalette(ChartPalette palette);
     // Change visible overlays and sounding numerals without replacing charts.
     void setChartDisplay(ChartDisplay display);
-    void setRelief(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
-    // Keep an independent surface for areas where prepared detail cannot draw yet.
-    // Draft elevations are used for shading and are excluded from terrain picking.
-    void setReliefDraft(std::vector<std::shared_ptr<const ReliefMesh>> meshes);
-    // Keep overlapping ENC fill visible above draft where an unmapped datum left an empty detail tile.
-    void setReliefFillProtection(std::vector<Bounds> emptyDatumTiles);
+    // Submit a terrain hierarchy from coarse to fine. An uploaded ancestor
+    // covers each quadrant until its replacement can be drawn.
+    void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles,
+                         std::optional<bool> hierarchyPending = {});
     // Show charts with this atlas's symbols, palette and background. The first
     // chart with an atlas sets one if none is set. Chart vertices hold palette
     // tokens, so this changes the palette without re-uploading chart geometry.
@@ -162,6 +170,8 @@ public:
     [[nodiscard]] PresentedPick pick(Point pixel, double logicalTolerance = 4,
                                      PixelSpace space = PixelSpace::logical) const;
     [[nodiscard]] GeometryActivity geometryActivity() const;
+    // Collect on demand on the render thread, including textures awaiting a fence.
+    [[nodiscard]] RenderResourceCounts resourceCounts() const;
     // CPU/GPU admission failures in the last successfully presented frame.
     // UI owners use these IDs to suspend controls whose artwork is unavailable.
     [[nodiscard]] std::span<const OverlayId> unavailableOverlays() const;
@@ -171,10 +181,18 @@ public:
     // Inspect suppressed annotations within a few logical pixels of the probe.
     void inspectVisibility(Point pixel);
     [[nodiscard]] VisibilityReport visibilityReport() const;
+    // The height payload contributed inside its distance band in the last
+    // presented frame. Include transitions to count fractional contribution.
+    // Call on the render thread.
+    [[nodiscard]] bool presentedTerrainTile(TerrainTileId id, const HeightTile* source,
+                                            bool includeTransition = false) const;
     [[nodiscard]] std::span<const VisibilityFinding> visibilityFindings() const;
     // Reclaim completed staging and check for more room after a relief upload was denied.
     [[nodiscard]] bool reliefUploadMayRetry();
-    // Retry denied visible chart geometry after its blocking draft frame completes.
+    [[nodiscard]] bool terrainHierarchyMayAdvance() const;
+    // Returns true when a visible dirty drawable was refreshed.
+    [[nodiscard]] bool prepareDrawable();
+    // Retry denied visible chart geometry after its blocking draft frame completes or GPU headroom grows.
     [[nodiscard]] bool chartGeometryUploadPending() const;
     [[nodiscard]] bool chartGeometryUploadMayRetry();
     // Poll completed upload fences and check for room to retry a denied chart raster upload.

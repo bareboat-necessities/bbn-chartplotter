@@ -1,6 +1,7 @@
 """Exercise chartplotter's CLI with temporary files, no live data services, and bounded frames."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -156,20 +157,23 @@ def run_suite(args, work):
     cli("list relief providers", "--list-relief-providers", "--relief-providers", "none",
         expect="disabled")
     cli("describe GEBCO", "--relief-provider-info", "gebco", expect="Vertical reference")
+    cli("describe 3DEP", "--relief-provider-info", "3dep", expect="USGS 3DEP")
+    cli("reject obsolete 3DEP provider identifier", "--relief-provider-info", "usgs",
+        status=1, expect="Unknown relief provider usgs")
     cli("cached relief radius", *world_cache, *offline, "--download-relief-radius=-71.04,42.35,1",
         "--relief-providers", "none")
     cli("cached relief bounds", *world_cache, *offline, "--download-relief-bbox=-71.08,42.33,-71.01,42.37",
         "--relief-providers", "none")
     status = cli("relief cache status", *world_cache, "--relief-cache-status", expect="360x180")
-    if cli("relief coverage alias", *world_cache, "--relief-coverage", expect="360x180") != status:
-        raise AssertionError("The relief status aliases returned different output")
+    if "Normalized terrain |" not in status or "mesh cache" in status:
+        raise AssertionError(f"Relief cache status must describe normalized terrain products\n{status}")
     cli("verify relief cache", *world_cache, "--relief-cache-verify", expect="0 invalid relief entries")
     cli("prune relief cache", *world_cache, "--relief-cache-prune", "--disk-cache-mib", "64",
-        expect="prepared relief meshes")
+        expect="normalized terrain tiles")
     cli("prepare cached relief", *world_cache, *offline, "--prepare-cached-relief",
-        "--vdatum-jobs", "2", expect="World relief grids are installed and ready")
+        expect="Cached regional terrain ready: 0/0")
     cli("prepare relief headlessly", *world_cache, *offline, "--prepare-relief",
-        expect="Cached relief meshes ready")
+        expect="Cached regional terrain ready: 0/0")
     cli("prepare radius from world relief", *world_cache, *offline, *noaa,
         "--relief-radius=-71.04,42.35,3", expect="World draft relief available")
 
@@ -182,10 +186,8 @@ def run_suite(args, work):
     cli("reinstall cached OSM basemap", *empty, *offline, "--install-basemap", "crude",
         "--download-jobs", "2", expect="resolution crude | reused")
     cli("prepare cached basemap", *empty, *offline, "--prepare-basemap", expect="resolution crude | reused")
-    datum = work / "datum"
-    run("generate vertical datum grid fixture", assets / "relief-datum-tests", "--write-datum-fixture", datum)
-    prepared = cli("prepare cached charts with local datum manifest", *empty, *offline, "--prepare-cached",
-                   "--datum-grids", datum / "grids.json", "--prepare-jobs", "2", "--profile",
+    prepared = cli("prepare cached charts headlessly", *empty, *offline, "--prepare-cached",
+                   "--prepare-jobs", "2", "--profile",
                    expect="Cached ENC meshes ready: 0/0")
     if "Preparation workers: 2" not in prepared:
         raise AssertionError(f"Headless preparation did not use two workers: {prepared}")
@@ -219,10 +221,44 @@ def run_suite(args, work):
     relief_view = [*world_cache, *offline, "--basemap-only", "--view=-10,-8,10,8",
                    "--size", "320x200", "--frames", "2", "--profile"]
     relief = work / "relief.png"
+    terrain_trace, terrain_frames = work / "terrain-trace.json", work / "terrain-frames"
     cli("tilted world relief frame", *relief_view, "--relief-auto-download", "--tilt", "50",
         "--relief-tilt-threshold", "40", "--relief-land-exaggeration", "3", "--relief-depth-exaggeration", "8",
-        "--snapshot", relief, expect="Presented 2 frame(s)", headless=False)
+        "--snapshot", relief, expect="Presented 2 frame(s)", headless=False,
+        extra_env={"BBN_TERRAIN_TRACE": str(terrain_trace), "BBN_TERRAIN_FRAME_CAPTURE": str(terrain_frames)})
     png(relief)
+    trace = json.loads(terrain_trace.read_text(encoding="utf-8"))
+    stage_names = {event["name"] for event in trace["traceEvents"]}
+    expected_stages = {"terrain_presentation_started", "first_coarse_terrain_frame", "first_settled_terrain_frame",
+                       "required_tile_selection", "gpu_upload_submission", "gpu_upload_completion_observed"}
+    if trace["droppedEvents"] or expected_stages - stage_names:
+        raise AssertionError(f"Incomplete terrain trace: {expected_stages - stage_names}")
+    frames = sorted(terrain_frames.glob("*.rgba"))
+    captured = [event["args"]["value"] for event in trace["traceEvents"] if event["name"] == "terrain_frame_capture"]
+    if len(frames) < 2 or captured != list(range(1, len(frames) + 1)):
+        raise AssertionError("Missing consecutive terrain frame captures")
+    for index, frame in enumerate(frames, 1):
+        if frame.name != f"{index:08d}.320x200.rgba" or frame.stat().st_size != 320 * 200 * 4:
+            raise AssertionError(f"Incomplete Vulkan readback in {frame}")
+    shaded = work / "shaded.png"
+    standard = work / "standard.png"
+    cli("standard portrayal", *view, "--relief-mode", "standard", "--snapshot", standard,
+        expect="Presented 2 frame(s)", headless=False)
+    cli("packaged terrain with a top-down shaded chart", *view, "--relief-mode", "shaded",
+        "--relief-shading", "1.25", "--relief-light-azimuth", "290", "--relief-light-elevation", "30",
+        "--relief-opacity", "0.75", "--relief-lod-error", "8", "--relief-land", "on", "--relief-water", "on",
+        "--relief-labels", "off", "--snapshot", shaded, expect="Relief draft first frame after", headless=False)
+    png(shaded)
+    if shaded.read_bytes() == standard.read_bytes():
+        raise AssertionError("Packaged 2D shaded terrain did not change the chart frame")
+    cli("shaded NOAA snapshot requires cached official portrayal", *cache, *offline, cell,
+        "--view=-71.08,42.33,-71.01,42.37", "--size", "320x200", "--portrayal", "noaa",
+        "--relief-mode", "shaded", "--snapshot", work / "missing-noaa.png",
+        status=1, expect="Official NOAA portrayal is unavailable for the requested snapshot", headless=False)
+    cli("terrain exploration", *view, "--relief-mode", "exploration", "--relief-nautical", "off",
+        "--relief-land", "off", "--relief-water", "on", expect="Relief draft first frame after", headless=False)
+    cli("3D nautical portrayal", *view, "--relief-mode", "3d",
+        expect="Relief draft first frame after", headless=False)
     demo = work / "demo.png"
     cli("simulated overlay frame", *empty, "--overlay-demo", "--size", "320x200", "--frames", "1",
         "--snapshot", demo, expect="Presented 1 overlay demo frame(s)", headless=False)
@@ -231,6 +267,8 @@ def run_suite(args, work):
         expect="Overlay phase=pan", headless=False)
 
     cli("unknown option", "--not-a-chartplotter-option", status=1, expect="Unknown option")
+    run("reject obsolete relief coverage option", args.plotter, "--relief-coverage",
+        status=1, expect="Unknown option --relief-coverage")
     cli("missing option value", "--cache-dir", status=1, expect="Missing value for --cache-dir")
     cli("empty inline value", "--view=", status=1, expect="Missing value for --view")
     cli("value on a flag", "--offline=true", status=1, expect="--offline does not take a value")
@@ -245,6 +283,11 @@ def run_suite(args, work):
         ("--tilt", "81"), ("--msaa", "3"), ("--prefetch-nm", "501"), ("--frames", "0"),
         ("--date-range", "2025-02-30,2025-12-31"), ("--soundings", "false"), ("--download-radius", "0,0,0"),
         ("--download-relief-bbox", "bad"),
+        ("--relief-mode", "terrain"),
+        ("--relief-shading", "3"), ("--relief-light-azimuth", "nan"), ("--relief-light-elevation", "-1"),
+        ("--relief-opacity", "1.1"), ("--relief-lod-error", "0"),
+        ("--relief-land", "true"), ("--relief-water", "false"),
+        ("--relief-labels", "yes"), ("--relief-nautical", "no"),
     ):
         cli(f"reject invalid {option}", option, bad_value, status=1, expect=option)
 

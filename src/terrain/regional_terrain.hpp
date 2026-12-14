@@ -1,0 +1,55 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#pragma once
+
+#include "relief/relief_providers.hpp"
+#include "terrain/height_tile.hpp"
+
+#include <memory>
+#include <optional>
+#include <span>
+#include <stop_token>
+
+namespace chart {
+
+struct RegionalReliefInputs;
+struct ReliefRaster;
+
+// Identifies a provider by validated raster attribution and vertical datum.
+[[nodiscard]] std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster) noexcept;
+
+[[nodiscard]] const ReliefRaster* regionalTerrainRaster(const RegionalReliefInputs& inputs) noexcept;
+
+// Inventory writes register raster generations from acquisition. Queries reuse
+// ancestors and neighboring crops, independently of the viewport and target LOD.
+class RegionalTerrainInventory {
+public:
+    explicit RegionalTerrainInventory(std::filesystem::path cacheDirectory = {},
+                                      ReliefProviderSelection providers = defaultReliefProviders());
+    ~RegionalTerrainInventory();
+
+    [[nodiscard]] std::vector<TerrainTileId> registerSources(std::span<const RegionalReliefInputs> inputs);
+    // Load new metadata and flush registrations. Run on a preparation worker.
+    [[nodiscard]] std::vector<TerrainTileId> refresh(std::stop_token stop = {});
+    [[nodiscard]] RegionalReliefInputs sources(TerrainTileId id) const;
+    [[nodiscard]] bool mayContribute(TerrainTileId id) const;
+    [[nodiscard]] std::vector<TerrainTileId> detailDomains(Bounds footprint = {}) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// The key covers the worldwide payload and the eligible raster generations.
+// Calls inspect raw file identities and belong on a preparation worker.
+[[nodiscard]] std::optional<std::string> regionalTerrainGeneration(
+    const HeightTile& world, const RegionalReliefInputs& inputs, bool* replaced = nullptr);
+
+// Compose the shared Mercator lattice, including the normal halo, using the
+// valid observations at each coordinate.
+[[nodiscard]] std::shared_ptr<const HeightTile> composeRegionalTerrain(
+    const HeightTile& world, const RegionalReliefInputs& inputs, std::stop_token stop = {}, bool* complete = nullptr);
+
+} // namespace chart

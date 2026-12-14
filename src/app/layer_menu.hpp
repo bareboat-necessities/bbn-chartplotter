@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 union SDL_Event;
@@ -19,11 +20,21 @@ namespace chart {
 
 class Renderer;
 
+struct LayerMenuNumber {
+    float value{}, minimum{}, maximum{}, step{};
+    unsigned precision{};
+    std::string suffix;
+
+    bool operator==(const LayerMenuNumber&) const = default;
+};
+
 struct LayerMenuEntry {
     std::uint64_t id;
     std::string label;
     bool visible{true};
     bool suppressesCompositesWhenHidden{};
+    std::uint64_t exclusiveGroup{};
+    std::optional<LayerMenuNumber> number{};
 
     bool operator==(const LayerMenuEntry&) const = default;
 };
@@ -31,6 +42,7 @@ struct LayerMenuEntry {
 struct LayerVisibilityChange {
     std::uint64_t id;
     bool visible;
+    std::optional<float> number{};
 
     bool operator==(const LayerVisibilityChange&) const = default;
 };
@@ -44,7 +56,9 @@ public:
     [[nodiscard]] bool isOpen() const { return open_; }
     [[nodiscard]] std::span<const LayerMenuEntry> entries() const { return entries_; }
     [[nodiscard]] bool visible(std::size_t index) const;
+    [[nodiscard]] std::optional<float> number(std::size_t index) const;
     void toggle(std::size_t index);
+    bool adjust(std::size_t index, int steps);
     void showAll();
     [[nodiscard]] std::vector<LayerVisibilityChange> apply();
 
@@ -52,7 +66,7 @@ private:
     void stage(const LayerMenuEntry& entry, bool visible);
 
     std::vector<LayerMenuEntry> entries_;
-    std::map<std::uint64_t, bool> edits_;
+    std::map<std::uint64_t, std::variant<bool, float>> edits_;
     bool open_{};
 };
 
@@ -69,18 +83,25 @@ public:
 private:
     using Finger = std::pair<std::int64_t, std::int64_t>;
 
+    struct Target {
+        std::size_t control;
+        int adjustment{};
+
+        bool operator==(const Target&) const = default;
+    };
+
     struct Press {
         Point start;
         std::optional<Finger> finger;
-        std::optional<std::size_t> control;
+        std::optional<Target> target;
     };
 
     void close();
     void changeControls();
     void select(std::size_t control);
     void turnPage(int direction);
-    void activate(std::size_t control);
-    [[nodiscard]] std::optional<std::size_t> hit(Point position) const;
+    void activate(Target target);
+    [[nodiscard]] std::optional<Target> hit(Point position) const;
     bool pointer(const SDL_Event& event);
 
     Point size_{1280, 800};

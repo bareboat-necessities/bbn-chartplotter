@@ -4,13 +4,13 @@
 
 #pragma once
 
-#include "relief/relief_mesh.hpp"
-
-#include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
-#include <memory>
+#include <optional>
+#include <stop_token>
 #include <string_view>
+#include <vector>
 
 namespace chart {
 
@@ -31,7 +31,6 @@ struct WorldReliefLevel {
     bool staged{};
 };
 
-using WorldReliefMeshes = std::vector<std::shared_ptr<const ReliefMesh>>;
 using WorldReliefProgress = std::function<void(WorldReliefResolution, std::uint64_t, std::uint64_t)>;
 
 // Installs each resolution up to the requested one. Coarse data are published
@@ -47,28 +46,6 @@ void importWorldRelief(const std::filesystem::path& cache, WorldReliefResolution
 
 std::vector<WorldReliefLevel> worldReliefStatus(const std::filesystem::path& cache, bool verify = false);
 
-struct WorldReliefDownload {
-    std::function<void(const std::filesystem::path&, std::stop_token)> install;
-    std::chrono::steady_clock::duration retryDelay{std::chrono::minutes(2)};
-};
-
-// Bounded, asynchronous Web Mercator tiles derived from the installed
-// geographic grid. Their native, uncertain heights are for display only.
-class WorldReliefLoader {
-public:
-    explicit WorldReliefLoader(std::filesystem::path cacheDirectory, std::function<void()> wake = {},
-                               bool autoDownload = false);
-    WorldReliefLoader(std::filesystem::path cacheDirectory, std::function<void()> wake, WorldReliefDownload download);
-    ~WorldReliefLoader();
-
-    bool requestViewport(View view, Point logicalSize, bool enabled);
-    [[nodiscard]] std::optional<WorldReliefMeshes> take();
-    [[nodiscard]] bool installed() const;
-    void wait();
-
-private:
-    class Impl;
-    std::unique_ptr<Impl> impl_;
-};
+[[nodiscard]] std::optional<WorldReliefLevel> packagedWorldReliefStatus(bool verify = false);
 
 } // namespace chart

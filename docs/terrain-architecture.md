@@ -1,0 +1,354 @@
+# Chart canvas terrain
+
+The terrain surface uses Continuous Distance-Dependent Level of Detail
+(CDLOD) over signed elevation tiles. The Debian package supplies the GEBCO
+2026 draft and its attribution. Switching terrain on can use the package
+with an empty chart and relief cache. The regional adapter also supplies
+compatible GEBCO, ETOPO, AusBathyTopo and NOAA coastal relief rasters.
+The renderer draws CDLOD behind the exact active ENC fill in nautical mode.
+
+```mermaid
+flowchart TD
+  acquisition["Raster acquisition and validation"] --> inventory["Spatial source catalog"]
+  world["Packaged and installed worldwide tiers"] --> composition["Heightfield composition"]
+  inventory --> composition
+  composition --> store["Normalized tile store"]
+  store --> residency["CPU residency and CDLOD selection"]
+  residency --> gpu["Vulkan residency and transitions"]
+  gpu --> canvas["Chart canvas"]
+  enc["Exact ENC coverage and features"] --> canvas
+```
+
+## Source inventory and normalized tiles
+
+Worldwide sources include the packaged GEBCO draft, optional installed coarse,
+medium and native-resolution grids, and supported imported worldwide rasters.
+The source chooses a tier at each CDLOD level. It bounds native read windows,
+filters downsampled elevations on a globally phased lattice and fills
+unavailable samples from lower tiers. The package remains the offline fallback
+for coarse views. The world source publishes immutable inventories as
+installed sources appear or change. A worker refreshes metadata while the
+canvas continues using its existing normalized tiles.
+
+The regional catalog keeps validated raster generations by geographic domain.
+Overlapping coarse and fine crops coexist and query independently of the
+acquisition viewport. A crop can contribute to multiple descendants and
+neighbor halos. Raw validity remains attached to each source and is checked
+again when workers read it. Persistent catalog metadata and the raw validation
+records allow reuse across processes.
+
+The visual composition policy considers native spacing, provider precedence,
+coverage, NoData, surface class and datum compatibility. At each coordinate,
+compatible regional observations refine the worldwide surface where available.
+Transitions are based on observation support at geographic source or mask
+boundaries. The Web Mercator lattice, including the one-knot halo on the 33 ×
+33 interior grid, is common to adjacent tiles. The coordinates wrap at the
+antimeridian. The Mercator canvas covers approximately 85.05° north and south.
+
+Compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model rasters
+supply combined elevations. Copernicus GLO-30 and GLO-90 contribute above-water
+elevations where the composed classification supports land. The tile records
+source identities and generations, nominal and effective resolution, datum
+status, contributor and sample provenance, and geometric approximation error.
+Unspecified source uncertainty remains unspecified. Charted soundings, drying
+heights, least depths and hazards continue to come from nautical features.
+[Regional datum handling](relief-datum-boundaries.md) · [Source policy and licensing](world-relief-providers.md) · [Packaged data notice](../assets/GEBCO-NOTICE.md)
+
+## Cache and preparation
+
+Derived heightfields live in `normalized-terrain-v3/world.sqlite3`. The key
+covers the quadtree coordinates, the normalized format and the input
+generations that can contribute to a tile. SQLite stores bounded, checksummed
+Zstandard blocks. The 128 MiB default retention budget protects essential
+packaged fallback and accounts for repeated access, reconstruction time,
+headless preparation and proximity to requests. The store batches access
+updates and defers writes if a concurrent reader pins the write-ahead log at
+its soft limit. Corrupt derived rows are discarded and rebuilt from the
+original sources.
+
+Offline `--prepare-cached-relief` discovers cached acquisitions before
+normalizing regions so neighboring and overlapping sources can participate.
+`--prepare-jobs` bounds the number of concurrent tile jobs. Regional workers
+and worldwide GeoTIFF readers use independent GDAL handles and bounded
+working buffers. Worldwide NetCDF readers share decoded blocks and hold a
+per-source lock during reads. Filtering runs outside that lock. Prepared
+regional tiles and concurrent worldwide results are written in batches. The command reports built, reused, skipped and failed
+tiles. Memory-limited work is retried after competing preparation finishes.
+The canvas shares the bounded interactive preparation pool and memory
+reservations with visible nautical charts. The default interactive pool leaves
+CPU capacity for the canvas thread. See the driver and database
+concurrency constraints in [GDAL multithreading](https://gdal.org/en/stable/user/multithreading.html)
+and [SQLite write-ahead logging](https://www.sqlite.org/wal.html).
+
+## Selection and rendering
+
+CDLOD starts with a coarse world tile. The quadtree selects a child if its
+visible bounds enter its distance band and the source supports finer sampling.
+Each finer band's outer radius halves. The virtual observer for the
+orthographic chart camera uses the view center, tilt, rotation, and target
+on-screen grid spacing. Selection measures distance above the chart reference
+plane so different datums and exaggeration settings share a consistent LOD
+function.
+
+The vertex shader moves odd grid positions toward even parent-grid positions
+over the outer quarter of the band. It samples the resident parent elevation
+when morphing toward the coarser representation. At full morph, the redundant
+triangles degenerate and the grid coincides with the parent. Shared edge
+rules keep neighboring grids attached when only one side has a resident
+child. Known sources can decode while their ancestors are pending. A prepared
+hierarchy can omit an intermediate admission animation when the projected
+difference is subpixel and coverage classes agree. Source replacements retain
+the old visible surface and interpolate directly to the uploaded replacement.
+Shared edges and corners use coordinated admission. Resources referenced by
+earlier Vulkan submissions remain alive until the owning frame completes.
+
+Hysteresis retains a tile briefly past its outer radius so it can complete
+the distance morph before coarsening. An available ancestor fills every
+quadrant with a missing child. The engine cancels obsolete jobs and prioritizes
+coarse coverage ahead of refinement. The engine uses drawable extent, source
+spacing, surface roughness and shared resource pressure to bound visible
+selection. Visible tiles and covering ancestors remain eligible for
+presentation while distant residency is reclaimed. The renderer uses reusable
+indexes and RGBA8 sampled images.
+
+The projected-error cut compares the settled child with its actual parent's
+normalized triangles. It measures the maximum and RMS elevation residual,
+the largest parent-edge height span, and the largest gradient deviation.
+The comparison includes boundary knots and the samples used for halo
+gradients. The match is cached for the two immutable tile instances and
+computed by the preparation worker when its parent is already available.
+An out-of-order parent can complete the comparison during selection. The
+match is invalidated on either instance's replacement.
+
+The camera converts the measured error to a conservative drawable-pixel
+bound. Derivative bounds include the latitude scale and adaptive land and
+seabed projection. The midpoint term also accounts for nonlinear
+compression before interpolation of the parent endpoints. Child-to-parent
+bounds add along each path. The largest path error controls the whole
+subtree. A subtree can enter the coarser cut at 75% of the 0.25 px threshold
+and stay there until it reaches the full threshold. Displaced gradient
+deviation has a separate 0.008 limit and the same hysteresis. Selection
+restores branches whose removal would unbalance a finer edge or corner,
+including across the antimeridian.
+
+This cut applies to verified single-generation land and water surfaces.
+An additional linear albedo bound protects the terrain color ramp where
+the shader responds to sample depth or elevation. Mixed surface classes,
+incomplete samples, drying areas, and known regional detail retain the
+ordinary distance and source-spacing selection. Coarsening and re-admission
+use the existing CDLOD parent morph and shared-edge rules.
+
+### Persistent hierarchical error certificates
+
+A bounded table in the normalized cache stores child-to-parent residuals
+independently of the compressed heightfields. It records raw maximum and
+RMS residuals, parent-edge height spans, elevation bounds, class, and
+gradient bounds. Each record covers the measured same-source pair,
+including its halos. Interactive preparation publishes records from
+existing worker comparisons. Headless preparation also compares complete
+resident pairs after the requested hierarchy finishes. Neither path
+requires a separate global precomputation pass.
+
+An asynchronous source refresh loads an immutable certificate snapshot for
+the frame thread. A record is eligible when its source remains the
+preferred source for both grid levels. When a finer tier overtakes a
+coarser tier, the cross-source edge has no certificate. The selector
+checks the current live ancestor and adds the projected pair bounds from
+every needed path, including planned descendants whose data have not been
+loaded. Missing edges, a budget-truncated traversal, and stale residents
+keep the affected path on normal refinement. The balance check still
+applies to the proposed cut. Verified omissions happen before tile
+submission, so they can avoid cache lookups, source reads, and uploads.
+The numerical bounds compare the fixed nested parent and child surfaces.
+The renderer's distance morph still governs intermediate geometry and normals.
+
+The table retains up to 8,192 checksum-validated edges. Certificates
+survive heightfield eviction and can be reclaimed by explicit cache
+pruning. Regional composition retains resident comparisons. For a
+worldwide certificate, the selector also checks the regional catalog
+using the same halo-padded coverage query as the tile loader.
+The frame reuses its decision while the projection, planned tile set,
+source snapshot, and resident generations agree.
+[Measured views and tradeoffs](terrain-benchmarks.md#projected-error-cut)
+
+The view's ground metres per pixel drive separate continuous land and seabed
+exaggeration curves. Each vertex uses its latitude's Web Mercator scale and
+the viewport height compressor. The latitude scaling varies continuously with the
+projected viewport span to contain polar distortion in basin and worldwide views. Shading uses differences of displaced heights
+in the one-knot halos. Source transitions interpolate displaced heights and
+gradients together. Distance morphs ease into both endpoints, and their normals
+account for the changing blend and contraction of odd vertices.
+
+Standard and shaded modes use a top-down view. Shaded relief
+modulates nautical colors. Three-dimensional nautical portrayal retains
+selected chart features and authoritative coverage. If an active coverage
+page is waiting for GPU resources, terrain yields to the chart coverage.
+Exploration offers a terrain-focused view. Mode and terrain controls are
+accessible via Layers.
+
+### Prepared hierarchy startup
+
+The host can pass the preparation state with `Renderer::setTerrainTiles`.
+Initial presentation draws the worldwide root while tiles decode and upload
+independently. The application submits the root request before preparing the
+drawable and collects any completed root before drawing the first frame. A
+validated packaged root can be presented while the optional worldwide source
+headers and readers are still opening. The normal catalog root takes over
+through the regular source replacement path.
+The terrain startup timings include Vulkan swapchain and pipeline preparation.
+Worker notifications and the view's preparation state can advance admission
+early. A 48 ms staging budget after coarse presentation
+allows incremental refinement to proceed when the full hierarchy is still
+loading. The interactive engine allows up to four pending jobs per worker,
+with a total limit of 16 running or queued jobs. Workers can process cache
+hits between viewport updates.
+
+The renderer can admit several resident levels together. It builds a 2:1
+balanced cut using the prepared textures, keeping ancestors where a child
+is missing or its boundary samples disagree with its neighbor. The zero
+phase draws the root. During the handoff, child geometry starts from the
+root's existing projected triangles, then interpolates displaced height,
+classification and normal information toward the finer surface. Geographic
+positions and terrain-anchored overlays use the same grid and phase. A pan
+can reveal root coverage outside the staged cut. Late descendants can upload
+during the handoff and join the incremental path once it finishes. The
+active handoff retains the surfaces it started with. Hiding terrain or
+reclaiming its fallback for chart work releases a staged cut.
+
+The coordinated startup phase advances by up to one half per successful
+presentation. The source replacement phase advances by up to one third.
+Both limits preserve intermediate frames when the renderer misses its
+ordinary animation cadence. A visible replacement keeps the previous
+texture through the final blended presentation and until its Vulkan fence
+allows retirement. Additional source generations queue behind the visible
+transition and use the last presented generation as their starting surface.
+The coordinated multi-level path also runs after startup if the last
+presented cut consists entirely of the worldwide root and one upload batch
+makes a visible child and grandchild ready. It interpolates from the same
+presented root and keeps the target fixed as later textures arrive. Root-only
+coverage remains available when the camera moves outside the target. Cuts
+with previously presented detail use CDLOD's incremental parent admission,
+including projected equivalence checks for intermediate grids.
+The root gives the handoff a single exact origin surface. Consider an
+already displayed level-two patch whose edge collapses to its level-one
+neighbor. The adjoining level-two tile arrives with matching fine samples.
+Both fine patches now warrant a natural edge. If only the new patch
+interpolates from its coarse ancestor, the existing patch reveals its fine
+edge immediately and the new patch still samples the coarse edge. In the
+Vulkan regression fixture that gap would displace the shared odd knot by
+33.3 pixels. The incremental path coordinates both sides and the anchored
+overlay follows the common edge. Extending the multi-level handoff to
+detailed cuts also requires preserving the old distance contractions,
+corner phases and source transitions during camera motion.
+[Temporal geomorphs](https://hhoppe.com/proj/svdlod/)
+
+A settled camera reuses its visible draw list, clipping decisions and
+shared-edge state. Camera, drawable and resident-generation changes
+recompute the affected state. Chart uploads and retirement still take
+precedence under the shared budget.
+
+## Algorithm and format tradeoffs
+
+Geometry clipmaps have a predictable workload and regular streaming pattern.
+The chart uses CDLOD distance ranges and the quadtree's independently
+streamed quadrants for sparse regional coverage. Chunked LOD and adaptive triangulation remain
+appropriate for coastlines and constrained observations where a regular
+heightfield would discard geometry. Per-tile CPU meshes incur unique vertex
+storage, transfer and processing costs on ordinary heightfields.
+[Geometry clipmaps](https://hhoppe.com/proj/geomclipmap/) · [CDLOD](https://doi.org/10.1080/2151237X.2009.10129287) · [Chunked LOD](https://tulrich.com/geekstuff/sig-notes.pdf) · [RTIN](https://github.com/mapbox/martini)
+
+The pixel error policy follows the use of projected bounds in adaptive
+quadtrees. SOAR motivates accumulating error to bound a whole subtree.
+Restricted quadtrees and their continuous transitions inform the balance
+checks at shared edges. RTIN and ROAM tie refinement to triangle-level errors
+and explain how an incremental topology can reduce work as the view moves.
+The chart retains the shared regular CDLOD grids and measures omission by
+whole patches. [Projected quadtree error](https://www.cs.princeton.edu/courses/archive/spring2001/cs598b/papers/lindstrom96.pdf) ·
+[SOAR](https://www.pascucci.org/pdf-papers/vis2001.pdf) ·
+[Continuous restricted quadtrees](https://vccimaging.org/Publications/Roettger1998RTG/Roettger1998RTG.pdf) ·
+[Right-triangulated irregular networks](https://www.cs.ubc.ca/~will/papers/rtin.pdf) ·
+[ROAM](https://www2.cs.sfu.ca/~haoz/teaching/cmpt464/references/97_Duchaineau_ROAM.pdf)
+
+GPU-driven culling and multi-draw need a draw-parameter and texture-binding
+strategy shared by the batch. The current implementation records the visible
+shared-grid draws on the CPU and can reuse their settled state. The Vulkan
+benchmark reports which work dominates on the tested device.
+[Khronos indirect drawing sample](https://docs.vulkan.org/samples/latest/samples/performance/multi_draw_indirect/README.html)
+
+The storage experiments compare tiled and cloud-optimized GeoTIFF, fixed
+blocks, mapping, indexed external blocks, and SQLite Zstandard blocks.
+Persistent tiles need small transactions for many independent updates.
+The implementation uses the SQLite already required by the engine, with
+one database and separately decodable blocks. The packaged grid remains
+compact. Regional range requests continue to use the original provider
+formats. [Cloud Optimized GeoTIFF](https://www.ogc.org/standards/ogc-cloud-optimized-geotiff/) · [Benchmark results](terrain-benchmarks.md)
+
+## Embedding and current scope
+
+`TerrainCanvas` is the native application entry point for viewport updates,
+chart registration, coverage diagnostics, and cancellation. The
+host supplies the shared worker pool, resource manager, data policy, and a
+wake callback. Call `update` from the canvas thread and pass the resulting
+height tiles to the renderer. The application supplies charts independently.
+Pass shared references to the active chart set with `setCharts`. The worker
+pool must outlive the canvas. Calling `cancel` ends streaming for that canvas. `prepareWorldTerrain` prewarms the same normalized store for a
+headless view.
+
+Simultaneous canvases can share a worker pool, cache directory, and resource
+manager. Each canvas owns its viewport, source catalog view, and tracked
+requests. Cancellation removes its own queued requests and stops its running
+requests cooperatively. Leaving relief also removes any queued inventory
+refresh for that canvas. Re-entry can schedule a replacement immediately.
+If a refresh had already started, the canvas retains its future so changes
+published before cancellation still invalidate affected regions on re-entry.
+A retained frame keeps its immutable height tiles
+alive across source replacement and canvas destruction. Wake callbacks run
+on workers and should post a host event and return. The regional presentation
+predicate runs on the canvas thread after releasing the publication lock.
+
+The terrain source tests hold the shared worker with a chart job while two
+canvases enqueue work. Destroying one leaves the other's coarse tile and
+source refresh jobs queued. The surviving canvas resumes loading, re-enters
+relief repeatedly, and presents a replaced worldwide source while the
+caller still holds the old generation. A regional fixture exercises two
+canvases using the same ETOPO cache. The Vulkan test draws two separate
+windows against a shared 64 MiB GPU budget, holds the second window's
+coarse surface during pressure, and checks refinement after the first
+window's renderer releases its allocations. It also checks relief re-entry,
+drawable growth, and the release of all tracked GPU memory.
+
+Visible vector ENC geometry also retries when free space grows in the shared
+GPU budget. A stationary canvas can recover after another canvas releases
+its allocation, even when the waiting canvas has no terrain fence to retire.
+
+The canvas uses active coverage polygons for chart portrayal. Views with partial
+coverage, chart holes and uncovered land retain normalized terrain. A proof of
+full active ENC coverage can defer network acquisition for an obscured crop.
+Cached sources and headless preparation are independent of that proof.
+A regional generation refresh affects intersecting tiles. Existing coverage
+remains available through loading, upload and transition.
+
+### Terrain-anchored overlays
+
+Use `OverlayDepth::terrain` to attach geographic vertices to the drawn surface.
+Placement follows resident CDLOD patches, including parent morphing and
+source replacement. The overlay samples the same projected vertices,
+triangle split and transition phases as the terrain. Long path segments use their supplied vertices. Densify them when
+they need to follow smaller terrain features. The exact nautical-chart surface
+uses sea level in nautical 3D.
+
+```cpp
+renderer.applyOverlayBatch({
+    .upsert = {{.id = 701,
+                .geometry = chart::OverlayPoint{{-155.60, 19.48}},
+                .policy = {.depth = chart::OverlayDepth::terrain}}},
+    .remove = {},
+});
+```
+
+![The magenta marker rises to a synthetic joined GEBCO edge. The cyan and gold controls stay in place.](terrain-overlay-shared-edge.png)
+
+Use the matched render and stress harness for repeatable software results.
+Use the Pi guard in the benchmark tool on physical Pi 4 and Pi 5 systems to
+measure VideoCore frame time, first presentation, resource use and storage
+behavior. [Benchmark commands and results](terrain-benchmarks.md)

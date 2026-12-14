@@ -4,9 +4,7 @@ Relief data shapes the 3D presentation. The chart's soundings, depth limits, saf
 
 The provider catalogue printed by `chartplotter --list-relief-providers` identifies the datasets with built-in access and provides attribution for each one. Attribution applies to screenshots and derived terrain when the supplier's terms require it. Dataset versions and service details were checked in December 2026.
 
-Select additional data using provider IDs such as `chs-nonna`, `linz-coastal`, `ibcao`, `ibcso`, `ausbathytopo`, `noaa-crm`, `dep-bathymetry`, `mapzen`, `nasadem`, `srtm`, and `aw3d30`. Include the chosen IDs when reopening the viewer. The default avoids duplicate worldwide and land model acquisitions. A mixed or unverified vertical reference contributes visual terrain only until a supported transformation is available for independently identified datums.
-
-CHS and LINZ crops preserve their shallow observations on disk. Without a suitable datum transformation, the coastal preview leaves values shallower than two metres out of the visual surface. Offline preparation reports coastal tiles that have no drawable coverage in the current datum while keeping the source raster for future use.
+Select acquisition sources using provider IDs such as `chs-nonna`, `linz-coastal`, `ibcao`, `ibcso`, `ausbathytopo`, `noaa-crm`, `dep-bathymetry`, `mapzen`, `nasadem`, `srtm`, and `aw3d30`. The default avoids duplicate acquisitions. CDLOD composes compatible GEBCO, ETOPO, AusBathyTopo and NOAA Coastal Relief Model crops independently of chart coverage. Copernicus GLO-30 and GLO-90 can refine positive land samples where the composed surface classifies land. Other provider data stays in the raw cache. Compatible sparse samples can refine portions of a tile, with the worldwide heightfield filling gaps. Rendered regional heights are approximate and retain their provenance.
 
 ## Worldwide land and ocean
 
@@ -99,3 +97,22 @@ The same 65° view was captured in three offline runs at 640 × 400 with Vulkan 
 | ![The draft shows the general ocean surface at the harbour location](world-relief-honolulu-draft.png) | ![The native global terrain shows the approximate Honolulu coastline](world-relief-honolulu-global.png) | ![The NOAA regional mesh shows channels and smaller land features](world-relief-honolulu-crm.png) |
 
 Sources are the GEBCO Compilation Group’s [GEBCO 2026 grid](https://doi.org/10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa) and NOAA NCEI [Coastal Relief Model](https://doi.org/10.25921/5ZN5-KN44), Hawaii 2023. The captures show relief without nautical charts loaded and do not provide navigation depths.
+
+### Mauna Loa inland refinement
+
+Use the same cache for acquisition and offline rendering. Run the viewer with
+`--relief-providers gebco` for the matched GEBCO view.
+
+```sh
+chartplotter --download-relief-bbox=-155.78,19.33,-155.48,19.59 \
+  --relief-providers gebco,copernicus-30
+chartplotter --offline --basemap-only --relief-mode exploration \
+  --relief-providers gebco,copernicus-30 --view=-155.70,19.40,-155.55,19.52 \
+  --rotation 315 --tilt 65 --size 960x600 --snapshot mauna-loa.png
+```
+
+In a matched offline replay, GLO-30 changed 4,840 inland samples across 12
+normalized tiles. The median absolute change was 2 m and the largest was 28 m.
+Water samples, surface classifications and the shared edge samples matched
+the GEBCO baseline exactly. The cold and warm normalized-cache renders were
+byte-identical. The changes appear as subtle inland shading at this zoom.
