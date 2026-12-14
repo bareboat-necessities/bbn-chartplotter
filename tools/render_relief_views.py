@@ -12,7 +12,9 @@ import re
 import shlex
 import subprocess
 
-from PIL import Image, ImageChops, PngImagePlugin
+from PIL import Image, PngImagePlugin
+
+from render_world_relief import LIGHT, PROBE_LIGHT, check_shading
 
 
 SIZE = (1200, 800)
@@ -21,9 +23,6 @@ SIZE = (1200, 800)
 RELIEF_ARGS = ("--relief-mode", "exploration", "--relief-nautical", "off",
                "--relief-providers", "noaa-crm", "--relief-lod-error", "1",
                "--prefetch-nm", "0")
-LIGHT = 246
-PROBE_LIGHT = (LIGHT + 180) % 360
-MIN_SHADED_FRACTION = 0.05
 
 
 @dataclass(frozen=True)
@@ -107,16 +106,6 @@ def snapshot(view, viewer, output, probe=False):
     return image, int(cells.group(1)), log
 
 
-def check_shading(title, image, probe):
-    # Rotating a directional light around the vertical leaves a flat plane
-    # unchanged. Check the actual framebuffer, including opaque ENC fills.
-    difference = ImageChops.difference(image.convert("L"), probe.convert("L"))
-    fraction = sum(difference.histogram()[5:]) / (image.width * image.height)
-    if fraction < MIN_SHADED_FRACTION:
-        raise RuntimeError(f"{title} has too little visible terrain shading ({fraction:.2%})")
-    return fraction
-
-
 def capture(view, viewer, output):
     print(f"Capturing {view.title}", flush=True)
     image_path = output / "relief" / f"{view.name}.png"
@@ -124,7 +113,7 @@ def capture(view, viewer, output):
     probe, probe_cells, _ = snapshot(view, viewer, output, probe=True)
     if cells != probe_cells:
         raise RuntimeError(f"{view.title} ENC coverage changed between lighting checks")
-    fraction = check_shading(view.title, image, probe)
+    fraction = check_shading(view.title, image, probe, min_delta=5)
     print(f"{view.title} shading check changed {fraction:.2%} of pixels", flush=True)
     unavailable = sorted(set(re.findall(r"^Relief ([a-z][a-z0-9-]*): ", log, flags=re.MULTILINE)) - {"counters", "memory"})
 
