@@ -1,11 +1,9 @@
 {
-  "revision": "004d45401721f35ee26b052e025e475ff95cc648",
-  "plotter_sha256": "f1130086b8e842d4a0a2901b8bde33c6c2a6fd8e8def31756b133cfdcb2f0f81",
+  "revision": "3b9d4203aab5c455995a40698476ad12f0357889",
+  "plotter_sha256": "6a82bab274dde65c56594508da4eaccbfbf70c0c679ab354bc683fbbe8c84c6f",
   "relief_arguments": [
-    "--relief-mode",
-    "exploration",
-    "--relief-nautical",
-    "off",
+    "--layer",
+    "relief",
     "--relief-providers",
     "noaa-crm",
     "--relief-lod-error",
@@ -16,7 +14,7 @@
   "light_azimuth": 246,
   "probe_light_azimuth": 66,
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
-  "retrieved_utc": "2026-12-14T00:45:04.254254+00:00",
+  "retrieved_utc": "2026-12-14T03:29:02.059932+00:00",
   "relief_views": [
     {
       "id": "new-york-harbor",
@@ -34,11 +32,12 @@
         1200,
         800
       ],
-      "enc_cells": 7,
+      "enc_cells": 19,
       "unavailable_elevation_sources": [],
-      "shaded_fraction": 0.5039114583333333,
+      "shaded_fraction": 0.50798125,
+      "automatic_shaded_fraction": 0.480625,
       "image": "relief/new-york-harbor.png",
-      "sha256": "7ef471ae88eb324812d1017768b62a9421fd2b5640594378bd0ec6565c1c83c1"
+      "sha256": "fb06573a6ac95ebb52a3847e40aa50409496acfa8719bcec6def3d0f1f75bb46"
     },
     {
       "id": "boston-harbor",
@@ -56,11 +55,12 @@
         1200,
         800
       ],
-      "enc_cells": 6,
+      "enc_cells": 19,
       "unavailable_elevation_sources": [],
-      "shaded_fraction": 0.6612802083333333,
+      "shaded_fraction": 0.6742239583333334,
+      "automatic_shaded_fraction": 0.599221875,
       "image": "relief/boston-harbor.png",
-      "sha256": "13477249336e894c462a3c536413a72ea0920352db3d7b7f1ce9167bb79a5221"
+      "sha256": "91cc4b9b7c7b3f0533b802d1a07882f4f22543c055380d17e9d15b6d8a31ed9b"
     },
     {
       "id": "bar-harbor",
@@ -78,11 +78,12 @@
         1200,
         800
       ],
-      "enc_cells": 9,
+      "enc_cells": 10,
       "unavailable_elevation_sources": [],
-      "shaded_fraction": 0.8937604166666666,
+      "shaded_fraction": 0.8966052083333333,
+      "automatic_shaded_fraction": 0.8086625,
       "image": "relief/bar-harbor.png",
-      "sha256": "47c195d3ef1dfa264fcc0946339b6b6332d359df0c8b55d0d2d29f9d70cb5e94"
+      "sha256": "d1f1935fa675e631476c66d3a1c5f3593fc208faf502049833a2030367928ae4"
     },
     {
       "id": "hudson-highlands",
@@ -100,11 +101,35 @@
         1200,
         800
       ],
-      "enc_cells": 8,
+      "enc_cells": 11,
       "unavailable_elevation_sources": [],
-      "shaded_fraction": 0.9220520833333333,
+      "shaded_fraction": 0.9239208333333333,
+      "automatic_shaded_fraction": 0.9325802083333333,
       "image": "relief/hudson-highlands.png",
-      "sha256": "8614305c5929e6ef9552546203f2c571712b5cb65bcbfe3ba9243930f78e7ba8"
+      "sha256": "b7ddd82a398325ded6b69f95b6ca150ee475111c875fd6b60d1f17aba228ecd3"
+    },
+    {
+      "id": "albany",
+      "title": "Hudson River at Albany",
+      "caption": "The inland river channel through the Port of Albany.",
+      "area_lonlat": [
+        -73.789,
+        42.603,
+        -73.72,
+        42.67
+      ],
+      "rotation": 0,
+      "tilt": 72,
+      "image_size": [
+        1200,
+        800
+      ],
+      "enc_cells": 7,
+      "unavailable_elevation_sources": [],
+      "shaded_fraction": 0.7012708333333333,
+      "automatic_shaded_fraction": 0.7008833333333333,
+      "image": "relief/albany.png",
+      "sha256": "8a1ebb8cdbafa7284f485b9e385dd9725d7116f84521d0cd50400f5636b6b13f"
     }
   ]
 }
