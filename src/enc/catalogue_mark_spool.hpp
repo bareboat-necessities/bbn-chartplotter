@@ -29,7 +29,7 @@ public:
                       std::stop_token stop);
     std::int64_t appendChartOneLabel(const ChartOneLabel& label);
     void placeChartOneLabels(float compilationScale, std::stop_token stop);
-    void appendTriangle(std::uint64_t source, std::span<const ChartVertex, 3> vertices,
+    void appendTriangles(std::uint64_t source, std::span<const ChartVertex> vertices,
                         const VisibilityMetadata& visibility, const VisibilityController& controller);
     void appendSymbol(const SymbolInstance& symbol, std::optional<ReliefKind> relief, std::int64_t chartOneLabel = 0);
     void replayTriangles(

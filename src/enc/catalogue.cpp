@@ -588,23 +588,33 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                 stats.rule_errors += mapping.rule_errors;
                 stats.missing_symbols += mapping.missing_symbols;
                 stats.sounding_labels += mapping.sounding_labels;
-                if (triangleSources.size() != batch.triangles.size() / 3 ||
-                    batch.pointTriangleVisibility.size() > triangleSources.size() ||
-                    batch.pointTriangleControllers.size() != batch.pointTriangleVisibility.size()) {
+                if (triangleSources.size() != batch.triangles.size() / 3) {
                     throw std::runtime_error("Invalid staged ENC point geometry metadata");
                 }
-                const auto pointStart = triangleSources.size() - batch.pointTriangleVisibility.size();
-                constexpr VisibilityMetadata unclassified;
-                constexpr VisibilityController noController;
-                for (std::size_t i = 0; i < triangleSources.size(); ++i) {
-                    const auto vertices = std::span<const ChartVertex, 3>(batch.triangles.data() + i * 3, 3);
-                    const auto& visibility = i < pointStart ? unclassified : batch.pointTriangleVisibility[i - pointStart];
-                    const auto& controller = i < pointStart ? noController : batch.pointTriangleControllers[i - pointStart];
-                    marks.appendTriangle(triangleSources[i], vertices, visibility, controller);
+                // Keep equal metadata together through the SQLite spool. Split at
+                // source boundaries and cap each record even for unclassified fills.
+                std::size_t first{};
+                const auto stage = [&](std::size_t end, const VisibilityMetadata& visibility,
+                                       const VisibilityController& controller) {
+                    while (first < end) {
+                        auto last = first + 1;
+                        while (last < end && last - first < 256 && triangleSources[first] == triangleSources[last]) ++last;
+                        marks.appendTriangles(triangleSources[first],
+                            std::span(batch.triangles).subspan(first * 3, (last - first) * 3), visibility, controller);
+                        first = last;
+                    }
+                };
+                for (const auto& run : batch.pointRuns) {
+                    if (run.first < first || run.first > triangleSources.size() ||
+                        run.count > triangleSources.size() - run.first) {
+                        throw std::runtime_error("Invalid staged light geometry run");
+                    }
+                    stage(run.first, {}, {});
+                    stage(run.first + run.count, run.visibility, run.controller);
                 }
+                stage(triangleSources.size(), {}, {});
                 batch.triangles.clear();
-                batch.pointTriangleVisibility.clear();
-                batch.pointTriangleControllers.clear();
+                batch.pointRuns.clear();
                 std::uint32_t maximumGroup = 0;
                 for (auto& symbol : symbols) {
                     if (!symbol.layout_group) continue;

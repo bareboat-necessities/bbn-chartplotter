@@ -228,7 +228,7 @@ void print(const chart::NavigationMatch& match) {
         print(region.metadata, "region", index);
     }
     for (const auto& field : match.record.sourceAttributes) {
-        std::cout << "source-attribute\t" << field.code << '\t' << std::quoted(chart::attributeText(field.value)) << '\n';
+        std::cout << "source-attribute\t" << field.code << '\t' << std::quoted(chart::attributeText(field.value())) << '\n';
     }
     for (const auto& link : match.links) {
         std::cout << "association\t" << link.link.association << '\t' << link.link.role << '\t'

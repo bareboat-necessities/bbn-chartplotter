@@ -316,6 +316,15 @@ bool readText(sqlite3_stmt* statement, int column, std::string& destination) {
     return true;
 }
 
+bool readText(sqlite3_stmt* statement, int column, SharedName& destination) {
+    if (sqlite3_column_type(statement, column) != SQLITE_TEXT) return false;
+    const auto* data = sqlite3_column_text(statement, column);
+    const int count = sqlite3_column_bytes(statement, column);
+    if (!data || count > maximumMetadataBytes) return false;
+    destination = std::string_view(reinterpret_cast<const char*>(data), count);
+    return true;
+}
+
 bool readInt(sqlite3_stmt* statement, int column, int& destination) {
     if (sqlite3_column_type(statement, column) != SQLITE_INTEGER) return false;
     const auto value = sqlite3_column_int64(statement, column);
@@ -355,7 +364,7 @@ bool validContributions(const HeightTile& tile) {
     for (std::size_t index = 0; index < tile.contributions.size(); ++index) {
         const auto& contribution = tile.contributions[index];
         if (contribution.source.empty() || contribution.source.size() > maximumMetadataBytes ||
-            contribution.generation.empty() || contribution.generation.size() > maximumMetadataBytes ||
+            !contribution.generation.validLength(maximumMetadataBytes) ||
             contribution.datum.size() > maximumMetadataBytes ||
             !validMeasure(contribution.nativeResolutionMetres) || !validMeasure(contribution.uncertaintyMetres) ||
             !validDatum(contribution.datumStatus, contribution.datum) || contribution.sampleCount > sampleCount ||
@@ -406,10 +415,24 @@ public:
         return true;
     }
 
-    bool read(std::string& value) {
+    bool read(SharedName& value) {
+        std::string_view text;
+        if (!read(text)) return false;
+        value = text;
+        return true;
+    }
+
+    bool read(TerrainGeneration& value) {
+        std::string_view text;
+        if (!read(text)) return false;
+        value = TerrainGeneration::decode(text);
+        return true;
+    }
+
+    bool read(std::string_view& value) {
         std::uint16_t count{};
         if (!read(count) || count > maximumMetadataBytes || bytes_.size() < count) return false;
-        value.assign(reinterpret_cast<const char*>(bytes_.data()), count);
+        value = std::string_view(reinterpret_cast<const char*>(bytes_.data()), count);
         bytes_ = bytes_.subspan(count);
         return true;
     }
@@ -439,7 +462,7 @@ void packSamples(const HeightTile& tile, std::vector<std::uint8_t>& bytes) {
     }
     for (const auto& contribution : tile.contributions) {
         appendText(bytes, contribution.source);
-        appendText(bytes, contribution.generation);
+        appendText(bytes, contribution.generation.text());
         appendText(bytes, contribution.datum);
         append(bytes, std::bit_cast<std::uint32_t>(contribution.nativeResolutionMetres));
         append(bytes, std::bit_cast<std::uint32_t>(contribution.uncertaintyMetres));
@@ -536,7 +559,7 @@ std::optional<TerrainSurfaceApproximation> unpackCertificate(sqlite3_stmt* state
     }
     PayloadReader reader(bytes);
     std::uint32_t zoom{}, x{}, y{};
-    std::string payloadGeneration;
+    std::string_view payloadGeneration;
     if (!reader.read(zoom) || !reader.read(x) || !reader.read(y) || !reader.read(payloadGeneration) ||
         zoom != static_cast<std::uint32_t>(id.zoom) || x != static_cast<std::uint32_t>(id.x) ||
         y != static_cast<std::uint32_t>(id.y) || payloadGeneration != generation) return {};
@@ -586,6 +609,7 @@ std::string evictionOrder(bool useFocus) {
 } // namespace
 
 struct TerrainStore::Impl {
+    NameDictionary names;
     explicit Impl(const std::filesystem::path& path, std::uint64_t maximumBytes)
         : db(openStore(path)), walPath(path.string() + "-wal"), compressor(ZSTD_createCCtx(), ZSTD_freeCCtx) {
         const terrain_trace::Scope setup("normalized_cache_setup");
@@ -846,6 +870,7 @@ std::optional<HeightTile> TerrainStore::read(TerrainTileId id, std::string_view 
         row = sqlite3_column_int64(query, 9);
         revision = sqlite3_column_int64(query, 10);
         const terrain_trace::Scope decoding("normalized_cache_decode", id);
+        NameScope names(impl_->names);
         valid = unpackTile(query, tile);
     }
     if (!valid) {
@@ -950,6 +975,7 @@ bool TerrainStore::writeCertificates(std::span<const TerrainCertificateEntry> en
 }
 
 std::vector<HeightTile> readPackagedTerrain(const std::filesystem::path& path, std::string_view generation) {
+    NameScope names;
     const terrain_trace::Scope decode("packaged_terrain_decode");
     const auto db = openDatabase(immutableSqliteUri(path).c_str(), SQLITE_OPEN_READONLY | SQLITE_OPEN_URI);
     validateSchema(db.get());

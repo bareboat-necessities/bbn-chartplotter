@@ -11,14 +11,26 @@
 
 namespace chart {
 
+bool FeatureAttribute::shareable() const {
+    if (const auto* text = std::get_if<std::string>(&storage_)) return text->size() >= 64;
+    if (const auto* list = std::get_if<std::vector<std::int64_t>>(&storage_)) return list->size() >= 8;
+    if (const auto* list = std::get_if<std::vector<double>>(&storage_)) return list->size() >= 8;
+    if (const auto* list = std::get_if<std::vector<std::string>>(&storage_)) {
+        return list->size() >= 2 || (!list->empty() && list->front().size() >= 64);
+    }
+    return false;
+}
+
 const AttributeValue* featureAttribute(const std::vector<FeatureAttribute>& attributes, std::string_view code) {
-    const auto item = std::ranges::find(attributes, code, &FeatureAttribute::code);
-    return item == attributes.end() ? nullptr : &item->value;
+    const auto item = std::ranges::find(attributes, code, [](const auto& field) { return std::string_view(field.code); });
+    return item == attributes.end() ? nullptr : &item->value();
 }
 
 std::string attributeText(const AttributeValue& value) {
     return std::visit([]<typename T>(const T& field) -> std::string {
-        if constexpr (std::is_same_v<T, std::monostate>) {
+        if constexpr (std::is_same_v<T, std::shared_ptr<const SharedField>>) {
+            return attributeText(field->value);
+        } else if constexpr (std::is_same_v<T, std::monostate>) {
             return {};
         } else if constexpr (std::is_same_v<T, std::string>) {
             return field;

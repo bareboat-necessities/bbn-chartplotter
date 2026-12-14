@@ -306,7 +306,7 @@ TerrainTileProvenance provenance(WorldDatum datum, double nativeSpacing) {
 }
 
 std::shared_ptr<const HeightTile> normalize(const WorldElevationRaster& raster, TerrainTileId id,
-                                            const TerrainTileProvenance& source, std::string_view generation,
+                                            const TerrainTileProvenance& source, const SharedName& generation,
                                             const ResourceManager* resources, std::mutex* readMutex,
                                             std::stop_token stop) {
     const auto samples = sampleTile(raster, id, resources, readMutex, stop);
@@ -334,7 +334,7 @@ std::shared_ptr<const HeightTile> normalize(const WorldElevationRaster& raster, 
     tile->provenance.effectiveResolutionMetres = std::max(source.resolutionMetres, static_cast<float>(groundSample));
     if (validSamples) {
         tile->contributions.push_back({
-            .source = source.source, .generation = std::string(generation), .datum = source.datum,
+            .source = source.source, .generation = generation, .datum = source.datum,
             .nativeResolutionMetres = source.resolutionMetres, .uncertaintyMetres = source.uncertaintyMetres,
             .datumStatus = source.datumStatus, .sampleCount = validSamples,
         });
@@ -481,7 +481,7 @@ struct WorldTerrainSource::Impl {
     struct Source {
         fs::path path;
         std::string fileIdentity;
-        std::string generation;
+        SharedName generation;
         TerrainTileProvenance attribution;
         double columnSpacing{}, rowSpacing{};
         int columns{}, rows{};
@@ -770,7 +770,7 @@ struct WorldTerrainSource::Impl {
         if (published && published->catalog == catalog && published->metadata->edges.contains(child.id)) return;
         const std::lock_guard lock(certificateMutex);
         if (pendingCertificates.size() >= 1024) return;
-        pendingCertificates.try_emplace(child.id, TerrainCertificateEntry{contributor.generation, child.id, error});
+        pendingCertificates.try_emplace(child.id, TerrainCertificateEntry{contributor.generation.text(), child.id, error});
     }
 
     void refreshCertificates(const std::shared_ptr<const Inventory>& catalog, std::stop_token stop) {

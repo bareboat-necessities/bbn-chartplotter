@@ -70,7 +70,7 @@ chart::ChartFeature feature(std::string id, std::string name, const OGRGeometry*
 bool sameAttributes(const std::vector<chart::FeatureAttribute>& left,
                     const std::vector<chart::FeatureAttribute>& right) {
     return std::ranges::equal(left, right, [](const auto& a, const auto& b) {
-        return a.code == b.code && a.value == b.value;
+        return a.code == b.code && a.value() == b.value();
     });
 }
 
@@ -651,7 +651,7 @@ void testStreamedGeneration(const std::filesystem::path& root) {
     ChartDataset matching{expected.metadata, {}}, selected{replay->metadata, {}};
     std::vector<std::size_t> expectedOrdinals, selectedOrdinals;
     for (std::size_t index = 0; index < expected.features.size(); ++index) {
-        if (std::ranges::find(sourceTypes, expected.features[index].sourceType) == sourceTypes.end()) continue;
+        if (std::ranges::find(sourceTypes, std::string_view(expected.features[index].sourceType)) == sourceTypes.end()) continue;
         matching.features.push_back(expected.features[index]);
         expectedOrdinals.push_back(index + 1);
     }

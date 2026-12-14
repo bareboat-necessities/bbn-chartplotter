@@ -11,7 +11,6 @@
 
 #include <charconv>
 #include <cmath>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -88,11 +87,6 @@ Chart1Stroke read_stroke(const xmlNode* element) {
     return stroke;
 }
 
-struct ParsedPatterns {
-    std::unordered_map<std::string, std::vector<Chart1Stroke>> lines;
-    std::unordered_map<std::string, Chart1Fill> fills;
-};
-
 ParsedPatterns parse_patterns(const PreparedCatalogue& catalogue) {
     ParsedPatterns result;
     for (const auto& [asset, xml] : catalogue.patterns) {
@@ -135,29 +129,15 @@ ParsedPatterns parse_patterns(const PreparedCatalogue& catalogue) {
     return result;
 }
 
-// The definitions do not depend on the settings: parse them once per catalogue.
-std::shared_ptr<const ParsedPatterns> parsed_patterns(const std::shared_ptr<const PreparedCatalogue>& catalogue) {
-    static std::mutex mutex;
-    static std::map<const PreparedCatalogue*, std::shared_ptr<const ParsedPatterns>> parsed;
-    {
-        const std::scoped_lock lock(mutex);
-        if (const auto found = parsed.find(catalogue.get()); found != parsed.end()) {
-            return found->second;
-        }
-    }
-    auto patterns = std::make_shared<const ParsedPatterns>(parse_patterns(*catalogue));
-    const std::scoped_lock lock(mutex);
-    return parsed.emplace(catalogue.get(), std::move(patterns)).first->second;
-}
-
 } // namespace
 
 Chart1Patterns read_chart1_patterns(std::shared_ptr<const PreparedCatalogue> catalogue,
                                     const PortrayalSettings& settings) {
-    const auto parsed = parsed_patterns(catalogue);
+    std::call_once(catalogue->parsePatterns, [&] {
+        catalogue->definitions = std::make_shared<const ParsedPatterns>(parse_patterns(*catalogue));
+    });
     Chart1Patterns result;
-    result.lines = parsed->lines;
-    result.fills = parsed->fills;
+    result.definitions = catalogue->definitions;
     result.geometry_portrayal = std::make_shared<S101GeometryPortrayal>(std::move(catalogue), settings);
     return result;
 }

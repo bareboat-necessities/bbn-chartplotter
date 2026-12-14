@@ -197,7 +197,8 @@ void testS57(FeatureStore& store) {
     }), "contour metadata segmentation did not complete");
     require(portions == 3 && overridden == 1, "two unsampled crossings of a narrow region must both split the contour");
 
-    fixture.features.front().attributes.front().value = std::int64_t{5};
+    auto& field = fixture.features.front().attributes.front();
+    field = {field.code, std::int64_t{5}};
     const DatasetVersionRef second{first.source, first.member, std::string(64, 'b')};
     const SpatialMetadataResolver updated(store, storeVersion(store, second, fixture), window);
     require(value(updated.at({2, 2}), soundingDatum) == "5" && value(resolver.at({2, 2}), soundingDatum) == "23" &&

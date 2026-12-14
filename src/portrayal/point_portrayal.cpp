@@ -1330,7 +1330,7 @@ public:
             found = soundings_.emplace(key, evaluate_sounding(key)).first;
         }
         for (const auto& symbol : found->second.symbols) {
-            emit(symbol.c_str(), found->second.offset);
+            emit(symbol->c_str(), found->second.offset);
         }
     }
 
@@ -1355,7 +1355,7 @@ private:
         }
     };
     struct SoundingSymbols {
-        std::vector<std::string> symbols;
+        std::vector<const std::string*> symbols;
         float offset{};
     };
 
@@ -1394,7 +1394,7 @@ private:
         for (std::size_t index = 1; index <= lua_rawlen(state, -1); ++index) {
             lua_geti(state, -1, static_cast<lua_Integer>(index));
             if (const auto* symbol = lua_tostring(state, -1)) {
-                result.symbols.emplace_back(symbol);
+                result.symbols.push_back(&*soundingGlyphs_.emplace(symbol).first);
             }
             lua_pop(state, 1);
         }
@@ -1421,6 +1421,8 @@ private:
     std::optional<PortrayalDateRange> date_range_;
     std::unordered_set<std::string> loaded_;
     int context_{LUA_NOREF};
+    // References to set elements survive rehash. The rule state owns both caches.
+    std::unordered_set<std::string> soundingGlyphs_;
     std::unordered_map<SoundingKey, SoundingSymbols, SoundingKeyHash> soundings_;
 };
 
@@ -1742,7 +1744,7 @@ public:
     PointGeometry(const EncPoint& point, const PortrayalAtlas& atlas, EncScene& scene, bool enabled,
                   bool runtime)
         : origin_{point.x, point.y}, atlas_(atlas), triangles_(scene.triangles),
-          metadata_(scene.pointTriangleVisibility), runtime_(runtime),
+          metadata_(scene.pointRuns), firstRun_(metadata_.size()), runtime_(runtime),
           scale_(enabled ? number<double>(get(point, "PORTRAYAL_METRES_PER_MM")).value_or(14.0) : 0.0),
           source_record_(point.source_record) {}
 
@@ -1816,7 +1818,15 @@ private:
                                   .color = color_, .layer = ChartLayer::symbols, .max_scale = max_scale_,
                                   .source_record = source_record_});
         }
-        if (runtime_) metadata_.insert(metadata_.end(), 2, visibility_);
+        if (runtime_) {
+            const auto first = triangles_.size() / 3 - 2;
+            if (metadata_.size() == firstRun_ || metadata_.back().visibility != visibility_ ||
+                metadata_.back().first + metadata_.back().count != first) {
+                metadata_.push_back({first, 2, visibility_});
+            } else {
+                metadata_.back().count += 2;
+            }
+        }
     }
 
     bool arc() {
@@ -1856,7 +1866,8 @@ private:
     PlanePoint origin_;
     const PortrayalAtlas& atlas_;
     std::vector<ChartVertex>& triangles_;
-    std::vector<VisibilityMetadata>& metadata_;
+    std::vector<PointTriangleRun>& metadata_;
+    std::size_t firstRun_;
     bool runtime_;
     double scale_;
     std::uint32_t source_record_;
@@ -3087,6 +3098,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         }
         auto* location = light ? &light_locations.at(position_key(point)) : nullptr;
         const auto* colocated_light = location ? location->neighbor(point) : nullptr;
+        const auto firstRun = scene.pointRuns.size();
         PointGeometry geometry(point, atlas, scene, light, visibility_layout);
         std::optional<ChartBounds> directional_flare;
         Placement placement{.max_scale = max_scale, .world_units_per_pixel = point.world_units_per_pixel};
@@ -3253,9 +3265,8 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             }
         }
         if (!name_drawn) name_drawn = emit_name(point, max_scale, named_point);
-        if (scene.pointTriangleControllers.size() < scene.pointTriangleVisibility.size()) {
-            scene.pointTriangleControllers.resize(scene.pointTriangleVisibility.size(),
-                                                   lightController.value_or(VisibilityController{}));
+        if (lightController) {
+            for (auto i = firstRun; i < scene.pointRuns.size(); ++i) scene.pointRuns[i].controller = *lightController;
         }
         if (symbol_drawn || label_drawn || name_drawn || !signal_caption.empty()) {
             output.stats.mapped_points += 1 + additional_sectors.size();
@@ -3330,7 +3341,8 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
     // The mesh may page in a sector without its offscreen point tiles. Retain
     // the emitted support's own scale and portrayal rules with the light.
     std::map<std::pair<std::uint64_t, std::uint64_t>, VisibilityMetadata> sectorSupports;
-    for (const auto& controller : scene.pointTriangleControllers) {
+    for (const auto& run : scene.pointRuns) {
+        const auto& controller = run.controller;
         if (controller.visibility.parent && controller.visibility.parent != controller.visibility.feature) {
             sectorSupports.try_emplace({controller.visibility.parent,
                 position_key(static_cast<float>(controller.anchor.x), static_cast<float>(controller.anchor.y))});
@@ -3347,7 +3359,8 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                 if (found != sectorSupports.end() && !found->second.feature) found->second = visibility;
             }
         }
-        for (auto& controller : scene.pointTriangleControllers) {
+        for (auto& run : scene.pointRuns) {
+            auto& controller = run.controller;
             if (!controller.visibility.parent) continue;
             const auto found = sectorSupports.find({controller.visibility.parent,
                 position_key(static_cast<float>(controller.anchor.x), static_cast<float>(controller.anchor.y))});

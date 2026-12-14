@@ -5,6 +5,10 @@
 #pragma once
 
 #include "core/chart.hpp"
+#include "core/shared_name.hpp"
+
+#include <charconv>
+#include <variant>
 
 #include <array>
 #include <compare>
@@ -40,7 +44,7 @@ enum class TerrainLandRefinement : std::uint8_t { none, copernicus30, copernicus
 enum class TerrainDatumStatus : std::uint8_t { approximate, native, transformed, unavailable };
 
 struct TerrainTileProvenance {
-    std::string source, version, datum;
+    SharedName source, version, datum;
     // Negative values mean the information is unavailable.
     float resolutionMetres{-1.0F};
     float uncertaintyMetres{-1.0F};
@@ -49,13 +53,74 @@ struct TerrainTileProvenance {
     bool operator==(const TerrainTileProvenance&) const = default;
 };
 
+// Regional generation hashes are numeric. Opaque world source identities
+// retain their complete text, including prefixes and leading zeros.
+class TerrainGeneration {
+    std::variant<SharedName, std::uint64_t> id_;
+public:
+    TerrainGeneration() = default;
+    TerrainGeneration(std::uint64_t id) : id_(id) {}
+    TerrainGeneration(SharedName name) : id_(std::move(name)) {}
+    TerrainGeneration(const std::string& name) : id_(SharedName(name)) {}
+    TerrainGeneration(const char* name) : id_(SharedName(name)) {}
+    bool empty() const { return id_.index() == 0 && std::get<0>(id_).empty(); }
+    std::size_t storageBytes() const { return id_.index() ? 0 : std::get<0>(id_).storageBytes(); }
+    std::string text() const {
+        return id_.index() ? std::to_string(std::get<1>(id_)) : std::get<0>(id_).text();
+    }
+    bool operator==(const TerrainGeneration& other) const {
+        return id_.index() == other.id_.index() ? id_ == other.id_ : text() == other.text();
+    }
+    bool operator==(const std::string& other) const {
+        return id_.index() ? text() == other : std::get<0>(id_) == other;
+    }
+    bool validLength(std::size_t limit) const {
+        return !empty() && (id_.index() ? limit >= 20 : std::get<0>(id_).size() <= limit);
+    }
+    static TerrainGeneration decode(std::string_view text) {
+        std::uint64_t id{};
+        const auto end = text.data() + text.size();
+        const auto parsed = std::from_chars(text.data(), end, id);
+        if (parsed.ec == std::errc{} && parsed.ptr == end && (text.size() == 1 || text.front() != '0')) return id;
+        return SharedName(text);
+    }
+};
+
 struct TerrainSourceContribution {
-    std::string source, generation, datum;
+    SharedName source;
+    TerrainGeneration generation;
+    SharedName datum;
     float nativeResolutionMetres{-1.0F};
     float uncertaintyMetres{-1.0F};
     TerrainDatumStatus datumStatus{TerrainDatumStatus::approximate};
     std::uint16_t sampleCount{};
     bool operator==(const TerrainSourceContribution&) const = default;
+};
+
+// Two bits per sample. Classification is independent of signed elevation.
+template<std::size_t Count>
+class TerrainSurfaces {
+    std::array<std::uint8_t, (Count + 3) / 4> packed_{};
+    struct Reference {
+        std::uint8_t& byte;
+        unsigned shift;
+        operator TerrainSurface() const { return static_cast<TerrainSurface>((byte >> shift) & 3); }
+        void operator=(TerrainSurface value) {
+            if (value > TerrainSurface::drying) throw std::invalid_argument("Invalid terrain surface");
+            byte = (byte & ~(3U << shift)) | (static_cast<unsigned>(value) << shift);
+        }
+        void operator=(const Reference& other) { *this = static_cast<TerrainSurface>(other); }
+    };
+public:
+    static constexpr std::size_t size() { return Count; }
+    bool operator==(const TerrainSurfaces&) const = default;
+    TerrainSurface operator[](std::size_t i) const {
+        return static_cast<TerrainSurface>((packed_[i / 4] >> (2 * (i % 4))) & 3);
+    }
+    Reference operator[](std::size_t i) { return {packed_[i / 4], 2U * unsigned(i % 4)}; }
+    void fill(TerrainSurface value) {
+        for (std::size_t i = 0; i < Count; ++i) (*this)[i] = value;
+    }
 };
 
 struct HeightTile {
@@ -74,7 +139,7 @@ struct HeightTile {
         samples.fill(noData);
         return samples;
     }();
-    std::array<TerrainSurface, side * side> classification{};
+    TerrainSurfaces<side * side> classification{};
     // Optional mapping from each observation to its primary contributing source.
     // An unknown index has no source attribution.
     std::vector<TerrainSourceContribution> contributions;
@@ -88,6 +153,10 @@ struct HeightTile {
         return static_cast<std::size_t>((row + halo) * side + column + halo);
     }
 
+    std::uint8_t sampleSource(std::size_t i) const {
+        if (!sampleSources.empty()) return sampleSources[i];
+        return contributions.size() == 1 && elevations[i] != noData ? 0 : unknownSource;
+    }
     bool operator==(const HeightTile&) const = default;
 };
 

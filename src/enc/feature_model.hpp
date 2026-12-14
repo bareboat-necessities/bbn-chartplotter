@@ -4,7 +4,11 @@
 
 #pragma once
 
+#include "core/shared_name.hpp"
+
 #include <algorithm>
+#include <memory>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -20,6 +24,9 @@
 
 namespace chart {
 
+using FeatureName = SharedName;
+using FeatureVocabulary = NameScope;
+
 enum class EncStandard { s57, s101 };
 enum class RecordKind { feature, information, spatial };
 enum class ChartRecordLinks { required, optional };
@@ -34,12 +41,62 @@ struct DatasetVersionRef {
     bool operator==(const DatasetVersionRef&) const = default;
 };
 
+struct SharedField;
 using AttributeValue = std::variant<std::monostate, std::int64_t, double, bool, std::string,
-                                    std::vector<std::int64_t>, std::vector<double>, std::vector<std::string>>;
+                                    std::vector<std::int64_t>, std::vector<double>, std::vector<std::string>,
+                                    std::shared_ptr<const SharedField>>;
 
-struct FeatureAttribute {
-    std::string code;
+struct SharedField {
     AttributeValue value;
+};
+
+class FeatureAttribute {
+public:
+    FeatureName code;
+    FeatureAttribute() = default;
+    FeatureAttribute(FeatureName name, AttributeValue value) : code(std::move(name)), storage_(std::move(value)) {}
+
+    const AttributeValue& value() const {
+        if (const auto* shared = std::get_if<std::shared_ptr<const SharedField>>(&storage_)) return (*shared)->value;
+        return storage_;
+    }
+    // Share only external buffers large enough to pay for the owner. Scalars,
+    // short names and ordinary small lists stay inline in the existing variant.
+    bool shareable() const;
+    FeatureAttribute alias(FeatureName name) {
+        if (shareable()) storage_ = std::make_shared<const SharedField>(std::move(storage_));
+        return {std::move(name), storage_};
+    }
+private:
+    AttributeValue storage_;
+};
+
+// The file and inspection interfaces continue to expose the original text.
+// Keep nonstandard explanations supplied by external records losslessly.
+class Conversion {
+public:
+    enum class Status : std::uint8_t { none, crosswalk, unmapped, inlandId, inlandMapped, inlandLimited, custom };
+    static constexpr std::array<std::string_view, 6> descriptions{
+        "", "S-65 Annex B feature crosswalk; source values retained",
+        "No implemented S-101 feature mapping; source values retained",
+        "Inland ENC 2.4 feature identification only", "Inland ENC 2.4 feature with supported portrayal",
+        "Inland ENC object with limited semantic and portrayal coverage"};
+    Conversion() = default;
+    Conversion(Status status) : status_(status) {}
+    Conversion& operator=(std::string_view text) {
+        const auto it = std::ranges::find(descriptions, text);
+        status_ = static_cast<Status>(it - descriptions.begin());
+        other_ = status_ == Status::custom ? FeatureName(text) : FeatureName{};
+        return *this;
+    }
+    operator std::string_view() const {
+        return status_ == Status::custom ? std::string_view(other_) : descriptions[static_cast<unsigned>(status_)];
+    }
+    bool empty() const { return status_ == Status::none; }
+    bool operator==(const Conversion&) const = default;
+private:
+    Status status_{};
+    FeatureName other_;
 };
 
 struct FeatureBounds {
@@ -51,18 +108,18 @@ struct FeatureBounds {
 
 struct FeatureLink {
     RecordKind kind{RecordKind::feature};
-    std::string targetLayer;
+    FeatureName targetLayer;
     std::string targetId;
-    std::string association;
-    std::string role;
+    FeatureName association;
+    FeatureName role;
 };
 
 struct ChartFeature {
     RecordKind kind{RecordKind::feature};
     std::string sourceId;
-    std::string sourceType;
-    std::string type;
-    std::string conversion;
+    FeatureName sourceType;
+    FeatureName type;
+    Conversion conversion;
     std::vector<FeatureAttribute> attributes;
     std::vector<FeatureAttribute> sourceAttributes;
     std::vector<FeatureLink> links;
@@ -133,7 +190,7 @@ struct ChartRecordSource {
             replay([&](const ChartFeature& record) {
                 if (stop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
                 ++ordinal;
-                if (std::ranges::find(types, record.sourceType) != types.end()) consume(record, ordinal);
+                if (std::ranges::find(types, std::string_view(record.sourceType)) != types.end()) consume(record, ordinal);
             });
         }
         if (stop.stop_requested()) throw std::runtime_error("ENC record replay canceled");

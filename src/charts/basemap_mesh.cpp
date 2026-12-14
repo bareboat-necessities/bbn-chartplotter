@@ -1433,10 +1433,10 @@ Tile waterTile(Bounds bounds, Point origin) {
     const auto waterColor = paletteToken(basemapWaterPaletteIndex);
     const Point sw{bounds.west, bounds.south}, se{bounds.east, bounds.south},
                 nw{bounds.west, bounds.north}, ne{bounds.east, bounds.north};
-    water.vertices.reserve(6);
+    auto& positions = water.vertices.uniform(waterColor);
+    positions.reserve(6);
     for (const auto point : {sw, se, ne, sw, ne, nw}) {
-        water.vertices.push_back({static_cast<float>(point.x - origin.x), static_cast<float>(point.y - origin.y),
-                                  0, 0, waterColor});
+        positions.push_back({static_cast<float>(point.x - origin.x), static_cast<float>(point.y - origin.y)});
     }
     return water;
 }
@@ -1734,7 +1734,7 @@ Chart BasemapMeshStore::read(const BasemapPage& page, const ResourceManager* res
     }
     Chart result{};
     if (resources) {
-        const auto bytes = (vertexCount + 6) * sizeof(Vertex) + 2 * sizeof(Tile) + sizeof(Chart) + 256;
+        const auto bytes = (vertexCount + 6) * sizeof(LocalPosition) + 2 * sizeof(Tile) + sizeof(Chart) + 256;
         auto reservation = resources->tryReserve(ResourceKind::decodedBasemap, bytes);
         if (!reservation) throw ResourcePressure("Decoded basemap mesh budget");
         result.managedMemory = std::make_shared<ResourceReservation>(std::move(*reservation));
@@ -1757,7 +1757,8 @@ Chart BasemapMeshStore::read(const BasemapPage& page, const ResourceManager* res
     land.bounds = page.bounds;
     land.layer = ChartLayer::basemapLand;
     land.order = 1;
-    land.vertices.reserve(vertexCount);
+    auto& positions = land.vertices.uniform(paletteToken(basemapLandPaletteIndex));
+    positions.reserve(vertexCount);
     Query frames(*source->db, "SELECT ordinal,vertices,checksum,payload FROM frames WHERE id=?1 AND length(payload)<=?2"
                              " ORDER BY ordinal");
     frames.bind(1, id);
@@ -1788,8 +1789,7 @@ Chart BasemapMeshStore::read(const BasemapPage& page, const ResourceManager* res
                 y < page.bounds.south - origin.y || y > page.bounds.north - origin.y) {
                 source->corrupt("Basemap mesh vertex is outside its partition");
             }
-            land.vertices.push_back({static_cast<float>(x), static_cast<float>(y), 0, 0,
-                                     paletteToken(basemapLandPaletteIndex)});
+            positions.push_back({static_cast<float>(x), static_cast<float>(y)});
         }
         ++decodedFrames;
         if (statistics) statistics->compressedBytesRead += payload.size();

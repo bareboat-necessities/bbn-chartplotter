@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/chart_layers.hpp"
+#include "core/tile_vertices.hpp"
 #include "core/scale_visibility.hpp"
 
 #include <algorithm>
@@ -73,22 +74,6 @@ inline Point mercator(double longitude, double latitude) {
             std::asinh(std::tan(std::clamp(latitude, -maximumLatitude, maximumLatitude) * radians)) *
                 metersPerDegree / radians};
 }
-
-// World coordinates are local to the tile in projected metres. The offsets
-// point up along Y and use logical pixels at the symbol's reference size.
-struct Vertex {
-    float x{};
-    float y{};
-    float offsetX{};
-    float offsetY{};
-    std::uint32_t rgba{};
-    float u{-1}; // -1 for a solid vertex, otherwise normalized atlas coordinates.
-    float v{};
-    // Projected metres per reference pixel. Zero fixes the size in pixels;
-    // a negative value limits the size to reference pixels when zooming in.
-    float offsetScale{};
-};
-static_assert(sizeof(Vertex) == 32);
 
 constexpr std::uint32_t color(unsigned r, unsigned g, unsigned b, unsigned a = 255) {
     return (a << 24U) | (b << 16U) | (g << 8U) | r;
@@ -161,7 +146,7 @@ struct Tile {
     Bounds bounds;
     std::uint32_t order{};
     float maxMetersPerPixel{}; // Maximum ground metres per portrayal pixel. Zero means unbounded.
-    std::vector<Vertex> vertices;
+    TileVertices vertices;
     // Ordered, disjoint subsets of the existing triangles. Point ranges
     // share an anchor and leave the ordinary chart's vertex order intact.
     std::vector<ReliefRange> reliefRanges{};

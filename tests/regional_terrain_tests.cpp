@@ -330,18 +330,26 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     world.provenance = {"GEBCO", "2026", "Approximate mean sea level", 29'000.0F};
     const auto path = fixture.path / filename;
     auto inputs = rasterFixture(world.id, path, -3000, source);
-    expect(regionalTerrainProvider(inputs.rasters.front().raster) == source.provider,
+    expect(regionalTerrainProvider(inputs.rasters.front().raster()) == source.provider,
            "Verified regional raster did not pass admission");
     auto additional = inputs;
-    additional.rasters.insert(additional.rasters.begin(), {ReliefProvider::bluetopo, inputs.rasters.front().raster});
-    expect(regionalTerrainRaster(additional) == &additional.rasters.back().raster,
+    additional.rasters.insert(additional.rasters.begin(), {ReliefProvider::bluetopo, inputs.rasters.front().raster()});
+    expect(regionalTerrainRaster(additional) == &additional.rasters.back().raster(),
            "An unsupported overlapping raster displaced the available visual donor");
     auto misidentified = inputs;
-    misidentified.rasters.front().raster.source = "Other regional provider";
-    expect(!regionalTerrainProvider(misidentified.rasters.front().raster) && !regionalTerrainRaster(misidentified),
+    {
+        auto replacement = misidentified.rasters.front().raster();
+        replacement.source = "Other regional provider";
+        misidentified.rasters.front() = {source.provider, std::move(replacement)};
+    }
+    expect(!regionalTerrainProvider(misidentified.rasters.front().raster()) && !regionalTerrainRaster(misidentified),
            "A raster without verified regional provenance passed admission");
     auto unknownDatum = inputs;
-    unknownDatum.rasters.front().raster.datum = VerticalDatum::unknown("Fixture without a documented datum");
+    {
+        auto replacement = unknownDatum.rasters.front().raster();
+        replacement.datum = VerticalDatum::unknown("Fixture without a documented datum");
+        unknownDatum.rasters.front() = {source.provider, std::move(replacement)};
+    }
     expect(!regionalTerrainRaster(unknownDatum), "A raster without its documented datum passed admission");
     auto mismatchedProvider = inputs;
     mismatchedProvider.rasters.front().provider = source.provider == ReliefProvider::etopo ? ReliefProvider::noaaCrm
@@ -367,7 +375,11 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
            "The regional crop was tapered to a synthetic tile border");
     if (source.provider == ReliefProvider::gebco) {
         auto annotated = inputs;
-        annotated.rasters.front().raster.gebcoTypes = GebcoTypeIdentifiers{gebcoTypeIdentifierPath(path), "late types"};
+        {
+            auto replacement = annotated.rasters.front().raster();
+            replacement.gebcoTypes = GebcoTypeIdentifiers{gebcoTypeIdentifierPath(path), "late types"};
+            annotated.rasters.front() = {source.provider, std::move(replacement)};
+        }
         const auto withTypes = composeRegionalTerrain(world, annotated);
         expect(regionalTerrainGeneration(world, annotated) == key &&
                withTypes && *withTypes == *composed,
@@ -756,7 +768,7 @@ void persistentRegionalInventory(const FixtureDirectory& fixture) {
            !reader.refresh().empty(), "A separately opened source inventory did not refresh a replacement");
     const auto revised = reader.sources(child);
     expect(std::ranges::any_of(revised.rasters, [&](const auto& source) {
-        return source.raster.identity == coarse.rasters.front().raster.identity;
+        return source.raster().identity == coarse.rasters.front().raster().identity;
     }) && reader.refresh().empty(), "A refreshed source inventory published an obsolete generation");
 }
 
@@ -793,7 +805,7 @@ void copernicusRefinesLandIndependently(const FixtureDirectory& fixture) {
            "GLO-30 priority, classification, or provenance is incorrect");
 
     constexpr auto interior = HeightTile::sampleIndex(24, 16);
-    const auto owner = refined->sampleSources[interior];
+    const auto owner = refined->sampleSource(interior);
     expect(refined->elevations[interior] == 800 && owner < refined->contributions.size() &&
            refined->contributions[owner].source == reliefProviderInfo(ReliefProvider::copernicus30).name,
            "GLO-30 did not refine and attribute the observed land");

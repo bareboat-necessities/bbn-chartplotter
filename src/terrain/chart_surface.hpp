@@ -76,7 +76,7 @@ public:
                     if (end > batch.vertices.size()) continue;
                     for (std::size_t i = range.firstVertex; i + 2 < end; i += 3) {
                         if (i % 768 == 0 && stop.stop_requested()) return {};
-                        const auto* vertices = batch.vertices.data() + i;
+                        const auto vertices = batch.vertices.triangle(i);
                         const auto token = vertices[0].rgba;
                         if ((token & 65535U) != (paletteToken(0) & 65535U) ||
                             token != vertices[1].rgba || token != vertices[2].rgba) continue;

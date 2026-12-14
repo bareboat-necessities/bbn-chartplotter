@@ -1,10 +1,25 @@
 #version 450
 
 layout(location = 0) in vec2 position;
+#if defined(FORMAT_GLYPH)
+layout(location = 1) in vec4 uvBounds;
+layout(location = 2) in vec4 rgba;
+layout(location = 3) in vec4 offsets01;
+layout(location = 4) in vec4 offsets23;
+layout(location = 5) in float offsetScale;
+#elif defined(FORMAT_SOLID) || defined(FORMAT_UNIFORM)
+#ifndef FORMAT_UNIFORM
+layout(location = 2) in vec4 rgba;
+#endif
+const vec2 pixelOffset = vec2(0);
+const vec2 uv = vec2(-1, 0);
+const float offsetScale = 0;
+#else
 layout(location = 1) in vec2 pixelOffset;
 layout(location = 2) in vec4 rgba;
 layout(location = 3) in vec2 uv;
 layout(location = 4) in float offsetScale;
+#endif
 layout(location = 0) out vec4 color;
 layout(location = 1) out vec2 texturePosition;
 layout(location = 2) flat out uint usesAtlas;
@@ -28,6 +43,7 @@ layout(push_constant) uniform Transform {
     uint reliefFill;
     vec2 layoutOffset;
     float glyphScale;
+    uint uniformColor;
 } transform;
 
 vec3 toLinear(vec3 srgb) {
@@ -47,6 +63,15 @@ vec2 cameraSpace(vec2 world) {
 }
 
 void main() {
+#ifdef FORMAT_UNIFORM
+    vec4 rgba = unpackUnorm4x8(transform.uniformColor);
+#elif defined(FORMAT_GLYPH)
+    const int quad[6] = int[](0, 1, 2, 2, 1, 3);
+    int c = quad[gl_VertexIndex];
+    vec4 row = c < 2 ? offsets01 : offsets23;
+    vec2 pixelOffset = (c & 1) == 0 ? row.xy : row.zw;
+    vec2 uv = vec2((c & 1) == 0 ? uvBounds.x : uvBounds.z, c < 2 ? uvBounds.y : uvBounds.w);
+#endif
     float scale = 1.0;
     if (offsetScale != 0.0) {
         float worldScale = abs(offsetScale) * transform.pixelsPerMeter;

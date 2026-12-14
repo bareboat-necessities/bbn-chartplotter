@@ -45,11 +45,19 @@ struct Chart1Fill {
     double stagger_x;
 };
 
+struct ParsedPatterns {
+    std::unordered_map<std::string, std::vector<Chart1Stroke>> lines;
+    std::unordered_map<std::string, Chart1Fill> fills;
+};
+
 struct Chart1Patterns {
     PaletteColors palette;
     const PortrayalAtlas* symbol_atlas{};
-    std::unordered_map<std::string, std::vector<Chart1Stroke>> lines;
-    std::unordered_map<std::string, Chart1Fill> fills;
+    std::shared_ptr<const ParsedPatterns> definitions;
+    const ParsedPatterns& parsed() const {
+        static const ParsedPatterns empty;
+        return definitions ? *definitions : empty;
+    }
     std::shared_ptr<S101GeometryPortrayal> geometry_portrayal;
     bool runtimeDepthUnits{};
 };

@@ -1909,7 +1909,7 @@ private:
         unsigned sourceTypeAttempts{};
         std::chrono::steady_clock::time_point asked{};
         std::chrono::steady_clock::time_point nextCheck{};
-        std::vector<ReliefRaster> rasters;
+        std::vector<RegionalReliefRaster> rasters;
         std::stop_source stop;
     };
 
@@ -1930,7 +1930,7 @@ private:
         RegionalReliefInputs input{tile.id, {}, tile.charted};
         for (std::size_t index = sources.size(); index > 0; --index) {
             for (const auto& raster : tile.parts[index - 1].rasters) {
-                input.rasters.push_back({sources[index - 1], raster});
+                input.rasters.push_back(raster);
             }
         }
         return input;
@@ -2041,7 +2041,7 @@ private:
                 !global.sourceTypesPending) continue;
             const auto hasMarinePreview = std::ranges::any_of(tile->parts, [](const auto& part) {
                 return std::ranges::any_of(part.rasters, [](const auto& raster) {
-                    return isMarinePreview(raster.nativePreview);
+                    return isMarinePreview(raster.raster().nativePreview);
                 });
             });
             if (hasMarinePreview) return tile;
@@ -2135,8 +2135,8 @@ private:
             const auto requested = sourceTile(source, id);
             if (fetchingTypes) {
                 const auto path = rawPath(cache_, source, requested, ".nc");
-                const auto raster = std::ranges::find(part.rasters, path, &ReliefRaster::path);
-                const auto identity = raster == part.rasters.end() ? std::string{} : raster->identity;
+                const auto raster = std::ranges::find(part.rasters, path, &RegionalReliefRaster::path);
+                const auto identity = raster == part.rasters.end() ? std::string{} : raster->raster().identity;
                 lock.unlock();
                 std::optional<GebcoTypeIdentifiers> types;
                 try {
@@ -2159,10 +2159,12 @@ private:
                 }
                 part.sourceTypesPending = !types && part.sourceTypeAttempts < 2;
                 if (types) {
-                    const auto prior = std::ranges::find(part.rasters, path, &ReliefRaster::path);
-                    if (prior != part.rasters.end() && prior->gebcoTypes != types) {
-                        prior->gebcoTypes = std::move(types);
-                            terrainInputsDirty_ = true;
+                    const auto prior = std::ranges::find(part.rasters, path, &RegionalReliefRaster::path);
+                    if (prior != part.rasters.end() && prior->raster().gebcoTypes != types) {
+                        auto replacement = prior->raster();
+                        replacement.gebcoTypes = std::move(types);
+                        *prior = {source, std::move(replacement)};
+                        terrainInputsDirty_ = true;
                     }
                 }
                 publish();
@@ -2280,8 +2282,12 @@ private:
                 part.phase = Phase::unchecked;
                 continue;
             }
-            if ((!rasters.empty() || checking) && part.rasters != rasters) {
-                part.rasters = std::move(rasters);
+            if ((!rasters.empty() || checking) &&
+                !std::ranges::equal(part.rasters, rasters, {}, &RegionalReliefRaster::raster)) {
+                std::vector<RegionalReliefRaster> records;
+                records.reserve(rasters.size());
+                for (auto& raster : rasters) records.emplace_back(source, std::move(raster));
+                part.rasters = std::move(records);
                 terrainInputsDirty_ = true;
                 terrain_trace::instant("regional_raw_sources_published", TerrainTileId{id.zoom, id.x, id.y},
                                        static_cast<std::int64_t>(part.rasters.size()));
@@ -2296,9 +2302,9 @@ private:
             part.resourceLimited = resourceLimited;
             if (optionalTypes && !missing) {
                 const auto exactPath = rawPath(cache_, source, requested, ".nc");
-                const auto matching = std::ranges::find(part.rasters, exactPath, &ReliefRaster::path);
+                const auto matching = std::ranges::find(part.rasters, exactPath, &RegionalReliefRaster::path);
                 part.sourceTypesPending = matching != part.rasters.end() &&
-                    !matching->gebcoTypes && part.sourceTypeAttempts < 2;
+                    !matching->raster().gebcoTypes && part.sourceTypeAttempts < 2;
             }
             if (checking) part.verifiedExact = etopoVerified;
             skipDuplicateGlobal(*tile);

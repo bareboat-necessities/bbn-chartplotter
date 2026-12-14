@@ -296,7 +296,7 @@ struct Page {
 
 struct ResidentTile {
     Page* page{};
-    std::uint32_t firstVertex{};
+    VkDeviceSize byteOffset{};
     std::uint32_t pageIndex{};
 };
 
@@ -407,7 +407,7 @@ struct AnnotationDraw {
 
 struct Upload {
     Page* page{};
-    std::span<const Vertex> vertices;
+    const TileVertices* vertices{};
     VkBufferCopy copy{};
 };
 
@@ -459,12 +459,20 @@ struct Profile {
 };
 
 // A render pass and its pipelines for one attachment configuration.
+struct ChartPipelines {
+    std::array<VkPipeline, 4> formats{};
+    explicit operator bool() const { return formats.front(); }
+    VkPipeline operator[](VertexFormat format) const { return formats[static_cast<unsigned>(format)]; }
+};
+
 struct PipelineSet {
     VkFormat format{VK_FORMAT_UNDEFINED};
     VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     VkFormat depth{VK_FORMAT_UNDEFINED};
     VkRenderPass renderPass{};
-    VkPipeline chart{}, raster{}, reliefFill{}, reliefChartFill{};
+    ChartPipelines chart{};
+    VkPipeline raster{};
+    ChartPipelines reliefFill{}, reliefChartFill{};
     VkPipeline terrain{}, terrainShade{};
 };
 
@@ -480,6 +488,7 @@ struct ChartTransform {
     std::uint32_t reliefFill;
     std::array<float, 2> layoutOffset;
     float glyphScale{1};
+    std::uint32_t uniformColor{};
 };
 
 struct RasterTransform {
@@ -608,7 +617,7 @@ inline std::uint32_t terrainIndexCount(const TerrainDraw& draw) {
 
 enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade };
 
-static_assert(sizeof(ChartTransform) == 68);
+static_assert(sizeof(ChartTransform) == 72);
 static_assert(sizeof(RasterTransform) == 48);
 static_assert(sizeof(TerrainTransform) == 128);
 static_assert(offsetof(TerrainTransform, sunDirection) == 64);
@@ -713,7 +722,9 @@ private:
     [[nodiscard]] VkFormat depthFormat(VkSampleCountFlagBits samples, VkExtent2D extent) const;
     void createPipeline(VkFormat format);
     void destroyPipelines(PipelineSet& set) const;
-    void createDrawPipeline(VkFormat format, DrawPass pass, VkPipeline& output) const;
+    void createDrawPipeline(VkFormat format, DrawPass pass, ChartPipelines& output) const;
+    void createDrawPipeline(VkFormat format, DrawPass pass, VkPipeline& output,
+                            VertexFormat vertices = VertexFormat::general) const;
     bool createAttachment(AttachmentImage& attachment, VkFormat format, VkImageUsageFlags usage,
                           VkImageAspectFlags aspect);
     void destroyAttachment(AttachmentImage& attachment);
@@ -845,14 +856,14 @@ private:
     std::optional<Raster> snapshot_;
     VkPipelineLayout pipelineLayout_{};
     VkRenderPass renderPass_{};
-    VkPipeline pipeline_{};
+    ChartPipelines pipeline_{};
     VkSampler textureSampler_{};
     VkDescriptorSetLayout textureDescriptors_{};
     VkDescriptorSetLayout symbolDescriptors_{};
     VkPipelineLayout rasterLayout_{};
     VkPipeline rasterPipeline_{};
-    VkPipeline reliefFillPipeline_{};
-    VkPipeline reliefChartFillPipeline_{};
+    ChartPipelines reliefFillPipeline_{};
+    ChartPipelines reliefChartFillPipeline_{};
     VkPipelineLayout terrainLayout_{};
     VkPipeline terrainPipeline_{};
     VkPipeline terrainShadePipeline_{};

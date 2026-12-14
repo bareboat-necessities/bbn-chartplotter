@@ -1190,7 +1190,7 @@ void testCrowdedHazards(chart::Renderer& renderer,
                          float dx = 0, float dy = 0, std::uint64_t feature = 0) {
         const auto firstVertex = static_cast<std::uint32_t>(tile.vertices.size());
         addMarker(tile, anchor, ink);
-        for (auto& vertex : std::span{tile.vertices}.subspan(firstVertex)) {
+        for (auto& vertex : std::span{tile.vertices.expanded()}.subspan(firstVertex)) {
             vertex.offsetX += dx;
             vertex.offsetY += dy;
         }
@@ -1282,7 +1282,7 @@ void testHarbourDetailMarks(chart::Renderer& renderer,
     const auto add = [&](Point anchor, std::uint32_t id, std::uint32_t ink, float uv, bool required) {
         const auto first = static_cast<std::uint32_t>(marks.vertices.size());
         addMarker(marks, anchor, ink);
-        for (auto& vertex : std::span{marks.vertices}.subspan(first)) vertex.u = vertex.v = uv;
+        for (auto& vertex : std::span{marks.vertices.expanded()}.subspan(first)) vertex.u = vertex.v = uv;
         marks.markFeature(id, first);
         marks.markLayout({id, first, 6, static_cast<float>(id), LayoutKind::symbol, false,
                           {.feature = id, .category = VisibilityClass::annotation, .mandatory = required}});

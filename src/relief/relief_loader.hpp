@@ -96,9 +96,16 @@ inline constexpr auto allCachedReliefProviders = [] {
 
 struct RegionalReliefRaster {
     ReliefProvider provider;
-    ReliefRaster raster;
+    RegionalReliefRaster(ReliefProvider source, ReliefRaster raster)
+        : provider(source), record_(std::make_shared<const ReliefRaster>(std::move(raster))) {}
+    const ReliefRaster& raster() const { return *record_; }
+    const std::filesystem::path& path() const { return record_->path; }
+    bool operator==(const RegionalReliefRaster& other) const {
+        return provider == other.provider && (record_ == other.record_ || raster() == other.raster());
+    }
 
-    bool operator==(const RegionalReliefRaster&) const = default;
+private:
+    std::shared_ptr<const ReliefRaster> record_;
 };
 
 struct RegionalReliefInputs {

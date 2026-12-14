@@ -430,7 +430,7 @@ std::size_t Renderer::Impl::recordOverlays(const Frame& frame, int width, int he
     const auto objects = overlays_.draws();
     if (objects.empty() || !frame.overlayVertices.buffer || frame.overlayGeneration != overlayGeneration_) return 0;
     const auto commands = frame.commands;
-    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_[VertexFormat::general]);
     constexpr VkDeviceSize offset{};
     vkCmdBindVertexBuffers(commands, 0, 1, &frame.overlayVertices.buffer, &offset);
     // Geometry is projected to SDL pixels by ChartCoordinates. The flag

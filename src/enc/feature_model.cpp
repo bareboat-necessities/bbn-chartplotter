@@ -214,55 +214,59 @@ AttributeValue normalizeS57Codes(const AttributeValue& source, bool soundingTech
 void normalizeS57(ChartFeature& feature, bool inland, bool inland24) {
     EncPoint conversion{0, 0, feature.sourceType, {}};
     const auto primitive = static_cast<int>(scalar(featureAttribute(feature.sourceAttributes, "PRIM")));
-    for (const auto& field : feature.sourceAttributes) {
+    for (auto& field : feature.sourceAttributes) {
         const auto* mapped = s57Attribute(field.code);
-        const auto alias = std::ranges::find(additionalAliases, field.code, &FieldAlias::first);
+        const auto alias = std::ranges::find(additionalAliases, std::string_view(field.code), &FieldAlias::first);
         if (mapped || alias != std::end(additionalAliases)) {
-            FeatureAttribute attribute{mapped ? mapped->target : std::string(alias->second), field.value};
+            FeatureName target(mapped ? std::string_view(mapped->target) : alias->second);
             if (mapped && mapped->kind == ValueKind::radar_conspicuous) {
-                const auto code = scalar(&field.value);
-                attribute.value = code >= 1 && code <= 3 ? AttributeValue(code != 2)
-                                                         : AttributeValue(std::monostate{});
+                const auto code = scalar(&field.value());
+                feature.attributes.emplace_back(std::move(target), code >= 1 && code <= 3
+                    ? AttributeValue(code != 2) : AttributeValue(std::monostate{}));
             } else if (mapped && mapped->kind == ValueKind::list) {
-                attribute.value = normalizeS57Codes(field.value, field.code == "TECSOU");
+                feature.attributes.emplace_back(std::move(target), normalizeS57Codes(field.value(), field.code == "TECSOU"));
+            } else {
+                feature.attributes.push_back(field.alias(std::move(target)));
             }
-            feature.attributes.push_back(std::move(attribute));
         }
         // Only the finer feature-type decisions require these source fields.
         constexpr std::string_view branching[]{
             "BOYSHP", "CATSPM", "COLOUR", "COLPAT", "CATSCF", "CATMOR", "CATLIT", "SECTR1", "SECTR2",
             "CATLMK", "CATOBS", "INFORM", "CATWED", "CATCTR", "CATRUN", "CATREA",
         };
-        if (std::ranges::find(branching, field.code) != std::end(branching)) {
-            conversion.attributes.emplace_back(field.code, attributeText(field.value));
+        if (std::ranges::find(branching, std::string_view(field.code)) != std::end(branching)) {
+            conversion.attributes.emplace_back(field.code, attributeText(field.value()));
         }
     }
     if (const auto type = s57FeatureType(conversion, primitive)) {
         feature.type = type;
-        feature.conversion = "S-65 Annex B feature crosswalk; source values retained";
+        feature.conversion = Conversion::Status::crosswalk;
     } else {
-        feature.conversion = "No implemented S-101 feature mapping; source values retained";
+        feature.conversion = Conversion::Status::unmapped;
     }
     if (!inland) return;
     if (inland24) {
-        for (const auto& field : feature.sourceAttributes) {
-            const auto alias = std::ranges::find(inlandAliases, field.code, &FieldAlias::first);
+        for (auto& field : feature.sourceAttributes) {
+            const auto alias = std::ranges::find(inlandAliases, std::string_view(field.code), &FieldAlias::first);
             if (alias == std::end(inlandAliases) || featureAttribute(feature.attributes, alias->second)) continue;
-            const auto value = field.code == "restrn" ? normalizeS57Codes(field.value, false) : field.value;
-            feature.attributes.push_back({std::string(alias->second), value});
+            if (field.code == "restrn") {
+                feature.attributes.emplace_back(alias->second, normalizeS57Codes(field.value(), false));
+            } else {
+                feature.attributes.push_back(field.alias(alias->second));
+            }
         }
         if (const auto* object = inlandObject(feature)) {
             feature.type = object->type;
             feature.conversion = object->portrayalFallback.empty()
-                ? "Inland ENC 2.4 feature identification only"
-                : "Inland ENC 2.4 feature with supported portrayal";
+                ? Conversion::Status::inlandId
+                : Conversion::Status::inlandMapped;
         }
     }
     const auto* objectCode = featureAttribute(feature.sourceAttributes, "OBJL");
     const auto code = scalar(objectCode);
     if (feature.type.empty() && (feature.sourceType == "Generic" || (code >= 17000 && code < 19000))) {
         if (objectCode) feature.type = "InlandEncObject:" + attributeText(*objectCode);
-        feature.conversion = "Inland ENC object with limited semantic and portrayal coverage";
+        feature.conversion = Conversion::Status::inlandLimited;
     }
 }
 
@@ -311,13 +315,13 @@ void s57Links(ChartFeature& feature) {
 }
 
 void s101Links(ChartFeature& feature) {
-    for (const auto& field : feature.sourceAttributes) {
+    for (auto& field : feature.sourceAttributes) {
         for (const auto& [prefix, kind] : {std::pair{"infoAssociation", RecordKind::information},
                                           std::pair{"featureAssociation", RecordKind::feature}}) {
             const auto name = std::string(prefix) + "RecordId";
             if (!field.code.starts_with(name)) continue;
             const auto suffix = field.code.substr(name.size());
-            feature.links.push_back({kind, {}, attributeText(field.value),
+            feature.links.push_back({kind, {}, attributeText(field.value()),
                 valueText(feature.sourceAttributes, std::string(prefix) + "Code" + suffix),
                 valueText(feature.sourceAttributes, std::string(prefix) + "RoleCode" + suffix)});
         }
@@ -470,10 +474,10 @@ void readLayer(DatasetMetadata& metadata, OGRLayer& layer, std::stop_token stop,
                 "recordId", "recordVersion", "featureIdentificationNumber", "featureIdentificationSubdivision",
                 "producingAgency", "geometryLayerName", "geometryRecordId", "geometryOrientation", "informationType",
             };
-            for (const auto& field : feature.sourceAttributes) {
-                if (std::ranges::find(structural, field.code) == std::end(structural) &&
+            for (auto& field : feature.sourceAttributes) {
+                if (std::ranges::find(structural, std::string_view(field.code)) == std::end(structural) &&
                     !field.code.starts_with("infoAssociation") && !field.code.starts_with("featureAssociation")) {
-                    feature.attributes.push_back(field);
+                    feature.attributes.push_back(field.alias(field.code));
                 }
             }
             s101Links(feature);
@@ -513,6 +517,7 @@ void readLayer(DatasetMetadata& metadata, OGRLayer& layer, std::stop_token stop,
 template<class Consume>
 DatasetMetadata readDatasetRecords(GDALDataset& input, const std::filesystem::path& path, EncStandard standard,
                                    std::stop_token stop, const Consume& consume) {
+    FeatureVocabulary vocabulary;
     struct UniformDatum {
         std::string value;
         bool mixed{};
@@ -597,6 +602,7 @@ public:
         input.open(file_.path(), std::ios::binary);
         if (!input) throw std::runtime_error("Cannot open the normalized ENC record file");
         using namespace feature_model_codec;
+        FeatureVocabulary vocabulary;
         Bytes payload;
         const auto kind = [](ModelReader& reader) {
             const auto value = reader.byte();
@@ -628,9 +634,9 @@ public:
             ChartFeature record;
             record.kind = kind(reader);
             record.sourceId = reader.string();
-            record.sourceType = reader.string();
-            record.type = reader.string();
-            record.conversion = reader.string();
+            record.sourceType = reader.text();
+            record.type = reader.text();
+            record.conversion = reader.text();
             readFeatureModel(reader, record);
             record.links = reader.list([&] {
                 return FeatureLink{kind(reader), reader.string(), reader.string(), reader.string(), reader.string()};
@@ -674,7 +680,9 @@ OGRFieldType gdalType(const AttributeValue& value, bool numericListsAsString) {
 
 void writeField(OGRFeature& row, int index, const AttributeValue& value, OGRFieldType type) {
     std::visit([&]<typename T>(const T& field) {
-        if constexpr (std::is_same_v<T, std::monostate>) {
+        if constexpr (std::is_same_v<T, std::shared_ptr<const SharedField>>) {
+            writeField(row, index, field->value, type);
+        } else if constexpr (std::is_same_v<T, std::monostate>) {
             row.SetFieldNull(index);
         } else if constexpr (std::is_same_v<T, std::int64_t>) {
             row.SetField(index, static_cast<GIntBig>(field));
@@ -712,15 +720,15 @@ std::vector<FeatureAttribute> nativeLegacyFields(const ChartFeature& feature, in
     for (const auto& field : feature.attributes) {
         if (field.code == "scaleMinimum") continue;
         const auto* mapped = s101Attribute(field.code);
-        const auto alias = std::ranges::find(additionalAliases, field.code, &FieldAlias::second);
+        const auto alias = std::ranges::find(additionalAliases, std::string_view(field.code), &FieldAlias::second);
         if (mapped || alias != std::end(additionalAliases)) {
             if (field.code == "radarConspicuous") {
-                if (const auto* conspicuous = std::get_if<bool>(&field.value)) {
+                if (const auto* conspicuous = std::get_if<bool>(&field.value())) {
                     fields.push_back({"CONRAD", std::int64_t{*conspicuous ? 1 : 2}});
                     continue;
                 }
             }
-            fields.push_back({std::string(mapped ? mapped->source : alias->first), field.value});
+            fields.push_back({std::string(mapped ? mapped->source : alias->first), field.value()});
         }
     }
     return fields;
@@ -861,7 +869,7 @@ PortrayalRecord makePortrayalRecord(const ChartFeature& feature, EncStandard sta
         definition->Reference();
         for (const auto& field : fields) {
             if (definition->GetFieldIndex(field.code.c_str()) < 0) {
-                OGRFieldDefn descriptor(field.code.c_str(), gdalType(field.value, portrayAsString(field.code)));
+                OGRFieldDefn descriptor(field.code.c_str(), gdalType(field.value(), portrayAsString(field.code)));
                 definition->AddFieldDefn(&descriptor);
             }
         }
@@ -872,7 +880,7 @@ PortrayalRecord makePortrayalRecord(const ChartFeature& feature, EncStandard sta
     if (geometry) row->SetGeometryDirectly(geometry.release());
     for (const auto& field : fields) {
         const auto index = row->GetFieldIndex(field.code.c_str());
-        if (index >= 0) writeField(*row, index, field.value, row->GetFieldDefnRef(index)->GetType());
+        if (index >= 0) writeField(*row, index, field.value(), row->GetFieldDefnRef(index)->GetType());
     }
     return row;
 }

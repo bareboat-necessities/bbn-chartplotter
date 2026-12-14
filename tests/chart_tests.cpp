@@ -617,7 +617,7 @@ void testMeshPaging(const fs::path& path) {
         source.tiles[i].markFeature(static_cast<std::uint32_t>(i + 1), 0);
     }
     chart::writeCache(path, source);
-    constexpr std::size_t budget = 24 * 1024;
+    constexpr std::size_t budget = 4 * 1024;
     bool limited = false;
     try {
         static_cast<void>(chart::readCache(path, nullptr, {}, {.residentLimit = budget}));
@@ -656,7 +656,7 @@ void testMeshPaging(const fs::path& path) {
                first.tiles.back().featureRanges.size() == 1 && first.tiles.back().featureRanges.front().record == 2,
                "A page must retain the selected geometry's source record ordinals");
         const auto expectedBytes = sizeof(chart::Chart) + first.name.size() +
-            first.tiles.capacity() * sizeof(chart::Tile) + 603 * sizeof(chart::Vertex) +
+            first.tiles.capacity() * sizeof(chart::Tile) + 6 * sizeof(chart::SolidVertex) + 603 * sizeof(std::uint16_t) +
             2 * sizeof(chart::FeatureRange);
         expect(resources.snapshot().cpuBytes == expectedBytes &&
                resources.snapshot().cpuBytes <= budget && resources.snapshot().temporaryBytes == 0,
@@ -878,7 +878,7 @@ void testTileSpoolCoalescing(const fs::path& directory) {
             for (std::size_t x = 0; x < tiles; ++x) {
                 part.origin = {static_cast<double>(x), 0};
                 part.bounds = {part.origin.x, 0, part.origin.x + 1, static_cast<double>(source + 1)};
-                part.vertices.front().rgba = static_cast<std::uint32_t>(source);
+                part.vertices.expanded().front().rgba = static_cast<std::uint32_t>(source);
                 spool.append(part, x, 0);
             }
         }
@@ -1167,7 +1167,7 @@ void testCache(const fs::path& path) {
            "Cached ENC pick records changed");
 
     auto invalid = source;
-    auto& vertex = invalid.tiles.front().vertices.back();
+    auto& vertex = invalid.tiles.front().vertices.expanded().back();
     auto rejectsWrite = [&]() {
         try {
             chart::writeCache(path, invalid);
@@ -1286,8 +1286,8 @@ void testSharedVertices(const fs::path& path) {
            "Shared vertices were not stored once");
     const auto restored = chart::readCache(path);
     expect(restored.tiles.size() == 1 && restored.tiles.front().vertices.size() == vertices.size() &&
-           std::memcmp(restored.tiles.front().vertices.data(), vertices.data(),
-                       vertices.size() * sizeof(chart::Vertex)) == 0,
+           std::ranges::equal(restored.tiles.front().vertices.range(0, vertices.size()), vertices,
+               [](auto a, auto b) { return std::memcmp(&a, &b, sizeof(a)) == 0; }),
            "Shared vertices did not restore exactly");
     expect(restored.tiles.front().reliefRanges.size() == 1 &&
            restored.tiles.front().reliefRanges.front().vertexCount == 240000, "Relief ranges changed");
@@ -1645,13 +1645,15 @@ void testCatalogueVisibilityMetadata() {
            topmark.visibility.sourceScale == 45'000 && topmark.visibility.parent == body.visibility.feature &&
            topmark.visibility.feature != body.visibility.feature && topmark.layout_group != body.layout_group,
            "The topmark lost its own producer scale or ability to follow its controlling primary symbol");
-    expect(flare.visibility.parent == body.visibility.feature && !scene.pointTriangleVisibility.empty() &&
-           scene.pointTriangleVisibility.size() == scene.triangles.size() / 3 &&
-           std::ranges::all_of(scene.pointTriangleVisibility, [&](const auto& geometry) {
+    expect(flare.visibility.parent == body.visibility.feature && !scene.pointRuns.empty() &&
+           scene.pointRuns.size() < scene.triangles.size() / 3 &&
+           scene.pointRuns.back().first + scene.pointRuns.back().count == scene.triangles.size() / 3 &&
+           std::ranges::all_of(scene.pointRuns, [&](const auto& run) {
+               const auto& geometry = run.visibility;
                return geometry.dependentGeometry && geometry.parent == flare.visibility.feature;
            }), "Related light geometry had no shared local flare anchor");
-    expect(scene.pointTriangleControllers.size() == scene.pointTriangleVisibility.size() &&
-           std::ranges::all_of(scene.pointTriangleControllers, [&](const auto& controller) {
+    expect(std::ranges::all_of(scene.pointRuns, [&](const auto& run) {
+               const auto& controller = run.controller;
                return controller.anchor == chart::Point{flare.x, flare.y} && controller.visibility == flare.visibility &&
                    controller.support == body.visibility;
            }), "Light sectors lost the flare's source rules, anchor, or support identity during preparation");

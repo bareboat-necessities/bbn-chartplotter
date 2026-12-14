@@ -30,7 +30,7 @@ std::uint64_t visibilityKey(const Chart& chart, const LayoutRange& range) {
 
 Bounds annotationBounds(const VisibleTile& draw, View view, ViewBasis basis, bool uprightOffsets = true) {
     const Point origin{draw.tile->origin.x + draw.shift, draw.tile->origin.y};
-    const auto vertices = std::span{draw.tile->vertices}.subspan(draw.firstVertex, draw.vertexCount);
+    const auto vertices = draw.tile->vertices.range(draw.firstVertex, draw.vertexCount);
     Bounds bounds;
     for (const auto& vertex : vertices) {
         bounds.include(annotationPixel(vertex, origin, view, basis, uprightOffsets));
@@ -239,7 +239,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             if (found != details.end()) detail = found->detail;
         }
         const bool compactable = hazardGeneralization > 0 && isPointSymbol(kind) &&
-            std::ranges::all_of(std::span{tile.vertices}.subspan(draw.firstVertex, draw.vertexCount),
+            std::ranges::all_of(tile.vertices.range(draw.firstVertex, draw.vertexCount),
                 [&](const Vertex& vertex) {
                     return vertex.x == corner.x && vertex.y == corner.y && vertex.offsetScale <= 0;
                 });

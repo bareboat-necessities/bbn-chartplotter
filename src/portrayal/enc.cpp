@@ -621,7 +621,7 @@ Style expand_catalogue_commands(const Chart1Patterns& patterns, std::span<const 
                 if (name == "_simple_" && pen.width > 0) {
                     result.catalogue_strokes.push_back(pen);
                     result.catalogue_strokes.back().max_scale = placement.max_scale;
-                } else if (const auto named = patterns.lines.find(std::string(name)); named != patterns.lines.end()) {
+                } else if (const auto named = patterns.parsed().lines.find(std::string(name)); named != patterns.parsed().lines.end()) {
                     for (auto stroke : named->second) {
                         stroke.max_scale = placement.max_scale;
                         result.catalogue_strokes.push_back(std::move(stroke));
@@ -1482,7 +1482,7 @@ private:
         attributes.attributes.emplace_back("QUAPOS", "4");
         const auto category = number(source, "CATOBS");
         if (attributes.acronym == "OBSTRN" && primitive == 3 && category == 7) {
-            if (const auto stroke = patterns_->lines.find("LOWACC41"); stroke != patterns_->lines.end()) {
+            if (const auto stroke = patterns_->parsed().lines.find("LOWACC41"); stroke != patterns_->parsed().lines.end()) {
                 result.strokes = stroke->second;
             }
         } else {
@@ -1750,7 +1750,7 @@ private:
                 for (const auto& attribute : current_feature_->attributes) {
                     if (!attribute.code.starts_with("sectorCharacteristics") ||
                         attribute.code.find(".valueOfNominalRange") == std::string::npos) continue;
-                    const auto value = attributeText(attribute.value);
+                    const auto value = attributeText(attribute.value());
                     const auto range = numeric_token(value);
                     if (range && std::isfinite(*range) && *range > 0 && *range <= 100) {
                         nominalRange = std::max(nominalRange, *range);
@@ -1939,8 +1939,8 @@ private:
             return;
         }
         if (patterns_ && !style.complex_line.empty()) {
-            const auto definition = patterns_->lines.find(std::string(style.complex_line));
-            if (definition != patterns_->lines.end()) {
+            const auto definition = patterns_->parsed().lines.find(std::string(style.complex_line));
+            if (definition != patterns_->parsed().lines.end()) {
                 for (const auto& stroke : definition->second) {
                     line_stroke(source, stroke, style.max_scale);
                 }
@@ -2214,7 +2214,7 @@ private:
 
         if (patterns_) {
             const auto paint_pattern = [&](std::string_view name, float rule_limit) {
-                if (const auto pattern = patterns_->fills.find(std::string(name)); pattern != patterns_->fills.end()) {
+                if (const auto pattern = patterns_->parsed().fills.find(std::string(name)); pattern != patterns_->parsed().fills.end()) {
                     patterned_fill(polygon, pattern->second, stricter_scale_limit(style.max_scale, rule_limit));
                 }
             };

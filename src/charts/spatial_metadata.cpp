@@ -60,11 +60,11 @@ std::size_t attributeStorage(const AttributeValue& value) {
 std::size_t regionStorage(const ChartFeature& record) {
     auto bytes = 2 * sizeof(SpatialMetadataRegion) + record.geometry.size() +
         stringStorage(record.sourceId) + stringStorage(record.sourceType) + stringStorage(record.type) +
-        stringStorage(record.conversion) + record.links.size() * sizeof(FeatureLink);
+        std::string_view(record.conversion).size() + record.links.size() * sizeof(FeatureLink);
     for (const auto* attributes : {&record.attributes, &record.sourceAttributes}) {
         bytes += attributes->size() * sizeof(FeatureAttribute);
         for (const auto& attribute : *attributes) {
-            bytes += stringStorage(attribute.code) + attributeStorage(attribute.value);
+            bytes += stringStorage(attribute.code) + attributeStorage(attribute.value());
         }
     }
     for (const auto& link : record.links) {
@@ -192,7 +192,7 @@ public:
         bool required = false) {
         if (datumOnly_ && category != soundingDatum && category != depthUnits) return;
         if (const auto* attribute = chartAttribute(*source.record, names)) {
-            add(category, source, attribute->code, attribute->value);
+            add(category, source, attribute->code, attribute->value());
         } else if (required) {
             add(category, source, *names.begin(), {});
         }
@@ -204,7 +204,7 @@ public:
         const auto& attributes = source.record->attributes.empty() ? source.record->sourceAttributes
                                                                   : source.record->attributes;
         for (const auto& field : attributes) {
-            if (field.code.starts_with(prefix) && present(field.value)) add(category, source, field.code, field.value);
+            if (field.code.starts_with(prefix) && present(field.value())) add(category, source, field.code, field.value());
         }
     }
 
@@ -459,8 +459,8 @@ std::size_t spatialMetadataBytes(const SpatialMetadata& metadata) {
 const FeatureAttribute* chartAttribute(const ChartFeature& feature, std::initializer_list<std::string_view> names) {
     for (const auto name : names) {
         for (const auto* attributes : {&feature.sourceAttributes, &feature.attributes}) {
-            const auto found = std::ranges::find(*attributes, name, &FeatureAttribute::code);
-            if (found != attributes->end() && present(found->value)) return &*found;
+            const auto found = std::ranges::find(*attributes, name, [](const auto& field) { return std::string_view(field.code); });
+            if (found != attributes->end() && present(found->value())) return &*found;
         }
     }
     return nullptr;
@@ -468,9 +468,9 @@ const FeatureAttribute* chartAttribute(const ChartFeature& feature, std::initial
 
 std::optional<double> chartNumber(const FeatureAttribute* attribute) {
     if (!attribute) return {};
-    if (const auto* value = std::get_if<double>(&attribute->value); value && std::isfinite(*value)) return *value;
-    if (const auto* value = std::get_if<std::int64_t>(&attribute->value)) return static_cast<double>(*value);
-    if (const auto* text = std::get_if<std::string>(&attribute->value)) {
+    if (const auto* value = std::get_if<double>(&attribute->value()); value && std::isfinite(*value)) return *value;
+    if (const auto* value = std::get_if<std::int64_t>(&attribute->value())) return static_cast<double>(*value);
+    if (const auto* text = std::get_if<std::string>(&attribute->value())) {
         double value{};
         const auto parsed = std::from_chars(text->data(), text->data() + text->size(), value);
         if (parsed.ec == std::errc{} && parsed.ptr == text->data() + text->size() && std::isfinite(value)) return value;

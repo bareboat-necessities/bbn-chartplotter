@@ -386,7 +386,7 @@ struct FeatureInspector::State {
             query.depth = chartNumber(chartAttribute(*query.feature, {"VALDCO", "valueOfDepthContour"}));
             const auto depth = chartNumber(chartAttribute(*query.feature, {"VALSOU", "valueOfSounding"}));
             const auto* quality = chartAttribute(*query.feature, {"QUASOU", "qualityOfVerticalMeasurement"});
-            if (chartedHazardDepthKind(depth, quality ? &quality->value : nullptr) == ChartedHazardDepth::leastDepth) {
+            if (chartedHazardDepthKind(depth, quality ? &quality->value() : nullptr) == ChartedHazardDepth::leastDepth) {
                 query.depth = depth;
             }
         }
