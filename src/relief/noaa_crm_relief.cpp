@@ -43,6 +43,7 @@ struct Volume {
 // NOAA's catalog names the Central Pacific as volume 7 and the Northwest
 // Pacific as volume 8. Bounds and fill values come from each NCSS descriptor.
 constexpr std::array volumes{
+    Volume{"crm_vol1_2023", {-77., 39., -65., 46.}, "EGM2008", -99999.F},
     Volume{"crm_vol7_2025", {-127., 37., -120.75, 44.}, "EGM2008", -99999.F},
     Volume{"crm_vol8_2025", {-127., 44., -121.75, 49.}, "EGM2008", -99999.F},
     Volume{"crm_vol9_2023", {-68., 17., -64.25, 19.}, "NOAA_CRM_PUERTO_RICO_MSL", -99999.F, true},

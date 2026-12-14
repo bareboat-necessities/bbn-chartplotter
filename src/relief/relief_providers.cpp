@@ -43,7 +43,7 @@ constexpr std::array<ReliefProviderInfo, reliefProviderCount> known{{
      "CC BY 4.0; credit Geoscience Australia and cite DOI 10.26186/148758",
      "https://knowledge.dea.ga.gov.au/data/external-data/ga-ausbathytopo-250m/", 250, false, false, false},
     {ReliefProvider::noaaCrm, "noaa-crm", "NOAA Coastal Relief Models", "2023 and 2025",
-     "Coastal model footprints in Hawaii, Puerto Rico, California and the Pacific Northwest",
+     "Coastal model footprints in the US Northeast, California, the Pacific Northwest, Puerto Rico and Hawaii",
      "EGM2008 for mainland volumes and dataset-specific mean sea level for Hawaii and Puerto Rico",
      "NOAA public data; cite NOAA NCEI and DOI 10.25921/5ZN5-KN44",
      "https://www.ncei.noaa.gov/products/coastal-relief-model", 30, false, false, false},
