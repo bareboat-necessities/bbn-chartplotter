@@ -1,0 +1,51 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#pragma once
+
+#include "charts/charts.hpp"
+
+#include <chrono>
+#include <unordered_map>
+
+namespace chart::loader_detail {
+
+// Value snapshots of loader-owned state. Watchers only read these under the loader mutex.
+struct ResidentChart {
+    std::string fingerprint;
+    Bounds bounds;
+    std::optional<ChartMeshPage> page;
+    std::uint64_t portrayalRevision;
+    std::string packageVersion;
+    bool raster{};
+    double rasterRequestScale{};
+    double rasterSamplingFloor{};
+};
+
+using ResidentCharts = std::unordered_map<std::string, ResidentChart>;
+using RetryTimes = std::unordered_map<std::string, std::chrono::steady_clock::time_point>;
+using LocalCells = std::unordered_map<std::string, const ChartInventoryCell*>;
+
+bool overlapsWrapped(Bounds area, Bounds other, double period);
+bool covers(const ResidentChart& chart, const NoaaViewport& view);
+
+// Non-owning view for a single selection. The caller keeps the resident map stable.
+struct ResidencyView {
+    const ResidentCharts& residentCharts;
+    std::uint64_t revision;
+
+    bool current(const std::string& cell, const NoaaViewport& view) const;
+    bool pinnedOnScreen(const std::string& cell, const NoaaViewport& view) const;
+    std::vector<std::string> missing(const NoaaViewSelection& selection, const NoaaViewport& view,
+                                     std::span<const std::string> pinned, const RetryTimes& retryAfter) const;
+};
+
+NoaaMotion updateMotion(NoaaMotion motion, const std::optional<NoaaViewport>& previousView,
+                        const NoaaViewport& viewport);
+bool installedOnly(const ChartSources& sources, const std::string& id);
+bool snapshotOnly(const ChartSources& sources, const std::string& id);
+bool unknownRegionalCell(const ChartSources& sources, const std::string& id);
+void assign(ChartSources& destination, const std::vector<std::string>& cells, const LocalCells& localById);
+
+} // namespace chart::loader_detail
