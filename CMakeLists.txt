@@ -177,7 +177,9 @@ add_executable(terrain-admission-benchmark EXCLUDE_FROM_ALL tools/benchmark_terr
 target_link_libraries(terrain-admission-benchmark PRIVATE chart-renderer)
 
 set(LOADER_SOURCES src/app/background_loader.cpp src/app/loader_selection.cpp)
-add_executable(chartplotter src/app/main.cpp ${LOADER_SOURCES} src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
+set(VIEWER_MODEL_SOURCES src/app/viewer_startup.cpp src/app/viewer_status.cpp)
+add_executable(chartplotter src/app/main.cpp src/app/viewer.cpp src/app/viewer_overlay_demo.cpp
+    ${VIEWER_MODEL_SOURCES} ${LOADER_SOURCES} src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
     src/app/layer_menu.cpp src/app/palette_loader.cpp src/app/selection_inspector.cpp src/app/touch_crosshair.cpp)
 target_link_libraries(chartplotter PRIVATE chart-renderer PkgConfig::CHART_DATA)
 if(TARGET chart-feature-store)
@@ -330,6 +332,10 @@ if(BUILD_TESTING)
     target_link_libraries(loader-selection-tests PRIVATE chart-data)
     add_test(NAME loader-selection-tests COMMAND loader-selection-tests)
     set_tests_properties(loader-selection-tests PROPERTIES TIMEOUT 10)
+    add_executable(viewer-tests tests/viewer_tests.cpp ${VIEWER_MODEL_SOURCES})
+    target_link_libraries(viewer-tests PRIVATE chart-data)
+    add_test(NAME viewer-tests COMMAND viewer-tests)
+    set_tests_properties(viewer-tests PROPERTIES TIMEOUT 10)
     add_executable(world-relief-tests tests/world_relief_tests.cpp)
     target_link_libraries(world-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
     add_test(NAME world-relief-tests COMMAND world-relief-tests)

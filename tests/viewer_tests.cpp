@@ -1,0 +1,185 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "app/viewer.hpp"
+#include "app/viewer_status.hpp"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+
+using namespace chart;
+using namespace chart::app;
+namespace fs = std::filesystem;
+
+void expect(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+struct Cache {
+    fs::path path;
+
+    Cache() {
+        auto pattern = (fs::temp_directory_path() / "bbn-viewer-XXXXXX").string();
+        if (!mkdtemp(pattern.data())) throw std::runtime_error("Could not create viewer cache");
+        path = pattern;
+    }
+
+    ~Cache() {
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+    }
+};
+
+void startup() {
+    Cache cache;
+    Options options;
+    options.sources.cacheDirectory = cache.path;
+    options.sources.offline = true;
+    options.sources.enableNoaa = true;
+    options.sources.providers.clear();
+    const Point size{800, 600};
+    const View view{.center = {120, 300}, .metersPerPixel = 2, .rotation = 15, .tilt = 10};
+    const auto resolve = [&] {
+        auto plan = resolveStartup(options);
+        selectStartupCharts(plan, options, plan.savedHome.value_or(view), size, 1);
+        return plan;
+    };
+
+    writeNoaaSession(cache.path, {view, {"US5BOSCD", "US5NYCBG"}});
+    const auto empty = resolve();
+    expect(empty.resume && !empty.saved && !empty.followViewport && !empty.expectInitialCharts,
+           "Offline startup with missing archives should discard the saved session");
+    fs::create_directories(cache.path / "noaa");
+    std::ofstream(cache.path / "noaa/US5BOSCD.zip").put('x');
+    options.rotation = 40;
+    options.tilt = 0;
+    const auto resumed = resolve();
+    expect(resumed.saved && resumed.saved->view == view && resumed.savedHome &&
+           resumed.savedHome->rotation == 40 && resumed.savedHome->tilt == 0,
+           "Camera overrides should leave the saved view intact");
+    expect(resumed.sources.noaaCells == std::vector<std::string>{"US5BOSCD"} &&
+           !resumed.sources.area && resumed.expectInitialCharts, "Resume should retain only installed cells");
+
+    fs::remove(cache.path / "last-noaa-view");
+    std::ofstream(cache.path / "noaa/broken.zip").put('x');
+    const auto recovered = resolve();
+    expect(!recovered.saved && recovered.sources.noaaCells == resumed.sources.noaaCells,
+           "Offline startup should recover a valid installed archive without a session");
+
+    writeNoaaSession(cache.path, {view, {"US5BOSCD"}});
+    std::ofstream(cache.path / "noaa/catalog-v1.txt").put('x');
+    const auto catalogued = resolve();
+    expect(catalogued.cachedCatalog && catalogued.followViewport && catalogued.sources.area &&
+           catalogued.sources.areaView && catalogued.sources.meshRequest.viewport &&
+           catalogued.sources.meshRequest.viewport->metresPerPixel == 1,
+           "A cached catalogue should enable viewport selection at drawable resolution");
+
+    options.view = ChartArea{-75, 39, -72, 42};
+    const auto explicitView = resolve();
+    expect(!explicitView.resume && !explicitView.savedHome && explicitView.sources.optionalAreaCoverage &&
+           !explicitView.expectInitialCharts, "A view alone should allow missing coverage");
+    options.sources.area = ChartArea{-74, 40, -73, 41};
+    const auto limited = resolve();
+    expect(limited.sources.area == options.sources.area && limited.sources.areaView && limited.expectInitialCharts,
+           "A separate tilted view should respect an explicit source limit");
+
+    options.frames = 1;
+    options.display.layers = layerBit(ChartLayer::coastline);
+    options.sources.noaaCells.push_back("US5BOSCD");
+    const auto snapshot = resolve();
+    expect(snapshot.batchMode && snapshot.coastlineSnapshot && !snapshot.followViewport &&
+           !hasSources(snapshot.sources), "A coastline snapshot should skip chart loading");
+
+    options = Options{};
+    options.sources.cacheDirectory = cache.path;
+    options.basemapOnly = true;
+    const auto basemap = resolve();
+    expect(!basemap.sources.enableNoaa && basemap.sources.providers.empty() && !basemap.followViewport &&
+           !basemap.nativeSession && !basemap.expectInitialCharts, "Basemap only should disable chart providers");
+}
+
+void titles() {
+    View view{.center = {}, .metersPerPixel = 2};
+    ActivePlan plan;
+    TitleContext context{.view = view, .plan = plan, .inspection = {}, .chartsEmpty = true};
+    ViewerStatus status;
+    const auto check = [&](std::string_view suffix) {
+        const auto actual = status.title(context);
+        if (actual != "BBN Chartplotter | 2 m/px" + std::string(suffix)) {
+            throw std::runtime_error("Unexpected title " + actual);
+        }
+    };
+    check(" | Loading charts");
+    status.progress = {0, 0, "Preprocessing US5BOSCD.000"};
+    check(" | Preprocessing US5BOSCD.000");
+    status.progress = {1, 3, "Preparing"};
+    check(" | Loading charts (1/3 complete)");
+    status.finished = true;
+    check("");
+    plan.pending = {"US5BOSCD"};
+    status.error = "failed";
+    check(" | Loading charts");
+    plan.pending.clear();
+    plan.missing = {"US5BOSCD"};
+    plan.truncated = true;
+    check(" | Chart loading failed | 1 chart(s) unavailable | Chart coverage limited");
+    context.chartsEmpty = false;
+    check(" | Some charts could not be loaded | 1 chart(s) unavailable | Chart coverage limited");
+
+    plan = {};
+    status.error.clear();
+    status.rasterPending = true;
+    check(" | Loading NOAA portrayal");
+    context.offline = true;
+    check("");
+    status.official = true;
+    check(" | NOAA S-52");
+    status.rasterPending = status.official = false;
+    status.requestedSafety.portrayal.safety_depth = 3.5;
+    status.safetyStatus.state = SafetyPreparationState::pending;
+    status.safetyStatus.required = 2;
+    status.safetyStatus.prepared = 1;
+    check(" | Requested depth 3.5 m | Active safety generation 0 | Safety change pending (1/2 ENCs ready, view coverage may lag)");
+    status.safetyStatus.state = SafetyPreparationState::failed;
+    status.safetyStatus.error = "Unavailable";
+    check(" | Requested depth 3.5 m | Active safety generation 0 | Safety change failed | Unavailable");
+    status.safetyInput = SafetyField::contour;
+    status.safetyText = "12";
+    check(" | Safety contour (m) 12_");
+
+    status = {};
+    status.finished = true;
+    status.display.layers = layerBit(ChartLayer::coastline) | layerBit(ChartLayer::relief);
+    context.menuOpen = true;
+    context.inspection = "Inspecting";
+    view.rotation = 45;
+    view.tilt = 30;
+    check(" | Layers menu | Layers coastline | Rotation 45° | Tilt 30° | Inspecting");
+    context.reliefEnabled = true;
+    context.reliefActive = true;
+    status.draftAvailable = true;
+    status.reliefLimited = 2;
+    status.gpuLimitedRelief = 1;
+    status.chartMemory = {3 * 1024 * 1024, 2 * 1024 * 1024, 4};
+    check(" | Layers menu | Layers relief, coastline | Rotation 45° | Tilt 30° | Inspecting"
+          " | Worldwide draft relief | 2 relief tile(s) waiting for CPU memory"
+          " | 1 relief tile(s) limited by GPU memory | 4 chart(s) limited by memory | Chart memory 3/2 MiB");
+}
+
+} // namespace
+
+int main() {
+    try {
+        startup();
+        titles();
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
