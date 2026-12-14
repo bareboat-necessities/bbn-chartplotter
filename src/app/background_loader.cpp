@@ -1142,6 +1142,9 @@ struct BackgroundLoader::Session {
                 }
             }
             if (!canPrefetch()) nearby.clear();
+            const bool communityReadAhead = sources.prefetchNm && selection && sources.providerCatalogue &&
+                std::ranges::any_of(selection->visible, isCommunityChart) && canPrefetch();
+            const bool backgroundWork = communityReadAhead || !nearby.empty() || !maintenance.empty();
             // Before finish() wakes the main loop, so relief sees that only prefetch remains.
             lock.lock();
             owner.loadingViewport_.reset();
@@ -1151,10 +1154,10 @@ struct BackgroundLoader::Session {
                 lock.lock();
                 return;
             }
-            owner.activity_ = nearby.empty() && maintenance.empty() ? Activity::idle : Activity::background;
+            owner.activity_ = backgroundWork ? Activity::background : Activity::idle;
             lock.unlock();
             finish(std::move(error), &view);
-            if (!nearby.empty() || !maintenance.empty()) {
+            if (backgroundWork) {
                 if (preparation.size() == 1 && !maintenance.empty()) {
                     // Retrying a pinned offscreen cell shares the visible preparation worker.
                     lock.lock();
@@ -1179,8 +1182,7 @@ struct BackgroundLoader::Session {
                     loader.prefetchRemote(sources, maintenance, [&](Chart chart) {
                         residency.admit(std::move(chart), token);
                     }, token);
-                    if (selection && sources.providerCatalogue &&
-                        std::ranges::any_of(selection->visible, isCommunityChart)) {
+                    if (communityReadAhead && sources.providerCatalogue) {
                         for (auto& id : oseaReadAhead(*sources.providerCatalogue, sources.cacheDirectory,
                                                       view.viewport, sources.prefetchNm, token)) {
                             if (!retryAfter.contains(id)) nearby.push_back(std::move(id));
