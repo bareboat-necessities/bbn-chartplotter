@@ -305,3 +305,32 @@ ran, and time spent reading, decoding, hashing, writing, and syncing. Stage
 times can overlap. At a sustained 20 MiB/s, writing the Full shapefile
 components alone would take about 90 s. That calculation does not measure a
 Raspberry Pi or microSD card.
+
+### End-to-end installation with parallel XZ streams
+
+The installer now reads the XZ stream indexes and decodes independent ranges
+into bounded queues. A single TAR reader drains them in order, including
+members split across stream boundaries. This keeps SHA-256 and staged writes
+in the same pass. SQLite now appends compressed frames by ordinal and maintains
+a separate page index. The writer reuses a Zstandard level 1 compression
+context across frames.
+
+For this amd64 Release comparison, both runs started with only the 2024.4
+catalogue and five downloaded archives in their caches. The command was
+`chartplotter --offline --install-basemap all --prepare-jobs 8 --profile`.
+The repeat used the resulting cache. Times exclude network transfers.
+
+| Measurement | Main at 43523b0 | Updated installer |
+| --- | ---: | ---: |
+| Full extraction | 34.6 s | 28.9 s |
+| Full mesh preparation | 53.0 s | 37.8 s |
+| All levels, elapsed | 103.54 s | 77.50 s |
+| Repeat, elapsed | 0.098 s | 0.086 s |
+| Peak process RSS | 237 MiB | 391 MiB |
+| Filesystem bytes written | 4.11 GB | 3.72 GB |
+
+The updated run used two decoders. Source fingerprints, subdivision IDs and
+SHA-256 digests of the decoded vertex sequences for all 128,340 pages matched.
+The extra memory is mostly the second decoder and its output queue. Use
+`--prepare-memory-mib 80` to constrain preparation on smaller systems. Download
+speed and storage throughput can dominate the elapsed time on a Raspberry Pi.

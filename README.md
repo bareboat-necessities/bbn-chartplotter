@@ -211,11 +211,14 @@ Details text and the center target use antialiasing at the display's actual pixe
 The viewer can draw the same five worldwide coastal polygon datasets that OpenCPN supports. Install them separately from nautical charts. The bundled Natural Earth coastline provides immediate fallback coverage while basemap pages load or when a suitable resolution is unavailable.
 
 ```sh
-# Install and prepare Crude through High.
-chartplotter --install-basemap high --prepare-jobs 8
+# Start with Crude through High for faster setup.
+chartplotter --install-basemap high
 
-# Add Full, or install all five levels on a fresh system.
+# Add Full later, or install all five levels on a fresh system.
 chartplotter --install-basemap all
+
+# Time downloads, extraction and mesh preparation.
+chartplotter --install-basemap all --profile
 
 # Check for a newer source edition and prepare changed data.
 chartplotter --install-basemap all --refresh
@@ -234,7 +237,13 @@ chartplotter --offline --no-basemap
 
 All basemap commands honor `--cache-dir DIR`. Import expects `basemap_crude_10x10.shp`, `basemap_low.shp`, `basemap_medium.shp`, `basemap_high.shp`, and `basemap_full.shp` for the levels you have. Keep each shapefile's `.shx`, `.dbf`, and WGS 84 `.prj` alongside it. Imports use the shapefile’s planar longitude coordinates. For custom geographic rings that deliberately cross 180° by the shortest longitude path, add `--wrap-basemap-antimeridian`. OpenCPN’s distributed archives already split geometry at 180°. `--prepare-cached` also prepares installed basemap sources. Matching prepared generations reopen without reading their source geometry. Viewer startup and radius-based chart downloads leave global basemap downloads to `--install-basemap`.
 
-Installation starts parallel archive transfers within the disk and memory budgets and extracts one completed archive at a time. Extraction overlaps XZ decoding with ordered hashing and writes using about 1 MiB of read-ahead when a second worker and enough memory are available. If concurrent transfers encounter a transient network error or rate limit, the installer resumes serially. Use `--download-jobs 1` to transfer one archive at a time. Interrupted transfers with a saved HTTP validator can resume, and completed archives remain available until extraction and installation succeed. Add `--profile` to see time spent reading, decoding, hashing, writing, and syncing each archive. The command also reports which resolution it is preparing and when it is syncing the finished database. With `all`, Full preparation follows High. OpenCPN tessellates visible polygons during drawing. BBN prepares the complete mesh databases up front so viewport changes can read compressed pages without reopening the shapefiles. [OpenCPN basemap drawing source](https://opencpn-manuals.github.io/main/api-docs/shapefile__basemap_8cpp_source.html#l00469)
+**For a faster first install**, choose `high`. The 2024.4 download through High is about 157 MB. Full adds another 634 MB and 1.89 GB of extracted data. It is selected at 1:10,000 and closer. You can run `--install-basemap all` later to add Full. Leave your cache in place. The installer reuses completed levels, and `--basemap-status` shows which ones are ready.
+
+Installation starts parallel archive transfers within the disk and memory budgets and extracts one completed archive at a time. If concurrent transfers encounter a transient network error or rate limit, the installer resumes serially. Use `--download-jobs 1` to transfer one archive at a time. Interrupted transfers with a saved HTTP validator can resume, and completed archives remain available until extraction and installation succeed.
+
+For High and Full, the installer can decode independent XZ streams in parallel while hashing and writing each component in order. Automatic settings allow up to 352 MiB of managed preparation memory for these installations, scaled down on smaller machines. Use `--prepare-memory-mib 80` for a small single-decoder window or `--prepare-jobs 1` to disable read-ahead. Add `--profile` to see the decoder count, extraction timings and mesh preparation costs. Summed decoder and geometry worker times can exceed elapsed time.
+
+BBN prepares the complete mesh databases up front so viewport changes can read compressed pages without reopening the shapefiles. With `all`, Full preparation follows High. The command reports progress for each level and when it is syncing the finished database. [OpenCPN basemap drawing source](https://opencpn-manuals.github.io/main/api-docs/shapefile__basemap_8cpp_source.html#l00469)
 
 The scale cutoffs follow [OpenCPN's source](https://opencpn-manuals.github.io/main/api-docs/shapefile__basemap_8cpp_source.html#l00193). BBN applies approximately 15% hysteresis and selects the nearest installed coarser resolution when the requested level is missing. The table lists measured archive and extracted source sizes for the [2024.4 release](https://github.com/chartcatalogs/shapefiles/releases/tag/2024.4). The installer reads the current [upstream catalogue](https://raw.githubusercontent.com/chartcatalogs/catalogs/master/OSMSHP_Catalog.xml) rather than pinning an edition.
 
