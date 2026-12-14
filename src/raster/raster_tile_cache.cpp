@@ -265,8 +265,9 @@ struct RasterTileCache::Impl {
         const auto found = byId.find(id);
         if (found != byId.end()) {
             residentBytes -= found->second->tile->raster.rgba.size();
-            resident.erase(found->second);
+            const auto old = found->second;
             byId.erase(found);
+            resident.erase(old);
         }
         const auto bytes = tile->raster.rgba.size();
         while (!resident.empty() && (residentBytes > residentLimit - bytes || resident.size() >= residentEntries)) {
@@ -276,7 +277,7 @@ struct RasterTileCache::Impl {
         }
         resident.push_front({id, tile});
         try {
-            byId.emplace(id, resident.begin());
+            byId.emplace(resident.front().id, resident.begin());
         } catch (...) {
             resident.pop_front();
             throw;
@@ -287,8 +288,8 @@ struct RasterTileCache::Impl {
     void clear() {
         {
             const std::lock_guard lock(mutex);
-            resident.clear();
             byId.clear();
+            resident.clear();
             residentBytes = 0;
             pending.clear();
             pendingBytes = writingBytes;
@@ -417,7 +418,9 @@ struct RasterTileCache::Impl {
     std::mutex mutex;
     std::condition_variable_any changed;
     std::list<Entry> resident;
-    std::unordered_map<std::string, std::list<Entry>::iterator> byId;
+    // Each key borrows the immutable digest in its list node. Splicing
+    // preserves the address. Always remove the key before freeing its node.
+    std::unordered_map<std::string_view, std::list<Entry>::iterator> byId;
     std::deque<Entry> pending;
     std::size_t residentBytes{}, pendingBytes{}, writingBytes{};
     bool quotaDirty{}, flushing{};

@@ -4,6 +4,8 @@
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/portrayal_bundle.hpp"
 #include "terrain/height_tile.hpp"
+#include "relief/relief_loader.hpp"
+#include "raster/raster_tile_cache.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -53,6 +55,14 @@ int main(int argc, char** argv) {
                 sizeof(HeightTile), sizeof(VisibilityMetadata), sizeof(VisibilityController));
     const auto catalogue = prepared_catalogue(argv[1]);
     const auto warm = read_chart1_patterns(catalogue, {});
+    std::size_t duplicateKeys{}, longKeys{}, keyBytes{};
+    for (const auto& [name, code] : catalogue->bytecode) {
+        if (!catalogue->rules.contains(name)) continue;
+        ++duplicateKeys;
+        longKeys += name.size() > 15;
+        keyBytes += sizeof(name) + (name.size() > 15 ? name.capacity() + 1 : 0);
+    }
+    std::printf("duplicate_rule_keys=%zu long_keys=%zu key_bytes=%zu\n", duplicateKeys, longKeys, keyBytes);
     {
         Sample patterns;
         std::array<Chart1Patterns, 8> jobs;
@@ -65,12 +75,16 @@ int main(int argc, char** argv) {
         Sample features;
         const auto dataset = readChartDataset(source);
         features.report("read_dataset");
-        std::set<std::string_view> names, types;
+        std::set<std::string_view> names, types, associations, roles;
         std::size_t count{}, capacity{}, links{}, longNames{}, conversions{};
         for (const auto& feature : dataset.features) {
             types.emplace(feature.sourceType);
             types.emplace(feature.type);
             links += feature.links.size();
+            for (const auto& link : feature.links) {
+                associations.emplace(link.association);
+                roles.emplace(link.role);
+            }
             conversions += !feature.conversion.empty();
             for (auto* fields : {&feature.sourceAttributes, &feature.attributes}) {
                 count += fields->size();
@@ -81,9 +95,39 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        std::printf("associations=%zu roles=%zu\n", associations.size(), roles.size());
         std::printf("features=%zu/%zu types=%zu links=%zu conversions=%zu attributes=%zu/%zu names=%zu long_names=%zu\n",
                     dataset.features.size(), dataset.features.capacity(), types.size(), links, conversions,
                     count, capacity, names.size(), longNames);
+    }
+    // Isolate identity ownership from raster decoding and filesystem I/O.
+    {
+        RegionalReliefInputs sources{};
+        for (int i = 0; i < 32; ++i) {
+            ReliefRaster raster;
+            raster.path = "/cache/relief-v1/regional/source-" + std::to_string(i) + ".tif";
+            raster.source = "Regional terrain fixture";
+            raster.identity = "verified-terrain-generation-" + std::to_string(i);
+            sources.rasters.push_back({ReliefProvider::noaaCrm, std::move(raster)});
+        }
+        Sample snapshots;
+        std::array<RegionalReliefInputs, 8> copies;
+        for (auto& copy : copies) copy = sources;
+        snapshots.report("eight_snapshots_32_sources");
+    }
+    {
+        RasterTileCache cache({});
+        RasterTileKey key{std::string(64, 'a'), 9, 0, 0};
+        auto tile = std::make_shared<ChartRasterTile>();
+        tile->bounds = {0, 0, 128, 128};
+        tile->raster = {tile->bounds, 128, 128, std::vector<std::uint8_t>(128 * 128 * 4)};
+        (void)cache.lookup(key, tile->bounds, tile->bounds, 128, 128);
+        Sample keys;
+        for (key.x = 0; key.x < 512; ++key.x) cache.remember(key, tile);
+        keys.report("raster_index_512_keys");
+        for (key.x = 0; key.x < 512; ++key.x) {
+            if (cache.lookup(key, tile->bounds, tile->bounds, 128, 128) != tile) return 1;
+        }
     }
     std::vector<Chart> charts;
     Sample meshes;

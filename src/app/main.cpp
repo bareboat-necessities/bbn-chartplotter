@@ -1274,7 +1274,7 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
                   << preparation.size() << " workers\n";
     }
 
-    chart::ChartLoader loader(preparation);
+    chart::ChartLoader loader(preparation, chart::ChartLoader::Purpose::preparation);
     std::size_t completed = 0;
     std::size_t ready = 0;
     std::vector<std::string> deferred;

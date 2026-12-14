@@ -735,7 +735,8 @@ public:
     bool vectorReady() const { return static_cast<bool>(vector_); }
     const std::shared_ptr<const VectorPortrayal>& vectorPortrayal() const { return vectorPortrayal_; }
 
-    void prepareVector(const ChartSources& sources, std::stop_token stop, bool parallelIndexReads) {
+    void prepareVector(const ChartSources& sources, std::stop_token stop, bool parallelIndexReads,
+                       ChartLoader::Purpose purpose) {
         checkStop(stop);
         auto vector = std::make_unique<VectorResources>();
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -751,7 +752,7 @@ public:
             throw std::runtime_error("This build has no SQLite chart feature database support");
         }
 #endif
-        if (!vectorPortrayal_) prepareVectorPortrayal(sources, stop);
+        if (!vectorPortrayal_) prepareVectorPortrayal(sources, stop, purpose);
 #ifdef BBN_HAS_FEATURE_DATABASE
         if (parallelIndexReads) {
             // SQLite WAL lets bulk jobs look up exact versions while another cell is being indexed.
@@ -768,11 +769,11 @@ public:
     }
 
 private:
-    void prepareVectorPortrayal(const ChartSources& sources, std::stop_token stop) {
+    void prepareVectorPortrayal(const ChartSources& sources, std::stop_token stop, ChartLoader::Purpose purpose) {
         auto portrayal = std::make_shared<VectorPortrayal>();
         try {
             portrayal->catalogue.emplace(sources.cacheDirectory, sources.catalogue, sources.offline,
-                                         sources.portrayal.palette, stop);
+                                         sources.portrayal.palette, stop, purpose == ChartLoader::Purpose::display);
         } catch (const std::exception& error) {
             if (stop.stop_requested() || !sources.allowBasicPortrayal || !sources.catalogue.empty()) {
                 throw;
@@ -903,6 +904,9 @@ public:
     // stay palette tokens, so the chart suits every palette.
     void display(Chart& chart) const {
         chart.atlas = vectorPortrayal_->atlas;
+        if (!chart.tiles.empty() && chart.atlas && chart.atlas->rgba.empty()) {
+            throw std::logic_error("A preparation loader cannot serve display geometry");
+        }
     }
 
     Chart compileToCache(const fs::path& path, const ChartRecordSource& dataset, const fs::path& workspace,
@@ -2125,7 +2129,8 @@ void streamCharts(const ChartSources& sources, const std::function<void(Chart)>&
                   WorkerPool* pool) {
     std::optional<WorkerPool> owned;
     if (!pool) pool = &owned.emplace(defaultWorkerCount(), sources.resources);
-    ChartLoader loader(*pool);
+    ChartLoader loader(*pool, sources.meshRequest.metadataOnly ? ChartLoader::Purpose::preparation
+                                                              : ChartLoader::Purpose::display);
     loader.stream(sources, [&](Chart chart) {
         if (chart.managedMemory) chart.managedMemory->reclassify(ResourceKind::decodedChart);
         onChart(std::move(chart));
@@ -2133,9 +2138,10 @@ void streamCharts(const ChartSources& sources, const std::function<void(Chart)>&
 }
 
 struct ChartLoader::Impl {
-    explicit Impl(WorkerPool& workers) : pool(workers) {}
+    Impl(WorkerPool& workers, Purpose purpose) : pool(workers), purpose(purpose) {}
 
     WorkerPool& pool;
+    const Purpose purpose;
     std::optional<ChartCompiler> compiler;
     std::shared_ptr<const VectorPortrayal> sharedPortrayal;
 
@@ -2149,7 +2155,7 @@ struct ChartLoader::Impl {
         if (!compiler || (needsVector && !compiler->vectorReady())) {
             pool.submit(priority, [&] {
                 if (!compiler) compiler.emplace(pool, sources, stop, std::move(sharedPortrayal));
-                if (needsVector) compiler->prepareVector(sources, stop, parallelIndexReads);
+                if (needsVector) compiler->prepareVector(sources, stop, parallelIndexReads, purpose);
                 compiler->updateSafety(sources, stop, needsVector);
             }).get();
         } else {
@@ -2159,11 +2165,11 @@ struct ChartLoader::Impl {
     }
 };
 
-ChartLoader::ChartLoader(WorkerPool& pool) : impl_(std::make_unique<Impl>(pool)) {}
+ChartLoader::ChartLoader(WorkerPool& pool, Purpose purpose) : impl_(std::make_unique<Impl>(pool, purpose)) {}
 ChartLoader::~ChartLoader() = default;
 
 void ChartLoader::reusePortrayal(const ChartLoader& prepared) {
-    if (!impl_->compiler && prepared.impl_->compiler) {
+    if (!impl_->compiler && prepared.impl_->compiler && impl_->purpose == prepared.impl_->purpose) {
         impl_->sharedPortrayal = prepared.impl_->compiler->vectorPortrayal();
     }
 }

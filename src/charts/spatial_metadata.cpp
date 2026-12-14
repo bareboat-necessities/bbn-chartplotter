@@ -59,17 +59,17 @@ std::size_t attributeStorage(const AttributeValue& value) {
 
 std::size_t regionStorage(const ChartFeature& record) {
     auto bytes = 2 * sizeof(SpatialMetadataRegion) + record.geometry.size() +
-        stringStorage(record.sourceId) + stringStorage(record.sourceType) + stringStorage(record.type) +
+        stringStorage(record.sourceId) + record.sourceType.storageBytes() + record.type.storageBytes() +
         std::string_view(record.conversion).size() + record.links.size() * sizeof(FeatureLink);
     for (const auto* attributes : {&record.attributes, &record.sourceAttributes}) {
         bytes += attributes->size() * sizeof(FeatureAttribute);
         for (const auto& attribute : *attributes) {
-            bytes += stringStorage(attribute.code) + attributeStorage(attribute.value());
+            bytes += attribute.code.storageBytes() + attributeStorage(attribute.value());
         }
     }
     for (const auto& link : record.links) {
-        bytes += stringStorage(link.targetLayer) + stringStorage(link.targetId) +
-            stringStorage(link.association) + stringStorage(link.role);
+        bytes += link.targetLayer.storageBytes() + stringStorage(link.targetId) +
+            link.association.storageBytes() + link.role.storageBytes();
     }
     return bytes;
 }

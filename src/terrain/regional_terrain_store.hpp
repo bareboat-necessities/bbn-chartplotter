@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "terrain/height_tile.hpp"
+#include "terrain/regional_terrain.hpp"
 #include "terrain/terrain_store.hpp"
 
 #include <array>
@@ -44,6 +44,7 @@ private:
     void retry(const std::exception& error);
     std::filesystem::path path_;
     std::shared_ptr<const ResourceManager> resources_;
+    RegionalTerrainNames vocabulary_;
     std::mutex connectionsMutex_;
     std::array<std::unique_ptr<TerrainStore>, 8> idleConnections_;
     std::atomic<std::chrono::steady_clock::time_point> retryOpenAt_{};

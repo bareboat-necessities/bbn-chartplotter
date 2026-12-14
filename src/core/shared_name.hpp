@@ -73,10 +73,12 @@ class NameScope {
     NameScope* previous_ = current_;
     NameDictionary local_;
     NameDictionary& names_;
+    const NameDictionary* catalogue_{};
     friend class SharedName;
 
 public:
-    NameScope() : names_(local_) { current_ = this; }
+    explicit NameScope(const NameDictionary* catalogue = nullptr)
+        : names_(local_), catalogue_(catalogue) { current_ = this; }
     explicit NameScope(NameDictionary& names) : names_(names) { current_ = this; }
     NameScope(const NameScope&) = delete;
     NameScope& operator=(const NameScope&) = delete;
@@ -90,6 +92,13 @@ inline SharedName::SharedName(std::string_view name) {
         if (const auto it = names.find(name); it != names.end()) {
             *this = it->second;
             return;
+        }
+        if (scope->catalogue_) {
+            const auto fixed = scope->catalogue_->find(name);
+            if (fixed != scope->catalogue_->end()) {
+                *this = fixed->second;
+                return;
+            }
         }
         // Bound reader overhead for datasets with mostly unique extension names.
         if (names.size() < 4096 && name.size() <= 256) {

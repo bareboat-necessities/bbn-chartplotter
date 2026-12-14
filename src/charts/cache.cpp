@@ -551,13 +551,16 @@ bool intersectsPage(Bounds region, Bounds tile) {
     return region.intersects(tile);
 }
 
-std::size_t tileWorkspaceBytes(const TileHeader& tile, std::size_t payload) {
-    // Annotation, relief, feature ranges and controllers decode directly into resident storage.
-    const auto residentPayload = static_cast<std::size_t>(tile.reliefRangeCount) * sizeof(ReliefRangeHeader) +
-        static_cast<std::size_t>(tile.layoutRangeCount) * (sizeof(LayoutRangeHeader) + sizeof(VisibilityHeader)) +
-        static_cast<std::size_t>(tile.controllerCount) * (sizeof(ControllerHeader) + sizeof(VisibilityHeader)) +
-        static_cast<std::size_t>(tile.featureRangeCount) * sizeof(FeatureRange);
-    return payload - residentPayload;
+std::size_t tileWorkspaceBytes(const TileHeader& tile) {
+    // Full vertices, indices and metadata decode into their final buffers.
+    // Solid pages temporarily hold three component arrays. Only pure full
+    // pages can build instances while their indexed stream is still alive.
+    if (tile.plainCount) return tile.plainCount * sizeof(SolidVertex);
+    if (tile.vertexCount % 6) return 0;
+    const auto instances = tile.vertexCount / 6 * sizeof(GlyphInstance);
+    const auto indexed = tile.fullCount * sizeof(Vertex) +
+        tile.vertexCount * (tile.fullCount <= 65536 ? sizeof(std::uint16_t) : sizeof(std::uint32_t));
+    return instances < indexed ? instances : 0;
 }
 
 void decodeTile(Cursor& cursor, const TileHeader& tile, Tile& geometry) {
@@ -573,7 +576,14 @@ void decodeTile(Cursor& cursor, const TileHeader& tile, Tile& geometry) {
     const auto xs = cursor.takeArray<float>(tile.plainCount);
     const auto ys = cursor.takeArray<float>(tile.plainCount);
     const auto colors = cursor.takeArray<std::uint32_t>(tile.plainCount);
-    auto full = cursor.takeArray<Vertex>(tile.fullCount);
+    // Decode mixed pages into their final allocation with plain vertices
+    // first. Inserting a prefix later can double the reserved capacity.
+    std::vector<Vertex> full;
+    if (tile.fullCount) {
+        full.resize(distinct);
+        cursor.take(full.data() + tile.plainCount, tile.fullCount * sizeof(Vertex));
+        for (std::size_t i = 0; i < tile.plainCount; ++i) full[i] = {xs[i], ys[i], 0, 0, colors[i]};
+    }
     const auto load = [&]<class I>() {
         auto indices = cursor.takeArray<I>(tile.vertexCount);
         if (std::ranges::any_of(indices, [distinct](auto i) { return i >= distinct; })) {
@@ -584,11 +594,6 @@ void decodeTile(Cursor& cursor, const TileHeader& tile, Tile& geometry) {
             for (std::size_t i = 0; i < solid.size(); ++i) solid[i] = {xs[i], ys[i], colors[i]};
             geometry.vertices.indexed(std::move(solid), std::move(indices));
         } else {
-            // Mixed pages use one stride. Keep the cache's plain-first numbering.
-            if (tile.plainCount) {
-                full.insert(full.begin(), tile.plainCount, Vertex{});
-                for (std::size_t i = 0; i < tile.plainCount; ++i) full[i] = {xs[i], ys[i], 0, 0, colors[i]};
-            }
             geometry.vertices.indexed(std::move(full), std::move(indices));
         }
     };
@@ -861,7 +866,7 @@ Chart readPaged(std::FILE& input, const ResourceManager* resources, std::stop_to
             }
             selected.push_back({entry, offset});
             largestPayload = std::max(largestPayload, payload);
-            largestTileWorkspace = std::max(largestTileWorkspace, tileWorkspaceBytes(entry.tile, payload));
+            largestTileWorkspace = std::max(largestTileWorkspace, tileWorkspaceBytes(entry.tile));
         }
         offset += static_cast<std::size_t>(entry.frame.frameBytes) + sizeof(std::uint64_t);
         if (offset > directoryOffset) fail();

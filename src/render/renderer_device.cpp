@@ -457,8 +457,12 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = fragment.module;
     stages[1].pName = "main";
+    // These streams have no atlas coordinates. Specialize out the atlas
+    // derivatives and filtering even in the ordinary chart pass.
+    const bool fill = pass == DrawPass::reliefFill || vertices == VertexFormat::solid ||
+                      vertices == VertexFormat::uniform;
     stages[1].pSpecializationInfo = terrain ? &terrainSpecialization :
-        pass == DrawPass::reliefFill ? &fillSpecialization : &specialization;
+        fill ? &fillSpecialization : &specialization;
 
     VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
     std::array<VkVertexInputAttributeDescription, 6> attributes{{

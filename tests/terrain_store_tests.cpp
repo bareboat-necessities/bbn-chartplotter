@@ -29,6 +29,27 @@ void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+void compactAttribution() {
+    HeightTile tile;
+    static_assert(sizeof(tile.classification) == 307);
+    tile.contributions.emplace_back();
+    for (std::size_t i = 0; i < tile.elevations.size(); ++i) {
+        tile.classification[i] = static_cast<TerrainSurface>((i ^ (i >> 2)) & 3);
+        if (i % 5) tile.elevations[i] = 125;
+    }
+    for (std::size_t i = tile.elevations.size(); i-- > 0;) {
+        expect(tile.classification[i] == static_cast<TerrainSurface>((i ^ (i >> 2)) & 3),
+               "Packed surface overwrote a neighbour");
+        expect(tile.sampleSource(i) == (i % 5 ? 0 : HeightTile::unknownSource),
+               "Implicit attribution changed a missing sample");
+    }
+    constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+    expect(TerrainGeneration::decode("18446744073709551615") == TerrainGeneration(maximum) &&
+           TerrainGeneration::decode("00017").text() == "00017" &&
+           TerrainGeneration::decode("18446744073709551616").text() == "18446744073709551616",
+           "Generation text was truncated or treated as a different numeric identity");
+}
+
 class FixtureDirectory {
 public:
     FixtureDirectory() {
@@ -444,6 +465,7 @@ void verifyErrorCertificates(const FixtureDirectory& fixture) {
 
 int main() {
     try {
+        compactAttribution();
         sharedCoordinates();
         const FixtureDirectory fixture;
         reopenAndRepair(fixture);

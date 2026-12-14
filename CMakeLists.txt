@@ -211,7 +211,7 @@ target_link_libraries(chart-pdf-export
 
 # Prepared PDF scenes are reused while the sources that build them are unchanged.
 set(SCENE_INPUTS
-    src/enc/feature_model.cpp src/enc/feature_model.hpp src/enc/s57_crosswalk.hpp
+    src/enc/feature_model.cpp src/enc/feature_model.hpp src/enc/s57_crosswalk.hpp src/enc/s57_vocabulary.hpp
     src/portrayal/scene.hpp src/portrayal/enc.cpp src/portrayal/feature_names.hpp
     src/portrayal/chart_projection.hpp src/portrayal/chart1_scene.cpp src/portrayal/safety_edges.cpp
     src/portrayal/safety_edges.hpp src/portrayal/point_portrayal.cpp src/portrayal/chart1_instructions.cpp

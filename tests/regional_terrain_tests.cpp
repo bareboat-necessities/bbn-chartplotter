@@ -398,7 +398,12 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     --newWorld.elevations[0];
     expect(regionalTerrainGeneration(newWorld, inputs) != key, "Changed world generation reused an old regional tile");
     inputs.charted = true;
-    const auto charted = composeRegionalTerrain(world, inputs);
+    RegionalTerrainNames names;
+    const auto charted = composeRegionalTerrain(world, inputs, {}, nullptr, &names);
+    const auto sibling = composeRegionalTerrain(world, inputs, {}, nullptr, &names);
+    expect(charted && sibling && charted->provenance.source.c_str() == sibling->provenance.source.c_str() &&
+           charted->contributions.back().source.c_str() == sibling->contributions.back().source.c_str(),
+           "Composition copied common regional source metadata");
     expect(regionalTerrainRaster(inputs) && charted && *charted == *composed &&
            regionalTerrainGeneration(world, inputs) == key, "Chart coverage changed a normalized heightfield");
     inputs.charted = false;
@@ -614,6 +619,11 @@ void sharedNativeGebcoBorders(const FixtureDirectory& fixture) {
     const auto fine = rasterFixture(child->id, fixture.path / "fine-crm.tif", -4444,
                                     {ReliefProvider::noaaCrm});
     expect(!inventory.registerSources(std::span(&fine, 1)).empty(), "Finer source was not registered incrementally");
+    const auto retained = inventory.sources(child->id);
+    const auto repeated = inventory.sources(child->id);
+    expect(!retained.rasters.empty() && !repeated.rasters.empty() &&
+           &retained.rasters.front().raster() == &repeated.rasters.front().raster(),
+           "Inventory snapshots copied the raster path and metadata");
     const auto refined = crop(child->id);
     expect(refined->elevations[HeightTile::sampleIndex(16, 16)] == -4444 &&
            inventory.sources(child->id).rasters.size() >= 2 && inventory.detailDomains().size() == ids.size() + 1,

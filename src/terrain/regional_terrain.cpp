@@ -891,7 +891,8 @@ float geometricError(const HeightTile& tile) {
 } // namespace
 
 std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world, const RegionalReliefInputs& inputs,
-                                                        std::stop_token stop, bool* complete) {
+                                                        std::stop_token stop, bool* complete,
+                                                        RegionalTerrainNames* vocabulary) {
     if (complete) *complete = true;
     if (world.id.zoom < 1 || !validTerrainTileId(world.id) || stop.stop_requested()) return {};
     std::vector<Candidate> candidates;
@@ -1069,12 +1070,18 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
     }
 
     result->maximumError = geometricError(*result);
+    std::unique_lock<std::mutex> nameLock;
+    std::optional<NameScope> scope;
+    if (vocabulary) {
+        nameLock = std::unique_lock(vocabulary->mutex);
+        scope.emplace(vocabulary->names);
+    }
     std::set<ReliefProvider> providers;
     std::set<std::string> datums;
     std::array<std::uint8_t, maxCandidates + 1> mapped{};
     mapped.fill(HeightTile::unknownSource);
     result->contributions.clear();
-    result->sampleSources.assign(count, HeightTile::unknownSource);
+    result->sampleSources.clear();
     const auto addContribution = [&](std::size_t index, TerrainSourceContribution entry) {
         mapped[index] = static_cast<std::uint8_t>(result->contributions.size());
         result->contributions.push_back(std::move(entry));
@@ -1125,26 +1132,24 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
             .datumStatus = TerrainDatumStatus::native,
         });
     }
-    for (std::size_t i = 0; i < owners.size(); ++i) {
-        if (owners[i] == HeightTile::unknownSource) continue;
-        const auto id = mapped[owners[i]];
-        result->sampleSources[i] = id;
-        if (id != HeightTile::unknownSource) ++result->contributions[id].sampleCount;
-    }
-    if (result->contributions.size() == 1) {
-        bool implicit = true;
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto expected = result->elevations[i] == HeightTile::noData ? HeightTile::unknownSource : 0;
-            if (result->sampleSources[i] != expected) { implicit = false; break; }
-        }
-        if (implicit) std::vector<std::uint8_t>().swap(result->sampleSources);
-    }
     provenance.source = sourceName;
     provenance.version = version;
-    provenance.effectiveResolutionMetres = std::max(provenance.resolutionMetres, static_cast<float>(groundSpacing));
-    provenance.uncertaintyMetres = -1.0F;
     const bool native = !approximate && !fallback && datums.size() == 1;
     provenance.datum = native ? *datums.begin() : std::string(visualDatum);
+    scope.reset();
+    if (nameLock) nameLock.unlock();
+    // Remap in place and allocate only when the implicit attribution
+    // would lose information, including unowned observations.
+    bool implicit = true;
+    for (std::size_t i = 0; i < owners.size(); ++i) {
+        auto& id = owners[i];
+        if (id != HeightTile::unknownSource) id = mapped[id];
+        if (id != HeightTile::unknownSource) ++result->contributions[id].sampleCount;
+        if (result->sampleSource(i) != id) implicit = false;
+    }
+    if (!implicit) result->sampleSources.assign(owners.begin(), owners.end());
+    provenance.effectiveResolutionMetres = std::max(provenance.resolutionMetres, static_cast<float>(groundSpacing));
+    provenance.uncertaintyMetres = -1.0F;
     provenance.datumStatus = native ? TerrainDatumStatus::native : TerrainDatumStatus::approximate;
     return result;
 }

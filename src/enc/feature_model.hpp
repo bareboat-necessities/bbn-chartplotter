@@ -25,7 +25,12 @@
 namespace chart {
 
 using FeatureName = SharedName;
-using FeatureVocabulary = NameScope;
+// The compiled crosswalk is fixed. Each source replay gets a private
+// dictionary for additional names, including national extensions.
+class FeatureVocabulary final : public NameScope {
+public:
+    FeatureVocabulary();
+};
 
 enum class EncStandard { s57, s101 };
 enum class RecordKind { feature, information, spatial };

@@ -17,6 +17,7 @@
 #include "enc/tile_spool.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
+#include "portrayal/chart1_patterns.hpp"
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"
 #include "terrain/terrain_store.hpp"
@@ -31,6 +32,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -1259,6 +1261,50 @@ void testCache(const fs::path& path) {
     }
 }
 
+void testCompactPages(const fs::path& path) {
+    using namespace chart;
+    const Bounds bounds{0, 0, 10, 10};
+    Chart source{"US5QUADS", bounds, 12000, 5, {}};
+    const std::uint32_t color = paletteToken(3);
+    const Vertex a{4, 5, -3, 2, color, .1F, .25F, -3.5F};
+    const Vertex b{4, 5, 1, 5, color, .4F, .25F, -3.5F};
+    const Vertex c{4, 5, 0, -2, color, .1F, .75F, -3.5F};
+    const Vertex d{4, 5, 4, 1, color, .4F, .75F, -3.5F};
+    Tile quad{{}, bounds, 1, 0, {a, b, c, c, b, d}};
+    quad.featureRanges = {{1, 0, 6, 4.25F}};
+    source.tiles.push_back(quad);
+    quad.featureRanges = {{1, 0, 3, 4.25F}, {2, 3, 3, 4.25F}};
+    source.tiles.push_back(quad);
+    quad.featureRanges.clear();
+    quad.vertices.expanded()[3].offsetY += .25F;
+    source.tiles.push_back(quad);
+    source.tiles.push_back({{}, bounds, 2, 0, {{0, 0, 0, 0, color}, {0, 1, 0, 0, color}, {1, 0, 0, 0, color}}});
+    writeCache(path, source);
+    const auto restored = readCache(path);
+    expect(restored.tiles.size() == 4, "Compact test lost a page");
+    const auto& glyphs = restored.tiles[0].vertices;
+    expect(glyphs.format() == VertexFormat::glyph && glyphs.records() == 1 && glyphs.uploadBytes() == 64 &&
+           restored.tiles[0].featureRanges.front().soundingDepth == 4.25F,
+           "An intact rotated quad did not preserve its anchor, depth or representation");
+    const auto& solid = restored.tiles[3].vertices;
+    expect(solid.format() == VertexFormat::solid && !solid.wide() && solid.indexCount() == 3 &&
+           solid.vertexBytes().size() == 36 && solid.uploadBytes() == 44, "Solid stream stride or padding changed");
+    std::array<std::byte, 44> bytes;
+    bytes.fill(std::byte{255});
+    solid.upload(bytes.data());
+    expect(bytes[42] == std::byte{} && bytes[43] == std::byte{}, "Index upload has uninitialized padding");
+    for (std::size_t i = 0; i < source.tiles.size(); ++i) {
+        const auto& page = restored.tiles[i].vertices;
+        if (i == 1 || i == 2) {
+            expect(page.format() == VertexFormat::general && page.indexCount() == 6 && !page.wide(),
+                   "Split record or clipped triangles became an indivisible instance");
+        }
+        expect(std::ranges::equal(page.range(0, page.size()), source.tiles[i].vertices.expanded(),
+            [](Vertex left, Vertex right) { return !std::memcmp(&left, &right, sizeof(Vertex)); }),
+            "Compact geometry changed triangle order or precision");
+    }
+}
+
 void testSharedVertices(const fs::path& path) {
     std::vector<chart::Vertex> vertices;
     for (int row = 0; row < 200; ++row) {
@@ -1289,6 +1335,8 @@ void testSharedVertices(const fs::path& path) {
            std::ranges::equal(restored.tiles.front().vertices.range(0, vertices.size()), vertices,
                [](auto a, auto b) { return std::memcmp(&a, &b, sizeof(a)) == 0; }),
            "Shared vertices did not restore exactly");
+    expect(restored.tiles.front().vertices.wide() && restored.tiles.front().vertices.records() > 65536 &&
+           restored.tiles.front().vertices.indexCount() == vertices.size(), "Wide cache indices were expanded or truncated");
     expect(restored.tiles.front().reliefRanges.size() == 1 &&
            restored.tiles.front().reliefRanges.front().vertexCount == 240000, "Relief ranges changed");
 }
@@ -1588,6 +1636,20 @@ void testCatalogueVisibilityMetadata() {
         return {}
     )");
     catalogue->rules.emplace("SNDFRM04", "return {}");
+    catalogue->patterns.emplace("TEST.xml",
+        R"(<symbolFill><v1><x>3</x><y>0</y></v1><v2><x>1</x><y>6</y></v2><symbol reference="TEST"/></symbolFill>)");
+    std::array<std::future<chart::Chart1Patterns>, 4> jobs;
+    for (auto& job : jobs) {
+        job = std::async(std::launch::async, [catalogue] { return chart::read_chart1_patterns(catalogue, {}); });
+    }
+    auto first = jobs.front().get();
+    first.runtimeDepthUnits = true;
+    for (std::size_t i = 1; i < jobs.size(); ++i) {
+        const auto next = jobs[i].get();
+        expect(next.definitions == first.definitions && next.parsed().fills.at("TEST").repeat_y == 6 &&
+               next.geometry_portrayal != first.geometry_portrayal && !next.runtimeDepthUnits,
+               "Concurrent portrayal jobs must share only immutable pattern definitions");
+    }
     catalogue->rules.emplace("CardinalBuoy", R"(
         function CardinalBuoy(feature, portrayal, context)
             portrayal:AddInstructions('ViewingGroup:27010;ScaleMinimum:20000;PointInstruction:BOYCAR01')
@@ -1802,6 +1864,7 @@ int main(int argc, char** argv) {
         testStreamedMeshPublication(fs::path(temp) / "cache" / "streamed.mesh");
         testTileSpoolCoalescing(fs::path(temp) / "cache");
         testStagedCatalogueAttribution(fs::path(temp) / "cache");
+        testCompactPages(fs::path(temp) / "quad.mesh");
         testSharedVertices(fs::path(temp) / "shared.mesh");
         testNoaaArea(fs::path(temp));
         testLocalViewportInventory(fs::path(temp) / "local");

@@ -771,6 +771,7 @@ public:
         record_.bind(1, datasetId_);
         record_.bind(2, ordinal);
         if (!record_.row()) invalidModel();
+        FeatureVocabulary vocabulary;
         auto result = readRecord(record_);
         record_.reset();
         if (includeLinks) result.links = links(ordinal);
@@ -1473,6 +1474,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
         record.bind(3, static_cast<sqlite3_int64>(attributes));
         record.bind(4, static_cast<sqlite3_int64>(geometry));
         if (!record.row()) invalidModel();
+        FeatureVocabulary vocabulary;
         auto feature = readRecord(record);
         record.reset();
         auto name = nameOf(feature);

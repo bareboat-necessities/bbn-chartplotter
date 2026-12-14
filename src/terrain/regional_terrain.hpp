@@ -8,6 +8,7 @@
 #include "terrain/height_tile.hpp"
 
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stop_token>
@@ -47,9 +48,17 @@ private:
 [[nodiscard]] std::optional<std::string> regionalTerrainGeneration(
     const HeightTile& world, const RegionalReliefInputs& inputs, bool* replaced = nullptr);
 
+// Shared across the composition workers of one regional store. The lock
+// is only held while assigning names after all source reads and resampling.
+struct RegionalTerrainNames {
+    std::mutex mutex;
+    NameDictionary names;
+};
+
 // Compose the shared Mercator lattice, including the normal halo, using the
 // valid observations at each coordinate.
 [[nodiscard]] std::shared_ptr<const HeightTile> composeRegionalTerrain(
-    const HeightTile& world, const RegionalReliefInputs& inputs, std::stop_token stop = {}, bool* complete = nullptr);
+    const HeightTile& world, const RegionalReliefInputs& inputs, std::stop_token stop = {},
+    bool* complete = nullptr, RegionalTerrainNames* vocabulary = nullptr);
 
 } // namespace chart

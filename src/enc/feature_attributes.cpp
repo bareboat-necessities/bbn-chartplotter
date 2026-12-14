@@ -3,6 +3,7 @@
 */
 
 #include "enc/feature_model.hpp"
+#include "enc/s57_vocabulary.hpp"
 
 #include <algorithm>
 #include <array>
@@ -10,6 +11,28 @@
 #include <type_traits>
 
 namespace chart {
+
+namespace {
+
+const NameDictionary& crosswalkVocabulary() {
+    static const NameDictionary fixed = [] {
+        NameDictionary names;
+        NameScope scope(names);
+        const auto add = [](std::string_view source, std::string_view target) {
+            (void)SharedName{source};
+            (void)SharedName{target};
+        };
+        for (const auto& item : s57::attributes) add(item.source, item.target);
+        for (const auto& item : s57::feature_codes) add(item.first, item.second);
+        for (const auto& item : s57::geometry_codes) add(item.first, item.second);
+        return names;
+    }();
+    return fixed;
+}
+
+} // namespace
+
+FeatureVocabulary::FeatureVocabulary() : NameScope(&crosswalkVocabulary()) {}
 
 bool FeatureAttribute::shareable() const {
     if (const auto* text = std::get_if<std::string>(&storage_)) return text->size() >= 64;

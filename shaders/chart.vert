@@ -64,7 +64,12 @@ vec2 cameraSpace(vec2 world) {
 
 void main() {
 #ifdef FORMAT_UNIFORM
-    vec4 rgba = unpackUnorm4x8(transform.uniformColor);
+    uint packed = transform.uniformColor;
+    if ((packed & 65535u) == 0x0201u && (transform.flags & 2u) == 0u) {
+        uint index = (packed >> 16u) & 255u;
+        packed = (palette.tokens[index >> 2u][index & 3u] & 0xffffffu) | (packed & 0xff000000u);
+    }
+    vec4 display = unpackUnorm4x8(packed);
 #elif defined(FORMAT_GLYPH)
     const int quad[6] = int[](0, 1, 2, 2, 1, 3);
     int c = quad[gl_VertexIndex];
@@ -85,7 +90,9 @@ void main() {
         // atlas text, soundings and aid symbols stay upright at their anchors.
         if ((transform.flags & 1u) == 0u && (uv.x < 0.0 || offsetScale > 0.0)) offset = cameraSpace(offset);
     }
+#ifndef FORMAT_UNIFORM
     vec4 display = (transform.flags & 2u) != 0u ? rgba : displayColor(rgba);
+#endif
     vec3 ink = display.rgb;
     float depth = 0.0;
     if (transform.reliefFill == 1u) {

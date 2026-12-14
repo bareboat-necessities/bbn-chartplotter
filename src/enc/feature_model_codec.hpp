@@ -188,9 +188,13 @@ inline void readFeatureModel(ModelReader& reader, ChartFeature& feature) {
     feature.sourceAttributes = reader.attributes();
     // The persistent model remains self-contained. Rejoin only exact values,
     // preserving signed zeros and distinct floating-point bit patterns.
+    // Cap the scan for pathological extension lists. The other values
+    // remain independent, exactly as they were decoded.
+    const auto candidates = std::span(feature.sourceAttributes).first(
+        std::min<std::size_t>(feature.sourceAttributes.size(), 256));
     for (auto& field : feature.attributes) {
         if (!field.shareable()) continue;
-        for (auto& source : feature.sourceAttributes) {
+        for (auto& source : candidates) {
             if (field.value() != source.value()) continue;
             if (const auto* numbers = std::get_if<std::vector<double>>(&field.value())) {
                 const auto& other = std::get<std::vector<double>>(source.value());

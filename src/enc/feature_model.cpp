@@ -55,7 +55,11 @@ std::string valueText(const std::vector<FeatureAttribute>& attributes, std::stri
 
 std::vector<FeatureAttribute> fieldsOf(const OGRFeature& row, EncStandard standard) {
     std::vector<FeatureAttribute> fields;
-    for (int index = 0; index < row.GetFieldCount(); ++index) {
+    const int countFields = row.GetFieldCount();
+    std::size_t populated = 0;
+    for (int i = 0; i < countFields; ++i) populated += row.IsFieldSet(i) || row.IsFieldNull(i);
+    fields.reserve(populated);
+    for (int index = 0; index < countFields; ++index) {
         if (!row.IsFieldSet(index) && !row.IsFieldNull(index)) continue;
         const auto* field = row.GetFieldDefnRef(index);
         AttributeValue value;
@@ -189,12 +193,12 @@ bool portrayAsString(std::string_view field) {
     return std::ranges::find(linkage, field) == std::end(linkage);
 }
 
-AttributeValue normalizeS57Codes(const AttributeValue& source, bool soundingTechnique) {
-    const auto* text = std::get_if<std::string>(&source);
-    if (!text) return source;
+FeatureAttribute normalizeS57Codes(FeatureAttribute& source, FeatureName target, bool soundingTechnique) {
+    const auto* text = std::get_if<std::string>(&source.value());
+    if (!text) return source.alias(std::move(target));
     std::vector<std::int64_t> codes;
     std::string_view remaining(*text);
-    if (remaining.empty()) return codes;
+    if (remaining.empty()) return {std::move(target), std::move(codes)};
     for (;;) {
         const auto separator = remaining.find(',');
         const auto token = remaining.substr(0, separator);
@@ -203,10 +207,10 @@ AttributeValue normalizeS57Codes(const AttributeValue& source, bool soundingTech
         if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size() ||
             code < 0 || code > std::numeric_limits<int>::max()) {
             // Seabed lists can contain layer separators and positional blanks.
-            return source;
+            return source.alias(std::move(target));
         }
         codes.push_back(soundingTechnique ? s101VerticalTechnique(static_cast<int>(code)) : code);
-        if (separator == std::string_view::npos) return codes;
+        if (separator == std::string_view::npos) return {std::move(target), std::move(codes)};
         remaining.remove_prefix(separator + 1);
     }
 }
@@ -224,7 +228,7 @@ void normalizeS57(ChartFeature& feature, bool inland, bool inland24) {
                 feature.attributes.emplace_back(std::move(target), code >= 1 && code <= 3
                     ? AttributeValue(code != 2) : AttributeValue(std::monostate{}));
             } else if (mapped && mapped->kind == ValueKind::list) {
-                feature.attributes.emplace_back(std::move(target), normalizeS57Codes(field.value(), field.code == "TECSOU"));
+                feature.attributes.push_back(normalizeS57Codes(field, std::move(target), field.code == "TECSOU"));
             } else {
                 feature.attributes.push_back(field.alias(std::move(target)));
             }
@@ -250,7 +254,7 @@ void normalizeS57(ChartFeature& feature, bool inland, bool inland24) {
             const auto alias = std::ranges::find(inlandAliases, std::string_view(field.code), &FieldAlias::first);
             if (alias == std::end(inlandAliases) || featureAttribute(feature.attributes, alias->second)) continue;
             if (field.code == "restrn") {
-                feature.attributes.emplace_back(alias->second, normalizeS57Codes(field.value(), false));
+                feature.attributes.push_back(normalizeS57Codes(field, alias->second, false));
             } else {
                 feature.attributes.push_back(field.alias(alias->second));
             }
