@@ -2323,6 +2323,7 @@ void Renderer::Impl::createFramebuffers() {
             std::clog << "Vulkan relief depth attachment unavailable\n";
         }
     }
+    if (depthFormat_ != configuredDepth) selectedView_.reset();
     if (samples_ != configuredSamples || depthFormat_ != configuredDepth) createPipeline(format_);
     for (auto& entry : images_) {
         const bool multisampled = samples_ != VK_SAMPLE_COUNT_1_BIT;
@@ -4040,8 +4041,9 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
 
     // Avoid uploading hidden coverage and area meshes at the expense of
     // terrain. Keep the chart for startup, disabled surfaces and transparency.
-    const bool showFills = showNautical && (protectsNauticalCoverage(view) || wantedTerrain_.empty() ||
-        visibleTerrain_.empty() || view.relief.opacity < 1.0F || !view.relief.showLand || !view.relief.showWater);
+    const bool showFills = showNautical && (protectsNauticalCoverage(view) || depthFormat_ == VK_FORMAT_UNDEFINED ||
+        wantedTerrain_.empty() || visibleTerrain_.empty() || view.relief.opacity < 1.0F ||
+        !view.relief.showLand || !view.relief.showWater);
 
     // Areas and lines stay in chart paint order. Only annotated ranges are
     // reordered for collision arbitration, then emitted in their original order.

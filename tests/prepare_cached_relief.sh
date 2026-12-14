@@ -79,6 +79,13 @@ check_completed "$work/warm.log" cached
 fingerprint "$database" | cmp "$work/prepared.before"
 sha256sum --check --status "$work/raw.sha256"
 
+# An explicit list matching the download defaults must still exclude ETOPO.
+headless_offline "$plotter" --prepare-cached-relief --offline --cache-dir "$cache" \
+    --relief-providers gebco,noaa-crm,copernicus-30,copernicus-90 > "$work/filtered.log" 2>&1
+grep -Fq 'Cached regional terrain ready: 0/0' "$work/filtered.log"
+headless_offline "$plotter" --prepare-cached-relief --offline --cache-dir "$cache" > "$work/unfiltered.log" 2>&1
+grep -Fq 'Cached regional terrain ready: 3/3' "$work/unfiltered.log"
+
 # A scoped offline pass can use cached terrain alone, with or without an ENC catalogue.
 scoped=(--prepare-relief --offline --size 640x400 --view=-71.41,42.31,-70.95,42.53 --prepare-jobs 2)
 headless_offline "$plotter" "${scoped[@]}" --cache-dir "$cache" > "$work/scoped.log" 2>&1

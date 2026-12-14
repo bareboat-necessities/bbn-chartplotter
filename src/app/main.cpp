@@ -594,6 +594,7 @@ Options parse(int argc, char** argv) {
     bool positional = false;
     bool nativeOptions = false;
     bool explicitProviders = false;
+    bool explicitReliefProviders = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view input = argv[i];
         const auto separator = !positional && input.starts_with("--") ? input.find('=') : std::string_view::npos;
@@ -823,6 +824,7 @@ Options parse(int argc, char** argv) {
             if (!options.reliefProviderInfo) throw std::invalid_argument("Unknown relief provider " + std::string(provider));
         } else if (argument == "--relief-providers") {
             options.reliefProviders = chart::parseReliefProviders(next());
+            explicitReliefProviders = true;
         } else if (argument == "--relief-auto-download") {
             options.reliefAutoDownload = true;
         } else if (argument == "--no-relief-auto-download") {
@@ -914,6 +916,9 @@ Options parse(int argc, char** argv) {
         options.prepareCachedRelief = true;
         options.prepareRelief = false;
         options.prepareOnly = false;
+    }
+    if (options.prepareCachedRelief && !explicitReliefProviders) {
+        options.reliefProviders = chart::allCachedReliefProviders;
     }
     if (options.wrapBasemapAntimeridian && options.basemapImport.empty()) {
         throw std::invalid_argument("--wrap-basemap-antimeridian requires --import-basemap");

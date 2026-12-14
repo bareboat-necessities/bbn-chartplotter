@@ -2372,9 +2372,6 @@ void ReliefLoader::cancel() { impl_->cancel(); }
 ReliefPreparationResult prepareCachedRelief(WorkerPool& preparation, const fs::path& cache,
     std::shared_ptr<ResourceManager> resources,
     const ReliefDownloadProgress& progress, std::stop_token stop, ReliefProviderSelection providers) {
-    // By default prepare every installed raw provider. An explicit subset
-    // limits both inventory discovery and normalization to those sources.
-    if (providers == defaultReliefProviders()) providers.fill(true);
     const auto cached = cachedReliefTiles(cache, providers, stop);
     const auto checkStop = [&] {
         if (stop.stop_requested()) throw std::runtime_error("Cached relief preparation canceled");
