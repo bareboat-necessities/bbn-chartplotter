@@ -537,7 +537,9 @@ def main():
     parser.add_argument("plotter", type=Path)
     parser.add_argument("output", type=Path, help="new output directory")
     parser.add_argument("--baseline", type=Path, help="optional comparison revision of chartplotter")
-    parser.add_argument("--world-grid", type=Path, help="optional previously downloaded GEBCO NetCDF")
+    parser.add_argument("--world-grid", type=Path,
+                        default=Path(__file__).resolve().parents[1] / "assets" / "gebco-2026-coarse.nc",
+                        help="GEBCO NetCDF to import (default: bundled coarse grid)")
     parser.add_argument("--regional-cache", type=Path, help="reuse existing ETOPO crops for matched offline captures")
     parser.add_argument("--all-geographies", action="store_true", help="also render the extended draft views")
     parser.add_argument("--stress", action="store_true", help="exercise live viewport changes using X11 and xdotool")
@@ -552,12 +554,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="bbn-world-relief-") as working:
         work = Path(working)
         world = work / "world"
-        if args.world_grid:
-            install = ["--import-relief-world", args.world_grid.resolve(strict=True)]
-        else:
-            install = ["--download-relief-world", "--relief-resolution", "coarse"]
-        _, elapsed = run([binary, "--cache-dir", world, *install], output / "logs/world-install.log",
-                         attempts=1 if args.world_grid else 3)
+        # Use the same pinned draft on every runner, even when the live
+        # GEBCO subset service is unavailable.
+        _, elapsed = run([binary, "--cache-dir", world, "--import-relief-world", args.world_grid.resolve(strict=True)],
+                         output / "logs/world-install.log")
         status, _ = run([binary, "--offline", "--cache-dir", world, "--relief-cache-status"],
                         output / "logs/world-status.log")
         for case in CASES + (MORE_CASES if args.all_geographies else ()):
