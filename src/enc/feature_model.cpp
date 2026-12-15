@@ -576,16 +576,16 @@ public:
             writer.clear();
             writer.byte(static_cast<std::uint8_t>(record.kind));
             writer.string(record.sourceId);
-            writer.string(record.sourceType);
-            writer.string(record.type);
-            writer.string(record.conversion);
+            writer.name(record.sourceType);
+            writer.name(record.type);
+            writer.name(record.conversion);
             writeFeatureModel(writer, record);
             writer.list(record.links, [&](const FeatureLink& link) {
                 writer.byte(static_cast<std::uint8_t>(link.kind));
-                writer.string(link.targetLayer);
+                writer.name(link.targetLayer);
                 writer.string(link.targetId);
-                writer.string(link.association);
-                writer.string(link.role);
+                writer.name(link.association);
+                writer.name(link.role);
             });
             writer.bytes(record.geometry);
             const auto& payload = writer.data();
@@ -639,12 +639,12 @@ public:
             ChartFeature record;
             record.kind = kind(reader);
             record.sourceId = reader.string();
-            record.sourceType = reader.text();
-            record.type = reader.text();
-            record.conversion = reader.text();
+            record.sourceType = reader.name();
+            record.type = reader.name();
+            record.conversion = reader.name();
             readFeatureModel(reader, record);
             record.links = reader.list([&] {
-                return FeatureLink{kind(reader), reader.string(), reader.string(), reader.string(), reader.string()};
+                return FeatureLink{kind(reader), reader.name(), reader.string(), reader.name(), reader.name()};
             });
             record.geometry = reader.bytes();
             reader.finish();
