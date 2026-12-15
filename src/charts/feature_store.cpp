@@ -277,8 +277,12 @@ sqlite3_int64 scalar(sqlite3* db, const char* sql) {
 void initialize(sqlite3* db, FeatureStore::Mode mode) {
     const auto owned = [&] { return scalar(db, "PRAGMA application_id") == applicationId; };
     const auto version = [&] { return scalar(db, "PRAGMA user_version"); };
-    if (mode == FeatureStore::Mode::readOnly) {
+    if (mode != FeatureStore::Mode::readWrite) {
         if (!owned() || version() != schemaVersion) throw std::runtime_error("Incompatible chart feature index");
+        if (mode == FeatureStore::Mode::maintenance) {
+            execute(db, "PRAGMA foreign_keys = ON");
+            execute(db, "PRAGMA synchronous = FULL");
+        }
         return;
     }
     // Only discard an obsolete BBN-owned cache. A new index is filled
@@ -627,7 +631,7 @@ void removeDatasets(sqlite3* db, const std::string& selected, std::initializer_l
         SELECT f.id, f.type, f.source_type, f.name, coalesce(f.payload,p.payload), d.extensions, f.workspace
         FROM dataset_record f JOIN dataset d ON d.id=f.dataset_id
         LEFT JOIN dataset_record p ON p.id=f.owner AND p.dataset_id=f.dataset_id AND p.ordinal=f.ordinal-1
-        WHERE f.name IS NOT NULL AND f.dataset_id IN ()sql" + selected + ") ORDER BY f.id");
+        WHERE f.name IS NOT NULL AND f.dataset_id IN ()sql" + selected + ")");
     bind(rows);
     const Statement erase(db, "INSERT INTO feature_text(feature_text,rowid,type,source_type,name,attributes) "
                               "VALUES ('delete', ?1, ?2, ?3, ?4, ?5)");
@@ -1049,7 +1053,7 @@ struct FeatureStore::Impl {
         // Include a frozen dictionary, retained lookup programs, the writer's
         // bounded extension map and its one previous OSea attribute stream.
         const auto overhead = ReadStatements::limit + Extensions::capacity +
-            (mode == Mode::readWrite ? 192 * 1024 : 0);
+            (mode == Mode::readOnly ? 0 : 192 * 1024);
         if (options.pageCacheKiB == 0 || options.pageCacheKiB > std::numeric_limits<int>::max() ||
             options.pageCacheKiB > (std::numeric_limits<std::size_t>::max() - overhead) / 1024) {
             throw std::invalid_argument("SQLite page cache must be a positive number of KiB");
@@ -1063,7 +1067,8 @@ struct FeatureStore::Impl {
             std::filesystem::create_directories(path.parent_path());
         }
         sqlite3* handle{};
-        const int flags = mode == Mode::readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
+        const int flags = mode == Mode::readOnly ? SQLITE_OPEN_READONLY :
+            SQLITE_OPEN_READWRITE | (mode == Mode::readWrite ? SQLITE_OPEN_CREATE : 0);
         // Public operations serialize this connection with mutex. Record replays
         // open an independent connection owned by their calling thread.
         const auto opened = sqlite3_open_v2(path.c_str(), &handle, flags | SQLITE_OPEN_NOMUTEX, nullptr);
@@ -1441,7 +1446,7 @@ std::optional<ChartDataset> FeatureStore::dataset(const DatasetVersionRef& versi
 }
 
 std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& version, std::stop_token stop,
-                                                      std::size_t reservedCacheKiB) const {
+                                                      std::size_t cacheLimitKiB) const {
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
@@ -1449,8 +1454,8 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
     if (!snapshot.recordCount()) return std::nullopt;
     const auto* filename = sqlite3_db_filename(db, "main");
     if (!filename || !*filename) throw std::logic_error("Record replay requires a file-backed feature store");
-    const Options options = reservedCacheKiB ? Options{std::min(impl_->pageCacheKiB, reservedCacheKiB), {}}
-                                             : Options{impl_->pageCacheKiB, impl_->resources};
+    const Options options{cacheLimitKiB ? std::min(impl_->pageCacheKiB, cacheLimitKiB) : impl_->pageCacheKiB,
+                          impl_->resources};
     const auto replay = [version, stop, path = std::filesystem::path(filename), options](
                             const auto& consume, std::optional<RecordKind> kind = {},
                             std::span<const std::string_view> sourceTypes = {},

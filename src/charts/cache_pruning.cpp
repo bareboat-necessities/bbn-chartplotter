@@ -200,7 +200,9 @@ private:
                         collected = false;
                         continue;
                     }
-                    if (!FeatureStore(database).collectRetired(fingerprint)) collected = false;
+                    if (!FeatureStore(database, FeatureStore::Mode::maintenance).collectRetired(fingerprint)) {
+                        collected = false;
+                    }
                 }
             }
         } catch (const std::exception&) {

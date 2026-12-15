@@ -414,8 +414,12 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
     coast.sourceId += "/boundary";
     coast.sourceType = "osea:boundary";
     coast.type = "Coastline";
-    coast.geometry.clear();
-    coast.bounds.reset();
+    OGRLineString shore;
+    shore.addPoint(3.1, 40.1);
+    shore.addPoint(3.2, 40.2);
+    auto boundary = feature({}, {}, &shore);
+    coast.geometry = std::move(boundary.geometry);
+    coast.bounds = boundary.bounds;
     auto other = parent;
     other.sourceId = "other";
     auto distinct = coast;
@@ -452,6 +456,11 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
     }
     require(std::signbit(saved.features[0].bounds->minX) && std::signbit(saved.features[0].scaleMaximum),
             "SQL discarded signed zero");
+    const auto hits = store.search({"quartzite", {}, FeatureQueryExtent{3.14, 40.14, 3.16, 40.16}});
+    const auto storedCoast = store.feature(version.source, version.member, coast.sourceId);
+    require(hits.size() == 1 && hits.front().sourceId == coast.sourceId && storedCoast &&
+            storedCoast->geometry == coast.geometry,
+            "shared fields replaced the coastline's independent spatial index or geometry");
     const auto resolved = store.resolveLinks(version, 0).value();
     for (const auto& link : resolved) {
         require(link.resolution == LinkResolution::resolved, "primitive suffix was folded or lost");
@@ -460,8 +469,8 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
         require(store.search({term, {}, {}}).size() == 3, "phrase, Unicode or extension lookup changed");
     }
     require(store.search({{}, "Coastline", {}}).size() == 1 &&
-            store.feature(version.source, version.member, coast.sourceId)->sourceAttributes.find("quartzite") !=
-                std::string::npos, "shared coastline not available for inspection");
+            storedCoast->sourceAttributes.find("quartzite") != std::string::npos,
+            "shared coastline not available for inspection");
     const auto baseline = ranks();
     require(baseline.size() == 3, "missing FTS rows");
     ChartDataset transient;
@@ -491,6 +500,17 @@ void testDisposableIndex(const std::filesystem::path& path) {
     try { const FeatureStore reader(path, FeatureStore::Mode::readOnly); }
     catch (const std::runtime_error&) { rejected = true; }
     require(rejected, "read-only handle accepted an incompatible cache");
+    rejected = false;
+    try { const FeatureStore collector(path, FeatureStore::Mode::maintenance); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "maintenance reset an obsolete feature cache");
+    {
+        sqlite3* raw{};
+        require(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK, "check old cache");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        require(sqlite3_exec(raw, "SELECT obsolete FROM dataset", nullptr, nullptr, nullptr) == SQLITE_OK,
+                "maintenance discarded a different index schema");
+    }
     const auto original = completeDataset();
     FeatureStore store(path);
     store.replace("charts", "test.000", "fresh", original);
@@ -756,9 +776,37 @@ void testManagedPublication(const std::filesystem::path& root) {
     stage(third);
     const auto replacement = inventory.active("installed", "test")->publication;
     require(inventory.activateGeneration(revision, replacement), "third generation could not be activated");
-    writer.collectRetired(first.fingerprint);
-    require(!reader.metadata(first).has_value() && reader.metadata(second).has_value() &&
+    FeatureStore collector(index, FeatureStore::Mode::maintenance);
+    require(collector.collectRetired(first.fingerprint) && !reader.metadata(first).has_value() &&
+            reader.metadata(second).has_value() &&
             reader.search({}).front().datasetVersion() == third, "collector removed a live generation or kept retired rows");
+}
+
+void testReplayBudget(const std::filesystem::path& path) {
+    using namespace chart;
+    const DatasetVersionRef version{"local", "cell", "edition"};
+    FeatureStore(path).replace(version.source, version.member, version.fingerprint, completeDataset());
+    constexpr auto MiB = 1024 * 1024;
+    auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 4 * MiB, .temporaryBytes = MiB});
+    FeatureStore reader(path, FeatureStore::Mode::readOnly, {.resources = resources});
+    const auto records = reader.records(version, {}, 512);
+    require(records.has_value(), "no generation for replay accounting");
+    const auto inUse = [&] {
+        return resources->snapshot().bytes[static_cast<std::size_t>(ResourceKind::featureIndex)];
+    };
+    const auto initial = inUse();
+    // Leave enough space for the page cache alone. The statements and dictionary must also fit.
+    auto held = resources->tryReserve(ResourceKind::featureIndex, 3 * MiB - initial - 512 * 1024);
+    require(held.has_value(), "cannot constrain the replay fixture");
+    bool rejected = false;
+    try { records->replay([](const ChartFeature&) {}); }
+    catch (const ResourcePressure&) { rejected = true; }
+    require(rejected, "capped replay bypassed the feature index budget");
+    held.reset();
+    std::size_t during{};
+    records->replay([&](const ChartFeature&) { during = inUse(); });
+    require(during == initial + (512 + 96) * 1024 + feature_model_codec::Extensions::capacity && inUse() == initial,
+            "replay did not charge and release one capped reader");
 }
 
 void testStreamedGeneration(const std::filesystem::path& root) {
@@ -1242,6 +1290,7 @@ int main() {
         testExactSpatialGeometry(root / "exact.sqlite");
         testSharedS57FeatureName(root / "shared-s57-name.sqlite");
         testDisposableIndex(root / "discard.sqlite");
+        testReplayBudget(root / "replay-budget.sqlite");
         testManagedPublication(root / "generation-test");
         testStreamedGeneration(root / "streamed-generation-test");
         testParallelIndexFailure(root / "parallel-index-failure");

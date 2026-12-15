@@ -154,7 +154,8 @@ struct SpatialCandidateScan {
 // of loaded meshes, rendering state and portrayal filters. Thread-safe per handle.
 class FeatureStore {
 public:
-    enum class Mode { readOnly, readWrite };
+    // Maintenance may delete retired rows but must never create or reset an index.
+    enum class Mode { readOnly, readWrite, maintenance };
     enum class StageResult { written, retained };
 
     struct Options {
@@ -199,10 +200,10 @@ public:
     [[nodiscard]] std::optional<ChartDataset> dataset(const DatasetVersionRef& version) const;
     // Replay complete versioned records in source order. Keep the generation pinned
     // across passes to prevent retirement between database snapshots.
-    // Supply a cache limit only when it is already charged to the caller's workspace.
+    // An optional lower page limit still charges each independent replay connection.
     [[nodiscard]] std::optional<ChartRecordSource> records(const DatasetVersionRef& version,
                                                            std::stop_token stop = {},
-                                                           std::size_t reservedCacheKiB = 0) const;
+                                                           std::size_t cacheLimitKiB = 0) const;
     [[nodiscard]] std::optional<ChartFeature> record(const DatasetVersionRef& version,
                                                      const ChartRecordKey& key) const;
     // Read one linked metadata record without its outgoing association list.
