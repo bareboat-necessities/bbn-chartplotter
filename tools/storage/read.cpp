@@ -1,8 +1,7 @@
 // Linux benchmark. Build this same file against each revision's public API.
-#include "charts/feature_store.hpp"
+#include "versions.hpp"
 #include "util/xxhash64.hpp"
 
-#include <sqlite3.h>
 #include <algorithm>
 #include <chrono>
 #include <iostream>
@@ -80,19 +79,6 @@ double p95(const char* metric, std::size_t n, F work) {
     return times[(n * 95 - 1) / 100];
 }
 
-std::vector<DatasetVersionRef> versions(const char* path) {
-    sqlite3* db{};
-    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) throw std::runtime_error("open");
-    sqlite3_stmt* statement{};
-    if (sqlite3_prepare_v2(db, "SELECT source, member, fingerprint FROM dataset ORDER BY cell", -1,
-                           &statement, nullptr) != SQLITE_OK) throw std::runtime_error("prepare");
-    const auto text = [&](int i) { return reinterpret_cast<const char*>(sqlite3_column_text(statement, i)); };
-    std::vector<DatasetVersionRef> keys;
-    while (sqlite3_step(statement) == SQLITE_ROW) keys.push_back({text(0), text(1), text(2)});
-    sqlite3_finalize(statement);
-    sqlite3_close(db);
-    return keys;
-}
 } // namespace
 
 int main(int argc, char** argv) {

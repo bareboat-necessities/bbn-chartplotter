@@ -1,0 +1,10 @@
+{
+  "uncached": {
+    "get_us": 171.752,
+    "inspect_us": 190.927
+  },
+  "reused": {
+    "get_us": 38.228,
+    "inspect_us": 40.403
+  }
+}

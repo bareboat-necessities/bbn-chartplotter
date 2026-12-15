@@ -429,7 +429,7 @@ Coverage reports the finest applicable source first, while retaining potentially
 
 `FeatureStore::metadata()` reads the cell header and source fingerprint without decoding its records. `FeatureSearchResult::datasetVersion()` provides the same version identity for a search result. Pass that identity to `record()` for one typed record or `resolveLinks()` for its ordered outgoing associations, including spatial orientation and links whose target is missing or ambiguous. `subset()` starts with exact intersections with a WGS 84 extent and includes the linked records in the same cell. A displayed chart pins its dataset version for inspection across refreshes. `FeatureStore::Options::pageCacheKiB` sets the SQLite page cache target per connection.
 
-Version 1 databases keep their existing search results. To make a legacy cell available through `dataset()`, open or prepare its original ENC again with the same `--feature-db` path. The importer restores the complete model even when the source fingerprint and render cache already match.
+The feature index is disposable. A writer discards an obsolete BBN feature index and builds the current format from retained chart sources. Run `chartplotter --offline --prepare-cached` to repopulate installed charts, or prepare the same local files again. Keep the original files and updates. Read-only queries require the current format. The index stores one typed model per record, shares identical boundary attributes and reconstructs JSON for object details on demand. See the [storage measurements and reproduction steps](docs/feature-storage.md).
 
 ### Supporting ENC text notes
 

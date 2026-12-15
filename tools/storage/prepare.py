@@ -75,7 +75,8 @@ def run(binary, inputs, directory, group):
         expected = CELLS
     else:
         files = sorted((inputs / group).glob('*.000'))
-        assert files
+        if not files:
+            raise ValueError(f"missing {group} input cells")
         args += files
         expected = [f.stem for f in files]
     result = {}
@@ -86,9 +87,11 @@ def run(binary, inputs, directory, group):
         result[phase] = measure(args, cache, cache / (phase + '.log'))
         print(group, phase, result[phase], flush=True)
     db = cache / 'features.sqlite'
-    with sqlite3.connect(f'file:{db}?mode=ro', uri=True) as con:
-        assert sorted(row[0] for row in con.execute('select cell from dataset')) == sorted(expected)
-        assert con.execute('pragma quick_check').fetchone() == ('ok',)
+    with sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True) as con:
+        if sorted(row[0] for row in con.execute('select cell from dataset')) != sorted(expected):
+            raise ValueError(f'incomplete {group} installation')
+        if con.execute('pragma quick_check').fetchone() != ('ok',):
+            raise ValueError(f'corrupt {group} database')
         result['bytes'] = db.stat().st_size
         result['dbstat'] = {row[0]: row[1:] for row in con.execute(
             "select name,sum(pgsize),sum(payload),sum(unused),sum(pagetype='overflow') "

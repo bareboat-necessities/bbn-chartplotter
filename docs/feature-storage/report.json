@@ -1,0 +1,1531 @@
+{
+  "sqlite": "3.46.1",
+  "dbstat_columns": [
+    "bytes",
+    "payload",
+    "unused",
+    "overflow_pages"
+  ],
+  "audit": {
+    "noaa": {
+      "bounds": 45021,
+      "occurrences": 661160,
+      "old_keys": 9443790,
+      "keys": 690233,
+      "dictionary": 3214,
+      "before_sharing": 3680562,
+      "inline_values": 3781476,
+      "visibility_count": 0,
+      "visibility_literal": 0,
+      "visibility_encoded": 0
+    },
+    "inland": {
+      "bounds": 19741,
+      "occurrences": 294983,
+      "old_keys": 4211428,
+      "keys": 306357,
+      "dictionary": 1421,
+      "before_sharing": 1662313,
+      "inline_values": 1725490,
+      "visibility_count": 0,
+      "visibility_literal": 0,
+      "visibility_encoded": 0
+    },
+    "osea": {
+      "bounds": 146222,
+      "occurrences": 1018706,
+      "old_keys": 20595331,
+      "keys": 1130692,
+      "dictionary": 186547,
+      "before_sharing": 15717334,
+      "inline_values": 16243798,
+      "visibility_count": 146008,
+      "visibility_literal": 11034441,
+      "visibility_encoded": 2836139
+    }
+  },
+  "checks": {
+    "noaa": {
+      "scores": {
+        "hits": 1898,
+        "sha256": "c30849ddf784f01dc48f63f9764b52e8367f4ca537f503e1ce692fcd08c8cd05"
+      },
+      "model": "13958785739584495579",
+      "queries": "7604714450095526880",
+      "files": 15,
+      "sha256": "d56852d557d856d9deb85d223857283df7eaa2bced8cd07f18b464aa57db7954"
+    },
+    "inland": {
+      "scores": {
+        "hits": 3331,
+        "sha256": "3f715d51f16e5f8a30e4f5981b0e8a3beb4979a777fe3f608009b396662db391"
+      },
+      "model": "16771016116575428771",
+      "queries": "1108116425282508283",
+      "files": 6,
+      "sha256": "2ecb24ee59c851b8c7071b0e241df1af82671b5e5f4a60411dd1dd4fa3007157"
+    },
+    "osea": {
+      "scores": {
+        "hits": 25972,
+        "sha256": "8ac13a96bc5231b4df1fef9f11fc669e82c6f00dfec738c6159c177caa089e34"
+      },
+      "model": "17252817548170118222",
+      "queries": "16550790472237382186",
+      "files": 162,
+      "sha256": "13c533b61db12f6102a9c42eb37329c6063fa171aee1fd642656f502c9733184"
+    }
+  },
+  "before": {
+    "noaa": {
+      "sizes": {
+        "database": 83959808,
+        "records": 51100,
+        "typed": 20273943,
+        "json": 5814133,
+        "attributes": 26088076,
+        "dictionary": 0,
+        "fts": 11378688,
+        "rtree": 819200,
+        "indexes": 7741440,
+        "geometry": 13682965,
+        "overflow_pages": 4710,
+        "unused": 14232648,
+        "shared": 0,
+        "shared_bytes": 0,
+        "identifiers": 2107509,
+        "targets": 2361359,
+        "inventory": 126976,
+        "area_cache": 2134016
+      },
+      "dbstat": {
+        "dataset": [
+          4096,
+          3934,
+          129,
+          0
+        ],
+        "dataset_link": [
+          4964352,
+          3987500,
+          604037,
+          0
+        ],
+        "dataset_link_target": [
+          4509696,
+          3620755,
+          517458,
+          0
+        ],
+        "dataset_model": [
+          12288,
+          5083,
+          7145,
+          0
+        ],
+        "dataset_record": [
+          39329792,
+          28794956,
+          10228909,
+          3041
+        ],
+        "dataset_record_feature": [
+          208896,
+          133242,
+          30184,
+          0
+        ],
+        "dataset_record_identity": [
+          1970176,
+          1598233,
+          212875,
+          0
+        ],
+        "feature": [
+          19566592,
+          17560423,
+          1857335,
+          1598
+        ],
+        "feature_extent_node": [
+          638976,
+          570416,
+          63467,
+          0
+        ],
+        "feature_extent_parent": [
+          12288,
+          2119,
+          7949,
+          0
+        ],
+        "feature_extent_rowid": [
+          167936,
+          70296,
+          22413,
+          0
+        ],
+        "feature_source_id": [
+          442368,
+          342598,
+          53616,
+          0
+        ],
+        "feature_source_type": [
+          245760,
+          164366,
+          35816,
+          0
+        ],
+        "feature_text_config": [
+          4096,
+          11,
+          4074,
+          0
+        ],
+        "feature_text_content": [
+          6811648,
+          6246965,
+          449238,
+          71
+        ],
+        "feature_text_data": [
+          4354048,
+          4264079,
+          57703,
+          0
+        ],
+        "feature_text_docsize": [
+          188416,
+          105392,
+          7657,
+          0
+        ],
+        "feature_text_idx": [
+          20480,
+          7178,
+          11464,
+          0
+        ],
+        "feature_type": [
+          360448,
+          267984,
+          46550,
+          0
+        ],
+        "generation_inventory_path": [
+          4096,
+          77,
+          4007,
+          0
+        ],
+        "sqlite_autoindex_dataset_1": [
+          4096,
+          634,
+          3439,
+          0
+        ],
+        "sqlite_schema": [
+          12288,
+          4867,
+          7183,
+          0
+        ]
+      },
+      "medians": {
+        "cold_s": 10.056384,
+        "warm_s": 0.168496,
+        "safety_s": 6.12683,
+        "rss_kib": 128424,
+        "wal": 48892072,
+        "open_staging": 93133265,
+        "cold_out_blocks": 865136,
+        "bytes": 83959808,
+        "records_per_s": 285043.314312,
+        "get_p95_us": 236.903,
+        "inspect_p95_us": 266.614,
+        "text_p95_us": 1111.77,
+        "spatial_p95_us": 1389.48
+      },
+      "runs": [
+        {
+          "cold_s": 10.056384,
+          "warm_s": 0.187564,
+          "safety_s": 6.12683,
+          "rss_kib": 128324,
+          "wal": 48892072,
+          "open_staging": 93133265,
+          "cold_out_blocks": 865136,
+          "bytes": 83959808,
+          "records_per_s": 285043.314312,
+          "get_p95_us": 254.035,
+          "inspect_p95_us": 220.956,
+          "text_p95_us": 2222.27,
+          "spatial_p95_us": 1389.48
+        },
+        {
+          "cold_s": 9.509146,
+          "warm_s": 0.168496,
+          "safety_s": 6.286998,
+          "rss_kib": 128656,
+          "wal": 48892072,
+          "open_staging": 93133265,
+          "cold_out_blocks": 865136,
+          "bytes": 83959808,
+          "records_per_s": 267769.184011,
+          "get_p95_us": 236.903,
+          "inspect_p95_us": 342.439,
+          "text_p95_us": 1069.25,
+          "spatial_p95_us": 1584.88
+        },
+        {
+          "cold_s": 11.423235,
+          "warm_s": 0.156384,
+          "safety_s": 5.651829,
+          "rss_kib": 128424,
+          "wal": 48892072,
+          "open_staging": 93133265,
+          "cold_out_blocks": 865136,
+          "bytes": 83959808,
+          "records_per_s": 316308.781747,
+          "get_p95_us": 182.316,
+          "inspect_p95_us": 266.614,
+          "text_p95_us": 1111.77,
+          "spatial_p95_us": 1203.13
+        }
+      ]
+    },
+    "inland": {
+      "sizes": {
+        "database": 41648128,
+        "records": 22240,
+        "typed": 8346909,
+        "json": 2422992,
+        "attributes": 10769901,
+        "dictionary": 0,
+        "fts": 4689920,
+        "rtree": 352256,
+        "indexes": 2732032,
+        "geometry": 13007105,
+        "overflow_pages": 3491,
+        "unused": 6138914,
+        "shared": 0,
+        "shared_bytes": 0,
+        "identifiers": 864054,
+        "targets": 769550,
+        "inventory": 344064,
+        "area_cache": 3395584
+      },
+      "dbstat": {
+        "dataset": [
+          4096,
+          1515,
+          2563,
+          0
+        ],
+        "dataset_link": [
+          1478656,
+          1193264,
+          184248,
+          0
+        ],
+        "dataset_link_target": [
+          1363968,
+          1092972,
+          170188,
+          0
+        ],
+        "dataset_model": [
+          4096,
+          1970,
+          2108,
+          0
+        ],
+        "dataset_record": [
+          18640896,
+          14018955,
+          4486678,
+          1608
+        ],
+        "dataset_record_feature": [
+          90112,
+          55281,
+          15884,
+          0
+        ],
+        "dataset_record_identity": [
+          868352,
+          692299,
+          106793,
+          0
+        ],
+        "feature": [
+          13443072,
+          12535421,
+          839882,
+          1880
+        ],
+        "feature_extent_node": [
+          278528,
+          245168,
+          31259,
+          0
+        ],
+        "feature_extent_parent": [
+          4096,
+          835,
+          2389,
+          0
+        ],
+        "feature_extent_rowid": [
+          69632,
+          26870,
+          11669,
+          0
+        ],
+        "feature_source_id": [
+          180224,
+          142487,
+          18526,
+          0
+        ],
+        "feature_source_type": [
+          98304,
+          68517,
+          10816,
+          0
+        ],
+        "feature_text_config": [
+          4096,
+          11,
+          4074,
+          0
+        ],
+        "feature_text_content": [
+          2805760,
+          2584019,
+          173589,
+          3
+        ],
+        "feature_text_data": [
+          1785856,
+          1747876,
+          24874,
+          0
+        ],
+        "feature_text_docsize": [
+          81920,
+          43680,
+          6914,
+          0
+        ],
+        "feature_text_idx": [
+          12288,
+          4032,
+          7204,
+          0
+        ],
+        "feature_type": [
+          126976,
+          83674,
+          24247,
+          0
+        ],
+        "generation_inventory_path": [
+          4096,
+          79,
+          4005,
+          0
+        ],
+        "sqlite_autoindex_dataset_1": [
+          4096,
+          259,
+          3821,
+          0
+        ],
+        "sqlite_schema": [
+          12288,
+          4867,
+          7183,
+          0
+        ]
+      },
+      "medians": {
+        "cold_s": 7.172641,
+        "warm_s": 0.165313,
+        "safety_s": 2.685174,
+        "rss_kib": 128524,
+        "wal": 42147632,
+        "open_staging": 167827744,
+        "cold_out_blocks": 608240,
+        "bytes": 41648128,
+        "records_per_s": 341644.532996,
+        "get_p95_us": 225.268,
+        "inspect_p95_us": 212.482,
+        "text_p95_us": 2089.79,
+        "spatial_p95_us": 1691.26
+      },
+      "runs": [
+        {
+          "cold_s": 7.220548,
+          "warm_s": 0.165313,
+          "safety_s": 2.798891,
+          "rss_kib": 128356,
+          "wal": 42147632,
+          "open_staging": 167827744,
+          "cold_out_blocks": 608240,
+          "bytes": 41648128,
+          "records_per_s": 335644.410102,
+          "get_p95_us": 248.786,
+          "inspect_p95_us": 268.905,
+          "text_p95_us": 2260.12,
+          "spatial_p95_us": 3562.44
+        },
+        {
+          "cold_s": 7.172641,
+          "warm_s": 0.178001,
+          "safety_s": 2.685174,
+          "rss_kib": 128980,
+          "wal": 42147632,
+          "open_staging": 167827744,
+          "cold_out_blocks": 608240,
+          "bytes": 41648128,
+          "records_per_s": 341644.532996,
+          "get_p95_us": 225.268,
+          "inspect_p95_us": 198.343,
+          "text_p95_us": 1356.31,
+          "spatial_p95_us": 1657.48
+        },
+        {
+          "cold_s": 5.670474,
+          "warm_s": 0.156722,
+          "safety_s": 2.658701,
+          "rss_kib": 128524,
+          "wal": 42147632,
+          "open_staging": 167827744,
+          "cold_out_blocks": 608240,
+          "bytes": 41648128,
+          "records_per_s": 352728.091684,
+          "get_p95_us": 214.916,
+          "inspect_p95_us": 212.482,
+          "text_p95_us": 2089.79,
+          "spatial_p95_us": 1691.26
+        }
+      ]
+    },
+    "osea": {
+      "sizes": {
+        "database": 244703232,
+        "records": 146222,
+        "typed": 54316498,
+        "json": 28197647,
+        "attributes": 82514145,
+        "dictionary": 0,
+        "fts": 54013952,
+        "rtree": 4960256,
+        "indexes": 16453632,
+        "geometry": 37805390,
+        "overflow_pages": 8233,
+        "unused": 26729228,
+        "shared": 0,
+        "shared_bytes": 0,
+        "identifiers": 6374483,
+        "targets": 75485,
+        "inventory": 282624,
+        "area_cache": 3112960
+      },
+      "dbstat": {
+        "dataset": [
+          28672,
+          21032,
+          7275,
+          0
+        ],
+        "dataset_link": [
+          122880,
+          98494,
+          18138,
+          0
+        ],
+        "dataset_link_target": [
+          81920,
+          63956,
+          11836,
+          0
+        ],
+        "dataset_model": [
+          12288,
+          4503,
+          7534,
+          0
+        ],
+        "dataset_record": [
+          101527552,
+          83274044,
+          17395619,
+          5013
+        ],
+        "dataset_record_feature": [
+          1310720,
+          867770,
+          168265,
+          0
+        ],
+        "dataset_record_identity": [
+          8097792,
+          6515801,
+          1119605,
+          0
+        ],
+        "feature": [
+          67543040,
+          61841531,
+          4844928,
+          2908
+        ],
+        "feature_extent_node": [
+          3866624,
+          3477936,
+          356835,
+          0
+        ],
+        "feature_extent_parent": [
+          36864,
+          13904,
+          8844,
+          0
+        ],
+        "feature_extent_rowid": [
+          1056768,
+          447321,
+          79930,
+          0
+        ],
+        "feature_source_id": [
+          3096576,
+          2425524,
+          391135,
+          0
+        ],
+        "feature_source_type": [
+          2162688,
+          1647793,
+          237714,
+          0
+        ],
+        "feature_text_config": [
+          4096,
+          11,
+          4074,
+          0
+        ],
+        "feature_text_content": [
+          33595392,
+          31148769,
+          1697421,
+          312
+        ],
+        "feature_text_data": [
+          19206144,
+          18908248,
+          156373,
+          0
+        ],
+        "feature_text_docsize": [
+          1167360,
+          632561,
+          4828,
+          0
+        ],
+        "feature_text_idx": [
+          40960,
+          24339,
+          10577,
+          0
+        ],
+        "feature_type": [
+          1683456,
+          1217331,
+          190348,
+          0
+        ],
+        "generation_inventory_path": [
+          4096,
+          77,
+          4007,
+          0
+        ],
+        "sqlite_autoindex_dataset_1": [
+          20480,
+          13449,
+          6759,
+          0
+        ],
+        "sqlite_schema": [
+          12288,
+          4867,
+          7183,
+          0
+        ]
+      },
+      "medians": {
+        "cold_s": 21.639776,
+        "warm_s": 0.288644,
+        "safety_s": 8.20502,
+        "rss_kib": 128948,
+        "wal": 58388672,
+        "open_staging": 86082798,
+        "cold_out_blocks": 2211088,
+        "bytes": 244703232,
+        "records_per_s": 350246.596867,
+        "get_p95_us": 187.045,
+        "inspect_p95_us": 432.714,
+        "text_p95_us": 70054.3,
+        "spatial_p95_us": 12195
+      },
+      "runs": [
+        {
+          "cold_s": 21.416132,
+          "warm_s": 0.308983,
+          "safety_s": 9.062453,
+          "rss_kib": 128812,
+          "wal": 58388672,
+          "open_staging": 86082798,
+          "cold_out_blocks": 2211088,
+          "bytes": 244703232,
+          "records_per_s": 350246.596867,
+          "get_p95_us": 185.675,
+          "inspect_p95_us": 475.867,
+          "text_p95_us": 70054.3,
+          "spatial_p95_us": 11461
+        },
+        {
+          "cold_s": 22.069773,
+          "warm_s": 0.239077,
+          "safety_s": 8.20502,
+          "rss_kib": 128948,
+          "wal": 58388672,
+          "open_staging": 86082798,
+          "cold_out_blocks": 2211088,
+          "bytes": 244703232,
+          "records_per_s": 314024.383696,
+          "get_p95_us": 325.339,
+          "inspect_p95_us": 432.714,
+          "text_p95_us": 103733,
+          "spatial_p95_us": 12195
+        },
+        {
+          "cold_s": 21.639776,
+          "warm_s": 0.288644,
+          "safety_s": 8.026583,
+          "rss_kib": 129020,
+          "wal": 58388672,
+          "open_staging": 86082798,
+          "cold_out_blocks": 2211088,
+          "bytes": 244703232,
+          "records_per_s": 449226.874595,
+          "get_p95_us": 187.045,
+          "inspect_p95_us": 182.354,
+          "text_p95_us": 69518.2,
+          "spatial_p95_us": 13635.5
+        }
+      ]
+    },
+    "all": {
+      "sizes": {
+        "database": 370311168,
+        "records": 219562,
+        "typed": 82937350,
+        "json": 36434772,
+        "attributes": 119372122,
+        "dictionary": 0,
+        "fts": 70082560,
+        "rtree": 6131712,
+        "indexes": 26927104,
+        "geometry": 64495460,
+        "overflow_pages": 16434,
+        "unused": 47100790,
+        "shared": 0,
+        "shared_bytes": 0,
+        "identifiers": 9346046,
+        "targets": 3206394,
+        "inventory": 753664,
+        "area_cache": 8642560
+      },
+      "medians": {
+        "cold_s": 38.733486,
+        "warm_s": 0.60175,
+        "safety_s": 17.177192,
+        "rss_kib": 128980,
+        "wal": 58388672,
+        "open_staging": 167827744,
+        "cold_out_blocks": 3684464,
+        "bytes": 370311168,
+        "records_per_s": 331157.111774,
+        "get_p95_us": 236.232,
+        "inspect_p95_us": 301.364,
+        "text_p95_us": 19907.5,
+        "spatial_p95_us": 8248.2
+      },
+      "runs": [
+        {
+          "cold_s": 38.693064,
+          "warm_s": 0.661859,
+          "safety_s": 17.988174,
+          "rss_kib": 128812,
+          "wal": 58388672,
+          "open_staging": 167827744,
+          "cold_out_blocks": 3684464,
+          "bytes": 370311168,
+          "records_per_s": 331157.111774,
+          "get_p95_us": 236.232,
+          "inspect_p95_us": 334.92,
+          "text_p95_us": 17368.9,
+          "spatial_p95_us": 7502.66
+        },
+        {
+          "cold_s": 38.751559,
+          "warm_s": 0.585574,
+          "safety_s": 17.177192,
+          "rss_kib": 128980,
+          "wal": 58388672,
+          "open_staging": 167827744,
+          "cold_out_blocks": 3684464,
+          "bytes": 370311168,
+          "records_per_s": 304282.913456,
+          "get_p95_us": 259.303,
+          "inspect_p95_us": 301.364,
+          "text_p95_us": 25585.2,
+          "spatial_p95_us": 8248.2
+        },
+        {
+          "cold_s": 38.733486,
+          "warm_s": 0.60175,
+          "safety_s": 16.337113,
+          "rss_kib": 129020,
+          "wal": 58388672,
+          "open_staging": 167827744,
+          "cold_out_blocks": 3684464,
+          "bytes": 370311168,
+          "records_per_s": 399131.502416,
+          "get_p95_us": 192.235,
+          "inspect_p95_us": 211.787,
+          "text_p95_us": 19907.5,
+          "spatial_p95_us": 8471.82
+        }
+      ]
+    }
+  },
+  "after": {
+    "noaa": {
+      "sizes": {
+        "database": 34050048,
+        "records": 51100,
+        "typed": 3680562,
+        "json": 0,
+        "attributes": 3683776,
+        "dictionary": 3214,
+        "fts": 4632576,
+        "rtree": 835584,
+        "indexes": 2183168,
+        "geometry": 13682965,
+        "overflow_pages": 1601,
+        "unused": 2649292,
+        "shared": 0,
+        "shared_bytes": 0,
+        "identifiers": 601935,
+        "targets": 898684,
+        "inventory": 126976,
+        "area_cache": 2134016
+      },
+      "dbstat": {
+        "dataset": [
+          12288,
+          5257,
+          6971,
+          0
+        ],
+        "dataset_link": [
+          3301376,
+          2524825,
+          408608,
+          0
+        ],
+        "dataset_record": [
+          23072768,
+          20914819,
+          1764407,
+          1601
+        ],
+        "dataset_record_identity": [
+          1077248,
+          789586,
+          131210,
+          0
+        ],
+        "feature_extent_node": [
+          638976,
+          570416,
+          63467,
+          0
+        ],
+        "feature_extent_parent": [
+          12288,
+          2119,
+          7949,
+          0
+        ],
+        "feature_extent_rowid": [
+          184320,
+          70296,
+          24838,
+          0
+        ],
+        "feature_source_type": [
+          192512,
+          112071,
+          35019,
+          0
+        ],
+        "feature_text_config": [
+          4096,
+          11,
+          4074,
+          0
+        ],
+        "feature_text_data": [
+          4411392,
+          4322018,
+          56697,
+          0
+        ],
+        "feature_text_docsize": [
+          200704,
+          105392,
+          5988,
+          0
+        ],
+        "feature_text_idx": [
+          16384,
+          7286,
+          7230,
+          0
+        ],
+        "feature_type": [
+          188416,
+          113401,
+          29605,
+          0
+        ],
+        "generation_inventory_path": [
+          4096,
+          76,
+          4008,
+          0
+        ],
+        "sqlite_autoindex_dataset_1": [
+          4096,
+          634,
+          3439,
+          0
+        ],
+        "sqlite_autoindex_dataset_record_1": [
+          720896,
+          473755,
+          91733,
+          0
+        ],
+        "sqlite_schema": [
+          8192,
+          3943,
+          4049,
+          0
+        ]
+      },
+      "medians": {
+        "cold_s": 9.303718,
+        "warm_s": 0.269757,
+        "safety_s": 5.094101,
+        "rss_kib": 128556,
+        "wal": 22400472,
+        "open_staging": 78170448,
+        "cold_out_blocks": 618792,
+        "bytes": 34050048,
+        "records_per_s": 322651.933702,
+        "get_p95_us": 50.407,
+        "inspect_p95_us": 48.228,
+        "text_p95_us": 1310.42,
+        "spatial_p95_us": 815.316
+      },
+      "runs": [
+        {
+          "cold_s": 9.51997,
+          "warm_s": 0.231401,
+          "safety_s": 4.806537,
+          "rss_kib": 128556,
+          "wal": 22400472,
+          "open_staging": 78170448,
+          "cold_out_blocks": 618792,
+          "bytes": 34050048,
+          "records_per_s": 263864.504802,
+          "get_p95_us": 60.961,
+          "inspect_p95_us": 79.194,
+          "text_p95_us": 2251.5,
+          "spatial_p95_us": 1032.08
+        },
+        {
+          "cold_s": 9.303718,
+          "warm_s": 0.269757,
+          "safety_s": 6.174326,
+          "rss_kib": 128712,
+          "wal": 22400472,
+          "open_staging": 78170448,
+          "cold_out_blocks": 618792,
+          "bytes": 34050048,
+          "records_per_s": 322651.933702,
+          "get_p95_us": 50.407,
+          "inspect_p95_us": 46.824,
+          "text_p95_us": 1310.42,
+          "spatial_p95_us": 788.401
+        },
+        {
+          "cold_s": 8.969015,
+          "warm_s": 0.308921,
+          "safety_s": 5.094101,
+          "rss_kib": 128468,
+          "wal": 22400472,
+          "open_staging": 78170448,
+          "cold_out_blocks": 618792,
+          "bytes": 34050048,
+          "records_per_s": 326908.190618,
+          "get_p95_us": 45.555,
+          "inspect_p95_us": 48.228,
+          "text_p95_us": 1056.08,
+          "spatial_p95_us": 815.316
+        }
+      ]
+    },
+    "inland": {
+      "sizes": {
+        "database": 21635072,
+        "records": 22240,
+        "typed": 1662313,
+        "json": 0,
+        "attributes": 1663734,
+        "dictionary": 1421,
+        "fts": 1921024,
+        "rtree": 364544,
+        "indexes": 933888,
+        "geometry": 13007105,
+        "overflow_pages": 2340,
+        "unused": 1185209,
+        "shared": 0,
+        "shared_bytes": 0,
+        "identifiers": 261410,
+        "targets": 253054,
+        "inventory": 344064,
+        "area_cache": 3395584
+      },
+      "dbstat": {
+        "dataset": [
+          4096,
+          2182,
+          1896,
+          0
+        ],
+        "dataset_link": [
+          888832,
+          676768,
+          112648,
+          0
+        ],
+        "dataset_record": [
+          17223680,
+          16231416,
+          822340,
+          2340
+        ],
+        "dataset_record_identity": [
+          466944,
+          332151,
+          66709,
+          0
+        ],
+        "feature_extent_node": [
+          278528,
+          245168,
+          31259,
+          0
+        ],
+        "feature_extent_parent": [
+          4096,
+          835,
+          2389,
+          0
+        ],
+        "feature_extent_rowid": [
+          81920,
+          26870,
+          18222,
+          0
+        ],
+        "feature_source_type": [
+          77824,
+          45015,
+          13898,
+          0
+        ],
+        "feature_text_config": [
+          4096,
+          11,
+          4074,
+          0
+        ],
+        "feature_text_data": [
+          1818624,
+          1773050,
+          32239,
+          0
+        ],
+        "feature_text_docsize": [
+          86016,
+          43680,
+          5272,
+          0
+        ],
+        "feature_text_idx": [
+          12288,
+          4322,
+          6848,
+          0
+        ],
+        "feature_type": [
+          77824,
+          45505,
+          13408,
+          0
+        ],
+        "generation_inventory_path": [
+          4096,
+          78,
+          4006,
+          0
+        ],
+        "sqlite_autoindex_dataset_1": [
+          4096,
+          259,
+          3821,
+          0
+        ],
+        "sqlite_autoindex_dataset_record_1": [
+          307200,
+          197453,
+          42131,
+          0
+        ],
+        "sqlite_schema": [
+          8192,
+          3943,
+          4049,
+          0
+        ]
+      },
+      "medians": {
+        "cold_s": 5.26533,
+        "warm_s": 0.21766,
+        "safety_s": 2.328991,
+        "rss_kib": 128548,
+        "wal": 21930792,
+        "open_staging": 159550370,
+        "cold_out_blocks": 511488,
+        "bytes": 21635072,
+        "records_per_s": 350205.336222,
+        "get_p95_us": 41.044,
+        "inspect_p95_us": 52.535,
+        "text_p95_us": 1194.92,
+        "spatial_p95_us": 636.029
+      },
+      "runs": [
+        {
+          "cold_s": 5.952309,
+          "warm_s": 0.21766,
+          "safety_s": 2.473367,
+          "rss_kib": 128464,
+          "wal": 21930792,
+          "open_staging": 159550370,
+          "cold_out_blocks": 511488,
+          "bytes": 21635072,
+          "records_per_s": 370633.927336,
+          "get_p95_us": 41.044,
+          "inspect_p95_us": 52.535,
+          "text_p95_us": 1098.07,
+          "spatial_p95_us": 533.803
+        },
+        {
+          "cold_s": 5.26533,
+          "warm_s": 0.298779,
+          "safety_s": 2.328991,
+          "rss_kib": 128872,
+          "wal": 21930792,
+          "open_staging": 159550370,
+          "cold_out_blocks": 511488,
+          "bytes": 21635072,
+          "records_per_s": 320548.853432,
+          "get_p95_us": 114.081,
+          "inspect_p95_us": 104.698,
+          "text_p95_us": 1194.92,
+          "spatial_p95_us": 891.292
+        },
+        {
+          "cold_s": 5.203131,
+          "warm_s": 0.16592,
+          "safety_s": 2.107472,
+          "rss_kib": 128548,
+          "wal": 21930792,
+          "open_staging": 159550370,
+          "cold_out_blocks": 511488,
+          "bytes": 21635072,
+          "records_per_s": 350205.336222,
+          "get_p95_us": 28.332,
+          "inspect_p95_us": 31.479,
+          "text_p95_us": 2693.32,
+          "spatial_p95_us": 636.029
+        }
+      ]
+    },
+    "osea": {
+      "sizes": {
+        "database": 103940096,
+        "records": 146222,
+        "typed": 10975929,
+        "json": 0,
+        "attributes": 11162476,
+        "dictionary": 186547,
+        "fts": 20430848,
+        "rtree": 4960256,
+        "indexes": 10215424,
+        "geometry": 37805390,
+        "overflow_pages": 3513,
+        "unused": 5509686,
+        "shared": 55977,
+        "shared_bytes": 4741405,
+        "identifiers": 4235710,
+        "targets": 83049,
+        "inventory": 282624,
+        "area_cache": 3112960
+      },
+      "dbstat": {
+        "dataset": [
+          233472,
+          207052,
+          25524,
+          29
+        ],
+        "dataset_link": [
+          131072,
+          106058,
+          18742,
+          0
+        ],
+        "dataset_record": [
+          67514368,
+          62719524,
+          3553056,
+          3484
+        ],
+        "dataset_record_identity": [
+          5816320,
+          4619268,
+          741350,
+          0
+        ],
+        "feature_extent_node": [
+          3866624,
+          3477936,
+          356835,
+          0
+        ],
+        "feature_extent_parent": [
+          36864,
+          13904,
+          8844,
+          0
+        ],
+        "feature_extent_rowid": [
+          1056768,
+          447321,
+          74811,
+          0
+        ],
+        "feature_source_type": [
+          1130496,
+          719116,
+          137223,
+          0
+        ],
+        "feature_text_config": [
+          4096,
+          11,
+          4074,
+          0
+        ],
+        "feature_text_data": [
+          19214336,
+          18913010,
+          159734,
+          0
+        ],
+        "feature_text_docsize": [
+          1171456,
+          632561,
+          3786,
+          0
+        ],
+        "feature_text_idx": [
+          40960,
+          24197,
+          10767,
+          0
+        ],
+        "feature_type": [
+          1101824,
+          702275,
+          125476,
+          0
+        ],
+        "generation_inventory_path": [
+          4096,
+          76,
+          4008,
+          0
+        ],
+        "sqlite_autoindex_dataset_1": [
+          20480,
+          13395,
+          6813,
+          0
+        ],
+        "sqlite_autoindex_dataset_record_1": [
+          2146304,
+          1426760,
+          274594,
+          0
+        ],
+        "sqlite_schema": [
+          8192,
+          3943,
+          4049,
+          0
+        ]
+      },
+      "medians": {
+        "cold_s": 18.195743,
+        "warm_s": 0.214778,
+        "safety_s": 8.079028,
+        "rss_kib": 129280,
+        "wal": 28254992,
+        "open_staging": 75496270,
+        "cold_out_blocks": 1546816,
+        "bytes": 103940096,
+        "records_per_s": 393886.253499,
+        "get_p95_us": 66.27,
+        "inspect_p95_us": 47,
+        "text_p95_us": 11767.5,
+        "spatial_p95_us": 2312.51
+      },
+      "runs": [
+        {
+          "cold_s": 19.643244,
+          "warm_s": 0.201868,
+          "safety_s": 9.028927,
+          "rss_kib": 129280,
+          "wal": 28254992,
+          "open_staging": 75496270,
+          "cold_out_blocks": 1546816,
+          "bytes": 103940096,
+          "records_per_s": 393886.253499,
+          "get_p95_us": 55.517,
+          "inspect_p95_us": 47,
+          "text_p95_us": 11767.5,
+          "spatial_p95_us": 1999.32
+        },
+        {
+          "cold_s": 17.854328,
+          "warm_s": 0.214778,
+          "safety_s": 8.079028,
+          "rss_kib": 129108,
+          "wal": 28254992,
+          "open_staging": 75496270,
+          "cold_out_blocks": 1546816,
+          "bytes": 103940096,
+          "records_per_s": 444284.420785,
+          "get_p95_us": 66.27,
+          "inspect_p95_us": 54.063,
+          "text_p95_us": 7341.33,
+          "spatial_p95_us": 3648.03
+        },
+        {
+          "cold_s": 18.195743,
+          "warm_s": 0.225375,
+          "safety_s": 7.917875,
+          "rss_kib": 129308,
+          "wal": 28254992,
+          "open_staging": 75496270,
+          "cold_out_blocks": 1546816,
+          "bytes": 103940096,
+          "records_per_s": 360680.404335,
+          "get_p95_us": 215.321,
+          "inspect_p95_us": 34.14,
+          "text_p95_us": 15680.3,
+          "spatial_p95_us": 2312.51
+        }
+      ]
+    },
+    "all": {
+      "sizes": {
+        "database": 159625216,
+        "records": 219562,
+        "typed": 16318804,
+        "json": 0,
+        "attributes": 16509986,
+        "dictionary": 191182,
+        "fts": 26984448,
+        "rtree": 6160384,
+        "indexes": 13332480,
+        "geometry": 64495460,
+        "overflow_pages": 7454,
+        "unused": 9344187,
+        "shared": 55977,
+        "shared_bytes": 4741405,
+        "identifiers": 5099055,
+        "targets": 1234787,
+        "inventory": 753664,
+        "area_cache": 8642560
+      },
+      "medians": {
+        "cold_s": 32.423375,
+        "warm_s": 0.700216,
+        "safety_s": 16.308831,
+        "rss_kib": 129280,
+        "wal": 28254992,
+        "open_staging": 159550370,
+        "cold_out_blocks": 2677096,
+        "bytes": 159625216,
+        "records_per_s": 351358.62177,
+        "get_p95_us": 90.689,
+        "inspect_p95_us": 56.725,
+        "text_p95_us": 3849.42,
+        "spatial_p95_us": 1888.96
+      },
+      "runs": [
+        {
+          "cold_s": 35.115523,
+          "warm_s": 0.650929,
+          "safety_s": 16.308831,
+          "rss_kib": 129280,
+          "wal": 28254992,
+          "open_staging": 159550370,
+          "cold_out_blocks": 2677096,
+          "bytes": 159625216,
+          "records_per_s": 351358.62177,
+          "get_p95_us": 54.533,
+          "inspect_p95_us": 56.725,
+          "text_p95_us": 3849.42,
+          "spatial_p95_us": 1693.58
+        },
+        {
+          "cold_s": 32.423375,
+          "warm_s": 0.783313,
+          "safety_s": 16.582344,
+          "rss_kib": 129108,
+          "wal": 28254992,
+          "open_staging": 159550370,
+          "cold_out_blocks": 2677096,
+          "bytes": 159625216,
+          "records_per_s": 394275.904424,
+          "get_p95_us": 90.689,
+          "inspect_p95_us": 57.662,
+          "text_p95_us": 3538.44,
+          "spatial_p95_us": 1888.96
+        },
+        {
+          "cold_s": 32.367889,
+          "warm_s": 0.700216,
+          "safety_s": 15.119448,
+          "rss_kib": 129308,
+          "wal": 28254992,
+          "open_staging": 159550370,
+          "cold_out_blocks": 2677096,
+          "bytes": 159625216,
+          "records_per_s": 351173.00247,
+          "get_p95_us": 130.891,
+          "inspect_p95_us": 36.328,
+          "text_p95_us": 5760.99,
+          "spatial_p95_us": 1931.05
+        }
+      ]
+    }
+  },
+  "plans": {
+    "spatial": [
+      "SCAN e VIRTUAL TABLE INDEX 2:D3B2D1B0",
+      "SEARCH f USING INTEGER PRIMARY KEY (rowid=?)",
+      "LIST SUBQUERY 1",
+      "SCAN d",
+      "CORRELATED SCALAR SUBQUERY 4",
+      "SEARCH h USING INDEX sqlite_autoindex_head_1 (collection=?)",
+      "SEARCH r USING COVERING INDEX revision_source_version (source=? AND member=? AND fingerprint=? AND rowid=?)",
+      "CORRELATED SCALAR SUBQUERY 5",
+      "SEARCH h USING INDEX sqlite_autoindex_head_1 (collection=?)",
+      "SEARCH r USING INTEGER PRIMARY KEY (rowid=?)",
+      "CORRELATED SCALAR SUBQUERY 6",
+      "SEARCH c USING COVERING INDEX sqlite_autoindex_catalogue_1 (collection=?)",
+      "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+      "USE TEMP B-TREE FOR ORDER BY"
+    ],
+    "text": [
+      "SCAN t VIRTUAL TABLE INDEX 0:M4",
+      "SEARCH f USING INTEGER PRIMARY KEY (rowid=?)",
+      "LIST SUBQUERY 1",
+      "SCAN d",
+      "CORRELATED SCALAR SUBQUERY 4",
+      "SEARCH h USING INDEX sqlite_autoindex_head_1 (collection=?)",
+      "SEARCH r USING COVERING INDEX revision_source_version (source=? AND member=? AND fingerprint=? AND rowid=?)",
+      "CORRELATED SCALAR SUBQUERY 5",
+      "SEARCH h USING INDEX sqlite_autoindex_head_1 (collection=?)",
+      "SEARCH r USING INTEGER PRIMARY KEY (rowid=?)",
+      "CORRELATED SCALAR SUBQUERY 6",
+      "SEARCH c USING COVERING INDEX sqlite_autoindex_catalogue_1 (collection=?)",
+      "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+      "USE TEMP B-TREE FOR ORDER BY"
+    ],
+    "classes": [
+      "MULTI-INDEX OR",
+      "INDEX 1",
+      "SEARCH f USING INDEX feature_type (type=?)",
+      "INDEX 2",
+      "SEARCH f USING INDEX feature_source_type (source_type=?)",
+      "LIST SUBQUERY 1",
+      "SCAN d",
+      "CORRELATED SCALAR SUBQUERY 4",
+      "SEARCH h USING INDEX sqlite_autoindex_head_1 (collection=?)",
+      "SEARCH r USING COVERING INDEX revision_source_version (source=? AND member=? AND fingerprint=? AND rowid=?)",
+      "CORRELATED SCALAR SUBQUERY 5",
+      "SEARCH h USING INDEX sqlite_autoindex_head_1 (collection=?)",
+      "SEARCH r USING INTEGER PRIMARY KEY (rowid=?)",
+      "CORRELATED SCALAR SUBQUERY 6",
+      "SEARCH c USING COVERING INDEX sqlite_autoindex_catalogue_1 (collection=?)",
+      "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+      "USE TEMP B-TREE FOR ORDER BY"
+    ],
+    "identity": [
+      "SEARCH dataset_record USING INDEX dataset_record_identity (dataset_id=? AND record_kind=? AND source_id=?)"
+    ],
+    "links": [
+      "SEARCH dataset_link USING PRIMARY KEY (dataset_id=? AND record_ordinal=?)"
+    ],
+    "replay": [
+      "SEARCH dataset_record USING INDEX sqlite_autoindex_dataset_record_1 (dataset_id=?)"
+    ]
+  }
+}

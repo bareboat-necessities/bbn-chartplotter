@@ -1,0 +1,50 @@
+{
+  "harbor": {
+    "cells": 4,
+    "batches": 4420,
+    "triangles": 544425,
+    "sha256": "cdcb038fb0605d058c1fb0cd55141b55808172ca7815b3bd975362d92a01ef87"
+  },
+  "berthing": {
+    "cells": 2,
+    "batches": 12095,
+    "triangles": 606337,
+    "sha256": "bbdc5ff8e31ccaaa6be905787ad64ddd724815c96b472749a794932bf16710ed"
+  },
+  "coastal": {
+    "cells": 4,
+    "batches": 286,
+    "triangles": 49354,
+    "sha256": "7e0305a063e90101b3ea4f2da1c1ab65da5247c340dc724ebfd61e9409642459"
+  },
+  "gibraltar": {
+    "cells": 3,
+    "batches": 2251,
+    "triangles": 276680,
+    "sha256": "35522f6249b8c77fa870cccfb69d191eb8d8deda15425165042591d45b5119f5"
+  },
+  "new-york": {
+    "cells": 2,
+    "batches": 1210,
+    "triangles": 270448,
+    "sha256": "6ba87a1feec62342215d117c8e4f7d68fdec7fd3d4f85e72fb418709998d7d05"
+  },
+  "boston": {
+    "cells": 1,
+    "batches": 844,
+    "triangles": 166333,
+    "sha256": "02d75802a4bffb5f54550a44cee98a0071343d7e4113bb558bd10df28b2a4d1f"
+  },
+  "weser": {
+    "cells": 1,
+    "batches": 464,
+    "triangles": 65696,
+    "sha256": "5f0757c43abeb4ac3bdcd9a96119443f1cfd01de0c42ad7d488195c44bb92ea6"
+  },
+  "allegheny": {
+    "cells": 1,
+    "batches": 4093,
+    "triangles": 795763,
+    "sha256": "61de89c832dd8db6fbe6a622508744b1bb88349ddf5d8c9408286f4a9bc1da8f"
+  }
+}

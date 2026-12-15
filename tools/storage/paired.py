@@ -28,8 +28,6 @@ def main():
                 with (dest / (group + '-read.json')).open('w') as stream:
                     subprocess.run([folder.resolve() / 'storage-read', dest / group / 'features.sqlite'],
                                    stdout=stream, check=True)
-                if index < 2:
-                    shutil.rmtree(dest / group)
         for group in groups:
             for suffix, fields in (('.json', ('meshes', 'records')), ('-read.json', ('model', 'queries'))):
                 a, b = (json.loads((root / f'{side}-{index + 1}' / (group + suffix)).read_text())
@@ -37,6 +35,10 @@ def main():
                 for key in fields:
                     if a[key] != b[key] or not a[key]:
                         raise ValueError(f'{group} {key} mismatch on run {index + 1}')
+        if index < 2:
+            for side, _ in sides:
+                for group in groups:
+                    shutil.rmtree(root / f'{side}-{index + 1}' / group)
 
 
 if __name__ == '__main__':
