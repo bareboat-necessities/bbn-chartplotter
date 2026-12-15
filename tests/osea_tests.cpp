@@ -160,10 +160,14 @@ void run(const fs::path& cache) {
     const auto pack = prior + data;
     const auto name = digest(pack) + ".pack";
     const auto path = cache / name;
-    const auto index = cache / "catalog.json";
+    const auto index = providerCataloguePath(cache, ChartProvider::openseamap);
+    fs::create_directories(index.parent_path());
+    require(index.filename() == "europe-catalog-v1.json", "Regional catalog needs its own refresh state");
     const auto output = cache / "0_500000000.osea";
+    const std::string base = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/";
+    const auto packUrl = base + "tiles-europe-v1-n45-e0/" + name;
     const Json asset = {{"bytes", pack.size()}, {"sha256", digest(pack)},
-                        {"url", std::string(oseaRelease) + name}, {"unused", {{0, prior.size()}}}};
+                        {"url", packUrl}, {"unused", {{0, prior.size()}}}};
     const Json entry = {{"id", output.filename().string()}, {"pack", name}, {"offset", prior.size()},
                         {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
                         {"display", {-.1, 50, .25, 50.25}}};
@@ -174,6 +178,25 @@ void run(const fs::path& cache) {
     const auto cells = readOseaCatalogue(index, {});
     require(cells.size() == 1 && cells.front().id() == "openseamap:0_500000000", "Tile identity lost");
     const auto& cell = cells.front();
+    require(cell.packageUrl == packUrl && oseaCatalogUrl == base + "tiles-europe-catalog-v1/catalog.json",
+            "The catalog and regional download locations were confused");
+    auto west = catalog;
+    west["tiles"][0]["id"] = "-2500000_500000000.osea";
+    west["tiles"][0]["bounds"] = {-.25, 50, 0, 50.25};
+    std::ofstream(index) << west;
+    rejects([&] { readOseaCatalogue(index, {}); });
+    const auto westUrl = base + "tiles-europe-v1-n45-w15/" + name;
+    west["assets"][name]["url"] = westUrl;
+    std::ofstream(index) << west;
+    require(readOseaCatalogue(index, {}).front().packageUrl == westUrl, "Wrong release west of Greenwich");
+    for (const auto& url : {base + "tiles-europe-v1/" + name, base + "tiles-europe-catalog-v1/" + name,
+                            packUrl + "?alt",
+                            base + "tiles-europe-v1-n45-e0/../" + name, base + "tiles-europe-v1-n45-e0/other.pack"}) {
+        auto bad = catalog;
+        bad["assets"][name]["url"] = url;
+        std::ofstream(index) << bad;
+        rejects([&] { readOseaCatalogue(index, {}); });
+    }
     auto earlier = catalog;
     earlier["assets"][name]["unused"] = {{prior.size(), data.size()}};
     earlier["tiles"][0]["offset"] = 0;

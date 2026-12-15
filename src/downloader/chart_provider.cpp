@@ -57,7 +57,7 @@ bool oseaRegion(Bounds view) {
 constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", "osea-v1",
     "OpenSeaMap community tiles (evaluation only)", "© OpenStreetMap contributors",
     "https://www.openstreetmap.org/copyright", oseaCatalogUrl, ProductProfile::osea, DeliveryProtection::none,
-    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "catalog.json", ".pack", oseaRegion};
+    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v1.json", ".pack", oseaRegion};
 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(

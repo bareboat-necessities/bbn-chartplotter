@@ -6,8 +6,12 @@ navigation query. These tiles contain no official soundings. The source model
 uses S-101 feature names and has provisional mappings.
 
 The `openseamap` provider reads the
-[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v1/catalog.json)
+[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v1/catalog.json)
 from [osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles).
+Each pack belongs to one 15° by 15° area. The downloader checks its release
+tag against the tile location and its filename against the pack digest. For
+example, Amsterdam uses `tiles-europe-v1-n45-e0`. Crossing into another area
+uses the same catalog and the same cache.
 The catalog determines coverage. The European coastal plan includes areas that
 may have no published tiles yet. Even a complete shoreline in a tile does not
 guarantee complete nautical data.
@@ -50,7 +54,9 @@ chartplotter --chart-provider openseamap --no-relief --refresh --download-radius
 The first command verifies the cached packs by length and SHA-256. The second
 checks the catalog and can replace a damaged download. Use `--cache-dir DIR`
 consistently on all commands to select a separate cache. The catalog and
-packages are under `providers/openseamap` in that directory.
+packages are under `providers/openseamap` in that directory. The regional
+catalog uses `europe-catalog-v1.json` with its own refresh state. Download
+the required areas once online before using this layout offline.
 
 BBN validates each selected tile's SHA-256 and uses the upstream OSEA 1
 reader to stream its Full surface and thematic records into the feature
