@@ -7,6 +7,7 @@
 
 #include <osea/reader.hpp>
 #include <openssl/evp.h>
+#include <cmath>
 #include <fstream>
 
 namespace chart {
@@ -18,6 +19,24 @@ void checkStop(std::stop_token stop) {
 }
 
 Bounds bounds(const osea::Bounds& b) { return {b[0], b[1], b[2], b[3]}; }
+
+// The reader checks the quarter-degree grid. Use the southwest corner
+// of the enclosing 15-degree square, including west of Greenwich.
+std::string packUrl(const osea::Bounds& b, const std::string& pack, const std::string& url) {
+    static constexpr auto prefix =
+        "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v1";
+    const auto band = [](double value, char negative, char positive) {
+        const int origin = 15 * static_cast<int>(std::floor(value / 15));
+        return std::string(1, origin < 0 ? negative : positive) + std::to_string(std::abs(origin));
+    };
+    const auto base = std::string(prefix);
+    const auto expected = base + "-" + band(b[1], 's', 'n') + "-" + band(b[0], 'w', 'e') + "/" + pack;
+    // Installed catalogs can still refer to the frozen European release.
+    if (url != expected && url != base + "/" + pack) {
+        throw std::runtime_error("Invalid OpenSeaMap pack location");
+    }
+    return url;
+}
 
 // Verify the pack on transfer and hash just the chosen slice while copying
 // it. CBOR decoding happens once, under the preparation memory reservation.
@@ -66,12 +85,10 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
         cell.cell = fs::path(tile.id).stem().string();
         cell.packageId = tile.file.stem().string();
         cell.packageBytes = asset.at("bytes").get<std::uint64_t>();
-        // Resolve only content-addressed assets on the pinned release. The
-        // upstream reader checks the exact name, grid, gaps and all ranges.
-        cell.packageUrl = std::string(oseaRelease) + pack;
-        if (asset.at("sha256") != cell.packageId || asset.at("url") != cell.packageUrl) {
+        if (asset.at("sha256") != cell.packageId) {
             throw std::runtime_error("Invalid OpenSeaMap pack identity");
         }
+        cell.packageUrl = packUrl(tile.bounds, pack, asset.at("url").get_ref<const std::string&>());
         // The pack is shared by multiple cells and may retain older slices
         // of this same cell. Only the selected bytes identify the revision.
         cell.packageVersion = tile.sha256;
