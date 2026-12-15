@@ -18,9 +18,12 @@ void require(bool ok, const char* message) {
 int main() {
     using namespace chart;
     const auto label = chart1_label_codes(
-        "Ладожское озеро Нева Київ Ўж Гданьск Łódź Gdańsk Șț Øresund Βόλος İzmir Åland ბათუმი Սևան");
-    require(label == U"Ладожское озеро Нева Київ Ўж Гданьск Łódź Gdańsk Șț Øresund Βόλος İzmir Åland ბათუმი Սևան",
+        "Ладожское озеро Нева Київ Ўж Гданьск Łódź Gdańsk Șț Øresund Βόλος İzmir Åland ბათუმი Սևան "
+        "Luarca / Ḷḷuarca ↔ Viḷḷanuova Ḥḥ €");
+    require(label == U"Ладожское озеро Нева Київ Ўж Гданьск Łódź Gdańsk Șț Øresund Βόλος İzmir Åland ბათუმი Սևան "
+                     U"Luarca / Ḷḷuarca ↔ Viḷḷanuova Ḥḥ €",
             "European names lost glyphs");
+    require(chart1_label_codes("L\u0323l\u0323uarca") == U"Ḷḷuarca", "decomposed Asturian spelling");
     require(chart1_label_codes("A\u030aland α\u0301 е\u0308") == U"Åland ά ё", "composed label");
     require(chart1_label_codes("X\t½°∞🚤") == U"X ½°∞?", "units, spaces and unsupported scalar");
     require(chart1_label_codes("Ł\xffZ") == U"Ł?Z", "invalid byte damaged adjacent letters");
