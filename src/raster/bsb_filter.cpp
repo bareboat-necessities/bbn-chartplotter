@@ -274,6 +274,38 @@ constexpr auto simplePoints = [] {
 }();
 static_assert(std::ranges::count(simplePoints, true) == 116);
 
+// A projected texel near a diagonal-only join may separate the two
+// strokes under the *next* (Vulkan bilinear) filter. Preserve the original
+// sample there. Also protect weak ink near the dark/light threshold.
+double originalWeight(const Patch& patch, Point center, Pixel& original) {
+    const int u = int(std::floor(center.x)), v = int(std::floor(center.y));
+    const auto left = u - (center.x < u + 0.5);
+    const auto top = v - (center.y < v + 0.5);
+    if (left * 3 < patch.x || (left + 2) * 3 > patch.x + patch.width ||
+        top * 3 < patch.y || (top + 2) * 3 > patch.y + patch.height) return 0;
+    const auto source = [&](int x, int y) { return patch.at(x * 3 + 1, y * 3 + 1); };
+    original = source(u, v);
+    const auto a = source(left, top), b = source(left + 1, top);
+    const auto c = source(left, top + 1), d = source(left + 1, top + 1);
+    if (a[3] != 255 || b[3] != 255 || c[3] != 255 || d[3] != 255) return 0;
+    // Vulkan can blend from both sides of a junction. Preserve all four
+    // source pixels incident on it, including the opposite texel edges.
+    for (const int dy : {-1, 1}) {
+        if ((v + dy) * 3 < patch.y || (v + dy) * 3 >= patch.y + patch.height) continue;
+        if (dark(source(u, v + dy)) == dark(original)) continue;
+        for (const int dx : {-1, 1}) {
+            if ((u + dx) * 3 < patch.x || (u + dx) * 3 >= patch.x + patch.width) continue;
+            if (dark(source(u + dx, v)) != dark(original) &&
+                dark(source(u + dx, v + dy)) == dark(original)) return 1;
+        }
+    }
+    for (const auto p : {a, b, c, d}) {
+        const auto level = std::max({p[0], p[1], p[2]});
+        if (level >= 80 && level <= 176) return 0.75;
+    }
+    return 0;
+}
+
 bool canChange(const Pixel* center, int pitch) {
     unsigned mask = 0;
     for (int y = -1; y <= 1; ++y) {
@@ -395,17 +427,21 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
             }
             auto& sum = sums[x + 1];
             if (magnify) {
+                const auto blend = part ? 0.0 : 1 - ramp(0.50, 0.80, std::sqrt(area));
+                Pixel original{};
+                const auto keep = blend > 0 ? blend * originalWeight(patch, cell.interpolate(0.5, 0.5), original) : 0.0;
+                if (keep > 0) sum.add(original, keep * area);
+                if (keep == 1) return;
                 const auto triple = [](Point& p) { p.x *= 3; p.y *= 3; };
                 triple(cell.nw);
                 triple(cell.ne);
                 triple(cell.sw);
                 triple(cell.se);
                 if (part) for (unsigned i = 0; i < part->size; ++i) triple(part->points[i]);
-                const auto blend = part ? 0.0 : 1 - ramp(0.50, 0.80, std::sqrt(area));
                 integrate(patch, cell, part, [&](int u, int v, double weight) {
-                    const auto center = patch.at(u / 3 * 3 + 1, v / 3 * 3 + 1);
-                    sum.add(center, weight * (1 - blend) / 9);
-                    sum.add(patch.at(u, v), weight * blend / 9);
+                    const auto w = weight * (1 - keep) / 9;
+                    if (blend < 1) sum.add(patch.at(u / 3 * 3 + 1, v / 3 * 3 + 1), w * (1 - blend));
+                    if (blend > 0) sum.add(patch.at(u, v), w * blend);
                 });
             } else if (!guideOnly && detail && !part && x >= 0 && x < int(output.width) &&
                        averages[(y + 1 - first) * pitch + x + 1][3] == 255 && strength(std::sqrt(area)) > 0) {

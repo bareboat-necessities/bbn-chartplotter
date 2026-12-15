@@ -3,6 +3,10 @@
 */
 
 #include "raster/bsb_chart.hpp"
+#include "raster/bsb_filter.hpp"
+#include "util/gdal_registration.hpp"
+
+#include <gdal_priv.h>
 #include "raster/brazil_chart_import.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "raster/raster_generation.hpp"
@@ -254,6 +258,75 @@ void testFractionalFootprints() {
             }
         }
     }
+}
+
+void testFilterKernel() {
+    using namespace chart;
+    registerGdalDrivers();
+    auto* driver = GetGDALDriverManager()->GetDriverByName("MEM");
+    require(driver, "No in-memory raster driver");
+    const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
+        driver->Create("", 32, 32, 1, GDT_Byte, nullptr), GDALClose);
+    auto& band = *dataset->GetRasterBand(1);
+    bsb::Palette palette{};
+    palette[0] = {255, 255, 255, 255};
+    palette[1] = {0, 0, 0, 255};
+    palette[2] = {255, 0, 0, 255};
+    palette[3] = {0, 0, 255, 0};
+    std::array<std::uint8_t, 32 * 32> ink{};
+    const auto write = [&] {
+        require(band.RasterIO(GF_Write, 0, 0, 32, 32, ink.data(), 32, 32, GDT_Byte, 0, 0) == CE_None,
+                "Could not initialize indexed fixture");
+        dataset->FlushCache();
+    };
+    for (int i = 0; i < 32; ++i) std::fill_n(&ink[i * 32], 16, 1);
+    write();
+    const std::array full{Point{-2, -2}, Point{40, -2}, Point{40, 40}, Point{-2, 40}};
+    const auto render = [&](auto project, auto ring, RasterScaling mode, int size = 1) {
+        std::vector<Point> grid;
+        for (int y = -1; y <= size + 1; ++y) {
+            for (int x = -1; x <= size + 1; ++x) grid.push_back(project(x, y));
+        }
+        Raster output{{}, unsigned(size), unsigned(size), std::vector<std::uint8_t>(size * size * 4)};
+        ResourceReservation work;
+        require(bsb::filterStrip(band, palette, grid, ring, output, 0, size, mode, work, {}),
+                "Synthetic footprint failed");
+        return output;
+    };
+    const auto skew = [](int x, int y) { return Point{15.0 + x + y, 15.0 + x - y}; };
+    require(pixel(render(skew, full, RasterScaling::smooth), 0, 0, {128, 128, 128, 255}),
+            "Diamond footprint must integrate the two ink colors equally");
+    const std::array triangle{Point{0, 0}, Point{1, 0}, Point{0, 1}};
+    require(pixel(render(skew, triangle, RasterScaling::smooth), 0, 0, {0, 0, 0, 128}),
+            "A diagonal cutline sampled ink outside its triangle");
+    const std::array notch{Point{0, 0}, Point{1, 0}, Point{1, 1}, Point{0.75, 1},
+                           Point{0.75, 0.5}, Point{0.25, 0.5}, Point{0.25, 1}, Point{0, 1}};
+    palette[0] = palette[1];
+    require(pixel(render(skew, notch, RasterScaling::smooth), 0, 0, {0, 0, 0, 191}),
+            "Concave panel vertex was rounded to a whole scanline");
+    palette[0] = palette[3];
+    palette[1] = palette[2];
+    require(pixel(render(skew, full, RasterScaling::detail), 0, 0, {255, 0, 0, 128}),
+            "Transparent palette ink contaminated the opaque color");
+
+    palette[0] = {255, 255, 255, 255};
+    palette[1] = {0, 0, 0, 255};
+    ink.fill(0);
+    ink[16 * 32 + 16] = 1;
+    ink[17 * 32 + 17] = 1;
+    ink[14 * 32 + 14] = 2;
+    ink[19 * 32 + 19] = 1;
+    write();
+    const auto triple = [](int x, int y) { return Point{12 + x / 3.0, 12 + y / 3.0}; };
+    const auto zoom = render(triple, full, RasterScaling::detail, 27);
+    require(pixel(zoom, 7, 7, palette[2]) && pixel(zoom, 13, 13, palette[1]) &&
+            pixel(zoom, 16, 16, palette[1]) && pixel(zoom, 22, 22, palette[1]) &&
+            pixel(zoom, 19, 19, palette[0]), "Enlargement lost a colored dot, contact, isolated mark or gap");
+    const auto half = [](int x, int y) { return Point{19.0 + 2 * x, 19.0 + 2 * y}; };
+    const auto area = render(half, full, RasterScaling::smooth);
+    const auto detail = render(half, full, RasterScaling::detail);
+    require(area.rgba[0] == 191 && detail.rgba[0] < 191 && detail.rgba[0] > 135 && detail.rgba[3] == 255,
+            "Detail weighting failed to retain fine ink or distorted coverage");
 }
 
 void testBsbReaderReuse() {
@@ -555,6 +628,32 @@ void testRasterGeneration() {
         overzoomed->rasterPage->metresPerPixel > 1 && sameTiles(*overzoomed->rasterPage, *closer->rasterPage) &&
         sameRasterScale(1, 0.1, floor), "Overzooming rebuilt raster tiles finer than the source chart can resolve");
 
+    {
+        ChartMeshRequest filtered{ChartPageRequest{overzoom, overzoom, 1}};
+        filtered.rasterScaling = RasterScaling::detail;
+        const auto read = [&] {
+            return loadPublishedRaster(*active, cache, filtered, false, 3, &resources, {}, &tileCache);
+        };
+        auto first = read();
+        require(first && sameTiles(*overzoomed->rasterPage, *first->rasterPage) &&
+                first->rasterPage->filteredTiles.size() == first->rasterPage->tiles.size() &&
+                first->rasterPage->filteredTiles.front()->filtered,
+                "Optional scaling discarded original tiles or changed the grid");
+        filtered.viewport->metresPerPixel = 0.1;
+        const auto repeat = read();
+        require(repeat && repeat->rasterPage->filteredTiles == first->rasterPage->filteredTiles,
+                "Filtered overzoom lost resident tiles");
+        filtered.residentLimit = residentBytes(*overzoomed) + 1024;
+        const auto pressured = read();
+        filtered.rasterScaling = RasterScaling::original;
+        const auto original = read();
+        require(pressured && original && pressured->rasterPage->filteredTiles.empty() &&
+                pressured->rasterPage->hasPixels() && pressured->rasterPage->metresPerPixel == original->rasterPage->metresPerPixel &&
+                pressured->rasterPage->tiles == original->rasterPage->tiles &&
+                pressured->rasterPage->raster.rgba == original->rasterPage->raster.rgba,
+                "Optional refinement displaced the original under pressure");
+    }
+
     // Both pans have the same viewport and zoom. At the ideal level, the
     // second pan exposes a third column and exceeds the four-tile budget.
     constexpr double panScale = 100;
@@ -741,6 +840,7 @@ int main(int argc, char** argv) try {
 
     testBsbWindow();
     testFractionalFootprints();
+    testFilterKernel();
     testBsbReaderReuse();
     testRasterTileDiskCache();
     testRasterGeneration();
