@@ -54,7 +54,9 @@ chartplotter --chart-provider openseamap --no-relief --refresh --download-radius
 The first command verifies the cached packs by length and SHA-256. The second
 checks the catalog and can replace a damaged download. Use `--cache-dir DIR`
 consistently on all commands to select a separate cache. The catalog and
-packages are under `providers/openseamap` in that directory.
+packages are under `providers/openseamap` in that directory. The regional
+catalog uses `europe-catalog-v1.json` with its own refresh state. Download
+the required areas once online before using this layout offline.
 
 BBN validates each selected tile's SHA-256 and uses the upstream OSEA 1
 reader to stream its Full surface and thematic records into the feature

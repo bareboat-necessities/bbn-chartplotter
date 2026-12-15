@@ -160,7 +160,9 @@ void run(const fs::path& cache) {
     const auto pack = prior + data;
     const auto name = digest(pack) + ".pack";
     const auto path = cache / name;
-    const auto index = cache / "catalog.json";
+    const auto index = providerCataloguePath(cache, ChartProvider::openseamap);
+    fs::create_directories(index.parent_path());
+    require(index.filename() == "europe-catalog-v1.json", "Regional catalog needs its own refresh state");
     const auto output = cache / "0_500000000.osea";
     const std::string base = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/";
     const auto packUrl = base + "tiles-europe-v1-n45-e0/" + name;
