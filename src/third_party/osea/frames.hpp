@@ -78,16 +78,10 @@ std::string sha(const Bytes &b) {
 // Limit definite-length CBOR nesting and item count before building the DOM.
 struct Cursor {
   const Bytes &b;
-  size_t pos = 0, budget = 1000000, extra = 2000000;
-  void skip(unsigned depth, bool surface = false) {
-    require(depth < 32 && pos < b.size(), "CBOR resource limit");
+  size_t pos = 0, budget = 1000000, coordinates = 8000000;
+  std::pair<unsigned, uint64_t> header() {
+    require(pos < b.size(), "short CBOR");
     unsigned h = b[pos++], kind = h >> 5, ad = h & 31;
-    // The land, water and real shore paths repeat the same vertices.
-    // Extend only their flat integer arrays, never metadata or containers.
-    auto &remaining =
-        surface && depth == 5 && kind < 2 && extra ? extra : budget;
-    require(remaining != 0, "CBOR resource limit");
-    --remaining;
     require(ad < 28 && kind != 6 && kind != 2, "unsupported CBOR");
     uint64_t count = ad;
     if (ad >= 24) {
@@ -97,18 +91,32 @@ struct Cursor {
       while (len--)
         count = count * 256 + b[pos++];
     }
+    return {kind, count};
+  }
+  uint64_t array() {
+    require(budget, "CBOR resource limit");
+    --budget;
+    auto [kind, count] = header();
+    require(kind == 4 && count <= b.size() - pos, "bad CBOR array");
+    return count;
+  }
+  int64_t delta() {
+    auto [kind, n] = header();
+    require(kind <= 1 && n <= INT32_MAX, "invalid path integer");
+    return kind ? -1 - int64_t(n) : int64_t(n);
+  }
+  void skip(unsigned depth) {
+    require(depth < 32 && budget, "CBOR resource limit");
+    --budget;
+    auto [kind, count] = header();
     if (kind == 3) {
       require(count <= b.size() - pos, "bad CBOR text");
       pos += count;
     }
     if (kind == 4 || kind == 5) {
-      const bool array = surface && kind == 4;
-      require(count <= budget + (array && depth == 4 ? extra : 0),
-              "CBOR container limit");
+      require(count <= budget, "CBOR container limit");
       for (uint64_t i = 0; i < count; i++) {
-        // [strings, rows] -> row -> geometry (8) or real edges (9) -> path.
-        skip(depth + 1, array && (depth != 0 || i == 1) &&
-                            (depth != 2 || i == 8 || i == 9));
+        skip(depth + 1);
         if (kind == 5)
           skip(depth + 1);
       }
@@ -129,22 +137,30 @@ Point point(int64_t x, int64_t y) {
           "invalid coordinate");
   return {int32_t(x), int32_t(y)};
 }
-std::vector<Path> parsePaths(const Json &arr, bool edges) {
-  require(arr.is_array(), "expected paths");
+// Land, water and shoreline repeat the same E7 coordinates. Read their
+// flat arrays straight into native points so the JSON DOM holds only metadata.
+std::vector<Path> parsePaths(Cursor &cursor, bool edges, std::stop_token cancel) {
+  auto paths = cursor.array();
+  require(paths <= cursor.budget, "too many paths");
   std::vector<Path> result;
   bool exterior = false;
-  for (auto &p : arr) {
-    require(p.is_array() && p.size() >= 3 && p.size() % 2 == 1,
-            "malformed path");
-    auto k = integer(p.at(0));
+  for (uint64_t n = 0; n < paths; ++n) {
+    auto size = cursor.array();
+    require(size >= 3 && size % 2 == 1 && size <= cursor.coordinates,
+            "malformed or excessive path");
+    cursor.coordinates -= size;
+    auto k = cursor.delta();
     require(k >= 0 && k <= 3 && (!edges || k == 1) && (k != 3 || exterior),
             "bad geometry type");
     exterior = k >= 2;
     Path path{Path::Kind(k), {}};
     int64_t x = 0, y = 0;
-    for (size_t i = 1; i < p.size(); i += 2) {
-      x += integer(p.at(i));
-      y += integer(p.at(i + 1));
+    path.points.reserve(size / 2);
+    for (size_t i = 1; i < size; i += 2) {
+      if ((i & 8191) == 1)
+        poll(cancel);
+      x += cursor.delta();
+      y += cursor.delta();
       path.points.push_back(point(x, y));
     }
     auto &v = path.points;
@@ -155,6 +171,32 @@ std::vector<Path> parsePaths(const Json &arr, bool edges) {
     result.push_back(std::move(path));
   }
   return result;
+}
+// Copy the CBOR metadata in runs. Replace each pair of path arrays with
+// nulls so row indices stay fixed. Validate every length before allocation.
+Json decodeFrame(const Bytes &bytes, std::vector<Feature> &features,
+                 std::stop_token cancel) {
+  Cursor cursor{bytes};
+  require(cursor.array() == 2, "bad frame");
+  cursor.skip(1); // string pool
+  require(cursor.array() == features.size(), "row count mismatch");
+  Bytes metadata;
+  size_t start = 0;
+  for (auto &f : features) {
+    require(cursor.array() == 11, "bad row");
+    for (unsigned field = 0; field < 8; ++field)
+      cursor.skip(3);
+    metadata.insert(metadata.end(), bytes.begin() + start,
+                    bytes.begin() + cursor.pos);
+    f.geometry = parsePaths(cursor, false, cancel);
+    f.realEdges = parsePaths(cursor, true, cancel);
+    metadata.insert(metadata.end(), 2, 0xf6);
+    start = cursor.pos;
+    cursor.skip(3); // visibility reason
+  }
+  require(cursor.pos == bytes.size(), "trailing CBOR");
+  metadata.insert(metadata.end(), bytes.begin() + start, bytes.end());
+  return Json::from_cbor(metadata);
 }
 Bounds featureBounds(const Feature &f, const Bounds &tile) {
   Bounds b{180, 90, -180, -90};
@@ -228,7 +270,8 @@ Stats readFrames(unsigned version, unsigned surfaces, unsigned level,
                 count,
             "bad block directory");
     require(off == expected && len && raw && len <= limits.blockBytes &&
-                raw <= limits.blockBytes && expected + len <= in.size,
+                raw <= (kind ? limits.blockBytes : limits.surfaceBytes) &&
+                expected + len <= in.size,
             "invalid block extent");
     expected += len;
     if (!intersects(bounds, q.bounds) ||
@@ -256,10 +299,8 @@ Stats readFrames(unsigned version, unsigned surfaces, unsigned level,
     stats.blocks++;
     stats.compressed += len;
     stats.decoded += raw;
-    Cursor cursor{bytes};
-    cursor.skip(0, kind == 0);
-    require(cursor.pos == raw, "trailing CBOR");
-    auto doc = Json::from_cbor(bytes);
+    std::vector<Feature> features(count);
+    auto doc = decodeFrame(bytes, features, cancel);
     auto &pool = doc.at(0);
     auto &rows = doc.at(1);
     require(pool.is_array() && rows.is_array() && rows.size() == count,
@@ -267,10 +308,10 @@ Stats readFrames(unsigned version, unsigned surfaces, unsigned level,
     auto str = [&](const Json &idx) {
       return pool.at(size_t(integer(idx))).get<std::string>();
     };
-    for (auto &row : rows) {
+    for (size_t j = 0; j < rows.size(); ++j) {
       poll(cancel);
-      require(row.is_array() && row.size() == 11, "bad row");
-      Feature f;
+      auto &row = rows.at(j);
+      auto &f = features[j];
       f.id = row.at(0);
       if (!q.id.empty() && q.id != f.id)
         continue;
@@ -289,8 +330,6 @@ Stats readFrames(unsigned version, unsigned surfaces, unsigned level,
       if (!anchor.is_null())
         f.anchor = point(integer(anchor.at(0)), integer(anchor.at(1)));
       f.ownsSymbol = row.at(7);
-      f.geometry = parsePaths(row.at(8), false);
-      f.realEdges = parsePaths(row.at(9), true);
       f.visibilityReason = row.at(10);
       require(!f.geometry.empty(), "empty geometry");
       if (!intersects(featureBounds(f, tileBox), q.bounds))
