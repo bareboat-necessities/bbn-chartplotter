@@ -218,10 +218,11 @@ void requireQueryableLink(const std::filesystem::path& path) {
           JOIN dataset_record origin ON origin.dataset_id = link.dataset_id AND origin.ordinal = link.record_ordinal
           JOIN dataset_record target ON target.dataset_id = link.dataset_id AND target.record_kind = link.target_kind
             AND target.source_id = link.target_id AND target.source_type = link.target_layer
-        WHERE origin.record_kind = 0 AND origin.source_id = '1' AND link.role = 'providesInformation'
+        WHERE origin.record_kind = 0 AND origin.source_id = '1' AND link.role = ?1
     )sql", -1, &raw, nullptr);
     const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(raw, sqlite3_finalize);
-    require(prepared == SQLITE_OK && sqlite3_step(query.get()) == SQLITE_ROW,
+    require(prepared == SQLITE_OK && sqlite3_bind_int(raw, 1, chart::storage::symbol("providesInformation")) == SQLITE_OK &&
+            sqlite3_step(query.get()) == SQLITE_ROW,
             "could not join an association to its information record");
     const auto* type = sqlite3_column_text(query.get(), 0);
     require(type && std::string_view(reinterpret_cast<const char*>(type)) == "ContactDetails" &&
@@ -310,72 +311,26 @@ void testSemanticReads(const std::filesystem::path& path) {
             "old version key resolved records from a replacement dataset");
 }
 
-void createLegacyDatabase(const std::filesystem::path& path) {
-    sqlite3* raw{};
-    const auto status = sqlite3_open(path.c_str(), &raw);
-    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
-    require(status == SQLITE_OK, "failed to open the v1 test database");
-    if (sqlite3_exec(db.get(), R"sql(
-        PRAGMA application_id = 0x42424e46;
-        PRAGMA user_version = 1;
-        CREATE TABLE dataset (
-            id INTEGER PRIMARY KEY, source TEXT NOT NULL, member TEXT NOT NULL, fingerprint TEXT NOT NULL,
-            cell TEXT NOT NULL, standard TEXT NOT NULL, edition TEXT NOT NULL, update_number TEXT NOT NULL,
-            producer TEXT NOT NULL, horizontal_crs TEXT NOT NULL, depth_units TEXT NOT NULL,
-            elevation_units TEXT NOT NULL, depth_datum TEXT NOT NULL, elevation_datum TEXT NOT NULL,
-            compilation_scale INTEGER NOT NULL, usage_band INTEGER NOT NULL, source_attributes TEXT NOT NULL,
-            UNIQUE (source, member)
-        );
-        CREATE TABLE feature (
-            id INTEGER PRIMARY KEY, dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
-            source_id TEXT NOT NULL, type TEXT NOT NULL, source_type TEXT NOT NULL, name TEXT NOT NULL,
-            attributes TEXT NOT NULL, source_attributes TEXT NOT NULL, geometry BLOB,
-            scale_minimum REAL NOT NULL, scale_maximum REAL NOT NULL,
-            west REAL, south REAL, east REAL, north REAL,
-            UNIQUE (dataset_id, source_id)
-        );
-        CREATE INDEX feature_type ON feature (type);
-        CREATE INDEX feature_source_type ON feature (source_type);
-        CREATE VIRTUAL TABLE feature_extent USING rtree(id, west, east, south, north);
-        CREATE VIRTUAL TABLE feature_text USING fts5(type, source_type, name, attributes);
-        INSERT INTO dataset VALUES (1, 'charts', 'test.000', 'same-fingerprint', 'TEST', 'S-101',
-            '4', '7', 'CA00', 'EPSG:4326', 'm', 'ft', '27', '28', 25000, 5, '{}');
-        INSERT INTO feature VALUES (1, 1, '1', 'AnchorageArea', 'ACHARE', 'Legacy Anchorage',
-            '{}', '{}', NULL, 0, 0, NULL, NULL, NULL, NULL);
-        INSERT INTO feature_text(rowid, type, source_type, name, attributes)
-            VALUES (1, 'AnchorageArea', 'ACHARE', 'Legacy Anchorage', '{}');
-    )sql", nullptr, nullptr, nullptr) != SQLITE_OK) {
-        throw std::runtime_error(sqlite3_errmsg(db.get()));
-    }
-}
-
-void testLegacyDatabase(const std::filesystem::path& path) {
+void testDisposableIndex(const std::filesystem::path& path) {
     using namespace chart;
-    createLegacyDatabase(path);
-    const FeatureStore legacy(path, FeatureStore::Mode::readOnly);
-    require(legacy.search({"Legacy Anchorage", {}, {}}).size() == 1, "legacy read-only search failed");
-    require(!legacy.dataset("charts", "test.000"), "legacy projection was presented as a complete model");
-    const auto legacyMetadata = legacy.metadata("charts", "test.000");
-    require(legacyMetadata && legacyMetadata->version.fingerprint == "same-fingerprint" &&
-            !legacyMetadata->recordCount, "legacy metadata presented a partial search index as a full cell");
-    const auto original = completeDataset();
     {
-        FeatureStore upgraded(path);
-        require(!upgraded.contains("charts", "test.000", "same-fingerprint"),
-                "legacy dataset was marked complete before reindexing");
-        require(upgraded.search({"Legacy Anchorage", {}, {}}).size() == 1, "migration discarded the old search index");
-        upgraded.replace("charts", "test.000", "same-fingerprint", original);
+        sqlite3* raw{};
+        require(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "cannot create obsolete cache");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        require(sqlite3_exec(raw, "PRAGMA journal_mode=WAL; PRAGMA application_id=0x42424e46;"
+            "PRAGMA user_version=1; CREATE TABLE dataset(obsolete);", nullptr, nullptr, nullptr) == SQLITE_OK,
+            "cannot mark disposable cache");
     }
-    const FeatureStore reopened(path, FeatureStore::Mode::readOnly);
-    require(reopened.contains("charts", "test.000", "same-fingerprint"),
-            "reindexing with the same fingerprint did not finish the migration");
-    require(reopened.search({"Legacy Anchorage", {}, {}}).empty(), "reindexed feature retained a stale text match");
-    const auto restored = reopened.dataset("charts", "test.000");
-    require(restored.has_value(), "the upgraded store could not reconstruct the reindexed dataset");
+    bool rejected = false;
+    try { const FeatureStore reader(path, FeatureStore::Mode::readOnly); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "read-only handle accepted an incompatible cache");
+    const auto original = completeDataset();
+    FeatureStore store(path);
+    store.replace("charts", "test.000", "fresh", original);
+    const auto restored = store.dataset("charts", "test.000");
+    require(restored.has_value(), "unable to rebuild the disposable feature index");
     requireSameDataset(original, *restored);
-    const auto liveReader = legacy.dataset("charts", "test.000");
-    require(liveReader.has_value(), "an open reader did not see the committed schema upgrade and backfill");
-    requireSameDataset(original, *liveReader);
 }
 
 void testExactSpatialGeometry(const std::filesystem::path& path) {
@@ -534,7 +489,7 @@ void run(const std::filesystem::path& path) {
         const auto status = sqlite3_open(path.c_str(), &raw);
         const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
         require(status == SQLITE_OK && sqlite3_exec(db.get(), R"sql(
-            CREATE TRIGGER reject_test_feature BEFORE INSERT ON feature
+            CREATE TRIGGER reject_test_feature BEFORE INSERT ON dataset_record
             WHEN new.source_id = 'rejected'
             BEGIN SELECT RAISE(ABORT, 'test feature insert failure'); END
         )sql", nullptr, nullptr, nullptr) == SQLITE_OK, "could not install a failing feature insert");
@@ -1118,7 +1073,7 @@ int main() {
         testSemanticReads(root / "semantic.sqlite");
         testExactSpatialGeometry(root / "exact.sqlite");
         testSharedS57FeatureName(root / "shared-s57-name.sqlite");
-        testLegacyDatabase(root / "legacy.sqlite");
+        testDisposableIndex(root / "discard.sqlite");
         testManagedPublication(root / "generation-test");
         testStreamedGeneration(root / "streamed-generation-test");
         testParallelIndexFailure(root / "parallel-index-failure");

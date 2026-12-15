@@ -42,7 +42,7 @@ namespace chart {
 namespace {
 
 constexpr int applicationId = 0x42424E46; // BBNF
-constexpr int schemaVersion = 4;
+constexpr int schemaVersion = 5;
 static_assert(static_cast<int>(RecordKind::feature) == 0 && static_cast<int>(RecordKind::information) == 1 &&
               static_cast<int>(RecordKind::spatial) == 2);
 constexpr double radians = std::numbers::pi / 180;
@@ -75,6 +75,28 @@ private:
     bool active_{true};
 };
 
+using feature_model_codec::invalidModel;
+using feature_model_codec::View;
+
+// Pack only canonical decimal primitive IDs. The prefix is part of the ID,
+// independent of an optional or conflicting target layer.
+constexpr std::array<std::string_view, 10> primitives{
+    "IsolatedNode:", "ConnectedNode:", "Edge:", "Face:", "Point:", "Point3D:",
+    "MultiPoint:", "MultiPoint3D:", "Curve:", "Surface:"};
+
+std::optional<sqlite3_int64> primitiveId(std::string_view text) {
+    for (std::size_t i = 0; i < primitives.size(); ++i) {
+        if (!text.starts_with(primitives[i])) continue;
+        text.remove_prefix(primitives[i].size());
+        if (text.empty() || (text.size() > 1 && text.front() == '0')) break;
+        std::uint32_t id{};
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), id);
+        if (error != std::errc{} || end != text.data() + text.size()) break;
+        return static_cast<sqlite3_int64>(id) * 16 + i;
+    }
+    return {};
+}
+
 class Statement {
 public:
     Statement(sqlite3* db, const std::string& sql) : db_(db) {
@@ -94,6 +116,43 @@ public:
     void bind(int index, double value) const { check(sqlite3_bind_double(statement_, index, value)); }
     void bind(int index, const std::vector<std::uint8_t>& value) const {
         check(sqlite3_bind_blob64(statement_, index, value.data(), value.size(), SQLITE_TRANSIENT));
+    }
+    void bindSymbol(int index, std::string_view value) const {
+        if (const auto id = storage::symbol(value)) bind(index, static_cast<sqlite3_int64>(id));
+        else bind(index, value);
+    }
+    void bindId(int index, RecordKind kind, std::string_view value) const {
+        if (kind == RecordKind::spatial) {
+            if (const auto id = primitiveId(value)) return bind(index, *id);
+        }
+        bind(index, value);
+    }
+    // SQLite normalizes -0 and NaNs. Escape those values to their exact
+    // binary representation. Ordinary bounds remain usable as SQL numbers.
+    void bindExact(int index, double number) const {
+        if (std::isfinite(number) && (number != 0 || !std::signbit(number))) return bind(index, number);
+        feature_model_codec::ModelWriter writer;
+        writer.number(number);
+        bind(index, writer.data());
+    }
+    double exact(int index) const {
+        if (sqlite3_column_type(statement_, index) != SQLITE_BLOB) return real(index);
+        feature_model_codec::ModelReader reader(bytes(index));
+        const auto result = reader.number();
+        reader.finish();
+        return result;
+    }
+    std::string symbol(int index) const {
+        if (sqlite3_column_type(statement_, index) != SQLITE_INTEGER) return text(index);
+        const auto id = integer(index);
+        if (id <= 0 || id >= storage::firstExtension) invalidModel();
+        return std::string(storage::spelling(static_cast<storage::Symbol>(id)));
+    }
+    std::string identifier(int index) const {
+        if (sqlite3_column_type(statement_, index) != SQLITE_INTEGER) return text(index);
+        const auto id = integer(index);
+        if (id < 0 || id / 16 > UINT32_MAX || static_cast<std::size_t>(id % 16) >= primitives.size()) invalidModel();
+        return std::string(primitives[id % 16]) + std::to_string(id / 16);
     }
     bool row() const {
         const auto status = sqlite3_step(statement_);
@@ -140,121 +199,80 @@ sqlite3_int64 scalar(sqlite3* db, const char* sql) {
     return statement.row() ? statement.integer(0) : 0;
 }
 
-int readSchemaVersion(sqlite3* db) {
-    const auto version = scalar(db, "PRAGMA user_version");
-    if (scalar(db, "PRAGMA application_id") != applicationId || version < 1 || version > schemaVersion) {
-        throw std::runtime_error("Unrecognized chart feature database or schema version");
-    }
-    return static_cast<int>(version);
-}
-
-int initialize(sqlite3* db, FeatureStore::Mode mode) {
+void initialize(sqlite3* db, FeatureStore::Mode mode) {
+    const auto owned = [&] { return scalar(db, "PRAGMA application_id") == applicationId; };
+    const auto version = [&] { return scalar(db, "PRAGMA user_version"); };
     if (mode == FeatureStore::Mode::readOnly) {
-        return readSchemaVersion(db);
+        if (!owned() || version() != schemaVersion) throw std::runtime_error("Incompatible chart feature index");
+        return;
     }
-    // Schema migrations preserve the row IDs shared by the dataset model,
-    // feature table, R-tree and full-text index.
-    execute(db, "PRAGMA foreign_keys = OFF");
+    // Only discard an obsolete BBN-owned cache. A new index is filled
+    // through normal generation staging from retained chart sources.
+    if (owned() && version() < schemaVersion) {
+        const auto lockPath = std::string(sqlite3_db_filename(db, "main")) + ".rebuild.lock";
+        const auto file = ::open(lockPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (file < 0) throw std::system_error(errno, std::generic_category(), "Open feature rebuild lock");
+        struct Lock { int fd; ~Lock() { ::close(fd); } } lock{file};
+        if (::flock(file, LOCK_EX)) throw std::system_error(errno, std::generic_category(), "Lock feature rebuild");
+        if (owned() && version() < schemaVersion) {
+            if (sqlite3_db_config(db, SQLITE_DBCONFIG_RESET_DATABASE, 1, nullptr) != SQLITE_OK) {
+                databaseError(db, "Reset obsolete feature index");
+            }
+            const auto rc = sqlite3_exec(db, "VACUUM", nullptr, nullptr, nullptr);
+            sqlite3_db_config(db, SQLITE_DBCONFIG_RESET_DATABASE, 0, nullptr);
+            if (rc != SQLITE_OK) databaseError(db, "Rebuild feature index");
+        }
+    }
+    execute(db, "PRAGMA foreign_keys = ON");
     {
         Transaction transaction(db);
-        if (scalar(db, "PRAGMA application_id") == 0 && scalar(db, "PRAGMA user_version") == 0 &&
+        if (scalar(db, "PRAGMA application_id") == 0 && version() == 0 &&
             scalar(db, "SELECT count(*) FROM sqlite_schema") == 0) {
+            // Symbol and identity columns deliberately have no affinity.
+            // SQLite distinguishes an integer code from literal text, even
+            // for extensions spelled like decimal numbers.
             execute(db, R"sql(
                 CREATE TABLE dataset (
                     id INTEGER PRIMARY KEY, source TEXT NOT NULL, member TEXT NOT NULL, fingerprint TEXT NOT NULL,
-                    cell TEXT NOT NULL, standard TEXT NOT NULL, edition TEXT NOT NULL, update_number TEXT NOT NULL,
-                    producer TEXT NOT NULL, horizontal_crs TEXT NOT NULL, depth_units TEXT NOT NULL,
-                    elevation_units TEXT NOT NULL, depth_datum TEXT NOT NULL, elevation_datum TEXT NOT NULL,
-                    compilation_scale INTEGER NOT NULL, usage_band INTEGER NOT NULL, source_attributes TEXT NOT NULL,
-                    UNIQUE (source, member)
+                    cell TEXT NOT NULL, standard NOT NULL, edition TEXT NOT NULL, update_number TEXT NOT NULL,
+                    producer TEXT NOT NULL, horizontal_crs NOT NULL, depth_units NOT NULL, elevation_units NOT NULL,
+                    depth_datum NOT NULL, elevation_datum NOT NULL, compilation_scale INTEGER NOT NULL,
+                    usage_band INTEGER NOT NULL, source_attributes BLOB NOT NULL, managed INTEGER NOT NULL,
+                    attribute_workspace INTEGER NOT NULL, record_count INTEGER NOT NULL DEFAULT 0,
+                    extensions BLOB, UNIQUE (source, member, fingerprint)
                 );
-                CREATE TABLE feature (
-                    id INTEGER PRIMARY KEY, dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
-                    source_id TEXT NOT NULL, type TEXT NOT NULL, source_type TEXT NOT NULL, name TEXT NOT NULL,
-                    attributes TEXT NOT NULL, source_attributes TEXT NOT NULL, geometry BLOB,
-                    scale_minimum REAL NOT NULL, scale_maximum REAL NOT NULL,
-                    west REAL, south REAL, east REAL, north REAL,
-                    UNIQUE (dataset_id, source_id)
-                );
-                CREATE INDEX feature_type ON feature (type);
-                CREATE INDEX feature_source_type ON feature (source_type);
-                CREATE VIRTUAL TABLE feature_extent USING rtree(id, west, east, south, north);
-                CREATE VIRTUAL TABLE feature_text USING fts5(type, source_type, name, attributes);
-            )sql");
-            execute(db, ("PRAGMA application_id = " + std::to_string(applicationId)).c_str());
-            execute(db, "PRAGMA user_version = 1");
-        }
-        if (readSchemaVersion(db) == 1) {
-            execute(db, R"sql(
-                CREATE TABLE dataset_model (
-                    dataset_id INTEGER PRIMARY KEY REFERENCES dataset(id) ON DELETE CASCADE,
-                    source_attributes BLOB NOT NULL, record_count INTEGER NOT NULL
-                );
+                CREATE TABLE generation_inventory_path (path TEXT NOT NULL);
                 CREATE TABLE dataset_record (
-                    dataset_id INTEGER NOT NULL REFERENCES dataset_model(dataset_id) ON DELETE CASCADE,
+                    id INTEGER PRIMARY KEY, dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
                     ordinal INTEGER NOT NULL, record_kind INTEGER NOT NULL CHECK (record_kind IN (0, 1, 2)),
-                    source_id TEXT NOT NULL, source_type TEXT NOT NULL, type TEXT NOT NULL, conversion TEXT NOT NULL,
-                    feature_id INTEGER REFERENCES feature(id) ON DELETE CASCADE,
-                    geometry BLOB, payload BLOB NOT NULL,
-                    PRIMARY KEY (dataset_id, ordinal)
-                ) WITHOUT ROWID;
-                CREATE INDEX dataset_record_identity ON dataset_record (dataset_id, record_kind, source_id, source_type);
-                CREATE INDEX dataset_record_feature ON dataset_record (feature_id) WHERE feature_id IS NOT NULL;
+                    source_id NOT NULL, source_type NOT NULL, type NOT NULL, conversion NOT NULL, name TEXT,
+                    west REAL, south REAL, east REAL, north REAL, scale_minimum REAL NOT NULL, scale_maximum REAL NOT NULL,
+                    workspace INTEGER NOT NULL CHECK (workspace BETWEEN 0 AND 268435456),
+                    header_bytes INTEGER NOT NULL, owner INTEGER, payload BLOB, geometry BLOB,
+                    CHECK ((owner IS NULL) <> (payload IS NULL)), UNIQUE (dataset_id, ordinal)
+                );
+                CREATE INDEX dataset_record_identity ON dataset_record (dataset_id, record_kind, source_id);
+                CREATE INDEX feature_type ON dataset_record (type) WHERE name IS NOT NULL;
+                CREATE INDEX feature_source_type ON dataset_record (source_type) WHERE name IS NOT NULL;
                 CREATE TABLE dataset_link (
                     dataset_id INTEGER NOT NULL, record_ordinal INTEGER NOT NULL, ordinal INTEGER NOT NULL,
-                    target_kind INTEGER NOT NULL CHECK (target_kind IN (0, 1, 2)), target_layer TEXT NOT NULL,
-                    target_id TEXT NOT NULL, association TEXT NOT NULL, role TEXT NOT NULL,
+                    target_kind INTEGER NOT NULL CHECK (target_kind IN (0, 1, 2)), target_layer NOT NULL,
+                    target_id NOT NULL, association NOT NULL, role NOT NULL,
                     PRIMARY KEY (dataset_id, record_ordinal, ordinal),
                     FOREIGN KEY (dataset_id, record_ordinal) REFERENCES dataset_record(dataset_id, ordinal)
                         ON DELETE CASCADE
                 ) WITHOUT ROWID;
-                CREATE INDEX dataset_link_target ON dataset_link (dataset_id, target_kind, target_id, target_layer);
-                PRAGMA user_version = 2;
+                CREATE VIRTUAL TABLE feature_extent USING rtree(id, west, east, south, north);
+                CREATE VIRTUAL TABLE feature_text USING fts5(type, source_type, name, attributes, content='');
             )sql");
+            execute(db, ("PRAGMA application_id = " + std::to_string(applicationId)).c_str());
+            execute(db, ("PRAGMA user_version = " + std::to_string(schemaVersion)).c_str());
         }
-        if (readSchemaVersion(db) == 2) {
-            execute(db, R"sql(
-                CREATE TABLE dataset_generation (
-                    id INTEGER PRIMARY KEY, source TEXT NOT NULL, member TEXT NOT NULL, fingerprint TEXT NOT NULL,
-                    cell TEXT NOT NULL, standard TEXT NOT NULL, edition TEXT NOT NULL, update_number TEXT NOT NULL,
-                    producer TEXT NOT NULL, horizontal_crs TEXT NOT NULL, depth_units TEXT NOT NULL,
-                    elevation_units TEXT NOT NULL, depth_datum TEXT NOT NULL, elevation_datum TEXT NOT NULL,
-                    compilation_scale INTEGER NOT NULL, usage_band INTEGER NOT NULL, source_attributes TEXT NOT NULL,
-                    managed INTEGER NOT NULL DEFAULT 0, UNIQUE (source, member, fingerprint)
-                );
-                INSERT INTO dataset_generation SELECT d.*, 0 FROM dataset d;
-                DROP TABLE dataset;
-                ALTER TABLE dataset_generation RENAME TO dataset;
-                CREATE TABLE generation_inventory_path (path TEXT NOT NULL);
-                PRAGMA user_version = 3;
-            )sql");
-        }
-        if (readSchemaVersion(db) == 3) {
-            execute(db, R"sql(
-                CREATE TABLE feature_v4 (
-                    id INTEGER PRIMARY KEY, dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
-                    source_id TEXT NOT NULL, type TEXT NOT NULL, source_type TEXT NOT NULL, name TEXT NOT NULL,
-                    attributes TEXT NOT NULL, source_attributes TEXT NOT NULL, geometry BLOB,
-                    scale_minimum REAL NOT NULL, scale_maximum REAL NOT NULL,
-                    west REAL, south REAL, east REAL, north REAL
-                );
-                INSERT INTO feature_v4 SELECT * FROM feature;
-                DROP TABLE feature;
-                ALTER TABLE feature_v4 RENAME TO feature;
-                CREATE INDEX feature_type ON feature (type);
-                CREATE INDEX feature_source_type ON feature (source_type);
-                CREATE INDEX feature_source_id ON feature (dataset_id, source_id);
-                PRAGMA user_version = 4;
-            )sql");
-            const Statement check(db, "PRAGMA foreign_key_check");
-            if (check.row()) throw std::runtime_error("Invalid chart feature references during schema migration");
-        }
+        if (!owned() || version() != schemaVersion) throw std::runtime_error("Unrecognized chart feature database or schema version");
         transaction.commit();
     }
-    execute(db, "PRAGMA foreign_keys = ON");
     execute(db, "PRAGMA journal_mode = WAL");
     execute(db, "PRAGMA synchronous = FULL");
-    return schemaVersion;
 }
 
 void setDatasetView(sqlite3* db, bool attached) {
@@ -403,8 +421,15 @@ std::string attributesJson(const std::vector<FeatureAttribute>& attributes) {
 using feature_model_codec::Bytes;
 using feature_model_codec::ModelReader;
 using feature_model_codec::ModelWriter;
-using feature_model_codec::decode;
-using feature_model_codec::invalidModel;
+using feature_model_codec::Extensions;
+using feature_model_codec::fieldWorkspace;
+
+void decodeFields(ChartFeature& feature, View bytes, View extensions, sqlite3_int64 workspace) {
+    if (workspace < 0 || static_cast<std::uint64_t>(workspace) > feature_model_codec::maxDecodedBytes) invalidModel();
+    ModelReader reader(bytes, extensions, static_cast<std::size_t>(workspace));
+    feature_model_codec::readFields(reader, feature);
+    reader.finish();
+}
 
 RecordKind recordKind(sqlite3_int64 value) {
     if (value < 0 || value > static_cast<sqlite3_int64>(RecordKind::spatial)) invalidModel();
@@ -440,14 +465,18 @@ std::optional<FeatureQueryExtent> extentOf(const ChartFeature& feature) {
 }
 
 FeatureSearchResult summary(const Statement& result) {
-    return {result.text(0), result.text(1), result.text(2), result.text(3), result.text(4), result.text(5),
-            result.text(6), result.null(7) ? std::nullopt : std::optional{FeatureQueryExtent{
-                result.real(7), result.real(8), result.real(9), result.real(10)}}, result.text(11)};
+    FeatureSearchResult item{result.text(0), result.text(1), result.text(2), result.text(3), result.symbol(4),
+        result.symbol(5), result.text(6), {}, result.text(11)};
+    if (!result.null(7)) {
+        FeatureQueryExtent extent{result.exact(7), result.exact(8), result.exact(9), result.exact(10)};
+        if (validExtent(extent) && extent.west <= extent.east) item.extent = extent;
+    }
+    return item;
 }
 
 constexpr std::string_view summaries = "d.source, d.member, d.cell, f.source_id, f.type, f.source_type, f.name, "
                                        "f.west, f.south, f.east, f.north, d.fingerprint";
-constexpr std::string_view features = " FROM feature f JOIN dataset d ON d.id = f.dataset_id ";
+constexpr std::string_view features = " FROM dataset_record f JOIN dataset d ON d.id = f.dataset_id ";
 
 std::string phrase(std::string_view text) {
     std::string result{"\""};
@@ -467,7 +496,7 @@ std::string matching(const FeatureSearch& query, std::string_view additionalJoin
     result += additionalJoin;
     if (query.extent) result += " JOIN feature_extent e ON e.id = f.id";
     if (!query.text.empty()) result += " JOIN feature_text t ON t.rowid = f.id";
-    result += " WHERE 1";
+    result += " WHERE f.name IS NOT NULL";
     if (query.extent) {
         result += " AND e.north >= ?1 AND e.south <= ?2";
         result += query.extent->west <= query.extent->east
@@ -488,31 +517,63 @@ void bindQuery(const Statement& rows, const FeatureSearch& query) {
         rows.bind(3, query.extent->west);
         rows.bind(4, query.extent->east);
     }
-    if (!query.type.empty()) rows.bind(5, query.type);
+    if (!query.type.empty()) rows.bindSymbol(5, query.type);
     if (!query.text.empty()) rows.bind(6, phrase(query.text));
-}
-
-void removeDatasets(sqlite3* db, std::string_view condition, std::string_view source, std::string_view second) {
-    const auto selected = "SELECT id FROM dataset WHERE source = ?1 AND " + std::string(condition);
-    const auto rows = "SELECT id FROM feature WHERE dataset_id IN (" + selected + ')';
-    for (const auto& sql : {"DELETE FROM feature_extent WHERE id IN (" + rows + ')',
-                            "DELETE FROM feature_text WHERE rowid IN (" + rows + ')',
-                            "DELETE FROM dataset WHERE id IN (" + selected + ')'}) {
-        const Statement remove(db, sql);
-        remove.bind(1, source);
-        remove.bind(2, second);
-        remove.run();
-    }
 }
 
 void checkStop(std::stop_token stop) {
     if (stop.stop_requested()) throw std::runtime_error("Chart feature operation canceled");
 }
 
+std::string indexText(const ChartFeature& record) {
+    auto text = attributesJson(record.attributes);
+    text += ' ';
+    text += attributesJson(record.sourceAttributes);
+    return text;
+}
+
+// Both insertion and deletion use the identical JSON projection and the
+// original column boundaries. FTS5 requires all indexed tokens for 'delete'.
+// Never copy geometry or traverse associations during generation retirement.
+void removeDatasets(sqlite3* db, const std::string& selected, std::initializer_list<std::string_view> keys,
+                    std::stop_token stop = {}) {
+    const auto bind = [&](const Statement& statement) {
+        int i = 0;
+        for (auto key : keys) statement.bind(++i, key);
+    };
+    const Statement rows(db, R"sql(
+        SELECT f.id, f.type, f.source_type, f.name, coalesce(f.payload,p.payload), d.extensions, f.workspace
+        FROM dataset_record f JOIN dataset d ON d.id=f.dataset_id
+        LEFT JOIN dataset_record p ON p.id=f.owner AND p.dataset_id=f.dataset_id AND p.ordinal=f.ordinal-1
+        WHERE f.name IS NOT NULL AND f.dataset_id IN ()sql" + selected + ") ORDER BY f.id");
+    bind(rows);
+    const Statement erase(db, "INSERT INTO feature_text(feature_text,rowid,type,source_type,name,attributes) "
+                              "VALUES ('delete', ?1, ?2, ?3, ?4, ?5)");
+    FeatureVocabulary vocabulary;
+    while (rows.row()) {
+        checkStop(stop);
+        ChartFeature record;
+        decodeFields(record, rows.bytes(4), rows.bytes(5), rows.integer(6));
+        erase.bind(1, rows.integer(0));
+        erase.bind(2, rows.symbol(1));
+        erase.bind(3, rows.symbol(2));
+        erase.bind(4, rows.text(3));
+        erase.bind(5, indexText(record));
+        erase.run();
+    }
+    for (const auto& sql : {"DELETE FROM feature_extent WHERE id IN (SELECT id FROM dataset_record "
+                            "WHERE name IS NOT NULL AND dataset_id IN (" + selected + "))",
+                            "DELETE FROM dataset WHERE id IN (" + selected + ')'}) {
+        const Statement remove(db, sql);
+        bind(remove);
+        remove.run();
+    }
+}
+
 bool completeGeneration(sqlite3* db, std::string_view source, std::string_view member,
                         std::string_view fingerprint, bool managedOnly = false) {
     const auto query = std::string(R"sql(
-        SELECT 1 FROM dataset d JOIN dataset_model m ON m.dataset_id = d.id
+        SELECT 1 FROM dataset d
         WHERE d.source = ?1 AND d.member = ?2 AND d.fingerprint = ?3
     )sql") + (managedOnly ? " AND d.managed <> 0" : "");
     const Statement existing(db, query);
@@ -536,15 +597,14 @@ FeatureQueryExtent searchExtent(double lon, double lat, double metres) {
 // Holding this row open keeps record and link reads in one SQLite snapshot.
 class DatasetSnapshot {
 public:
-    DatasetSnapshot(sqlite3* db, bool supportsModel, std::string_view source, std::string_view member,
+    DatasetSnapshot(sqlite3* db, std::string_view source, std::string_view member,
                     std::optional<std::string_view> fingerprint = {})
         : row_(db, std::string(R"sql(
              SELECT d.id, d.fingerprint, d.standard, d.cell, d.edition, d.update_number, d.producer,
                  d.horizontal_crs, d.depth_units, d.elevation_units, d.depth_datum, d.elevation_datum,
                  d.compilation_scale, d.usage_band,
-        )sql") + (supportsModel ? "m.record_count, m.source_attributes, length(m.source_attributes) FROM dataset d "
-                                    "LEFT JOIN dataset_model m ON m.dataset_id = d.id"
-                                  : "NULL, NULL, NULL FROM dataset d") +
+                 d.record_count, d.source_attributes, d.attribute_workspace, d.extensions FROM dataset d
+        )sql") +
              (fingerprint ? "" : " JOIN visible_dataset v ON v.id = d.id") +
              " WHERE d.source = ?1 AND d.member = ?2 AND (?3 IS NULL OR d.fingerprint = ?3)"),
           source_(source), member_(member) {
@@ -562,16 +622,21 @@ public:
         if (count < 0 || static_cast<std::uint64_t>(count) > std::numeric_limits<std::size_t>::max()) invalidModel();
         return static_cast<std::size_t>(count);
     }
-    std::size_t sourceAttributeBytes() const { return static_cast<std::size_t>(row_.integer(16)); }
+    View extensions() const { return row_.bytes(17); }
+    std::size_t sourceAttributeBytes() const {
+        const auto bytes = row_.integer(16);
+        if (bytes < 0 || static_cast<std::uint64_t>(bytes) > feature_model_codec::maxDecodedBytes) invalidModel();
+        return static_cast<std::size_t>(bytes);
+    }
     DatasetMetadata metadata(bool includeSourceAttributes = true) const {
-        const auto standard = row_.text(2);
+        const auto standard = row_.symbol(2);
         if (standard != "S-57" && standard != "S-101") invalidModel();
         DatasetMetadata metadata{standard == "S-101" ? EncStandard::s101 : EncStandard::s57,
-            row_.text(3), row_.text(4), row_.text(5), row_.text(6), row_.text(7), row_.text(8), row_.text(9),
-            row_.text(10), row_.text(11), asUnsigned(12), asUnsigned(13), {}};
+            row_.text(3), row_.text(4), row_.text(5), row_.text(6), row_.symbol(7), row_.symbol(8), row_.symbol(9),
+            row_.symbol(10), row_.symbol(11), asUnsigned(12), asUnsigned(13), {}};
         if (includeSourceAttributes && !row_.null(15)) {
-            const auto payload = row_.blob(15);
-            ModelReader reader(payload);
+            ModelReader reader(row_.bytes(15), extensions(), sourceAttributeBytes());
+            if (reader.byte() != feature_model_codec::modelVersion) invalidModel();
             metadata.sourceAttributes = reader.attributes();
             reader.finish();
         }
@@ -596,24 +661,30 @@ private:
 
 constexpr std::string_view recordSelect = R"sql(
     SELECT r.ordinal, r.record_kind, r.source_id, r.source_type, r.type, r.conversion,
-        r.payload, coalesce(f.geometry, r.geometry)
-    FROM dataset_record r LEFT JOIN feature f ON f.id = r.feature_id WHERE r.dataset_id = ?1
+        coalesce(r.payload,p.payload), r.geometry, r.west, r.south, r.east, r.north,
+        r.scale_minimum, r.scale_maximum, r.workspace
+    FROM dataset_record r LEFT JOIN dataset_record p
+        ON p.id=r.owner AND p.dataset_id=r.dataset_id AND p.ordinal=r.ordinal-1
+    WHERE r.dataset_id = ?1
 )sql";
 
-ChartFeature readRecord(const Statement& row) {
+ChartFeature readRecord(const Statement& row, View extensions, bool attributes = true) {
     ChartFeature record;
     record.kind = recordKind(row.integer(1));
-    record.sourceId = row.text(2);
-    record.sourceType = row.text(3);
-    record.type = row.text(4);
-    record.conversion = row.text(5);
-    if (!row.null(6)) decode(record, row.blob(6));
+    record.sourceId = row.identifier(2);
+    record.sourceType = row.symbol(3);
+    record.type = row.symbol(4);
+    record.conversion = row.symbol(5);
+    if (attributes) decodeFields(record, row.bytes(6), extensions, row.integer(14));
     record.geometry = row.blob(7);
+    if (!row.null(8)) record.bounds = FeatureBounds{row.exact(8), row.exact(9), row.exact(10), row.exact(11)};
+    record.scaleMinimum = row.exact(12);
+    record.scaleMaximum = row.exact(13);
     return record;
 }
 
 FeatureLink readLink(const Statement& row) {
-    return {recordKind(row.integer(2)), row.text(3), row.text(4), row.text(5), row.text(6)};
+    return {recordKind(row.integer(2)), row.symbol(3), row.identifier(4), row.symbol(5), row.symbol(6)};
 }
 
 constexpr std::string_view linksSelect = R"sql(
@@ -648,7 +719,7 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
     const auto bind = [&](const Statement& statement) {
         statement.bind(1, snapshot.id());
         if (kind) statement.bind(2, static_cast<sqlite3_int64>(*kind));
-        for (int i = 0; i < static_cast<int>(sourceTypes.size()); ++i) statement.bind(firstType + i, sourceTypes[i]);
+        for (int i = 0; i < static_cast<int>(sourceTypes.size()); ++i) statement.bindSymbol(firstType + i, sourceTypes[i]);
     };
     std::size_t expected = count;
     if (!filter.empty()) {
@@ -684,7 +755,7 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
         if (visited >= expected || recordOrdinal <= previousOrdinal ||
             static_cast<std::uint64_t>(recordOrdinal) >= count ||
             (filter.empty() && recordOrdinal != static_cast<sqlite3_int64>(visited))) invalidModel();
-        auto record = readRecord(records);
+        auto record = readRecord(records, snapshot.extensions());
         while (hasLink && links->integer(0) == recordOrdinal) {
             checkReplayStop();
             if (links->integer(1) != static_cast<sqlite3_int64>(record.links.size())) invalidModel();
@@ -718,8 +789,8 @@ struct RecordLocator {
 
 class RecordLookup {
 public:
-    RecordLookup(sqlite3* db, sqlite3_int64 datasetId)
-        : datasetId_(datasetId), key_(db, R"sql(
+    RecordLookup(sqlite3* db, const DatasetSnapshot& snapshot)
+        : extensions_(snapshot.extensions()), datasetId_(snapshot.id()), key_(db, R"sql(
             SELECT ordinal, source_type FROM dataset_record
             WHERE dataset_id = ?1 AND record_kind = ?2 AND source_id = ?3 AND (?4 IS NULL OR source_type = ?4)
             LIMIT 2
@@ -729,11 +800,11 @@ public:
     RecordLocator locate(RecordKind kind, std::string_view id, std::string_view type) const {
         key_.bind(1, datasetId_);
         key_.bind(2, static_cast<sqlite3_int64>(kind));
-        key_.bind(3, id);
-        if (!type.empty()) key_.bind(4, type);
+        key_.bindId(3, kind, id);
+        if (!type.empty()) key_.bindSymbol(4, type);
         RecordLocator result;
         if (key_.row()) {
-            result = {LinkResolution::resolved, key_.integer(0), key_.text(1)};
+            result = {LinkResolution::resolved, key_.integer(0), key_.symbol(1)};
             if (key_.row()) result = {LinkResolution::ambiguous, 0, {}};
         }
         key_.reset();
@@ -772,13 +843,14 @@ public:
         record_.bind(2, ordinal);
         if (!record_.row()) invalidModel();
         FeatureVocabulary vocabulary;
-        auto result = readRecord(record_);
+        auto result = readRecord(record_, extensions_);
         record_.reset();
         if (includeLinks) result.links = links(ordinal);
         return result;
     }
 
 private:
+    View extensions_;
     sqlite3_int64 datasetId_;
     Statement key_;
     Statement record_;
@@ -883,7 +955,6 @@ struct FeatureStore::Impl {
     ResourceReservation pageCache, inventoryCache;
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database{nullptr, sqlite3_close};
     mutable std::mutex mutex;
-    mutable int version{};
     std::filesystem::path inventoryPath;
     bool attached{};
 
@@ -910,11 +981,11 @@ struct FeatureStore::Impl {
         if (!database) throw std::runtime_error("Could not allocate chart feature database");
         if (opened != SQLITE_OK) databaseError(handle, "Open chart feature database " + path.string());
         sqlite3_busy_timeout(handle, 2000);
-        version = initialize(handle, mode);
+        initialize(handle, mode);
         execute(handle, ("PRAGMA cache_size = -" + std::to_string(options.pageCacheKiB)).c_str());
         execute(handle, "PRAGMA temp_store = FILE");
         if (exactVersionsOnly) return;
-        if (version >= 3) {
+        {
             const Statement path(handle, "SELECT path FROM generation_inventory_path");
             if (path.row()) inventoryPath = path.text(0);
         }
@@ -947,8 +1018,6 @@ struct FeatureStore::Impl {
         auto* db = database.get();
         ActiveRead read(db, attached, stop);
         if (attached || stop.stop_requested()) return read;
-        if (version < 3) version = readSchemaVersion(db);
-        if (version < 3) return read;
         {
             const Statement path(db, "SELECT path FROM generation_inventory_path");
             if (!path.row()) return read;
@@ -959,12 +1028,6 @@ struct FeatureStore::Impl {
         return ActiveRead(db, true, stop);
     }
 
-    // Called with mutex held. A read-only v1 connection can outlive migration
-    // and should see new models after the writing connection commits.
-    bool supportsModel() const {
-        if (version == 1) version = readSchemaVersion(database.get());
-        return version >= 2;
-    }
 };
 
 FeatureStore::FeatureStore(const std::filesystem::path& database, Mode mode)
@@ -977,13 +1040,12 @@ FeatureStore::~FeatureStore() = default;
 
 bool FeatureStore::contains(std::string_view source, std::string_view member, std::string_view fingerprint) const {
     const std::lock_guard lock(impl_->mutex);
-    return impl_->supportsModel() && completeGeneration(impl_->database.get(), source, member, fingerprint);
+    return completeGeneration(impl_->database.get(), source, member, fingerprint);
 }
 
 bool FeatureStore::containsManaged(const DatasetVersionRef& version) const {
     const std::lock_guard lock(impl_->mutex);
-    return impl_->version >= 3 &&
-        completeGeneration(impl_->database.get(), version.source, version.member, version.fingerprint, true);
+    return completeGeneration(impl_->database.get(), version.source, version.member, version.fingerprint, true);
 }
 
 void FeatureStore::replace(std::string_view source, std::string_view member, std::string_view fingerprint,
@@ -1039,7 +1101,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     execute(db, "UPDATE main.dataset SET managed=managed WHERE 0");
     if (completeGeneration(db, source, member, fingerprint)) {
         if (managed) {
-            // Adopt exact legacy rows without hiding previously visible data
+            // Adopt standalone rows without hiding previously visible data
             // while the first inventory head is being prepared.
             const Statement adopt(db, "UPDATE dataset SET managed=2 WHERE managed=0 AND "
                                       "source=?1 AND member=?2 AND fingerprint=?3");
@@ -1054,108 +1116,54 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     }
     if (!managed) {
         if (impl_->attached) throw std::logic_error("Direct replacement is unavailable for a generation-managed index");
-        removeDatasets(db, "member = ?2 AND managed=0", source, member);
-    } else {
-        const Statement incomplete(db, "DELETE FROM feature_extent WHERE id IN (SELECT f.id FROM feature f "
-            "JOIN dataset d ON d.id=f.dataset_id WHERE d.source=?1 AND d.member=?2 AND d.fingerprint=?3)");
-        const Statement incompleteText(db, "DELETE FROM feature_text WHERE rowid IN (SELECT f.id FROM feature f "
-            "JOIN dataset d ON d.id=f.dataset_id WHERE d.source=?1 AND d.member=?2 AND d.fingerprint=?3)");
-        const Statement incompleteDataset(db, "DELETE FROM dataset WHERE source=?1 AND member=?2 AND fingerprint=?3");
-        for (const auto* remove : {&incomplete, &incompleteText, &incompleteDataset}) {
-            remove->bind(1, source);
-            remove->bind(2, member);
-            remove->bind(3, fingerprint);
-            remove->run();
-        }
+        removeDatasets(db, "SELECT id FROM dataset WHERE source=?1 AND member=?2 AND managed=0", {source, member}, stop);
     }
     const Statement insertDataset(db, R"sql(
         INSERT INTO dataset (source, member, fingerprint, cell, standard, edition, update_number, producer,
             horizontal_crs, depth_units, elevation_units, depth_datum, elevation_datum, compilation_scale,
-            usage_band, source_attributes, managed)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+            usage_band, source_attributes, managed, attribute_workspace)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
     )sql");
     const auto& meta = records.metadata;
     insertDataset.bind(1, source);
     insertDataset.bind(2, member);
     insertDataset.bind(3, fingerprint);
     insertDataset.bind(4, meta.cell);
-    insertDataset.bind(5, meta.standard == EncStandard::s101 ? "S-101" : "S-57");
+    insertDataset.bindSymbol(5, meta.standard == EncStandard::s101 ? "S-101" : "S-57");
     insertDataset.bind(6, meta.edition);
     insertDataset.bind(7, meta.update);
     insertDataset.bind(8, meta.producer);
-    insertDataset.bind(9, meta.horizontalCrs);
-    insertDataset.bind(10, meta.depthUnits);
-    insertDataset.bind(11, meta.elevationUnits);
-    insertDataset.bind(12, meta.depthDatum);
-    insertDataset.bind(13, meta.elevationDatum);
+    insertDataset.bindSymbol(9, meta.horizontalCrs);
+    insertDataset.bindSymbol(10, meta.depthUnits);
+    insertDataset.bindSymbol(11, meta.elevationUnits);
+    insertDataset.bindSymbol(12, meta.depthDatum);
+    insertDataset.bindSymbol(13, meta.elevationDatum);
     insertDataset.bind(14, static_cast<sqlite3_int64>(meta.compilationScale));
     insertDataset.bind(15, static_cast<sqlite3_int64>(meta.usageBand));
-    insertDataset.bind(16, attributesJson(meta.sourceAttributes));
+    Extensions extensions;
+    ModelWriter metadata(&extensions);
+    metadata.byte(feature_model_codec::modelVersion);
+    metadata.attributes(meta.sourceAttributes);
+    insertDataset.bind(16, metadata.data());
+    insertDataset.bind(18, static_cast<sqlite3_int64>(fieldWorkspace(meta.sourceAttributes)));
     insertDataset.bind(17, static_cast<sqlite3_int64>(managed));
     insertDataset.run();
     const auto datasetId = sqlite3_last_insert_rowid(db);
-    ModelWriter metadata;
-    metadata.attributes(meta.sourceAttributes);
-    const Statement insertModel(db, "INSERT INTO dataset_model VALUES (?1, ?2, 0)");
-    insertModel.bind(1, datasetId);
-    insertModel.bind(2, std::move(metadata).take());
-    insertModel.run();
     const Statement insertRecord(db, R"sql(
         INSERT INTO dataset_record (dataset_id, ordinal, record_kind, source_id, source_type, type, conversion,
-            feature_id, geometry, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            name, west, south, east, north, scale_minimum, scale_maximum, workspace, header_bytes, owner, payload, geometry)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
     )sql");
     const Statement insertLink(db, R"sql(
         INSERT INTO dataset_link (dataset_id, record_ordinal, ordinal, target_kind, target_layer, target_id,
             association, role) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
     )sql");
-    const Statement insertFeature(db, R"sql(
-        INSERT INTO feature (dataset_id, source_id, type, source_type, name, attributes, source_attributes,
-            geometry, scale_minimum, scale_maximum, west, south, east, north)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-    )sql");
     const Statement insertExtent(db, "INSERT INTO feature_extent VALUES (?1, ?2, ?3, ?4, ?5)");
     const Statement insertText(db, "INSERT INTO feature_text(rowid, type, source_type, name, attributes) "
                                    "VALUES (?1, ?2, ?3, ?4, ?5)");
-    ModelWriter recordPayload;
-    const auto indexFeature = [&](const ChartFeature& feature) {
-        const auto name = nameOf(feature);
-        const auto attributes = attributesJson(feature.attributes);
-        const auto sourceAttributes = attributesJson(feature.sourceAttributes);
-        const auto extent = extentOf(feature);
-        insertFeature.bind(1, datasetId);
-        insertFeature.bind(2, feature.sourceId);
-        insertFeature.bind(3, feature.type);
-        insertFeature.bind(4, feature.sourceType);
-        insertFeature.bind(5, name);
-        insertFeature.bind(6, attributes);
-        insertFeature.bind(7, sourceAttributes);
-        insertFeature.bind(8, feature.geometry);
-        insertFeature.bind(9, std::isfinite(feature.scaleMinimum) ? feature.scaleMinimum : 0.);
-        insertFeature.bind(10, std::isfinite(feature.scaleMaximum) ? feature.scaleMaximum : 0.);
-        if (extent) {
-            insertFeature.bind(11, extent->west);
-            insertFeature.bind(12, extent->south);
-            insertFeature.bind(13, extent->east);
-            insertFeature.bind(14, extent->north);
-        }
-        insertFeature.run();
-        const auto id = sqlite3_last_insert_rowid(db);
-        if (extent) {
-            insertExtent.bind(1, id);
-            insertExtent.bind(2, extent->west);
-            insertExtent.bind(3, extent->east);
-            insertExtent.bind(4, extent->south);
-            insertExtent.bind(5, extent->north);
-            insertExtent.run();
-        }
-        insertText.bind(1, id);
-        insertText.bind(2, feature.type);
-        insertText.bind(3, feature.sourceType);
-        insertText.bind(4, name);
-        insertText.bind(5, attributes + ' ' + sourceAttributes);
-        insertText.run();
-        return id;
-    };
+    ModelWriter recordPayload(&extensions);
+    Bytes previous;
+    sqlite3_int64 parentId = 0;
     sqlite3_int64 ordinal = 0;
     records.replay([&](const ChartFeature& record) {
         checkStop(stop);
@@ -1163,23 +1171,57 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         insertRecord.bind(1, datasetId);
         insertRecord.bind(2, ordinal);
         insertRecord.bind(3, static_cast<sqlite3_int64>(record.kind));
-        insertRecord.bind(4, record.sourceId);
-        insertRecord.bind(5, record.sourceType);
-        insertRecord.bind(6, record.type);
-        insertRecord.bind(7, record.conversion);
-        // A clipped polygon's real edge is retained for portrayal replay.
-        // Index the parent facility only once, and keep actual coasts searchable.
-        const bool portrayalEdge = record.sourceType == "osea:boundary" && record.type != "Coastline";
-        if (record.kind == RecordKind::feature && !portrayalEdge) {
-            // The searchable row already holds the exact WKB, including Z.
-            insertRecord.bind(8, indexFeature(record));
-        } else {
-            insertRecord.bind(9, record.geometry);
+        insertRecord.bindId(4, record.kind, record.sourceId);
+        insertRecord.bindSymbol(5, record.sourceType);
+        insertRecord.bindSymbol(6, record.type);
+        insertRecord.bindSymbol(7, record.conversion);
+
+        const bool edge = record.sourceType == "osea:boundary";
+        const bool searchable = record.kind == RecordKind::feature && (!edge || record.type == "Coastline");
+        const auto name = searchable ? nameOf(record) : std::string{};
+        if (searchable) insertRecord.bind(8, name);
+        if (record.bounds) {
+            insertRecord.bindExact(9, record.bounds->minX);
+            insertRecord.bindExact(10, record.bounds->minY);
+            insertRecord.bindExact(11, record.bounds->maxX);
+            insertRecord.bindExact(12, record.bounds->maxY);
         }
+        insertRecord.bindExact(13, record.scaleMinimum);
+        insertRecord.bindExact(14, record.scaleMaximum);
+        const auto workspace = fieldWorkspace(record.sourceAttributes) + fieldWorkspace(record.attributes);
+        insertRecord.bind(15, static_cast<sqlite3_int64>(workspace));
+        insertRecord.bind(16, static_cast<sqlite3_int64>(record.sourceId.size() + record.sourceType.text().size() +
+            record.type.text().size() + std::string_view(record.conversion).size()));
         recordPayload.clear();
-        feature_model_codec::writeFeatureModel(recordPayload, record);
-        insertRecord.bind(10, recordPayload.data());
+        feature_model_codec::writeFields(recordPayload, record);
+        // Only a direct, immediately preceding, self-contained OSea row
+        // can own a boundary's fields. Keep geometry and bounds independent.
+        if (edge && parentId && previous == recordPayload.data()) insertRecord.bind(17, parentId);
+        else insertRecord.bind(18, recordPayload.data());
+        insertRecord.bind(19, record.geometry);
         insertRecord.run();
+        const auto id = sqlite3_last_insert_rowid(db);
+        parentId = 0;
+        if (!edge && record.sourceType.starts_with("osea:") && recordPayload.data().size() <= 64 * 1024) {
+            previous = recordPayload.data();
+            parentId = id;
+        }
+        if (searchable) {
+            if (const auto extent = extentOf(record)) {
+                insertExtent.bind(1, id);
+                insertExtent.bind(2, extent->west);
+                insertExtent.bind(3, extent->east);
+                insertExtent.bind(4, extent->south);
+                insertExtent.bind(5, extent->north);
+                insertExtent.run();
+            }
+            insertText.bind(1, id);
+            insertText.bind(2, record.type);
+            insertText.bind(3, record.sourceType);
+            insertText.bind(4, name);
+            insertText.bind(5, indexText(record));
+            insertText.run();
+        }
         for (std::size_t linkOrdinal = 0; linkOrdinal < record.links.size(); ++linkOrdinal) {
             checkStop(stop);
             const auto& link = record.links[linkOrdinal];
@@ -1187,18 +1229,19 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
             insertLink.bind(2, ordinal);
             insertLink.bind(3, static_cast<sqlite3_int64>(linkOrdinal));
             insertLink.bind(4, static_cast<sqlite3_int64>(link.kind));
-            insertLink.bind(5, link.targetLayer);
-            insertLink.bind(6, link.targetId);
-            insertLink.bind(7, link.association);
-            insertLink.bind(8, link.role);
+            insertLink.bindSymbol(5, link.targetLayer);
+            insertLink.bindId(6, link.kind, link.targetId);
+            insertLink.bindSymbol(7, link.association);
+            insertLink.bindSymbol(8, link.role);
             insertLink.run();
         }
         ++ordinal;
     });
     checkStop(stop);
-    const Statement count(db, "UPDATE dataset_model SET record_count=?2 WHERE dataset_id=?1");
+    const Statement count(db, "UPDATE dataset SET record_count=?2, extensions=?3 WHERE id=?1");
     count.bind(1, datasetId);
     count.bind(2, ordinal);
+    count.bind(3, extensions.data());
     count.run();
     transaction.commit();
     return StageResult::written;
@@ -1208,7 +1251,7 @@ void FeatureStore::removeOlderMembers(std::string_view source, std::string_view 
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
     Transaction transaction(db, false);
-    removeDatasets(db, "fingerprint <> ?2 AND managed=0", source, fingerprint);
+    removeDatasets(db, "SELECT id FROM dataset WHERE source=?1 AND fingerprint<>?2 AND managed=0", {source, fingerprint});
     transaction.commit();
 }
 
@@ -1223,7 +1266,7 @@ bool FeatureStore::collectRetired(std::string_view fingerprint) {
     )sql");
     keep.bind(1, fingerprint);
     if (keep.row()) return false;
-    // An adopted legacy dataset remains a usable fallback until its first
+    // An adopted standalone dataset remains a usable fallback until its first
     // managed successor becomes active, even if that preparation is abandoned.
     const std::string selected = R"sql(
         SELECT d.id FROM dataset d WHERE d.fingerprint=?1 AND (d.managed=1 OR (d.managed=2 AND (EXISTS (
@@ -1233,14 +1276,7 @@ bool FeatureStore::collectRetired(std::string_view fingerprint) {
             SELECT 1 FROM generation_inventory.catalogue c WHERE c.collection='local-archive:' || d.source
         )))))
     )sql";
-    const std::string records = "SELECT id FROM feature WHERE dataset_id IN (" + selected + ')';
-    for (const auto& sql : {"DELETE FROM feature_extent WHERE id IN (" + records + ')',
-                           "DELETE FROM feature_text WHERE rowid IN (" + records + ')',
-                           "DELETE FROM dataset WHERE id IN (" + selected + ')'}) {
-        const Statement remove(db, sql);
-        remove.bind(1, fingerprint);
-        remove.run();
-    }
+    removeDatasets(db, selected, {fingerprint});
     const Statement remaining(db, "SELECT 1 FROM dataset WHERE managed<>0 AND fingerprint=?1 LIMIT 1");
     remaining.bind(1, fingerprint);
     const bool collected = !remaining.row();
@@ -1267,13 +1303,19 @@ std::optional<StoredFeature> FeatureStore::feature(std::string_view source, std:
     const std::lock_guard lock(impl_->mutex);
     const auto active = impl_->beginVisibleRead();
     const Statement row(impl_->database.get(), "SELECT " + std::string(summaries) +
-        ", f.attributes, f.source_attributes, f.geometry, f.scale_minimum, f.scale_maximum" + std::string(features) +
-        " JOIN visible_dataset v ON v.id=d.id WHERE d.source = ?1 AND d.member = ?2 AND f.source_id = ?3 LIMIT 2");
+        ", coalesce(f.payload,p.payload), d.extensions, f.geometry, f.scale_minimum, f.scale_maximum, f.workspace" +
+        std::string(features) +
+        " LEFT JOIN dataset_record p ON p.id=f.owner AND p.dataset_id=f.dataset_id AND p.ordinal=f.ordinal-1"
+        " JOIN visible_dataset v ON v.id=d.id WHERE d.source=?1 AND d.member=?2 AND f.source_id=?3"
+        " AND f.record_kind=0 AND f.name IS NOT NULL LIMIT 2");
     row.bind(1, source);
     row.bind(2, member);
     row.bind(3, sourceId);
     if (!row.row()) return std::nullopt;
-    StoredFeature result{summary(row), row.text(12), row.text(13), row.blob(14), row.real(15), row.real(16)};
+    ChartFeature model;
+    decodeFields(model, row.bytes(12), row.bytes(13), row.integer(17));
+    StoredFeature result{summary(row), attributesJson(model.attributes), attributesJson(model.sourceAttributes),
+                         row.blob(14), row.exact(15), row.exact(16)};
     if (row.row()) return std::nullopt;
     return result;
 }
@@ -1282,20 +1324,20 @@ std::optional<ChartDataset> FeatureStore::dataset(std::string_view source, std::
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
     const auto active = impl_->beginVisibleRead();
-    return loadDataset(db, DatasetSnapshot(db, impl_->supportsModel(), source, member));
+    return loadDataset(db, DatasetSnapshot(db, source, member));
 }
 
 std::optional<StoredDatasetMetadata> FeatureStore::metadata(std::string_view source, std::string_view member) const {
     const std::lock_guard lock(impl_->mutex);
     const auto active = impl_->beginVisibleRead();
-    const DatasetSnapshot snapshot(impl_->database.get(), impl_->supportsModel(), source, member);
+    const DatasetSnapshot snapshot(impl_->database.get(), source, member);
     if (!snapshot.available()) return std::nullopt;
     return snapshot.summary();
 }
 
 std::optional<StoredDatasetMetadata> FeatureStore::metadata(const DatasetVersionRef& version) const {
     const std::lock_guard lock(impl_->mutex);
-    const DatasetSnapshot snapshot(impl_->database.get(), impl_->supportsModel(), version.source, version.member,
+    const DatasetSnapshot snapshot(impl_->database.get(), version.source, version.member,
                                    version.fingerprint);
     if (!snapshot.available()) return std::nullopt;
     return snapshot.summary();
@@ -1304,7 +1346,7 @@ std::optional<StoredDatasetMetadata> FeatureStore::metadata(const DatasetVersion
 std::optional<ChartDataset> FeatureStore::dataset(const DatasetVersionRef& version) const {
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    return loadDataset(db, DatasetSnapshot(db, impl_->supportsModel(), version.source, version.member,
+    return loadDataset(db, DatasetSnapshot(db, version.source, version.member,
                                            version.fingerprint));
 }
 
@@ -1313,7 +1355,7 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
     const auto* filename = sqlite3_db_filename(db, "main");
     if (!filename || !*filename) throw std::logic_error("Record replay requires a file-backed feature store");
@@ -1329,7 +1371,7 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
         // may stage another generation in the source store during replay.
         const Impl reader(path, Mode::readOnly, options, true);
         const auto db = reader.database.get();
-        const DatasetSnapshot snapshot(db, reader.supportsModel(), version.source, version.member, version.fingerprint);
+        const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
         const auto count = snapshot.recordCount();
         if (!count) throw std::runtime_error("Chart feature records were retired before replay");
         replayRecords(db, snapshot, *count, consume, stop, kind, sourceTypes, associations, replayStop);
@@ -1348,9 +1390,9 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
 std::optional<ChartFeature> FeatureStore::record(const DatasetVersionRef& version, const ChartRecordKey& key) const {
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
-    const RecordLookup lookup(db, snapshot.id());
+    const RecordLookup lookup(db, snapshot);
     const auto found = lookup.locate(key.kind, key.sourceId, key.sourceType);
     if (found.resolution != LinkResolution::resolved) return std::nullopt;
     return lookup.record(found.ordinal);
@@ -1361,16 +1403,14 @@ std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
-    const RecordLookup lookup(db, snapshot.id());
+    const RecordLookup lookup(db, snapshot);
     const auto found = lookup.locate(key.kind, key.sourceId, key.sourceType);
     if (found.resolution != LinkResolution::resolved) return std::nullopt;
     const Statement size(db, R"sql(
-        SELECT length(r.payload), coalesce(length(f.geometry), length(r.geometry), 0),
-            length(CAST(r.source_id AS BLOB)) + length(CAST(r.source_type AS BLOB)) +
-            length(CAST(r.type AS BLOB)) + length(CAST(r.conversion AS BLOB))
-        FROM dataset_record r LEFT JOIN feature f ON f.id = r.feature_id
+        SELECT r.workspace, coalesce(length(r.geometry), 0), r.header_bytes
+        FROM dataset_record r
         WHERE r.dataset_id = ?1 AND r.ordinal = ?2
     )sql");
     size.bind(1, snapshot.id());
@@ -1378,7 +1418,7 @@ std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef
     if (!size.row()) return std::nullopt;
     // Includes OGR/GEOS representations of spatial primitives retained while
     // resolving the observation as well as the decoded normalized record.
-    const auto bytes = 2048 + 16 * size.integer(0) + 12 * size.integer(1) + 2 * size.integer(2);
+    const auto bytes = 2048 + size.integer(0) + 12 * size.integer(1) + 2 * size.integer(2);
     constexpr std::size_t maximum = 1024 * 1024;
     if (bytes < 0 || static_cast<std::uint64_t>(bytes) > maximum ||
         !workspace.tryGrow(static_cast<std::size_t>(bytes))) {
@@ -1391,19 +1431,19 @@ std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef
 std::optional<ChartFeature> FeatureStore::recordAtOrdinal(const DatasetVersionRef& version, std::size_t ordinal) const {
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
     const auto count = snapshot.recordCount();
     if (!count || ordinal >= *count) return std::nullopt;
-    return RecordLookup(db, snapshot.id()).record(static_cast<sqlite3_int64>(ordinal));
+    return RecordLookup(db, snapshot).record(static_cast<sqlite3_int64>(ordinal));
 }
 
 std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const DatasetVersionRef& version,
                                                                           const ChartRecordKey& key) const {
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
-    const RecordLookup lookup(db, snapshot.id());
+    const RecordLookup lookup(db, snapshot);
     const auto source = lookup.locate(key.kind, key.sourceId, key.sourceType);
     if (source.resolution != LinkResolution::resolved) return std::nullopt;
     return lookup.resolveLinks(source.ordinal);
@@ -1413,10 +1453,10 @@ std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const
                                                                           std::size_t ordinal) const {
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
     const auto count = snapshot.recordCount();
     if (!count || ordinal >= *count) return std::nullopt;
-    return RecordLookup(db, snapshot.id()).resolveLinks(static_cast<sqlite3_int64>(ordinal));
+    return RecordLookup(db, snapshot).resolveLinks(static_cast<sqlite3_int64>(ordinal));
 }
 
 std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& version,
@@ -1432,7 +1472,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
     sqlite3_progress_handler(db, 256, [](void* data) {
         return static_cast<int>(static_cast<const std::stop_token*>(data)->stop_requested());
     }, &stop);
-    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
     const auto count = snapshot.recordCount();
     if (!count || ordinal >= *count) return std::nullopt;
 
@@ -1448,16 +1488,16 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
     // Check SQLite lengths before copying an optional payload out of its
     // row. Include headroom for decoded attributes and GDAL/overlay geometry.
     const Statement size(db, R"sql(
-        SELECT length(r.payload), coalesce(length(f.geometry), length(r.geometry), 0),
-            length(CAST(r.source_id AS BLOB)) + length(CAST(r.source_type AS BLOB)) +
-            length(CAST(r.type AS BLOB)) + length(CAST(r.conversion AS BLOB))
-        FROM dataset_record r LEFT JOIN feature f ON f.id = r.feature_id
+        SELECT r.workspace, coalesce(length(r.geometry), 0), r.header_bytes
+        FROM dataset_record r
         WHERE r.dataset_id = ?1 AND r.ordinal = ?2
     )sql");
     const Statement record(db, R"sql(
         SELECT r.ordinal, r.record_kind, r.source_id, r.source_type, r.type, r.conversion,
-            CASE WHEN ?3 THEN r.payload END, CASE WHEN ?4 THEN coalesce(f.geometry, r.geometry) END
-        FROM dataset_record r LEFT JOIN feature f ON f.id = r.feature_id
+            CASE WHEN ?3 THEN coalesce(r.payload,p.payload) END, CASE WHEN ?4 THEN r.geometry END,
+            r.west, r.south, r.east, r.north, r.scale_minimum, r.scale_maximum, r.workspace
+        FROM dataset_record r LEFT JOIN dataset_record p
+            ON p.id=r.owner AND p.dataset_id=r.dataset_id AND p.ordinal=r.ordinal-1
         WHERE r.dataset_id = ?1 AND r.ordinal = ?2
     )sql");
     const auto read = [&](sqlite3_int64 identity, bool includeGeometry) -> std::optional<InspectionRecord> {
@@ -1470,7 +1510,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
         const auto headerBytes = static_cast<std::size_t>(size.integer(2));
         size.reset();
         if (!admit(sizeof(InspectionRecord) + 128) || !admit(headerBytes, 2)) return std::nullopt;
-        const bool attributes = admit(payloadBytes, 16);
+        const bool attributes = admit(payloadBytes);
         const bool geometry = includeGeometry && admit(geometryBytes, 12);
         record.bind(1, snapshot.id());
         record.bind(2, identity);
@@ -1478,7 +1518,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
         record.bind(4, static_cast<sqlite3_int64>(geometry));
         if (!record.row()) invalidModel();
         FeatureVocabulary vocabulary;
-        auto feature = readRecord(record);
+        auto feature = readRecord(record, snapshot.extensions(), attributes);
         record.reset();
         auto name = nameOf(feature);
         return InspectionRecord{std::move(feature), std::move(name), !attributes,
@@ -1487,7 +1527,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
 
     if (!firstLink) {
         result.record = read(static_cast<sqlite3_int64>(ordinal), includeGeometry);
-        result.datasetAttributesOmitted = !admit(snapshot.sourceAttributeBytes(), 16);
+        result.datasetAttributesOmitted = !admit(snapshot.sourceAttributeBytes());
         result.dataset = snapshot.summary(!result.datasetAttributesOmitted);
         return result;
     }
@@ -1495,13 +1535,13 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
     result.dataset = snapshot.summary(false);
     constexpr std::size_t pageSize = 16;
     if (*firstLink > static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max())) return result;
-    const RecordLookup lookup(db, snapshot.id());
+    const RecordLookup lookup(db, snapshot);
     const Statement links(db, R"sql(
         SELECT record_ordinal, ordinal, target_kind, target_layer, target_id, association, role,
-            length(CAST(target_layer AS BLOB)) + length(CAST(target_id AS BLOB)) +
+            192 + length(CAST(target_layer AS BLOB)) + length(CAST(target_id AS BLOB)) +
             length(CAST(association AS BLOB)) + length(CAST(role AS BLOB))
         FROM dataset_link WHERE dataset_id = ?1 AND record_ordinal = ?2 AND ordinal >= ?3
-            AND (?5 = 0 OR target_kind IN (1, 2) OR target_layer IN ('M_SREL', 'QualityOfSurvey'))
+            AND (?5 = 0 OR target_kind IN (1, 2) OR target_layer IN (?6, ?7))
         ORDER BY ordinal LIMIT ?4
     )sql");
     links.bind(1, snapshot.id());
@@ -1510,6 +1550,8 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
     links.bind(4, static_cast<sqlite3_int64>(pageSize + 1));
     const bool metadata = filter == InspectionLinkFilter::metadata;
     links.bind(5, static_cast<sqlite3_int64>(metadata));
+    links.bindSymbol(6, "M_SREL");
+    links.bindSymbol(7, "QualityOfSurvey");
     std::size_t examined{};
     while (links.row()) {
         checkStop(stop);
@@ -1538,7 +1580,7 @@ std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& versio
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
     ChartDataset result{snapshot.metadata(), {}};
     if (limit == 0) return result;
@@ -1548,11 +1590,11 @@ std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& versio
     std::unordered_set<sqlite3_int64> selected;
     {
         const FeatureSearch query{{}, {}, extent};
-        const Statement candidates(db, "SELECT r.ordinal, f.id" + matching(query,
-            " JOIN dataset_record r ON r.feature_id = f.id", false) + " AND d.id = ?7 ORDER BY r.ordinal");
+        const Statement candidates(db, "SELECT f.ordinal, f.id" + matching(query,
+            {}, false) + " AND d.id = ?7 ORDER BY f.ordinal");
         // Keep the spatial ordering step small even when the matching records
         // have large WKB and only a few exact intersections are requested.
-        const Statement geometry(db, "SELECT geometry FROM feature WHERE id = ?1");
+        const Statement geometry(db, "SELECT geometry FROM dataset_record WHERE id = ?1");
         bindQuery(candidates, query);
         candidates.bind(7, snapshot.id());
         while (pending.size() < limit && candidates.row()) {
@@ -1569,7 +1611,7 @@ std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& versio
         }
     }
 
-    const RecordLookup lookup(db, snapshot.id());
+    const RecordLookup lookup(db, snapshot);
     std::vector<std::pair<sqlite3_int64, ChartFeature>> records;
     for (std::size_t i = 0; i < pending.size(); ++i) {
         checkStop(stop);
@@ -1605,7 +1647,7 @@ bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, 
         return static_cast<const std::stop_token*>(data)->stop_requested();
     }, &stop);
 
-    const DatasetSnapshot snapshot(db, impl_->supportsModel(), version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
     const auto count = snapshot.recordCount();
     if (!count) return false;
 
@@ -1638,25 +1680,25 @@ bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, 
         bindQuery(many, query);
         many.bind(5, static_cast<sqlite3_int64>(std::min<std::size_t>(2048, *count / 8)));
         if (!many.row()) {
-            from = " FROM (" + std::string(boxes) + ") e CROSS JOIN feature f ON f.id = e.id"
-                   " CROSS JOIN dataset_record r ON r.feature_id = f.id WHERE f.dataset_id = ?7";
+            from = " FROM (" + std::string(boxes) + ") e CROSS JOIN dataset_record f ON f.id = e.id"
+                   " WHERE f.dataset_id = ?7 AND f.name IS NOT NULL";
         }
     }
     if (from.empty()) {
-        from = matching(query, " JOIN dataset_record r ON r.feature_id = f.id", false, true) + " AND d.id = ?7";
+        from = matching(query, {}, false, true) + " AND d.id = ?7";
     }
-    const Statement candidates(db, "SELECT r.ordinal, f.id" + from + classes + " ORDER BY r.ordinal");
+    const Statement candidates(db, "SELECT f.ordinal, f.id" + from + classes + " ORDER BY f.ordinal");
     const Statement sizes(db, R"sql(
-        SELECT length(f.geometry), length(r.payload), (SELECT coalesce(sum(192 + length(l.target_layer) +
-            length(l.target_id) + length(l.association) + length(l.role)), 0) FROM dataset_link l
+        SELECT length(r.geometry), r.workspace, (SELECT coalesce(sum(384 + length(CAST(l.target_layer AS BLOB)) +
+            length(CAST(l.target_id AS BLOB)) + length(CAST(l.association AS BLOB)) + length(CAST(l.role AS BLOB))), 0) FROM dataset_link l
             WHERE l.dataset_id = r.dataset_id AND l.record_ordinal = r.ordinal)
-        FROM feature f JOIN dataset_record r ON r.feature_id = f.id WHERE f.id = ?1
+        FROM dataset_record r WHERE r.id = ?1
     )sql");
-    const Statement geometry(db, "SELECT geometry FROM feature WHERE id = ?1");
+    const Statement geometry(db, "SELECT geometry FROM dataset_record WHERE id = ?1");
     bindQuery(candidates, query);
     candidates.bind(7, snapshot.id());
-    for (std::size_t i = 0; i < types.size(); ++i) candidates.bind(static_cast<int>(i + 8), types[i]);
-    const RecordLookup lookup(db, snapshot.id());
+    for (std::size_t i = 0; i < types.size(); ++i) candidates.bindSymbol(static_cast<int>(i + 8), types[i]);
+    const RecordLookup lookup(db, snapshot);
     GeometryExtent shape(extent, GeometryExtent::Longitude::continuous);
     bool complete = true;
     while (candidates.row()) {
@@ -1670,7 +1712,7 @@ bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, 
             if (!sizes.row()) invalidModel();
             // Includes decoded geometry for the exact predicate and space for the
             // decoded model and link identifiers retained during the callback.
-            const auto bytes = 4096 + 8 * (sizes.integer(0) + sizes.integer(1)) + sizes.integer(2);
+            const auto bytes = 4096 + 8 * sizes.integer(0) + sizes.integer(1) + sizes.integer(2);
             sizes.reset();
             if (bytes < 0 || static_cast<std::uint64_t>(bytes) > std::numeric_limits<std::size_t>::max()) {
                 invalidModel();
@@ -1798,16 +1840,19 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
             state.after = cursor->after;
         }
 
-        const bool supportsModel = impl_->supportsModel();
         const auto scan = [&](std::string_view selectedType, std::int64_t after, bool coverageOnly, const auto& consume) {
             const FeatureSearch query{{}, std::string(selectedType), extent};
             const auto classes = coverageOnly
-                ? " AND (f.source_type = 'M_COVR' OR f.type = 'DataCoverage')" : "";
+                ? " AND (f.source_type = ?8 OR f.type = ?9)" : "";
             const Statement rows(db, "SELECT " + std::string(summaries) +
-                ", f.id, f.geometry" + matching(query, {}, true, true) +
+                ", f.id, f.geometry, f.ordinal" + matching(query, {}, true, true) +
                 " AND f.id > ?7" + classes + " ORDER BY f.id");
             bindQuery(rows, query);
             rows.bind(7, static_cast<sqlite3_int64>(after));
+            if (coverageOnly) {
+                rows.bindSymbol(8, "M_COVR");
+                rows.bindSymbol(9, "DataCoverage");
+            }
             std::size_t count{};
             while (rows.row()) {
                 if (stop.stop_requested()) {
@@ -1826,26 +1871,11 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                 IndexedFeature candidate{summary(rows), rows.bytes(13), {}};
                 candidate.details = [&] {
                     const auto& summary = candidate.summary;
-                    const DatasetSnapshot snapshot(db, supportsModel, summary.source, summary.member, summary.fingerprint);
+                    const DatasetSnapshot snapshot(db, summary.source, summary.member, summary.fingerprint);
                     if (!snapshot.available()) invalidModel();
                     IndexedFeatureDetails details{snapshot.summary(), {}, {}};
-                    if (!snapshot.recordCount()) {
-                        details.record.sourceId = summary.sourceId;
-                        details.record.type = summary.type;
-                        details.record.sourceType = summary.sourceType;
-                        details.record.geometry.assign(candidate.geometry.begin(), candidate.geometry.end());
-                        return details;
-                    }
-                    // Source IDs can be shared. Read the exact record belonging
-                    // to this spatial index hit through its feature row ID.
-                    const Statement recordOrdinal(db,
-                        "SELECT ordinal FROM dataset_record WHERE feature_id = ?1 AND dataset_id = ?2 LIMIT 2");
-                    recordOrdinal.bind(1, rows.integer(12));
-                    recordOrdinal.bind(2, snapshot.id());
-                    if (!recordOrdinal.row()) invalidModel();
-                    const auto ordinal = recordOrdinal.integer(0);
-                    if (recordOrdinal.row()) invalidModel();
-                    const RecordLookup lookup(db, snapshot.id());
+                    const auto ordinal = rows.integer(14);
+                    const RecordLookup lookup(db, snapshot);
                     details.record = lookup.record(ordinal);
                     details.links.reserve(details.record.links.size());
                     for (const auto& link : details.record.links) {

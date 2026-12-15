@@ -70,7 +70,6 @@ struct NearbyFeature {
 struct StoredDatasetMetadata {
     DatasetVersionRef version;
     DatasetMetadata metadata;
-    // Older databases may have a searchable summary and no complete model.
     std::optional<std::size_t> recordCount;
 };
 
@@ -185,14 +184,13 @@ public:
     StageResult stage(const DatasetVersionRef& version, const ChartRecordSource& source, std::stop_token stop = {});
     // Called by the cache collector holding the exclusive bundle lease and
     // the inventory snapshot lock. Returns true when no managed rows still
-    // need the collection ledger, including any retained legacy fallbacks.
+    // need the collection ledger, including any retained standalone datasets.
     bool collectRetired(std::string_view fingerprint);
 
     [[nodiscard]] std::vector<FeatureSearchResult> search(const FeatureSearch& query) const;
     [[nodiscard]] std::optional<StoredFeature> feature(std::string_view source, std::string_view member,
                                                        std::string_view sourceId) const;
-    // Returns the complete ingested model in source record order. A legacy
-    // search index remains searchable until the chart is reopened and indexed.
+    // Returns the complete ingested model in source record order.
     [[nodiscard]] std::optional<ChartDataset> dataset(std::string_view source, std::string_view member) const;
     [[nodiscard]] std::optional<StoredDatasetMetadata> metadata(std::string_view source,
                                                                std::string_view member) const;
