@@ -250,6 +250,11 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     dataset.features.back().sourceId = "r2/Lake/boundary";
     dataset.features.back().scaleMinimum = 19'999;
     add("Crane", "Crane", axis);
+    for (const auto id : {"w1/Bridge", "w2/Bridge"}) {
+        add("Bridge", "De Ruijterkade", axis);
+        dataset.features.back().sourceId = id;
+        dataset.features.back().scaleMinimum = 7999;
+    }
     add("Road", "", axis);
     dataset.features.back().attributes.emplace_back("categoryOfRoad", std::int64_t{6});
     dataset.features.back().scaleMinimum = 11'999;
@@ -269,6 +274,7 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
         majorRoad += std::ranges::count(vertices, 29'999.F, &chart::ChartVertex::max_scale);
     };
     unsigned names{}, cranes{}, fogSignals{}, lockMarks{}, turbines{};
+    std::vector<unsigned> crossingScales;
     std::set<std::string> coastalNames;
     consumer.point = [&](chart::EncPoint point) {
         const auto field = [&](std::string_view name) -> std::string {
@@ -281,6 +287,10 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
         if (field("ENC_PLACE_CLASS") == "LOKBSN" && field("SYMINS") == "SY(POSGEN04,0)") ++lockMarks;
         const auto name = field("ENC_PLACE_NAME");
         if (name.empty()) return;
+        if (name == "De Ruijterkade") {
+            crossingScales.push_back(static_cast<unsigned>(std::stod(field("SCAMIN"))));
+            return;
+        }
         if (name != "Vallisaari") {
             require(coastalNames.insert(name).second, "Duplicate community label");
             return;
@@ -294,6 +304,8 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     require(names == 1, "Only the owning fragment should label the island");
     require(lakeEdge == 2, "Draw the real lake boundary once and leave its axis label-only");
     require(turbines == 1, "A turbine footprint and its boundary must produce one point symbol");
+    std::ranges::sort(crossingScales);
+    require(crossingScales == std::vector<unsigned>{1, 7999}, "Coincident bridge names compete for the same label");
     require(localRoad == 2 && majorRoad == 6, "Street and major road lost their line type or visibility scale");
     require(cranes == 1 && fogSignals == 1 && lockMarks == 1 && coastalNames == std::set<std::string>{
         "Illes Pitiüses", "Visitor moorings", "Airport", "Castell", "Platja", "Estany", "Lake axis", "Canal", "Écluse"},
