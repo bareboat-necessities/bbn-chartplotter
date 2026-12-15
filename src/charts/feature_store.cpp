@@ -43,7 +43,7 @@ namespace chart {
 namespace {
 
 constexpr int applicationId = 0x42424E46; // BBNF
-constexpr int schemaVersion = 6;
+constexpr int schemaVersion = 7;
 static_assert(static_cast<int>(RecordKind::feature) == 0 && static_cast<int>(RecordKind::information) == 1 &&
               static_cast<int>(RecordKind::spatial) == 2);
 constexpr double radians = std::numbers::pi / 180;
@@ -361,7 +361,8 @@ void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::pat
                     depth_datum NOT NULL, elevation_datum NOT NULL, compilation_scale INTEGER NOT NULL,
                     usage_band INTEGER NOT NULL, source_attributes BLOB NOT NULL, managed INTEGER NOT NULL,
                     attribute_workspace INTEGER NOT NULL, record_count INTEGER NOT NULL DEFAULT 0,
-                    extensions BLOB, record_order INTEGER NOT NULL DEFAULT 0, UNIQUE (source, member, fingerprint)
+                    extensions BLOB, record_order INTEGER NOT NULL DEFAULT 0, search_digest INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE (source, member, fingerprint)
                 );
                 CREATE TABLE IF NOT EXISTS generation_inventory_path (path TEXT NOT NULL);
                 CREATE TABLE dataset_record (
@@ -553,11 +554,12 @@ using feature_model_codec::Bytes;
 using feature_model_codec::ModelReader;
 using feature_model_codec::ModelWriter;
 using feature_model_codec::Extensions;
+using feature_model_codec::ExtensionView;
 using feature_model_codec::fieldWorkspace;
 
-void decodeFields(ChartFeature& feature, View bytes, View extensions, sqlite3_int64 workspace) {
+void decodeFields(ChartFeature& feature, View bytes, const ExtensionView& extensions, sqlite3_int64 workspace) {
     if (workspace < 0 || static_cast<std::uint64_t>(workspace) > feature_model_codec::maxDecodedBytes) invalidModel();
-    ModelReader reader(bytes, extensions, static_cast<std::size_t>(workspace));
+    ModelReader reader(bytes, &extensions, static_cast<std::size_t>(workspace));
     feature_model_codec::readFields(reader, feature);
     reader.finish();
 }
@@ -670,9 +672,42 @@ std::string indexText(const ChartFeature& record) {
     return text;
 }
 
-// Both insertion and deletion use the identical JSON projection and the
-// original column boundaries. FTS5 requires all indexed tokens for 'delete'.
-// Never copy geometry or traverse associations during generation retirement.
+void hashPart(Xxh64& hash, const auto& part) {
+    const std::uint64_t bytes = part.size();
+    hash.add(&bytes, sizeof(bytes));
+    if (bytes) hash.add(part.data(), bytes);
+}
+
+// Accumulate exactly the inputs needed to reconstruct the original FTS columns.
+// Geometry and links do not participate. The dataset dictionary is hashed once.
+void hashSearchRow(Xxh64& hash, sqlite3_int64 id, std::string_view type, std::string_view source,
+                   std::string_view name, View payload, sqlite3_int64 workspace) {
+    hash.add(&id, sizeof(id));
+    hash.add(&workspace, sizeof(workspace));
+    hashPart(hash, type);
+    hashPart(hash, source);
+    hashPart(hash, name);
+    hashPart(hash, payload);
+}
+
+bool verifySearchRows(const Statement& rows, View extensions, sqlite3_int64 expected, std::stop_token stop) {
+    Xxh64 hash;
+    while (rows.row()) {
+        checkStop(stop);
+        try {
+            hashSearchRow(hash, rows.integer(0), rows.symbolView(1), rows.symbolView(2), rows.literal(3),
+                          rows.bytes(4), rows.integer(5));
+        } catch (const std::runtime_error&) {
+            return false;
+        }
+    }
+    hashPart(hash, extensions);
+    return std::bit_cast<sqlite3_int64>(hash.value()) == expected;
+}
+
+// The FTS5 delete command requires the exact original text. Verify each
+// generation before issuing deletes. Both passes stream the ordinal index
+// in the same write transaction, with no sort or retained field buffers.
 void removeDatasets(sqlite3* db, const std::string& selected, std::initializer_list<std::string_view> keys,
                     std::stop_token stop = {}) {
     const auto bind = [&](const Statement& statement) {
@@ -680,38 +715,43 @@ void removeDatasets(sqlite3* db, const std::string& selected, std::initializer_l
         for (auto key : keys) statement.bind(++i, key);
     };
     const auto project = [&](bool removing) {
+        const Statement datasets(db, "SELECT id, extensions, search_digest FROM dataset" +
+                                    (removing ? " WHERE id IN (" + selected + ')' : std::string{}));
+        if (removing) bind(datasets);
         const Statement rows(db, R"sql(
-            SELECT f.id, f.type, f.source_type, f.name, coalesce(f.payload,p.payload), d.extensions, f.workspace
-            FROM dataset_record f JOIN dataset d ON d.id=f.dataset_id
-            LEFT JOIN dataset_record p ON p.id=f.owner AND p.dataset_id=f.dataset_id AND p.ordinal=f.ordinal-1
-            WHERE f.name IS NOT NULL
-        )sql" + (removing ? " AND f.dataset_id IN (" + selected + ')' : std::string{}));
-        if (removing) bind(rows);
+            SELECT f.id, f.type, f.source_type, f.name, coalesce(f.payload,p.payload), f.workspace
+            FROM dataset_record f LEFT JOIN dataset_record p
+                ON p.id=f.owner AND p.dataset_id=f.dataset_id AND p.ordinal=f.ordinal-1
+            WHERE f.dataset_id=?1 AND f.name IS NOT NULL ORDER BY f.ordinal
+        )sql");
         const Statement change(db, removing
             ? "INSERT INTO feature_text(feature_text,rowid,type,source_type,name,attributes) "
               "VALUES ('delete', ?1, ?2, ?3, ?4, ?5)"
             : "INSERT INTO feature_text(rowid,type,source_type,name,attributes) VALUES (?1, ?2, ?3, ?4, ?5)");
         FeatureVocabulary vocabulary;
-        while (rows.row()) {
+        while (datasets.row()) {
             checkStop(stop);
-            ChartFeature record;
-            std::string_view type, source;
-            try {
-                decodeFields(record, rows.bytes(4), rows.bytes(5), rows.integer(6));
-                type = rows.symbolView(1);
-                source = rows.symbolView(2);
-            } catch (const std::runtime_error&) {
-                // A damaged retiring row cannot supply its original FTS tokens.
-                // A damaged surviving row must abort the entire transaction.
+            const auto dictionary = datasets.bytes(1);
+            rows.bind(1, datasets.integer(0));
+            if (!verifySearchRows(rows, dictionary, datasets.integer(2), stop)) {
                 if (removing) return false;
-                throw;
+                invalidModel();
             }
-            change.bind(1, rows.integer(0));
-            change.bind(2, type);
-            change.bind(3, source);
-            change.bind(4, rows.text(3));
-            change.bind(5, indexText(record));
-            change.run();
+            rows.reset();
+            rows.bind(1, datasets.integer(0));
+            const ExtensionView extensions(dictionary);
+            while (rows.row()) {
+                checkStop(stop);
+                ChartFeature record;
+                decodeFields(record, rows.bytes(4), extensions, rows.integer(5));
+                change.bind(1, rows.integer(0));
+                change.bind(2, rows.symbolView(1));
+                change.bind(3, rows.symbolView(2));
+                change.bind(4, rows.literal(3));
+                change.bind(5, indexText(record));
+                change.run();
+            }
+            rows.reset();
         }
         return true;
     };
@@ -786,7 +826,10 @@ public:
         if (count < 0 || static_cast<std::uint64_t>(count) > std::numeric_limits<std::size_t>::max()) invalidModel();
         return static_cast<std::size_t>(count);
     }
-    View extensions() const { return row_.bytes(17); }
+    const ExtensionView& extensions() const {
+        if (!extensions_) extensions_.emplace(row_.bytes(17));
+        return *extensions_;
+    }
     std::size_t sourceAttributeBytes() const {
         const auto bytes = row_.integer(16);
         if (bytes < 0 || static_cast<std::uint64_t>(bytes) > feature_model_codec::maxDecodedBytes) invalidModel();
@@ -799,7 +842,7 @@ public:
             row_.text(3), row_.text(4), row_.text(5), row_.text(6), row_.symbol(7), row_.symbol(8), row_.symbol(9),
             row_.symbol(10), row_.symbol(11), asUnsigned(12), asUnsigned(13), {}};
         if (includeSourceAttributes && !row_.null(15)) {
-            ModelReader reader(row_.bytes(15), extensions(), sourceAttributeBytes());
+            ModelReader reader(row_.bytes(15), &extensions(), sourceAttributeBytes());
             if (reader.byte() != feature_model_codec::modelVersion) invalidModel();
             metadata.sourceAttributes = reader.attributes();
             reader.finish();
@@ -819,6 +862,7 @@ private:
 
     ReadStatements& statements_;
     Statement row_;
+    mutable std::optional<ExtensionView> extensions_;
     std::string_view source_;
     std::string_view member_;
     bool available_{};
@@ -833,7 +877,7 @@ constexpr std::string_view recordSelect = R"sql(
     WHERE r.dataset_id = ?1
 )sql";
 
-ChartFeature readRecord(const Statement& row, View extensions, bool attributes = true) {
+ChartFeature readRecord(const Statement& row, const ExtensionView& extensions, bool attributes = true) {
     ChartFeature record;
     record.kind = recordKind(row.integer(1));
     record.sourceId = row.identifier(2);
@@ -912,7 +956,7 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
         bind(*links);
     }
     bool hasLink = links && links->row();
-    const auto extensions = snapshot.extensions();
+    const auto& extensions = snapshot.extensions();
     sqlite3_int64 previousOrdinal = -1;
     std::size_t visited = 0;
     while (records.row()) {
@@ -1017,7 +1061,7 @@ public:
     }
 
 private:
-    View extensions_;
+    const ExtensionView& extensions_;
     sqlite3_int64 datasetId_;
     Statement key_;
     Statement record_;
@@ -1359,12 +1403,8 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     ModelWriter recordPayload(&extensions);
     // Compute once in the staging pass. Lengths delimit arbitrary source
     // identifiers, and geometry and fields distinguish repeated identifiers.
-    Xxh64 order;
-    const auto addPart = [&](const auto& part) {
-        const std::uint64_t bytes = part.size();
-        order.add(&bytes, sizeof(bytes));
-        if (bytes) order.add(part.data(), bytes);
-    };
+    Xxh64 order, search;
+    const auto addPart = [&](const auto& part) { hashPart(order, part); };
     Bytes previous;
     sqlite3_int64 parentId = 0;
     sqlite3_int64 ordinal = 0;
@@ -1429,6 +1469,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
                 insertExtent.bind(5, extent->north);
                 insertExtent.run();
             }
+            hashSearchRow(search, id, record.type, record.sourceType, name, recordPayload.data(), workspace);
             insertText.bind(1, id);
             insertText.bind(2, record.type);
             insertText.bind(3, record.sourceType);
@@ -1458,11 +1499,14 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     });
     checkStop(stop);
     addPart(extensions.data());
-    const Statement count(db, "UPDATE dataset SET record_count=?2, extensions=?3, record_order=?4 WHERE id=?1");
+    hashPart(search, extensions.data());
+    const Statement count(db, "UPDATE dataset SET record_count=?2, extensions=?3, record_order=?4, "
+                              "search_digest=?5 WHERE id=?1");
     count.bind(1, datasetId);
     count.bind(2, ordinal);
     count.bind(3, extensions.data());
     count.bind(4, std::bit_cast<sqlite3_int64>(order.value()));
+    count.bind(5, std::bit_cast<sqlite3_int64>(search.value()));
     count.run();
     transaction.commit();
     return StageResult::written;
@@ -1535,7 +1579,7 @@ std::optional<StoredFeature> FeatureStore::feature(std::string_view source, std:
     row.bind(3, sourceId);
     if (!row.row()) return std::nullopt;
     ChartFeature model;
-    decodeFields(model, row.bytes(12), row.bytes(13), row.integer(17));
+    decodeFields(model, row.bytes(12), ExtensionView(row.bytes(13)), row.integer(17));
     StoredFeature result{summary(row), attributesJson(model.attributes), attributesJson(model.sourceAttributes),
                          row.blob(14), row.exact(15), row.exact(16)};
     if (row.row()) return std::nullopt;

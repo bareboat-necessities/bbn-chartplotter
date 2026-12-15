@@ -412,7 +412,8 @@ void testCompactCodec() {
     writer.name(std::string(4000, 'a'));
     require(ModelReader(writer.data()).count() == storage::firstExtension, "first extension was encoded inline");
     require(extensions.data().size() <= Extensions::capacity, "unbounded extension dictionary");
-    ModelReader reader(writer.data(), extensions.data());
+    const ExtensionView dictionary(extensions.data());
+    ModelReader reader(writer.data(), &dictionary);
     for (std::size_t i = 0; i < 1500; ++i) {
         require(reader.name() == "national:entry:" + std::to_string(i), "extension fallback lost a key");
     }
@@ -433,10 +434,27 @@ void testCompactCodec() {
         keys.clear();
         keys.name(key);
         const auto id = ModelReader(keys.data()).count();
+        const ExtensionView entries(full.data());
         require(id == (i < Extensions::capacity / 256 ? storage::firstExtension + i * 256 : 0) &&
-                ModelReader(keys.data(), full.data()).name() == key, "dictionary byte boundary lost a key");
+                ModelReader(keys.data(), &entries).name() == key, "dictionary byte boundary lost a key");
     }
     require(full.data().size() == Extensions::capacity, "long names did not fill the byte budget");
+    // Offset one points at a byte that could be misread as a length of one.
+    const Bytes embedded{2, 1, 'a', 1, 'b'};
+    const ExtensionView checked(embedded);
+    require(checked.name(3) == "b", "valid dictionary entry after a binary name was lost");
+    ModelWriter incorrect;
+    incorrect.count(storage::firstExtension + 1);
+    bool interior = false;
+    try { (void)ModelReader(incorrect.data(), &checked).name(); }
+    catch (const std::runtime_error&) { interior = true; }
+    require(interior, "a name reference pointed into a dictionary entry");
+    for (const auto& malformed : std::vector<Bytes>{{0}, {3, 'a'}, {1, 'a', 1}}) {
+        bool invalid = false;
+        try { (void)ExtensionView(malformed); }
+        catch (const std::runtime_error&) { invalid = true; }
+        require(invalid, "malformed extension dictionary was accepted");
+    }
 
     // A repeated array occupies only a few encoded bytes. Its full decoded
     // size, the ID and the geometry must all fit in the same spool record.
@@ -455,7 +473,7 @@ void testCompactCodec() {
     catch (const std::runtime_error&) { oversized = true; }
     require(oversized, "spool writer accepted a record over the decoded byte budget");
     write(budget);
-    ModelReader replay(spool.data(), {}, budget);
+    ModelReader replay(spool.data(), nullptr, budget);
     require(replay.string() == "id" && sameAttributes(replay.attributes(), fields) && replay.bytes() == geometry,
             "a record at the decoded limit did not replay");
     replay.finish();
@@ -582,8 +600,7 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
         store.removeOlderMembers("osea", "1");
         require(ranks() == baseline && store.search({"Palma", {}, {}}).empty(), "retirement changed BM25 or left tokens");
     }
-    // Recovery must restore all surviving documents regardless of which
-    // retiring record SQLite visits first.
+    // A damaged retiring row must not affect the surviving documents.
     auto damaged = transient;
     damaged.features.push_back(feature("damaged", "Port de Cabrera", &p));
     const auto damage = [&](const char* sql) {
@@ -591,13 +608,26 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
         require(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "open damaged dataset fixture");
         const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
         require(sqlite3_exec(raw, sql, nullptr, nullptr, nullptr) == SQLITE_OK && sqlite3_changes(raw) == 1,
-                "could not truncate one field payload");
+                "could not change one field payload");
     };
+    // A valid but changed field stream cannot reconstruct the old tokens.
+    // Replace ordinal zero in place so its row ID can immediately be reused.
+    auto changed = damaged;
+    changed.features.front().sourceAttributes.emplace_back("NOBJNM", std::string("feldspar"));
+    store.replace("osea", "extra", "changed", changed);
+    damage("UPDATE dataset_record SET payload=(SELECT payload FROM dataset_record WHERE source_id='damaged') "
+           "WHERE source_id='transient'");
+    require(store.dataset({"osea", "extra", "changed"}).has_value() && store.search({"feldspar", {}, {}}).size() == 1,
+            "changed payload must still decode and have its original search posting");
+    store.replace("osea", "extra", "corrected", transient);
+    require(store.search({"feldspar", {}, {}}).empty(), "a reused row ID inherited stale search tokens");
+    store.removeOlderMembers("osea", "1");
+    require(ranks() == baseline, "changed retiring fields affected scores for surviving charts");
     store.replace("osea", "extra", "bad", damaged);
     damage("UPDATE dataset_record SET payload=x'01' WHERE source_id='damaged'");
     store.removeOlderMembers("osea", "1");
     require(ranks() == baseline && store.search({"Cabrera", {}, {}}).empty() &&
-            store.search({"Palma", {}, {}}).empty(), "FTS reconstruction changed rankings or left old hits");
+            store.search({"Palma", {}, {}}).empty(), "FTS deletion changed rankings or left old hits");
     checkCoast();
     store.replace("osea", "extra", "bad", damaged);
     damage("UPDATE dataset_record SET payload=x'01' WHERE source_id='damaged'");

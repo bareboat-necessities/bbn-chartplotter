@@ -18,16 +18,30 @@ storage::Symbol Extensions::intern(std::string_view name) {
     return it->second;
 }
 
+ExtensionView::ExtensionView(View data) : data_(data) {
+    if (data.size() > Extensions::capacity) invalidModel();
+    std::size_t entries = 0;
+    for (std::size_t offset = 0; offset < data.size();) {
+        const auto size = data[offset];
+        if (!size || size > data.size() - offset - 1 || ++entries > Extensions::entries) invalidModel();
+        starts_.set(offset);
+        offset += size + 1;
+    }
+}
+
+std::string_view ExtensionView::name(std::uint64_t offset) const {
+    if (offset >= data_.size() || !starts_[offset]) invalidModel();
+    return {reinterpret_cast<const char*>(data_.data() + offset + 1), data_[offset]};
+}
+
 FeatureName ModelReader::name() {
     const auto id = count();
     if (!id) return text();
     if (id < storage::firstExtension) return storage::sharedName(static_cast<storage::Symbol>(id));
-    const auto offset = id - storage::firstExtension;
-    if (offset >= extensions_.size()) invalidModel();
-    const auto n = extensions_[offset];
-    if (!n || n > extensions_.size() - offset - 1) invalidModel();
-    charge(n);
-    return std::string_view(reinterpret_cast<const char*>(extensions_.data() + offset + 1), n);
+    if (!extensions_) invalidModel();
+    const auto value = extensions_->name(id - storage::firstExtension);
+    charge(value.size());
+    return value;
 }
 
 namespace {

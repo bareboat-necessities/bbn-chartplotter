@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <bitset>
 #include <cstring>
 #include <limits>
 #include <unordered_map>
@@ -33,6 +34,17 @@ public:
 private:
     Bytes data_;
     std::unordered_map<std::string, storage::Symbol> ids_;
+};
+
+// Validate once per dataset snapshot. An offset into the spelling itself is
+// never a name ID, even when the next bytes look like a valid length and name.
+class ExtensionView {
+public:
+    explicit ExtensionView(View data);
+    std::string_view name(std::uint64_t offset) const;
+private:
+    View data_;
+    std::bitset<Extensions::capacity> starts_;
 };
 
 enum class AttributeTag : std::uint8_t {
@@ -111,10 +123,8 @@ private:
 
 class ModelReader : private DecodedBudget {
 public:
-    explicit ModelReader(View bytes, View extensions = {}, std::size_t budget = maxDecodedBytes)
-        : DecodedBudget(budget), input_(bytes), extensions_(extensions) {
-        if (extensions.size() > Extensions::capacity) invalidModel();
-    }
+    explicit ModelReader(View bytes, const ExtensionView* extensions = nullptr, std::size_t budget = maxDecodedBytes)
+        : DecodedBudget(budget), input_(bytes), extensions_(extensions) {}
     std::uint8_t byte() { return take(1).front(); }
     std::uint64_t count() {
         std::uint64_t value = 0;
@@ -177,7 +187,8 @@ private:
         return chunk;
     }
     AttributeValue attribute(AttributeTag tag);
-    View input_, extensions_;
+    View input_;
+    const ExtensionView* extensions_;
 };
 
 // SQLite stores bounds and scale separately. The transient record spool
