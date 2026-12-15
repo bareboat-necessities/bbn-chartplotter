@@ -3,6 +3,7 @@
 */
 
 #include "raster/bsb_filter.hpp"
+#include "third_party/xbrz/xbrz.h"
 
 #include <gdal_priv.h>
 
@@ -415,6 +416,73 @@ bool softenSteps(std::span<Pixel> pixels, int pitch, int height, std::stop_token
     return true;
 }
 
+// xBRZ accepts packed ARGB. Use its unbuffered path to avoid the 64 MiB
+// process-wide color table. Only this strip and its apron are expanded.
+struct XbrzPatch {
+    std::vector<std::uint32_t> pixels;
+    bool opaque{true};
+
+    bool prepare(const Patch& source, ResourceReservation& work, std::stop_token stop) {
+        const auto count = source.indices.size();
+        if (count * 9 > (1U << 20) || !work.tryGrow(count * 10 * sizeof(std::uint32_t))) {
+            throw ResourcePressure("BSB xBRZ patch exceeds available memory");
+        }
+        std::vector<std::uint32_t> input(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto p = source.palette[source.indices[i]];
+            opaque &= p[3] == 255;
+            input[i] = (std::uint32_t(p[3]) << 24) | (p[0] << 16) | (p[1] << 8) | p[2];
+        }
+        pixels.resize(count * 9);
+        // Tuned study values for luminance, color tolerance, center bias,
+        // dominant direction and steepness. Slices share one source grid.
+        constexpr xbrz::ScalerCfg settings{1, 60, 6, 2.5, 4};
+        constexpr int slice = 16;
+        for (int y = 0; y < source.height; y += slice) {
+            if (stop.stop_requested()) return false;
+            xbrz::scale(3, input.data(), pixels.data(), source.width, source.height,
+                        xbrz::ColorFormat::ARGB_UNBUFFERED, settings, y, std::min(y + slice, source.height));
+        }
+        return true;
+    }
+
+    // The study samples the 3x grid bilinearly at projected texel centers.
+    // Leave transparent edges to the original area and coverage integrator.
+    bool sample(const Patch& source, const Footprint& cell, double mass, Sum& sum) const {
+        // At fractional zoom a transparent sliver can fall outside all
+        // four bilinear taps. Check the actual extent before using them.
+        const auto [left, right] = std::minmax({cell.nw.x, cell.ne.x, cell.se.x, cell.sw.x});
+        const auto [top, bottom] = std::minmax({cell.nw.y, cell.ne.y, cell.se.y, cell.sw.y});
+        if (left < source.x || right > source.x + source.width ||
+            top < source.y || bottom > source.y + source.height) return false;
+        if (!opaque) {
+            for (int j = int(top); j < bottom; ++j) {
+                for (int i = int(left); i < right; ++i) {
+                    if (source.at(i, j)[3] != 255) return false;
+                }
+            }
+        }
+        const auto center = cell.interpolate(0.5, 0.5);
+        const double u = (center.x - source.x) * 3 - 0.5;
+        const double v = (center.y - source.y) * 3 - 0.5;
+        const int x = int(std::floor(u)), y = int(std::floor(v));
+        const int pitch = 3 * source.width;
+        if (x < 0 || y < 0 || x + 1 >= pitch || y + 1 >= 3 * source.height) return false;
+        const auto* p = pixels.data() + y * pitch + x;
+        if (((p[0] & p[1] & p[pitch] & p[pitch + 1]) >> 24) != 255) return false;
+        const auto add = [&](std::uint32_t color, double weight) {
+            sum.add({std::uint8_t(color >> 16), std::uint8_t(color >> 8), std::uint8_t(color), 255},
+                    mass * weight);
+        };
+        const double dx = u - x, dy = v - y;
+        add(p[0], (1 - dx) * (1 - dy));
+        add(p[1], dx * (1 - dy));
+        add(p[pitch], (1 - dx) * dy);
+        add(p[pitch + 1], dx * dy);
+        return true;
+    }
+};
+
 bool enlarge(Patch& patch, ResourceReservation& work, std::stop_token stop) {
     const auto count = 9 * patch.indices.size();
     const int pitch = patch.width * 3;
@@ -497,12 +565,14 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
     // Compute the contrast guide only on reduction. Its extra row and
     // column at each edge make it independent of strip and tile boundaries.
     const auto cellScale = [&](int x, int y) { return std::sqrt(footprint(x, y).area()); };
+    const bool useXbrz = scaling == RasterScaling::xbrz;
+    const bool weightDetail = scaling == RasterScaling::detail || useXbrz;
     bool magnify = false, detail = false;
     for (int y = int(first); y < int(first + rows); ++y) {
         for (int x = 0; x < int(output.width); ++x) {
             const auto scale = cellScale(x, y);
             magnify |= scale < 0.8;
-            detail |= scaling == RasterScaling::detail && scale > 1.1 && scale < 12;
+            detail |= weightDetail && scale > 1.1 && scale < 12;
         }
     }
     const auto count = detail ? (rows + 2) * pitch : 0;
@@ -511,7 +581,14 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
     // One skewed strip may cross a scale threshold. A neighboring
     // magnified footprint must not change the samples for a reduced one.
     auto expanded = source;
-    if (magnify && !enlarge(expanded, work, stop)) return false;
+    XbrzPatch xbrzPatch;
+    if (magnify) {
+        if (useXbrz) {
+            if (!xbrzPatch.prepare(source, work, stop)) return false;
+        } else if (!enlarge(expanded, work, stop)) {
+            return false;
+        }
+    }
 
     const auto render = [&](int y, bool guideOnly) {
         std::ranges::fill(sums, Sum{});
@@ -527,6 +604,15 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
             auto& sum = sums[x + 1];
             if (magnify && !guideOnly && !part && area < 0.8 * 0.8) {
                 const auto blend = 1 - ramp(0.50, 0.80, std::sqrt(area));
+                if (useXbrz) {
+                    const auto ratio = xbrzPatch.sample(source, cell, area * blend, sum) ? blend : 0.0;
+                    if (ratio < 1) {
+                        integrate(source, cell, nullptr, [&](int u, int v, double weight) {
+                            sum.add(source.at(u, v), weight * (1 - ratio));
+                        });
+                    }
+                    return;
+                }
                 Pixel original{};
                 const auto keep = blend * originalWeight(expanded, cell.interpolate(0.5, 0.5), original);
                 if (keep > 0) sum.add(original, keep * area);

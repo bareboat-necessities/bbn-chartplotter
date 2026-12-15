@@ -10,7 +10,7 @@ namespace chart {
 
 class ResourceReservation;
 
-enum class RasterScaling { original, smooth, detail };
+enum class RasterScaling { original, smooth, detail, xbrz };
 
 struct Raster {
     Bounds bounds;

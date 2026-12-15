@@ -240,7 +240,7 @@ void testFractionalFootprints() {
         require(edge && pixel(edge->raster, 0, 1, {220, 20, 30, 153}),
                 "Fractional panel coverage darkened a transparent edge");
     }
-    for (const auto mode : {RasterScaling::smooth, RasterScaling::detail}) {
+    for (const auto mode : {RasterScaling::smooth, RasterScaling::detail, RasterScaling::xbrz}) {
         for (const double step : {0.34, 0.63, 1.11, 2.34, 5.36}) {
             const auto west = 180 - 64.33 * step / 4096;
             const auto all = read(west, step * 130, 130, mode);
@@ -323,6 +323,22 @@ void testFilterKernel() {
             pixel(zoom, 16, 16, palette[1]) && pixel(zoom, 22, 22, palette[1]) &&
             pixel(zoom, 19, 19, palette[0]), "Enlargement lost a colored dot, contact, isolated mark or gap");
 
+    const auto study = render(triple, full, RasterScaling::xbrz, 27);
+    require(pixel(study, 7, 7, palette[2]) && pixel(study, 13, 13, palette[1]) &&
+            pixel(study, 16, 16, palette[1]) && pixel(study, 22, 22, palette[1]) &&
+            pixel(study, 19, 19, palette[0]), "xBRZ changed the phase, channels or centers of small marks");
+
+    // A magnified footprint crossing an alpha edge needs true coverage.
+    ink.fill(3);
+    for (int y = 0; y < 32; ++y) std::fill_n(&ink[y * 32], 16, 2);
+    write();
+    const auto border = [](int x, int y) { return Point{15.8 + 0.4 * x, 12 + 0.4 * y}; };
+    require(pixel(render(border, full, RasterScaling::xbrz), 0, 0, {255, 0, 0, 128}),
+            "xBRZ introduced color or changed coverage at a transparent edge");
+    const auto sliver = [](int x, int y) { return Point{15.55 + 0.5 * x, 12 + 0.5 * y}; };
+    require(pixel(render(sliver, full, RasterScaling::xbrz), 0, 0, {255, 0, 0, 230}),
+            "xBRZ ignored an alpha edge beyond the bilinear taps");
+
     // A long step has support beyond a single elevated corner. Smooth
     // along its run and preserve each source center, in both directions.
     for (const bool transpose : {false, true}) {
@@ -333,6 +349,19 @@ void testFilterKernel() {
         }
         write();
         const auto slope = render(triple, full, RasterScaling::smooth, 27);
+        const auto xbrz = render(triple, full, RasterScaling::xbrz, 27);
+        require(xbrz.rgba != slope.rgba, "Study mode used the directional kernel");
+        const auto offset = [](int x, int y) { return Point{12 + (x + 0.5) / 3, 12 + (y + 0.5) / 3}; };
+        const auto shifted = render(offset, full, RasterScaling::xbrz, 27);
+        for (int y = 0; y < 26; ++y) {
+            for (int x = 0; x < 26; ++x) {
+                const int i = 4 * (y * 27 + x);
+                const auto* p = &xbrz.rgba[i];
+                const int expected = (p[0] + p[4] + p[4 * 27] + p[4 * 28] + 2) / 4;
+                require(std::abs(shifted.rgba[i] - expected) <= 1,
+                        "xBRZ did not interpolate the 3x grid at fractional zoom");
+            }
+        }
         const auto red = [&](int x, int y) {
             return slope.rgba[4 * (transpose ? x * 27 + y : y * 27 + x)];
         };
@@ -341,7 +370,9 @@ void testFilterKernel() {
                 "A shallow contour still has a full source-pixel step");
         for (int y = 0; y < 9; ++y) {
             for (int x = 0; x < 9; ++x) {
-                require(pixel(slope, 3 * x + 1, 3 * y + 1, palette[ink[(y + 12) * 32 + x + 12]]),
+                const auto color = palette[ink[(y + 12) * 32 + x + 12]];
+                require(pixel(slope, 3 * x + 1, 3 * y + 1, color) &&
+                        pixel(xbrz, 3 * x + 1, 3 * y + 1, color),
                         "Smoothing displaced a source pixel center");
             }
         }
@@ -352,6 +383,8 @@ void testFilterKernel() {
     const auto half = [](int x, int y) { return Point{19.0 + 2 * x, 19.0 + 2 * y}; };
     const auto area = render(half, full, RasterScaling::smooth);
     const auto detail = render(half, full, RasterScaling::detail);
+    require(render(half, full, RasterScaling::xbrz).rgba == detail.rgba,
+            "xBRZ must keep detail reduction on the original source");
     require(area.rgba[0] == 191 && detail.rgba[0] < 191 && detail.rgba[0] > 135 && detail.rgba[3] == 255,
             "Detail weighting failed to retain fine ink or distorted coverage");
 
@@ -679,6 +712,12 @@ void testRasterGeneration() {
         const auto repeat = read();
         require(repeat && repeat->rasterPage->filteredTiles == first->rasterPage->filteredTiles,
                 "Filtered overzoom lost resident tiles");
+        filtered.rasterScaling = RasterScaling::xbrz;
+        const auto study = read();
+        require(study && study->rasterPage->tiles == first->rasterPage->tiles &&
+                study->rasterPage->filteredTiles.size() == first->rasterPage->filteredTiles.size() &&
+                study->rasterPage->filteredTiles != first->rasterPage->filteredTiles,
+                "xBRZ cache key collided with detail or displaced the originals");
         filtered.residentLimit = residentBytes(*overzoomed) + 1024;
         const auto pressured = read();
         filtered.rasterScaling = RasterScaling::original;
