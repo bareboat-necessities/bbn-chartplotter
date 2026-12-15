@@ -7,6 +7,7 @@
 #include "enc/feature_model_gdal.hpp"
 #include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
+#include "portrayal/osea_density.hpp"
 
 #include "third_party/osea/reader.hpp"
 #include <nlohmann/json.hpp>
@@ -300,12 +301,34 @@ void run(const fs::path& cache) {
     rejects([&] { readOseaCatalogue(index, {}); });
 }
 
+void drainageBanks() {
+    OseaBankDensity density;
+    using Point = Projection::Position;
+    const Point a{0, 10}, b{1000, 10};
+    density.add(a, b);
+    require(density.limit(a, b) == 0, "Isolated coastline lost");
+    for (int n = 1; n < 20; ++n) density.add({0, n * 20.0}, {1000, n * 20.0});
+    const auto limit = density.limit(a, b);
+    require(limit > 15000 && limit < 65000 && density.limit(b, a) == limit,
+            "Crowded banks should emerge in the Harbor band");
+    require(density.limit({-1000, 10}, {0, 10}) == 0, "Density leaked into a neighbouring cell");
+    for (int n = 20; n < 100; ++n) density.add({0, n * 9.0}, {1000, n * 9.0});
+    require(density.limit(a, b) == 15000, "Bank strokes hidden at Berthing scale");
+    OseaWaterwayNames names;
+    require(names.limit("Canal", a, 100000) == 100000 &&
+            names.limit("Canal", b, 100000) == 16666 &&
+            names.limit("Canal", {8000, 10}, 100000) == 100000 &&
+            names.limit("River", b, 100000) == 100000,
+            "Incorrect spacing for repeated waterway names");
+}
+
 } // namespace
 
 int main() {
     auto pattern = (fs::temp_directory_path() / "bbn-osea-XXXXXX").string();
     if (!mkdtemp(pattern.data())) return 1;
     try {
+        drainageBanks();
         run(pattern);
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
