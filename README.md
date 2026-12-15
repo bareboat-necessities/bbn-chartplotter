@@ -126,6 +126,13 @@ cache. The following command opens a cached Guanabara chart.
 chartplotter --offline --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
 ```
 
+Brazil and Peru use the **original** KAP rendering by default. To try
+fractional area filtering and smoother enlarged edges, add
+`--raster-scaling smooth`. Use `--raster-scaling detail` to also emphasize
+fine ink on reduction. With either filter, press **O** to compare the
+original and filtered pages at the same position and scale. Check small
+marks against the original. See [raster scaling and measurements](docs/raster-scaling.md).
+
 The renderer draws georeferenced raster tiles beneath vector chart coverage.
 It keeps the available sheet visible during zoom and refines it as tiles
 at the new scale arrive. Tile preparation reuses recently opened KAP panels,
