@@ -8,6 +8,7 @@
 #include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
 
+#include "third_party/osea/reader.hpp"
 #include <nlohmann/json.hpp>
 #include <ogr_geometry.h>
 #include <openssl/sha.h>
@@ -83,12 +84,12 @@ std::string tile(const std::string& name = "B42") {
         for (unsigned i = 0; i < width; ++i) header += static_cast<char>(value >> (8 * i));
     };
     const auto bounds = [&] { for (auto n : {0, 500000000, 2500000, 502500000}) put(n); };
-    put(1, 2);
-    put(1, 2);
+    put(2, 2);
+    put(6, 2);
     bounds();
-    put(6);
-    for (unsigned i = 0; i < 6; ++i) {
-        const bool thematic = i == 5;
+    put(2);
+    for (unsigned i = 0; i < 2; ++i) {
+        const bool thematic = i == 1;
         const auto rows = thematic ? Json::array({buoy, around, sectored, bottom, field, limit}) : Json::array({land, sea});
         const auto raw = Json::to_cbor(Json::array({dictionary, rows}));
         std::string frame(ZSTD_compressBound(raw.size()), 0);
@@ -99,7 +100,7 @@ std::string tile(const std::string& name = "B42") {
         put(rows.size(), 2);
         put(thematic ? 7999 : 0);
         bounds();
-        put(28 + 36 * 6 + frames.size());
+        put(28 + 36 * 2 + frames.size());
         put(size);
         put(raw.size());
         frames.append(frame.data(), size);
@@ -108,7 +109,7 @@ std::string tile(const std::string& name = "B42") {
 }
 
 void selection(const fs::path& cache, const ProviderCell& cell) {
-    const ChartViewport viewport{{-.08, 50.1, -.02, 50.2}, 5};
+    const ChartViewport viewport{{-.08, 50.1, -.02, 50.2}, 6};
     ProviderCatalogue catalogue{{cell.id(), cell}};
     std::vector<ChartInventoryCell> inventory;
     ChartProviderSelection providers;
@@ -118,7 +119,7 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
     appendViewportCells(inventory, catalogue, cache, viewport);
     require(inventory.size() == 1 && inventory.front().symbolReachOnly, "Missing cross-tile light reach");
     auto west = cell.inventoryCell(cache);
-    west.cell = "-2500000_500000000";
+    west.cell = "b6_-2500000_500000000";
     west.coverage = {{-.25, 50, 0, 50.25}};
     inventory.push_back(west);
     auto visible = [&] {
@@ -156,56 +157,72 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
 
 void run(const fs::path& cache) {
     const auto data = tile();
-    const auto prior = tile("B41");
-    const auto pack = prior + data;
+    const auto pack = data;
     const auto name = digest(pack) + ".pack";
     const auto path = cache / name;
     const auto index = providerCataloguePath(cache, ChartProvider::openseamap);
     fs::create_directories(index.parent_path());
-    require(index.filename() == "europe-catalog-v1.json", "Regional catalog needs its own refresh state");
-    const auto output = cache / "0_500000000.osea";
+    require(index.filename() == "europe-catalog-v2.json", "Regional catalog needs its own refresh state");
+    const auto output = cache / "b6_0_500000000.osea";
     const std::string base = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/";
-    const auto packUrl = base + "tiles-europe-v1-n45-e0/" + name;
+    const auto packUrl = base + "tiles-europe-v2-n45-e0/" + name;
     const Json asset = {{"bytes", pack.size()}, {"sha256", digest(pack)},
-                        {"url", packUrl}, {"unused", {{0, prior.size()}}}};
-    const Json entry = {{"id", output.filename().string()}, {"pack", name}, {"offset", prior.size()},
+                        {"url", packUrl}, {"band", 6}};
+    const Json entry = {{"id", output.filename().string()}, {"pack", name}, {"offset", 0},
                         {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
                         {"display", {-.1, 50, .25, 50.25}}};
-    Json catalog = {{"format", 1}, {"schema", 1}, {"extensions", 1}, {"grid", .25},
+    Json catalog = {{"format", 2}, {"schema", 2}, {"bands", osea::bandTable()},
                     {"assets", {{name, asset}}}, {"tiles", Json::array({entry})}};
     std::ofstream(index) << catalog;
     std::ofstream(path, std::ios::binary) << pack;
     const auto cells = readOseaCatalogue(index, {});
-    require(cells.size() == 1 && cells.front().id() == "openseamap:0_500000000", "Tile identity lost");
+    require(cells.size() == 1 && cells.front().id() == "openseamap:b6_0_500000000", "Tile identity lost");
     const auto& cell = cells.front();
-    require(cell.packageUrl == packUrl && oseaCatalogUrl == base + "tiles-europe-catalog-v1/catalog.json",
+    require(cell.packageUrl == packUrl && oseaCatalogUrl == base + "tiles-europe-catalog-v2/catalog.json",
             "The catalog and regional download locations were confused");
     auto west = catalog;
-    west["tiles"][0]["id"] = "-2500000_500000000.osea";
-    west["tiles"][0]["bounds"] = {-.25, 50, 0, 50.25};
+    west["tiles"][0]["id"] = "b6_-2500000_500000000.osea";
+    west["tiles"][0]["display"] = {-.25, 50, 0, 50.25};
     std::ofstream(index) << west;
     rejects([&] { readOseaCatalogue(index, {}); });
-    const auto westUrl = base + "tiles-europe-v1-n45-w15/" + name;
+    const auto westUrl = base + "tiles-europe-v2-n45-w15/" + name;
     west["assets"][name]["url"] = westUrl;
     std::ofstream(index) << west;
     require(readOseaCatalogue(index, {}).front().packageUrl == westUrl, "Wrong release west of Greenwich");
-    for (const auto& url : {base + "tiles-europe-v1/" + name, base + "tiles-europe-catalog-v1/" + name,
+    for (const auto& url : {base + "tiles-europe-v2/" + name, base + "tiles-europe-catalog-v2/" + name,
                             packUrl + "?alt",
-                            base + "tiles-europe-v1-n45-e0/../" + name, base + "tiles-europe-v1-n45-e0/other.pack"}) {
+                            base + "tiles-europe-v2-n45-e0/../" + name, base + "tiles-europe-v2-n45-e0/other.pack"}) {
         auto bad = catalog;
         bad["assets"][name]["url"] = url;
         std::ofstream(index) << bad;
         rejects([&] { readOseaCatalogue(index, {}); });
     }
-    auto earlier = catalog;
-    earlier["assets"][name]["unused"] = {{prior.size(), data.size()}};
-    earlier["tiles"][0]["offset"] = 0;
-    earlier["tiles"][0]["length"] = prior.size();
-    earlier["tiles"][0]["sha256"] = digest(prior);
-    std::ofstream(index) << earlier;
-    const auto previous = readOseaCatalogue(index, {}).at(0);
-    require(providerPackagePath(cache, previous) == providerPackagePath(cache, cell) &&
-            previous.packageVersion != cell.packageVersion, "A different slice reused the installed tile revision");
+    auto wrongBand = catalog;
+    wrongBand["assets"][name]["band"] = 5;
+    std::ofstream(index) << wrongBand;
+    rejects([&] { readOseaCatalogue(index, {}); });
+    auto old = catalog;
+    old["format"] = 1;
+    std::ofstream(index) << old;
+    rejects([&] { readOseaCatalogue(index, {}); });
+    ProviderCatalogue all;
+    for (unsigned i = 1; i <= 6; ++i) {
+        auto copy = cell;
+        copy.usage = i;
+        copy.compilationScale = osea::bands[i-1].scale;
+        copy.cell[1] = char('0' + i);
+        all.emplace(copy.id(), copy);
+    }
+    for (unsigned i = 1; i <= 6; ++i) {
+        std::vector<ChartInventoryCell> result;
+        appendViewportCells(result, all, cache, {{.1, 50.1, .2, 50.2}, i});
+        require(result.size() == 1 && result.front().usageBand == i, "Mixed usage bands in one viewport");
+        if (i < 6) {
+            const auto scale = osea::bands[i-1].floor;
+            require(chartBandForScale(scale) == i + 1 && chartBandForScale(scale + 1) == i,
+                    "Zoom thresholds diverged from published bands");
+        }
+    }
     std::ofstream(index) << catalog;
     validateOseaPack(path, cell, {});
     extractOseaTile(path, cell, output, {});
@@ -248,10 +265,10 @@ void run(const fs::path& cache) {
         } else require(row.type == "LandArea", "Unexpected record");
     }, {});
     require(count == 11 && aroundCount == 1 && sectorCount == 2 &&
-            info.cell == cell.cell && info.depthUnits.empty(), "Unexpected light, surface or depth metadata");
+            info.cell == cell.cell && info.usageBand == 6 && info.compilationScale == 5000 && info.depthUnits.empty(), "Unexpected light, surface or depth metadata");
     selection(cache, cell);
     ProviderCatalogue neighbours;
-    const ChartViewport view{{-.18, 50.1, -.15, 50.12}, 5};
+    const ChartViewport view{{-.18, 50.1, -.15, 50.12}, 6};
     for (int i = 0; i < 6; ++i) {
         auto neighbour = cell;
         neighbour.cell = std::to_string(i) + "_test";
@@ -265,7 +282,7 @@ void run(const fs::path& cache) {
     for (auto radius : {0, 1}) {
         require(oseaReadAhead(neighbours, cache, view, radius, {}).empty(), "Ignored prefetch radius");
     }
-    require(oseaReadAhead(neighbours, cache, {{-2, 50.1, -1.8, 50.2}, 5}, 200, {}).empty(),
+    require(oseaReadAhead(neighbours, cache, {{-2, 50.1, -1.8, 50.2}, 6}, 200, {}).empty(),
             "Unrelated harbour entered the idle queue");
     std::stop_source cancelled;
     cancelled.request_stop();
@@ -278,7 +295,7 @@ void run(const fs::path& cache) {
     std::ofstream(index) << catalog;
     rejects([&] { readOseaCatalogue(index, {}); });
     catalog["assets"][name] = asset;
-    catalog["assets"][name].erase("unused");
+    catalog["tiles"][0]["offset"] = 1;
     std::ofstream(index) << catalog;
     rejects([&] { readOseaCatalogue(index, {}); });
 }

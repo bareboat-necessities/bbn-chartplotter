@@ -43,7 +43,7 @@ constexpr std::size_t pixel_limit = atlas_width * atlas_height_limit * 4U;
 constexpr std::size_t archive_limit = 4U * 1024U * 1024U;
 constexpr std::size_t sha256_bytes = 32;
 constexpr std::size_t official_symbol_count = 725;
-constexpr std::size_t supplemental_symbol_count = 5;
+constexpr std::size_t supplemental_symbol_count = 6;
 constexpr std::size_t atlas_entry_count = official_symbol_count + supplemental_symbol_count + chart1_glyph_count;
 constexpr std::string_view bundle_name = "Signed101_PC_2.1.0.zip";
 constexpr std::string_view inner_archive = "S-101/CATALOGUES/101_PC_2.1.0.zip";
@@ -336,6 +336,10 @@ CatalogueSymbols read_symbols(std::span<const std::uint8_t> archive, ChartPalett
     };
     symbols.svg.emplace("NEWOBJ01", new_object_svg(R"(width="6mm" height="6mm")"));
     symbols.svg.emplace("NEWOBJ01L", new_object_svg(R"(width="1.6mm" height="1.6mm")"));
+    // A small solid summit triangle, centered at the measured location.
+    symbols.svg.emplace("OSMPEAK", R"svg(<svg xmlns="http://www.w3.org/2000/svg"
+        width="2.4mm" height="2.1mm" viewBox="-8 -7 16 14">
+        <path class="fCHBLK" d="M0,-6.5 L7.5,6.5 H-7.5 Z"/></svg>)svg");
     // The Inland ECDIS 2.4 overview marks identify the sign's function.
     // The chart record retains the specific notice and its orientation.
     constexpr std::string_view notice_frame =

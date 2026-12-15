@@ -6,11 +6,11 @@ navigation query. These tiles contain no official soundings. The source model
 uses S-101 feature names and has provisional mappings.
 
 The `openseamap` provider reads the
-[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v1/catalog.json)
+[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v2/catalog.json)
 from [osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles).
 Each pack belongs to one 15° by 15° area. The downloader checks its release
 tag against the tile location and its filename against the pack digest. For
-example, Amsterdam uses `tiles-europe-v1-n45-e0`. Crossing into another area
+example, Amsterdam uses `tiles-europe-v2-n45-e0`. Crossing into another area
 uses the same catalog and the same cache.
 The catalog determines coverage. The European coastal plan includes areas that
 may have no published tiles yet. Even a complete shoreline in a tile does not
@@ -18,8 +18,18 @@ guarantee complete nautical data.
 
 ## How to open a chart
 
-With the default providers, pan or zoom into a covered area. Regional discovery
-starts at usage band 3, approximately 1:700,000. Official vector coverage takes
+With the default providers, pan or zoom into a covered area. The viewer selects one band per view, with a small hysteresis when zooming near a threshold. The scale limits within each chart still govern individual features.
+
+| Band | Display denominator | Grid |
+| --- | ---: | ---: |
+| 1 Overview | > 2,000,000 | 15° |
+| 2 General | > 700,000 to 2,000,000 | 5° |
+| 3 Coastal | > 200,000 to 700,000 | 1.25° |
+| 4 Approach | > 65,000 to 200,000 | 0.25° |
+| 5 Harbor | > 15,000 to 65,000 | 0.25° |
+| 6 Berthing | ≤ 15,000 | 0.25° |
+
+Overview and General include continuous OSMSHP coverage across the European envelope. The remaining bands follow the verified source grid. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
 underneath. Use repeated `--chart-provider` arguments to choose a specific set.
 
@@ -27,13 +37,13 @@ underneath. Use repeated `--chart-provider` arguments to choose a specific set.
 chartplotter --list-chart-providers
 chartplotter --chart-provider elwis --chart-provider openseamap --view=12.33,53.43,12.48,53.51
 chartplotter --chart-provider openseamap --area=12.315,45.402,12.37,45.45
-chartplotter --chart-provider openseamap --chart-cell openseamap:247500000_600000000
+chartplotter --chart-provider openseamap --chart-cell openseamap:b6_247500000_600000000
 ```
 
 The viewer downloads the catalog and the immutable packs needed by the view
 in the background. The visible surface and the reach of lights and symbols
 are separate selection criteria. A neighboring light may enter the view
-without claiming the local shoreline. After visible work finishes, the viewer can prepare up to four neighboring
+without claiming the local shoreline. After visible work finishes in bands 3 through 6, the viewer can prepare up to four same-band neighboring
 tiles from cached packs within one grid step of the view and within the
 configured prefetch radius. Use `--prefetch-nm 0` to disable read-ahead.
 Off-screen tiles do not trigger extra community pack downloads.
@@ -43,8 +53,7 @@ Off-screen tiles do not trigger extra community pack downloads.
 For offline use, [download a radius and prepare the cache](../README.md#openseamap-community-tiles-for-europe).
 Each download is a complete pack. The command counts distinct packs, so two
 tiles can result in a single transfer. The catalog records which byte ranges
-are active. A pack can contain superseded ranges or tiles outside the requested
-radius. `--prepare-cached` prepares all active tiles in downloaded packs.
+are active. The radius download includes every intersecting band. A pack can contain additional tiles outside the requested radius. `--prepare-cached` prepares all active tiles in downloaded packs.
 
 ```sh
 chartplotter --chart-provider openseamap --no-relief --offline --download-radius=24.96,60.15,4
@@ -55,14 +64,13 @@ The first command verifies the cached packs by length and SHA-256. The second
 checks the catalog and can replace a damaged download. Use `--cache-dir DIR`
 consistently on all commands to select a separate cache. The catalog and
 packages are under `providers/openseamap` in that directory. The regional
-catalog uses `europe-catalog-v1.json` with its own refresh state. Download
+catalog uses `europe-catalog-v2.json` with its own refresh state. Download
 the required areas once online before using this layout offline.
 
-BBN validates each selected tile's SHA-256 and uses the upstream OSEA 1
-reader to stream its Full surface and thematic records into the feature
+BBN validates each selected tile's SHA-256 and uses the upstream OSEA 2
+reader to stream its band-specific surface and thematic records into the feature
 store and prepared mesh. This avoids raw OSM imports and a second shoreline
-download. The same cached Full mesh serves all supported scales. Feature
-visibility changes as the view crosses the tile's SCAMIN thresholds.
+download. Each band has its own cached chart identity. The reader rejects unbanded catalogs. Download the areas you need again before using them offline.
 The renderer applies collision handling to community marks, draws only real
 polygon edges and places labels on the owning fragment. Geographic names
 follow the tile's scale limits even beyond the 1:22,000 cutoff for local
@@ -74,6 +82,8 @@ The expanded coastal tiles include roads and ordinary building footprints
 within 200 m of water. Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
 entrances, spot elevations and named islands use their own scale limits.
+Small solid triangles mark community spot heights. The renderer favors higher peaks during collisions and suppresses captions with their hidden markers. Heights below 200 m first appear at 1:30,000, heights from 200 m at 1:65,000 and heights from 1,000 m at 1:120,000, subject to tighter source limits. Official chart elevation symbols are unchanged.
+
 Island groups and water bodies can supply a label even when the source only
 has a point or an axis. Mooring fields, explicit anchoring restrictions and
 bottom materials can share an anchor without repeating the place name.

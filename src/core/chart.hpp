@@ -237,7 +237,7 @@ inline float standardTileScaleUpperBound(const Tile& tile) {
 // The palette-dependent part of the portrayal: symbol pixels drawn in one
 // palette's colors, with that palette's token colors and background.
 struct SymbolAtlas {
-    enum class PointDetail : std::uint8_t { none, shoreline, hazard };
+    enum class PointDetail : std::uint8_t { none, shoreline, hazard, elevation };
     struct DetailSymbol {
         float u, v;
         PointDetail detail;

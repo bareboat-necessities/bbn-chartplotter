@@ -2,7 +2,6 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 #include "downloader/osea_catalog.hpp"
-#include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
 
 #include <osea/reader.hpp>
@@ -19,18 +18,6 @@ void checkStop(std::stop_token stop) {
 }
 
 Bounds bounds(const osea::Bounds& b) { return {b[0], b[1], b[2], b[3]}; }
-
-// The reader checks the quarter-degree grid. Use the southwest corner
-// of the enclosing 15-degree square, including west of Greenwich.
-std::string packUrl(const osea::Bounds& b, const std::string& pack) {
-    static constexpr auto prefix =
-        "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v1";
-    const auto band = [](double value, char negative, char positive) {
-        const int origin = 15 * static_cast<int>(std::floor(value / 15));
-        return std::string(1, origin < 0 ? negative : positive) + std::to_string(std::abs(origin));
-    };
-    return std::string(prefix) + "-" + band(b[1], 's', 'n') + "-" + band(b[0], 'w', 'e') + "/" + pack;
-}
 
 // Verify the pack on transfer and hash just the chosen slice while copying
 // it. CBOR decoding happens once, under the preparation memory reservation.
@@ -79,15 +66,15 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
         cell.cell = fs::path(tile.id).stem().string();
         cell.packageId = tile.file.stem().string();
         cell.packageBytes = asset.at("bytes").get<std::uint64_t>();
-        cell.packageUrl = packUrl(tile.bounds, pack);
+        cell.packageUrl = osea::packUrl(tile.bounds, pack);
         if (asset.at("sha256") != cell.packageId || asset.at("url") != cell.packageUrl) {
             throw std::runtime_error("Invalid OpenSeaMap pack identity");
         }
-        // The pack is shared by multiple cells and may retain older slices
-        // of this same cell. Only the selected bytes identify the revision.
+        // A pack can change while a particular chart remains identical.
         cell.packageVersion = tile.sha256;
         cell.coverage.push_back(bounds(tile.bounds));
-        cell.compilationScale = oseaPortrayalScale;
+        cell.usage = tile.band;
+        cell.compilationScale = osea::bands.at(tile.band - 1).scale;
         cell.osea = std::make_shared<OseaSlice>(tile.offset, tile.length, std::move(tile.sha256), bounds(tile.display));
         cells.push_back(std::move(cell));
     }
@@ -96,16 +83,17 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
 
 std::vector<std::string> oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& cache,
                                       const ChartViewport& viewport, unsigned prefetchNm, std::stop_token stop) {
-    if (!prefetchNm || viewport.maxUsageBand < 3) return {};
+    if (!prefetchNm || viewport.maxUsageBand < 3 || viewport.maxUsageBand > 6) return {};
     const auto& a = viewport.area;
     const Bounds view{a.west, a.south, a.east < a.west ? a.east + 360 : a.east, a.north};
     // One grid cell beyond the chart. A single pack can also contain tiles
     // hundreds of miles away, which are poor predictions for the next pan.
-    const Bounds ring{view.west - .25, view.south - .25, view.east + .25, view.north + .25};
+    const auto step = osea::bands[viewport.maxUsageBand - 1].step;
+    const Bounds ring{view.west - step, view.south - step, view.east + step, view.north + step};
     std::vector<ChartInventoryCell> candidates;
     for (const auto& [id, cell] : catalogue) {
         checkStop(stop);
-        if (!cell.osea || !providerCoverageIntersects(cell.coverage.front(), ring) ||
+        if (!cell.osea || cell.usage != viewport.maxUsageBand || !providerCoverageIntersects(cell.coverage.front(), ring) ||
             providerCoverageIntersects(cell.coverage.front(), view) ||
             providerCoverageIntersects(cell.osea->display, view)) continue;
         std::error_code error;

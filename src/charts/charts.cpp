@@ -1186,7 +1186,7 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
 
 // OSEA normalization changes affect stored feature records as well as meshes.
 // Keep the upstream tile checksum independent of this local generation key.
-constexpr std::string_view oseaNormalization = "osea-2-coastal-features";
+constexpr std::string_view oseaNormalization = "osea-3-scale-bands";
 
 bool currentOseaGeneration(const InventoryRevision& revision, std::stop_token stop) {
     return revision.generationManifest.stem() == fingerprintSources({}, stop, oseaNormalization);
@@ -2605,14 +2605,9 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
         attempt([&] {
             auto viewport = sources.areaView.value_or(ChartViewport{*sources.area, 6});
             viewport.area = *sources.area;
-            const bool overview = viewport.maxUsageBand <= 1 || viewport.area.north - viewport.area.south > 20;
             const bool includeNoaa = noaaCatalogueForView(sources, !requestedProviders.empty());
-            if (overview && !includeNoaa) return;
-
             std::vector<ChartInventoryCell> advertised;
-            if (!overview) {
-                appendViewportCells(advertised, *sources.providerCatalogue, sources.cacheDirectory, viewport);
-            }
+            appendViewportCells(advertised, *sources.providerCatalogue, sources.cacheDirectory, viewport);
             ChartViewSelection selection;
             try {
                 const auto select = [&](bool refresh) {

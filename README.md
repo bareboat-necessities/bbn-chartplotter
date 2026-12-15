@@ -57,8 +57,8 @@ See [provider access and limitations](docs/chart-provider-access.md).
 
 **Evaluation only. Water depth is unknown. Do not use these tiles for navigation.**
 The staggered blue `PRTSUR01` pattern marks community water at every scale.
-The viewer automatically checks the [published coverage](https://github.com/bareboat-necessities/osm-chart-tiles/releases/tag/tiles-europe-catalog-v1)
-at European coastal and harbour scales. Official vector charts take priority.
+The viewer automatically checks the [published coverage](https://github.com/bareboat-necessities/osm-chart-tiles/releases/tag/tiles-europe-catalog-v2)
+from European Overview through Berthing. Official vector charts take priority.
 OpenSeaMap fills uncovered areas. To see only the community chart, try Helsinki.
 
 ```sh
@@ -75,8 +75,8 @@ chartplotter --chart-provider openseamap --offline --prepare-cached --prepare-jo
 chartplotter --chart-provider openseamap --offline --view=24.956,60.14,25.013,60.165
 ```
 
-Use `--chart-cell openseamap:247500000_600000000` to select one Helsinki
-tile. The ID is the southwest corner in ten-millionths of a degree, longitude
+Use `--chart-cell openseamap:b6_247500000_600000000` to select one Helsinki
+tile. The ID starts with the band followed by the southwest corner in ten-millionths of a degree, longitude
 first. Use `--refresh` to check the current release. [See the rendering examples,
 cache behaviour and limitations](docs/openseamap.md).
 
