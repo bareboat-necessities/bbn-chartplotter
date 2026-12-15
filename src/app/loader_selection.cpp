@@ -26,7 +26,7 @@ bool covers(const ResidentChart& chart, const NoaaViewport& view) {
 
 bool ResidencyView::current(const std::string& cell, const NoaaViewport& view) const {
     const auto found = residentCharts.find(cell);
-    return found != residentCharts.end() &&
+    return found != residentCharts.end() && !found->second.awaitingFilter &&
         (found->second.raster || found->second.portrayalRevision == revision) &&
         covers(found->second, view);
 }

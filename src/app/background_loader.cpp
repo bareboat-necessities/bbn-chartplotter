@@ -411,7 +411,7 @@ struct BackgroundLoader::LoaderResidency {
         return true;
     }
 
-    void admit(Chart chart, std::stop_token token) {
+    void admit(Chart chart, std::stop_token token, bool awaitingFilter = false) {
         std::unique_lock lock(owner.mutex_);
         if (!owner.changed_.wait(lock, token, [&] { return !owner.updates_ || owner.updates_->charts.size() < pendingChartLimit; }) ||
             token.stop_requested()) return;
@@ -422,7 +422,7 @@ struct BackgroundLoader::LoaderResidency {
         loader_detail::ResidentChart candidate{
             fingerprint, chart.bounds, chart.meshPage, chart.portrayalRevision, chart.sourcePackageVersion,
             bool(chart.rasterPage), chart.rasterPage ? chart.rasterPage->requestedMetresPerPixel : 0.0,
-            chart.rasterPage ? chart.rasterPage->minimumProjectedMetresPerPixel : 0.0};
+            chart.rasterPage ? chart.rasterPage->minimumProjectedMetresPerPixel : 0.0, awaitingFilter};
         if (candidate.page && owner.viewport_ && !loader_detail::covers(candidate, owner.viewport_->viewport)) {
             // A newer view needs a different page extent or raster level.
             supersededPages.insert(id);
@@ -433,6 +433,7 @@ struct BackgroundLoader::LoaderResidency {
             prior->second.portrayalRevision == chart.portrayalRevision &&
             (!prior->second.page || prior->second.page == chart.meshPage) &&
             prior->second.rasterRequestScale == candidate.rasterRequestScale &&
+            prior->second.awaitingFilter == candidate.awaitingFilter &&
             prior->second.packageVersion == chart.sourcePackageVersion) {
             return;
         }
@@ -743,7 +744,22 @@ struct BackgroundLoader::Session {
             auto batch = sources;
             // Repage an installed chart immediately. Optional updates can run once the view has coverage.
             if (cells) batch.refreshCachedCells = false;
-            loader.stream(batch, [&](Chart chart) { residency.admit(std::move(chart), token); },
+            // Show original coverage while the first view is being refined.
+            // During a pan retain the already presented page instead of briefly
+            // switching back to unfiltered pixels on each new tile boundary.
+            const auto scaling = batch.meshRequest.rasterScaling;
+            const bool preview = scaling != RasterScaling::original && batch.meshRequest.viewport &&
+                std::ranges::none_of(batch.remoteCells, [&](const auto& id) {
+                    const auto prior = residency.residentCharts.find(id);
+                    return prior != residency.residentCharts.end() && prior->second.raster;
+                });
+            if (preview) batch.meshRequest.rasterScaling = RasterScaling::original;
+            std::vector<std::string> refine;
+            loader.stream(batch, [&](Chart chart) {
+                const bool pending = preview && chart.rasterPage && !chart.rasterPage->tiles.empty();
+                if (pending) refine.push_back(chart.id());
+                residency.admit(std::move(chart), token, pending);
+            },
                 [&](LoadProgress progress) {
                     owner.publish([&](LoadUpdate& update) {
                         if (owner.viewportPending_ || token.stop_requested()) return;
@@ -751,6 +767,20 @@ struct BackgroundLoader::Session {
                         update.finished = false;
                     });
                 }, token, cells);
+            if (!refine.empty() && !token.stop_requested()) {
+                // The first pass installed the immutable generation and filled
+                // the shared tile cache. Reuse both without another transfer.
+                batch.meshRequest.rasterScaling = scaling;
+                batch.offline = true;
+                batch.refresh = batch.refreshCachedCells = false;
+                batch.area.reset();
+                batch.localInputs.clear();
+                batch.localCells.clear();
+                batch.noaaCells.clear();
+                batch.remoteCells = std::move(refine);
+                loader.stream(batch, [&](Chart chart) { residency.admit(std::move(chart), token); },
+                              {}, token, cells);
+            }
         } catch (const ResourcePressure& pressure) {
             for (const auto& cell : sources.noaaCells) sources.resourceLimited(cell, pressure.what());
             for (const auto& cell : sources.remoteCells) sources.resourceLimited(cell, pressure.what());
