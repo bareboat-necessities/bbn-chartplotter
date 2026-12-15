@@ -160,6 +160,10 @@ public:
                         if (!fs::exists(bundle, removed) && !removed) {
                             inventory.forgetGenerationObservations(fingerprint);
                         }
+                    } else {
+#ifdef BBN_HAS_FEATURE_DATABASE
+                        supersededMeshes(inventoryPath, bundle, fingerprint);
+#endif
                     }
                 }
             } catch (...) {
@@ -173,6 +177,80 @@ public:
     [[nodiscard]] const CachePruneResult& result() const { return result_; }
 
 private:
+#ifdef BBN_HAS_FEATURE_DATABASE
+    static fs::path databasePath(const fs::path& entry) {
+        const auto bytes = readWholeFile(entry, 16 * 1024);
+        const fs::path path(std::string(bytes.begin(), bytes.end()));
+        if (!path.is_absolute() || !fs::is_regular_file(path)) throw std::runtime_error("Missing chart feature index");
+        return path;
+    }
+
+    // The caller holds the exclusive generation lease. Keep every order in
+    // every registered index, even when two caches use different ordinals.
+    void supersededMeshes(const fs::path& inventory, const fs::path& bundle, const std::string& fingerprint) {
+        constexpr std::string_view prefix = CHART_CACHE_VERSION "-";
+        const auto prepared = bundle / "prepared";
+        std::error_code error;
+        if (!fs::is_directory(fs::symlink_status(prepared, error))) return;
+        std::vector<fs::path> versions;
+        for (const auto& directory : entries(prepared)) {
+            const auto name = directory.filename().string();
+            if (name != CHART_CACHE_VERSION && (!name.starts_with(prefix) || name.size() == prefix.size() ||
+                name.find_first_not_of("0123456789", prefix.size()) != std::string::npos)) continue;
+            if (fs::is_directory(fs::symlink_status(directory, error))) versions.push_back(directory);
+        }
+        if (versions.size() < 2) return;
+        // A superseded directory can remain solely to hold a publication
+        // manifest. Avoid reopening all its indexes on every daily prune.
+        const auto hasMeshes = [&](const fs::path& version) {
+            for (const auto& config : entries(version)) {
+                if (!fs::is_directory(fs::symlink_status(config, error))) continue;
+                for (const auto& file : entries(config)) {
+                    if (file.extension() == ".mesh") return true;
+                }
+            }
+            return false;
+        };
+        if (std::ranges::count_if(versions, hasMeshes) < 2) return;
+        std::set<fs::path> active;
+        try {
+            for (const auto& entry : fs::directory_iterator(bundle / "feature-stores")) {
+                if (!datasetGenerationFingerprint(entry.path().filename().string())) continue;
+                const FeatureStore store(databasePath(entry.path()), FeatureStore::Mode::readOnly,
+                                         {.pageCacheKiB = 64, .inventory = inventory});
+                for (const auto order : store.managedRecordOrders(fingerprint)) {
+                    active.emplace(prepared / (CHART_CACHE_VERSION "-" + std::to_string(order)));
+                }
+            }
+        } catch (const std::exception&) {
+            return; // Retry after a busy or obsolete custom index is available.
+        }
+        if (active.empty()) return;
+        for (const auto& version : versions) {
+            if (active.contains(version)) continue;
+            for (const auto& config : entries(version)) {
+                if (!fs::is_directory(fs::symlink_status(config, error))) continue;
+                for (const auto& mesh : entries(config)) {
+                    if (mesh.extension() != ".mesh" || !datasetGenerationFingerprint(mesh.stem().string()) ||
+                        !fs::is_regular_file(fs::symlink_status(mesh, error))) continue;
+                    // Only evict after a replacement of the same configuration
+                    // and selector exists. Leave manifests and sources intact.
+                    if (std::ranges::any_of(active, [&](const auto& current) {
+                        const auto replacement = current / config.filename() / mesh.filename();
+                        return fs::is_regular_file(fs::symlink_status(replacement, error)) &&
+                               fs::file_size(replacement, error) > 0 && !error;
+                    })) {
+                        remove(mesh);
+                        orphanedLock(mesh.string() + ".lock");
+                    }
+                }
+                if (fs::is_empty(config, error) && !error) fs::remove(config, error);
+            }
+            if (fs::is_empty(version, error) && !error) fs::remove(version, error);
+        }
+    }
+#endif
+
     static bool collectIndexedGenerations(const fs::path& inventory, const fs::path& bundle,
                                           const std::string& fingerprint) {
         std::vector<fs::path> databases;
@@ -194,13 +272,8 @@ private:
             if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0) {
                 collected = true;
                 for (const auto& entry : databases) {
-                    const auto bytes = readWholeFile(entry, 16 * 1024);
-                    const auto database = fs::path(std::string(bytes.begin(), bytes.end()));
-                    if (!database.is_absolute() || !fs::is_regular_file(database)) {
-                        collected = false;
-                        continue;
-                    }
-                    if (!FeatureStore(database, FeatureStore::Mode::maintenance).collectRetired(fingerprint)) {
+                    if (!FeatureStore(databasePath(entry), FeatureStore::Mode::maintenance,
+                                      {.inventory = inventory}).collectRetired(fingerprint)) {
                         collected = false;
                     }
                 }

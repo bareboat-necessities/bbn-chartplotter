@@ -3,6 +3,7 @@
 */
 
 #include "charts/feature_store.hpp"
+#include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
@@ -507,6 +508,14 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
     require(ranks() == baseline, "FTS ranks changed after a recovered replacement");
     store.replace("osea", "tile", "2", transient);
     require(store.search({"quartzite", {}, {}}).empty() && ranks().size() == 1, "old coastline tokens survived");
+    store.replace("osea", "extra", "bad", damaged);
+    const auto beforeFailure = ranks();
+    damage("UPDATE dataset_record SET payload=x'01' WHERE source_id='damaged'");
+    damage("UPDATE dataset_record SET payload=x'01' WHERE dataset_id IN (SELECT id FROM dataset WHERE member='tile')");
+    bool failed = false;
+    try { store.removeOlderMembers("osea", "2"); } catch (const std::runtime_error&) { failed = true; }
+    require(failed && ranks() == beforeFailure && store.contains("osea", "extra", "bad"),
+            "an unreadable surviving row committed an incomplete FTS reconstruction");
 }
 
 void testDisposableIndex(const std::filesystem::path& path) {
@@ -527,6 +536,10 @@ void testDisposableIndex(const std::filesystem::path& path) {
     try { const FeatureStore collector(path, FeatureStore::Mode::maintenance); }
     catch (const std::runtime_error&) { rejected = true; }
     require(rejected, "maintenance reset an obsolete feature cache");
+    rejected = false;
+    try { const FeatureStore empty(path, FeatureStore::Mode::rebuildBound); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "empty-cache preparation claimed an unbound index");
     {
         sqlite3* raw{};
         require(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK, "check old cache");
@@ -1173,6 +1186,13 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
     require(prepare(true) == bundle, "nearby re-preparation replaced the reissued source generation");
     sources.portrayal.safety_depth = 7;
     prepare(false);
+    std::vector<fs::path> superseded;
+    std::vector<fs::path> manifests;
+    for (const auto& file : fs::recursive_directory_iterator(bundle / "prepared")) {
+        if (file.path().extension() == ".mesh") superseded.push_back(file.path());
+        if (file.path().extension() == ".manifest") manifests.push_back(file.path());
+    }
+    require(superseded.size() == 2 && !manifests.empty(), "missing reissued variants or source manifest");
 
     // Simulate an interruption after rebuilding the same fingerprint in a
     // different order, before publishing any mesh. Both old variants remain.
@@ -1213,8 +1233,26 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
         require(rejected, "index lost its inventory binding across a rebuild");
     }
     require(prepare(false) == bundle, "a stale safety variant changed the active generation");
+    const auto countOld = [&] {
+        return std::ranges::count_if(superseded, [](const auto& file) { return fs::is_regular_file(file); });
+    };
+    {
+        const DatasetGeneration pin(sources.cacheDirectory, version, sources.featureDatabase);
+        pruneCache(sources.cacheDirectory);
+        require(countOld() == 2, "pruning reclaimed a leased generation's mesh");
+    }
+    pruneCache(sources.cacheDirectory);
+    require(countOld() == 1, "pruning did not keep the variant without a replacement");
     sources.portrayal = {};
     require(prepare(true) == bundle && prepare(false) == bundle, "a stale default mesh changed the active generation");
+    pruneCache(sources.cacheDirectory);
+    require(countOld() == 0 && std::ranges::all_of(manifests, [](const auto& file) { return fs::is_regular_file(file); }),
+            "pruning kept a superseded mesh or lost an active manifest");
+    std::size_t meshes = 0;
+    for (const auto& file : fs::recursive_directory_iterator(bundle / "prepared")) {
+        if (file.path().extension() == ".mesh") ++meshes;
+    }
+    require(meshes == 2 && prepare(false) == bundle, "pruning disturbed the current safety variants");
 }
 
 void testArchiveReconciliation(const std::filesystem::path& root) {

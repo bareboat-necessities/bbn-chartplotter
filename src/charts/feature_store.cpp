@@ -276,9 +276,13 @@ sqlite3_int64 scalar(sqlite3* db, const char* sql) {
 
 // The inventory owns publication and rollback independently of the disposable
 // chart index. Never let another cache claim an index during a rebuild.
-void verifyInventory(sqlite3* db, const std::filesystem::path& expected) {
+void verifyInventory(sqlite3* db, const std::filesystem::path& expected, bool requireBinding = false) {
     const Statement stored(db, "SELECT path FROM generation_inventory_path");
-    if (stored.row() && (expected.empty() || stored.text(0) != expected.string() || stored.row())) {
+    if (!stored.row()) {
+        if (requireBinding) throw std::runtime_error("Chart feature database has no generation inventory");
+        return;
+    }
+    if (expected.empty() || stored.text(0) != expected.string() || stored.row()) {
         throw std::runtime_error("Chart feature database already belongs to a different generation inventory");
     }
 }
@@ -302,9 +306,9 @@ void discardIndex(sqlite3* db) {
 void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::path& inventory) {
     const auto owned = [&] { return scalar(db, "PRAGMA application_id") == applicationId; };
     const auto version = [&] { return scalar(db, "PRAGMA user_version"); };
-    if (mode != FeatureStore::Mode::readWrite) {
+    if (mode == FeatureStore::Mode::readOnly || mode == FeatureStore::Mode::maintenance) {
         if (!owned() || version() != schemaVersion) throw std::runtime_error("Incompatible chart feature index");
-        if (!inventory.empty()) verifyInventory(db, inventory);
+        if (!inventory.empty()) verifyInventory(db, inventory, true);
         if (mode == FeatureStore::Mode::maintenance) {
             execute(db, "PRAGMA foreign_keys = ON");
             execute(db, "PRAGMA synchronous = FULL");
@@ -317,6 +321,10 @@ void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::pat
     bool reset = false;
     {
         Transaction transaction(db);
+        if (mode == FeatureStore::Mode::rebuildBound) {
+            if (!owned() || version() > schemaVersion) throw std::runtime_error("Incompatible chart feature index");
+            verifyInventory(db, inventory, true);
+        }
         reset = owned() && version() < schemaVersion;
         if (reset) {
             if (scalar(db, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='generation_inventory_path'")) {
@@ -1198,6 +1206,15 @@ bool FeatureStore::containsManaged(const DatasetVersionRef& version) const {
 std::optional<std::uint64_t> FeatureStore::managedRecordOrder(const DatasetVersionRef& version) const {
     const std::lock_guard lock(impl_->mutex);
     return generationOrder(impl_->database.get(), version.source, version.member, version.fingerprint, true);
+}
+
+std::vector<std::uint64_t> FeatureStore::managedRecordOrders(std::string_view fingerprint) const {
+    const std::lock_guard lock(impl_->mutex);
+    const Statement rows(impl_->database.get(), "SELECT record_order FROM dataset WHERE fingerprint=?1 AND managed<>0");
+    rows.bind(1, fingerprint);
+    std::vector<std::uint64_t> orders;
+    while (rows.row()) orders.push_back(std::bit_cast<std::uint64_t>(rows.integer(0)));
+    return orders;
 }
 
 void FeatureStore::replace(std::string_view source, std::string_view member, std::string_view fingerprint,

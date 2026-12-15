@@ -155,7 +155,9 @@ struct SpatialCandidateScan {
 class FeatureStore {
 public:
     // Maintenance may delete retired rows but must never create or reset an index.
-    enum class Mode { readOnly, readWrite, maintenance };
+    // Rebuilding with no installed cells requires a pre-existing matching
+    // binding. This mode cannot create or take ownership of a standalone store.
+    enum class Mode { readOnly, readWrite, maintenance, rebuildBound };
     enum class StageResult { written, retained };
 
     struct Options {
@@ -179,6 +181,8 @@ public:
     // Mesh picks use one-based ordinals. A source fingerprint alone cannot
     // distinguish different ingestion orders for the same generation.
     [[nodiscard]] std::optional<std::uint64_t> managedRecordOrder(const DatasetVersionRef& version) const;
+    // A bundle may be shared by multiple source identities or archive members.
+    [[nodiscard]] std::vector<std::uint64_t> managedRecordOrders(std::string_view fingerprint) const;
     void replace(std::string_view source, std::string_view member, std::string_view fingerprint,
                  const ChartDataset& dataset, std::stop_token stop = {});
     void removeOlderMembers(std::string_view source, std::string_view fingerprint);
