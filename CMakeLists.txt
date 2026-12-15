@@ -102,6 +102,10 @@ set(TERRAIN_SOURCES
     src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp
     src/terrain/regional_terrain_store.cpp src/terrain/terrain_trace.cpp)
 
+add_library(chart-sqlite INTERFACE)
+target_include_directories(chart-sqlite INTERFACE src)
+target_link_libraries(chart-sqlite INTERFACE SQLite::SQLite3)
+
 add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
 target_include_directories(chart-scheduler PUBLIC src)
 target_link_libraries(chart-scheduler PUBLIC Threads::Threads)
@@ -162,7 +166,7 @@ target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_D
 target_compile_definitions(chart-data PRIVATE
     "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-coarse.nc\""
     "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\"")
-target_link_libraries(chart-data PRIVATE chart-cache chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3
+target_link_libraries(chart-data PRIVATE chart-cache chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA chart-sqlite
     Threads::Threads)
 if(TERRAIN_HDF5_FOUND)
     set_property(SOURCE src/terrain/world_elevation_raster.cpp APPEND PROPERTY COMPILE_DEFINITIONS BBN_TERRAIN_HDF5)
@@ -173,7 +177,7 @@ endif()
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
-    target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads SQLite::SQLite3 PkgConfig::CHART_DATA)
+    target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads chart-sqlite PkgConfig::CHART_DATA)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
     add_executable(chart-query src/app/chart_query.cpp)
@@ -261,6 +265,9 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
 if(BUILD_TESTING)
+    add_executable(sqlite-tests tests/sqlite_tests.cpp)
+    target_link_libraries(sqlite-tests PRIVATE chart-sqlite)
+    add_test(NAME sqlite-tests COMMAND sqlite-tests)
     add_executable(cache-tests tests/cache_tests.cpp)
     target_link_libraries(cache-tests PRIVATE chart-cache)
     add_test(NAME cache-tests COMMAND cache-tests)
