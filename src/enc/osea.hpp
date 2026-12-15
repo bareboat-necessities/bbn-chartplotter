@@ -12,9 +12,10 @@ namespace chart {
 inline constexpr bool oseaPointEquipment(std::string_view type) {
     return type == "LightAllAround" || type == "LightSectored" || type == "FogSignal" ||
            type == "RadarReflector" || type == "RadarTransponderBeacon" || type == "Daymark" ||
-           type == "PhysicalAISAidToNavigation";
+           type == "PhysicalAISAidToNavigation" || type == "WindTurbine";
 }
 
+std::size_t oseaDecoderReservation(std::size_t wholeCellEstimate);
 DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRecordConsumer& consume,
                                 std::stop_token stop);
 ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,

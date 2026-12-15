@@ -30,8 +30,10 @@ struct Feature {
   bool ownsSymbol{};
 };
 struct Limits {
+  // totalBytes counts the selected frames cumulatively. Only one frame
+  // is decompressed at a time, including on dense urban charts.
   uint64_t tileBytes = 128ull << 20, blockBytes = 8ull << 20,
-           surfaceBytes = 16ull << 20, totalBytes = 128ull << 20,
+           surfaceBytes = 16ull << 20, totalBytes = 192ull << 20,
            catalogBytes = 32ull << 20;
   unsigned maxBlocks = 16384, windowLog = 23;
 };
