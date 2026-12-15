@@ -1188,6 +1188,10 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
 // Keep the upstream tile checksum independent of this local generation key.
 constexpr std::string_view oseaNormalization = "osea-2-coastal-features";
 
+bool currentOseaGeneration(const InventoryRevision& revision, std::stop_token stop) {
+    return revision.generationManifest.stem() == fingerprintSources({}, stop, oseaNormalization);
+}
+
 fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGeneration& generation,
                                const fs::path& input, std::span<const fs::path> files, std::string_view context,
                                std::stop_token stop) {
@@ -1649,34 +1653,13 @@ std::optional<Chart> loadPublished(const ChartCompiler& compiler, const Inventor
     }
     // The active/rollback reference protects the manifest. Take a lease
     // before reading it so a concurrent refresh may retire this generation.
+    if (revision.cell.provider == ChartProvider::openseamap && !currentOseaGeneration(revision, stop)) {
+        throw std::runtime_error("OpenSeaMap cache format mismatch for " + revision.cell.cell +
+                                 ". Download and prepare the current tile pack.");
+    }
     const DatasetGeneration pin(compiler.cacheDirectory(),
         {revision.cell.source.string(), revision.cell.member, revision.cell.fingerprint}, compiler.featureDatabase(), stop);
     const auto manifest = readGenerationManifest(compiler.cacheDirectory(), revision);
-    if (revision.cell.provider == ChartProvider::openseamap &&
-        manifest.mesh.stem() != fingerprintSources({}, stop, oseaNormalization)) {
-        // Re-index the pinned tile even if its pack has already been evicted.
-        // The old generation stays active until its replacement is verified.
-        auto source = manifest.source;
-        std::optional<TemporaryDirectory> recovery;
-        try {
-            validateOseaTile(source, revision.providerFingerprint, stop);
-        } catch (const std::runtime_error&) {
-            if (stop.stop_requested()) throw;
-            // Never modify the active generation. A checked, fresh slice
-            // can seed its replacement even for an unchanged pack version.
-            recovery.emplace(compiler.cacheDirectory());
-            source = recovery->path() / manifest.source.filename();
-            recoverOseaTile(compiler.cacheDirectory(), revision.cell.cell, revision.providerFingerprint, source, stop);
-        }
-        const auto key = fingerprintSources({source}, stop, oseaNormalization);
-        ProviderCell cell;
-        cell.provider = revision.cell.provider;
-        cell.cell = revision.cell.cell;
-        cell.producer = revision.producer;
-        cell.packageVersion = revision.providerFingerprint;
-        return prepareGeneration(compiler, cell.provider, revision.identity, revision.cell.source, source,
-                                 {}, {}, key, revision, stop, request, warmOnly, false, &cell);
-    }
     return prepareGeneration(compiler, revision.cell.provider, revision.identity, revision.cell.source,
                              manifest.source, manifest.member, revision.cell.archiveIndex, revision.cell.fingerprint,
                              revision, stop, request, warmOnly, true);
@@ -1766,7 +1749,8 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     try {
         packageLock.emplace(saved.string() + ".lock", stop, LOCK_SH);
         if (cell.provider == ChartProvider::openseamap) {
-            if (installed && !installed->generationManifest.empty() && installed->providerFingerprint == cell.packageVersion) {
+            if (installed && installed->providerFingerprint == cell.packageVersion &&
+                currentOseaGeneration(*installed, stop)) {
                 return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
             }
             // Only the selected tile enters a generation. Avoid hashing,

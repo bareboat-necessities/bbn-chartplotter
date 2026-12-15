@@ -113,24 +113,6 @@ void validateOseaPack(const fs::path& path, const ProviderCell& cell, std::stop_
     verifyBytes(input, cell.packageBytes, cell.packageId, stop);
 }
 
-void validateOseaTile(const fs::path& path, std::string_view sha256, std::stop_token stop) {
-    std::ifstream input(path, std::ios::binary);
-    verifyBytes(input, fs::file_size(path), sha256, stop);
-}
-
-void recoverOseaTile(const fs::path& cache, std::string_view cell, std::string_view sha256,
-                     const fs::path& target, std::stop_token stop) {
-    // An installed generation can outlive both its original pack and its
-    // catalogue entry. Only trust a replacement slice with the exact digest.
-    const auto catalog = providerCataloguePath(cache, ChartProvider::openseamap);
-    for (const auto& entry : readOseaCatalogue(catalog, stop)) {
-        if (entry.cell != cell || entry.packageVersion != sha256) continue;
-        extractOseaTile(providerPackagePath(cache, entry), entry, target, stop);
-        return;
-    }
-    throw std::runtime_error("No matching cached OpenSeaMap tile for " + std::string(cell));
-}
-
 void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::path& target, std::stop_token stop) {
     if (!cell.osea) throw std::runtime_error("Missing OpenSeaMap tile descriptor");
     const auto& slice = *cell.osea;
