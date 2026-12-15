@@ -1210,7 +1210,13 @@ public:
             // whose catalogue rule requires a surface. Keep the owner name
             // without drawing a fictitious area or a missing-symbol mark.
             const bool lockPoint = primitive == 1 && acronym == "LOKBSN";
-            const bool labelOnly = acronym == "IslandGroup" ||
+            // These are names for loosely defined areas, not landmarks.
+            // Keep them off the chart until the inner harbour is visible.
+            const auto* placeTag = primitive == 1 && acronym == "LNDRGN"
+                ? featureAttribute(object.sourceAttributes, "place") : nullptr;
+            const auto place = placeTag ? attributeText(*placeTag) : std::string{};
+            const bool localName = place == "locality" || place == "neighbourhood" || place == "quarter";
+            const bool labelOnly = localName || acronym == "IslandGroup" ||
                 (acronym == "LAKARE" && primitive < 3 && object.sourceType != "osea:boundary") ||
                 (acronym == "SEAARE" && primitive == 2) ||
                 (primitive == 1 && (acronym == "RIVERS" || acronym == "CANALS" || acronym == "Tideway" ||
@@ -1225,7 +1231,8 @@ public:
                 const auto name = encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
                 if (!name.empty()) {
                     const PositionedText text{.label = name, .offset_y = lockPoint ? -3.51 : 0};
-                    add_chart_instruction(*position, feature, catalogue_text_instruction(text), true, 0, name, acronym);
+                    add_chart_instruction(*position, feature, catalogue_text_instruction(text),
+                                          true, localName ? 22000 : 0, name, acronym);
                 }
                 return;
             }
@@ -2014,6 +2021,17 @@ private:
             // Keep local captions at harbour scale. Named geography already
             // carries a producer scale based on the feature's extent.
             if (catalogue_text && place_name.empty()) max_scale = stricter_scale_limit(max_scale, 22000);
+            // OSM classifies small seasonal streams as rivers too. Their
+            // length alone can otherwise promote a whole hillside of names.
+            if (catalogue_text && place_class == "RIVERS" && current_feature_) {
+                const auto& tags = current_feature_->sourceAttributes;
+                const auto* waterway = featureAttribute(tags, "waterway");
+                if (waterway && attributeText(*waterway) == "stream" &&
+                    !featureAttribute(tags, "boat") && !featureAttribute(tags, "ship") &&
+                    !featureAttribute(tags, "seamark:type")) {
+                    max_scale = stricter_scale_limit(max_scale, 15000);
+                }
+            }
         }
         if (max_scale > 0 && !unbounded_base) {
             point.attributes.emplace_back("PORTRAYAL_RULE_SCALE", std::to_string(max_scale));

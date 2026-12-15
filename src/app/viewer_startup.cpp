@@ -195,10 +195,17 @@ void selectStartupCharts(StartupPlan& plan, const Options& options, View camera,
         startupSources.localInputs.clear();
     } else if (!hasSources(startupSources) && !options.basemapOnly) {
         const bool canUseCatalogue = !startupSources.offline || plan.cachedCatalog;
+        const auto visibleProviders = plan.requestedView && canUseCatalogue
+            ? chart::chartProvidersForView(startupSources.providers, *startupView)
+            : std::vector<chart::ChartProvider>{};
         if (plan.requestedView && canUseCatalogue &&
             ((localTerrain && startupSources.enableNoaa && plan.cachedCatalog) ||
-             !chart::chartProvidersForView(startupSources.providers, *startupView).empty())) {
-            startupSources.area = localTerrain ? startupView->area : *plan.requestedView;
+             !visibleProviders.empty())) {
+            // A fitted rectangle can be narrower than the display. Include
+            // adjacent scale-band sheets reaching the actual screen edges.
+            const bool community = std::ranges::find(visibleProviders, chart::ChartProvider::openseamap) !=
+                                   visibleProviders.end();
+            startupSources.area = localTerrain || community ? startupView->area : *plan.requestedView;
         } else if (startupSources.enableNoaa && (!plan.requestedView || options.portrayal == Portrayal::noaa ||
                                                  (plan.batchMode && !plan.optionalNauticalCoverage))) {
             auto cell = defaultCell(startupSources, plan.resume);

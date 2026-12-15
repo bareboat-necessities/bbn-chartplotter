@@ -98,6 +98,22 @@ void startup() {
 
     options = Options{};
     options.sources.cacheDirectory = cache.path;
+    options.sources.providers = {ChartProvider::openseamap};
+    options.sources.enableNoaa = false;
+    options.view = ChartArea{4.1, 39, 5, 41};
+    options.frames = 1;
+    const View fitted{.center = mercator(4.55, 40), .metersPerPixel = 510};
+    auto european = resolveStartup(options);
+    selectStartupCharts(european, options, fitted, size, 510);
+    expect(european.sources.areaView && european.sources.area == european.sources.areaView->area &&
+           european.sources.area->east > 5, "A fitted view must include the next General sheet");
+    options.sources.area = options.view;
+    auto clipped = resolveStartup(options);
+    selectStartupCharts(clipped, options, fitted, size, 510);
+    expect(clipped.sources.area == options.view, "Explicit area must still limit European sheet selection");
+
+    options = Options{};
+    options.sources.cacheDirectory = cache.path;
     options.sources.providers = {ChartProvider::elwis};
     options.basemapOnly = true;
     const auto basemap = resolve();
