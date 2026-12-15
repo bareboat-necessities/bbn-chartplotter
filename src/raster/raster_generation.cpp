@@ -539,13 +539,15 @@ bool overlapsPanel(Bounds window, const Panel& panel) {
 }
 
 std::optional<BsbWindow> readRasterWindow(RasterTileCache& cache, const fs::path& source, Bounds bounds,
-    unsigned width, unsigned height, std::span<const Panel* const> panels, std::stop_token stop) {
+    unsigned width, unsigned height, std::span<const Panel* const> panels, std::stop_token stop,
+    RasterScaling scaling = RasterScaling::original) {
     std::optional<BsbWindow> image;
     for (const auto* panel : panels) {
         if (!overlapsPanel(bounds, *panel)) continue;
-        auto rendered = cache.readWindow(source / panel->member, bounds, width, height, stop);
+        auto rendered = cache.readWindow(source / panel->member, bounds, width, height, stop, scaling);
         if (!rendered) {
             checkStop(stop);
+            if (scaling != RasterScaling::original) return {};
             throw std::runtime_error("Could not prepare BSB raster window");
         }
         if (image) compositeRaster(image->raster, rendered->raster, stop);
@@ -584,10 +586,11 @@ std::shared_ptr<const ChartRasterTile> prepareTile(RasterTileCache& cache, const
     if (auto ready = cache.lookup(key, tile, padded, size.width(), size.height(), stop)) return ready;
 
     checkStop(stop);
-    auto image = readRasterWindow(cache, key.generation / "source", padded, size.width(), size.height(), panels, stop);
+    auto image = readRasterWindow(cache, key.generation / "source", padded, size.width(), size.height(), panels, stop, key.scaling);
     if (!image) return {};
     auto ready = std::make_shared<ChartRasterTile>(ChartRasterTile{
-        std::move(image->raster), tile, std::make_shared<ResourceReservation>(std::move(image->memory))});
+        std::move(image->raster), tile, std::make_shared<ResourceReservation>(std::move(image->memory)),
+        key.scaling != RasterScaling::original});
     return cache.remember(key, std::move(ready));
 }
 
@@ -684,6 +687,24 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
             checkStop(stop);
             const RasterTileKey key{generation->bundle(), grid.level, x, y};
             if (auto tile = prepareTile(*tileCache, key, grid, panels, stop)) page->tiles.push_back(std::move(tile));
+        }
+        // Never force a coarser level to fit a filter. The original set
+        // doubles as a fallback under pressure and for extreme reductions.
+        const auto bytes = residentBytes(chart);
+        if (request.rasterScaling != RasterScaling::original && bytes <= request.residentLimit &&
+            bytes - overhead <= request.residentLimit - bytes && !page->tiles.empty()) {
+            std::vector<std::shared_ptr<const ChartRasterTile>> filtered;
+            filtered.reserve(page->tiles.size());
+            try {
+                for (const auto& [x, y] : layout->tiles) {
+                    checkStop(stop);
+                    const RasterTileKey key{generation->bundle(), grid.level, x, y, request.rasterScaling};
+                    if (auto tile = prepareTile(*tileCache, key, grid, panels, stop)) filtered.push_back(std::move(tile));
+                }
+                if (filtered.size() == page->tiles.size()) page->filteredTiles = std::move(filtered);
+            } catch (const ResourcePressure&) {
+                // Keep full-resolution source tiles when refinement cannot fit.
+            }
         }
         checkStop(stop);
         return chart;

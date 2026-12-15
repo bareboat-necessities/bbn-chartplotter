@@ -148,6 +148,8 @@ public:
     void setBasemapPalette(ChartPalette palette);
     // Change visible overlays and sounding numerals without replacing charts.
     void setChartDisplay(ChartDisplay display);
+    // Select the already prepared original BSB page on the next draw.
+    void showOriginalRaster(bool original);
     // Submit a terrain hierarchy from coarse to fine. An uploaded ancestor
     // covers each quadrant until its replacement can be drawn.
     void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles,

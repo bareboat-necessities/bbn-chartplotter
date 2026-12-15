@@ -499,6 +499,7 @@ struct RasterTransform {
     std::array<std::array<float, 2>, 4> corners;
     std::array<float, 2> textureStart;
     std::array<float, 2> textureEnd;
+    std::uint32_t filtered;
 };
 
 struct TerrainTransform {
@@ -622,7 +623,7 @@ inline std::uint32_t terrainIndexCount(const TerrainDraw& draw) {
 enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade };
 
 static_assert(sizeof(ChartTransform) == 88);
-static_assert(sizeof(RasterTransform) == 48);
+static_assert(sizeof(RasterTransform) == 52);
 static_assert(sizeof(TerrainTransform) == 128);
 static_assert(offsetof(TerrainTransform, sunDirection) == 64);
 static_assert(offsetof(TerrainTransform, lodEyeOffset) == 96);
@@ -661,6 +662,7 @@ public:
     }
     void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles, std::optional<bool> hierarchyPending);
     void setAtlas(const SymbolAtlas& atlas);
+    void showOriginalRaster(bool original) { originalRaster_ = original; }
     void setRaster(const Raster& raster);
     void clearRaster();
     OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
@@ -799,7 +801,7 @@ private:
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> coastline, std::span<const VisibleTile> fills) const;
     std::size_t recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view, ViewBasis basis,
-                             int width, int height, std::optional<Bounds> clip = {}) const;
+                             int width, int height, std::optional<Bounds> clip = {}, bool filtered = false) const;
     std::size_t recordNative(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> draws, bool uprightOffsets = false,
                              bool reliefFill = false, const Texture* palette = nullptr,
@@ -817,6 +819,7 @@ private:
     SDL_Window* window_;
     RendererOptions options_;
     ChartDisplay display_;
+    bool originalRaster_{};
     Profile profile_;
     VkQueryPool timestamps_{};
     std::uint32_t timestampBits_{};

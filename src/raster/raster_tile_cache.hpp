@@ -18,6 +18,7 @@ struct RasterTileKey {
     std::filesystem::path generation;
     unsigned level{};
     std::int64_t x{}, y{};
+    RasterScaling scaling{RasterScaling::original};
 };
 
 inline constexpr std::string_view rasterTileCacheDirectory = "raster-tiles";
@@ -41,7 +42,8 @@ public:
     std::shared_ptr<const ChartRasterTile> remember(const RasterTileKey& key,
                                                    std::shared_ptr<const ChartRasterTile> tile);
     [[nodiscard]] std::optional<BsbWindow> readWindow(const std::filesystem::path& panel, Bounds bounds,
-        unsigned width, unsigned height, std::stop_token stop = {});
+        unsigned width, unsigned height, std::stop_token stop = {},
+        RasterScaling scaling = RasterScaling::original);
     [[nodiscard]] double minimumProjectedMetresPerPixel(const std::filesystem::path& panel, std::stop_token stop = {});
 
     // Wait for queued publications and their quota pass. Closing cancels pending writes.

@@ -211,6 +211,7 @@ Terrain settings
   --relief-labels on|off         Toggle geographic labels over terrain.
 
 Portrayal and inspection
+  --raster-scaling MODE           BSB/KAP original (default), smooth or detail.
   --portrayal MODE                Use native (IHO rules) or noaa (NOAA imagery).
                                   Default is native vectors with basic fallback.
                                   Native settings require the IHO catalogue.
@@ -281,6 +282,7 @@ Viewer controls
   F7/F8 edit safety contour/depth. P cycles palettes, D decluttering, U units.
   Shift+L opens the Layers panel. Toggle individual chart providers,
   NOAA online tiles, chart features, relief and basemap, then choose Apply.
+  O toggles the original KAP image when raster filtering is enabled.
   F9 reports chart visibility and cache usage. Esc closes the panel or viewer.
 
 Without inputs, the viewer reopens the last view or starts at US5NYCBG.
@@ -521,6 +523,13 @@ Options parse(int argc, char** argv) {
                 const auto option = std::ranges::find(terrainLayers, argument, &TerrainLayerOption::option);
                 options.reliefStyle.*(option->enabled) = value == "on";
             }
+        } else if (argument == "--raster-scaling") {
+            const auto value = next();
+            auto& scaling = options.sources.meshRequest.rasterScaling;
+            if (value == "original") scaling = chart::RasterScaling::original;
+            else if (value == "smooth") scaling = chart::RasterScaling::smooth;
+            else if (value == "detail") scaling = chart::RasterScaling::detail;
+            else throw std::invalid_argument("--raster-scaling requires original, smooth or detail");
         } else if (argument == "--portrayal") {
             const auto value = next();
             if (value == "noaa") {

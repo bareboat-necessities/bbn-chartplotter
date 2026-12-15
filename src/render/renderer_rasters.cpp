@@ -67,7 +67,8 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
             if (page.tiles.empty()) {
                 if (!page.raster.rgba.empty()) add({entry->chart, {}});
             } else {
-                for (const auto& tile : page.tiles) {
+                const auto& tiles = !originalRaster_ && !page.filteredTiles.empty() ? page.filteredTiles : page.tiles;
+                for (const auto& tile : tiles) {
                     if (tile && !tile->raster.rgba.empty()) add({entry->chart, tile});
                 }
             }
@@ -233,7 +234,8 @@ void Renderer::Impl::uploadChartRasters(VkCommandBuffer commands) {
 }
 
 std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view,
-                                         ViewBasis basis, int width, int height, std::optional<Bounds> clip) const {
+                                         ViewBasis basis, int width, int height, std::optional<Bounds> clip,
+                                         bool filtered) const {
     if (!bounds.valid() || bounds.west == bounds.east || bounds.south == bounds.north) return 0;
     const auto footprint = viewportBounds(view, {static_cast<double>(width), static_cast<double>(height)});
     const double scaleX = 2.0 / (width * view.metersPerPixel);
@@ -265,7 +267,7 @@ std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture
         const RasterTransform transform{{corner(draw.west, draw.north), corner(draw.east, draw.north),
                                          corner(draw.west, draw.south), corner(draw.east, draw.south)},
                                         {static_cast<float>(start.x), static_cast<float>(start.y)},
-                                        {static_cast<float>(end.x), static_cast<float>(end.y)}};
+                                        {static_cast<float>(end.x), static_cast<float>(end.y)}, filtered};
         vkCmdPushConstants(commands, rasterLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
         vkCmdDraw(commands, 4, 1, 0, 0);
         ++draws;

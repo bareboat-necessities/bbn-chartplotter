@@ -76,6 +76,11 @@ std::string tileId(const RasterTileKey& key) {
     const auto generation = key.generation.filename().generic_string();
     if (generation.empty() || generation.size() > 256 || key.x < 0 || key.y < 0) return {};
     auto source = std::string(keyVersion);
+    // The generation name is the immutable package fingerprint. Keep
+    // existing original tiles reusable. Filtered tiles live only in RAM.
+    if (key.scaling != RasterScaling::original) {
+        source += key.scaling == RasterScaling::detail ? "kap-detail-v1\n" : "kap-smooth-v1\n";
+    }
     source += generation + '\n' + std::to_string(key.level) + ',' + std::to_string(key.x) + ',' + std::to_string(key.y);
     return fingerprintSources({}, {}, source);
 }
@@ -447,7 +452,7 @@ RasterTilePtr RasterTileCache::lookup(const RasterTileKey& key, Bounds interior,
         const bool pressured = impl_->resources && impl_->resources->snapshot().pressured();
         if (pressured) impl_->clear();
         if (resident) return resident;
-        if (impl_->directory.empty()) return {};
+        if (key.scaling != RasterScaling::original || impl_->directory.empty()) return {};
         const auto tile = impl_->read(id, interior, padded, width, height, stop);
         if (!tile || stop.stop_requested()) return {};
         if (!pressured) {
@@ -475,6 +480,7 @@ RasterTilePtr RasterTileCache::remember(const RasterTileKey& key, RasterTilePtr 
         if (auto same = impl_->findResident(id, tile->bounds, tile->raster.bounds,
                                             tile->raster.width, tile->raster.height)) return same;
         impl_->retain(id, tile);
+        if (key.scaling != RasterScaling::original) return tile;
         const auto bytes = tile->raster.rgba.size();
         if (impl_->directory.empty() || impl_->pending.size() >= pendingEntries ||
             impl_->pendingBytes > pendingLimit - bytes) return tile;
@@ -491,8 +497,9 @@ RasterTilePtr RasterTileCache::remember(const RasterTileKey& key, RasterTilePtr 
 }
 
 std::optional<BsbWindow> RasterTileCache::readWindow(const fs::path& panel, Bounds bounds, unsigned width,
-                                                    unsigned height, std::stop_token stop) {
-    return impl_->readers.readWindow(panel, bounds, width, height, stop);
+                                                    unsigned height, std::stop_token stop,
+                                                    RasterScaling scaling) {
+    return impl_->readers.readWindow(panel, bounds, width, height, stop, scaling);
 }
 
 double RasterTileCache::minimumProjectedMetresPerPixel(const fs::path& panel, std::stop_token stop) {

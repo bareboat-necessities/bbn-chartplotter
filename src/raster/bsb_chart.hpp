@@ -16,8 +16,6 @@
 
 namespace chart {
 
-enum class RasterScaling { original, smooth, detail };
-
 inline constexpr std::uint32_t maxBsbWindowEdge = 4096;
 inline constexpr std::uint64_t maxBsbWindowPixels = 8'388'608;
 
