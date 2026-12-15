@@ -6,6 +6,7 @@
 
 #include "terrain/terrain_trace.hpp"
 #include "util/zstd_codec.hpp"
+#include "serde/binary.hpp"
 
 #include "sqlite/sqlite.hpp"
 #include <zstd.h>
@@ -370,12 +371,7 @@ bool validContributions(const HeightTile& tile) {
     return true;
 }
 
-template<class Unsigned>
-void append(std::vector<std::uint8_t>& bytes, Unsigned value) {
-    for (std::size_t i = 0; i < sizeof(value); ++i) {
-        bytes.push_back(static_cast<std::uint8_t>(value >> (8 * i)));
-    }
-}
+using serde::append;
 
 void appendText(std::vector<std::uint8_t>& bytes, std::string_view value) {
     append(bytes, static_cast<std::uint16_t>(value.size()));
@@ -386,31 +382,8 @@ class PayloadReader {
 public:
     explicit PayloadReader(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
 
-    template<class Unsigned>
-    bool read(Unsigned& value) {
-        if (bytes_.size() < sizeof(value)) return false;
-        std::uint64_t bits{};
-        for (std::size_t i = 0; i < sizeof(value); ++i) {
-            bits |= static_cast<std::uint64_t>(bytes_[i]) << (8 * i);
-        }
-        bytes_ = bytes_.subspan(sizeof(value));
-        value = static_cast<Unsigned>(bits);
-        return true;
-    }
-
-    bool read(float& value) {
-        std::uint32_t bits{};
-        if (!read(bits)) return false;
-        value = std::bit_cast<float>(bits);
-        return true;
-    }
-
-    bool read(double& value) {
-        std::uint64_t bits{};
-        if (!read(bits)) return false;
-        value = std::bit_cast<double>(bits);
-        return true;
-    }
+    template<serde::Scalar T>
+    bool read(T& value) { return serde::readLittle(bytes_, value); }
 
     bool read(SharedName& value) {
         std::string_view text;

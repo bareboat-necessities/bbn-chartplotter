@@ -3,6 +3,7 @@
 
 #include "enc/feature_model.hpp"
 #include "enc/storage_symbols.hpp"
+#include "serde/binary.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -13,8 +14,8 @@
 
 namespace chart::feature_model_codec {
 
-using Bytes = std::vector<std::uint8_t>;
-using View = std::span<const std::uint8_t>;
+using Bytes = serde::Buffer;
+using View = serde::View;
 inline constexpr std::uint8_t modelVersion = 1;
 inline constexpr std::size_t maxDecodedBytes = 256 * 1024 * 1024;
 
@@ -67,29 +68,19 @@ private:
     std::size_t remaining_;
 };
 
-class ModelWriter : private DecodedBudget {
+class ModelWriter : private DecodedBudget, private serde::Writer {
 public:
-    explicit ModelWriter(Extensions* extensions = nullptr) : extensions_(extensions) {}
-    void byte(std::uint8_t value) { output_.push_back(value); }
-    void count(std::uint64_t value) {
-        while (value >= 128) {
-            byte(static_cast<std::uint8_t>(value) | 0x80);
-            value >>= 7;
-        }
-        byte(static_cast<std::uint8_t>(value));
-    }
-    void number(double value) {
-        auto bits = std::bit_cast<std::array<std::uint8_t, 8>>(value);
-        if constexpr (std::endian::native == std::endian::big) std::ranges::reverse(bits);
-        output_.insert(output_.end(), bits.begin(), bits.end());
-    }
-    void integer(std::int64_t value) {
-        count((static_cast<std::uint64_t>(value) << 1) ^ (0ULL - (value < 0)));
-    }
+    explicit ModelWriter(Extensions* extensions = nullptr)
+        : Writer(std::numeric_limits<std::size_t>::max()), extensions_(extensions) {}
+    using Writer::byte;
+    using Writer::count;
+    using Writer::integer;
+    using Writer::data;
+    using Writer::take;
+    void number(double value) { fixed(value); }
     void bytes(View value) {
         charge(value.size());
-        count(value.size());
-        output_.insert(output_.end(), value.begin(), value.end());
+        Writer::bytes(value);
     }
     void string(std::string_view value) {
         bytes({reinterpret_cast<const std::uint8_t*>(value.data()), value.size()});
@@ -108,68 +99,46 @@ public:
         for (const auto& value : values) write(value);
     }
     void attributes(const std::vector<FeatureAttribute>& values, std::span<const FeatureAttribute> sources = {});
-    const Bytes& data() const { return output_; }
     void clear(std::size_t budget = maxDecodedBytes) {
-        output_.clear();
+        Writer::clear();
         resetBudget(budget);
     }
-    Bytes take() && { return std::move(output_); }
 private:
     void tag(AttributeTag value) { byte(static_cast<std::uint8_t>(value)); }
     void attribute(const AttributeValue& value);
-    Bytes output_;
     Extensions* extensions_;
 };
 
-class ModelReader : private DecodedBudget {
+class ModelReader : private DecodedBudget, private serde::Reader {
 public:
     explicit ModelReader(View bytes, const ExtensionView* extensions = nullptr, std::size_t budget = maxDecodedBytes)
-        : DecodedBudget(budget), input_(bytes), extensions_(extensions) {}
-    std::uint8_t byte() { return take(1).front(); }
-    std::uint64_t count() {
-        std::uint64_t value = 0;
-        for (unsigned shift = 0; shift <= 63; shift += 7) {
-            const auto part = byte();
-            if (shift == 63 && part > 1) invalidModel();
-            value |= static_cast<std::uint64_t>(part & 127) << shift;
-            if (!(part & 128)) {
-                if (shift && !part) invalidModel();
-                return value;
-            }
-        }
-        invalidModel();
-    }
+        : DecodedBudget(budget), Reader(bytes), extensions_(extensions) {}
+    using Reader::byte;
+    using Reader::count;
+    using Reader::integer;
+    using Reader::finish;
     bool flag() {
         const auto value = byte();
         if (value > 1) invalidModel();
         return value != 0;
     }
-    double number() {
-        std::array<std::uint8_t, 8> bits;
-        std::memcpy(bits.data(), take(bits.size()).data(), bits.size());
-        if constexpr (std::endian::native == std::endian::big) std::ranges::reverse(bits);
-        return std::bit_cast<double>(bits);
-    }
-    std::int64_t integer() {
-        const auto n = count();
-        return std::bit_cast<std::int64_t>((n >> 1) ^ (std::uint64_t{} - (n & 1)));
-    }
+    double number() { return fixed<double>(); }
     std::string_view text() {
-        const auto bytes = take(count());
-        charge(bytes.size());
-        return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+        const auto value = Reader::text();
+        charge(value.size());
+        return value;
     }
     FeatureName name();
     std::string string() { return std::string(text()); }
     Bytes bytes() {
-        const auto value = take(count());
+        const auto value = Reader::bytes();
         charge(value.size());
         return Bytes(value.begin(), value.end());
     }
     template<class Read>
     auto list(Read read) {
         const auto n = count();
-        if (n > input_.size()) invalidModel();
+        if (n > remaining().size()) invalidModel();
         using T = decltype(read());
         charge(n, sizeof(T));
         std::vector<T> values;
@@ -178,16 +147,8 @@ public:
         return values;
     }
     std::vector<FeatureAttribute> attributes(std::span<FeatureAttribute> sources = {});
-    void finish() const { if (!input_.empty()) invalidModel(); }
 private:
-    View take(std::uint64_t size) {
-        if (size > input_.size()) invalidModel();
-        const auto chunk = input_.first(static_cast<std::size_t>(size));
-        input_ = input_.subspan(chunk.size());
-        return chunk;
-    }
     AttributeValue attribute(AttributeTag tag);
-    View input_;
     const ExtensionView* extensions_;
 };
 
