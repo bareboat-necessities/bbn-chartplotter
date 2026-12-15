@@ -346,6 +346,7 @@ struct ChartRasterDraw {
 struct ChartRasterSelection {
     struct Sheet {
         std::vector<ChartRasterDraw> requested;
+        std::vector<ChartRasterDraw> filtered;
         std::vector<ChartRasterDraw> retained;
     };
     std::vector<Sheet> sheets;
