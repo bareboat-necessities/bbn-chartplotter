@@ -2106,17 +2106,30 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
             const FeatureSearch query{{}, std::string(selectedType), extent};
             const auto classes = coverageOnly
                 ? " AND (f.source_type = ?8 OR f.type = ?9)" : "";
-            const Statement rows(db, "SELECT " + std::string(summaries) +
-                ", f.id, f.geometry, f.ordinal" + matching(query, {}, true, true) +
-                " AND f.id > ?7" + classes + " ORDER BY f.id");
-            bindQuery(rows, query);
-            rows.bind(7, static_cast<sqlite3_int64>(after));
+            // Parallel preparation assigns row IDs in completion order. Use the
+            // cursor's row ID only to recover the last accepted key in this
+            // snapshot. The dataset identity and ordinal uniquely order ties.
+            // Sort just the keys and one lookahead row. Fetch geometry only
+            // when visiting a candidate, even for a broad geographic query.
+            const Statement keys(db, "SELECT f.id" + matching(query, {}, true, true) + classes + R"sql(
+                AND (?7 = 0 OR (d.cell, d.source, d.member, d.fingerprint, f.ordinal) > (
+                    SELECT p.cell, p.source, p.member, p.fingerprint, r.ordinal
+                    FROM dataset_record r JOIN dataset p ON p.id = r.dataset_id WHERE r.id = ?7
+                ))
+                ORDER BY d.cell, d.source, d.member, d.fingerprint, f.ordinal LIMIT ?10
+            )sql", &impl_->statements);
+            bindQuery(keys, query);
+            keys.bind(7, static_cast<sqlite3_int64>(after));
             if (coverageOnly) {
-                rows.bindSymbol(8, "M_COVR");
-                rows.bindSymbol(9, "DataCoverage");
+                keys.bindSymbol(8, "M_COVR");
+                keys.bindSymbol(9, "DataCoverage");
             }
+            constexpr auto maxRows = std::numeric_limits<sqlite3_int64>::max();
+            keys.bind(10, static_cast<sqlite3_int64>(std::min<std::uint64_t>(candidateLimit, maxRows - 1) + 1));
+            const Statement rows(db, "SELECT " + std::string(summaries) + ", f.ordinal, f.geometry" +
+                std::string(features) + " WHERE f.id = ?1", &impl_->statements);
             std::size_t count{};
-            while (rows.row()) {
+            while (keys.row()) {
                 if (stop.stop_requested()) {
                     result.cancelled = true;
                     return;
@@ -2130,13 +2143,16 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                     return;
                 }
                 ++count;
+                const auto rowId = keys.integer(0);
+                rows.bind(1, rowId);
+                if (!rows.row()) invalidModel();
                 IndexedFeature candidate{summary(rows), rows.bytes(13), {}};
                 candidate.details = [&] {
                     const auto& summary = candidate.summary;
                     const DatasetSnapshot snapshot(db, impl_->statements, summary.source, summary.member, summary.fingerprint);
                     if (!snapshot.available()) invalidModel();
                     IndexedFeatureDetails details{snapshot.summary(), {}, {}};
-                    const auto ordinal = rows.integer(14);
+                    const auto ordinal = rows.integer(12);
                     const RecordLookup lookup(db, snapshot);
                     details.record = lookup.record(ordinal);
                     details.links.reserve(details.record.links.size());
@@ -2149,7 +2165,8 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                     result.next = state;
                     return;
                 }
-                if (!coverageOnly) state.after = rows.integer(12);
+                if (!coverageOnly) state.after = rowId;
+                rows.reset();
             }
         };
         scan({}, 0, true, [&](const IndexedFeature& candidate) {
