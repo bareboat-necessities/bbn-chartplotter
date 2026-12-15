@@ -1723,6 +1723,56 @@ void testCatalogueVisibilityMetadata() {
            wreck.max_scale == 0, "Catalogue Display Base exception lost its encoded source scale or stayed bounded");
 }
 
+void testCommunityCaptions() {
+    auto catalogue = std::make_shared<chart::PreparedCatalogue>();
+    catalogue->rules.emplace("S100Scripting", R"(
+        function CreateScaledDecimal(value, scale) return {Value = value, Scale = scale} end
+        return {}
+    )");
+    catalogue->rules.emplace("SNDFRM04", "return {}");
+    catalogue->rules.emplace("SeabedArea", R"(
+        function SeabedArea(feature, portrayal, context)
+            assert(feature.surfaceCharacteristics[1].natureOfSurface == 1)
+            assert(feature.surfaceCharacteristics[2].natureOfSurface == 4)
+            portrayal:AddTextInstruction('M S', 25, 24, 34010, 12)
+        end
+    )");
+    catalogue->rules.emplace("LandElevation", R"(
+        function LandElevation(feature, portrayal, context)
+            portrayal:AddInstructions('LocalOffset:3.51,0')
+            portrayal:AddTextInstruction('354 m', 28, 24, 32010, 12)
+        end
+    )");
+    catalogue->rules.emplace("MooringArea", R"(
+        function MooringArea(feature, portrayal, context)
+            assert(feature.categoryOfMooringArea[2] == 2)
+            portrayal:AddInstructions('PointInstruction:MOORTEST')
+        end
+    )");
+    chart::PortrayalAtlas atlas;
+    atlas.prepared = catalogue;
+    const chart::AtlasSymbol glyph{8, 10, 0, 0, 0, 0, 1, 1, 8};
+    for (const auto code : std::u32string_view(U"M S354m")) atlas.symbols.emplace(chart::chart1_glyph_name(code, false), glyph);
+    atlas.symbols.emplace("MOORTEST", glyph);
+    chart::EncScene scene;
+    scene.points.push_back({0, 0, "SBDARE", {{"NATSUR", "1,4"}}});
+    scene.points.push_back({5, 5, "LNDELV", {{"ELEVAT", "353.6"}}});
+    scene.points.push_back({0, 0, "MooringArea", {{"categoryOfMooringArea", "1,2"}}});
+    scene.points.back().s101_type = "MooringArea";
+    unsigned record{};
+    for (auto& point : scene.points) {
+        point.native_s101 = true;
+        point.source_record = ++record;
+        point.attributes.emplace_back("PORTRAYAL_OSEA", "1");
+    }
+    std::vector<chart::SymbolInstance> symbols;
+    const auto stats = chart::portray(scene, atlas, symbols, {}, false, true);
+    expect(stats.rule_errors == 0 && stats.mapped_points == 3 && symbols.size() == 7 &&
+           std::ranges::all_of(symbols, [](const auto& s) {
+               return s.layout_movable == (s.source_record != 3);
+           }), "Seabed and elevation text must be able to clear fixed community marks");
+}
+
 void testCatalogueDepthAnnotations() {
     using chart::SoundingUnit;
     auto catalogue = std::make_shared<chart::PreparedCatalogue>();
@@ -1849,6 +1899,7 @@ int main(int argc, char** argv) {
         testInlandNoticeMarks();
         testCatalogueVisibilityMetadata();
         testCatalogueDepthAnnotations();
+        testCommunityCaptions();
         testNavigation();
         testReliefTiltHysteresis();
         testReliefDisabled();

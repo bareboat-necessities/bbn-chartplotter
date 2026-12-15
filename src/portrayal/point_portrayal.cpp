@@ -2513,7 +2513,8 @@ void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, f
         output.layers[text_layer][i].soundingUnit = unit;
     }
     if (!chart1 || unit == SoundingUnit::any || unit == SoundingUnit::metres) {
-        output.label_footprint(text_layer, first, order, 0.0F, feature_name || bridge_clearance);
+        const bool bottom = feature_class == "SBDARE" && !get(point, "PORTRAYAL_OSEA").empty();
+        output.label_footprint(text_layer, first, order, 0.0F, feature_name || bridge_clearance || bottom);
     }
     output.stats.mapped_points += drawn ? 1U : 0U;
 }
@@ -3095,6 +3096,9 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             }
             command.offset_y_mm = placement.y + vertical_offset;
             command.horizontal_justification = placement.text_horizontal;
+            // A long spot height centred on the catalogue offset can cover
+            // the elevation marker itself. Start the value beside the mark.
+            if (community && point.acronym == "LNDELV" && !feature_name) command.horizontal_justification = 3;
             command.vertical_justification = placement.text_vertical;
             command.text_body_mm = placement.font_mm;
             command.magenta = placement.magenta_text;
@@ -3122,7 +3126,10 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             const auto obstacles = light_description ? LightLabelObstacles{geometry.geographic_ray_end(),
                                                                             directional_flare}
                                                      : LightLabelObstacles{};
-            const bool movable = feature_name || light_description || inland_chainage ||
+            // Bottom material can share a position with an anchor. Let the
+            // label use the next free row while the symbol stays fixed.
+            const bool coastalText = community && (point.acronym == "SBDARE" || point.acronym == "LNDELV");
+            const bool movable = feature_name || light_description || inland_chainage || coastalText ||
                                  (chart1 && point.acronym == "DISMAR");
             if (!chart1 || !alternateUnit()) {
                 output.label_footprint(text_layer, first, order, -static_cast<float>(priority), movable, obstacles);

@@ -167,6 +167,8 @@ void run(const fs::path& cache) {
     std::ofstream(index) << catalog;
     validateOseaPack(path, cell, {});
     extractOseaTile(path, cell, output, {});
+    validateOseaTile(output, cell.packageVersion, {});
+    rejects([&] { validateOseaTile(output, std::string(64, '0'), {}); });
     unsigned count = 0, aroundCount = 0, sectorCount = 0;
     const auto info = readOseaRecords(output, [&](const ChartFeature& row) {
         ++count;

@@ -113,6 +113,11 @@ void validateOseaPack(const fs::path& path, const ProviderCell& cell, std::stop_
     verifyBytes(input, cell.packageBytes, cell.packageId, stop);
 }
 
+void validateOseaTile(const fs::path& path, std::string_view sha256, std::stop_token stop) {
+    std::ifstream input(path, std::ios::binary);
+    verifyBytes(input, fs::file_size(path), sha256, stop);
+}
+
 void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::path& target, std::stop_token stop) {
     if (!cell.osea) throw std::runtime_error("Missing OpenSeaMap tile descriptor");
     const auto& slice = *cell.osea;

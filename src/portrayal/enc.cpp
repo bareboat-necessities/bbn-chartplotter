@@ -1993,6 +1993,7 @@ private:
         if (!place_class.empty()) point.attributes.emplace_back("ENC_PLACE_CLASS", place_class);
         point.attributes.emplace_back("PORTRAYAL_SOURCE_SCALE", std::to_string(number(feature, "SCAMIN").value_or(0)));
         if (community_) {
+            point.attributes.emplace_back("PORTRAYAL_OSEA", "1");
             unbounded_base = false;
             // Keep local captions at harbour scale. Named geography already
             // carries a producer scale based on the feature's extent.

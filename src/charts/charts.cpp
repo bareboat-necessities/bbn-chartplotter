@@ -1184,8 +1184,13 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
     }
 }
 
+// OSEA normalization changes affect stored feature records as well as meshes.
+// Keep the upstream tile checksum independent of this local generation key.
+constexpr std::string_view oseaNormalization = "osea-2-coastal-context";
+
 fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGeneration& generation,
-                               const fs::path& input, std::span<const fs::path> files, std::stop_token stop) {
+                               const fs::path& input, std::span<const fs::path> files, std::string_view context,
+                               std::stop_token stop) {
     const auto directory = generation.bundle() / "source";
     const auto path = directory / input.filename();
     if (fs::is_regular_file(path)) return path;
@@ -1199,7 +1204,7 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
         auto& output = staged.emplace_back(temporary.path() / file.filename());
         copyGenerationInput(file, output, stop);
     }
-    if (fingerprintSources(staged, stop) != generation.version().fingerprint ||
+    if (fingerprintSources(staged, stop, context) != generation.version().fingerprint ||
         !fs::is_regular_file(temporary.path() / input.filename())) {
         throw std::runtime_error("Chart source changed while copying " + input.string());
     }
@@ -1360,13 +1365,12 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (publishing) observe({ActivationState::staged});
         auto files = encSourceFiles({input, archiveIndex, key});
         if (files.empty()) throw std::runtime_error("Missing chart inputs for " + origin.string());
-        const auto source = stageGenerationInputs(compiler, *generation, input, files, stop);
+        const auto context = provider == ChartProvider::openseamap ? oseaNormalization : std::string_view{};
+        const auto source = stageGenerationInputs(compiler, *generation, input, files, context, stop);
         if (publishing) observe({SourceAvailability::local});
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
         const auto prepared = generation->bundle() / "prepared" / configuration;
-        // Keep the community water token out of the ordinary ENC cache key.
-        const auto selector = fingerprintSources({}, stop,
-            provider == ChartProvider::openseamap ? "osea-1-coastal-context" : member);
+        const auto selector = fingerprintSources({}, stop, context.empty() ? std::string_view(member) : context);
         // Polygon triangulation depends on normalized geometry and the cell
         // projection, independently of the active portrayal catalogue and safety profile.
         const auto areaGeometry = generation->bundle() / "geometry" / "enc-areas-1" / (selector + ".sqlite");
@@ -1600,7 +1604,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         }
         checkStop(stop);
         if (revision) {
-            if (fingerprintSources(encSourceFiles({input, archiveIndex, key}), stop, {}, compiler.cacheDirectory()) != key) {
+            if (fingerprintSources(encSourceFiles({input, archiveIndex, key}), stop, context, compiler.cacheDirectory()) != key) {
                 throw std::runtime_error("ENC source changed during preprocessing: " + origin.string());
             }
             const auto manifest = prepared / (selector + ".manifest");
@@ -1648,6 +1652,20 @@ std::optional<Chart> loadPublished(const ChartCompiler& compiler, const Inventor
     const DatasetGeneration pin(compiler.cacheDirectory(),
         {revision.cell.source.string(), revision.cell.member, revision.cell.fingerprint}, compiler.featureDatabase(), stop);
     const auto manifest = readGenerationManifest(compiler.cacheDirectory(), revision);
+    if (revision.cell.provider == ChartProvider::openseamap &&
+        manifest.mesh.stem() != fingerprintSources({}, stop, oseaNormalization)) {
+        // Re-index the pinned tile even if its pack has already been evicted.
+        // The old generation stays active until its replacement is verified.
+        validateOseaTile(manifest.source, revision.providerFingerprint, stop);
+        const auto key = fingerprintSources({manifest.source}, stop, oseaNormalization);
+        ProviderCell cell;
+        cell.provider = revision.cell.provider;
+        cell.cell = revision.cell.cell;
+        cell.producer = revision.producer;
+        cell.packageVersion = revision.providerFingerprint;
+        return prepareGeneration(compiler, cell.provider, revision.identity, revision.cell.source, manifest.source,
+                                 {}, {}, key, revision, stop, request, warmOnly, false, &cell);
+    }
     return prepareGeneration(compiler, revision.cell.provider, revision.identity, revision.cell.source,
                              manifest.source, manifest.member, revision.cell.archiveIndex, revision.cell.fingerprint,
                              revision, stop, request, warmOnly, true);
@@ -1746,7 +1764,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
             const auto tile = staging.path() / (cell.cell + ".osea");
             extractOseaTile(saved, cell, tile, stop);
             packageLock.reset();
-            const auto key = fingerprintSources({tile}, stop);
+            const auto key = fingerprintSources({tile}, stop, oseaNormalization);
             return prepareGeneration(compiler, cell.provider, cell.id(), saved, tile, {}, {}, key,
                                      installed, stop, sources.meshRequest, warmOnly, false, &cell);
         }
