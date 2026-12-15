@@ -898,9 +898,11 @@ public:
         if (bytes > request.residentLimit) throw ChartMemoryLimit(chart.id());
         if (!resources_) return;
         if (chart.rasterPage) {
-            for (const auto& tile : chart.rasterPage->tiles) {
-                if (tile->memory) {
-                    bytes -= std::min(tile->memory->bytes(), sizeof(ChartRasterTile) + tile->raster.rgba.capacity());
+            for (const auto* tiles : {&chart.rasterPage->tiles, &chart.rasterPage->filteredTiles}) {
+                for (const auto& tile : *tiles) {
+                    if (tile->memory) {
+                        bytes -= std::min(tile->memory->bytes(), sizeof(ChartRasterTile) + tile->raster.rgba.capacity());
+                    }
                 }
             }
         }

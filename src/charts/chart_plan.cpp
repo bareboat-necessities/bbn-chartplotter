@@ -630,9 +630,11 @@ std::size_t residentBytes(const Chart& chart) {
         chart.encSource.path.native().capacity() + chart.encSource.fingerprint.capacity() + chart.inventoryId.capacity();
     if (chart.rasterPage) {
         const auto& page = *chart.rasterPage;
-        for (const auto& tile : page.tiles) bytes += sizeof(ChartRasterTile) + tile->raster.rgba.capacity();
+        for (const auto* tiles : {&page.tiles, &page.filteredTiles}) {
+            bytes += tiles->capacity() * sizeof(std::shared_ptr<const ChartRasterTile>);
+            for (const auto& tile : *tiles) bytes += sizeof(ChartRasterTile) + tile->raster.rgba.capacity();
+        }
         return bytes + sizeof(page) + page.raster.rgba.capacity() +
-            page.tiles.capacity() * sizeof(std::shared_ptr<const ChartRasterTile>) +
             page.title.capacity() +
             page.producer.capacity() + page.edition.capacity() + page.revision.capacity() +
             page.publicationDate.capacity() + page.notice.capacity() + page.terms.capacity();

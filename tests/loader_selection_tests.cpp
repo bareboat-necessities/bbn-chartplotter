@@ -36,6 +36,10 @@ void pageAndPortrayal() {
     cell.raster = true;
     cell.page = ChartMeshPage{visible};
     cell.rasterRequestScale = 2;
+    cell.awaitingFilter = true;
+    expect(covers(cell, view) && !residents.current("cell", view),
+           "An interrupted first pass must retain usable coverage and request refinement again");
+    cell.awaitingFilter = false;
     expect(residents.current("cell", view), "Raster coverage uses the visible extent and ignores vector revisions");
     view.meshViewport->metresPerPixel = 1;
     expect(!residents.current("cell", view), "A different raster scale needs a new page");

@@ -151,7 +151,8 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipeline_);
             const auto clip = chartRasterClip(view);
             for (const auto& draw : chartRasterDraws_) {
-                draws += recordRaster(commands, *draw.texture, draw.bounds(), view, basis, width, height, clip);
+                draws += recordRaster(commands, *draw.texture, draw.bounds(), view, basis, width, height, clip,
+                                      draw.tile && draw.tile->filtered);
             }
         }
         const auto nativeFills = shaded ? reliefAreaCount_ - (native.size() - chartTiles.size()) : chartTiles.size();

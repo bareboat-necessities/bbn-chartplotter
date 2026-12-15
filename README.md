@@ -126,6 +126,16 @@ cache. The following command opens a cached Guanabara chart.
 chartplotter --offline --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
 ```
 
+Brazil and Peru use the **original** KAP rendering by default. To try
+fractional area filtering and smoother enlarged edges, add
+`--raster-scaling smooth`. Use `--raster-scaling detail` to also emphasize
+fine ink on reduction. For the study's smoother contours, lettering and
+symbols, use **`--raster-scaling xbrz`**. It uses the same reduction as
+`detail` and tuned 3× xBRZ on enlargement. It can separate a digit from a
+touching contour or join nearby marks. Press **O** in any filtered mode to
+check the original at the same position and scale. Press it again to return.
+See [raster scaling and measurements](docs/raster-scaling.md).
+
 The renderer draws georeferenced raster tiles beneath vector chart coverage.
 It keeps the available sheet visible during zoom and refines it as tiles
 at the new scale arrive. Tile preparation reuses recently opened KAP panels,
@@ -853,3 +863,7 @@ BBN Chartplotter is free software. You may redistribute it and modify it under t
 This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY, including the implied warranties of MERCHANTABILITY and FITNESS FOR A PARTICULAR PURPOSE. See the [GNU General Public License](COPYING) for details.
 
 The Debian package installs the full license at `/usr/share/doc/bbn-chartplotter/COPYING`. Third-party software and data retain their own licenses and notices.
+
+The [xBRZ engine](src/third_party/xbrz/NOTICE.md) uses GPL version 3.
+The combined executable is distributed under GPL version 3. Its package
+includes `COPYING.xbrz` and `xbrz-NOTICE.md` alongside the BBN license.

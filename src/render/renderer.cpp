@@ -246,6 +246,8 @@ void Renderer::setBasemap(const BasemapRenderSet& basemap) { impl_->setBasemap(b
 
 void Renderer::setBasemapPalette(ChartPalette palette) { impl_->setBasemapPalette(palette); }
 
+void Renderer::showOriginalRaster(bool original) { impl_->showOriginalRaster(original); }
+
 void Renderer::setChartDisplay(ChartDisplay display) { impl_->setChartDisplay(display); }
 
 void Renderer::setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles, std::optional<bool> hierarchyPending) {

@@ -142,6 +142,7 @@ struct ViewerState {
     bool initialReady = false;
     bool followViewport = startup.followViewport;
     bool reportedRasterError = false;
+    bool originalRaster = false;
     std::chrono::steady_clock::time_point nextReliefMemoryReport = std::chrono::steady_clock::time_point::min();
     bool draftSettled = true;
     bool terrainTransitionPending = false;
@@ -274,7 +275,11 @@ struct ViewerState {
     bool handleDisplayInput(const SDL_Event& event) {
         if (event.type != SDL_KEYDOWN || event.key.repeat) return false;
         const auto key = event.key.keysym.sym;
-        if (key == SDLK_u) {
+        if (key == SDLK_o && options.sources.meshRequest.rasterScaling != chart::RasterScaling::original) {
+            originalRaster = !originalRaster;
+            renderer.showOriginalRaster(originalRaster);
+            std::clog << "KAP display " << (originalRaster ? "original" : "filtered when available") << '\n';
+        } else if (key == SDLK_u) {
             constexpr std::array next{chart::SoundingUnit::feet, chart::SoundingUnit::fathoms,
                                       chart::SoundingUnit::metres};
             status.display.soundingUnit = next[static_cast<std::size_t>(status.display.soundingUnit)];

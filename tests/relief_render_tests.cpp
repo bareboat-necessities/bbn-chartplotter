@@ -1773,6 +1773,29 @@ void testChartRasterTiles(chart::Renderer& renderer) {
            renderer.pick({width / 2 + 27, height / 2}).rasterChart == replacement,
            "An overlapping replacement page or brief pan must reuse resident tile textures");
     renderer.removeChart(*replacement);
+
+    auto dual = std::make_shared<Chart>();
+    dual->inventoryId = "test:filtered";
+    dual->bounds = first->bounds;
+    auto data = std::make_shared<ChartRasterPage>();
+    data->tiles = {west, east};
+    const auto changed = tile(west->bounds, false);
+    changed->filtered = true;
+    const auto feathered = tile(east->bounds, false);
+    feathered->filtered = true;
+    data->filteredTiles = {changed, feathered};
+    dual->rasterPage = data;
+    renderer.addChart(dual);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{dual.get()});
+    const auto smooth = snapshot(renderer, view);
+    expect(pixel(smooth, width / 2 - 108, height / 2) == color(230, 100, 30) &&
+           renderer.pick({width / 2 - 108, height / 2}).rasterChart == dual,
+           "Filtered page changed registration or picking");
+    renderer.showOriginalRaster(true);
+    expect(snapshot(renderer, view).rgba == image.rgba, "Original selection did not restore the unmodified frame");
+    renderer.showOriginalRaster(false);
+    expect(snapshot(renderer, view).rgba == smooth.rgba, "Switching back changed the filtered frame");
+    renderer.removeChart(*dual);
 }
 
 void testDriverRasterAllocationFailure(chart::Renderer& renderer) {
@@ -2029,8 +2052,37 @@ void testChartRasterReplacementUnderPressure(chart::Renderer& renderer, const ch
            renderer.visibilityReport().retainedRasterDraws == 0,
            "The ready refinement did not replace and release retained raster coverage");
 
-    const auto reused = legacy({206, 29, 133, 255});
+    // The original tiles fit. A larger optional replacement does not.
+    // A failed attempt must not mix styles or report lost chart coverage.
+    const auto dual = sheet(generation('a'), finer->rasterPage->tiles);
+    auto pair = std::make_shared<ChartRasterPage>(*dual->rasterPage);
+    auto first = tile(west, 4, {10, 200, 30, 255});
+    auto second = tile(east, 256, {10, 200, 30, 255});
+    first->filtered = second->filtered = true;
+    pair->filteredTiles = {first, second};
+    dual->rasterPage = pair;
     renderer.removeChart(*finer);
+    activate(dual);
+    renderer.showOriginalRaster(true);
+    for (int i = 0; i < 3; ++i) snapshot(renderer, zoomed);
+    const auto reference = snapshot(renderer, zoomed);
+    const auto ready = resources.snapshot();
+    pressure = resources.tryReserve(ResourceKind::gpuOther,
+        ready.budget.gpuBytes - ready.gpuBytes - smallUploadBytes, Priority::criticalOverlay);
+    expect(pressure.has_value(), "Could not constrain optional raster uploads");
+    renderer.showOriginalRaster(false);
+    expect(snapshot(renderer, zoomed).rgba == reference.rgba &&
+           renderer.visibilityReport().resourceLimitedRasterPages == 0 &&
+           renderer.pick(rightProbe).rasterChart == dual,
+           "Partial filter admission displaced complete original coverage");
+    pressure.reset();
+    const auto enhanced = snapshot(renderer, zoomed);
+    expect(pixel(enhanced, rightProbe.x, rightProbe.y) == color(10, 200, 30) &&
+           pixel(enhanced, leftProbe.x, leftProbe.y) == color(10, 200, 30),
+           "A complete filtered replacement did not recover after pressure");
+    renderer.removeChart(*dual);
+
+    const auto reused = legacy({206, 29, 133, 255});
     activate(reused);
     expect(pixel(snapshot(renderer, zoomed), rightProbe.x, rightProbe.y) == color(206, 29, 133),
            "A new single-image chart reused raster pixels from a destroyed owner at the same address");
