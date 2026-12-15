@@ -7,7 +7,7 @@
 #include "terrain/terrain_trace.hpp"
 #include "util/zstd_codec.hpp"
 
-#include <sqlite3.h>
+#include "sqlite/sqlite.hpp"
 #include <zstd.h>
 
 #include <algorithm>
@@ -37,8 +37,8 @@ constexpr std::size_t sampleCount = HeightTile::side * HeightTile::side;
 constexpr std::size_t basePayloadSize = 3 + sampleCount * 3;
 constexpr std::size_t maximumPayloadSize = basePayloadSize + sampleCount +
     HeightTile::maximumContributors * (3 * (2 + maximumMetadataBytes) + 11);
-using Database = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
-using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+using Database = sqlite::Connection;
+using Statement = sqlite::Prepared;
 using Compressor = std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)>;
 using Clock = std::chrono::system_clock;
 
@@ -89,11 +89,8 @@ private:
 };
 
 Statement prepare(sqlite3* db, const char* sql) {
-    sqlite3_stmt* result{};
-    const auto status = sqlite3_prepare_v2(db, sql, -1, &result, nullptr);
-    Statement statement(result, sqlite3_finalize);
-    check(db, status);
-    return statement;
+    try { return sqlite::prepare(db, sql); }
+    catch (const sqlite::Error&) { databaseError(db); }
 }
 
 sqlite3_int64 integerQuery(sqlite3* db, const char* sql) {
