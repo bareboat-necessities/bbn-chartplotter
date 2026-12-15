@@ -1,0 +1,262 @@
+{
+  "string_columns": [
+    "bytes",
+    "distinct_bytes"
+  ],
+  "noaa": {
+    "bytes": 126976,
+    "rows": 5,
+    "strings": {
+      "source": [
+        280,
+        280
+      ],
+      "fingerprint": [
+        320,
+        320
+      ],
+      "provider_version": [
+        0,
+        0
+      ],
+      "producer": [
+        15,
+        3
+      ],
+      "horizontal": [
+        45,
+        9
+      ],
+      "sounding": [
+        10,
+        2
+      ],
+      "elevation": [
+        10,
+        2
+      ]
+    },
+    "objects": {
+      "catalogue": 4096,
+      "head": 4096,
+      "head_active": 4096,
+      "lifecycle": 16384,
+      "lifecycle_generation": 12288,
+      "part": 32768,
+      "part_revision": 4096,
+      "publication_sequence": 4096,
+      "revision": 12288,
+      "revision_fingerprint": 4096,
+      "revision_source_version": 4096,
+      "spatial_parts_node": 4096,
+      "spatial_parts_parent": 4096,
+      "spatial_parts_rowid": 4096,
+      "sqlite_autoindex_catalogue_1": 4096,
+      "sqlite_autoindex_head_1": 4096,
+      "sqlite_schema": 4096
+    },
+    "area": {
+      "files": 5,
+      "bytes": 2134016,
+      "chunks": 203,
+      "digest_bytes": 6496,
+      "positions": 1610173
+    }
+  },
+  "inland": {
+    "bytes": 344064,
+    "rows": 2,
+    "strings": {
+      "source": [
+        116,
+        116
+      ],
+      "fingerprint": [
+        128,
+        128
+      ],
+      "provider_version": [
+        0,
+        0
+      ],
+      "producer": [
+        7,
+        7
+      ],
+      "horizontal": [
+        18,
+        9
+      ],
+      "sounding": [
+        4,
+        4
+      ],
+      "elevation": [
+        4,
+        4
+      ]
+    },
+    "objects": {
+      "catalogue": 4096,
+      "head": 4096,
+      "head_active": 4096,
+      "lifecycle": 4096,
+      "lifecycle_generation": 4096,
+      "part": 278528,
+      "part_revision": 4096,
+      "publication_sequence": 4096,
+      "revision": 4096,
+      "revision_fingerprint": 4096,
+      "revision_source_version": 4096,
+      "spatial_parts_node": 4096,
+      "spatial_parts_parent": 4096,
+      "spatial_parts_rowid": 4096,
+      "sqlite_autoindex_catalogue_1": 4096,
+      "sqlite_autoindex_head_1": 4096,
+      "sqlite_schema": 4096
+    },
+    "area": {
+      "files": 2,
+      "bytes": 3395584,
+      "chunks": 305,
+      "digest_bytes": 9760,
+      "positions": 2683563
+    }
+  },
+  "osea": {
+    "bytes": 282624,
+    "rows": 54,
+    "strings": {
+      "source": [
+        8100,
+        4650
+      ],
+      "fingerprint": [
+        3456,
+        3456
+      ],
+      "provider_version": [
+        3456,
+        3456
+      ],
+      "producer": [
+        1566,
+        29
+      ],
+      "horizontal": [
+        486,
+        9
+      ],
+      "sounding": [
+        0,
+        0
+      ],
+      "elevation": [
+        0,
+        0
+      ]
+    },
+    "objects": {
+      "catalogue": 4096,
+      "head": 4096,
+      "head_active": 4096,
+      "lifecycle": 102400,
+      "lifecycle_generation": 49152,
+      "part": 12288,
+      "part_revision": 4096,
+      "publication_sequence": 4096,
+      "revision": 49152,
+      "revision_fingerprint": 4096,
+      "revision_source_version": 20480,
+      "spatial_parts_node": 4096,
+      "spatial_parts_parent": 4096,
+      "spatial_parts_rowid": 4096,
+      "sqlite_autoindex_catalogue_1": 4096,
+      "sqlite_autoindex_head_1": 4096,
+      "sqlite_schema": 4096
+    },
+    "area": {
+      "files": 54,
+      "bytes": 3112960,
+      "chunks": 234,
+      "digest_bytes": 7488,
+      "positions": 1995105
+    }
+  },
+  "terrain": {
+    "bytes": 61440,
+    "rows": 20,
+    "strings": {
+      "generation": [
+        1404,
+        531
+      ],
+      "source": [
+        206,
+        33
+      ],
+      "version": [
+        129,
+        19
+      ],
+      "datum": [
+        498,
+        61
+      ]
+    },
+    "objects": {
+      "sqlite_autoindex_terrain_tiles_1": 4096,
+      "sqlite_schema": 4096,
+      "sqlite_sequence": 4096,
+      "terrain_activity": 4096,
+      "terrain_tiles": 40960
+    }
+  },
+  "catalog": {
+    "bytes": 16384,
+    "rows": 3,
+    "strings": {
+      "source": [
+        30,
+        10
+      ],
+      "datum": [
+        21,
+        7
+      ],
+      "path": [
+        86,
+        86
+      ],
+      "identity": [
+        186,
+        186
+      ]
+    },
+    "objects": {
+      "source_catalog": 4096,
+      "source_catalog_revision": 4096,
+      "sqlite_autoindex_source_catalog_1": 4096,
+      "sqlite_schema": 4096
+    }
+  },
+  "certificates": {
+    "bytes": 1351680,
+    "rows": 8192,
+    "strings": {
+      "generation": [
+        147456,
+        18
+      ]
+    },
+    "objects": {
+      "sqlite_autoindex_terrain_certificates_v1_1": 303104,
+      "sqlite_autoindex_terrain_tiles_1": 4096,
+      "sqlite_schema": 4096,
+      "sqlite_sequence": 4096,
+      "terrain_activity": 4096,
+      "terrain_certificates_v1": 1024000,
+      "terrain_tiles": 4096
+    }
+  }
+}

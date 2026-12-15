@@ -1,0 +1,38 @@
+{
+  "4096": {
+    "restage_s": 4.79531,
+    "wal": 28254992,
+    "bytes": 103940096,
+    "overflow": 3513,
+    "unused": 5509686,
+    "get_us": 35.234,
+    "inspect_us": 29.682,
+    "text_us": 22917,
+    "spatial_us": 4234.65,
+    "records_per_s": 335590.15505512763
+  },
+  "8192": {
+    "restage_s": 4.23392,
+    "wal": 30678576,
+    "bytes": 102866944,
+    "overflow": 1537,
+    "unused": 4611554,
+    "get_us": 83.257,
+    "inspect_us": 46.152,
+    "text_us": 7631.87,
+    "spatial_us": 2442.96,
+    "records_per_s": 439934.771882108
+  },
+  "16384": {
+    "restage_s": 4.65162,
+    "wal": 30256384,
+    "bytes": 101842944,
+    "overflow": 678,
+    "unused": 3699814,
+    "get_us": 46.346,
+    "inspect_us": 55.799,
+    "text_us": 9056.3,
+    "spatial_us": 2634.36,
+    "records_per_s": 417968.21404070436
+  }
+}

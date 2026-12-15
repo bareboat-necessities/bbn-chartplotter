@@ -9,6 +9,9 @@
 #include "charts/cache.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
+#ifdef BBN_HAS_FEATURE_DATABASE
+#include "charts/feature_store.hpp"
+#endif
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
 #include "noaa/noaa_raster.hpp"
@@ -1284,6 +1287,19 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     std::vector<std::string> cells;
     cells.reserve(archiveSizes.size());
     for (auto& [id, bytes] : archiveSizes) cells.push_back(std::move(id));
+#ifdef BBN_HAS_FEATURE_DATABASE
+    // With only retired generations left, warmCached never opens a writer.
+    // Only an existing index bound to this cache is eligible for a reset.
+    if (cells.empty() && cached.errors.empty()) {
+        const auto database = sources.featureDatabase.empty() ? sources.cacheDirectory / "features.sqlite"
+                                                               : sources.featureDatabase;
+        const auto inventory = sources.cacheDirectory / "chart-inventory.sqlite";
+        if (std::filesystem::is_regular_file(database) && std::filesystem::is_regular_file(inventory)) {
+            const chart::FeatureStore index(database, chart::FeatureStore::Mode::rebuildBound,
+                {.resources = sources.resources, .inventory = inventory});
+        }
+    }
+#endif
     if (!cells.empty()) {
         std::clog << "Checking " << cells.size() << " cached ENC cell(s) with up to "
                   << preparation.size() << " workers\n";

@@ -3,11 +3,13 @@
 */
 
 #include "charts/feature_store.hpp"
+#include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/feature_model_codec.hpp"
+#include "enc/s57_vocabulary.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "util/gdal_registration.hpp"
@@ -218,10 +220,11 @@ void requireQueryableLink(const std::filesystem::path& path) {
           JOIN dataset_record origin ON origin.dataset_id = link.dataset_id AND origin.ordinal = link.record_ordinal
           JOIN dataset_record target ON target.dataset_id = link.dataset_id AND target.record_kind = link.target_kind
             AND target.source_id = link.target_id AND target.source_type = link.target_layer
-        WHERE origin.record_kind = 0 AND origin.source_id = '1' AND link.role = 'providesInformation'
+        WHERE origin.record_kind = 0 AND origin.source_id = '1' AND link.role = ?1
     )sql", -1, &raw, nullptr);
     const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(raw, sqlite3_finalize);
-    require(prepared == SQLITE_OK && sqlite3_step(query.get()) == SQLITE_ROW,
+    require(prepared == SQLITE_OK && sqlite3_bind_int(raw, 1, chart::storage::symbol("providesInformation")) == SQLITE_OK &&
+            sqlite3_step(query.get()) == SQLITE_ROW,
             "could not join an association to its information record");
     const auto* type = sqlite3_column_text(query.get(), 0);
     require(type && std::string_view(reinterpret_cast<const char*>(type)) == "ContactDetails" &&
@@ -302,6 +305,40 @@ void testSemanticReads(const std::filesystem::path& path) {
     const auto empty = reader.subset(version, {-180, 42.49, -179.95, 42.51}, 0);
     require(empty && empty->features.empty(), "zero spatial result limit included records");
 
+    {
+        constexpr std::size_t limit = 1024 * 1024;
+        ResourceManager resources(ResourceBudgets{.cpuBytes = limit, .temporaryBytes = 0});
+        auto workspace = resources.tryReserve(ResourceKind::featureIndex, 1);
+        auto held = resources.tryReserve(ResourceKind::featureIndex, limit - 1024);
+        require(workspace && held, "could not constrain linked metadata workspace");
+        bool denied = false;
+        try { (void)reader.metadataRecord(version, key, *workspace); }
+        catch (const ResourcePressure&) { denied = true; }
+        require(denied && workspace->bytes() == 1, "linked metadata ignored reservation denial");
+        held.reset();
+        require(reader.metadataRecord(version, key, *workspace).has_value() && workspace->bytes() > 1,
+                "valid linked metadata did not recover after releasing memory");
+
+        sqlite3* raw{};
+        require(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "open workspace fixture");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        require(sqlite3_exec(raw, "UPDATE dataset_record SET header_bytes=524288 WHERE ordinal=0",
+                             nullptr, nullptr, nullptr) == SQLITE_OK, "set oversized metadata header");
+        ResourceReservation unlimited;
+        bool capped = false;
+        try { (void)reader.metadataRecord(version, key, unlimited); }
+        catch (const ResourcePressure&) { capped = true; }
+        require(capped, "linked metadata exceeded the 1 MiB cap");
+        for (const auto* value : {"9223372036854775807", "-1"}) {
+            const auto sql = std::string("UPDATE dataset_record SET header_bytes=") + value + " WHERE ordinal=0";
+            require(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK, "set malformed size");
+            bool rejected = false;
+            try { (void)reader.metadataRecord(version, key, unlimited); }
+            catch (const ResourcePressure&) { throw; }
+            catch (const std::runtime_error&) { rejected = true; }
+            require(rejected, "corrupt header length bypassed the linked record budget");
+        }
+    }
     writer.replace(version.source, version.member, "edition-5", original);
     const auto replaced = reader.metadata(version.source, version.member);
     require(replaced && replaced->version.fingerprint == "edition-5" && !reader.dataset(version) &&
@@ -310,72 +347,343 @@ void testSemanticReads(const std::filesystem::path& path) {
             "old version key resolved records from a replacement dataset");
 }
 
-void createLegacyDatabase(const std::filesystem::path& path) {
-    sqlite3* raw{};
-    const auto status = sqlite3_open(path.c_str(), &raw);
-    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
-    require(status == SQLITE_OK, "failed to open the v1 test database");
-    if (sqlite3_exec(db.get(), R"sql(
-        PRAGMA application_id = 0x42424e46;
-        PRAGMA user_version = 1;
-        CREATE TABLE dataset (
-            id INTEGER PRIMARY KEY, source TEXT NOT NULL, member TEXT NOT NULL, fingerprint TEXT NOT NULL,
-            cell TEXT NOT NULL, standard TEXT NOT NULL, edition TEXT NOT NULL, update_number TEXT NOT NULL,
-            producer TEXT NOT NULL, horizontal_crs TEXT NOT NULL, depth_units TEXT NOT NULL,
-            elevation_units TEXT NOT NULL, depth_datum TEXT NOT NULL, elevation_datum TEXT NOT NULL,
-            compilation_scale INTEGER NOT NULL, usage_band INTEGER NOT NULL, source_attributes TEXT NOT NULL,
-            UNIQUE (source, member)
-        );
-        CREATE TABLE feature (
-            id INTEGER PRIMARY KEY, dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
-            source_id TEXT NOT NULL, type TEXT NOT NULL, source_type TEXT NOT NULL, name TEXT NOT NULL,
-            attributes TEXT NOT NULL, source_attributes TEXT NOT NULL, geometry BLOB,
-            scale_minimum REAL NOT NULL, scale_maximum REAL NOT NULL,
-            west REAL, south REAL, east REAL, north REAL,
-            UNIQUE (dataset_id, source_id)
-        );
-        CREATE INDEX feature_type ON feature (type);
-        CREATE INDEX feature_source_type ON feature (source_type);
-        CREATE VIRTUAL TABLE feature_extent USING rtree(id, west, east, south, north);
-        CREATE VIRTUAL TABLE feature_text USING fts5(type, source_type, name, attributes);
-        INSERT INTO dataset VALUES (1, 'charts', 'test.000', 'same-fingerprint', 'TEST', 'S-101',
-            '4', '7', 'CA00', 'EPSG:4326', 'm', 'ft', '27', '28', 25000, 5, '{}');
-        INSERT INTO feature VALUES (1, 1, '1', 'AnchorageArea', 'ACHARE', 'Legacy Anchorage',
-            '{}', '{}', NULL, 0, 0, NULL, NULL, NULL, NULL);
-        INSERT INTO feature_text(rowid, type, source_type, name, attributes)
-            VALUES (1, 'AnchorageArea', 'ACHARE', 'Legacy Anchorage', '{}');
-    )sql", nullptr, nullptr, nullptr) != SQLITE_OK) {
-        throw std::runtime_error(sqlite3_errmsg(db.get()));
+void testCompactCodec() {
+    using namespace chart;
+    using namespace chart::feature_model_codec;
+    const auto check = [](std::string_view text) {
+        const auto id = storage::symbol(text);
+        require(storage::spelling(id) == text && storage::sharedName(id) == text,
+                "compiled crosswalk missing from storage vocabulary");
+    };
+    check("");
+    check("osea:LandArea");
+    for (storage::Symbol id : {0, 1023, 1024}) {
+        bool rejected = false;
+        try { (void)storage::sharedName(id); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "unassigned or non-vocabulary name ID accepted");
     }
+    for (auto [a, b] : s57::feature_codes) { check(a); check(b); }
+    for (auto [a, b] : s57::geometry_codes) { check(a); check(b); }
+    for (auto item : s57::attributes) { check(item.source); check(item.target); }
+    for (auto description : Conversion::descriptions) check(description);
+    require(storage::symbol("RCID") == 1 && storage::symbol("Point3D") == 117,
+            "stable storage IDs changed");
+    ModelWriter names;
+    names.name("osea:LandArea");
+    const auto readName = [&] {
+        FeatureVocabulary vocabulary;
+        return ModelReader(names.data()).name();
+    };
+    const auto first = readName(), second = readName();
+    require(&first.text() == &second.text(), "fixed names were allocated again in a second replay scope");
+
+    ChartFeature model;
+    constexpr auto nanBits = UINT64_C(0x7ff8000000002345);
+    model.sourceAttributes = {{"value", -0.0}, {"array", std::vector<double>(64, -0.0)},
+        {"nan", std::bit_cast<double>(nanBits)}, {"mask", std::vector<std::int64_t>(1000, 255)}};
+    model.attributes = {{"value", 0.0}, {"array", std::vector<double>(64, 0.0)},
+        {"copy", std::bit_cast<double>(nanBits)}, {"missing", std::monostate{}}, {"flag", false}};
+    const auto encoded = encode(model);
+    require(encoded.size() < 160, "repeated numeric arrays not compacted");
+    ChartFeature restored;
+    decode(restored, encoded);
+    require(encode(restored) == encoded && !std::signbit(std::get<double>(restored.attributes[0].value())) &&
+        std::signbit(std::get<double>(restored.sourceAttributes[0].value())) &&
+        std::bit_cast<std::uint64_t>(std::get<double>(restored.attributes[2].value())) == nanBits,
+        "binary64 bits changed during aliasing");
+    const auto reject = [&](feature_model_codec::View payload) {
+        try { decode(restored, payload); }
+        catch (const std::runtime_error&) { return; }
+        throw std::runtime_error("malformed model was accepted");
+    };
+    for (std::size_t i = 0; i < encoded.size(); ++i) reject(feature_model_codec::View(encoded).first(i));
+    auto empty = encode(ChartFeature{});
+    decode(restored, empty);
+    empty.insert(empty.begin() + 1, 0x80); // Overlong zero for the first list, otherwise complete.
+    reject(empty);
+    for (const auto& bad : std::vector<Bytes>{
+            {2}, {1, 0, 1, 1, 9, 0}, {1, 1, 1, 255},
+            {1, 1, 1, 10, 255, 255, 255, 255, 127, 0}, {1, 1, 128, 8, 0},
+            {1, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2}}) reject(bad);
+    Extensions extensions;
+    ModelWriter writer(&extensions);
+    for (std::size_t i = 0; i < 1500; ++i) writer.name("national:entry:" + std::to_string(i));
+    writer.name(std::string(4000, 'a'));
+    require(ModelReader(writer.data()).count() == storage::firstExtension, "first extension was encoded inline");
+    require(extensions.data().size() <= Extensions::capacity, "unbounded extension dictionary");
+    const ExtensionView dictionary(extensions.data());
+    ModelReader reader(writer.data(), &dictionary);
+    for (std::size_t i = 0; i < 1500; ++i) {
+        require(reader.name() == "national:entry:" + std::to_string(i), "extension fallback lost a key");
+    }
+    require(reader.name() == std::string(4000, 'a'), "long extension lost");
+    reader.finish();
+    writer.clear();
+    writer.name("national:entry:" + std::to_string(Extensions::entries));
+    require(ModelReader(writer.data()).count() == 0, "dictionary exceeded the entry limit");
+    writer.clear();
+    writer.name("national:entry:0");
+    require(ModelReader(writer.data()).count() == storage::firstExtension, "full dictionary forgot an existing name");
+
+    Extensions full;
+    ModelWriter keys(&full);
+    for (std::size_t i = 0; i <= Extensions::capacity / 256; ++i) {
+        auto key = std::to_string(i);
+        key.resize(255, 'x');
+        keys.clear();
+        keys.name(key);
+        const auto id = ModelReader(keys.data()).count();
+        const ExtensionView entries(full.data());
+        require(id == (i < Extensions::capacity / 256 ? storage::firstExtension + i * 256 : 0) &&
+                ModelReader(keys.data(), &entries).name() == key, "dictionary byte boundary lost a key");
+    }
+    require(full.data().size() == Extensions::capacity, "long names did not fill the byte budget");
+    // Offset one points at a byte that could be misread as a length of one.
+    const Bytes embedded{2, 1, 'a', 1, 'b'};
+    const ExtensionView checked(embedded);
+    require(checked.name(3) == "b", "valid dictionary entry after a binary name was lost");
+    ModelWriter incorrect;
+    incorrect.count(storage::firstExtension + 1);
+    bool interior = false;
+    try { (void)ModelReader(incorrect.data(), &checked).name(); }
+    catch (const std::runtime_error&) { interior = true; }
+    require(interior, "a name reference pointed into a dictionary entry");
+    for (const auto& malformed : std::vector<Bytes>{{0}, {3, 'a'}, {1, 'a', 1}}) {
+        bool invalid = false;
+        try { (void)ExtensionView(malformed); }
+        catch (const std::runtime_error&) { invalid = true; }
+        require(invalid, "malformed extension dictionary was accepted");
+    }
+
+    // A repeated array occupies only a few encoded bytes. Its full decoded
+    // size, the ID and the geometry must all fit in the same spool record.
+    const std::vector<FeatureAttribute> fields{{"RCID", std::vector<std::int64_t>(32, 1)}};
+    const Bytes geometry(32, 7);
+    const auto budget = 2 + sizeof(FeatureAttribute) + 32 * sizeof(std::int64_t) + geometry.size();
+    ModelWriter spool;
+    const auto write = [&](std::size_t limit) {
+        spool.clear(limit);
+        spool.string("id");
+        spool.attributes(fields);
+        spool.bytes(geometry);
+    };
+    bool oversized = false;
+    try { write(budget - 1); }
+    catch (const std::runtime_error&) { oversized = true; }
+    require(oversized, "spool writer accepted a record over the decoded byte budget");
+    write(budget);
+    ModelReader replay(spool.data(), nullptr, budget);
+    require(replay.string() == "id" && sameAttributes(replay.attributes(), fields) && replay.bytes() == geometry,
+            "a record at the decoded limit did not replay");
+    replay.finish();
 }
 
-void testLegacyDatabase(const std::filesystem::path& path) {
+void testBoundariesAndSearch(const std::filesystem::path& path) {
     using namespace chart;
-    createLegacyDatabase(path);
-    const FeatureStore legacy(path, FeatureStore::Mode::readOnly);
-    require(legacy.search({"Legacy Anchorage", {}, {}}).size() == 1, "legacy read-only search failed");
-    require(!legacy.dataset("charts", "test.000"), "legacy projection was presented as a complete model");
-    const auto legacyMetadata = legacy.metadata("charts", "test.000");
-    require(legacyMetadata && legacyMetadata->version.fingerprint == "same-fingerprint" &&
-            !legacyMetadata->recordCount, "legacy metadata presented a partial search index as a full cell");
-    const auto original = completeDataset();
-    {
-        FeatureStore upgraded(path);
-        require(!upgraded.contains("charts", "test.000", "same-fingerprint"),
-                "legacy dataset was marked complete before reindexing");
-        require(upgraded.search({"Legacy Anchorage", {}, {}}).size() == 1, "migration discarded the old search index");
-        upgraded.replace("charts", "test.000", "same-fingerprint", original);
+    const auto ranks = [&] {
+        sqlite3* raw{};
+        require(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK, "open rank fixture");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        sqlite3_stmt* statement{};
+        require(sqlite3_prepare_v2(raw, R"sql(
+            SELECT r.source_id, rank FROM feature_text JOIN dataset_record r ON r.id=feature_text.rowid
+            WHERE feature_text MATCH '"Port de"' ORDER BY rank, r.source_id
+        )sql", -1, &statement, nullptr) == SQLITE_OK, "prepare rank fixture");
+        const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(statement, sqlite3_finalize);
+        std::vector<std::pair<std::string, double>> result;
+        int status;
+        while ((status = sqlite3_step(statement)) == SQLITE_ROW) {
+            result.emplace_back(reinterpret_cast<const char*>(sqlite3_column_text(statement, 0)),
+                                sqlite3_column_double(statement, 1));
+        }
+        require(status == SQLITE_DONE, "read ranks");
+        return result;
+    };
+    FeatureStore store(path);
+    ChartDataset cell;
+    cell.metadata.cell = "Band6";
+    cell.metadata.usageBand = 6;
+    const OGRPoint p(3, 40, -1.5);
+    auto parent = feature("land", "Port de Sóller ميناء 上海 東京 부산", &p);
+    parent.sourceType = "osea:LandArea";
+    parent.type = "LandArea";
+    parent.sourceAttributes.emplace_back("national:Ω", std::string("quartzite"));
+    parent.sourceAttributes.emplace_back("osea:visibility",
+        std::string("waterfront footprint base 8 neighbours 0 rank 0 extent 001.20m range 0.000000NM"));
+    parent.scaleMaximum = -0.0;
+    parent.bounds->minX = -0.0;
+    auto coast = parent;
+    coast.sourceId += "/boundary";
+    coast.sourceType = "osea:boundary";
+    coast.type = "Coastline";
+    OGRLineString shore;
+    shore.addPoint(3.1, 40.1);
+    shore.addPoint(3.2, 40.2);
+    auto boundary = feature({}, {}, &shore);
+    coast.geometry = std::move(boundary.geometry);
+    coast.bounds = boundary.bounds;
+    auto other = parent;
+    other.sourceId = "other";
+    auto distinct = coast;
+    distinct.sourceId = "other/boundary";
+    distinct.type = "LandArea";
+    distinct.sourceAttributes.emplace_back("national:Ω", std::string("different"));
+    cell.features = {parent, coast, other, distinct};
+    for (const auto* id : {"Edge:0", "Edge:0003", "Edge:3", "Edge:4294967296", "ConnectedNode:12345", "Edge:-1"}) {
+        auto& item = cell.features.emplace_back();
+        item.kind = RecordKind::spatial;
+        item.sourceId = id;
+        item.sourceType = "unknown layer";
+        cell.features[0].links.push_back({RecordKind::spatial, {}, id, "1234", "01"});
     }
-    const FeatureStore reopened(path, FeatureStore::Mode::readOnly);
-    require(reopened.contains("charts", "test.000", "same-fingerprint"),
-            "reindexing with the same fingerprint did not finish the migration");
-    require(reopened.search({"Legacy Anchorage", {}, {}}).empty(), "reindexed feature retained a stale text match");
-    const auto restored = reopened.dataset("charts", "test.000");
-    require(restored.has_value(), "the upgraded store could not reconstruct the reindexed dataset");
+    const DatasetVersionRef version{"osea", "tile", "1"};
+    store.replace(version.source, version.member, version.fingerprint, cell);
+    const auto saved = store.dataset(version).value();
+    requireSameDataset(cell, saved);
+    {
+        sqlite3* raw{};
+        require(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK, "storage fixture");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        sqlite3_stmt* statement{};
+        require(sqlite3_prepare_v2(raw, R"sql(
+            SELECT count(owner), count(*) FILTER (WHERE ordinal=1 AND payload IS NULL),
+                   count(*) FILTER (WHERE source_id IN (2,50,197521) AND typeof(source_id)='integer'),
+                   count(*) FILTER (WHERE source_id='Edge:0003' AND typeof(source_id)='text')
+            FROM dataset_record
+        )sql", -1, &statement, nullptr) == SQLITE_OK, "prepare physical record checks");
+        const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(statement, sqlite3_finalize);
+        require(sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int(statement, 0) == 1 &&
+                sqlite3_column_int(statement, 1) == 1 && sqlite3_column_int(statement, 2) == 3 &&
+                sqlite3_column_int(statement, 3) == 1, "boundary ownership or persistent primitive IDs changed");
+    }
+    require(std::signbit(saved.features[0].bounds->minX) && std::signbit(saved.features[0].scaleMaximum),
+            "SQL discarded signed zero");
+    const auto checkCoast = [&] {
+        const auto hits = store.search({"quartzite", {}, FeatureQueryExtent{3.14, 40.14, 3.16, 40.16}});
+        require(hits.size() == 1 && hits.front().sourceId == coast.sourceId, "coastline lost its shared search token");
+    };
+    checkCoast();
+    const auto storedCoast = store.feature(version.source, version.member, coast.sourceId);
+    require(storedCoast && storedCoast->geometry == coast.geometry,
+            "shared fields replaced the coastline's independent spatial index or geometry");
+    const auto resolved = store.resolveLinks(version, 0).value();
+    require(resolved.size() == 6, "missing primitive resolutions");
+    for (std::size_t i = 0; i < resolved.size(); ++i) {
+        const auto& expected = cell.features.front().links[i];
+        require(resolved[i].resolution == LinkResolution::resolved &&
+                resolved[i].target == ChartRecordKey{RecordKind::spatial, expected.targetId, "unknown layer"},
+                "primitive suffix was folded or lost");
+    }
+    for (const auto* term : {"Port de", "ميناء", "上海", "東京", "부산", "quartzite"}) {
+        require(store.search({term, {}, {}}).size() == 3, "phrase, Unicode or extension lookup changed");
+    }
+    require(store.search({"Port de", {}, {}, 1}).size() == 1 &&
+            store.search({"Palma", {}, {}, 3}).empty() &&
+            store.search({"quartzite", {}, {}, 0}).empty() &&
+            store.search({"東京", {}, {}, 3}).size() == 3,
+            "a repeated search retained a previous phrase or limit");
+    require(store.search({"quartzite", {}, FeatureQueryExtent{4, 40, 5, 41}}).empty() &&
+            store.search({"quartzite", {}, FeatureQueryExtent{3.14, 40.14, 3.16, 40.16}}).size() == 1,
+            "a repeated search retained a previous extent");
+    require(store.search({{}, "Coastline", {}}).size() == 1 &&
+            storedCoast->sourceAttributes.find("quartzite") != std::string::npos,
+            "shared coastline not available for inspection");
+    const auto baseline = ranks();
+    require(baseline.size() == 3, "missing FTS rows");
+    ChartDataset transient;
+    transient.metadata.cell = "extra";
+    transient.features.push_back(feature("transient", "Port de Palma", &p));
+    for (int i = 0; i != 3; ++i) {
+        store.replace("osea", "extra", "insert", transient);
+        require(ranks().size() == 4, "reinstalled row missing");
+        store.removeOlderMembers("osea", "1");
+        require(ranks() == baseline && store.search({"Palma", {}, {}}).empty(), "retirement changed BM25 or left tokens");
+    }
+    // A damaged retiring row must not affect the surviving documents.
+    auto damaged = transient;
+    damaged.features.push_back(feature("damaged", "Port de Cabrera", &p));
+    const auto damage = [&](const char* sql) {
+        sqlite3* raw{};
+        require(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "open damaged dataset fixture");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        require(sqlite3_exec(raw, sql, nullptr, nullptr, nullptr) == SQLITE_OK && sqlite3_changes(raw) == 1,
+                "could not change one field payload");
+    };
+    // A valid but changed field stream cannot reconstruct the old tokens.
+    // Replace ordinal zero in place so its row ID can immediately be reused.
+    auto changed = damaged;
+    changed.features.front().sourceAttributes.emplace_back("NOBJNM", std::string("feldspar"));
+    store.replace("osea", "extra", "changed", changed);
+    damage("UPDATE dataset_record SET payload=(SELECT payload FROM dataset_record WHERE source_id='damaged') "
+           "WHERE source_id='transient'");
+    require(store.dataset({"osea", "extra", "changed"}).has_value() && store.search({"feldspar", {}, {}}).size() == 1,
+            "changed payload must still decode and have its original search posting");
+    store.replace("osea", "extra", "corrected", transient);
+    require(store.search({"feldspar", {}, {}}).empty(), "a reused row ID inherited stale search tokens");
+    store.removeOlderMembers("osea", "1");
+    require(ranks() == baseline, "changed retiring fields affected scores for surviving charts");
+    store.replace("osea", "extra", "bad", damaged);
+    damage("UPDATE dataset_record SET payload=x'01' WHERE source_id='damaged'");
+    store.removeOlderMembers("osea", "1");
+    require(ranks() == baseline && store.search({"Cabrera", {}, {}}).empty() &&
+            store.search({"Palma", {}, {}}).empty(), "FTS deletion changed rankings or left old hits");
+    checkCoast();
+    store.replace("osea", "extra", "bad", damaged);
+    damage("UPDATE dataset_record SET payload=x'01' WHERE source_id='damaged'");
+    store.replace("osea", "extra", "fixed", transient);
+    require(store.search({"Cabrera", {}, {}}).empty() && ranks().size() == 4,
+            "replacement did not remove damaged FTS content");
+    checkCoast();
+    store.removeOlderMembers("osea", "1");
+    require(ranks() == baseline, "FTS ranks changed after a recovered replacement");
+    store.replace("osea", "tile", "2", transient);
+    require(store.search({"quartzite", {}, {}}).empty() && ranks().size() == 1, "old coastline tokens survived");
+    store.replace("osea", "extra", "bad", damaged);
+    const auto beforeFailure = ranks();
+    damage("UPDATE dataset_record SET payload=x'01' WHERE source_id='damaged'");
+    damage("UPDATE dataset_record SET payload=x'01' WHERE dataset_id IN (SELECT id FROM dataset WHERE member='tile')");
+    bool failed = false;
+    try { store.removeOlderMembers("osea", "2"); } catch (const std::runtime_error&) { failed = true; }
+    require(failed && ranks() == beforeFailure && store.contains("osea", "extra", "bad"),
+            "an unreadable surviving row committed an incomplete FTS reconstruction");
+}
+
+void testDisposableIndex(const std::filesystem::path& path) {
+    using namespace chart;
+    {
+        sqlite3* raw{};
+        require(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "cannot create obsolete cache");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        require(sqlite3_exec(raw, "PRAGMA journal_mode=WAL; PRAGMA application_id=0x42424e46;"
+            "PRAGMA user_version=1; CREATE TABLE dataset(obsolete);", nullptr, nullptr, nullptr) == SQLITE_OK,
+            "cannot mark disposable cache");
+    }
+    bool rejected = false;
+    try { const FeatureStore reader(path, FeatureStore::Mode::readOnly); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "read-only handle accepted an incompatible cache");
+    rejected = false;
+    try { const FeatureStore collector(path, FeatureStore::Mode::maintenance); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "maintenance reset an obsolete feature cache");
+    rejected = false;
+    try { const FeatureStore empty(path, FeatureStore::Mode::rebuildBound); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "empty-cache preparation claimed an unbound index");
+    {
+        sqlite3* raw{};
+        require(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK, "check old cache");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        require(sqlite3_exec(raw, "SELECT obsolete FROM dataset", nullptr, nullptr, nullptr) == SQLITE_OK,
+                "maintenance discarded a different index schema");
+    }
+    const auto original = completeDataset();
+    FeatureStore store(path);
+    store.replace("charts", "test.000", "fresh", original);
+    const auto restored = store.dataset("charts", "test.000");
+    require(restored.has_value(), "unable to rebuild the disposable feature index");
     requireSameDataset(original, *restored);
-    const auto liveReader = legacy.dataset("charts", "test.000");
-    require(liveReader.has_value(), "an open reader did not see the committed schema upgrade and backfill");
-    requireSameDataset(original, *liveReader);
 }
 
 void testExactSpatialGeometry(const std::filesystem::path& path) {
@@ -497,16 +805,34 @@ void run(const std::filesystem::path& path) {
     cell.features.push_back(feature("1", "East Anchorage", &close));
     cell.features.push_back(feature("2", "West Anchorage", &far));
     cell.features.push_back(feature("3", "Outlying Anchorage", &misleadingExtent));
+    cell.features.back().sourceType = "RESARE";
+    cell.features.back().type = "RestrictedArea";
     cell.features.push_back(feature("4", "Missing Geometry", nullptr));
 
     FeatureStore store(path);
     store.replace("archive", "test.000", "before", cell);
     require(store.contains("archive", "test.000", "before"), "first generation missing");
     store.replace("archive", "test.000", "before", cell);
-    require(store.search({"anchorage", "ACHARE", {}}).size() == 3, "text or class filter failed");
+    require(store.search({"anchorage", "ACHARE", {}}).size() == 2, "text or class filter failed");
     require(store.search({"\" OR (", {}, {}}).empty(), "search interpreted SQL or FTS syntax");
     require(store.search({{}, {}, FeatureQueryExtent{179.95, -0.01, -179.95, 0.01}}).size() == 3,
             "antimeridian extent query missed an indexed feature");
+    // Cycle through more query shapes than the connection can retain.
+    const std::optional<FeatureQueryExtent> extents[]{
+        {}, FeatureQueryExtent{-180, -1, 180, 1}, FeatureQueryExtent{179.95, -0.01, -179.95, 0.01}};
+    for (const auto limit : {4u, 3u}) {
+        for (const auto& extent : extents) {
+            for (std::string text : {"", "anchorage"}) {
+                for (std::string type : {"", "ACHARE"}) {
+                    const auto hits = store.search({text, type, extent, limit});
+                    const auto expected = (extent || !text.empty() ? 3u : 4u) - (type.empty() ? 0u : 1u);
+                    const auto restricted = std::ranges::find(hits, "3", &FeatureSearchResult::sourceId);
+                    require(hits.size() == std::min(expected, limit) && (restricted != hits.end()) == type.empty(),
+                            "search results changed after statement eviction");
+                }
+            }
+        }
+    }
     const auto subset = store.subset({"archive", "test.000", "before"}, {179.95, -0.01, -179.95, 0.01});
     require(subset && subset->features.size() == 2 && subset->features[0].sourceId == "1" &&
             subset->features[1].sourceId == "2", "exact subset did not reject an overlapping but disjoint envelope");
@@ -534,7 +860,7 @@ void run(const std::filesystem::path& path) {
         const auto status = sqlite3_open(path.c_str(), &raw);
         const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
         require(status == SQLITE_OK && sqlite3_exec(db.get(), R"sql(
-            CREATE TRIGGER reject_test_feature BEFORE INSERT ON feature
+            CREATE TRIGGER reject_test_feature BEFORE INSERT ON dataset_record
             WHEN new.source_id = 'rejected'
             BEGIN SELECT RAISE(ABORT, 'test feature insert failure'); END
         )sql", nullptr, nullptr, nullptr) == SQLITE_OK, "could not install a failing feature insert");
@@ -635,9 +961,38 @@ void testManagedPublication(const std::filesystem::path& root) {
     stage(third);
     const auto replacement = inventory.active("installed", "test")->publication;
     require(inventory.activateGeneration(revision, replacement), "third generation could not be activated");
-    writer.collectRetired(first.fingerprint);
-    require(!reader.metadata(first).has_value() && reader.metadata(second).has_value() &&
+    FeatureStore collector(index, FeatureStore::Mode::maintenance);
+    require(collector.collectRetired(first.fingerprint) && !reader.metadata(first).has_value() &&
+            reader.metadata(second).has_value() &&
             reader.search({}).front().datasetVersion() == third, "collector removed a live generation or kept retired rows");
+}
+
+void testReplayBudget(const std::filesystem::path& path) {
+    using namespace chart;
+    const DatasetVersionRef version{"local", "cell", "edition"};
+    FeatureStore(path).replace(version.source, version.member, version.fingerprint, completeDataset());
+    constexpr auto MiB = 1024 * 1024;
+    auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 4 * MiB, .temporaryBytes = MiB});
+    FeatureStore reader(path, FeatureStore::Mode::readOnly, {.resources = resources});
+    const auto records = reader.records(version, {}, 512);
+    require(records.has_value(), "no generation for replay accounting");
+    const auto inUse = [&] {
+        return resources->snapshot().bytes[static_cast<std::size_t>(ResourceKind::featureIndex)];
+    };
+    const auto initial = inUse();
+    // Leave enough space for the page cache alone. The statements and dictionary must also fit.
+    auto held = resources->tryReserve(ResourceKind::featureIndex, 3 * MiB - initial - 512 * 1024);
+    require(held.has_value(), "cannot constrain the replay fixture");
+    bool rejected = false;
+    std::size_t callbacks{};
+    try { records->replay([&](const ChartFeature&) { ++callbacks; }); }
+    catch (const ResourcePressure&) { rejected = true; }
+    require(rejected && callbacks == 0, "capped replay delivered records before reserving its workspace");
+    held.reset();
+    std::size_t during{};
+    records->replay([&](const ChartFeature&) { during = inUse(); });
+    require(during == initial + (512 + 96) * 1024 + feature_model_codec::Extensions::capacity && inUse() == initial,
+            "replay did not charge and release one capped reader");
 }
 
 void testStreamedGeneration(const std::filesystem::path& root) {
@@ -930,13 +1285,16 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
     sources.offline = true;
     const auto authority = sources.cacheDirectory / "chart-inventory.sqlite";
     InventoryStore inventory(authority);
-    FeatureStore store(sources.featureDatabase);
-    store.bindInventory(authority);
     const DatasetVersionRef version{input.string(), {}, encSourcesFingerprint(encSourceFiles({input, {}}), {})};
     // Model an existing index whose ordinals were assigned by a different
     // preparation pass. A newly portrayed mesh must use those same ordinals.
     std::ranges::reverse(installed.features);
-    store.stage(version, installed);
+    const auto stage = [&] {
+        FeatureStore store(sources.featureDatabase, FeatureStore::Mode::readWrite, {.inventory = authority});
+        store.stage(version, installed);
+        return store.managedRecordOrder(version).value();
+    };
+    const auto initialOrder = stage();
 
     constexpr auto MiB = 1024 * 1024;
     const auto prepare = [&](bool nearby) {
@@ -957,6 +1315,7 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
         require(result && result->generation && result->generation->version() == version &&
                     result->encSource.expectedUpdate == 3,
                 "reissued preparation must use the exact indexed update");
+        const FeatureStore store(sources.featureDatabase, FeatureStore::Mode::readOnly);
         bool picked = false;
         for (const auto& tile : result->tiles) {
             for (const auto& range : tile.featureRanges) {
@@ -975,6 +1334,102 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
     }
     require(mesh && fs::remove(*mesh), "could not discard the reissued test mesh before re-preparation");
     require(prepare(true) == bundle, "nearby re-preparation replaced the reissued source generation");
+    const auto oldDefault = *mesh;
+    require(fs::is_regular_file(oldDefault), "default mesh was not restored");
+    sources.portrayal.safety_depth = 7;
+    prepare(false);
+    fs::path oldDepth7;
+    std::vector<fs::path> manifests;
+    for (const auto& file : fs::recursive_directory_iterator(bundle / "prepared")) {
+        if (file.path().extension() == ".mesh" && file.path() != oldDefault) {
+            require(oldDepth7.empty(), "unexpected third mesh variant");
+            oldDepth7 = file.path();
+        }
+        if (file.path().extension() == ".manifest") manifests.push_back(file.path());
+    }
+    require(!oldDepth7.empty() && !manifests.empty(), "missing reissued variants or source manifest");
+
+    // Simulate an interruption after rebuilding the same fingerprint in a
+    // different order, before publishing any mesh. Both old variants remain.
+    {
+        sqlite3* raw{};
+        require(sqlite3_open(sources.featureDatabase.c_str(), &raw) == SQLITE_OK, "open reissued index");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        require(sqlite3_exec(raw, "PRAGMA user_version=1", nullptr, nullptr, nullptr) == SQLITE_OK,
+                "could not mark the prior chart index obsolete");
+    }
+    const auto other = root / "another-inventory.sqlite";
+    InventoryStore otherInventory(other);
+    const auto checkOriginal = [&] {
+        sqlite3* raw{};
+        require(sqlite3_open_v2(sources.featureDatabase.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK,
+                "check rejected rebuild");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        sqlite3_stmt* stmt{};
+        require(sqlite3_prepare_v2(raw, "SELECT user_version, path, (SELECT count(*) FROM dataset_record) "
+                                   "FROM pragma_user_version, generation_inventory_path", -1, &stmt, nullptr) == SQLITE_OK,
+                "read protected inventory path");
+        const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row(stmt, sqlite3_finalize);
+        require(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == 1 &&
+                fs::canonical(authority) == reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)) &&
+                sqlite3_column_int(stmt, 2) == 2, "rejected rebuild modified the original index");
+    };
+    for (const auto& requested : {other, fs::path{}}) {
+        bool rejected = false;
+        try {
+            FeatureStore unexpected(sources.featureDatabase, FeatureStore::Mode::readWrite, {.inventory = requested});
+        } catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "obsolete bound index was reset without its owning inventory");
+        checkOriginal();
+    }
+    for (const auto mode : {FeatureStore::Mode::readWrite, FeatureStore::Mode::rebuildBound}) {
+        // Admit the 432 KiB writer but deny its additional 256 KiB inventory.
+        auto limited = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 600 * 1024, .temporaryBytes = 0});
+        bool denied = false;
+        try {
+            FeatureStore writer(sources.featureDatabase, mode,
+                                {.pageCacheKiB = 128, .resources = limited, .inventory = authority});
+        } catch (const ResourcePressure&) { denied = true; }
+        require(denied && limited->snapshot().peakCpuBytes == 432 * 1024 && limited->snapshot().cpuBytes == 0,
+                "bound rebuild failed to reserve and release the writer before reset");
+        checkOriginal();
+    }
+    {
+        auto exact = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 688 * 1024, .temporaryBytes = 0});
+        FeatureStore writer(sources.featureDatabase, FeatureStore::Mode::rebuildBound,
+                            {.pageCacheKiB = 128, .resources = exact, .inventory = authority});
+        require(exact->snapshot().cpuBytes == 688 * 1024 && !writer.containsManaged(version),
+                "bound rebuild did not reuse the inventory reservation");
+    }
+    std::ranges::reverse(installed.features);
+    require(stage() != initialOrder, "the rebuilt index reused the old record order key");
+    {
+        FeatureStore reopened(sources.featureDatabase);
+        bool rejected = false;
+        try { reopened.bindInventory(other); } catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "index lost its inventory binding across a rebuild");
+    }
+    require(prepare(false) == bundle, "a stale safety variant changed the active generation");
+    {
+        const DatasetGeneration pin(sources.cacheDirectory, version, sources.featureDatabase);
+        pruneCache(sources.cacheDirectory);
+        require(fs::is_regular_file(oldDefault) && fs::is_regular_file(oldDepth7),
+                "pruning reclaimed a leased generation's mesh");
+    }
+    pruneCache(sources.cacheDirectory);
+    require(fs::is_regular_file(oldDefault) && !fs::exists(oldDepth7),
+            "pruning did not keep the default variant without a replacement");
+    sources.portrayal = {};
+    require(prepare(true) == bundle && prepare(false) == bundle, "a stale default mesh changed the active generation");
+    pruneCache(sources.cacheDirectory);
+    require(!fs::exists(oldDefault) && !fs::exists(oldDepth7) &&
+            std::ranges::all_of(manifests, [](const auto& file) { return fs::is_regular_file(file); }),
+            "pruning kept a superseded mesh or lost an active manifest");
+    std::size_t meshes = 0;
+    for (const auto& file : fs::recursive_directory_iterator(bundle / "prepared")) {
+        if (file.path().extension() == ".mesh") ++meshes;
+    }
+    require(meshes == 2 && prepare(false) == bundle, "pruning disturbed the current safety variants");
 }
 
 void testArchiveReconciliation(const std::filesystem::path& root) {
@@ -1112,13 +1567,16 @@ int main() {
     try {
         const std::filesystem::path root(directory);
         testVocabularyOwnership();
+        testCompactCodec();
+        testBoundariesAndSearch(root / "boundary.sqlite");
         testNewDatabaseDirectory(root / "new" / "nested" / "features.sqlite");
         run(root / "features.sqlite");
         testRoundTrip(root / "roundtrip.sqlite");
         testSemanticReads(root / "semantic.sqlite");
         testExactSpatialGeometry(root / "exact.sqlite");
         testSharedS57FeatureName(root / "shared-s57-name.sqlite");
-        testLegacyDatabase(root / "legacy.sqlite");
+        testDisposableIndex(root / "discard.sqlite");
+        testReplayBudget(root / "replay-budget.sqlite");
         testManagedPublication(root / "generation-test");
         testStreamedGeneration(root / "streamed-generation-test");
         testParallelIndexFailure(root / "parallel-index-failure");

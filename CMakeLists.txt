@@ -110,7 +110,7 @@ add_library(chart-geodesics STATIC src/core/geodesics.cpp)
 target_include_directories(chart-geodesics PUBLIC src)
 target_link_libraries(chart-geodesics PRIVATE PkgConfig::CHART_DATA)
 
-add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp)
+add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp src/enc/storage_symbols.cpp src/enc/feature_model_codec.cpp)
 target_include_directories(chart-feature-attributes PUBLIC src)
 
 add_library(chart-spatial-partition STATIC src/charts/spatial_partition.cpp)

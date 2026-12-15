@@ -764,9 +764,9 @@ public:
         vector->featureDatabase = sources.featureDatabase.empty() ? cacheDirectory_ / "features.sqlite" :
             fs::absolute(sources.featureDatabase).lexically_normal();
         vector->featureStore.emplace(vector->featureDatabase, FeatureStore::Mode::readWrite,
-                                     FeatureStore::Options{.resources = resources_});
+                                     FeatureStore::Options{.resources = resources_,
+                                                           .inventory = cacheDirectory_ / "chart-inventory.sqlite"});
         vector->featureDatabase = fs::canonical(vector->featureDatabase);
-        vector->featureStore->bindInventory(cacheDirectory_ / "chart-inventory.sqlite");
 #else
         static_cast<void>(parallelIndexReads);
         if (!sources.featureDatabase.empty()) {
@@ -1035,12 +1035,13 @@ struct ChartIndex {
     std::string member;
     const std::string& fingerprint;
 
-    [[nodiscard]] bool needed() const {
+    [[nodiscard]] std::optional<std::string> meshVersion() const {
 #ifdef BBN_HAS_FEATURE_DATABASE
-        const auto* store = compiler.featureReader();
-        return store && !store->containsManaged({source, member, fingerprint});
+        const auto order = compiler.featureReader()->managedRecordOrder({source, member, fingerprint});
+        if (!order) return std::nullopt;
+        return CHART_CACHE_VERSION "-" + std::to_string(*order);
 #else
-        return false;
+        return CHART_CACHE_VERSION "-unindexed";
 #endif
     }
 
@@ -1057,7 +1058,10 @@ struct ChartIndex {
 
     std::optional<ChartRecordSource> read(std::stop_token stop) const {
 #ifdef BBN_HAS_FEATURE_DATABASE
-        return compiler.featureReader()->records({source, member, fingerprint}, stop, 512);
+        // Nearby jobs must leave a quarter of the resident budget for the
+        // viewport. Keep their reader small alongside the writer and inventory.
+        const auto cacheKiB = currentJobPriority() == Priority::nearbyChart ? 256U : 512U;
+        return compiler.featureReader()->records({source, member, fingerprint}, stop, cacheKiB);
 #else
         static_cast<void>(stop);
         return std::nullopt;
@@ -1375,17 +1379,25 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         const auto source = stageGenerationInputs(compiler, *generation, input, files, context, stop);
         if (publishing) observe({SourceAvailability::local});
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
-        const auto prepared = generation->bundle() / "prepared" / configuration;
         const auto selector = fingerprintSources({}, stop, context.empty() ? std::string_view(member) : context);
         // Polygon triangulation depends on normalized geometry and the cell
         // projection, independently of the active portrayal catalogue and safety profile.
         const auto areaGeometry = generation->bundle() / "geometry" / "enc-areas-1" / (selector + ".sqlite");
         const ChartIndex index{compiler, origin.string(), featureMember, key};
-        const auto needsIndex = index.needed();
-        const auto requiredMesh = prepared / (selector + ".mesh");
-        auto mesh = requiredMesh;
-        fs::create_directories(prepared);
-        const CacheLock meshLock(requiredMesh.string() + ".lock", stop);
+        const auto version = index.meshVersion();
+        const auto needsIndex = !version;
+        // A crash can leave the old meshes in place after the index commits.
+        // Only open variants in the directory for the committed record order.
+        // A competing writer can win staging, so obtain its order after commit.
+        fs::path mesh;
+        std::optional<CacheLock> meshLock;
+        const auto selectMesh = [&](const std::optional<std::string>& committed) {
+            if (!committed) throw std::runtime_error("Missing committed chart index for " + origin.string());
+            mesh = generation->bundle() / "prepared" / *committed / configuration.filename() / (selector + ".mesh");
+            fs::create_directories(mesh.parent_path());
+            meshLock.emplace(mesh.string() + ".lock", stop);
+        };
+        if (version) selectMesh(version);
         auto readRequest = request;
         if (warmOnly) {
             readRequest = {};
@@ -1400,23 +1412,17 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         // reads the directory or displays a viewport page.
         readRequest.verifyFrames |= needsPublication;
         auto cached = needsIndex ? std::optional<Chart>{} : compiler.read(mesh, stop, readRequest);
-        if (!needsIndex && !needsPublication && !cached && !fs::exists(requiredMesh)) {
-            const auto reuse = [&](const fs::path& variant) {
-                if (fs::is_regular_file(variant)) {
-                    const CacheLock variantLock(variant.string() + ".lock", stop);
-                    cached = compiler.read(variant, stop, readRequest);
-                    if (cached) mesh = variant;
-                }
-            };
-            const auto legacyName = key + '-' + selector + ".mesh";
-            reuse(meshes / legacyName);
-            if (!cached) {
-                // Older builds hashed explicit defaults as separate variants.
-                // Look for just those equivalent settings without scanning the cache.
-                for (const auto& variant : compiler.previousDefaultMeshDirectories(baseName, stop)) {
-                    reuse(generation->bundle() / "prepared" / variant.lexically_relative(meshRoot) / requiredMesh.filename());
-                    if (!cached) reuse(variant / legacyName);
-                    if (cached) break;
+        if (!needsIndex && !needsPublication && !cached && !fs::exists(mesh)) {
+            // Explicit safety defaults may have an equivalent portrayal, but
+            // never reuse an unversioned path or a different record order.
+            for (const auto& directory : compiler.previousDefaultMeshDirectories(baseName, stop)) {
+                const auto variant = mesh.parent_path().parent_path() / directory.filename() / mesh.filename();
+                if (!fs::is_regular_file(variant)) continue;
+                const CacheLock variantLock(variant.string() + ".lock", stop);
+                cached = compiler.read(variant, stop, readRequest);
+                if (cached) {
+                    mesh = variant;
+                    break;
                 }
             }
         }
@@ -1505,15 +1511,17 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                     writeWorkspace.emplace();
                 }
             }
-            if (needsIndex && !writeWorkspace && !index.write(*dataset, stop)) {
-                // A concurrent preparation or an adopted legacy version may
-                // already have assigned ordinals. Use that version's order.
-                dataset = index.read(stop);
-                if (!dataset) throw std::runtime_error("Cannot replay the indexed ENC generation for " + origin.string());
-            }
             if (!writeWorkspace) {
+                const bool retained = needsIndex && !index.write(*dataset, stop);
                 observe({IngestionState::indexed});
                 ingesting = false;
+                if (needsIndex) selectMesh(index.meshVersion());
+                if (retained) {
+                    // Another writer supplied the authoritative pick ordinals.
+                    dataset = index.read(stop);
+                    if (!dataset) throw std::runtime_error("Cannot replay the indexed ENC generation for " + origin.string());
+                    indexedRecords = true;
+                }
             }
         }
         if (!cached) {
@@ -1540,6 +1548,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             writeWorkspace.reset();
             observe({IngestionState::indexed});
             ingesting = false;
+            selectMesh(index.meshVersion());
             if (wrote) {
                 if (portrayalFailure) std::rethrow_exception(portrayalFailure);
                 fs::rename(provisional, mesh);
@@ -1617,7 +1626,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             if (fingerprintSources(encSourceFiles({input, archiveIndex, key}), stop, context, compiler.cacheDirectory()) != key) {
                 throw std::runtime_error("ENC source changed during preprocessing: " + origin.string());
             }
-            const auto manifest = prepared / (selector + ".manifest");
+            const auto manifest = mesh.parent_path() / (selector + ".manifest");
             writeGenerationManifest(manifest, *generation, source, mesh, member, compiler.cacheDirectory());
             revision->generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
             observe({ActivationState::validated, {}, {}, revision->generationManifest});

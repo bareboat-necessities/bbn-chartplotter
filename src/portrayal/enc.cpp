@@ -1393,9 +1393,11 @@ public:
                                   (geographic_name_class(acronym) || coastalName)
             ? encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"))
             : std::string{};
+        // PositionedText borrows its label through geometry processing and
+        // instruction generation, including any repeated placement anchors.
+        const auto berth_name = acronym == "ACHBRT" ? "Nr " + name : std::string{};
         const auto placeText = [&] {
             PositionedText name_text{.label = name, .offset_y = 0};
-            const auto berth_name = acronym == "ACHBRT" ? "Nr " + name : std::string{};
             bool has_catalogue_style = false;
             std::erase_if(style.catalogue_text, [&](const PositionedText& text) {
                 if (text.depth_unit != SoundingUnit::any) return false;

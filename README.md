@@ -441,7 +441,9 @@ Coverage reports the finest applicable source first, while retaining potentially
 
 `FeatureStore::metadata()` reads the cell header and source fingerprint without decoding its records. `FeatureSearchResult::datasetVersion()` provides the same version identity for a search result. Pass that identity to `record()` for one typed record or `resolveLinks()` for its ordered outgoing associations, including spatial orientation and links whose target is missing or ambiguous. `subset()` starts with exact intersections with a WGS 84 extent and includes the linked records in the same cell. A displayed chart pins its dataset version for inspection across refreshes. `FeatureStore::Options::pageCacheKiB` sets the SQLite page cache target per connection.
 
-Version 1 databases keep their existing search results. To make a legacy cell available through `dataset()`, open or prepare its original ENC again with the same `--feature-db` path. The importer restores the complete model even when the source fingerprint and render cache already match.
+Keep the original chart files and updates. The next preparation replaces an obsolete BBN feature index with the current format. Run `chartplotter --offline --prepare-cached` to rebuild all installed charts, using the same `--cache-dir` and `--feature-db` paths if customized. Prepare any local files outside the inventory again. Read-only queries and cache pruning require the current format. Prepared meshes are tied to the indexed record order so a chart tap still selects the correct object after a rebuild. See the [storage measurements and reproduction steps](docs/feature-storage.md).
+
+If all charts have been retired, run `--prepare-cached` before `--prune-cache`. Preparation checks the default `features.sqlite` even with no installed cells. Repeat preparation with `--feature-db` for each custom index. An empty inventory can rebuild only an existing index bound to that cache.
 
 ### Supporting ENC text notes
 

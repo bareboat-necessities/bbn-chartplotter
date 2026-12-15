@@ -1,0 +1,304 @@
+{
+  "schema": 7,
+  "baseline": "472914d90b651616432e0c8dc5b06430c9680b84 with the anchor-berth lifetime fix",
+  "candidate": "a72c01f731764eac0026fb28bc3cb7a803243a1a",
+  "storage": "tmpfs",
+  "sqlite": "3.46.1",
+  "checks": {
+    "noaa": {
+      "scores": {
+        "hits": 1898,
+        "sha256": "c30849ddf784f01dc48f63f9764b52e8367f4ca537f503e1ce692fcd08c8cd05"
+      },
+      "model": "13958785739584495579",
+      "queries": "7604714450095526880",
+      "files": 15,
+      "sha256": "a7b245b4423f1607f9633568a1cca7da55106d5334190d56e2cf027e169d6af2"
+    },
+    "inland": {
+      "scores": {
+        "hits": 3331,
+        "sha256": "3f715d51f16e5f8a30e4f5981b0e8a3beb4979a777fe3f608009b396662db391"
+      },
+      "model": "16771016116575428771",
+      "queries": "1108116425282508283",
+      "files": 6,
+      "sha256": "2ecb24ee59c851b8c7071b0e241df1af82671b5e5f4a60411dd1dd4fa3007157"
+    },
+    "osea": {
+      "scores": {
+        "hits": 25972,
+        "sha256": "8ac13a96bc5231b4df1fef9f11fc669e82c6f00dfec738c6159c177caa089e34"
+      },
+      "model": "17252817548170118222",
+      "queries": "16550790472237382186",
+      "files": 162,
+      "sha256": "2cf2401848d5a88f41064f64a66552719395f332917f587ef91d5f56db0941fa"
+    }
+  },
+  "before": {
+    "chartplotter_sha256": "e328069ada9b2e91f16bdffece34bd5f5491d12e508abd20f56bf3e2ffcdfb20",
+    "medians": {
+      "cold_s": 24.283663,
+      "warm_s": 0.437288,
+      "safety_s": 12.836122,
+      "rss_kib": 128548,
+      "wal": 58401032,
+      "open_staging": 167827744,
+      "cold_out_blocks": 0,
+      "bytes": 370311168,
+      "records_per_s": 428308.775119,
+      "get_p95_us": 203.542,
+      "inspect_p95_us": 145.381,
+      "text_p95_us": 16369.8,
+      "spatial_p95_us": 6884.19
+    },
+    "runs": [
+      {
+        "cold_s": 24.251742,
+        "warm_s": 0.449293,
+        "safety_s": 11.719482,
+        "rss_kib": 128548,
+        "wal": 58401032,
+        "open_staging": 167827744,
+        "cold_out_blocks": 0,
+        "bytes": 370311168,
+        "records_per_s": 424117.697964,
+        "get_p95_us": 203.542,
+        "inspect_p95_us": 145.381,
+        "text_p95_us": 16369.8,
+        "spatial_p95_us": 6831.6
+      },
+      {
+        "cold_s": 24.283663,
+        "warm_s": 0.436811,
+        "safety_s": 12.836122,
+        "rss_kib": 128656,
+        "wal": 58401032,
+        "open_staging": 167827744,
+        "cold_out_blocks": 0,
+        "bytes": 370311168,
+        "records_per_s": 438541.967101,
+        "get_p95_us": 368.121,
+        "inspect_p95_us": 176.124,
+        "text_p95_us": 16454.6,
+        "spatial_p95_us": 6884.19
+      },
+      {
+        "cold_s": 24.589808,
+        "warm_s": 0.437288,
+        "safety_s": 13.071025,
+        "rss_kib": 128536,
+        "wal": 58401032,
+        "open_staging": 167827744,
+        "cold_out_blocks": 0,
+        "bytes": 370311168,
+        "records_per_s": 428308.775119,
+        "get_p95_us": 121.006,
+        "inspect_p95_us": 110.071,
+        "text_p95_us": 16224.7,
+        "spatial_p95_us": 8146.42
+      }
+    ],
+    "provider_medians": {
+      "noaa": {
+        "cold_s": 6.826281,
+        "warm_s": 0.123583,
+        "safety_s": 5.039417,
+        "rss_kib": 128128,
+        "wal": 48892072,
+        "open_staging": 93133265,
+        "cold_out_blocks": 0,
+        "bytes": 83959808,
+        "records_per_s": 332625.987789,
+        "get_p95_us": 135.944,
+        "inspect_p95_us": 124.169,
+        "text_p95_us": 969.378,
+        "spatial_p95_us": 1036.39
+      },
+      "inland": {
+        "cold_s": 4.4746,
+        "warm_s": 0.141275,
+        "safety_s": 2.010999,
+        "rss_kib": 128048,
+        "wal": 42147632,
+        "open_staging": 167827744,
+        "cold_out_blocks": 0,
+        "bytes": 41648128,
+        "records_per_s": 374088.327906,
+        "get_p95_us": 128.533,
+        "inspect_p95_us": 118.901,
+        "text_p95_us": 1181.28,
+        "spatial_p95_us": 1444.8
+      },
+      "osea": {
+        "cold_s": 12.977908,
+        "warm_s": 0.172252,
+        "safety_s": 5.600446,
+        "rss_kib": 128548,
+        "wal": 58401032,
+        "open_staging": 85619950,
+        "cold_out_blocks": 0,
+        "bytes": 244703232,
+        "records_per_s": 490681.145511,
+        "get_p95_us": 112.218,
+        "inspect_p95_us": 109.275,
+        "text_p95_us": 63828.3,
+        "spatial_p95_us": 11515.5
+      }
+    }
+  },
+  "after": {
+    "chartplotter_sha256": "831b3446f7fef3dbb64141d2dd5c02fc372763648711146735fc8d316def4471",
+    "medians": {
+      "cold_s": 21.207955,
+      "warm_s": 0.43303,
+      "safety_s": 11.023282,
+      "rss_kib": 129012,
+      "wal": 28267352,
+      "open_staging": 159550370,
+      "cold_out_blocks": 0,
+      "bytes": 159637504,
+      "records_per_s": 491500.45062,
+      "get_p95_us": 21.542,
+      "inspect_p95_us": 22.26,
+      "text_p95_us": 2940.39,
+      "spatial_p95_us": 1066.45
+    },
+    "runs": [
+      {
+        "cold_s": 21.207955,
+        "warm_s": 0.418101,
+        "safety_s": 10.645361,
+        "rss_kib": 129044,
+        "wal": 28267352,
+        "open_staging": 159550370,
+        "cold_out_blocks": 0,
+        "bytes": 159637504,
+        "records_per_s": 492419.884378,
+        "get_p95_us": 20.953,
+        "inspect_p95_us": 18.918,
+        "text_p95_us": 2699.24,
+        "spatial_p95_us": 1066.45
+      },
+      {
+        "cold_s": 20.572956,
+        "warm_s": 0.565744,
+        "safety_s": 11.023282,
+        "rss_kib": 129012,
+        "wal": 28267352,
+        "open_staging": 159550370,
+        "cold_out_blocks": 0,
+        "bytes": 159637504,
+        "records_per_s": 453752.621516,
+        "get_p95_us": 28.341,
+        "inspect_p95_us": 28.834,
+        "text_p95_us": 3225.54,
+        "spatial_p95_us": 1158.94
+      },
+      {
+        "cold_s": 21.511587,
+        "warm_s": 0.43303,
+        "safety_s": 11.423357,
+        "rss_kib": 128852,
+        "wal": 28267352,
+        "open_staging": 159550370,
+        "cold_out_blocks": 0,
+        "bytes": 159637504,
+        "records_per_s": 491500.45062,
+        "get_p95_us": 21.542,
+        "inspect_p95_us": 22.26,
+        "text_p95_us": 2940.39,
+        "spatial_p95_us": 1017.55
+      }
+    ],
+    "provider_medians": {
+      "noaa": {
+        "cold_s": 6.049318,
+        "warm_s": 0.134577,
+        "safety_s": 3.697884,
+        "rss_kib": 128232,
+        "wal": 22396352,
+        "open_staging": 78170448,
+        "cold_out_blocks": 0,
+        "bytes": 34054144,
+        "records_per_s": 395070.509649,
+        "get_p95_us": 30.844,
+        "inspect_p95_us": 22.211,
+        "text_p95_us": 639.731,
+        "spatial_p95_us": 330.887
+      },
+      "inland": {
+        "cold_s": 4.052391,
+        "warm_s": 0.143328,
+        "safety_s": 1.883624,
+        "rss_kib": 128324,
+        "wal": 21926672,
+        "open_staging": 159550370,
+        "cold_out_blocks": 0,
+        "bytes": 21639168,
+        "records_per_s": 440137.186645,
+        "get_p95_us": 16.752,
+        "inspect_p95_us": 29.134,
+        "text_p95_us": 627.011,
+        "spatial_p95_us": 243.973
+      },
+      "osea": {
+        "cold_s": 10.892856,
+        "warm_s": 0.161429,
+        "safety_s": 5.317579,
+        "rss_kib": 129012,
+        "wal": 28267352,
+        "open_staging": 75033422,
+        "cold_out_blocks": 0,
+        "bytes": 103944192,
+        "records_per_s": 549686.102026,
+        "get_p95_us": 20.604,
+        "inspect_p95_us": 20.333,
+        "text_p95_us": 6314.76,
+        "spatial_p95_us": 1320.96
+      }
+    }
+  },
+  "recovery": [
+    {
+      "wal": 354352,
+      "interrupted": [
+        3,
+        15
+      ],
+      "recovered": [
+        54,
+        146222
+      ],
+      "model": "17252817548170118222",
+      "queries": "16550790472237382186"
+    },
+    {
+      "wal": 2245432,
+      "interrupted": [
+        14,
+        100
+      ],
+      "recovered": [
+        54,
+        146222
+      ],
+      "model": "17252817548170118222",
+      "queries": "16550790472237382186"
+    },
+    {
+      "wal": 12154056,
+      "interrupted": [
+        44,
+        9708
+      ],
+      "recovered": [
+        54,
+        146222
+      ],
+      "model": "17252817548170118222",
+      "queries": "16550790472237382186"
+    }
+  ]
+}

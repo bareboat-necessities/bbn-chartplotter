@@ -70,7 +70,6 @@ struct NearbyFeature {
 struct StoredDatasetMetadata {
     DatasetVersionRef version;
     DatasetMetadata metadata;
-    // Older databases may have a searchable summary and no complete model.
     std::optional<std::size_t> recordCount;
 };
 
@@ -155,13 +154,19 @@ struct SpatialCandidateScan {
 // of loaded meshes, rendering state and portrayal filters. Thread-safe per handle.
 class FeatureStore {
 public:
-    enum class Mode { readOnly, readWrite };
+    // Maintenance may delete retired rows but must never create or reset an index.
+    // Rebuilding with no installed cells requires a pre-existing matching
+    // binding. This mode cannot create or take ownership of a standalone store.
+    enum class Mode { readOnly, readWrite, maintenance, rebuildBound };
     enum class StageResult { written, retained };
 
     struct Options {
         // Target for the SQLite page cache per connection. Pages may spill to disk.
         std::size_t pageCacheKiB{2048};
         std::shared_ptr<ResourceManager> resources{};
+        // Managed writers supply this at open so an existing binding can be
+        // checked before even an obsolete, disposable index is replaced.
+        std::filesystem::path inventory{};
     };
 
     explicit FeatureStore(const std::filesystem::path& database, Mode mode = Mode::readWrite);
@@ -173,6 +178,11 @@ public:
     [[nodiscard]] bool contains(std::string_view source, std::string_view member,
                                 std::string_view fingerprint) const;
     [[nodiscard]] bool containsManaged(const DatasetVersionRef& version) const;
+    // Mesh picks use one-based ordinals. A source fingerprint alone cannot
+    // distinguish different ingestion orders for the same generation.
+    [[nodiscard]] std::optional<std::uint64_t> managedRecordOrder(const DatasetVersionRef& version) const;
+    // A bundle may be shared by multiple source identities or archive members.
+    [[nodiscard]] std::vector<std::uint64_t> managedRecordOrders(std::string_view fingerprint) const;
     void replace(std::string_view source, std::string_view member, std::string_view fingerprint,
                  const ChartDataset& dataset, std::stop_token stop = {});
     void removeOlderMembers(std::string_view source, std::string_view fingerprint);
@@ -185,14 +195,13 @@ public:
     StageResult stage(const DatasetVersionRef& version, const ChartRecordSource& source, std::stop_token stop = {});
     // Called by the cache collector holding the exclusive bundle lease and
     // the inventory snapshot lock. Returns true when no managed rows still
-    // need the collection ledger, including any retained legacy fallbacks.
+    // need the collection ledger, including any retained standalone datasets.
     bool collectRetired(std::string_view fingerprint);
 
     [[nodiscard]] std::vector<FeatureSearchResult> search(const FeatureSearch& query) const;
     [[nodiscard]] std::optional<StoredFeature> feature(std::string_view source, std::string_view member,
                                                        std::string_view sourceId) const;
-    // Returns the complete ingested model in source record order. A legacy
-    // search index remains searchable until the chart is reopened and indexed.
+    // Returns the complete ingested model in source record order.
     [[nodiscard]] std::optional<ChartDataset> dataset(std::string_view source, std::string_view member) const;
     [[nodiscard]] std::optional<StoredDatasetMetadata> metadata(std::string_view source,
                                                                std::string_view member) const;
@@ -201,10 +210,10 @@ public:
     [[nodiscard]] std::optional<ChartDataset> dataset(const DatasetVersionRef& version) const;
     // Replay complete versioned records in source order. Keep the generation pinned
     // across passes to prevent retirement between database snapshots.
-    // Supply a cache limit only when it is already charged to the caller's workspace.
+    // An optional lower page limit still charges each independent replay connection.
     [[nodiscard]] std::optional<ChartRecordSource> records(const DatasetVersionRef& version,
                                                            std::stop_token stop = {},
-                                                           std::size_t reservedCacheKiB = 0) const;
+                                                           std::size_t cacheLimitKiB = 0) const;
     [[nodiscard]] std::optional<ChartFeature> record(const DatasetVersionRef& version,
                                                      const ChartRecordKey& key) const;
     // Read one linked metadata record without its outgoing association list.

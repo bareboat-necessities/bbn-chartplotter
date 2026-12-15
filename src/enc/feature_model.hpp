@@ -33,7 +33,7 @@ public:
 };
 
 enum class EncStandard { s57, s101 };
-enum class RecordKind { feature, information, spatial };
+enum class RecordKind { feature = 0, information = 1, spatial = 2 };
 enum class ChartRecordLinks { required, optional };
 
 // A verified source generation. An exchange-set member uses its path within
@@ -80,7 +80,7 @@ private:
 // Keep nonstandard explanations supplied by external records losslessly.
 class Conversion {
 public:
-    enum class Status : std::uint8_t { none, crosswalk, unmapped, inlandId, inlandMapped, inlandLimited, custom };
+    enum class Status : std::uint8_t { none = 0, crosswalk = 1, unmapped = 2, inlandId = 3, inlandMapped = 4, inlandLimited = 5, custom = 6 };
     static constexpr std::array<std::string_view, 6> descriptions{
         "", "S-65 Annex B feature crosswalk; source values retained",
         "No implemented S-101 feature mapping; source values retained",

@@ -1,0 +1,518 @@
+{
+  "before": {
+    "noaa": {
+      "medians": {
+        "cold_s": 8.655896,
+        "warm_s": 0.144487,
+        "safety_s": 5.527039,
+        "rss_kib": 128016,
+        "wal": 48892072,
+        "open_staging": 93133265,
+        "cold_out_blocks": 865344,
+        "bytes": 83959808,
+        "records_per_s": 338751.591006,
+        "get_p95_us": 140.957,
+        "inspect_p95_us": 125.364,
+        "text_p95_us": 985.563,
+        "spatial_p95_us": 1099.73
+      },
+      "runs": [
+        {
+          "cold_s": 8.655896,
+          "warm_s": 0.144487,
+          "safety_s": 5.406839,
+          "rss_kib": 127684,
+          "wal": 48892072,
+          "open_staging": 93133265,
+          "cold_out_blocks": 865344,
+          "bytes": 83959808,
+          "records_per_s": 166741.716754,
+          "get_p95_us": 170.019,
+          "inspect_p95_us": 171.835,
+          "text_p95_us": 1371.43,
+          "spatial_p95_us": 1120.95
+        },
+        {
+          "cold_s": 8.784594,
+          "warm_s": 0.166559,
+          "safety_s": 6.680533,
+          "rss_kib": 128016,
+          "wal": 48892072,
+          "open_staging": 93133265,
+          "cold_out_blocks": 865344,
+          "bytes": 83959808,
+          "records_per_s": 338751.591006,
+          "get_p95_us": 140.957,
+          "inspect_p95_us": 111.251,
+          "text_p95_us": 830.395,
+          "spatial_p95_us": 1099.73
+        },
+        {
+          "cold_s": 7.611753,
+          "warm_s": 0.13444,
+          "safety_s": 5.527039,
+          "rss_kib": 128232,
+          "wal": 48892072,
+          "open_staging": 93133265,
+          "cold_out_blocks": 865344,
+          "bytes": 83959808,
+          "records_per_s": 355411.505317,
+          "get_p95_us": 124.825,
+          "inspect_p95_us": 125.364,
+          "text_p95_us": 985.563,
+          "spatial_p95_us": 1061.8
+        }
+      ]
+    },
+    "inland": {
+      "medians": {
+        "cold_s": 5.256628,
+        "warm_s": 0.133869,
+        "safety_s": 2.497036,
+        "rss_kib": 127876,
+        "wal": 42147632,
+        "open_staging": 167827744,
+        "cold_out_blocks": 608240,
+        "bytes": 41648128,
+        "records_per_s": 366579.911619,
+        "get_p95_us": 133.972,
+        "inspect_p95_us": 123.162,
+        "text_p95_us": 1146,
+        "spatial_p95_us": 1657.74
+      },
+      "runs": [
+        {
+          "cold_s": 5.256628,
+          "warm_s": 0.133743,
+          "safety_s": 2.497036,
+          "rss_kib": 127876,
+          "wal": 42147632,
+          "open_staging": 167827744,
+          "cold_out_blocks": 608240,
+          "bytes": 41648128,
+          "records_per_s": 226095.761314,
+          "get_p95_us": 180.182,
+          "inspect_p95_us": 157.189,
+          "text_p95_us": 1148.91,
+          "spatial_p95_us": 1787.74
+        },
+        {
+          "cold_s": 4.979691,
+          "warm_s": 0.14357,
+          "safety_s": 2.841031,
+          "rss_kib": 128012,
+          "wal": 42147632,
+          "open_staging": 167827744,
+          "cold_out_blocks": 608240,
+          "bytes": 41648128,
+          "records_per_s": 366579.911619,
+          "get_p95_us": 133.972,
+          "inspect_p95_us": 118.926,
+          "text_p95_us": 961.236,
+          "spatial_p95_us": 1657.74
+        },
+        {
+          "cold_s": 5.328228,
+          "warm_s": 0.133869,
+          "safety_s": 2.014443,
+          "rss_kib": 127436,
+          "wal": 42147632,
+          "open_staging": 167827744,
+          "cold_out_blocks": 608240,
+          "bytes": 41648128,
+          "records_per_s": 383620.243557,
+          "get_p95_us": 122.941,
+          "inspect_p95_us": 123.162,
+          "text_p95_us": 1146,
+          "spatial_p95_us": 1394.14
+        }
+      ]
+    },
+    "osea": {
+      "medians": {
+        "cold_s": 16.425901,
+        "warm_s": 0.217976,
+        "safety_s": 6.613435,
+        "rss_kib": 128524,
+        "wal": 58388672,
+        "open_staging": 85619950,
+        "cold_out_blocks": 2188968,
+        "bytes": 244703232,
+        "records_per_s": 487189.055555,
+        "get_p95_us": 109.181,
+        "inspect_p95_us": 160.993,
+        "text_p95_us": 54389.6,
+        "spatial_p95_us": 10973.6
+      },
+      "runs": [
+        {
+          "cold_s": 17.046942,
+          "warm_s": 0.217976,
+          "safety_s": 7.779381,
+          "rss_kib": 128660,
+          "wal": 58388672,
+          "open_staging": 85619950,
+          "cold_out_blocks": 2188968,
+          "bytes": 244703232,
+          "records_per_s": 487189.055555,
+          "get_p95_us": 109.181,
+          "inspect_p95_us": 160.993,
+          "text_p95_us": 84580.2,
+          "spatial_p95_us": 10540.4
+        },
+        {
+          "cold_s": 16.365952,
+          "warm_s": 0.40659,
+          "safety_s": 6.572614,
+          "rss_kib": 128516,
+          "wal": 58388672,
+          "open_staging": 85619950,
+          "cold_out_blocks": 2188968,
+          "bytes": 244703232,
+          "records_per_s": 271867.946349,
+          "get_p95_us": 293.134,
+          "inspect_p95_us": 169.022,
+          "text_p95_us": 54389.6,
+          "spatial_p95_us": 12508.3
+        },
+        {
+          "cold_s": 16.425901,
+          "warm_s": 0.172617,
+          "safety_s": 6.613435,
+          "rss_kib": 128524,
+          "wal": 58388672,
+          "open_staging": 85619950,
+          "cold_out_blocks": 2188968,
+          "bytes": 244703232,
+          "records_per_s": 499707.807187,
+          "get_p95_us": 108.053,
+          "inspect_p95_us": 102.823,
+          "text_p95_us": 51835.2,
+          "spatial_p95_us": 10973.6
+        }
+      ]
+    },
+    "all": {
+      "medians": {
+        "cold_s": 30.130237,
+        "warm_s": 0.496206,
+        "safety_s": 15.683256,
+        "rss_kib": 128524,
+        "wal": 58388672,
+        "open_staging": 167827744,
+        "cold_out_blocks": 3662552,
+        "bytes": 370311168,
+        "records_per_s": 311452.51357,
+        "get_p95_us": 163.023,
+        "inspect_p95_us": 134.105,
+        "text_p95_us": 17061.4,
+        "spatial_p95_us": 6984.85
+      },
+      "runs": [
+        {
+          "cold_s": 30.959466,
+          "warm_s": 0.496206,
+          "safety_s": 15.683256,
+          "rss_kib": 128660,
+          "wal": 58388672,
+          "open_staging": 167827744,
+          "cold_out_blocks": 3662552,
+          "bytes": 370311168,
+          "records_per_s": 311452.51357,
+          "get_p95_us": 163.023,
+          "inspect_p95_us": 162.722,
+          "text_p95_us": 17574.5,
+          "spatial_p95_us": 6984.85
+        },
+        {
+          "cold_s": 30.130237,
+          "warm_s": 0.716719,
+          "safety_s": 16.094178,
+          "rss_kib": 128516,
+          "wal": 58388672,
+          "open_staging": 167827744,
+          "cold_out_blocks": 3662552,
+          "bytes": 370311168,
+          "records_per_s": 292999.789553,
+          "get_p95_us": 216.987,
+          "inspect_p95_us": 134.105,
+          "text_p95_us": 17061.4,
+          "spatial_p95_us": 7529.83
+        },
+        {
+          "cold_s": 29.365883,
+          "warm_s": 0.440927,
+          "safety_s": 14.154917,
+          "rss_kib": 128524,
+          "wal": 58388672,
+          "open_staging": 167827744,
+          "cold_out_blocks": 3662552,
+          "bytes": 370311168,
+          "records_per_s": 444128.439254,
+          "get_p95_us": 117.671,
+          "inspect_p95_us": 119.626,
+          "text_p95_us": 16601.5,
+          "spatial_p95_us": 6739.6
+        }
+      ]
+    }
+  },
+  "after": {
+    "noaa": {
+      "medians": {
+        "cold_s": 7.375466,
+        "warm_s": 0.16484,
+        "safety_s": 4.505307,
+        "rss_kib": 127956,
+        "wal": 22400472,
+        "open_staging": 78170448,
+        "cold_out_blocks": 619000,
+        "bytes": 34050048,
+        "records_per_s": 336758.028483,
+        "get_p95_us": 42.642,
+        "inspect_p95_us": 52.51,
+        "text_p95_us": 1114.73,
+        "spatial_p95_us": 671.426
+      },
+      "runs": [
+        {
+          "cold_s": 7.538588,
+          "warm_s": 0.243526,
+          "safety_s": 4.675352,
+          "rss_kib": 128284,
+          "wal": 22400472,
+          "open_staging": 78170448,
+          "cold_out_blocks": 619000,
+          "bytes": 34050048,
+          "records_per_s": 341639.199588,
+          "get_p95_us": 41.588,
+          "inspect_p95_us": 52.51,
+          "text_p95_us": 1160.59,
+          "spatial_p95_us": 643.959
+        },
+        {
+          "cold_s": 7.375466,
+          "warm_s": 0.156362,
+          "safety_s": 4.505307,
+          "rss_kib": 127956,
+          "wal": 22400472,
+          "open_staging": 78170448,
+          "cold_out_blocks": 619000,
+          "bytes": 34050048,
+          "records_per_s": 305302.464526,
+          "get_p95_us": 42.642,
+          "inspect_p95_us": 42.298,
+          "text_p95_us": 1114.73,
+          "spatial_p95_us": 671.426
+        },
+        {
+          "cold_s": 7.140725,
+          "warm_s": 0.16484,
+          "safety_s": 4.269545,
+          "rss_kib": 127896,
+          "wal": 22400472,
+          "open_staging": 78170448,
+          "cold_out_blocks": 619000,
+          "bytes": 34050048,
+          "records_per_s": 336758.028483,
+          "get_p95_us": 49.601,
+          "inspect_p95_us": 70.457,
+          "text_p95_us": 800.078,
+          "spatial_p95_us": 754.873
+        }
+      ]
+    },
+    "inland": {
+      "medians": {
+        "cold_s": 4.709194,
+        "warm_s": 0.207914,
+        "safety_s": 2.396345,
+        "rss_kib": 128040,
+        "wal": 21930792,
+        "open_staging": 159550370,
+        "cold_out_blocks": 511488,
+        "bytes": 21635072,
+        "records_per_s": 348123.358389,
+        "get_p95_us": 40.102,
+        "inspect_p95_us": 89.56,
+        "text_p95_us": 2415.62,
+        "spatial_p95_us": 543.518
+      },
+      "runs": [
+        {
+          "cold_s": 5.175056,
+          "warm_s": 0.207914,
+          "safety_s": 2.396345,
+          "rss_kib": 127820,
+          "wal": 21930792,
+          "open_staging": 159550370,
+          "cold_out_blocks": 511488,
+          "bytes": 21635072,
+          "records_per_s": 354985.195649,
+          "get_p95_us": 36.537,
+          "inspect_p95_us": 39.22,
+          "text_p95_us": 2415.62,
+          "spatial_p95_us": 543.518
+        },
+        {
+          "cold_s": 4.709194,
+          "warm_s": 0.242143,
+          "safety_s": 2.473206,
+          "rss_kib": 128040,
+          "wal": 21930792,
+          "open_staging": 159550370,
+          "cold_out_blocks": 511488,
+          "bytes": 21635072,
+          "records_per_s": 340574.627803,
+          "get_p95_us": 48.974,
+          "inspect_p95_us": 89.56,
+          "text_p95_us": 3380.27,
+          "spatial_p95_us": 3289.78
+        },
+        {
+          "cold_s": 4.704781,
+          "warm_s": 0.199492,
+          "safety_s": 2.243556,
+          "rss_kib": 128168,
+          "wal": 21930792,
+          "open_staging": 159550370,
+          "cold_out_blocks": 511488,
+          "bytes": 21635072,
+          "records_per_s": 348123.358389,
+          "get_p95_us": 40.102,
+          "inspect_p95_us": 108.554,
+          "text_p95_us": 1719.09,
+          "spatial_p95_us": 497.258
+        }
+      ]
+    },
+    "osea": {
+      "medians": {
+        "cold_s": 15.079262,
+        "warm_s": 0.205308,
+        "safety_s": 6.895769,
+        "rss_kib": 128576,
+        "wal": 28254992,
+        "open_staging": 75033422,
+        "cold_out_blocks": 1524744,
+        "bytes": 103944192,
+        "records_per_s": 386735.538611,
+        "get_p95_us": 68.361,
+        "inspect_p95_us": 29.027,
+        "text_p95_us": 7316.6,
+        "spatial_p95_us": 1664.36
+      },
+      "runs": [
+        {
+          "cold_s": 15.577652,
+          "warm_s": 0.205308,
+          "safety_s": 7.236752,
+          "rss_kib": 128576,
+          "wal": 28254992,
+          "open_staging": 75033422,
+          "cold_out_blocks": 1524744,
+          "bytes": 103944192,
+          "records_per_s": 386735.538611,
+          "get_p95_us": 68.361,
+          "inspect_p95_us": 29.027,
+          "text_p95_us": 7243.68,
+          "spatial_p95_us": 1544.82
+        },
+        {
+          "cold_s": 15.079262,
+          "warm_s": 0.380979,
+          "safety_s": 6.895769,
+          "rss_kib": 128580,
+          "wal": 28254992,
+          "open_staging": 75033422,
+          "cold_out_blocks": 1524744,
+          "bytes": 103944192,
+          "records_per_s": 356143.030073,
+          "get_p95_us": 127.161,
+          "inspect_p95_us": 32.984,
+          "text_p95_us": 10946.3,
+          "spatial_p95_us": 1985.43
+        },
+        {
+          "cold_s": 14.325753,
+          "warm_s": 0.185616,
+          "safety_s": 6.711629,
+          "rss_kib": 128484,
+          "wal": 28254992,
+          "open_staging": 75033422,
+          "cold_out_blocks": 1524744,
+          "bytes": 103944192,
+          "records_per_s": 478722.638013,
+          "get_p95_us": 28.694,
+          "inspect_p95_us": 27.961,
+          "text_p95_us": 7316.6,
+          "spatial_p95_us": 1664.36
+        }
+      ]
+    },
+    "all": {
+      "medians": {
+        "cold_s": 27.163922,
+        "warm_s": 0.656748,
+        "safety_s": 13.874282,
+        "rss_kib": 128576,
+        "wal": 28254992,
+        "open_staging": 159550370,
+        "cold_out_blocks": 2655232,
+        "bytes": 159629312,
+        "records_per_s": 371939.459595,
+        "get_p95_us": 54.043,
+        "inspect_p95_us": 49.749,
+        "text_p95_us": 3744.05,
+        "spatial_p95_us": 1440.98
+      },
+      "runs": [
+        {
+          "cold_s": 28.291297,
+          "warm_s": 0.656748,
+          "safety_s": 14.308449,
+          "rss_kib": 128576,
+          "wal": 28254992,
+          "open_staging": 159550370,
+          "cold_out_blocks": 2655232,
+          "bytes": 159629312,
+          "records_per_s": 371939.459595,
+          "get_p95_us": 54.043,
+          "inspect_p95_us": 46.683,
+          "text_p95_us": 3331.14,
+          "spatial_p95_us": 1288.62
+        },
+        {
+          "cold_s": 27.163922,
+          "warm_s": 0.779485,
+          "safety_s": 13.874282,
+          "rss_kib": 128580,
+          "wal": 28254992,
+          "open_staging": 159550370,
+          "cold_out_blocks": 2655232,
+          "bytes": 159629312,
+          "records_per_s": 341333.676592,
+          "get_p95_us": 82.113,
+          "inspect_p95_us": 49.749,
+          "text_p95_us": 4740.42,
+          "spatial_p95_us": 1940.55
+        },
+        {
+          "cold_s": 26.171259,
+          "warm_s": 0.549947,
+          "safety_s": 13.224729,
+          "rss_kib": 128484,
+          "wal": 28254992,
+          "open_staging": 159550370,
+          "cold_out_blocks": 2655232,
+          "bytes": 159629312,
+          "records_per_s": 421368.864433,
+          "get_p95_us": 41.636,
+          "inspect_p95_us": 57.299,
+          "text_p95_us": 3744.05,
+          "spatial_p95_us": 1440.98
+        }
+      ]
+    }
+  }
+}
