@@ -507,3 +507,6 @@ endif()
 
 add_executable(chart-memory-benchmark EXCLUDE_FROM_ALL tools/benchmark_chart_memory.cpp)
 target_link_libraries(chart-memory-benchmark PRIVATE chart-data)
+
+add_executable(osea-product-check EXCLUDE_FROM_ALL tools/storage/osea_verify.cpp)
+target_link_libraries(osea-product-check PRIVATE chart-data OpenSSL::Crypto)

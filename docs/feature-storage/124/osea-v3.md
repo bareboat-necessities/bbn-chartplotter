@@ -1,0 +1,23 @@
+# Six-band OSEA 3 verification
+
+The candidate uses the [standalone reader and vocabulary](https://github.com/bareboat-necessities/osm-chart-tiles/tree/f338447baa20a0a243db5f2453ab6123e6ae994c). The BBN comparison build was 387bedd99990da3a110d38227526506155851745 with its pinned OSEA 2 reader. The generator comparison used identical frozen inputs [documented here](https://github.com/bareboat-necessities/osm-chart-tiles/blob/f338447baa20a0a243db5f2453ab6123e6ae994c/docs/v3-measurements.md).
+
+Build the offline checker with `cmake --build build --target osea-product-check`. Place the candidate catalog beside its named packs. Run both checks, with the first executable built in the upstream project.
+
+~~~sh
+osea-inspect /path/to/catalog.json --verify
+build/osea-product-check /path/to/catalog.json > candidate.tsv
+~~~
+
+The BBN check validates the catalog through the provider, verifies each pack once, hashes and extracts each slice, and streams each chart through the adapter. Output follows catalog order. Columns are chart identity, record count and a SHA-256 digest over ordered model fields, identifiers, type, links, scales, bounds and WKB. The same checker source linked against the comparison BBN libraries permits an independent baseline without a second decoder in the product.
+
+## Local evidence on Debian Trixie amd64
+
+- All 311 charts from the six-band fixture produced identical BBN reports. Report SHA-256 was `7a91d58c1e9f0cb3b442b43afd1cbcc99c3db9dd60e49b0849791e9b679dc594`.
+- All 21 matched site tiles produced identical BBN reports. Report SHA-256 was `00403e4d65651c79fb97cc76a2bc2abfd30b2256d83604a695f2affcc8ecb064`.
+- Cold preparation, warm reopen and safety contour changes used one and eight workers. Both builds retained the same 99,538 ordered database records including payloads, geometry and owner ordinals, and the same 42 prepared mesh hashes per worker count. The 21 generation manifests changed because tile digests, normalization and paths changed.
+- Tests cover rejection of old catalogs, old headers and a working frame beneath a v3 header. A stale installed revision was hidden from search and offline candidates, allowed a new activation, and could not become a rollback target. A separate provider remained visible.
+
+## Production gate
+
+The two samples leave European release coverage unverified. Compare the complete six-band candidate with a frozen baseline from the same source snapshot, including shared edges and ordered records. Verify the regional packs and the stable catalog after publication. Keep the BBN switch in draft until then. The new provider requires fresh downloads. No Raspberry Pi or physical SD measurements are included.
