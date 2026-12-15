@@ -65,7 +65,8 @@ identifiers and associations remain available for inspection. Some extension
 records have no native portrayal.
 
 The expanded coastal tiles include roads and ordinary building footprints
-within 200 m of water. Churches, forts, airports, runways, beaches, cave
+within 200 m of water. Local streets use thin grey lines so waterfront
+buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
 entrances, spot elevations and named islands use their own scale limits.
 Island groups and water bodies can supply a label even when the source only
 has a point or an axis. Mooring fields, explicit anchoring restrictions and

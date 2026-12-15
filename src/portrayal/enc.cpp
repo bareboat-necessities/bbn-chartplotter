@@ -1300,6 +1300,17 @@ public:
             // Use a fine dotted line instead of drawing a second bank.
             style.edge = 0;
             style.catalogue_strokes.push_back(simple_stroke("dot,0.20,CHGRD"));
+        } else if (community_ && primitive == 2 && acronym == "ROADWY") {
+            // A 0.64 mm road at 1:22,000 covers 14 m of waterfront. Draw
+            // local street centrelines as thin lines, keeping wider strokes
+            // for motorways and major roads only.
+            const auto category = number(feature, "CATROD");
+            if (category == 1 || category == 2) {
+                style.catalogue_strokes.push_back(simple_stroke(
+                    category == 1 ? "solid,0.28,CHGRD" : "solid,0.20,CHGRD"));
+            } else {
+                style.edge = chart_one_color("CHGRD", patterns_);
+            }
         } else if (community_ && primitive == 2 &&
                    (acronym == "FERYRT" || acronym == "RECTRC" || acronym == "NAVLNE" ||
                     acronym == "FAIRWY" || acronym == "RESARE" || acronym == "SMCFAC" ||

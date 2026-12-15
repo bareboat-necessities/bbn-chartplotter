@@ -238,9 +238,23 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     axis.addPoint(24.99, 60.12);
     add("SeaAreaNamedWaterArea", "Canal", axis);
     add("Crane", "Crane", axis);
+    add("Road", "", axis);
+    dataset.features.back().attributes.emplace_back("categoryOfRoad", std::int64_t{6});
+    dataset.features.back().scaleMinimum = 11'999;
+    add("Road", "", axis);
+    dataset.features.back().sourceId = "w3/Road";
+    dataset.features.back().attributes.emplace_back("categoryOfRoad", std::int64_t{2});
+    dataset.features.back().scaleMinimum = 29'999;
 
     chart::EncCellLayout layout;
     chart::EncSceneConsumer consumer;
+    std::size_t localRoad{}, majorRoad{};
+    consumer.lines = [&](std::span<const chart::ChartVertex> vertices) {
+        localRoad += std::ranges::count(vertices, 11'999.F, &chart::ChartVertex::max_scale);
+    };
+    consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
+        majorRoad += std::ranges::count(vertices, 29'999.F, &chart::ChartVertex::max_scale);
+    };
     unsigned names{}, cranes{};
     std::set<std::string> coastalNames;
     consumer.point = [&](chart::EncPoint point) {
@@ -262,6 +276,7 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     consumer.sounding = [](chart::Sounding) {};
     chart::read_enc_streamed("ISLAND.osea", &layout, nullptr, {}, chart::chartRecords(dataset), workspace, consumer);
     require(names == 1, "Only the owning fragment should label the island");
+    require(localRoad == 2 && majorRoad == 6, "Street and major road lost their line type or visibility scale");
     require(cranes == 1 && coastalNames == std::set<std::string>{
         "Illes Pitiüses", "Visitor moorings", "Airport", "Castell", "Platja", "Estany", "Canal"},
         "Community landmarks or water names were lost during portrayal");
