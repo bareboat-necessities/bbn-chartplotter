@@ -157,6 +157,11 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
 }
 
 void run(const fs::path& cache) {
+    constexpr std::size_t mib = 1024 * 1024;
+    const auto amsterdam = oseaDecoderReservation(4 * mib + 6 * 40738982);
+    require(amsterdam == 128 * mib && oseaDecoderReservation(512 * mib) == amsterdam,
+            "Dense OSEA preparation should reserve one streaming workspace");
+    require(oseaDecoderReservation(12 * mib) == 12 * mib, "Small OSEA charts were charged a full frame");
     const auto data = tile();
     const auto pack = data;
     const auto name = digest(pack) + ".pack";
