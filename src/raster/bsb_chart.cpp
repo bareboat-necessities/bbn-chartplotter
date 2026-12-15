@@ -3,6 +3,7 @@
 */
 
 #include "raster/bsb_chart.hpp"
+#include "raster/bsb_filter.hpp"
 #include "core/coordinates.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -491,7 +492,7 @@ std::unique_ptr<BsbChart> BsbChart::openPanel(const std::filesystem::path& path,
 const BsbMetadata& BsbChart::metadata() const { return impl_->metadata; }
 
 std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width, std::uint32_t height,
-                                             std::stop_token stop) {
+                                             std::stop_token stop, RasterScaling scaling) {
     if (stop.stop_requested()) return std::nullopt;
     if (!supportedWindow(bounds, width, height)) throw std::invalid_argument("Invalid BSB viewport or window size");
 
@@ -500,6 +501,63 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
     const auto centre = footprint.center().x;
     const auto pixelWidth = (bounds.east - bounds.west) / width;
     const auto pixelHeight = (bounds.north - bounds.south) / height;
+    if (scaling != RasterScaling::original) {
+        // Project shared corners, not arbitrarily phased taps. Keep a one-pixel
+        // apron for the reduction kernel even outside the Vulkan guard band.
+        const auto stride = width + 3;
+        constexpr unsigned bandRows = 32;
+        const auto nodes = stride * (std::min(height, bandRows) + 3);
+        const auto pixels = std::size_t(width) * height;
+        auto memory = reserve(impl_->manager(), ResourceKind::decodedChart, pixels * 4);
+        auto work = reserve(impl_->manager(), ResourceKind::preparation,
+            (nodes + impl_->cutline.size()) * sizeof(Point) + stride * (2 * sizeof(double) + sizeof(int)));
+        BsbWindow result{std::move(memory), {bounds, width, height, std::vector<std::uint8_t>(pixels * 4)}};
+        std::vector<Point> grid(nodes), ring;
+        ring.reserve(impl_->cutline.size());
+        const auto shift = std::round((bounds.center().x - centre * metersPerDegree) / worldWidth) * worldWidth;
+        for (auto p : impl_->cutline) {
+            const auto projected = mercator(p.x, p.y);
+            ring.push_back({(projected.x + shift - bounds.west) / pixelWidth,
+                            (bounds.north - projected.y) / pixelHeight});
+        }
+        std::vector<double> x(stride), y(stride);
+        std::vector<int> valid(stride);
+        const auto transformer = impl_->transformer.get();
+        for (unsigned first = 0; first < height; first += bandRows) {
+            const auto rows = std::min(bandRows, height - first);
+            for (unsigned j = 0; j < rows + 3; ++j) {
+                if (stop.stop_requested()) return {};
+                const double northing = bounds.north - (first + j - 1.0) * pixelHeight;
+                for (unsigned i = 0; i < stride; ++i) {
+                    x[i] = std::remainder(bounds.west + (i - 1.0) * pixelWidth, worldWidth);
+                    y[i] = northing;
+                }
+                const bool affine = impl_->mercatorBranchCut &&
+                    transformMercatorScanline(transformer, *impl_->mercatorBranchCut, x, y, valid);
+                if (!affine && !GDALGenImgProjTransform(transformer, true, stride, x.data(), y.data(),
+                                                         nullptr, valid.data())) {
+                    return {};
+                }
+                for (unsigned i = 0; i < stride; ++i) {
+                    // Reject discontinuous or singular inverse projections.
+                    if (!valid[i] || !(std::abs(x[i]) < 1e8 && std::abs(y[i]) < 1e8)) return {};
+                    const Point p{x[i], y[i]};
+                    const auto k = j * stride + i;
+                    const auto near = [&](Point q) {
+                        return std::abs(p.x - q.x) <= 16 && std::abs(p.y - q.y) <= 16;
+                    };
+                    if ((i && !near(grid[k - 1])) || (j && !near(grid[k - stride]))) return {};
+                    grid[k] = p;
+                }
+            }
+            const auto before = work.bytes();
+            if (!bsb::filterStrip(*impl_->dataset->GetRasterBand(1), impl_->palette,
+                                  std::span(grid).first(stride * (rows + 3)), ring, result.raster,
+                                  first, rows, scaling, work, stop)) return {};
+            work.shrink(before);
+        }
+        return result;
+    }
     const auto sampling = windowSampling(impl_->transformer.get(), bounds, footprint, pixelWidth, pixelHeight);
     const auto taps = sampling.count();
     const auto rowsPerStrip = static_cast<std::uint32_t>(stripHeight / taps);
@@ -684,7 +742,7 @@ BsbReaderCache::BsbReaderCache(const ResourceManager* resources) : impl_(std::ma
 BsbReaderCache::~BsbReaderCache() = default;
 
 std::optional<BsbWindow> BsbReaderCache::readWindow(const std::filesystem::path& immutableGenerationPanel,
-    Bounds bounds, std::uint32_t width, std::uint32_t height, std::stop_token stop) {
+    Bounds bounds, std::uint32_t width, std::uint32_t height, std::stop_token stop, RasterScaling scaling) {
     if (stop.stop_requested()) return {};
     auto [reader, epoch] = impl_->checkout(immutableGenerationPanel);
     const auto read = [&](BsbChart::VsiBuffer buffering) -> std::optional<BsbWindow> {
@@ -693,7 +751,7 @@ std::optional<BsbWindow> BsbReaderCache::readWindow(const std::filesystem::path&
                                          stop, buffering);
         }
         if (!reader) return {};
-        return reader->readWindow(bounds, width, height, stop);
+        return reader->readWindow(bounds, width, height, stop, scaling);
     };
 
     std::optional<BsbWindow> window;

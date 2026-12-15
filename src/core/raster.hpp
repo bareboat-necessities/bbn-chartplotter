@@ -10,6 +10,8 @@ namespace chart {
 
 class ResourceReservation;
 
+enum class RasterScaling { original, smooth, detail, xbrz };
+
 struct Raster {
     Bounds bounds;
     std::uint32_t width{};
@@ -45,12 +47,16 @@ struct ChartRasterTile {
     // Draw only this interior. The surrounding pixels are used by filtering.
     Bounds bounds;
     std::shared_ptr<ResourceReservation> memory;
+    bool filtered{};
 };
 
 // Visible tiles of an immutable chart generation, with chart inspection metadata.
 struct ChartRasterPage {
     Raster raster;
     std::vector<std::shared_ptr<const ChartRasterTile>> tiles;
+    // Original tiles stay available for inspection. Filtered pages have
+    // identical bounds and are activated only when the entire set is ready.
+    std::vector<std::shared_ptr<const ChartRasterTile>> filteredTiles;
     double metresPerPixel{};
     double requestedMetresPerPixel{};
     double minimumProjectedMetresPerPixel{};

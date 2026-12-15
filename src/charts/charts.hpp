@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/chart.hpp"
+#include "core/raster.hpp"
 #include "downloader/chart_provider.hpp"
 #include "enc/native_portrayal_options.hpp"
 #include "noaa/noaa_catalog.hpp"
@@ -34,6 +35,7 @@ struct ChartMeshRequest {
     std::size_t residentLimit{std::numeric_limits<std::size_t>::max()};
     bool metadataOnly{};
     bool verifyFrames{};
+    RasterScaling rasterScaling{RasterScaling::original};
 };
 
 struct ChartSources {

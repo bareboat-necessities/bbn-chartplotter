@@ -57,18 +57,23 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
             if (!entry->chart->rasterPage) continue;
             const auto& page = *entry->chart->rasterPage;
             ChartRasterSelection::Sheet sheet;
-            const auto add = [&](ChartRasterDraw draw) {
+            const auto add = [&](ChartRasterDraw draw, std::vector<ChartRasterDraw>& target) {
                 const auto bounds = draw.bounds();
                 if (!bounds.valid() || bounds.west == bounds.east || bounds.south == bounds.north ||
                     !draw.raster().bounds.contains(bounds) || !inView(bounds)) return;
                 visible.insert(draw.key());
-                sheet.requested.push_back(std::move(draw));
+                target.push_back(std::move(draw));
             };
             if (page.tiles.empty()) {
-                if (!page.raster.rgba.empty()) add({entry->chart, {}});
+                if (!page.raster.rgba.empty()) add({entry->chart, {}}, sheet.requested);
             } else {
                 for (const auto& tile : page.tiles) {
-                    if (tile && !tile->raster.rgba.empty()) add({entry->chart, tile});
+                    if (tile && !tile->raster.rgba.empty()) add({entry->chart, tile}, sheet.requested);
+                }
+                if (!originalRaster_) {
+                    for (const auto& tile : page.filteredTiles) {
+                        if (tile && !tile->raster.rgba.empty()) add({entry->chart, tile}, sheet.filtered);
+                    }
                 }
             }
             if (sheet.requested.empty()) continue;
@@ -163,7 +168,7 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
     blockedChartRasterTerrain_.reset();
 
     // Admit the raster pages higher in the plan first. Paint in the original order.
-    const auto prepare = [&](const ChartRasterDraw& draw) -> Texture* {
+    const auto prepare = [&](const ChartRasterDraw& draw, bool optional) -> Texture* {
         const auto key = draw.key();
         const auto existing = chartRasterTextures_.find(key);
         if (existing != chartRasterTextures_.end()) return existing->second.get();
@@ -178,6 +183,7 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
                 }
                 return chartRasterTextures_.emplace(key, std::move(texture)).first->second.get();
             } catch (const GpuBudgetExceeded&) {
+                if (optional) return nullptr;
                 if (reclaimTerrain(TerrainReclaim::detail)) continue;
                 if (reclaimRasterTextureBudget(selection.inactive)) continue;
                 if (reclaimBasemapGeometry()) continue;
@@ -188,10 +194,39 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
             }
         }
     };
+    // Never publish half a filtered sheet. Keep original coverage and
+    // avoid evicting terrain or vector data for an optional replacement.
+    const auto refine = [&](ChartRasterSelection::Sheet& sheet) {
+        if (sheet.filtered.size() != sheet.requested.size()) return false;
+        std::size_t needed{};
+        for (const auto& draw : sheet.filtered) {
+            if (!chartRasterTextures_.contains(draw.key())) needed += 2 * draw.raster().rgba.size();
+        }
+        // An image and its staging buffer each require at least the pixel
+        // bytes. Actual Vulkan allocations may need additional alignment.
+        while (needed && options_.resources && gpuUploadHeadroom() < needed) {
+            if (!reclaimRasterTextureBudget(selection.inactive)) return false;
+        }
+        std::vector<RasterTextureKey> allocated;
+        for (auto& draw : sheet.filtered) {
+            if (!chartRasterTextures_.contains(draw.key())) allocated.push_back(draw.key());
+            draw.texture = prepare(draw, true);
+            if (!draw.texture) {
+                // None of these new textures have been submitted.
+                for (auto key : allocated) chartRasterTextures_.erase(key);
+                return false;
+            }
+        }
+        return true;
+    };
     for (auto& sheet : selection.sheets | std::views::reverse) {
+        if (refine(sheet)) {
+            for (auto& draw : sheet.filtered | std::views::reverse) chartRasterDraws_.push_back(std::move(draw));
+            continue;
+        }
         std::vector<Bounds> missing;
         for (auto& draw : sheet.requested | std::views::reverse) {
-            draw.texture = prepare(draw);
+            draw.texture = prepare(draw, false);
             if (draw.texture) chartRasterDraws_.push_back(std::move(draw));
             else missing.push_back(draw.bounds());
         }
@@ -233,7 +268,8 @@ void Renderer::Impl::uploadChartRasters(VkCommandBuffer commands) {
 }
 
 std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view,
-                                         ViewBasis basis, int width, int height, std::optional<Bounds> clip) const {
+                                         ViewBasis basis, int width, int height, std::optional<Bounds> clip,
+                                         bool filtered) const {
     if (!bounds.valid() || bounds.west == bounds.east || bounds.south == bounds.north) return 0;
     const auto footprint = viewportBounds(view, {static_cast<double>(width), static_cast<double>(height)});
     const double scaleX = 2.0 / (width * view.metersPerPixel);
@@ -265,7 +301,7 @@ std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture
         const RasterTransform transform{{corner(draw.west, draw.north), corner(draw.east, draw.north),
                                          corner(draw.west, draw.south), corner(draw.east, draw.south)},
                                         {static_cast<float>(start.x), static_cast<float>(start.y)},
-                                        {static_cast<float>(end.x), static_cast<float>(end.y)}};
+                                        {static_cast<float>(end.x), static_cast<float>(end.y)}, filtered};
         vkCmdPushConstants(commands, rasterLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
         vkCmdDraw(commands, 4, 1, 0, 0);
         ++draws;

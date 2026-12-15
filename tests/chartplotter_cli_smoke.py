@@ -134,8 +134,9 @@ def run_suite(args, work):
     charts = work / "brazil"
     run("generate Brazil KAP fixture", assets / "bsb-chart-tests", "--write-brazil-fixture", charts)
     cli("import Brazil KAP files", *cache, *offline, "--import-brazil-raster", charts, expect="installed 1")
-    cli("select imported Brazil chart", *cache, *offline, "--chart-provider", "brasil",
-        "--chart-cell", "brasil:1501", "--prepare-only", expect="Ready with 1 raster chart(s)")
+    for mode in ("original", "smooth", "detail", "xbrz"):
+        cli(f"select imported Brazil chart with {mode} scaling", *cache, *offline, "--chart-provider", "brasil",
+            "--chart-cell", "brasil:1501", "--raster-scaling", mode, "--prepare-only", expect="Ready with 1 raster chart(s)")
     cli("Brazil snapshot requires network", *offline, "--download-brazil-raster-snapshot",
         status=1, expect="requires online access")
     brazil_download = cli("Brazil snapshot reports download failure", *cache, "--download-brazil-raster-snapshot",

@@ -143,13 +143,20 @@ add_library(chart-data STATIC
     src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
     src/charts/world_coastline.cpp
     src/charts/basemap_sources.cpp src/charts/basemap_mesh.cpp src/charts/basemap_runtime.cpp
-    src/raster/bsb_chart.cpp src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
+    src/raster/bsb_chart.cpp src/raster/bsb_filter.cpp src/third_party/xbrz/xbrz.cpp
+    src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
     src/raster/brazil_chart_inputs.cpp
     src/relief/enc_relief_constraints.cpp src/relief/relief_loader.cpp
     src/relief/vertical_datum.cpp src/relief/gebco_grid.cpp src/relief/world_relief.cpp
     src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
     src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp src/relief/ibcao_relief.cpp
     src/relief/relief_cache.cpp)
+# The pinned scaler views the common prefix of its 4x4 kernel as a
+# 3x3 kernel. Keep its aliasing assumptions local to that translation unit.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(src/third_party/xbrz/xbrz.cpp PROPERTIES
+        COMPILE_OPTIONS "-fno-strict-aliasing;-Wno-unused-parameter")
+endif()
 target_include_directories(chart-data PUBLIC src PRIVATE src/third_party "${NLOHMANN_INCLUDE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
 target_compile_definitions(chart-data PRIVATE
@@ -239,6 +246,8 @@ install(FILES "${TERRAIN_GRID_ASSET}" assets/gebco-2026-bootstrap.sqlite3 DESTIN
 install(FILES assets/GEBCO-NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES src/third_party/osea/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.osea)
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)
+install(FILES src/third_party/xbrz/License.txt DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.xbrz)
+install(FILES src/third_party/xbrz/NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME xbrz-NOTICE.md)
 
 set(CPACK_GENERATOR DEB)
 set(CPACK_PACKAGE_CONTACT "Bareboat Necessities <mgrouch@users.noreply.github.com>")
