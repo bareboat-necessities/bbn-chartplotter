@@ -708,6 +708,23 @@ void testExactSpatialGeometry(const std::filesystem::path& path) {
     FeatureStore store(path);
     const DatasetVersionRef version{"source", "", "exact"};
     store.replace(version.source, version.member, version.fingerprint, cell);
+    // Misses the ordinary box, intersects it, then wraps. Each scan
+    // must report the wide feature exactly once with and without a type.
+    for (const FeatureQueryExtent view : {FeatureQueryExtent{179.995, -0.01, 180, 0.01},
+            {-0.005, -0.01, 0.005, 0.01}, {179.995, -0.01, -179.995, 0.01}}) {
+        for (const auto* type : {"", "ACHARE", "M_COVR"}) {
+            int seen{};
+            const auto result = store.visitSpatialCandidates(view, type, {}, 1, [](const auto&) {
+                throw std::runtime_error("Unexpected coverage");
+            }, [&](const auto& item) {
+                require(item.summary.sourceId == "line", "Wrong wide candidate");
+                ++seen;
+                return true;
+            });
+            require(!result.next && seen == (std::string_view(type) == "M_COVR" ? 0 : 1),
+                    "Wide candidate missed or duplicated by navigation");
+        }
+    }
     const auto dateline = store.subset(version, {179.98, -0.01, -179.98, 0.01});
     const auto greenwich = store.subset(version, {-0.01, -0.01, 0.01, 0.01});
     const auto hole = store.subset(version, {0, 10, 0, 10});
