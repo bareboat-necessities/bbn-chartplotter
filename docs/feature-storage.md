@@ -4,17 +4,36 @@ The 61-cell workload used **152.23 MiB**, down from **353.16 MiB**. All 219,562 
 
 ## Format and rebuild
 
-Keep the chart sources, updates and signed portrayal catalogue. A writable open resets a superseded BBN-owned feature cache. Use `chartplotter --offline --prepare-cached` with the same cache and feature database paths to rebuild from retained chart sources. Prepare local files again if they are outside the inventory. A read-only query requires the current format. There is no migration or old schema reader. Foreign databases and newer versions are rejected.
+Keep the chart sources, updates and signed portrayal catalogue. Opening an obsolete BBN-owned index for preparation resets it. Read-only queries and cache pruning require the current format. A pruning pass defers collection until preparation has rebuilt the index. Use `chartplotter --offline --prepare-cached` with the same cache and feature database paths to rebuild from retained chart sources. Prepare local files again if they are outside the inventory. There is no migration or old schema reader. Foreign databases and newer versions are rejected.
 
-* The SQLite application ID is BBNF. Schema 5 stores a single generation header and one integer-keyed row per ordinal. A nullable search name distinguishes unindexed records from searchable records with an empty name. Bounds, scale, identity, class and WKB stay independent of attribute decoding. R-tree and FTS row IDs point to the record. The inventory remains the authority for active and rollback generations.
+For a custom index, repeat the following pair with the original paths for **each** registered database. Rebuilding only the default database leaves custom indexes untouched. A cache that has retired all its cells can still rebuild an explicitly selected index bound to that inventory. An index owned by another cache is rejected before any reset. Library callers opening a managed writer should pass the inventory path in `FeatureStore::Options::inventory`.
+
+```sh
+chartplotter --offline --cache-dir "$CACHE" --feature-db "$DATABASE" --prepare-cached
+chartplotter --offline --cache-dir "$CACHE" --prune-cache
+```
+
+Pruning requires an exclusive lease on the generation. For a chart still in use, repeat the prune after closing the viewer. A superseded mesh can be reclaimed once a current mesh exists for the same configuration and selector. The collector keeps the sources, publication manifests, unmatched variants and record orders used by other registered indexes. Retired bundles remain subject to the normal age and active/rollback checks.
+
+* The SQLite application ID is BBNF. Schema 6 stores a single generation header and one integer-keyed row per ordinal. A nullable search name distinguishes unindexed records from searchable records with an empty name. Bounds, scale, identity, class and WKB stay independent of attribute decoding. R-tree and FTS row IDs point to the record. The inventory remains the authority for active and rollback generations.
+* A streaming XXH64 digest covers ordered record identities, typed fields, geometry, scale rules, associations and the extension dictionary. Staging commits `dataset.record_order` with the rows. Every prepared mesh directory includes the committed digest, even when a concurrent writer supplied the record order. This prevents a restart between index commit and mesh publication from reusing obsolete pick ordinals. Builds without a feature database use a separate directory.
 * Payload version 1 stores ordered source fields followed by ordered normalized fields. Unsigned varints encode lengths, symbol IDs and counts. Signed integers use ZigZag. Binary64 values are little endian. SQLite real columns use an eight-byte escape for negative zero and nonfinite values. Numeric runs and exact value references preserve floating-point bits. A reference can point only into the preceding source list. The transient model spool uses the same field codec.
 * Fixed IDs are assigned explicitly in [storage_symbols.inc](../src/enc/storage_symbols.inc) and checked against the compiled crosswalk. Append assignments without changing existing IDs. Zero escapes to literal UTF-8. IDs from 1024 refer to byte offsets in one immutable dictionary per dataset, limited to 512 entries and 16 KiB. Large or excess keys remain literal. SQL columns without affinity distinguish numeric symbols from arbitrary strings, including numeric-looking text.
 * Canonical spatial IDs store the 32-bit suffix and a four-bit prefix code. Noncanonical spellings survive verbatim. Links keep their ordinal, independent target layer, association and role. Boundary rows may point back one row within the same dataset after byte-for-byte field comparison. They retain independent geometry, identity and visibility. The writer keeps at most 64 KiB of prior fields.
-* Contentless FTS5 uses the same indexed column projection for insert and explicit delete within the generation transaction. JSON is produced for indexing, deletion and API responses. Read reservations account for expanded fields, shared values, dictionary space and a bounded 96 KiB statement pool. There is no attribute decompression workspace in production.
+* Contentless FTS5 uses the same indexed column projection for insert and explicit delete within the generation transaction. JSON is produced for indexing, deletion and API responses. Read reservations account for expanded fields, shared values, dictionary space and a bounded 96 KiB statement pool. Each independent replay connection reserves its page cache and 112 KiB for statements and the dictionary. A visible chart can use 512 KiB of pages and a nearby chart can use 256 KiB. Retirement streams the original text projection without sorting the fields. There is no attribute decompression workspace in production.
+* If a retiring field payload is unreadable, FTS5 cannot delete its original tokens individually. The transaction rebuilds the text index from all surviving searchable records. An unreadable survivor or cancellation aborts the transaction. The normal retirement path touches only the retiring records.
 
 ## Matched results
 
-Baseline `13f576cbee94b622ef717f9e8fd9cdf3a250a342` includes the Arabic shaping work after the original review. The measured executable was built at `2d58fb387c0ea3530eea82e67f380d7d09af3ea6`. Rebuilding after the explicit prefix assignments and physical checks at `c93737a27ebb666c1af49e50f088edd54cbca6fa` produced the identical chartplotter SHA-256 `6aa6670566acda3a4236f58289b31bc59fbddfe3f049a790bda983e1fc3213cb`.
+The baseline uses the storage implementation from main at `472914d90b651616432e0c8dc5b06430c9680b84`. Both builds include the anchor-berth label lifetime fix from `0b6f7ba` to isolate storage effects. The timed candidate is `1378d7cb9e278973f19f9d7d36379b949a284afb`. The subsequent ownership, retirement and pruning tests use the same schema with fixes through `bd749083593f7150d1a7cd3a43a849bae473bd27`. The Release executables have these SHA-256 digests.
+
+| Build | SHA-256 |
+|---|---|
+| Baseline with label fix | `e328069ada9b2e91f16bdffece34bd5f5491d12e508abd20f56bf3e2ffcdfb20` |
+| Timed candidate | `60a2e9a9a3c8a7e5044139dcf7fc21a1a46494dab6b1779d7deaf796fb053aaf` |
+| Candidate with maintenance fixes | `94c47c0e44a9df67f6bd185f22ece4ed66325fe42f14e3024d6255d9af5bb286` |
+
+The workload comprises 51,100 NOAA records, 22,240 US and German inland records and 146,222 OSea records. Storage numbers come from the [physical audit](feature-storage/report.json). Timings and peak usage come from a second series with the chart caches on a [block device](feature-storage/disk.json).
 
 | Metric | Before | After | Improvement |
 |---|---:|---:|---:|
@@ -31,18 +50,20 @@ Baseline `13f576cbee94b622ef717f9e8fd9cdf3a250a342` includes the Arabic shaping 
 | Unused page space | 44.92 MiB | 8.91 MiB | 80.2% |
 | Temporary staging peak | 160.05 MiB | 152.16 MiB | 4.9% |
 | Feature WAL peak | 55.68 MiB | 26.95 MiB | 51.6% |
-| Cold output blocks | 3,684,464 | 2,677,096 | 27.3% |
-| Cold preparation | 38.733 s | 32.423 s | 16.3% |
-| Warm preparation | 0.602 s | 0.700 s | −16.4% |
-| Peak RSS | 125.96 MiB | 126.25 MiB | −0.2% |
-| Sequential replay | 331,157 records/s | 351,359 records/s | 6.1% |
-| Random retrieval p95 | 236.2 µs | 90.7 µs | 61.6% |
-| Feature inspection p95 | 301.4 µs | 56.7 µs | 81.2% |
-| Text search p95 | 19.908 ms | 3.849 ms | 80.7% |
-| Spatial search p95 | 8.248 ms | 1.889 ms | 77.1% |
-| Safety re-portrayal | 17.177 s | 16.309 s | 5.1% |
+| Cold output blocks | 3,662,552 | 2,655,232 | 27.5% |
+| Cold preparation | 30.130 s | 27.164 s | 9.8% |
+| Warm preparation | 0.496 s | 0.657 s | −32.4% |
+| Peak RSS | 125.51 MiB | 125.56 MiB | <0.1% higher |
+| Sequential replay | 311,453 records/s | 371,939 records/s | 19.4% |
+| Random retrieval p95 | 163.0 µs | 54.0 µs | 66.8% |
+| Feature inspection p95 | 134.1 µs | 49.7 µs | 62.9% |
+| Text search p95 | 17.061 ms | 3.744 ms | 78.1% |
+| Spatial search p95 | 6.985 ms | 1.441 ms | 79.4% |
+| Safety re-portrayal | 15.683 s | 13.874 s | 11.5% |
 
-Warm cache-hit times varied. In the three primary trials NOAA and Inland were slower and OSea was faster. A [separate 12-pair check](feature-storage/warm.json) alternating launch order without process polling returned 0.549 s and 0.477 s overall. NOAA changed from 150 to 154 ms. No consistent aggregate warm speedup is claimed. NOAA text search p95 increased from 1.112 to 1.310 ms in the primary runs. The larger OSea workload dominated overall search gains. Peak RSS was essentially unchanged. See [all trials, object sizes, plans and digests](feature-storage/report.json) for each provider.
+Warm cache-hit times varied. In the three disk trials NOAA and inland were slower and OSea was faster. A [separate 12-pair check](feature-storage/warm.json) alternating launch order on tmpfs without process polling returned 0.454 s and 0.429 s overall. None of these cache hits reprocessed charts. Peak RSS was essentially unchanged.
+
+OSea drove the overall search improvement. Text search p95 fell from 54.390 to 7.317 ms on OSea but rose from 0.986 to 1.115 ms on NOAA and from 1.146 to 2.416 ms inland. OSea safety re-portrayal took 6.613 and 6.896 s. Replay varied enough that individual provider medians fell even though the median aggregate rate rose. In the first series on tmpfs, cold preparation took 26.746 and 26.935 s and aggregate replay fell from 367,540 to 320,103 records/s. The results show a repeatable storage reduction. They do not establish a general warm-start or replay speedup.
 
 ### Where the bytes went
 
@@ -63,6 +84,8 @@ Bounds and scales account for 10.00 MiB removed from the original payloads and n
 
 ### Physical layout and compression
 
+The following isolated experiments were recorded earlier in this PR at `24ea4e7`, before adding the order digest. They explain the layout and compression choices. The paired results above use schema 6.
+
 * [Layout trials](feature-storage/layout.jsonl) used real OSea records, a 2 MiB SQLite cache, FULL synchronization and three fresh stores per case. At 4 KiB, ordered integer rowids used 74.11 MiB, WITHOUT ROWID used 82.67 MiB and a split body used 74.43 MiB. Unordered insertion took 2.00 s versus 0.95 s ordered. Deferring indexes saved 0.93 MiB but requires a rebuild across installed charts. Partial class indexes saved 1.26 MiB versus full indexes. The bulk transaction took 0.95 s versus 1.69 s for 54 commits. Production retains one transaction per generation for publication, cancellation and recovery. The scan here reads lengths only.
 * [Full-store trials](feature-storage/pages.json) replayed 54 generations through the public staging API with FTS, R-tree and attached inventory. At 4/8/16 KiB the files took 99.13/98.10/97.13 MiB and restaging took 4.80/4.23/4.65 s. The larger pages improved replay but raised the observed WAL from 26.95 MiB to 29.26/28.85 MiB and inspection p95 from 29.7 µs to 46.2/55.8 µs. Keep the Debian 4 KiB default for random access and write pressure. Checkpoint times in the isolated layout trial measure truncation after commit and automatic checkpointing.
 * Query plans start with the R-tree or FTS virtual table followed by integer rowid lookups. Both partial class indexes participate in the class-only OR query. Ordinals use the unique dataset index. Outgoing links use the ordered primary key. [Disabling statement reuse in an isolated build](feature-storage/statements.json) raised OSea lookup p95 from 38.2 to 171.8 µs and inspection from 40.4 to 190.9 µs.
@@ -73,23 +96,34 @@ Bounds and scales account for 10.00 MiB removed from the original payloads and n
 
 Debian 13 amd64 VM, Xeon Platinum 8573C, GCC 14.2, Release `-O3 -DNDEBUG`, SQLite 3.46.1, GDAL 3.10.3, Zstandard 1.5.7. Both builds used one preparation worker, offline native rendering with relief off and the signed IHO 2.1.0 catalogue. Cold means fresh application databases with retained input files. The kernel cache remained enabled. Linux process accounting measures output blocks. Physical SD-card writes were unavailable. WAL and live generation staging peaks were sampled every 10 ms, including open unlinked staging files when visible in procfs. They are lower bounds and exclude unrelated temporary files. No physical Raspberry Pi was available.
 
-Three pairs ran before/after, after/before, before/after. Each fresh cache was reopened warm and then with safety depth/contour 10/10, shallow/deep 2/30 and four shades. Each run sums the three provider times, takes the largest memory and disk peaks, divides total records by full replay seconds and pools each latency sample type before taking nearest-rank p95. The table reports medians across runs. Per group and run there are 512 deterministic ordinal reads, 512 inspections, 24 quoted searches repeated three times and 128 small viewport searches with limit 25.
+Each series ran three pairs in order before/after, after/before, before/after. Each fresh cache was reopened warm and then with safety depth/contour 10/10, shallow/deep 2/30 and four shades. Each run sums the three provider times, takes the largest memory and disk peaks, divides total records by full replay seconds and pools each latency sample type before taking nearest-rank p95. The table reports medians across runs. Per group and run there are 512 deterministic ordinal reads, 512 inspections, 24 quoted searches repeated three times and 128 small viewport searches with limit 25.
 
-Ordered record digests cover metadata, source and normalized values, binary64 bits, identities, links and WKB. All six runs matched across the 122 mesh files and 61 manifests. One earlier exploratory Boston safety mesh differed before the paired series. Its cause was not established. All six retained Boston files subsequently had the same hash. [Collection and reinstallation](feature-storage/removal.json) matched all ordered result identities and exact BM25 scores for 31,201 hits, 19,406 with the largest cells removed and 31,201 after reinstall. [Eight 1100×760 Vulkan PNGs](feature-storage/screens.json) matched byte for byte using Mesa llvmpipe with an SDL dummy window and headless surface. The offline rebuild check repopulated 51,100 NOAA records from a copy of a superseded index using four workers. Both the model and query hashes matched.
+The first series retained the last pair on tmpfs for the page audit, query plans and render checks. Linux reported zero output blocks there. The second series used a virtual block device for chart caches, processing and releasing one provider at a time to limit scratch space. It used the same `prepare.run`, `storage-read` and `summary.trials` code. Each pass checked record, query and prepared file digests against the first series. The candidate OSea dataset table took one more 4 KiB page on disk. Both series round to 152.23 MiB overall.
 
-[Forced interruption tests](feature-storage/recovery.json) used eight workers and fresh private OSea caches. After the WAL crossed 128 KiB, 2 MiB or 10 MiB, the test stopped its own preparation process with SIGKILL and checked the database, foreign keys and FTS index. The three interrupted stores had 4, 14 and 44 committed cells. Every restart recovered all 54 cells and 146,222 records with matching model and query digests.
+An exploratory Boston mesh mismatch led to a reproducible heap-use-after-free in the original anchor-berth label code. AddressSanitizer caught it with the Spectacle Island fixture. The fixed label now lives through geometry processing and instruction generation. Both sides of the comparison use this fix.
+
+* Ordered record digests cover metadata, source and normalized values, binary64 bits, identities, links and WKB. Each run matched the reference model and queries. All 122 mesh files matched byte for byte. The comparison checked the order key in each candidate mesh path against SQLite, verified the 61 manifests pointed at their corresponding meshes and removed only that new path suffix for the comparison.
+* [Collection and reinstallation](feature-storage/removal.json) matched all ordered result identities and exact BM25 scores for 31,201 hits, 19,406 with the largest cells removed and 31,201 after reinstall.
+* [Eight 1100×760 Vulkan PNGs](feature-storage/screens.json) matched byte for byte using Mesa llvmpipe with an SDL dummy window and headless surface.
+* A four-worker offline rebuild from a copy of a schema 4 index restored all 51,100 NOAA records. Both the model and query hashes matched. The second pass reused all five cells without preprocessing.
+* A separate test used a custom schema 4 index. Opening it from a second cache failed, leaving the original binding, version and 51,100 records intact. The owning cache rebuilt all five charts. Pruning freed 14.6 MiB, retained all five source manifests and reduced the mesh count from ten to five. Reopening reused every chart. With only retired cells left, a normal prune deferred all five bundles until an explicit custom-index rebuild, then collected them.
+* A regression fixture rebuilds an index in a different record order and leaves two old safety variants in place. Both chart taps select the buoy. A control build with the order key disabled selected the wrong object.
+
+[Forced interruption tests](feature-storage/recovery.json) used eight workers and fresh private OSea caches. After the WAL crossed 128 KiB, 2 MiB or 10 MiB, the test stopped its own preparation process with SIGKILL and checked the database, foreign keys and FTS index. The three interrupted stores had 3, 15 and 45 committed cells. Every restart recovered all 54 cells and 146,222 records with matching model and query digests.
 
 Use a separate directory for each build and an empty output path. Input files are identified by [SHA-256](feature-storage/inputs.sha256). Public releases change. Supply the retained editions for a byte-identical comparison.
 
 * Put the signed catalogue ZIP at the root of the input directory. Put extracted [NOAA](https://charts.noaa.gov/ENCs/ENCsIndv.shtml) US3NY1AE, US4NY1AQ, US5BOSCD, US5NYCBG and US5NYCDG with updates in `noaa/`.
 * Put [USACE U37AG001](https://ienccloud.us/ienc/products/files/u37/ienc_s57/U37AG001.zip) with updates and [ELWIS Weser 1W7WE220](https://www.elwis.de/DE/dynamisch/IENC/File:WW52_2026-09-02_210_367:%20Weser) in `inland/`. The initial DE5NOBRM candidate exceeded the baseline Chart 1 pattern repetition limit and was excluded from both builds.
-* [OSea source slice manifest](feature-storage/slices.json) lists the original offsets, checksums and regional pack URLs. The 54 cells span bands 1–6 with counts 24/4/7/7/10/2 including Mallorca and Gibraltar. Repack locally from retained .osea generation sources or the original .pack files. The subset catalogue is only for these offline trials. © OpenStreetMap contributors, ODbL 1.0, OpenSeaMap, OpenCPN OSMSHP.
+* [OSea source slice manifest](feature-storage/slices.json) lists the original offsets, checksums and regional pack URLs. The 54 cells span bands 1–6 with counts 24/4/7/7/10/2 including Mallorca and Gibraltar. Repack locally from retained .osea generation sources or the original .pack files. When several generations have the same filename, the packer checks each candidate against the pinned length and SHA-256. The subset catalogue is only for these offline trials. © OpenStreetMap contributors, ODbL 1.0, OpenSeaMap, OpenCPN OSMSHP.
 
-From the candidate checkout with the normal Debian build dependencies, set INPUTS and SLICES to absolute paths. Reserve several GiB of temporary space.
+From the candidate checkout with the normal Debian build dependencies, set INPUTS and SLICES to absolute paths. Use `1378d7c` to repeat the timed study or the PR head to include maintenance fixes. Reserve several GiB of temporary space. Place `../paired` on a block-backed filesystem to measure output blocks. The `runs` and `medians` fields in the generated report correspond to the values in `disk.json`.
 
 ```sh
 set -eu
-git worktree add --detach ../storage-base 13f576cbee94b622ef717f9e8fd9cdf3a250a342
+git worktree add --detach ../storage-base 472914d90b651616432e0c8dc5b06430c9680b84
+# Keep portrayal identical on both sides while using main's original storage.
+git diff 472914d90b651616432e0c8dc5b06430c9680b84 1378d7cb9e278973f19f9d7d36379b949a284afb -- src/portrayal/enc.cpp | git -C ../storage-base apply -
 cmake -S ../storage-base -B ../base -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake -S . -B ../candidate -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build ../base -j4 --target chartplotter

@@ -1,39 +1,39 @@
 {
   "harbor": {
     "cells": 4,
-    "batches": 4420,
+    "batches": 4820,
     "triangles": 544425,
-    "sha256": "cdcb038fb0605d058c1fb0cd55141b55808172ca7815b3bd975362d92a01ef87"
+    "sha256": "bcf765aee6f6bfa7e464b3fb550ed6bac42f866b46b8c50b4c19514d01d7921b"
   },
   "berthing": {
     "cells": 2,
-    "batches": 12095,
+    "batches": 12354,
     "triangles": 606337,
-    "sha256": "bbdc5ff8e31ccaaa6be905787ad64ddd724815c96b472749a794932bf16710ed"
+    "sha256": "3531ddff694e17adb0d6040c29d43fcdcc4c571e97250df638c629c428845900"
   },
   "coastal": {
     "cells": 4,
-    "batches": 286,
+    "batches": 287,
     "triangles": 49354,
-    "sha256": "7e0305a063e90101b3ea4f2da1c1ab65da5247c340dc724ebfd61e9409642459"
+    "sha256": "c812e9978283474f815209ffad1bc80da85f2f65bf94a61e9721c5ca82410ab4"
   },
   "gibraltar": {
     "cells": 3,
-    "batches": 2251,
+    "batches": 2322,
     "triangles": 276680,
-    "sha256": "35522f6249b8c77fa870cccfb69d191eb8d8deda15425165042591d45b5119f5"
+    "sha256": "9386422ab31206cf0b70e23bb7eeafabff3b0bc34c26aee03135c20544a4b609"
   },
   "new-york": {
     "cells": 2,
     "batches": 1210,
-    "triangles": 270448,
-    "sha256": "6ba87a1feec62342215d117c8e4f7d68fdec7fd3d4f85e72fb418709998d7d05"
+    "triangles": 270616,
+    "sha256": "54c2796aa7ab34beb8f9dd8a516e32dbf8c0fc3c34d6ee01dab2406ee0a69c59"
   },
   "boston": {
     "cells": 1,
     "batches": 844,
-    "triangles": 166333,
-    "sha256": "02d75802a4bffb5f54550a44cee98a0071343d7e4113bb558bd10df28b2a4d1f"
+    "triangles": 166365,
+    "sha256": "e2a9ee32747596b2989016b3961424d930cfce0c881759f6c6a80e22d4ee8db1"
   },
   "weser": {
     "cells": 1,
