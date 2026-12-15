@@ -143,7 +143,8 @@ add_library(chart-data STATIC
     src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
     src/charts/world_coastline.cpp
     src/charts/basemap_sources.cpp src/charts/basemap_mesh.cpp src/charts/basemap_runtime.cpp
-    src/raster/bsb_chart.cpp src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
+    src/raster/bsb_chart.cpp src/raster/bsb_filter.cpp
+    src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
     src/raster/brazil_chart_inputs.cpp
     src/relief/enc_relief_constraints.cpp src/relief/relief_loader.cpp
     src/relief/vertical_datum.cpp src/relief/gebco_grid.cpp src/relief/world_relief.cpp

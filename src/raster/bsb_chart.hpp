@@ -16,6 +16,8 @@
 
 namespace chart {
 
+enum class RasterScaling { original, smooth, detail };
+
 inline constexpr std::uint32_t maxBsbWindowEdge = 4096;
 inline constexpr std::uint64_t maxBsbWindowPixels = 8'388'608;
 
@@ -56,7 +58,8 @@ public:
     // Bounds are Web Mercator metres in the viewport's world copy. Pixels
     // outside the chart's cutline or decoded data are transparent.
     [[nodiscard]] std::optional<BsbWindow> readWindow(Bounds bounds, std::uint32_t width,
-        std::uint32_t height, std::stop_token stop = {});
+        std::uint32_t height, std::stop_token stop = {},
+        RasterScaling scaling = RasterScaling::original);
 
 private:
     friend class BsbReaderCache;
@@ -78,7 +81,8 @@ public:
     BsbReaderCache& operator=(const BsbReaderCache&) = delete;
 
     [[nodiscard]] std::optional<BsbWindow> readWindow(const std::filesystem::path& immutableGenerationPanel,
-        Bounds bounds, std::uint32_t width, std::uint32_t height, std::stop_token stop = {});
+        Bounds bounds, std::uint32_t width, std::uint32_t height, std::stop_token stop = {},
+        RasterScaling scaling = RasterScaling::original);
     [[nodiscard]] double minimumProjectedMetresPerPixel(const std::filesystem::path& immutableGenerationPanel,
                                                        std::stop_token stop = {});
 

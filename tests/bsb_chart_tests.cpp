@@ -218,6 +218,44 @@ void testBsbWindow() {
                                      "Unsupported datum was treated as WGS84");
 }
 
+void testFractionalFootprints() {
+    using namespace chart;
+    const Scratch scratch;
+    const auto path = scratch.path / "cut.KAP";
+    writePanel(path);
+    auto panel = BsbChart::open(path);
+    const auto read = [&](double start, double extent, unsigned n, RasterScaling mode = RasterScaling::smooth) {
+        // The fixture spans four degrees and changes ink at source column 8192.
+        return panel->readWindow(projected(start, -0.0005, start + extent / 4096, 0.0005), n, 4, {}, mode);
+    };
+    for (const double span : {1.19, 1.2, 1.21, 1.99, 2.0, 2.01, 2.99, 3.0, 3.01, 6.0}) {
+        const auto ink = read(180 - span * 0.3 / 4096, span, 1);
+        const auto edge = read(179 - span * 0.4 / 4096, span, 1);
+        require(ink && pixel(ink->raster, 0, 1, {94, 167, 44, 255}),
+                "Source overlap changed at an integer sampling threshold");
+        require(edge && pixel(edge->raster, 0, 1, {220, 20, 30, 153}),
+                "Fractional panel coverage darkened a transparent edge");
+    }
+    for (const auto mode : {RasterScaling::smooth, RasterScaling::detail}) {
+        for (const double step : {0.34, 0.63, 1.11, 2.34, 5.36}) {
+            const auto west = 180 - 64.33 * step / 4096;
+            const auto all = read(west, step * 130, 130, mode);
+            const auto a = read(west, step * 66, 66, mode);
+            const auto b = read(west + step * 64 / 4096 - 360, step * 66, 66, mode);
+            require(all && a && b, "Could not project test footprints");
+            for (int row = 0; row < 4; ++row) {
+                const auto begin = all->raster.rgba.begin() + row * 130 * 4;
+                const auto matches = [&](const Raster& tile, unsigned x) {
+                    const auto first = tile.rgba.begin() + row * 66 * 4;
+                    return std::equal(first, first + 66 * 4, begin + x * 4);
+                };
+                require(matches(a->raster, 0) && matches(b->raster, 64),
+                        "Adjacent guard texels differ from a single wrapped render");
+            }
+        }
+    }
+}
+
 void testBsbReaderReuse() {
     using namespace chart;
     const Scratch scratch;
@@ -702,6 +740,7 @@ int main(int argc, char** argv) try {
     require(argc == 1, "Usage: bsb-chart-tests [--write-brazil-fixture DIRECTORY]");
 
     testBsbWindow();
+    testFractionalFootprints();
     testBsbReaderReuse();
     testRasterTileDiskCache();
     testRasterGeneration();
