@@ -1,6 +1,6 @@
 {
-  "revision": "564622b8f5e1a7db434422cc7c5c8ec5dea43d0f",
-  "plotter_sha256": "9f98ff6c9d03396ce3abe9245de5ba25e525d888385967377685a4c70402a4ce",
+  "revision": "13f576cbee94b622ef717f9e8fd9cdf3a250a342",
+  "plotter_sha256": "6b1b9d4487db0c57ae4786d787ed34d0203e6ff54120048319c603c18d300deb",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "noaa_comparisons": [
     {
@@ -47,14 +47,14 @@
       "noaa_identify_datasets_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/MapServer/identifyDatasets?mapExtent=-7897720.5777523033%2C5209731.5422940161%2C-7887160.5777523033%2C5216771.5422940161&insr=3857&imageDisplay=1200%2C800%2C96&returnGeometry=false&full=true&outFields=dsnm%2Cedtn%2Cupdn%2Cisdt%2Cuadt%2Ccscl&f=json",
       "noaa_datasets": "noaa/boston-outer-harbor-datasets.json",
       "noaa_getmap_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/WMSServer?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=0%2C1%2C2%2C3%2C4%2C5%2C6%2C7&STYLES=&CRS=EPSG%3A3857&FORMAT=image%2Fpng&BBOX=-7897720.5777523033%2C5209731.5422940161%2C-7887160.5777523033%2C5216771.5422940161&WIDTH=1200&HEIGHT=800",
-      "retrieved_utc": "2026-12-15T16:03:21.535923+00:00",
+      "retrieved_utc": "2026-12-15T17:00:40.363327+00:00",
       "native": {
         "path": "noaa/boston-outer-harbor-native.png",
-        "sha256": "63537ca4ccfac3cf1decfb86afb24e4bbb77dab1effab262779ceae666325133"
+        "sha256": "bf78362f5a792fe350b1272c80958f31dc60dd739bf8f09aa32c79d2ab6851ed"
       },
       "noaa": {
         "path": "noaa/boston-outer-harbor-noaa.png",
-        "sha256": "e64311aeababd1e418092b3424f25d9ccf71a778fb7535964dd5e3647effaa95"
+        "sha256": "ae931a6e96b911f74e849a1327b61cf8fac766c38a3e954b4afd61a0c31e2167"
       },
       "comparison": "noaa/boston-outer-harbor-comparison.png",
       "cells": [
@@ -114,10 +114,10 @@
       "noaa_identify_datasets_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/MapServer/identifyDatasets?mapExtent=-8242971.3474996975%2C4965537.7904193494%2C-8237211.3474996975%2C4969377.7904193494&insr=3857&imageDisplay=1200%2C800%2C96&returnGeometry=false&full=true&outFields=dsnm%2Cedtn%2Cupdn%2Cisdt%2Cuadt%2Ccscl&f=json",
       "noaa_datasets": "noaa/new-york-harbor-datasets.json",
       "noaa_getmap_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/WMSServer?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=0%2C1%2C2%2C3%2C4%2C5%2C6%2C7&STYLES=&CRS=EPSG%3A3857&FORMAT=image%2Fpng&BBOX=-8242971.3474996984%2C4965537.7904193504%2C-8237211.3474996984%2C4969377.7904193504&WIDTH=1200&HEIGHT=800",
-      "retrieved_utc": "2026-12-15T16:03:24.549114+00:00",
+      "retrieved_utc": "2026-12-15T17:00:43.394973+00:00",
       "native": {
         "path": "noaa/new-york-harbor-native.png",
-        "sha256": "9519775143f4690f61cb1e334b0d06abd1abd8e805ed979bf66fcb20f6a92751"
+        "sha256": "a0a0a9150a112944a2aaf20ddbdb1dac44609e9312b54b39379c6994e507027a"
       },
       "noaa": {
         "path": "noaa/new-york-harbor-noaa.png",
@@ -191,10 +191,10 @@
       "noaa_identify_datasets_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/MapServer/identifyDatasets?mapExtent=-13636059.564581107%2C4550726.2081421111%2C-13627419.564581107%2C4556486.2081421111&insr=3857&imageDisplay=1200%2C800%2C96&returnGeometry=false&full=true&outFields=dsnm%2Cedtn%2Cupdn%2Cisdt%2Cuadt%2Ccscl&f=json",
       "noaa_datasets": "noaa/golden-gate-datasets.json",
       "noaa_getmap_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/WMSServer?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=0%2C1%2C2%2C3%2C4%2C5%2C6%2C7&STYLES=&CRS=EPSG%3A3857&FORMAT=image%2Fpng&BBOX=-13636059.564581107%2C4550726.2081421111%2C-13627419.564581107%2C4556486.2081421129&WIDTH=1200&HEIGHT=800",
-      "retrieved_utc": "2026-12-15T16:03:27.609334+00:00",
+      "retrieved_utc": "2026-12-15T17:00:46.569981+00:00",
       "native": {
         "path": "noaa/golden-gate-native.png",
-        "sha256": "6f17445f79c3ab5caa99db1ad8c8d00cdbf08cc2704f03568f5274cc49f33786"
+        "sha256": "ad96f6a07332f1b499bdde6f7f5491717298aa08d2bb0157923afadd7e9ba5e2"
       },
       "noaa": {
         "path": "noaa/golden-gate-noaa.png",
@@ -223,10 +223,10 @@
           }
         },
         {
-          "id": "US5OAKEF",
-          "zip_sha256": "56be022c0d08c1341ab286087c241a529edcdaaf5f620b9d2a4d31c4e3e10c3a",
+          "id": "US5OAKEG",
+          "zip_sha256": "8c4c241b0b2acf44a47b7ff8eb03c579f060cf1cbc56b39c68bc42d28bedd8fa",
           "noaa_service_dsid": {
-            "dsnm": "US5OAKEF.000",
+            "dsnm": "US5OAKEG.000",
             "edtn": "1",
             "updn": "0",
             "isdt": "20251205",
@@ -234,10 +234,10 @@
           }
         },
         {
-          "id": "US5OAKEG",
-          "zip_sha256": "8c4c241b0b2acf44a47b7ff8eb03c579f060cf1cbc56b39c68bc42d28bedd8fa",
+          "id": "US5OAKEF",
+          "zip_sha256": "56be022c0d08c1341ab286087c241a529edcdaaf5f620b9d2a4d31c4e3e10c3a",
           "noaa_service_dsid": {
-            "dsnm": "US5OAKEG.000",
+            "dsnm": "US5OAKEF.000",
             "edtn": "1",
             "updn": "0",
             "isdt": "20251205",
@@ -258,7 +258,7 @@
         "member": "ENC_ROOT/AA5C1AB2.000",
         "cell_sha256": "6210cd7626196d8bc344c9c0da2a7986f5765e8ac8066d42b12c5290a545ef4f",
         "snapshot": "chart1/AA5C1AB2.png",
-        "sha256": "a7e2947aa8e62ec05abe0dea30d1bae2b9f7846d5d2079775796a28d0416094b"
+        "sha256": "013c8677bb9f73df68c46b4f5227c907a175667ca5a53bf8e78d9dc1ecaa3e51"
       },
       {
         "id": "AA5C1HIO",
@@ -272,7 +272,7 @@
         "member": "ENC_ROOT/AA5C1HIO.000",
         "cell_sha256": "3a916abcc47e9dd79f13e1d84e6c459252858099e568f76c7c875f5d7085cf44",
         "snapshot": "chart1/AA5C1HIO.png",
-        "sha256": "f45b771bb7baaaf47f2065a9e1f46fa0bf712d5d60c0005794855cff02b9d61b"
+        "sha256": "1b64cfdfa8c9e3f52aec41d52708b9db1d37ba24546cc2f40e2d5abf4bede2fb"
       },
       {
         "id": "AA5C1PRS",
@@ -284,7 +284,7 @@
         "member": "ENC_ROOT/AA5C1PRS.000",
         "cell_sha256": "5c3dabf84780ce283326b5ab28d3cb1be2f759c5c8545fdc3952a5c4597f9d6c",
         "snapshot": "chart1/AA5C1PRS.png",
-        "sha256": "4f307306dc175e412f08133407ca7ea89aebe62442826bad4a6d12184eab4289"
+        "sha256": "e94a8f946745ccb583b834ffcd8c8d47b165f94e2fabe8e006a063a362981cc6"
       },
       {
         "id": "AA5C1QO1",
@@ -296,7 +296,7 @@
         "member": "ENC_ROOT/AA5C1QO1.000",
         "cell_sha256": "5fbe311866320ebc77efe93b0a8ce7c77e2209e5154806e8d094ec6ebf68b590",
         "snapshot": "chart1/AA5C1QO1.png",
-        "sha256": "78b92c5dcef5c60ec7426e08825eef6153954206dea38bfb35fab018181ece66"
+        "sha256": "6bd2cb3b052149d842443502aac45e1e321358ba800e1e8b05b2f5bfb7d77880"
       }
     ]
   }
