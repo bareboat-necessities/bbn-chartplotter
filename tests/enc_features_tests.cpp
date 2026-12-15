@@ -19,6 +19,7 @@
 #include "portrayal/chart_projection.hpp"
 #include "portrayal/enc.hpp"
 #include "portrayal/portrayal.hpp"
+#include "portrayal/portrayal_bundle.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "cache/cache_lock.hpp"
@@ -188,6 +189,58 @@ void testInlandProfile(const std::filesystem::path& workspace) {
             "Stream inland notices and chainage and label a previously indexed waterway axis at its encoded scale");
     require(emittedBand == 5 && layout.usage_band == 5 && dataset.metadata.usageBand == 7,
             "Stream a valid mesh display band while leaving the Inland ENC's own usage in the semantic model");
+}
+
+void testAnchorBerthName(const std::filesystem::path& workspace) {
+    using namespace chart;
+    ChartDataset dataset;
+    dataset.metadata.cell = "BERTH";
+    dataset.metadata.standard = EncStandard::s57;
+    dataset.metadata.compilationScale = 12'000;
+    dataset.metadata.usageBand = 5;
+    OGRLinearRing ring;
+    ring.addPoint(-71.01, 42.32);
+    ring.addPoint(-71.00, 42.32);
+    ring.addPoint(-71.00, 42.33);
+    ring.closeRings();
+    OGRPolygon polygon;
+    polygon.addRing(&ring);
+    auto& berth = dataset.features.emplace_back();
+    berth.type = "AnchorBerth";
+    berth.sourceType = "ACHBRT";
+    berth.sourceId = "berth";
+    berth.bounds = FeatureBounds{-71.01, 42.32, -71.00, 42.33};
+    berth.geometry.resize(polygon.WkbSize());
+    require(static_cast<const OGRGeometry&>(polygon).exportToWkb(wkbNDR, berth.geometry.data(), wkbVariantIso) ==
+            OGRERR_NONE, "Cannot encode anchor berth");
+    berth.sourceAttributes = {{"OBJNAM", std::string("Spectacle Island")}, {"PRIM", std::int64_t{3}}};
+    berth.attributes.emplace_back("featureName.name", std::string("Spectacle Island"));
+    auto catalogue = std::make_shared<PreparedCatalogue>();
+    catalogue->rules.emplace("S100Scripting", R"(
+        function CreateScaledDecimal(value, scale) return {Value = value, Scale = scale} end
+        return {}
+    )");
+    catalogue->rules.emplace("SNDFRM04", "return {}");
+    catalogue->rules.emplace("AnchorBerth", R"(
+        function AnchorBerth(feature, portrayal, context)
+            portrayal:AddTextInstruction('Nr Spectacle Island', 29, 24, 26220, 15)
+        end
+    )");
+    Chart1Patterns patterns;
+    patterns.geometry_portrayal = std::make_shared<S101GeometryPortrayal>(catalogue, PortrayalSettings{});
+    EncCellLayout layout;
+    EncSceneConsumer consumer;
+    consumer.triangles = [](std::span<const ChartVertex>) {};
+    consumer.lines = [](std::span<const ChartVertex>) {};
+    consumer.sounding = [](Sounding) {};
+    bool found = false;
+    consumer.point = [&](EncPoint point) {
+        for (const auto& [key, value] : point.attributes) {
+            if (key == "SYMINS" && value.starts_with("TX('Nr Spectacle Island',")) found = true;
+        }
+    };
+    read_enc_streamed("BERTH.000", &layout, &patterns, {}, chartRecords(dataset), workspace, consumer);
+    require(found, "Anchor berth lost its catalogue label during polygon placement");
 }
 
 void testCommunityPlaceName(const std::filesystem::path& workspace) {
@@ -1968,6 +2021,7 @@ int main(int argc, char** argv) {
             testInlandProfile(scratch.path);
         }
         testInlandLineScale();
+        testAnchorBerthName(ScratchDirectory("berth-name").path);
         testCommunityPlaceName(ScratchDirectory("osea-geography").path);
         testGeometryScale();
         testAreaGeometryLockRejectsFifo();
