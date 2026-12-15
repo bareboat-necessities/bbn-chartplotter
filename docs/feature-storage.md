@@ -19,6 +19,7 @@ Pruning requires an exclusive lease on the generation. For a chart still in use,
 * A streaming XXH64 digest covers ordered record identities, typed fields, geometry, scale rules, associations and the extension dictionary. Staging commits `dataset.record_order` with the rows. Every prepared mesh directory includes the committed digest, even when a concurrent writer supplied the record order. This prevents a restart between index commit and mesh publication from reusing obsolete pick ordinals. Builds without a feature database use a separate directory.
 * Payload version 1 stores ordered source fields followed by ordered normalized fields. Unsigned varints encode lengths, symbol IDs and counts. Signed integers use ZigZag. Binary64 values are little endian. SQLite real columns use an eight-byte escape for negative zero and nonfinite values. Numeric runs and exact value references preserve floating-point bits. A reference can point only into the preceding source list. The transient model spool uses the same field codec.
 * Fixed IDs are assigned explicitly in [storage_symbols.inc](../src/enc/storage_symbols.inc) and checked against the compiled crosswalk. Append assignments without changing existing IDs. Zero escapes to literal UTF-8. IDs from 1024 refer to byte offsets in one immutable dictionary per dataset, limited to 512 entries and 16 KiB. Large or excess keys remain literal. SQL columns without affinity distinguish numeric symbols from arbitrary strings, including numeric-looking text.
+* Replay resolves fixed name IDs directly to immutable names shared across readers. The table holds only the compiled vocabulary. User-defined names stay in the existing bounded reader scope. Each SQLite connection reuses the most recently used statements within its 96 KiB budget. Returning a statement resets it and clears every binding. Each search still takes a fresh snapshot of the visible generations.
 * Canonical spatial IDs store the 32-bit suffix and a four-bit prefix code. Noncanonical spellings survive verbatim. Links keep their ordinal, independent target layer, association and role. Boundary rows may point back one row within the same dataset after byte-for-byte field comparison. They retain independent geometry, identity and visibility. The writer keeps at most 64 KiB of prior fields.
 * Contentless FTS5 uses the same indexed column projection for insert and explicit delete within the generation transaction. JSON is produced for indexing, deletion and API responses. Read reservations account for expanded fields, shared values, dictionary space and a bounded 96 KiB statement pool. Each independent replay connection reserves its page cache and 112 KiB for statements and the dictionary. A visible chart can use 512 KiB of pages and a nearby chart can use 256 KiB. Retirement streams the original text projection without sorting the fields. There is no attribute decompression workspace in production.
 * If a retiring field payload is unreadable, FTS5 cannot delete its original tokens individually. The transaction rebuilds the text index from all surviving searchable records. An unreadable survivor or cancellation aborts the transaction. The normal retirement path touches only the retiring records.
@@ -64,6 +65,27 @@ The workload comprises 51,100 NOAA records, 22,240 US and German inland records 
 Warm cache-hit times varied. In the three disk trials NOAA and inland were slower and OSea was faster. A [separate 12-pair check](feature-storage/warm.json) alternating launch order on tmpfs without process polling returned 0.454 s and 0.429 s overall. None of these cache hits reprocessed charts. Peak RSS was essentially unchanged.
 
 OSea drove the overall search improvement. Text search p95 fell from 54.390 to 7.317 ms on OSea but rose from 0.986 to 1.115 ms on NOAA and from 1.146 to 2.416 ms inland. OSea safety re-portrayal took 6.613 and 6.896 s. Replay varied enough that individual provider medians fell even though the median aggregate rate rose. In the first series on tmpfs, cold preparation took 26.746 and 26.935 s and aggregate replay fell from 367,540 to 320,103 records/s. The results show a repeatable storage reduction. They do not establish a general warm-start or replay speedup.
+
+### Reader follow-up
+
+The [nine-round comparison](feature-storage/replay.json) isolates reads on warm tmpfs caches. It rotates the order of three Release builds on the same amd64 VM. The original layout uses `472914d` with the label fix. The two schema 6 builds, `de22f02` and `4edd4e0`, share identical prepared files. Every pass checked record counts, model digests and ordered query digests against the original layout. These trials measure reads only. The earlier block-device trials cover preparation and writes.
+
+| Metric | Original layout | Previous PR | Updated reader |
+|---|---:|---:|---:|
+| Replay, records/s | 400,324 | 420,504 | 448,484 |
+| Random retrieval p95, µs | 169.51 | 47.38 | 25.27 |
+| Inspection p95, µs | 207.97 | 42.40 | 23.83 |
+| Text median, µs | 418.63 | 396.63 | 213.54 |
+| Text p95, ms | 16.412 | 3.031 | 3.016 |
+| Inland text p95, ms | 1.919 | 1.442 | 0.730 |
+| NOAA text p95, ms | 1.955 | 1.035 | 0.695 |
+| OSea text p95, ms | 51.699 | 7.067 | 8.433 |
+| Spatial median, µs | 1,005.98 | 373.97 | 196.91 |
+| Spatial p95, ms | 7.200 | 1.411 | 1.291 |
+
+Replay is the median of nine full passes. Latency percentiles pool the individual calls across all nine rounds, including 648 text searches per provider group. An inland trace counting application calls to `sqlite3_prepare_v2` for the two search statements showed 72 text and 128 viewport prepares in the previous reader. The updated reader prepared each once.
+
+OSea text p95 varied. It rose in the three-build trial. In [18 additional alternating pairs](feature-storage/replay-osea.json) with OSea alone it fell from 9.302 to 7.171 ms over 1,296 searches per build. OSea median latency improved in both trials. The two series do not establish a consistent change to OSea tail latency.
 
 ### Where the bytes went
 
@@ -143,3 +165,15 @@ xvfb-run -a python3 "$T/screens.py" ../base/chartplotter ../candidate/chartplott
 ```
 
 The screenshot comparison needs the same Vulkan implementation, fonts and display configuration for both sides. Cross-machine PNG hashes can vary. The benchmark tools inspect the baseline with its own build. Only the new schema ships in the application.
+
+To repeat the warm reader comparison, keep the last pair of caches from `paired.py`. Use the PR head for `../candidate` and the same compiler and Release flags for all three builds. The two schema 6 readers open the same files.
+
+```sh
+git worktree add --detach ../storage-previous de22f0285b00f2d9129102460e74e64fede1154d
+cmake -S ../storage-previous -B ../previous -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build ../previous -j4 --target chart-feature-store
+sh tools/storage/build-read.sh ../storage-previous ../previous
+python3 tools/storage/replay.py ../paired ../base ../previous ../candidate > ../replay.json
+python3 tools/storage/replay.py ../paired ../base ../previous ../candidate \
+  --readers-only osea --rounds 18 > ../replay-osea.json
+```
