@@ -28,8 +28,8 @@ chartplotter --offline --safety-depth 10 --safety-contour 10 \
 ## Additional official Inland ENCs
 
 NOAA marine ENC is enabled by default. Zoom into a supported German waterway
-to load its ELWIS Inland ENC automatically. Select USACE with
-`--chart-provider usace`. Explicit `--chart-provider` options replace the
+to load its ELWIS Inland ENC automatically. Enable **US inland (USACE)** in
+**Shift+L** or start with `--chart-provider usace`. Explicit `--chart-provider` options replace the
 default provider set. Repeat the option to enable several providers, or use
 `--chart-provider noaa` for NOAA alone.
 
@@ -215,7 +215,13 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | `F11` | Toggle fullscreen |
 | `Esc` | Dismiss the Layers panel or exit the viewer |
 
-Press **Shift+L** to see the nautical chart, 3D relief and basemap layers. Click or tap a row to change its check box, or use the arrow keys and **Space**. Choose **Apply** to update the chart, **Show all** then **Apply** to restore all layers, or **Esc** to discard pending selections. The chart shows a **Layers hidden** notice while a filter is active. The **Nautical charts** switch hides chart fills, contours, labels, symbols, soundings and raster charts together. Turn it back on to restore your individual chart selections. The **3D relief** switch controls the terrain independently. Filtering individual vector layers other than soundings pauses raster charts because they are precomposed images.
+Press **Shift+L** to open **Layers**. Click or tap a row, or use the arrow keys and **Space**. Choose **Apply** to update the current view or **Esc** to discard edits. Use **More** and **Back** to change pages.
+
+Each provider has its own switch. **NOAA ENC** controls the native vector chart. **NOAA online tiles** controls the NOAA ENC Viewer image over the chart. You can enable either one, both, or neither. **US inland (USACE)**, **German inland (ELWIS)**, **Brazil raster**, **Peru raster** and **OpenSeaMap (OSEA)** can also be switched independently. **Local ENC files** appears when you open local charts. Turning off an official provider can reveal OSEA coverage where available. OSEA depths are unknown.
+
+The starting selections follow the command line. **Show all** then **Apply** enables every listed provider, including USACE and NOAA online tiles. In online mode this can start downloads. `--offline` uses cached data only. The **Layers hidden** notice indicates a filter on a layer that was enabled at startup.
+
+**Nautical charts** hides all nautical providers together and preserves their individual selections. **3D relief** and the basemap remain independent. Filtering vector features other than soundings pauses precomposed raster images. Switching a provider off leaves the other providers’ images available.
 
 Click or tap a displayed ENC object to highlight it immediately. Tab or another tap cycles overlapping objects, and Delete clears the selection. The viewer retrieves the exact displayed record on the shared worker pool and reports its edition, update, attributes, and metadata at the selection position. A sounding reports the stored point and original depth when its plotted anchor identifies one record coordinate, including when portrayal suppresses the depth. The viewer loads the first association page after initial inspection. Press A or tap More at the end of the touch details panel to advance. Supporting documents are read from the selected immutable generation on the worker, within each page's 8-document and 64 KiB limits. Center-cursor tracking requests only the feature label until you ask for details. `--pick-tolerance` sets the tolerance in logical pixels. Use `chart-query` for analysis independent of the chart view.
 
@@ -337,7 +343,7 @@ Each comparison uses the same OpenCPN 2024.4 shapefile family and nearly identic
 
 Add `--profile` to either bulk preparation command to see the requested worker count, peak simultaneous jobs, and reservation waits that cleared before the report. Summed job elapsed time includes waits inside jobs. Compare it with process CPU time to distinguish worker occupancy from CPU utilization.
 
-`--prepare-cached` includes downloaded German ELWIS and U.S. Army Corps inland ENCs by default. The viewer loads ELWIS automatically in supported German waterways. Select USACE in the viewer with `--chart-provider usace`. Each downloaded package is kept in the provider's cache directory. A package with several cells supplies a separate prepared mesh for each cell. The offline viewer can reopen installed inland cells by area or chart ID even if the publisher catalogue or package alias is missing.
+`--prepare-cached` includes downloaded German ELWIS and U.S. Army Corps inland ENCs by default. The viewer loads ELWIS automatically in supported German waterways. Enable USACE in **Shift+L** or at startup with `--chart-provider usace`. Each downloaded package is kept in the provider's cache directory. A package with several cells supplies a separate prepared mesh for each cell. The offline viewer can reopen installed inland cells by area or chart ID even if the publisher catalogue or package alias is missing.
 
 Open the viewer with the same cache directory, feature database, and native portrayal settings to reuse these meshes. Pass any custom safety settings and depth shade count to both commands so the viewer can open those meshes immediately. Replace the example values with your settings and include any other custom portrayal flags on both commands.
 
@@ -589,7 +595,7 @@ An inland river can sit above sea level. Where a loaded vector chart identifies 
 
 By default, the chartplotter downloads NOAA ENC cells, prepares their vector geometry locally, and draws it with Vulkan. Local S-57 imports use the same renderer. `--offline` opens downloaded cells and prepared charts from the cache.
 
-Pass `--portrayal noaa` to opt into rendered images from the [NOAA ENC Viewer](https://nauticalcharts.noaa.gov/data/gis-data-and-services.html#enc-display-services). The chartplotter requests these images after the view settles, overlays them on the vector chart, and caches them by extent and pixel dimensions. Each image extends a quarter of the view beyond every edge at the view's exact scale, so pans within that margin need no new request. NOAA's S-52 symbols and text depend on scale, so a zoom requests a new image. With `--offline --portrayal noaa`, a cached image can be reopened with the same view and window size.
+Enable **NOAA online tiles** in **Shift+L** or start with `--portrayal noaa` to opt into rendered images from the [NOAA ENC Viewer](https://nauticalcharts.noaa.gov/data/gis-data-and-services.html#enc-display-services). The chartplotter requests these images after the view settles, overlays them on the vector chart, and caches them by extent and pixel dimensions. Each image extends a quarter of the view beyond every edge at the view's exact scale, so pans within that margin need no new request. NOAA's S-52 symbols and text depend on scale, so a zoom requests a new image. With `--offline --portrayal noaa`, a cached image can be reopened with the same view and window size.
 
 Use `--prepare-only --portrayal noaa --size 1280x800` to cache the first official view without opening a window. Open later with the same chart selection and size to reuse it.
 

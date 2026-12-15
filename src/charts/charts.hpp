@@ -68,6 +68,15 @@ struct ChartSources {
     bool allowBasicPortrayal{true};
     std::shared_ptr<ResourceManager> resources;
     std::function<void(std::string_view cell, std::string_view reason)> resourceLimited;
+
+    [[nodiscard]] ChartProviderSelection selectedProviders() const {
+        ChartProviderSelection selection{0};
+        selection.set(ChartProvider::noaa, enableNoaa &&
+            (localInputs.empty() || !noaaCells.empty() || area.has_value()));
+        selection.set(ChartProvider::local, !localInputs.empty() || !localCells.empty());
+        for (const auto provider : providers) selection.set(provider, true);
+        return selection;
+    }
 };
 
 struct LoadProgress {

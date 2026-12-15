@@ -474,6 +474,20 @@ void testViewportSafety(chart::ChartSources sources, const std::filesystem::path
         for (const auto& chart : update.charts) resident.insert(chart.id());
         return resident.size() == 2;
     });
+    // The same camera must reselect when the source switches change, even
+    // with both cells already resident. No safety generation is needed.
+    auto providers = sources.selectedProviders();
+    providers.set(chart::ChartProvider::local, false);
+    loader.requestViewport(view, providers);
+    await([](const chart::LoadUpdate& update) {
+        return update.desired && update.desired->charts.empty() && update.desired->unavailable.empty();
+    });
+    providers.set(chart::ChartProvider::local, true);
+    loader.requestViewport(view, providers);
+    await([&](const chart::LoadUpdate& update) {
+        return update.desired && update.desired->charts.size() == resident.size() &&
+            std::ranges::all_of(update.desired->charts, [&](const auto& id) { return resident.contains(id); });
+    });
     std::size_t frameChecks{};
     const auto request = [&](std::uint64_t revision, double contour) {
         chart::SafetyConfiguration configuration{revision, sources.portrayal};
@@ -641,6 +655,43 @@ void testMixedProviderOverview(const std::filesystem::path& base, chart::WorkerP
     chart::streamCharts(sources, [&](chart::Chart entry) { cells.emplace_back(entry.id()); }, {}, {}, &workers);
     require(cells == std::vector<std::string>{"US1TEST1"},
             "Suppressing inland charts on an overview must preserve cached NOAA selection");
+}
+
+void testPinnedProviderSwitch(const std::filesystem::path& base, chart::WorkerPool& workers) {
+    using namespace chart;
+    const FixtureEvents events;
+    const ScratchDirectory cache("pinned-provider");
+    std::filesystem::create_directories(cache.path / "noaa");
+    cacheNoaaFixture(base, cache.path / "noaa", "US5TEST1");
+    ChartSources sources;
+    sources.cacheDirectory = cache.path;
+    sources.offline = true;
+    sources.noaaCells = {"US5TEST1"};
+    BackgroundLoader loader(workers, sources, true, true, 16, /*warmCachedMeshes=*/false);
+    const auto await = [&](const auto& ready) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (auto update = loader.take(); update && ready(*update)) return;
+            SDL_Event event{};
+            SDL_WaitEventTimeout(&event, 10);
+        }
+        throw std::runtime_error("Timed out switching the pinned NOAA provider");
+    };
+    await([](const LoadUpdate& update) { return !update.charts.empty(); });
+    auto selection = sources.selectedProviders();
+    const ChartViewport view{{-10, -15, 10, 15}, 1};
+    // There is no publisher catalogue. Only the pin can restore this chart.
+    for (const bool show : {false, true}) {
+        selection.set(ChartProvider::noaa, show);
+        loader.requestViewport(view, selection);
+        await([&](const LoadUpdate& update) {
+            if (!update.desired) return false;
+            const auto expected = show ? sources.noaaCells : std::vector<std::string>{};
+            require(update.desired->charts == expected && update.desired->pinned == expected,
+                    "A provider switch lost or exposed a pinned chart");
+            return true;
+        });
+    }
 }
 
 void testExplicitSafetyDefaultsReuseMesh(const std::filesystem::path& base, chart::WorkerPool& workers) {
@@ -1091,6 +1142,7 @@ void testGeometryScale(bool safetyBenchmark = false) {
     sources.offline = true;
     chart::WorkerPool workers(1);
     testMixedProviderOverview(cell.path, workers);
+    testPinnedProviderSwitch(cell.path, workers);
     testExplicitSafetyDefaultsReuseMesh(cell.path, workers);
     testCachedRemoteBypassesDownload(cell.path, workers);
     testExplicitPreparationChecksDownloadAlias(cell.path, workers);

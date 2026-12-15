@@ -279,7 +279,8 @@ Viewer controls
   Click or tap to inspect. Tab cycles picks, A loads more, Delete clears.
   C toggles the center cursor. Enter inspects at the cursor.
   F7/F8 edit safety contour/depth. P cycles palettes, D decluttering, U units.
-  Shift+L opens the Layers panel. Select layers and choose Apply.
+  Shift+L opens the Layers panel. Toggle individual chart providers,
+  NOAA online tiles, chart features, relief and basemap, then choose Apply.
   F9 reports chart visibility and cache usage. Esc closes the panel or viewer.
 
 Without inputs, the viewer reopens the last view or starts at US5NYCBG.

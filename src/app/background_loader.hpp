@@ -61,7 +61,7 @@ public:
     ~BackgroundLoader() = default;
     void cancel() { worker_.request_stop(); }
 
-    void requestViewport(NoaaViewport viewport);
+    void requestViewport(NoaaViewport viewport, std::optional<ChartProviderSelection> providers = {});
     void requestSafety(SafetyConfiguration configuration, NoaaViewport viewport);
     void protectDisplayedCharts(std::span<const ActiveChart> charts);
     std::optional<LoadUpdate> take();
@@ -91,7 +91,7 @@ private:
     // its charts and cancel the cells it no longer shows, or all prefetch work.
     void watch(std::stop_token done, const ChartSources& sources, CellCancellation& cells,
                const std::vector<std::string>& unavailable, std::span<const ChartInventoryCell> local,
-               bool includeNoaa, std::span<const std::string> pending,
+               ChartProviderSelection providers, std::span<const std::string> pending,
                const std::function<bool(const std::string&, const NoaaViewport&)>& pinnedOnScreen,
                const std::function<bool(const std::string&, const NoaaViewport&)>& resident);
 
@@ -101,7 +101,7 @@ private:
     const bool warmCachedMeshes_;
     const std::size_t cacheBytes_;
     const std::shared_ptr<ResourceManager> resources_;
-    // Explicitly requested cells: always desired and resident. Set before any watch starts.
+    // Visible pinned inputs. Only the loader thread changes this between batches.
     std::vector<std::string> pinned_;
     // The newest desired charts lead the residency order, even if a prior batch is finishing.
     std::vector<std::string> desiredCells_;
@@ -111,6 +111,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable_any changed_;
     std::optional<ViewRequest> viewport_;
+    std::optional<ChartProviderSelection> pendingProviders_;
     std::optional<NoaaViewport> loadingViewport_;
     SafetyConfiguration safety_;
     bool viewportPending_{};

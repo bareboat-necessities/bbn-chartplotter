@@ -174,11 +174,13 @@ std::vector<ChartProvider> chartProvidersForView(std::span<const ChartProvider> 
 }
 
 void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderCatalogue& catalogue,
-                         const fs::path& cache, const ChartViewport& viewport) {
+                         const fs::path& cache, const ChartViewport& viewport,
+                         ChartProviderSelection providers) {
     const auto& area = viewport.area;
     Bounds view{area.west, area.south, area.east, area.north};
     if (view.east < view.west) view.east += 360;
     for (const auto& [id, cell] : catalogue) {
+        if (!providers.contains(cell.provider)) continue;
         // A 200 NM prefetch circle can contain thousands of quarter-degree
         // tiles. Limit community work to the view and symbols reaching it.
         if (cell.provider == ChartProvider::openseamap) {

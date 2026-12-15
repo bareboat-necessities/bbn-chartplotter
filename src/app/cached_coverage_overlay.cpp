@@ -60,17 +60,21 @@ CachedCoverageOverlay::CachedCoverageOverlay(fs::path cache, std::shared_ptr<Res
     : cache_(std::move(cache)), resources_(std::move(resources)), wakeEvent_(wakeEvent),
       worker_([this](std::stop_token stop) { load(stop); }) {}
 
-bool CachedCoverageOverlay::update(Renderer& renderer, View view, Point size, bool enabled) {
+bool CachedCoverageOverlay::update(Renderer& renderer, View view, Point size, bool enabled,
+                                   ChartProviderSelection providers) {
     const bool overview = usesWorldOverview(view, size);
     const bool detail = !overview && view.metersPerPixel <= minimumViewMetresPerPixel;
     const bool active = enabled && (overview || detail);
     std::optional<CoveragePaths> paths;
+    bool providersChanged{};
     {
         const std::lock_guard lock(mutex_);
         const auto displayed = displayedSize(view, size);
         const bool nextPage = active && detail && (!footprint_ ||
             !containsWrapped(*footprint_, geographicBounds(view, displayed, 2)));
-        if (active != active_ || nextPage || (active && overview && footprint_)) {
+        providersChanged = providers != providers_;
+        if (providersChanged || active != active_ || nextPage || (active && overview && footprint_)) {
+            providers_ = providers;
             active_ = active;
             footprint_ = active && detail ? std::optional{geographicBounds(view, displayed, 192)} : std::nullopt;
             ready_ = !active;
@@ -81,7 +85,7 @@ bool CachedCoverageOverlay::update(Renderer& renderer, View view, Point size, bo
         paths = std::exchange(pending_, {});
     }
     if (paths) ready_ = true;
-    if (!active || (paths && paths->empty())) {
+    if (!active || providersChanged || (paths && paths->empty())) {
         if (!std::exchange(visible_, false)) return false;
         renderer.applyOverlayBatch({{}, {outlineId}});
         return true;
@@ -104,12 +108,13 @@ void CachedCoverageOverlay::load(std::stop_token stop) {
     while (changed_.wait(lock, stop, [&] { return active_; })) {
         const auto revision = revision_;
         const auto footprint = footprint_;
+        const auto providers = providers_;
         lock.unlock();
         auto current = cacheStamp(cache_);
         std::optional<CoveragePaths> paths;
         if (revision != previous || current != stamp) {
             try {
-                paths = cachedChartCoverage(cache_, footprint, stop, resources_.get());
+                paths = cachedChartCoverage(cache_, footprint, stop, resources_.get(), providers);
             } catch (const std::exception&) {
                 if (stop.stop_requested()) return;
                 paths.emplace();

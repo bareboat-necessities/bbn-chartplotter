@@ -88,6 +88,10 @@ void testCachedCoverage(const std::filesystem::path& cache) {
            "Publish prepared exact ENC coverage");
     const auto exact = cachedChartCoverage(cache, {});
     expect(exact.size() == 1 && exact.front().size() == 4, "Exact cached coverage replaces the advertised extent");
+    ChartProviderSelection providers;
+    providers.set(ChartProvider::noaa, false);
+    expect(cachedChartCoverage(cache, {}, {}, nullptr, providers).empty(),
+           "Hidden NOAA coverage leaked through the installed, catalogue or archive path");
     const auto edge = cachedChartCoverage(cache, Bounds{2.1, 1.9, 2.2, 2.1});
     expect(edge.size() == 1 && edge.front().size() == 2 && edge.front().front().latitude == 2 &&
                edge.front().back().latitude == 2, "A close view clips the visible edge without drawing the crop box");

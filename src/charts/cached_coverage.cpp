@@ -170,7 +170,8 @@ bool installed(const fs::path& cache, const InventoryRevision& revision) {
 } // namespace
 
 CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> footprint,
-                                  std::stop_token stop, const ResourceManager* resources) {
+                                  std::stop_token stop, const ResourceManager* resources,
+                                  ChartProviderSelection providers) {
     Outlines outlines(footprint);
     std::set<std::string, std::less<>> described;
     const auto read = [&](std::string_view name, const auto& sources) {
@@ -187,12 +188,12 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
         for (const auto& revision : InventoryStore(database).candidates("installed", footprint.value_or(world))) {
             checkStop(stop);
             if (std::ranges::find(activeChartProviders, revision.cell.provider) == activeChartProviders.end() ||
-                !installed(cache, revision)) continue;
+                !providers.contains(revision.cell.provider) || !installed(cache, revision)) continue;
             outlines.revision(revision);
             described.insert(revision.identity);
         }
     });
-    read("NOAA", [&] {
+    if (providers.contains(ChartProvider::noaa)) read("NOAA", [&] {
         for (const auto& revision : cachedNoaaChartFootprints(cache, stop)) {
             if (described.insert(revision.identity).second && revision.status != InventoryStatus::withdrawn) {
                 outlines.revision(revision);
@@ -201,7 +202,7 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
     });
     // An explicit NOAA cell download need not have fetched the publisher's
     // catalogue. Discover the footprints of the remaining archive sources.
-    read("NOAA archives", [&] {
+    if (providers.contains(ChartProvider::noaa)) read("NOAA archives", [&] {
         std::vector<fs::path> unmatched;
         std::error_code error;
         for (fs::directory_iterator entry(cache / "noaa", error), end; !error && entry != end; entry.increment(error)) {
@@ -222,7 +223,7 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
         }
     });
     for (const auto provider : activeChartProviders) {
-        if (provider == ChartProvider::noaa) continue;
+        if (provider == ChartProvider::noaa || !providers.contains(provider)) continue;
         const auto& descriptor = chartProvider(provider);
         const auto packages = cache / "providers" / descriptor.id / "packages";
         std::error_code error;
@@ -239,7 +240,7 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
             }
         });
     }
-    if (hasCachedBrazilRasterSnapshot(cache)) read("Brazil snapshot", [&] {
+    if (providers.contains(ChartProvider::brasil) && hasCachedBrazilRasterSnapshot(cache)) read("Brazil snapshot", [&] {
         ProviderCatalogue snapshot;
         addBrazilRasterSnapshotCoverage(snapshot);
         for (const auto& [id, cell] : snapshot) {

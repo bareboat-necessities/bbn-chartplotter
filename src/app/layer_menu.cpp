@@ -219,7 +219,7 @@ void LayerMenu::setEntries(std::span<const LayerMenuEntry> entries) {
     if (!model_.setEntries(entries)) return;
     const auto current = model_.entries();
     hidden_ = std::ranges::any_of(current, [](const LayerMenuEntry& entry) {
-        return !entry.exclusiveGroup && !entry.number && !entry.visible;
+        return entry.notifyWhenHidden && !entry.exclusiveGroup && !entry.number && !entry.visible;
     });
     if (focusedId) {
         const auto found = std::ranges::find(current, *focusedId, &LayerMenuEntry::id);

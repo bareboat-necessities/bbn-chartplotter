@@ -35,6 +35,8 @@ struct LayerMenuEntry {
     bool suppressesCompositesWhenHidden{};
     std::uint64_t exclusiveGroup{};
     std::optional<LayerMenuNumber> number{};
+    // An opt-in source that starts disabled is not a hidden-layer warning.
+    bool notifyWhenHidden{true};
 
     bool operator==(const LayerMenuEntry&) const = default;
 };

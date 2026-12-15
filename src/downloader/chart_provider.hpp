@@ -67,7 +67,8 @@ inline constexpr std::array automaticChartProviders{ChartProvider::elwis, ChartP
 }
 
 void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderCatalogue& catalogue,
-                         const std::filesystem::path& cache, const ChartViewport& viewport);
+                         const std::filesystem::path& cache, const ChartViewport& viewport,
+                         ChartProviderSelection providers = {});
 
 [[nodiscard]] constexpr bool isRasterProvider(ChartProvider provider) {
     return provider == ChartProvider::brasil || provider == ChartProvider::peru;

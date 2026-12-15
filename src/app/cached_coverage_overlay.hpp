@@ -22,7 +22,8 @@ class CachedCoverageOverlay {
 public:
     CachedCoverageOverlay(std::filesystem::path cache, std::shared_ptr<ResourceManager> resources,
                           std::uint32_t wakeEvent);
-    bool update(Renderer& renderer, View view, Point size, bool enabled);
+    bool update(Renderer& renderer, View view, Point size, bool enabled,
+                ChartProviderSelection providers);
     [[nodiscard]] bool ready() const { return ready_; }
 
 private:
@@ -33,6 +34,7 @@ private:
     const std::uint32_t wakeEvent_;
     std::mutex mutex_;
     std::condition_variable_any changed_;
+    ChartProviderSelection providers_;
     bool active_{};
     bool ready_{true};
     bool visible_{};
