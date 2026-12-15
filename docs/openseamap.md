@@ -6,11 +6,11 @@ navigation query. These tiles contain no official soundings. The source model
 uses S-101 feature names and has provisional mappings.
 
 The `openseamap` provider reads the
-[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v2/catalog.json)
+[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v3/catalog.json)
 from [osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles).
 Each pack belongs to one 15° by 15° area. The downloader checks its release
 tag against the tile location and its filename against the pack digest. For
-example, Amsterdam uses `tiles-europe-v2-n45-e0`. Crossing into another area
+example, Amsterdam uses `tiles-europe-v3-n45-e0`. Crossing into another area
 uses the same catalog and the same cache.
 The catalog determines coverage. The European coastal plan includes areas that
 may have no published tiles yet. Even a complete shoreline in a tile does not
@@ -64,13 +64,15 @@ The first command verifies the cached packs by length and SHA-256. The second
 checks the catalog and can replace a damaged download. Use `--cache-dir DIR`
 consistently on all commands to select a separate cache. The catalog and
 packages are under `providers/openseamap` in that directory. The regional
-catalog uses `europe-catalog-v2.json` with its own refresh state. Download
+catalog uses `europe-catalog-v3.json` with its own refresh state. Download
 the required areas once online before using this layout offline.
 
-BBN validates each selected tile's SHA-256 and uses the upstream OSEA 2
+BBN validates each selected tile's SHA-256 and uses the upstream OSEA 3
 reader to stream its band-specific surface and thematic records into the feature
 store and prepared mesh. This avoids raw OSM imports and a second shoreline
-download. Each band has its own cached chart identity. The reader rejects unbanded catalogs. Download the areas you need again before using them offline.
+download. Each band has its own cached chart identity. OSEA 3 requires a fresh download of each area. Earlier catalog files,
+tile packs and installed generations cannot supply offline selection,
+search results or rendering. Other providers keep their caches.
 The renderer applies collision handling to community marks, draws only real
 polygon edges and places labels on the owning fragment. Geographic names
 follow the tile's scale limits even beyond the 1:22,000 cutoff for local

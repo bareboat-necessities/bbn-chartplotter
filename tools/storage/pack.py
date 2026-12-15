@@ -65,7 +65,7 @@ def main():
     # This reduced catalogue is only for --offline tests. No pack is published.
     subset = {k: catalog[k] for k in ('format', 'schema', 'bands', 'attribution', 'generation')}
     subset.update(tiles=selected, assets=assets)
-    (args.inputs / 'europe-catalog-v2.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
+    (args.inputs / 'europe-catalog-v3.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
 
 
 if __name__ == '__main__':

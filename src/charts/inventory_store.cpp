@@ -3,6 +3,7 @@
 */
 
 #include "charts/inventory_store.hpp"
+#include "charts/osea_product.hpp"
 #include "charts/dataset_generation.hpp"
 
 #include "sqlite/sqlite.hpp"
@@ -472,7 +473,7 @@ std::optional<InventoryRevision> InventoryStore::active(std::string_view collect
     const std::scoped_lock lock(impl_->mutex);
     auto* database = impl_->database.get();
     const auto query = std::string("SELECT ") + revisionColumns +
-        " FROM head h JOIN revision r ON r.id=h.active WHERE h.collection=? AND h.identity=?";
+        " FROM head h JOIN revision r ON r.id=h.active WHERE h.collection=? AND h.identity=?" + currentProductSql();
     const Statement row(database, query.c_str());
     row.bind(1, collection);
     row.bind(2, identity);
@@ -500,7 +501,7 @@ std::vector<InventoryRevision> InventoryStore::candidates(std::string_view colle
             UNION SELECT id FROM spatial_parts WHERE west <= ?5 AND east >= ?6 AND south <= ?7 AND north >= ?8
         ) candidates ON p.id=candidates.id) selected ON selected.revision=r.id
         WHERE h.collection=?9
-    )sql" + (provider ? " AND r.provider=?10" : "") + " ORDER BY h.identity";
+    )sql" + currentProductSql() + (provider ? " AND r.provider=?10" : "") + " ORDER BY h.identity";
     const Statement rows(database, query.c_str());
     rows.bind(1, view.east);
     rows.bind(2, view.west);
@@ -526,8 +527,8 @@ std::vector<InstalledChartGeneration> InventoryStore::installedGenerations(std::
     const Statement rows(impl_->database.get(), R"sql(
         SELECT r.provider,h.identity,r.generation_manifest
         FROM head h JOIN revision r ON r.id=h.active
-        WHERE h.collection='installed' AND r.generation_manifest<>'' ORDER BY h.identity
-    )sql");
+        WHERE h.collection='installed' AND r.generation_manifest<>''
+    )sql" + currentProductSql() + " ORDER BY h.identity");
     std::vector<InstalledChartGeneration> result;
     while (rows.row()) {
         checkStop(stop);
@@ -610,7 +611,7 @@ bool InventoryStore::activate(std::string_view collection, const InventoryRevisi
     auto* database = impl_->database.get();
     Transaction update(database);
     const Statement current(database, "SELECT r.fingerprint FROM head h JOIN revision r ON r.id=h.active "
-                                      "WHERE h.collection=? AND h.identity=?");
+                                      "WHERE h.collection=? AND h.identity=?" + currentProductSql());
     current.bind(1, collection);
     current.bind(2, revision.identity);
     const bool exists = current.row();
@@ -634,7 +635,7 @@ bool InventoryStore::activateGeneration(const InventoryRevision& revision, std::
     auto* database = impl_->database.get();
     Transaction update(database);
     const Statement current(database, "SELECT r.id,r.fingerprint,r.generation_manifest "
-        "FROM head h JOIN revision r ON r.id=h.active WHERE h.collection='installed' AND h.identity=?");
+        "FROM head h JOIN revision r ON r.id=h.active WHERE h.collection='installed' AND h.identity=?" + currentProductSql());
     current.bind(1, revision.identity);
     const auto exists = current.row();
     if ((exists ? current.integer(0) : 0) != expectedPublication) return false;
@@ -707,7 +708,7 @@ bool InventoryStore::rollback(std::string_view collection, std::string_view iden
     auto* database = impl_->database.get();
     Transaction update(database);
     const Statement previous(database, "SELECT r.fingerprint,r.generation_manifest FROM head h JOIN revision r "
-        "ON r.id=h.previous WHERE h.collection=? AND h.identity=?");
+        "ON r.id=h.previous WHERE h.collection=? AND h.identity=?" + currentProductSql());
     previous.bind(1, collection);
     previous.bind(2, identity);
     if (!previous.row()) return false;
