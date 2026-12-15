@@ -43,7 +43,7 @@ namespace chart {
 namespace {
 
 constexpr int applicationId = 0x42424E46; // BBNF
-constexpr int schemaVersion = 5;
+constexpr int schemaVersion = 6;
 static_assert(static_cast<int>(RecordKind::feature) == 0 && static_cast<int>(RecordKind::information) == 1 &&
               static_cast<int>(RecordKind::spatial) == 2);
 constexpr double radians = std::numbers::pi / 180;
@@ -318,7 +318,7 @@ void initialize(sqlite3* db, FeatureStore::Mode mode) {
                     depth_datum NOT NULL, elevation_datum NOT NULL, compilation_scale INTEGER NOT NULL,
                     usage_band INTEGER NOT NULL, source_attributes BLOB NOT NULL, managed INTEGER NOT NULL,
                     attribute_workspace INTEGER NOT NULL, record_count INTEGER NOT NULL DEFAULT 0,
-                    extensions BLOB, UNIQUE (source, member, fingerprint)
+                    extensions BLOB, record_order INTEGER NOT NULL DEFAULT 0, UNIQUE (source, member, fingerprint)
                 );
                 CREATE TABLE generation_inventory_path (path TEXT NOT NULL);
                 CREATE TABLE dataset_record (
@@ -656,17 +656,18 @@ void removeDatasets(sqlite3* db, const std::string& selected, std::initializer_l
     }
 }
 
-bool completeGeneration(sqlite3* db, std::string_view source, std::string_view member,
-                        std::string_view fingerprint, bool managedOnly = false) {
+std::optional<std::uint64_t> generationOrder(sqlite3* db, std::string_view source, std::string_view member,
+                                             std::string_view fingerprint, bool managedOnly = false) {
     const auto query = std::string(R"sql(
-        SELECT 1 FROM dataset d
+        SELECT d.record_order FROM dataset d
         WHERE d.source = ?1 AND d.member = ?2 AND d.fingerprint = ?3
     )sql") + (managedOnly ? " AND d.managed <> 0" : "");
     const Statement existing(db, query);
     existing.bind(1, source);
     existing.bind(2, member);
     existing.bind(3, fingerprint);
-    return existing.row();
+    if (!existing.row()) return std::nullopt;
+    return std::bit_cast<std::uint64_t>(existing.integer(0));
 }
 
 // A slightly larger radius for the spherical index envelope covers the
@@ -1135,12 +1136,16 @@ FeatureStore::~FeatureStore() = default;
 
 bool FeatureStore::contains(std::string_view source, std::string_view member, std::string_view fingerprint) const {
     const std::lock_guard lock(impl_->mutex);
-    return completeGeneration(impl_->database.get(), source, member, fingerprint);
+    return generationOrder(impl_->database.get(), source, member, fingerprint).has_value();
 }
 
 bool FeatureStore::containsManaged(const DatasetVersionRef& version) const {
+    return managedRecordOrder(version).has_value();
+}
+
+std::optional<std::uint64_t> FeatureStore::managedRecordOrder(const DatasetVersionRef& version) const {
     const std::lock_guard lock(impl_->mutex);
-    return completeGeneration(impl_->database.get(), version.source, version.member, version.fingerprint, true);
+    return generationOrder(impl_->database.get(), version.source, version.member, version.fingerprint, true);
 }
 
 void FeatureStore::replace(std::string_view source, std::string_view member, std::string_view fingerprint,
@@ -1194,7 +1199,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     // Start the main WAL write before reading completeness. BEGIN IMMEDIATE
     // would also reserve a writer on the attached inventory during indexing.
     execute(db, "UPDATE main.dataset SET managed=managed WHERE 0");
-    if (completeGeneration(db, source, member, fingerprint)) {
+    if (generationOrder(db, source, member, fingerprint)) {
         if (managed) {
             // Adopt standalone rows without hiding previously visible data
             // while the first inventory head is being prepared.
@@ -1257,6 +1262,14 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     const Statement insertText(db, "INSERT INTO feature_text(rowid, type, source_type, name, attributes) "
                                    "VALUES (?1, ?2, ?3, ?4, ?5)");
     ModelWriter recordPayload(&extensions);
+    // Compute once in the staging pass. Lengths delimit arbitrary source
+    // identifiers, and geometry and fields distinguish repeated identifiers.
+    Xxh64 order;
+    const auto addPart = [&](const auto& part) {
+        const std::uint64_t bytes = part.size();
+        order.add(&bytes, sizeof(bytes));
+        if (bytes) order.add(part.data(), bytes);
+    };
     Bytes previous;
     sqlite3_int64 parentId = 0;
     sqlite3_int64 ordinal = 0;
@@ -1289,6 +1302,17 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
             record.type.text().size() + std::string_view(record.conversion).size()));
         recordPayload.clear();
         feature_model_codec::writeFields(recordPayload, record);
+        order.add(&record.kind, sizeof(record.kind));
+        addPart(record.sourceType.text());
+        addPart(record.sourceId);
+        addPart(record.type.text());
+        addPart(std::string_view(record.conversion));
+        addPart(record.geometry);
+        addPart(recordPayload.data());
+        order.add(&record.scaleMinimum, sizeof(record.scaleMinimum));
+        order.add(&record.scaleMaximum, sizeof(record.scaleMaximum));
+        const std::uint64_t links = record.links.size();
+        order.add(&links, sizeof(links));
         // Only a direct, immediately preceding, self-contained OSea row
         // can own a boundary's fields. Keep geometry and bounds independent.
         if (edge && parentId && previous == recordPayload.data()) insertRecord.bind(17, parentId);
@@ -1320,6 +1344,11 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         for (std::size_t linkOrdinal = 0; linkOrdinal < record.links.size(); ++linkOrdinal) {
             checkStop(stop);
             const auto& link = record.links[linkOrdinal];
+            order.add(&link.kind, sizeof(link.kind));
+            addPart(link.targetLayer.text());
+            addPart(link.targetId);
+            addPart(link.association.text());
+            addPart(link.role.text());
             insertLink.bind(1, datasetId);
             insertLink.bind(2, ordinal);
             insertLink.bind(3, static_cast<sqlite3_int64>(linkOrdinal));
@@ -1333,10 +1362,12 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         ++ordinal;
     });
     checkStop(stop);
-    const Statement count(db, "UPDATE dataset SET record_count=?2, extensions=?3 WHERE id=?1");
+    addPart(extensions.data());
+    const Statement count(db, "UPDATE dataset SET record_count=?2, extensions=?3, record_order=?4 WHERE id=?1");
     count.bind(1, datasetId);
     count.bind(2, ordinal);
     count.bind(3, extensions.data());
+    count.bind(4, std::bit_cast<sqlite3_int64>(order.value()));
     count.run();
     transaction.commit();
     return StageResult::written;

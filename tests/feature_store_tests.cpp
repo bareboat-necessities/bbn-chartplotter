@@ -1099,13 +1099,17 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
     sources.offline = true;
     const auto authority = sources.cacheDirectory / "chart-inventory.sqlite";
     InventoryStore inventory(authority);
-    FeatureStore store(sources.featureDatabase);
-    store.bindInventory(authority);
     const DatasetVersionRef version{input.string(), {}, encSourcesFingerprint(encSourceFiles({input, {}}), {})};
     // Model an existing index whose ordinals were assigned by a different
     // preparation pass. A newly portrayed mesh must use those same ordinals.
     std::ranges::reverse(installed.features);
-    store.stage(version, installed);
+    const auto stage = [&] {
+        FeatureStore store(sources.featureDatabase);
+        store.bindInventory(authority);
+        store.stage(version, installed);
+        return store.managedRecordOrder(version).value();
+    };
+    const auto initialOrder = stage();
 
     constexpr auto MiB = 1024 * 1024;
     const auto prepare = [&](bool nearby) {
@@ -1126,6 +1130,7 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
         require(result && result->generation && result->generation->version() == version &&
                     result->encSource.expectedUpdate == 3,
                 "reissued preparation must use the exact indexed update");
+        const FeatureStore store(sources.featureDatabase, FeatureStore::Mode::readOnly);
         bool picked = false;
         for (const auto& tile : result->tiles) {
             for (const auto& range : tile.featureRanges) {
@@ -1144,6 +1149,23 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
     }
     require(mesh && fs::remove(*mesh), "could not discard the reissued test mesh before re-preparation");
     require(prepare(true) == bundle, "nearby re-preparation replaced the reissued source generation");
+    sources.portrayal.safety_depth = 7;
+    prepare(false);
+
+    // Simulate an interruption after rebuilding the same fingerprint in a
+    // different order, before publishing any mesh. Both old variants remain.
+    {
+        sqlite3* raw{};
+        require(sqlite3_open(sources.featureDatabase.c_str(), &raw) == SQLITE_OK, "open reissued index");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        require(sqlite3_exec(raw, "PRAGMA user_version=1", nullptr, nullptr, nullptr) == SQLITE_OK,
+                "could not mark the prior chart index obsolete");
+    }
+    std::ranges::reverse(installed.features);
+    require(stage() != initialOrder, "the rebuilt index reused the old record order key");
+    require(prepare(false) == bundle, "a stale safety variant changed the active generation");
+    sources.portrayal = {};
+    require(prepare(true) == bundle && prepare(false) == bundle, "a stale default mesh changed the active generation");
 }
 
 void testArchiveReconciliation(const std::filesystem::path& root) {

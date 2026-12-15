@@ -173,6 +173,9 @@ public:
     [[nodiscard]] bool contains(std::string_view source, std::string_view member,
                                 std::string_view fingerprint) const;
     [[nodiscard]] bool containsManaged(const DatasetVersionRef& version) const;
+    // Mesh picks use one-based ordinals. A source fingerprint alone cannot
+    // distinguish different ingestion orders for the same generation.
+    [[nodiscard]] std::optional<std::uint64_t> managedRecordOrder(const DatasetVersionRef& version) const;
     void replace(std::string_view source, std::string_view member, std::string_view fingerprint,
                  const ChartDataset& dataset, std::stop_token stop = {});
     void removeOlderMembers(std::string_view source, std::string_view fingerprint);

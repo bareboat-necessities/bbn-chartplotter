@@ -5,12 +5,43 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
 import time
 
 CELLS = (Path(__file__).parent / 'osea-cells.txt').read_text().split()
+
+
+def prepared_digests(cache, db):
+    """Verify each new order key before comparing the same artifacts to the baseline."""
+    orders = None
+    if any(row[1] == 'record_order' for row in db.execute('PRAGMA table_info(dataset)')):
+        orders = {(key, str(order % (1 << 64))) for key, order in db.execute('SELECT fingerprint,record_order FROM dataset')}
+    digests = []
+    for path in cache.glob('dataset-generations/*/prepared/*/*/*'):
+        if path.suffix not in ('.manifest', '.mesh'):
+            continue
+        payload = path.read_bytes()
+        if not payload:
+            raise ValueError(f'empty artifact: {path}')
+        if orders is not None:
+            bundle = path.parents[3]
+            version = path.parents[1].name
+            match = re.fullmatch(r'(enc-pages-\d+)-(\d+)', version)
+            if not match or (bundle.name, match[2]) not in orders:
+                raise ValueError(f'wrong record order: {path}')
+            if path.suffix == '.manifest':
+                mesh = path.with_suffix('.mesh')
+                actual = f'"{mesh.relative_to(bundle)}"'.encode()
+                if not mesh.is_file() or payload.splitlines()[3] != actual:
+                    raise ValueError(f'wrong manifest mesh: {path}')
+                # The baseline has no order suffix. All other bytes, including
+                # every byte in every mesh, participate in the comparison.
+                payload = payload.replace(actual, actual.replace(version.encode(), match[1].encode()), 1)
+        digests.append(hashlib.sha256(payload).hexdigest())
+    return sorted(digests)
 
 
 def measure(command, cache, log):
@@ -97,9 +128,9 @@ def run(binary, inputs, directory, group):
             "select name,sum(pgsize),sum(payload),sum(unused),sum(pagetype='overflow') "
             "from dbstat group by name")}
         result['records'] = con.execute('select count(*) from dataset_record').fetchone()[0]
-    result['meshes'] = sorted(hashlib.sha256(path.read_bytes()).hexdigest()
-                              for path in cache.glob('dataset-generations/*/prepared/**/*')
-                              if path.is_file() and path.stat().st_size)
+        result['meshes'] = prepared_digests(cache, con)
+        if len(result['meshes']) != 3 * len(expected):
+            raise ValueError(f'expected two meshes and one manifest per cell in {cache}')
     (directory / (group + '.json')).write_text(json.dumps(result, indent=2) + '\n')
 
 
