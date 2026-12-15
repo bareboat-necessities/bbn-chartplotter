@@ -721,16 +721,34 @@ std::vector<FeatureAttribute> nativeLegacyFields(const ChartFeature& feature, in
     if (feature.scaleMinimum > 0) fields.push_back({"SCAMIN", feature.scaleMinimum});
     const auto acronym = portrayalAcronym(feature, EncStandard::s101);
     if (acronym == "M_COVR") fields.push_back({"CATCOV", std::int64_t{1}});
-    if (feature.sourceType.starts_with("osea:")) {
+    const bool community = feature.sourceType.starts_with("osea:");
+    const bool secondary = community && featureAttribute(feature.sourceAttributes, "osea:component");
+    if (community) {
         if (feature.type == "Dolphin") fields.emplace_back("CATMOR", std::int64_t{1});
         if (feature.type == "Bollard") fields.emplace_back("CATMOR", std::int64_t{3});
         if (const auto* top = featureAttribute(feature.attributes, "topmark.topmarkDaymarkShape")) {
             fields.emplace_back("TOPSHP", *top);
         }
+        // OSEA represents a mixture as repeated S-101 complex attributes.
+        // Preserve the source order used by the catalogue's seabed legend.
+        if (feature.type == "SeabedArea" && !featureAttribute(feature.attributes, "natureOfSurface")) {
+            std::vector<std::int64_t> materials;
+            for (const auto& field : feature.attributes) {
+                const std::string_view code = field.code;
+                if (code != "surfaceCharacteristics.natureOfSurface" &&
+                    !(code.starts_with("surfaceCharacteristics[") && code.ends_with("].natureOfSurface"))) continue;
+                if (const auto* value = std::get_if<std::int64_t>(&field.value())) materials.push_back(*value);
+            }
+            if (!materials.empty()) fields.emplace_back("NATSUR", std::move(materials));
+        }
+        if (const auto* category = featureAttribute(feature.attributes, "categoryOfMooringArea")) {
+            fields.emplace_back("categoryOfMooringArea", *category);
+        }
     }
     if (feature.type == "MooringBuoy") fields.push_back({"CATMOR", std::int64_t{7}});
     for (const auto& field : feature.attributes) {
         if (field.code == "scaleMinimum") continue;
+        if (secondary && field.code.starts_with("featureName")) continue;
         if (field.code == "rhythmOfLight.signalGroup") {
             // SIGGRP is a scalar string. OGR string-list formatting would
             // turn a three-flash group into "(1:3)" in the portrayal rule.

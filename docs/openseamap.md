@@ -64,6 +64,16 @@ captions. Canal and river axes use a fine dotted line. Raw OSM tags,
 identifiers and associations remain available for inspection. Some extension
 records have no native portrayal.
 
+The expanded coastal tiles include roads and ordinary building footprints
+within 200 m of water. Local streets use thin grey lines so waterfront
+buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
+entrances, spot elevations and named islands use their own scale limits.
+Island groups and water bodies can supply a label even when the source only
+has a point or an axis. Mooring fields, explicit anchoring restrictions and
+bottom materials can share an anchor without repeating the place name.
+An area designation alone supplies no anchoring prohibition. The presence
+of an elevation on land supplies no depth information about nearby water.
+
 ## Incompletely surveyed water
 
 BBN applies the S-101 `PRTSUR01` incompletely surveyed area pattern to every

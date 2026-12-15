@@ -882,6 +882,9 @@ void push_feature(lua_State* state, const EncPoint& point, const char* rule, std
         set_list(state, feature, "categoryOfLandmark", {category == 1 ? 22 : 23});
         set_number(state, feature, "visualProminence", 2);
     }
+    if (point.s101_type == "MooringArea") {
+        set_list(state, feature, "categoryOfMooringArea", integer_list(get(point, "categoryOfMooringArea")));
+    }
     if (point.acronym == "RESARE") {
         auto categories = integer_list(get(point, "CATREA"));
         std::ranges::replace(categories, 26, 32);
@@ -1476,7 +1479,7 @@ SemanticLimit classify(const EncPoint& point, unsigned usageBand, bool inland) {
         return {hazard, offshore && significant ? 500.F : 100.F, 20};
     }
     if (acronym == "SEAARE" || acronym == "LNDRGN" || acronym == "LNDARE" || acronym == "LAKARE" ||
-        acronym == "BUAARE") {
+        acronym == "BUAARE" || acronym == "IslandGroup") {
         if (usageBand > 0 && usageBand <= 2 && !inland) return {majorGeographic, 6'000, 48};
         return {geographic, acronym == "SEAARE" ? 600.F : 120.F, 24};
     }
@@ -1486,7 +1489,7 @@ SemanticLimit classify(const EncPoint& point, unsigned usageBand, bool inland) {
     if (acronym.starts_with("TSS") || acronym.starts_with("DWR") ||
         acronym == "RCTLPT" || acronym == "RECTRC" || acronym == "RCRTCL" || acronym == "NAVLNE" ||
         acronym == "TWRTPT" || acronym == "PRCARE" || acronym == "FAIRWY" || acronym == "PILBOP" ||
-        acronym == "ACHARE") {
+        acronym == "ACHARE" || acronym == "MooringArea") {
         return {routing, offshore ? 500.F : (inland ? 25.F : 60.F), 20};
     }
     if (acronym == "OFSPLF") return {offshoreAid, offshore ? 500.F : 80.F, 20};
@@ -2510,7 +2513,8 @@ void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, f
         output.layers[text_layer][i].soundingUnit = unit;
     }
     if (!chart1 || unit == SoundingUnit::any || unit == SoundingUnit::metres) {
-        output.label_footprint(text_layer, first, order, 0.0F, feature_name || bridge_clearance);
+        const bool bottom = feature_class == "SBDARE" && !get(point, "PORTRAYAL_OSEA").empty();
+        output.label_footprint(text_layer, first, order, 0.0F, feature_name || bridge_clearance || bottom);
     }
     output.stats.mapped_points += drawn ? 1U : 0U;
 }
@@ -2731,7 +2735,11 @@ PointNames point_names(std::span<const EncPoint> points) {
             light_building = std::ranges::find(functions, 33) != functions.end();
         }
         const bool light_site = light || landmark || beacon || light_building;
-        if (area_name.empty() && !light_site && std::ranges::find(geographic, point.acronym) == geographic.end()) {
+        const bool coastalName = !get(point, "PORTRAYAL_OSEA").empty() &&
+            (point.acronym == "FORSTC" || point.acronym == "AIRARE" || point.acronym == "LNDELV" ||
+             point.acronym == "MooringArea" || point.acronym == "RESARE");
+        if (area_name.empty() && !light_site && !coastalName &&
+            std::ranges::find(geographic, point.acronym) == geographic.end()) {
             continue;
         }
         auto name = area_name.empty() ? encoded_feature_name(get(point, "OBJNAM"), get(point, "NOBJNM")) :
@@ -3088,6 +3096,9 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             }
             command.offset_y_mm = placement.y + vertical_offset;
             command.horizontal_justification = placement.text_horizontal;
+            // A long spot height centred on the catalogue offset can cover
+            // the elevation marker itself. Start the value beside the mark.
+            if (community && point.acronym == "LNDELV" && !feature_name) command.horizontal_justification = 3;
             command.vertical_justification = placement.text_vertical;
             command.text_body_mm = placement.font_mm;
             command.magenta = placement.magenta_text;
@@ -3115,7 +3126,10 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             const auto obstacles = light_description ? LightLabelObstacles{geometry.geographic_ray_end(),
                                                                             directional_flare}
                                                      : LightLabelObstacles{};
-            const bool movable = feature_name || light_description || inland_chainage ||
+            // Bottom material can share a position with an anchor. Let the
+            // label use the next free row while the symbol stays fixed.
+            const bool coastalText = community && (point.acronym == "SBDARE" || point.acronym == "LNDELV");
+            const bool movable = feature_name || light_description || inland_chainage || coastalText ||
                                  (chart1 && point.acronym == "DISMAR");
             if (!chart1 || !alternateUnit()) {
                 output.label_footprint(text_layer, first, order, -static_cast<float>(priority), movable, obstacles);

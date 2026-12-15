@@ -68,8 +68,16 @@ std::string tile(const std::string& name = "B42") {
                          empty, empty, empty, {1260000, 501250000}, true, {{0, 1260000, 501250000}}, empty, ""};
     const Json sectored = {"n44", 6, {{"scaleMinimum", 7999}, {"sectorCharacteristics", {sector}}},
                            empty, empty, empty, {1270000, 501250000}, true, {{0, 1270000, 501250000}}, empty, ""};
+    const Json bottom = {"n45/SeabedArea", 7, {{"scaleMinimum", 7999},
+        {"surfaceCharacteristics", {{{"natureOfSurface", 1}}, {{"natureOfSurface", 4}}}},
+        {"featureName", Json::array({Json{{"name", "Cala"}}})}}, empty, empty, empty,
+        {1280000, 501250000}, false, {{0, 1280000, 501250000}}, empty, ""};
+    const Json field = {"n45/MooringArea", 8, {{"scaleMinimum", 7999}, {"categoryOfMooringArea", {1, 2}}},
+                        {{3, 9}}, empty, empty, {1280000, 501250000}, true, {{0, 1280000, 501250000}}, empty, ""};
+    const Json limit = {"n45/RestrictedArea", 10, {{"scaleMinimum", 7999}, {"restriction", {1}}},
+                        empty, empty, empty, {1280000, 501250000}, false, {{0, 1280000, 501250000}}, empty, ""};
     const Json dictionary = {"LandArea", "UnsurveyedArea", "LateralBuoy", "seamark:name", name,
-                             "LightAllAround", "LightSectored"};
+                             "LightAllAround", "LightSectored", "SeabedArea", "MooringArea", "Cala", "RestrictedArea"};
     std::string header = "OSEA", frames;
     const auto put = [&](std::uint32_t value, unsigned width = 4) {
         for (unsigned i = 0; i < width; ++i) header += static_cast<char>(value >> (8 * i));
@@ -81,7 +89,7 @@ std::string tile(const std::string& name = "B42") {
     put(6);
     for (unsigned i = 0; i < 6; ++i) {
         const bool thematic = i == 5;
-        const auto rows = thematic ? Json::array({buoy, around, sectored}) : Json::array({land, sea});
+        const auto rows = thematic ? Json::array({buoy, around, sectored, bottom, field, limit}) : Json::array({land, sea});
         const auto raw = Json::to_cbor(Json::array({dictionary, rows}));
         std::string frame(ZSTD_compressBound(raw.size()), 0);
         const auto size = ZSTD_compress(frame.data(), frame.size(), raw.data(), raw.size(), 1);
@@ -199,11 +207,24 @@ void run(const fs::path& cache) {
             require(group && attributeText(*group) == "3" &&
                     std::string_view(legacy->GetFieldAsString("SIGGRP")) == "3" &&
                     legacy->GetFieldAsDouble("SIGPER") == 9, "Lost light group or period during portrayal");
+        } else if (row.type == "SeabedArea" || row.type == "MooringArea" || row.type == "RestrictedArea") {
+            const auto record = makePortrayalRecord(row, EncStandard::s101);
+            require(featureAttribute(row.sourceAttributes, "osea:anchor"), "Missing co-located mark");
+            if (row.type == "SeabedArea") {
+                require(featureAttribute(row.attributes, "featureName.name") && record->GetFieldIndex("OBJNAM") < 0 &&
+                        std::string_view(record->GetFieldAsString("NATSUR")) == "1,4",
+                        "Seabed mixture or single name ownership lost");
+            } else if (row.type == "MooringArea") {
+                require(std::string_view(record->GetFieldAsString("categoryOfMooringArea")) == "1,2" &&
+                        std::string_view(record->GetFieldAsString("OBJNAM")) == "Cala", "Mooring field lost");
+            } else {
+                require(std::string_view(record->GetFieldAsString("RESTRN")) == "1", "Anchoring ban lost");
+            }
         } else if (row.type == "Coastline") {
             require(row.sourceType == "osea:boundary", "Synthetic coastline");
         } else require(row.type == "LandArea", "Unexpected record");
     }, {});
-    require(count == 8 && aroundCount == 1 && sectorCount == 2 &&
+    require(count == 11 && aroundCount == 1 && sectorCount == 2 &&
             info.cell == cell.cell && info.depthUnits.empty(), "Unexpected light, surface or depth metadata");
     selection(cache, cell);
     ProviderCatalogue neighbours;

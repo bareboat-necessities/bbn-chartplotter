@@ -5,6 +5,7 @@
 #include "portrayal/enc.hpp"
 #include "charts/chart_viewport.hpp"
 #include "enc/feature_model_gdal.hpp"
+#include "enc/osea.hpp"
 #include "portrayal/area_geometry_cache.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/chart1_patterns.hpp"
@@ -1186,6 +1187,13 @@ public:
         }
         const auto primitive = static_cast<int>(number(feature, "PRIM").value_or(0));
         community_ = object.sourceType.starts_with("osea:");
+        const auto communityAnchor = [&]() -> std::optional<XY> {
+            if (object.sourceType == "osea:boundary") return std::nullopt;
+            const auto* field = featureAttribute(object.sourceAttributes, "osea:anchor");
+            const auto* anchor = field ? std::get_if<std::vector<std::int64_t>>(field) : nullptr;
+            if (!anchor || anchor->size() != 2) return std::nullopt;
+            return projection_((*anchor)[0] / 1e7, (*anchor)[1] / 1e7);
+        };
         if (community_) {
             // OSEA supplies complementary, hole-preserving surface polygons.
             // Never infer depth, land or a second coastline from facility tags.
@@ -1198,15 +1206,36 @@ public:
                 return;
             }
             if (acronym.starts_with("osea:")) return; // Extension records remain inspectable.
-            if (acronym == "LIGHTS" && primitive > 1) {
-                if (object.sourceType == "osea:boundary") return;
-                // A light attached to a polygonal structure is still a point.
-                const auto* field = featureAttribute(object.sourceAttributes, "osea:anchor");
-                const auto* anchor = field ? std::get_if<std::vector<std::int64_t>>(field) : nullptr;
-                if (anchor && anchor->size() == 2) {
-                    auto light = feature_point(projection_((*anchor)[0] / 1e7, (*anchor)[1] / 1e7), acronym, feature);
-                    light.attributes.emplace(light.attributes.begin(), "PRIM", "1");
-                    emitPoint(std::move(light));
+            // OSM may supply only a label point or an axis for a feature
+            // whose catalogue rule requires a surface. Keep the owner name
+            // without drawing a fictitious area or a missing-symbol mark.
+            const bool lockPoint = primitive == 1 && acronym == "LOKBSN";
+            const bool labelOnly = acronym == "IslandGroup" ||
+                (acronym == "LAKARE" && primitive < 3 && object.sourceType != "osea:boundary") ||
+                (acronym == "SEAARE" && primitive == 2) ||
+                (primitive == 1 && (acronym == "RIVERS" || acronym == "CANALS" || acronym == "Tideway" ||
+                                    acronym == "DOCARE" || acronym == "RUNWAY" ||
+                                    (acronym == "LNDELV" && !number(feature, "ELEVAT"))));
+            if (labelOnly || lockPoint) {
+                const auto position = communityAnchor();
+                if (!position) return;
+                if (lockPoint) {
+                    add_chart_instruction(*position, feature, "SY(POSGEN04,0)", false, 0, {}, acronym);
+                }
+                const auto name = encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
+                if (!name.empty()) {
+                    const PositionedText text{.label = name, .offset_y = lockPoint ? -3.51 : 0};
+                    add_chart_instruction(*position, feature, catalogue_text_instruction(text), true, 0, name, acronym);
+                }
+                return;
+            }
+            if ((oseaPointEquipment(object.type) && primitive > 1) || (acronym == "CRANES" && primitive == 2)) {
+                // Use the point symbol for equipment on a structure or a crane
+                // represented by the length of its boom.
+                if (const auto position = communityAnchor()) {
+                    auto mark = feature_point(*position, acronym, feature);
+                    mark.attributes.emplace(mark.attributes.begin(), "PRIM", "1");
+                    emitPoint(std::move(mark));
                 }
                 return;
             }
@@ -1263,7 +1292,7 @@ public:
             // feature for a surface-only catalogue rule.
             if (acronym == "LNDARE" || acronym == "SEAARE" || acronym == "BUISGL") return;
             if (!style.edge) style.edge = chart_one_color("CHGRD", patterns_);
-            if (acronym == "RESARE" || acronym == "TSSBND") {
+            if (acronym == "RESARE" || acronym == "TSSBND" || acronym == "MooringArea" || acronym == "ACHARE") {
                 style.edge = chart_one_color("CHMGD", patterns_);
                 style.dashed = true;
                 style.width_mm = 0.24;
@@ -1276,15 +1305,26 @@ public:
             // Use a fine dotted line instead of drawing a second bank.
             style.edge = 0;
             style.catalogue_strokes.push_back(simple_stroke("dot,0.20,CHGRD"));
+        } else if (community_ && primitive == 2 && acronym == "ROADWY") {
+            // A 0.64 mm road at 1:22,000 covers 14 m of waterfront. Draw
+            // local street centrelines as thin lines, keeping wider strokes
+            // for motorways and major roads only.
+            const auto category = number(feature, "CATROD");
+            if (category == 1 || category == 2) {
+                style.catalogue_strokes.push_back(simple_stroke(
+                    category == 1 ? "solid,0.28,CHGRD" : "solid,0.20,CHGRD"));
+            } else {
+                style.edge = chart_one_color("CHGRD", patterns_);
+            }
         } else if (community_ && primitive == 2 &&
                    (acronym == "FERYRT" || acronym == "RECTRC" || acronym == "NAVLNE" ||
                     acronym == "FAIRWY" || acronym == "RESARE" || acronym == "SMCFAC" ||
-                    acronym == "HRBFAC" || acronym == "SEAARE")) {
+                    acronym == "HRBFAC" || acronym == "MooringArea" || acronym == "ACHARE" || acronym == "AIRARE")) {
             // OSM often has only a centreline, and several ferry variants
             // can share that line. Avoid repeated ship and direction motifs.
-            if (acronym == "SEAARE") return;
-            if (acronym == "FERYRT" || acronym == "RECTRC" || acronym == "NAVLNE" || acronym == "RESARE") {
-                style.edge = chart_one_color(acronym == "RESARE" ? "CHMGD" : "CHGRD", patterns_);
+            const bool zone = acronym == "RESARE" || acronym == "MooringArea" || acronym == "ACHARE";
+            if (acronym == "FERYRT" || acronym == "RECTRC" || acronym == "NAVLNE" || zone) {
+                style.edge = chart_one_color(zone ? "CHMGD" : "CHGRD", patterns_);
                 style.dashed = true;
                 style.width_mm = 0.2;
             } else {
@@ -1319,8 +1359,10 @@ public:
             }
             style.edge = 0;
         }
+        const bool coastalName = community_ && (acronym == "MooringArea" || acronym == "FORSTC" ||
+            acronym == "AIRARE" || acronym == "Tideway" || acronym == "RUNWAY" || acronym == "LOKBSN");
         const auto name = !settings_.chart_one && primitive >= 2 && primitive <= 3 &&
-                                  geographic_name_class(acronym)
+                                  (geographic_name_class(acronym) || coastalName)
             ? encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"))
             : std::string{};
         const auto placeText = [&] {
@@ -1346,22 +1388,17 @@ public:
         if (community_ && primitive >= 2) {
             // Clipped fragments share one pre-clip anchor. Draw the geometry
             // of every fragment but place the assembly only in its owner.
-            if (object.sourceType != "osea:boundary") {
-                const auto* field = featureAttribute(object.sourceAttributes, "osea:anchor");
-                const auto* anchor = field ? std::get_if<std::vector<std::int64_t>>(field) : nullptr;
-                if (anchor && anchor->size() == 2) {
-                    const auto position = projection_((*anchor)[0] / 1e7, (*anchor)[1] / 1e7);
-                    if (!name.empty()) {
-                        // Use the same collision-aware geographic labels as ENC.
-                        // A shared tile anchor produces one label at a seam.
-                        const auto text = placeText();
-                        add_chart_instruction(position, feature, catalogue_text_instruction(text),
-                                              true, text.max_scale, name, acronym);
-                    }
-                    catalogue_marks(position, feature, style, acronym);
-                    if (style.surface_symbol || underwater_hazard(acronym)) {
-                        symbol(position, acronym, feature, GeosGeometry(nullptr, GeosDeleter{geos_.context}));
-                    }
+            if (const auto position = communityAnchor()) {
+                if (!name.empty()) {
+                    // Use the same collision-aware geographic labels as ENC.
+                    // A shared tile anchor produces one label at a seam.
+                    const auto text = placeText();
+                    add_chart_instruction(*position, feature, catalogue_text_instruction(text),
+                                          true, text.max_scale, name, acronym);
+                }
+                catalogue_marks(*position, feature, style, acronym);
+                if (style.surface_symbol || underwater_hazard(acronym)) {
+                    symbol(*position, acronym, feature, GeosGeometry(nullptr, GeosDeleter{geos_.context}));
                 }
             }
             style.catalogue_symbols.clear();
@@ -1972,6 +2009,7 @@ private:
         if (!place_class.empty()) point.attributes.emplace_back("ENC_PLACE_CLASS", place_class);
         point.attributes.emplace_back("PORTRAYAL_SOURCE_SCALE", std::to_string(number(feature, "SCAMIN").value_or(0)));
         if (community_) {
+            point.attributes.emplace_back("PORTRAYAL_OSEA", "1");
             unbounded_base = false;
             // Keep local captions at harbour scale. Named geography already
             // carries a producer scale based on the feature's extent.

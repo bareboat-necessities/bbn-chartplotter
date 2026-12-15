@@ -77,10 +77,16 @@ std::string sha(const Bytes &b) {
 // Limit definite-length CBOR nesting and item count before building the DOM.
 struct Cursor {
   const Bytes &b;
-  size_t pos = 0, budget = 1000000;
-  void skip(unsigned depth) {
-    require(depth < 32 && pos < b.size() && budget--, "CBOR resource limit");
+  size_t pos = 0, budget = 1000000, extra = 2000000;
+  void skip(unsigned depth, bool surface = false) {
+    require(depth < 32 && pos < b.size(), "CBOR resource limit");
     unsigned h = b[pos++], kind = h >> 5, ad = h & 31;
+    // The land, water and real shore paths repeat the same vertices.
+    // Extend only their flat integer arrays, never metadata or containers.
+    auto &remaining =
+        surface && depth == 5 && kind < 2 && extra ? extra : budget;
+    require(remaining != 0, "CBOR resource limit");
+    --remaining;
     require(ad < 28 && kind != 6 && kind != 2, "unsupported CBOR");
     uint64_t count = ad;
     if (ad >= 24) {
@@ -95,9 +101,13 @@ struct Cursor {
       pos += count;
     }
     if (kind == 4 || kind == 5) {
-      require(count <= budget, "CBOR container limit");
+      const bool array = surface && kind == 4;
+      require(count <= budget + (array && depth == 4 ? extra : 0),
+              "CBOR container limit");
       for (uint64_t i = 0; i < count; i++) {
-        skip(depth + 1);
+        // [strings, rows] -> row -> geometry (8) or real edges (9) -> path.
+        skip(depth + 1, array && (depth != 0 || i == 1) &&
+                            (depth != 2 || i == 8 || i == 9));
         if (kind == 5)
           skip(depth + 1);
       }
@@ -330,7 +340,7 @@ Stats read(const Tile &t, const Query &q, Visitor visit, Limits limits,
     stats.compressed += len;
     stats.decoded += raw;
     Cursor cursor{bytes};
-    cursor.skip(0);
+    cursor.skip(0, kind == 0);
     require(cursor.pos == raw, "trailing CBOR");
     auto doc = Json::from_cbor(bytes);
     auto &pool = doc.at(0);
