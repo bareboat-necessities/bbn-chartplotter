@@ -12,7 +12,7 @@ namespace chart {
 inline constexpr bool oseaPointEquipment(std::string_view type) {
     return type == "LightAllAround" || type == "LightSectored" || type == "FogSignal" ||
            type == "RadarReflector" || type == "RadarTransponderBeacon" || type == "Daymark" ||
-           type == "PhysicalAISAidToNavigation";
+           type == "PhysicalAISAidToNavigation" || type == "WindTurbine";
 }
 
 std::size_t oseaDecoderReservation(std::size_t wholeCellEstimate);

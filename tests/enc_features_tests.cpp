@@ -235,9 +235,13 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     add("Lake", "Estany", OGRPoint(24.98, 60.13));
     add("LockBasin", "Écluse", OGRPoint(24.98, 60.13));
     add("FogSignal", "", island);
+    add("WindTurbine", "", island);
     OGRLineString axis;
     axis.addPoint(24.95, 60.12);
     axis.addPoint(24.99, 60.12);
+    add("WindTurbine", "", axis);
+    dataset.features.back().sourceType = "osea:boundary";
+    dataset.features.back().sourceId = "r2/WindTurbine/boundary";
     add("SeaAreaNamedWaterArea", "Canal", axis);
     add("Lake", "Lake axis", axis);
     dataset.features.back().scaleMinimum = 19'999;
@@ -264,7 +268,7 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
         majorRoad += std::ranges::count(vertices, 29'999.F, &chart::ChartVertex::max_scale);
     };
-    unsigned names{}, cranes{}, fogSignals{}, lockMarks{};
+    unsigned names{}, cranes{}, fogSignals{}, lockMarks{}, turbines{};
     std::set<std::string> coastalNames;
     consumer.point = [&](chart::EncPoint point) {
         const auto field = [&](std::string_view name) -> std::string {
@@ -273,6 +277,7 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
         };
         if (point.acronym == "CRANES" && field("PRIM") == "1") ++cranes;
         if (point.acronym == "FOGSIG" && field("PRIM") == "1") ++fogSignals;
+        if (point.acronym == "LNDMRK" && field("PRIM") == "1") ++turbines;
         if (field("ENC_PLACE_CLASS") == "LOKBSN" && field("SYMINS") == "SY(POSGEN04,0)") ++lockMarks;
         const auto name = field("ENC_PLACE_NAME");
         if (name.empty()) return;
@@ -288,6 +293,7 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     chart::read_enc_streamed("ISLAND.osea", &layout, nullptr, {}, chart::chartRecords(dataset), workspace, consumer);
     require(names == 1, "Only the owning fragment should label the island");
     require(lakeEdge == 2, "Draw the real lake boundary once and leave its axis label-only");
+    require(turbines == 1, "A turbine footprint and its boundary must produce one point symbol");
     require(localRoad == 2 && majorRoad == 6, "Street and major road lost their line type or visibility scale");
     require(cranes == 1 && fogSignals == 1 && lockMarks == 1 && coastalNames == std::set<std::string>{
         "Illes Pitiüses", "Visitor moorings", "Airport", "Castell", "Platja", "Estany", "Lake axis", "Canal", "Écluse"},
