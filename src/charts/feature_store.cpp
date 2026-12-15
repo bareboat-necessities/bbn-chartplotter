@@ -97,14 +97,55 @@ std::optional<sqlite3_int64> primitiveId(std::string_view text) {
     return {};
 }
 
+// Per serialized SQLite connection. A borrowed statement is absent from
+// the pool until the owner releases its snapshot and clears every binding.
+class ReadStatements {
+public:
+    static constexpr std::size_t limit = 96 * 1024;
+    ReadStatements() = default;
+    ReadStatements(const ReadStatements&) = delete;
+    ~ReadStatements() {
+        for (auto* item : entries_) sqlite3_finalize(item);
+    }
+    sqlite3_stmt* take(std::string_view sql) {
+        for (auto& item : entries_) {
+            if (item && sql == sqlite3_sql(item)) {
+                used_ -= memory(item);
+                return std::exchange(item, nullptr);
+            }
+        }
+        return nullptr;
+    }
+    void release(sqlite3_stmt* item) {
+        const auto slot = std::ranges::find(entries_, nullptr);
+        if (slot == entries_.end() || sqlite3_reset(item) != SQLITE_OK ||
+            sqlite3_clear_bindings(item) != SQLITE_OK || memory(item) > limit - used_) {
+            sqlite3_finalize(item);
+            return;
+        }
+        *slot = item;
+        used_ += memory(item);
+    }
+private:
+    static std::size_t memory(sqlite3_stmt* item) {
+        return static_cast<std::size_t>(sqlite3_stmt_status(item, SQLITE_STMTSTATUS_MEMUSED, 0));
+    }
+    std::array<sqlite3_stmt*, 10> entries_{};
+    std::size_t used_{};
+};
+
 class Statement {
 public:
-    Statement(sqlite3* db, const std::string& sql) : db_(db) {
+    Statement(sqlite3* db, const std::string& sql, ReadStatements* pool = nullptr) : db_(db), pool_(pool) {
+        if (pool_ && (statement_ = pool_->take(sql))) return;
         if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &statement_, nullptr) != SQLITE_OK) {
             databaseError(db_, "Prepare feature query");
         }
     }
-    ~Statement() { sqlite3_finalize(statement_); }
+    ~Statement() {
+        if (pool_) pool_->release(statement_);
+        else sqlite3_finalize(statement_);
+    }
     Statement(const Statement&) = delete;
     Statement& operator=(const Statement&) = delete;
 
@@ -142,11 +183,18 @@ public:
         reader.finish();
         return result;
     }
-    std::string symbol(int index) const {
-        if (sqlite3_column_type(statement_, index) != SQLITE_INTEGER) return text(index);
+    std::string_view symbolView(int index) const {
+        if (sqlite3_column_type(statement_, index) != SQLITE_INTEGER) {
+            const auto* value = reinterpret_cast<const char*>(sqlite3_column_text(statement_, index));
+            if (!value) invalidModel();
+            return {value, static_cast<std::size_t>(sqlite3_column_bytes(statement_, index))};
+        }
         const auto id = integer(index);
         if (id <= 0 || id >= storage::firstExtension) invalidModel();
-        return std::string(storage::spelling(static_cast<storage::Symbol>(id)));
+        return storage::spelling(static_cast<storage::Symbol>(id));
+    }
+    std::string symbol(int index) const {
+        return std::string(symbolView(index));
     }
     std::string identifier(int index) const {
         if (sqlite3_column_type(statement_, index) != SQLITE_INTEGER) return text(index);
@@ -191,6 +239,7 @@ private:
         if (status != SQLITE_OK) databaseError(db_, "Bind feature query");
     }
     sqlite3* db_;
+    ReadStatements* pool_;
     sqlite3_stmt* statement_{};
 };
 
@@ -492,11 +541,14 @@ std::string phrase(std::string_view text) {
 std::string matching(const FeatureSearch& query, std::string_view additionalJoin = {}, bool active = true,
                      bool wrappedGeometry = false) {
     std::string result(features);
-    if (active) result += " JOIN visible_dataset v ON v.id = d.id";
+
     result += additionalJoin;
     if (query.extent) result += " JOIN feature_extent e ON e.id = f.id";
     if (!query.text.empty()) result += " JOIN feature_text t ON t.rowid = f.id";
     result += " WHERE f.name IS NOT NULL";
+    // Evaluate visibility once per dataset. Unary + disqualifies the
+    // dataset_id index here so a small viewport still starts at the R-tree.
+    if (active) result += " AND +f.dataset_id IN (SELECT id FROM visible_dataset)";
     if (query.extent) {
         result += " AND e.north >= ?1 AND e.south <= ?2";
         result += query.extent->west <= query.extent->east
@@ -505,7 +557,11 @@ std::string matching(const FeatureSearch& query, std::string_view additionalJoin
             : (wrappedGeometry ? " AND (e.east >= ?3 OR e.west <= ?4 OR e.east - e.west > 180)"
                                : " AND (e.east >= ?3 OR e.west <= ?4)");
     }
-    if (!query.type.empty()) result += " AND (f.type = ?5 OR f.source_type = ?5)";
+    if (!query.type.empty()) {
+        // Repeat the partial-index predicate in each OR arm so SQLite
+        // can use both class indexes for a type-only lookup.
+        result += " AND ((f.type=?5 AND f.name IS NOT NULL) OR (f.source_type=?5 AND f.name IS NOT NULL))";
+    }
     if (!query.text.empty()) result += " AND feature_text MATCH ?6";
     return result;
 }
@@ -597,16 +653,16 @@ FeatureQueryExtent searchExtent(double lon, double lat, double metres) {
 // Holding this row open keeps record and link reads in one SQLite snapshot.
 class DatasetSnapshot {
 public:
-    DatasetSnapshot(sqlite3* db, std::string_view source, std::string_view member,
+    DatasetSnapshot(sqlite3* db, ReadStatements& statements, std::string_view source, std::string_view member,
                     std::optional<std::string_view> fingerprint = {})
-        : row_(db, std::string(R"sql(
+        : statements_(statements), row_(db, std::string(R"sql(
              SELECT d.id, d.fingerprint, d.standard, d.cell, d.edition, d.update_number, d.producer,
                  d.horizontal_crs, d.depth_units, d.elevation_units, d.depth_datum, d.elevation_datum,
                  d.compilation_scale, d.usage_band,
                  d.record_count, d.source_attributes, d.attribute_workspace, d.extensions FROM dataset d
         )sql") +
              (fingerprint ? "" : " JOIN visible_dataset v ON v.id = d.id") +
-             " WHERE d.source = ?1 AND d.member = ?2 AND (?3 IS NULL OR d.fingerprint = ?3)"),
+             " WHERE d.source = ?1 AND d.member = ?2 AND (?3 IS NULL OR d.fingerprint = ?3)", &statements),
           source_(source), member_(member) {
         row_.bind(1, source);
         row_.bind(2, member);
@@ -614,6 +670,7 @@ public:
         available_ = row_.row();
     }
 
+    ReadStatements* statements() const { return &statements_; }
     bool available() const { return available_; }
     sqlite3_int64 id() const { return row_.integer(0); }
     std::optional<std::size_t> recordCount() const {
@@ -653,6 +710,7 @@ private:
         return static_cast<unsigned>(value);
     }
 
+    ReadStatements& statements_;
     Statement row_;
     std::string_view source_;
     std::string_view member_;
@@ -672,9 +730,9 @@ ChartFeature readRecord(const Statement& row, View extensions, bool attributes =
     ChartFeature record;
     record.kind = recordKind(row.integer(1));
     record.sourceId = row.identifier(2);
-    record.sourceType = row.symbol(3);
-    record.type = row.symbol(4);
-    record.conversion = row.symbol(5);
+    record.sourceType = row.symbolView(3);
+    record.type = row.symbolView(4);
+    record.conversion = row.symbolView(5);
     if (attributes) decodeFields(record, row.bytes(6), extensions, row.integer(14));
     record.geometry = row.blob(7);
     if (!row.null(8)) record.bounds = FeatureBounds{row.exact(8), row.exact(9), row.exact(10), row.exact(11)};
@@ -684,7 +742,7 @@ ChartFeature readRecord(const Statement& row, View extensions, bool attributes =
 }
 
 FeatureLink readLink(const Statement& row) {
-    return {recordKind(row.integer(2)), row.symbol(3), row.identifier(4), row.symbol(5), row.symbol(6)};
+    return {recordKind(row.integer(2)), row.symbolView(3), row.identifier(4), row.symbolView(5), row.symbolView(6)};
 }
 
 constexpr std::string_view linksSelect = R"sql(
@@ -794,8 +852,9 @@ public:
             SELECT ordinal, source_type FROM dataset_record
             WHERE dataset_id = ?1 AND record_kind = ?2 AND source_id = ?3 AND (?4 IS NULL OR source_type = ?4)
             LIMIT 2
-          )sql"), record_(db, std::string(recordSelect) + " AND r.ordinal = ?2"),
-          links_(db, std::string(linksSelect) + " AND record_ordinal = ?2 ORDER BY ordinal") {}
+          )sql", snapshot.statements()),
+          record_(db, std::string(recordSelect) + " AND r.ordinal = ?2", snapshot.statements()),
+          links_(db, std::string(linksSelect) + " AND record_ordinal = ?2 ORDER BY ordinal", snapshot.statements()) {}
 
     RecordLocator locate(RecordKind kind, std::string_view id, std::string_view type) const {
         key_.bind(1, datasetId_);
@@ -954,18 +1013,23 @@ struct FeatureStore::Impl {
     std::size_t pageCacheKiB;
     ResourceReservation pageCache, inventoryCache;
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database{nullptr, sqlite3_close};
+    mutable ReadStatements statements;
     mutable std::mutex mutex;
     std::filesystem::path inventoryPath;
     bool attached{};
 
     Impl(const std::filesystem::path& path, Mode mode, const Options& options, bool exactVersionsOnly = false)
         : resources(options.resources), pageCacheKiB(options.pageCacheKiB) {
+        // Include a frozen dictionary, retained lookup programs, the writer's
+        // bounded extension map and its one previous OSea attribute stream.
+        const auto overhead = ReadStatements::limit + Extensions::capacity +
+            (mode == Mode::readWrite ? 192 * 1024 : 0);
         if (options.pageCacheKiB == 0 || options.pageCacheKiB > std::numeric_limits<int>::max() ||
-            options.pageCacheKiB > std::numeric_limits<std::size_t>::max() / 1024) {
+            options.pageCacheKiB > (std::numeric_limits<std::size_t>::max() - overhead) / 1024) {
             throw std::invalid_argument("SQLite page cache must be a positive number of KiB");
         }
         if (resources) {
-            auto charge = resources->tryReserve(ResourceKind::featureIndex, options.pageCacheKiB * 1024);
+            auto charge = resources->tryReserve(ResourceKind::featureIndex, options.pageCacheKiB * 1024 + overhead);
             if (!charge) throw ResourcePressure("Chart feature SQLite page cache");
             pageCache = std::move(*charge);
         }
@@ -1324,20 +1388,20 @@ std::optional<ChartDataset> FeatureStore::dataset(std::string_view source, std::
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
     const auto active = impl_->beginVisibleRead();
-    return loadDataset(db, DatasetSnapshot(db, source, member));
+    return loadDataset(db, DatasetSnapshot(db, impl_->statements, source, member));
 }
 
 std::optional<StoredDatasetMetadata> FeatureStore::metadata(std::string_view source, std::string_view member) const {
     const std::lock_guard lock(impl_->mutex);
     const auto active = impl_->beginVisibleRead();
-    const DatasetSnapshot snapshot(impl_->database.get(), source, member);
+    const DatasetSnapshot snapshot(impl_->database.get(), impl_->statements, source, member);
     if (!snapshot.available()) return std::nullopt;
     return snapshot.summary();
 }
 
 std::optional<StoredDatasetMetadata> FeatureStore::metadata(const DatasetVersionRef& version) const {
     const std::lock_guard lock(impl_->mutex);
-    const DatasetSnapshot snapshot(impl_->database.get(), version.source, version.member,
+    const DatasetSnapshot snapshot(impl_->database.get(), impl_->statements, version.source, version.member,
                                    version.fingerprint);
     if (!snapshot.available()) return std::nullopt;
     return snapshot.summary();
@@ -1346,7 +1410,7 @@ std::optional<StoredDatasetMetadata> FeatureStore::metadata(const DatasetVersion
 std::optional<ChartDataset> FeatureStore::dataset(const DatasetVersionRef& version) const {
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    return loadDataset(db, DatasetSnapshot(db, version.source, version.member,
+    return loadDataset(db, DatasetSnapshot(db, impl_->statements, version.source, version.member,
                                            version.fingerprint));
 }
 
@@ -1355,7 +1419,7 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
     const auto* filename = sqlite3_db_filename(db, "main");
     if (!filename || !*filename) throw std::logic_error("Record replay requires a file-backed feature store");
@@ -1371,7 +1435,7 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
         // may stage another generation in the source store during replay.
         const Impl reader(path, Mode::readOnly, options, true);
         const auto db = reader.database.get();
-        const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
+        const DatasetSnapshot snapshot(db, reader.statements, version.source, version.member, version.fingerprint);
         const auto count = snapshot.recordCount();
         if (!count) throw std::runtime_error("Chart feature records were retired before replay");
         replayRecords(db, snapshot, *count, consume, stop, kind, sourceTypes, associations, replayStop);
@@ -1390,7 +1454,7 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
 std::optional<ChartFeature> FeatureStore::record(const DatasetVersionRef& version, const ChartRecordKey& key) const {
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
     const RecordLookup lookup(db, snapshot);
     const auto found = lookup.locate(key.kind, key.sourceId, key.sourceType);
@@ -1403,7 +1467,7 @@ std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
     const RecordLookup lookup(db, snapshot);
     const auto found = lookup.locate(key.kind, key.sourceId, key.sourceType);
@@ -1412,7 +1476,7 @@ std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef
         SELECT r.workspace, coalesce(length(r.geometry), 0), r.header_bytes
         FROM dataset_record r
         WHERE r.dataset_id = ?1 AND r.ordinal = ?2
-    )sql");
+    )sql", snapshot.statements());
     size.bind(1, snapshot.id());
     size.bind(2, found.ordinal);
     if (!size.row()) return std::nullopt;
@@ -1431,7 +1495,7 @@ std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef
 std::optional<ChartFeature> FeatureStore::recordAtOrdinal(const DatasetVersionRef& version, std::size_t ordinal) const {
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     const auto count = snapshot.recordCount();
     if (!count || ordinal >= *count) return std::nullopt;
     return RecordLookup(db, snapshot).record(static_cast<sqlite3_int64>(ordinal));
@@ -1441,7 +1505,7 @@ std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const
                                                                           const ChartRecordKey& key) const {
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
     const RecordLookup lookup(db, snapshot);
     const auto source = lookup.locate(key.kind, key.sourceId, key.sourceType);
@@ -1453,7 +1517,7 @@ std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const
                                                                           std::size_t ordinal) const {
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     const auto count = snapshot.recordCount();
     if (!count || ordinal >= *count) return std::nullopt;
     return RecordLookup(db, snapshot).resolveLinks(static_cast<sqlite3_int64>(ordinal));
@@ -1472,7 +1536,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
     sqlite3_progress_handler(db, 256, [](void* data) {
         return static_cast<int>(static_cast<const std::stop_token*>(data)->stop_requested());
     }, &stop);
-    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     const auto count = snapshot.recordCount();
     if (!count || ordinal >= *count) return std::nullopt;
 
@@ -1491,7 +1555,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
         SELECT r.workspace, coalesce(length(r.geometry), 0), r.header_bytes
         FROM dataset_record r
         WHERE r.dataset_id = ?1 AND r.ordinal = ?2
-    )sql");
+    )sql", snapshot.statements());
     const Statement record(db, R"sql(
         SELECT r.ordinal, r.record_kind, r.source_id, r.source_type, r.type, r.conversion,
             CASE WHEN ?3 THEN coalesce(r.payload,p.payload) END, CASE WHEN ?4 THEN r.geometry END,
@@ -1499,7 +1563,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
         FROM dataset_record r LEFT JOIN dataset_record p
             ON p.id=r.owner AND p.dataset_id=r.dataset_id AND p.ordinal=r.ordinal-1
         WHERE r.dataset_id = ?1 AND r.ordinal = ?2
-    )sql");
+    )sql", snapshot.statements());
     const auto read = [&](sqlite3_int64 identity, bool includeGeometry) -> std::optional<InspectionRecord> {
         checkStop(stop);
         size.bind(1, snapshot.id());
@@ -1543,7 +1607,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
         FROM dataset_link WHERE dataset_id = ?1 AND record_ordinal = ?2 AND ordinal >= ?3
             AND (?5 = 0 OR target_kind IN (1, 2) OR target_layer IN (?6, ?7))
         ORDER BY ordinal LIMIT ?4
-    )sql");
+    )sql", snapshot.statements());
     links.bind(1, snapshot.id());
     links.bind(2, static_cast<sqlite3_int64>(ordinal));
     links.bind(3, static_cast<sqlite3_int64>(*firstLink));
@@ -1580,7 +1644,7 @@ std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& versio
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
-    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
     ChartDataset result{snapshot.metadata(), {}};
     if (limit == 0) return result;
@@ -1647,7 +1711,7 @@ bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, 
         return static_cast<const std::stop_token*>(data)->stop_requested();
     }, &stop);
 
-    const DatasetSnapshot snapshot(db, version.source, version.member, version.fingerprint);
+    const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     const auto count = snapshot.recordCount();
     if (!count) return false;
 
@@ -1871,7 +1935,7 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                 IndexedFeature candidate{summary(rows), rows.bytes(13), {}};
                 candidate.details = [&] {
                     const auto& summary = candidate.summary;
-                    const DatasetSnapshot snapshot(db, summary.source, summary.member, summary.fingerprint);
+                    const DatasetSnapshot snapshot(db, impl_->statements, summary.source, summary.member, summary.fingerprint);
                     if (!snapshot.available()) invalidModel();
                     IndexedFeatureDetails details{snapshot.summary(), {}, {}};
                     const auto ordinal = rows.integer(14);

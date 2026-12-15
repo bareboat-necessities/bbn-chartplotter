@@ -162,10 +162,11 @@ std::size_t fieldWorkspace(std::span<const FeatureAttribute> fields) {
     for (const auto& field : fields) {
         add(field.code.text().size(), 2);
         std::visit([&]<class T>(const T& value) {
-            if constexpr (std::is_same_v<T, std::string>) add(value.size(), 2);
+            // Allow for expanded UTF-8, escaping and text layout during inspection.
+            if constexpr (std::is_same_v<T, std::string>) add(value.size(), 16);
             else if constexpr (std::is_same_v<T, std::vector<std::string>>) {
                 add(value.size(), 2 * sizeof(std::string) + 32);
-                for (const auto& item : value) add(item.size(), 2);
+                for (const auto& item : value) add(item.size(), 16);
             } else if constexpr (std::is_same_v<T, std::vector<double>> ||
                                  std::is_same_v<T, std::vector<std::int64_t>>) add(value.size(), 24);
         }, field.value());

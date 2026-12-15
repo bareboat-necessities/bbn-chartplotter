@@ -8,6 +8,7 @@
 #include "charts/inventory_store.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/feature_model_codec.hpp"
+#include "enc/s57_vocabulary.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "util/gdal_registration.hpp"
@@ -309,6 +310,139 @@ void testSemanticReads(const std::filesystem::path& path) {
             !reader.record(version, key) && !reader.resolveLinks(version, key) &&
             !reader.subset(version, {-180, 42.49, -179.95, 42.51}),
             "old version key resolved records from a replacement dataset");
+}
+
+void testCompactCodec() {
+    using namespace chart;
+    using namespace chart::feature_model_codec;
+    const auto check = [](std::string_view text) {
+        require(storage::spelling(storage::symbol(text)) == text, "compiled crosswalk missing from storage vocabulary");
+    };
+    for (auto [a, b] : s57::feature_codes) { check(a); check(b); }
+    for (auto [a, b] : s57::geometry_codes) { check(a); check(b); }
+    for (auto item : s57::attributes) { check(item.source); check(item.target); }
+    for (auto description : Conversion::descriptions) check(description);
+    require(storage::symbol("RCID") == 1 && storage::symbol("Point3D") == 117,
+            "stable storage IDs changed");
+
+    ChartFeature model;
+    constexpr auto nanBits = UINT64_C(0x7ff8000000002345);
+    model.sourceAttributes = {{"value", -0.0}, {"array", std::vector<double>(64, -0.0)},
+        {"nan", std::bit_cast<double>(nanBits)}, {"mask", std::vector<std::int64_t>(1000, 255)}};
+    model.attributes = {{"value", 0.0}, {"array", std::vector<double>(64, 0.0)},
+        {"copy", std::bit_cast<double>(nanBits)}, {"missing", std::monostate{}}, {"flag", false}};
+    const auto encoded = encode(model);
+    require(encoded.size() < 160, "repeated numeric arrays not compacted");
+    ChartFeature restored;
+    decode(restored, encoded);
+    require(encode(restored) == encoded && !std::signbit(std::get<double>(restored.attributes[0].value())) &&
+        std::signbit(std::get<double>(restored.sourceAttributes[0].value())) &&
+        std::bit_cast<std::uint64_t>(std::get<double>(restored.attributes[2].value())) == nanBits,
+        "binary64 bits changed during aliasing");
+    const auto reject = [&](feature_model_codec::View payload) {
+        try { decode(restored, payload); }
+        catch (const std::runtime_error&) { return; }
+        throw std::runtime_error("malformed model was accepted");
+    };
+    for (std::size_t i = 0; i < encoded.size(); ++i) reject(feature_model_codec::View(encoded).first(i));
+    for (const auto& bad : std::vector<Bytes>{
+            {2}, {1, 128, 0}, {1, 0, 1, 1, 9, 0}, {1, 1, 1, 255},
+            {1, 1, 1, 10, 255, 255, 255, 255, 127, 0}, {1, 1, 128, 8, 0},
+            {1, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2}}) reject(bad);
+    Extensions extensions;
+    ModelWriter writer(&extensions);
+    for (std::size_t i = 0; i < 1500; ++i) writer.name("national:entry:" + std::to_string(i));
+    writer.name(std::string(4000, 'a'));
+    require(extensions.data().size() <= Extensions::capacity, "unbounded extension dictionary");
+    ModelReader reader(writer.data(), extensions.data());
+    for (std::size_t i = 0; i < 1500; ++i) {
+        require(reader.name() == "national:entry:" + std::to_string(i), "extension fallback lost a key");
+    }
+    require(reader.name() == std::string(4000, 'a'), "long extension lost");
+    reader.finish();
+}
+
+void testBoundariesAndSearch(const std::filesystem::path& path) {
+    using namespace chart;
+    const auto ranks = [&] {
+        sqlite3* raw{};
+        require(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK, "open rank fixture");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        sqlite3_stmt* statement{};
+        require(sqlite3_prepare_v2(raw, R"sql(
+            SELECT r.source_id, rank FROM feature_text JOIN dataset_record r ON r.id=feature_text.rowid
+            WHERE feature_text MATCH '"Port de"' ORDER BY rank, r.source_id
+        )sql", -1, &statement, nullptr) == SQLITE_OK, "prepare rank fixture");
+        const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(statement, sqlite3_finalize);
+        std::vector<std::pair<std::string, double>> result;
+        int status;
+        while ((status = sqlite3_step(statement)) == SQLITE_ROW) {
+            result.emplace_back(reinterpret_cast<const char*>(sqlite3_column_text(statement, 0)),
+                                sqlite3_column_double(statement, 1));
+        }
+        require(status == SQLITE_DONE, "read ranks");
+        return result;
+    };
+    FeatureStore store(path);
+    ChartDataset cell;
+    cell.metadata.cell = "Band6";
+    cell.metadata.usageBand = 6;
+    const OGRPoint p(3, 40, -1.5);
+    auto parent = feature("land", "Port de Sóller ميناء 上海 東京 부산", &p);
+    parent.sourceType = "osea:LandArea";
+    parent.type = "LandArea";
+    parent.sourceAttributes.emplace_back("national:Ω", std::string("quartzite"));
+    parent.scaleMaximum = -0.0;
+    parent.bounds->minX = -0.0;
+    auto coast = parent;
+    coast.sourceId += "/boundary";
+    coast.sourceType = "osea:boundary";
+    coast.type = "Coastline";
+    coast.geometry.clear();
+    coast.bounds.reset();
+    auto other = parent;
+    other.sourceId = "other";
+    auto distinct = coast;
+    distinct.sourceId = "other/boundary";
+    distinct.type = "LandArea";
+    distinct.sourceAttributes.emplace_back("national:Ω", std::string("different"));
+    cell.features = {parent, coast, other, distinct};
+    for (const auto* id : {"Edge:0", "Edge:0003", "Edge:3", "Edge:4294967296", "ConnectedNode:12345", "Edge:-1"}) {
+        auto& item = cell.features.emplace_back();
+        item.kind = RecordKind::spatial;
+        item.sourceId = id;
+        item.sourceType = "unknown layer";
+        cell.features[0].links.push_back({RecordKind::spatial, {}, id, "1234", "01"});
+    }
+    const DatasetVersionRef version{"osea", "tile", "1"};
+    store.replace(version.source, version.member, version.fingerprint, cell);
+    const auto saved = store.dataset(version).value();
+    requireSameDataset(cell, saved);
+    require(std::signbit(saved.features[0].bounds->minX) && std::signbit(saved.features[0].scaleMaximum),
+            "SQL discarded signed zero");
+    const auto resolved = store.resolveLinks(version, 0).value();
+    for (const auto& link : resolved) {
+        require(link.resolution == LinkResolution::resolved, "primitive suffix was folded or lost");
+    }
+    for (const auto* term : {"Port de", "ميناء", "上海", "東京", "부산", "quartzite"}) {
+        require(store.search({term, {}, {}}).size() == 3, "phrase, Unicode or extension lookup changed");
+    }
+    require(store.search({{}, "Coastline", {}}).size() == 1 &&
+            store.feature(version.source, version.member, coast.sourceId)->sourceAttributes.find("quartzite") !=
+                std::string::npos, "shared coastline not available for inspection");
+    const auto baseline = ranks();
+    require(baseline.size() == 3, "missing FTS rows");
+    ChartDataset transient;
+    transient.metadata.cell = "extra";
+    transient.features.push_back(feature("transient", "Port de Palma", &p));
+    for (int i = 0; i != 3; ++i) {
+        store.replace("osea", "extra", "insert", transient);
+        require(ranks().size() == 4, "reinstalled row missing");
+        store.removeOlderMembers("osea", "1");
+        require(ranks() == baseline && store.search({"Palma", {}, {}}).empty(), "retirement changed BM25 or left tokens");
+    }
+    store.replace("osea", "tile", "2", transient);
+    require(store.search({"quartzite", {}, {}}).empty() && ranks().size() == 1, "old coastline tokens survived");
 }
 
 void testDisposableIndex(const std::filesystem::path& path) {
@@ -1067,6 +1201,8 @@ int main() {
     try {
         const std::filesystem::path root(directory);
         testVocabularyOwnership();
+        testCompactCodec();
+        testBoundariesAndSearch(root / "boundary.sqlite");
         testNewDatabaseDirectory(root / "new" / "nested" / "features.sqlite");
         run(root / "features.sqlite");
         testRoundTrip(root / "roundtrip.sqlite");
