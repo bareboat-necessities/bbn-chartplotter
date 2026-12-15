@@ -488,8 +488,9 @@ std::shared_ptr<const Catalog> openCatalog(const fs::path& directory, bool refre
     const auto fingerprint = fingerprintSources({index}, stop, catalogFormat);
     auto catalogue = std::shared_ptr<Catalog>(new Catalog{std::move(records),
         InventoryStore(directory.parent_path() / "chart-inventory.sqlite"), fingerprint});
-    const auto revisions = inventoryRecords(catalogue->records, directory, fingerprint);
-    catalogue->inventory.replaceCatalogue(catalogCollection, fingerprint, revisions, stop);
+    catalogue->inventory.refreshCatalogue(catalogCollection, fingerprint, [&] {
+        return inventoryRecords(catalogue->records, directory, fingerprint);
+    }, stop);
     if (const auto current = identity()) {
         entry = {current->first, current->second, catalogue};
     }

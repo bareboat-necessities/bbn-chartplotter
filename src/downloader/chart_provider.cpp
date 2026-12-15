@@ -102,24 +102,26 @@ std::shared_ptr<const ProviderCatalogue> readCatalogue(const ProviderDescriptor&
 
 void publishCatalogue(const ProviderDescriptor& provider, const fs::path& path, const fs::path& cache,
                       const ProviderCatalogue& catalogue, std::stop_token stop) {
-    std::vector<InventoryRevision> revisions;
-    revisions.reserve(catalogue.size());
-    for (const auto& [id, cell] : catalogue) {
-        if (stop.stop_requested()) throw std::runtime_error("Chart catalogue publication canceled");
-        InventoryRevision revision;
-        revision.identity = id;
-        revision.cell = cell.inventoryCell(cache);
-        revision.cell.fingerprint = fingerprintSources({}, stop, id + '\n' + cell.packageVersion);
-        revision.producer = cell.producer;
-        revision.issueDate = cell.issueDate;
-        revision.providerFingerprint = cell.packageVersion;
-        revision.standard = provider.product;
-        revision.sourceBytes = cell.packageBytes;
-        revisions.push_back(std::move(revision));
-    }
     InventoryStore inventory(cache / "chart-inventory.sqlite");
-    inventory.replaceCatalogue(std::string(provider.id) + " provider catalogue",
-                               fingerprintSources({path}, stop, provider.product), revisions, stop, true);
+    inventory.refreshCatalogue(std::string(provider.id) + " provider catalogue",
+                               fingerprintSources({path}, stop, provider.product), [&] {
+        std::vector<InventoryRevision> revisions;
+        revisions.reserve(catalogue.size());
+        for (const auto& [id, cell] : catalogue) {
+            if (stop.stop_requested()) throw std::runtime_error("Chart catalogue publication canceled");
+            InventoryRevision revision;
+            revision.identity = id;
+            revision.cell = cell.inventoryCell(cache);
+            revision.cell.fingerprint = fingerprintSources({}, stop, id + '\n' + cell.packageVersion);
+            revision.producer = cell.producer;
+            revision.issueDate = cell.issueDate;
+            revision.providerFingerprint = cell.packageVersion;
+            revision.standard = provider.product;
+            revision.sourceBytes = cell.packageBytes;
+            revisions.push_back(std::move(revision));
+        }
+        return revisions;
+    }, stop, true);
 }
 
 } // namespace
@@ -292,7 +294,8 @@ static std::shared_ptr<ProviderCatalogue> openInstalledProviderCatalogue(ChartPr
     if (!fs::is_regular_file(database)) return result;
     const InventoryStore inventory(database);
     const bool brazil = provider == ChartProvider::brasil;
-    for (auto& revision : inventory.candidates("installed", {-180, -90, 180, 90}, provider)) {
+    for (auto& revision : inventory.candidates("installed", {-180, -90, 180, 90}, provider,
+                                                InventoryCoverage::bounds)) {
         if (stop.stop_requested()) throw std::runtime_error("Provider inventory read canceled");
         if ((brazil && !isImportedBrazilRaster(revision)) || revision.status == InventoryStatus::withdrawn ||
             revision.generationManifest.empty() || revision.generationManifest.is_absolute() ||

@@ -2582,7 +2582,8 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
             const auto& area = *sources.area;
             const Bounds view{area.west, area.south, area.east < area.west ? area.east + 360 : area.east, area.north};
             const InventoryStore inventory(inventoryPath);
-            for (const auto& revision : inventory.candidates("installed", view, ChartProvider::noaa)) {
+            for (const auto& revision : inventory.candidates("installed", view, ChartProvider::noaa,
+                                                             InventoryCoverage::none)) {
                 if (revision.status != InventoryStatus::withdrawn && !revision.generationManifest.empty()) {
                     addCell(revision.identity);
                 }

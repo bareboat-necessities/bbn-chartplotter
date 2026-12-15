@@ -171,6 +171,10 @@ public:
     void bind(int position, std::span<const std::uint8_t> value) const {
         check(sqlite3_bind_blob64(statement_, position, value.data(), value.size(), SQLITE_TRANSIENT));
     }
+    void reset() const {
+        check(sqlite3_reset(statement_));
+        check(sqlite3_clear_bindings(statement_));
+    }
     bool step() const {
         const auto status = sqlite3_step(statement_);
         if (status == SQLITE_ROW) return true;
@@ -223,7 +227,10 @@ constexpr auto revisionColumns = "r.id, r.identity, r.provider, r.source, r.memb
     "r.status, r.quality, r.standard, r.horizontal, r.sounding, r.elevation, r.sounding_units, r.elevation_units, "
     "r.source_bytes, r.generation_manifest, r.update_date, r.quality_summary";
 
-InventoryRevision readRevision(sqlite3* database, const Statement& row, bool includeCoverage = true) {
+constexpr auto polygonQuery = "SELECT west,south,east,north,wkb,excluded FROM part WHERE revision=? ORDER BY id";
+constexpr auto boundsQuery = "SELECT west,south,east,north,NULL,0 FROM part WHERE revision=? AND excluded=0 ORDER BY id";
+
+InventoryRevision readRevision(const Statement& row, const Statement* parts) {
     InventoryRevision result;
     result.publication = row.integer(0);
     result.identity = row.text(1);
@@ -254,35 +261,41 @@ InventoryRevision readRevision(sqlite3* database, const Statement& row, bool inc
     result.generationManifest = row.text(25);
     result.updateDate = row.text(26);
     result.qualitySummary = row.text(27);
-    if (!includeCoverage) return result;
-    const Statement parts(database, "SELECT west,south,east,north,wkb,excluded FROM part WHERE revision=? ORDER BY id");
-    parts.bind(1, row.integer(0));
-    while (parts.step()) {
-        const Bounds envelope{parts.real(0), parts.real(1), parts.real(2), parts.real(3)};
-        auto geometry = parts.blob(4);
-        const bool exclusion = parts.integer(5) != 0;
+    if (!parts) return result;
+    parts->bind(1, row.integer(0));
+    while (parts->step()) {
+        const Bounds envelope{parts->real(0), parts->real(1), parts->real(2), parts->real(3)};
+        auto geometry = parts->blob(4);
+        const bool exclusion = parts->integer(5) != 0;
         if (!exclusion) cell.coverage.push_back(envelope);
         if (!geometry.empty()) result.polygons.push_back({envelope, std::move(geometry), exclusion});
     }
+    parts->reset();
     return result;
 }
 
-sqlite3_int64 writeRevision(sqlite3* database, const InventoryRevision& revision,
-                            const CoveragePartSource& coverage = {}) {
+struct RevisionWriter {
+    explicit RevisionWriter(sqlite3* database)
+        : next(database, "UPDATE publication_sequence SET last_id=last_id+1 "
+                         "WHERE singleton=1 AND last_id<9223372036854775807 RETURNING last_id"),
+          row(database,
+              "INSERT INTO revision(identity,provider,source,member,cell,edition,update_no,fingerprint,scale,band,"
+              "archive_index,producer,issue_date,detail,provider_version,status,quality,standard,horizontal,sounding,"
+              "elevation,sounding_units,elevation_units,source_bytes,generation_manifest,update_date,quality_summary,id) "
+              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
+          part(database, "INSERT INTO part(revision,west,south,east,north,wkb,excluded) VALUES(?,?,?,?,?,?,?)") {}
+
+    Statement next, row, part;
+    sqlite3_int64 insert(const InventoryRevision& revision, const CoveragePartSource& coverage = {}) const;
+};
+
+sqlite3_int64 RevisionWriter::insert(const InventoryRevision& revision, const CoveragePartSource& coverage) const {
     if (revision.identity.empty() || revision.cell.fingerprint.empty() || revision.cell.cell.empty()) {
         throw std::invalid_argument("Chart inventory revision is missing its identity, cell name or fingerprint");
     }
-    const auto id = [&] {
-        const Statement next(database, "UPDATE publication_sequence SET last_id=last_id+1 "
-            "WHERE singleton=1 AND last_id<9223372036854775807 RETURNING last_id");
-        if (!next.step()) throw std::runtime_error("Chart publication sequence exhausted");
-        return next.integer(0);
-    }();
-    const Statement row(database,
-        "INSERT INTO revision(identity,provider,source,member,cell,edition,update_no,fingerprint,scale,band,"
-        "archive_index,producer,issue_date,detail,provider_version,status,quality,standard,horizontal,sounding,"
-        "elevation,sounding_units,elevation_units,source_bytes,generation_manifest,update_date,quality_summary,id) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    if (!next.step()) throw std::runtime_error("Chart publication sequence exhausted");
+    const auto id = next.integer(0);
+    next.reset();
     const auto& cell = revision.cell;
     row.bind(1, revision.identity);
     row.bind(2, static_cast<sqlite3_int64>(cell.provider));
@@ -313,11 +326,11 @@ sqlite3_int64 writeRevision(sqlite3* database, const InventoryRevision& revision
     row.bind(27, revision.qualitySummary);
     row.bind(28, id);
     row.step();
+    row.reset();
     const auto writePart = [&](Bounds bounds, std::span<const std::uint8_t> wkb, bool exclusion) {
         if (!validCoverage(bounds) || wkb.size() > (32U << 20)) {
             throw std::invalid_argument("Invalid chart inventory coverage geometry");
         }
-        const Statement part(database, "INSERT INTO part(revision,west,south,east,north,wkb,excluded) VALUES(?,?,?,?,?,?,?)");
         part.bind(1, id);
         part.real(2, bounds.west);
         part.real(3, bounds.south);
@@ -326,6 +339,7 @@ sqlite3_int64 writeRevision(sqlite3* database, const InventoryRevision& revision
         part.bind(6, wkb);
         part.bind(7, static_cast<sqlite3_int64>(exclusion));
         part.step();
+        part.reset();
     };
     if (coverage) {
         coverage(writePart);
@@ -410,7 +424,7 @@ void setHead(sqlite3* database, std::string_view collection, const InventoryRevi
         writeObservation(database, published, {ActivationState::active, {}, {}, revision.generationManifest});
         writeObservation(database, published, {SourceAvailability::local, {}, {}, {}, revision.sourceBytes});
     }
-    const auto id = writeRevision(database, revision, coverage);
+    const auto id = RevisionWriter(database).insert(revision, coverage);
     const Statement write(database, "INSERT INTO head(collection,identity,active) VALUES(?,?,?) "
                                     "ON CONFLICT(collection,identity) DO UPDATE SET previous=active,active=excluded.active");
     write.bind(1, collection);
@@ -527,11 +541,14 @@ std::optional<InventoryRevision> InventoryStore::active(std::string_view collect
     row.bind(1, collection);
     row.bind(2, identity);
     if (!row.step()) return {};
-    return readRevision(database, row, includeCoverage);
+    if (!includeCoverage) return readRevision(row, nullptr);
+    const Statement parts(database, polygonQuery);
+    return readRevision(row, &parts);
 }
 
 std::vector<InventoryRevision> InventoryStore::candidates(std::string_view collection, Bounds view,
-                                                          std::optional<ChartProvider> provider) const {
+                                                          std::optional<ChartProvider> provider,
+                                                          InventoryCoverage coverage) const {
     if (!view.valid() || view.east - view.west > 360) throw std::invalid_argument("Invalid chart inventory view");
     const auto centre = view.center().x;
     const auto shift = std::remainder(centre, 360.0) - centre;
@@ -560,7 +577,10 @@ std::vector<InventoryRevision> InventoryStore::candidates(std::string_view colle
     rows.bind(9, collection);
     if (provider) rows.bind(10, static_cast<sqlite3_int64>(*provider));
     std::vector<InventoryRevision> result;
-    while (rows.step()) result.push_back(readRevision(database, rows));
+    std::optional<Statement> parts;
+    if (coverage != InventoryCoverage::none)
+        parts.emplace(database, coverage == InventoryCoverage::bounds ? boundsQuery : polygonQuery);
+    while (rows.step()) result.push_back(readRevision(rows, parts ? &*parts : nullptr));
     return result;
 }
 
@@ -578,6 +598,19 @@ std::vector<InstalledChartGeneration> InventoryStore::installedGenerations(std::
         result.push_back({static_cast<ChartProvider>(rows.integer(0)), rows.text(1), rows.text(2)});
     }
     return result;
+}
+
+void InventoryStore::refreshCatalogue(std::string_view collection, std::string_view fingerprint,
+                                      const std::function<std::vector<InventoryRevision>()>& build,
+                                      std::stop_token stop, bool retainWithdrawals) {
+    checkStop(stop);
+    {
+        const std::scoped_lock lock(impl_->mutex);
+        const Statement seen(impl_->database.get(), "SELECT fingerprint FROM catalogue WHERE collection=?");
+        seen.bind(1, collection);
+        if (seen.step() && seen.text(0) == fingerprint) return;
+    }
+    replaceCatalogue(collection, fingerprint, build(), stop, retainWithdrawals);
 }
 
 void InventoryStore::replaceCatalogue(std::string_view collection, std::string_view fingerprint,
@@ -599,10 +632,11 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
             " FROM head h JOIN revision r ON r.id=h.active WHERE h.collection=?";
         const Statement old(database, query.c_str());
         old.bind(1, collection);
+        const Statement parts(database, polygonQuery);
         while (old.step()) {
             checkStop(stop);
             if (advertised.contains(old.text(1))) continue;
-            auto record = readRevision(database, old);
+            auto record = readRevision(old, &parts);
             record.status = InventoryStatus::withdrawn;
             record.statusDetail = "Removed from the provider catalogue";
             withdrawn.push_back(std::move(record));
@@ -611,14 +645,16 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
     const Statement remove(database, "DELETE FROM head WHERE collection=?");
     remove.bind(1, collection);
     remove.step();
+    const RevisionWriter writer(database);
+    const Statement write(database, "INSERT INTO head(collection,identity,active) VALUES(?,?,?)");
     const auto install = [&](const InventoryRevision& record) {
         checkStop(stop);
-        const auto id = writeRevision(database, record);
-        const Statement write(database, "INSERT INTO head(collection,identity,active) VALUES(?,?,?)");
+        const auto id = writer.insert(record);
         write.bind(1, collection);
         write.bind(2, record.identity);
         write.bind(3, id);
         write.step();
+        write.reset();
     };
     for (const auto& record : records) install(record);
     for (const auto& record : withdrawn) install(record);
@@ -901,7 +937,10 @@ std::vector<InventoryLifecycle> InventoryStore::lifecycle(std::string_view colle
         const Statement revision(database, revisionQuery.c_str());
         bindKey(revision, entry.key);
         const bool referenced = revision.step();
-        if (referenced) entry.revision = readRevision(database, revision);
+        if (referenced) {
+            const Statement parts(database, polygonQuery);
+            entry.revision = readRevision(revision, &parts);
+        }
         const Statement rows(database, "SELECT dimension,configuration,value,detail,artifact,bytes,retry_after,changed,"
             "owner FROM lifecycle WHERE collection=? AND identity=? AND fingerprint=? ORDER BY dimension,configuration");
         bindKey(rows, entry.key);
