@@ -25,6 +25,7 @@ WIDTH, HEIGHT, TILT = 640, 400, 65
 TILE_PIXELS = 460
 LIGHT = 246
 PROBE_LIGHT = (LIGHT + 180) % 360
+BUNDLED_GRID = Path(__file__).resolve().parents[1] / "assets" / "gebco-2026-coarse.nc"
 ETOPO = "https://oceanwatch.pifsc.noaa.gov/erddap/griddap/ETOPO_2022_v1_15s.nc?z"
 VALIDATION_ERROR = re.compile(r"Validation Error|VUID-[^ ]+|SYNC-HAZARD|ERROR: (Address|Leak|Thread)Sanitizer|runtime error:")
 RELIEF_EVENT = re.compile(r"^Relief (.+?) after ([\d.e+-]+) s", re.MULTILINE)
@@ -446,14 +447,16 @@ def replay_contact_sheet(directory):
     sheet.save(directory / "contact-sheet.png")
 
 
-def check_shading(title, image, probe, *, min_delta):
+def check_shading(title, image, probe, *, min_delta, expect_flat=False):
     from PIL import ImageChops
 
     # Rotating a directional light around the vertical leaves a flat plane
     # unchanged. Check the actual framebuffer, including opaque ENC fills.
     difference = ImageChops.difference(image.convert("L"), probe.convert("L"))
     fraction = sum(difference.histogram()[min_delta:]) / (image.width * image.height)
-    if fraction < 0.05:
+    if expect_flat and fraction >= 0.05:
+        raise RuntimeError(f"{title} shows directional shading on a flat bed ({fraction:.2%})")
+    if not expect_flat and fraction < 0.05:
         raise RuntimeError(f"{title} has too little visible terrain shading ({fraction:.2%})")
     return fraction
 
@@ -538,7 +541,7 @@ def main():
     parser.add_argument("output", type=Path, help="new output directory")
     parser.add_argument("--baseline", type=Path, help="optional comparison revision of chartplotter")
     parser.add_argument("--world-grid", type=Path,
-                        default=Path(__file__).resolve().parents[1] / "assets" / "gebco-2026-coarse.nc",
+                        default=BUNDLED_GRID,
                         help="GEBCO NetCDF to import (default: bundled coarse grid)")
     parser.add_argument("--regional-cache", type=Path, help="reuse existing ETOPO crops for matched offline captures")
     parser.add_argument("--all-geographies", action="store_true", help="also render the extended draft views")
@@ -574,9 +577,13 @@ def main():
                                                              light=PROBE_LIGHT)
                 if "draft first frame" not in probe["relief_events_seconds"]:
                     raise RuntimeError(f"{case.name}: missing relief during the lighting check")
-                # 30 km global samples have subtle slopes in close-up views such as New York.
+                # The bundled grid gives the 3x3 knots around this close-up
+                # of New York Harbor identical heights (-21 m). Adjacent
+                # hills must not shade the flat bed. Test the real slopes
+                # at the same camera once the ETOPO detail is present.
+                flat = case.name == "new-york" and args.world_grid.resolve() == BUNDLED_GRID
                 with Image.open(output / draft["image"]) as image, Image.open(output / probe["image"]) as other:
-                    draft["shaded_fraction"] = check_shading(case.name, image, other, min_delta=2)
+                    draft["shaded_fraction"] = check_shading(case.name, image, other, min_delta=2, expect_flat=flat)
             if case.name == "hawaii":
                 verify_hawaii_surface(output / captures["draft"]["image"])
             downloads = []
@@ -587,7 +594,7 @@ def main():
                 with ThreadPoolExecutor(max_workers=3) as workers:
                     for tile in workers.map(lambda coordinate: fetch_tile(case, *coordinate, cache, args.regional_cache), rest):
                         downloads.append(tile)
-                captures["refined"] = capture(binary, case, "refined", cache, output)
+                refined = captures["refined"] = capture(binary, case, "refined", cache, output, light=LIGHT)
                 before = prepared_terrain_rows(cache)
                 captures["warm"] = capture(binary, case, "warm", cache, output)
                 after = prepared_terrain_rows(cache)
@@ -601,6 +608,12 @@ def main():
                         raise RuntimeError(f"{case.name}: prepared tiles changed on a second warm restart")
                     if captures["warm-reuse"]["sha256"] != captures["warm"]["sha256"]:
                         raise RuntimeError(f"{case.name}: a second warm restart rendered different relief")
+                probe = captures["refined-opposite"] = capture(binary, case, "refined-opposite", cache, output,
+                                                               light=PROBE_LIGHT)
+                if "detail first frame" not in probe["relief_events_seconds"]:
+                    raise RuntimeError(f"{case.name}: missing detailed relief during the lighting check")
+                with Image.open(output / refined["image"]) as image, Image.open(output / probe["image"]) as other:
+                    refined["shaded_fraction"] = check_shading(f"{case.name} detail", image, other, min_delta=2)
                 if case.name == "hawaii":
                     broken = work / "corrupt-cache"
                     shutil.copytree(world, broken)
@@ -628,7 +641,8 @@ def main():
         rows.append("| " + " | ".join([name, *cells]) + " |")
     (output / "summary.md").write_text(
         "## Worldwide relief visual comparisons\n\n"
-        "The offline captures use the same Vulkan camera. A second draft with reversed light verifies visible slopes. "
+        "The offline captures use the same Vulkan camera. Reversed light checks both draft and detailed slopes "
+        "and verifies that the flat New York Harbor draft stays evenly lit. "
         "Partial adds one cached ETOPO subset. "
         "Refined adds three adjacent subsets. Restart reopens the resulting cache.\n\n"
         + "\n".join(rows) + "\n"

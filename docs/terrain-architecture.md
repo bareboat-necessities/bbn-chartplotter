@@ -177,7 +177,12 @@ The view's ground metres per pixel drive separate continuous land and seabed
 exaggeration curves. Each vertex uses its latitude's Web Mercator scale and
 the viewport height compressor. The latitude scaling varies continuously with the
 projected viewport span to contain polar distortion in basin and worldwide views. Shading uses differences of displaced heights
-in the one-knot halos. Source transitions interpolate displaced heights and
+in the one-knot halos. Each axis uses a monotonized central slope limiter.
+It sets the slope to zero at a local extremum or next to a flat interval and
+caps its magnitude at twice the smaller one-sided slope. A newly resolved
+drop on the far side of a ridge therefore cannot reverse the normal on its
+near slope. This also applies to lake beds above the vertical datum.
+Source transitions interpolate displaced heights and
 gradients together. Distance morphs ease into both endpoints, and their normals
 account for the changing blend and contraction of odd vertices.
 
