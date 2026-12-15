@@ -1192,7 +1192,7 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
 
 // OSEA normalization changes affect stored feature records as well as meshes.
 // Keep the upstream tile checksum independent of this local generation key.
-constexpr std::string_view oseaNormalization = "osea-4-waterway-density";
+constexpr std::string_view oseaNormalization = "osea-5-turbine-anchors";
 
 bool currentOseaGeneration(const InventoryRevision& revision, std::stop_token stop) {
     return revision.generationManifest.stem() == fingerprintSources({}, stop, oseaNormalization);
@@ -1439,8 +1439,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             const auto estimate = driverPreparationBytes(base, updates, stop);
             const auto workspaceBytes = std::min(preparationWorkspaceBytes, estimate);
             const bool community = provider == ChartProvider::openseamap;
-            const bool s101 = !dataset && (community || isS101Cell(base));
-            const auto decoderBytes = dataset ? 0 : compiler.decoderBudget(estimate, s101);
+            const bool s101 = !dataset && !community && isS101Cell(base);
+            const auto decoderBytes = dataset ? 0 : community ? oseaDecoderReservation(estimate)
+                                                               : compiler.decoderBudget(estimate, s101);
             work = compiler.reservePreparation(base, std::max(workspaceBytes, decoderBytes), stop);
             if (ingesting) observe({IngestionState::running});
             workspace.emplace(generation->bundle());

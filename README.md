@@ -126,14 +126,16 @@ cache. The following command opens a cached Guanabara chart.
 chartplotter --offline --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
 ```
 
-Brazil and Peru use the **original** KAP rendering by default. To try
-fractional area filtering and smoother enlarged edges, add
-`--raster-scaling smooth`. Use `--raster-scaling detail` to also emphasize
-fine ink on reduction. For the study's smoother contours, lettering and
-symbols, use **`--raster-scaling xbrz`**. It uses the same reduction as
-`detail` and tuned 3× xBRZ on enlargement. It can separate a digit from a
-touching contour or join nearby marks. Press **O** in any filtered mode to
-check the original at the same position and scale. Press it again to return.
+Brazil and Peru use **xBRZ** by default for enlarged KAP lettering, contours
+and symbols. Zoomed-out views use fractional area averaging with detail
+weighting. Smoothing can separate a digit from a touching contour or join
+nearby marks. Press **O** to check the original at the same position and
+scale. Press it again to return. To use the original rendering throughout
+the session, add **`--raster-scaling original`**.
+
+`--raster-scaling smooth` and `--raster-scaling detail` use directional
+smoothing on enlargement. For reduction, `smooth` uses area averaging
+and `detail` uses the same detail weighting as `xbrz`.
 See [raster scaling and measurements](docs/raster-scaling.md).
 
 The renderer draws georeferenced raster tiles beneath vector chart coverage.

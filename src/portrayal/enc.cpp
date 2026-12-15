@@ -2050,6 +2050,9 @@ private:
             // Keep local captions at harbour scale. Named geography already
             // carries a producer scale based on the feature's extent.
             if (catalogue_text && place_name.empty()) max_scale = stricter_scale_limit(max_scale, 22000);
+            // Several carriageways and footpaths can share a single crossing.
+            // Space only their names. Clearance text and symbols stay independent.
+            bool spaceName = place_class == "BRIDGE" || place_class == "LOKBSN";
             // Length alone can promote an entire drainage network. Keep
             // mapped navigation routes eligible at their published scales.
             if (catalogue_text && current_feature_ &&
@@ -2071,13 +2074,14 @@ private:
                     if (place_class == "SEAARE" && tag("natural") == "water" && tag("water").empty())
                         max_scale = stricter_scale_limit(max_scale, 45000);
                 }
-                if (!place_name.empty() && (place_class != "SEAARE" || tag("natural") == "water")) {
-                    const float source = stricter_scale_limit(feature_scale_limit(feature), max_scale);
-                    if (source > 0) {
-                        geometry_bounds_.include(position);
-                        waterwayNames_.add(place_name, std::move(point), source);
-                        return;
-                    }
+                spaceName = place_class != "SEAARE" || tag("natural") == "water";
+            }
+            if (catalogue_text && spaceName && !place_name.empty()) {
+                const float source = stricter_scale_limit(feature_scale_limit(feature), max_scale);
+                if (source > 0) {
+                    geometry_bounds_.include(position);
+                    waterwayNames_.add(place_name, std::move(point), source);
+                    return;
                 }
             }
         }

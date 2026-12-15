@@ -718,10 +718,19 @@ void testRasterGeneration() {
                 study->rasterPage->filteredTiles.size() == first->rasterPage->filteredTiles.size() &&
                 study->rasterPage->filteredTiles != first->rasterPage->filteredTiles,
                 "xBRZ cache key collided with detail or displaced the originals");
-        filtered.residentLimit = residentBytes(*overzoomed) + 1024;
-        const auto pressured = read();
+        require(overzoomed->rasterPage->filteredTiles == study->rasterPage->filteredTiles &&
+                closer->rasterPage->filteredTiles == study->rasterPage->filteredTiles,
+                "Default raster requests did not reuse the xBRZ tiles");
         filtered.rasterScaling = RasterScaling::original;
+        const auto unfiltered = read();
+        require(unfiltered && unfiltered->rasterPage->filteredTiles.empty() &&
+                unfiltered->rasterPage->tiles == study->rasterPage->tiles,
+                "Original mode did not select the unfiltered tiles alone");
+        // A small budget can switch both requests to a single fallback image.
+        filtered.residentLimit = residentBytes(*unfiltered) + 1024;
         const auto original = read();
+        filtered.rasterScaling = RasterScaling::xbrz;
+        const auto pressured = read();
         require(pressured && original && pressured->rasterPage->filteredTiles.empty() &&
                 pressured->rasterPage->hasPixels() && pressured->rasterPage->metresPerPixel == original->rasterPage->metresPerPixel &&
                 pressured->rasterPage->tiles == original->rasterPage->tiles &&

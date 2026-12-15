@@ -165,6 +165,17 @@ void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const Chart
 
 } // namespace
 
+std::size_t oseaDecoderReservation(std::size_t wholeCellEstimate) {
+    // OSEA spools each record before advancing to the next frame. Estimate
+    // one compressed input, the Zstd window and one decoded frame, with the
+    // same 6x working allowance as the chart loader for geometry conversion,
+    // feature attributes and spool buffers. Keep small cells inexpensive.
+    constexpr osea::Limits limits;
+    constexpr auto frame = std::max(limits.surfaceBytes, limits.blockBytes);
+    constexpr std::size_t streaming = limits.blockBytes + (1ULL << limits.windowLog) + frame + 6 * frame;
+    return std::min(wholeCellEstimate, streaming);
+}
+
 DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRecordConsumer& consume,
                                 std::stop_token stop) {
     FeatureVocabulary vocabulary;

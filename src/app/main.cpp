@@ -214,8 +214,9 @@ Terrain settings
   --relief-labels on|off         Toggle geographic labels over terrain.
 
 Portrayal and inspection
-  --raster-scaling MODE           BSB/KAP original (default), smooth, detail or xbrz.
-                                  xbrz may change small marks. Press O to compare.
+  --raster-scaling MODE           BSB/KAP xbrz (default), original, smooth or detail.
+                                  xbrz may change small marks. Press O to compare
+                                  or use original to disable filtering.
   --portrayal MODE                Use native (IHO rules) or noaa (NOAA imagery).
                                   Default is native vectors with basic fallback.
                                   Native settings require the IHO catalogue.

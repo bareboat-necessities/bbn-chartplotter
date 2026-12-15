@@ -163,6 +163,23 @@ def run_suite(args, work):
     for mode in ("original", "smooth", "detail", "xbrz"):
         cli(f"select imported Brazil chart with {mode} scaling", *cache, *offline, "--chart-provider", "brasil",
             "--chart-cell", "brasil:1501", "--raster-scaling", mode, "--prepare-only", expect="Ready with 1 raster chart(s)")
+
+    # The fixture's western cutline crosses a fractional pixel in this view.
+    # Compare captures from the same driver instead of storing golden images.
+    def kap_snapshot(mode=None):
+        path = work / f"kap-{mode or 'default'}.png"
+        scaling = ["--raster-scaling", mode] if mode else []
+        cli(f"render Brazil with {mode or 'default'} scaling", *cache, *offline, "--chart-provider", "brasil",
+            "--chart-cell", "brasil:1501", "--view=178.987,-0.04,179.12,0.04", "--no-relief", "--prefetch-nm", "0",
+            "--size", "320x200", "--msaa", "1", "--frames", "2", "--snapshot", path, *scaling,
+            expect="Presented 2 frame(s)", headless=False)
+        png(path)
+        return path.read_bytes()
+
+    default_kap = kap_snapshot()
+    if default_kap != kap_snapshot("xbrz") or default_kap == kap_snapshot("original"):
+        raise AssertionError("KAP rendering must default to xBRZ and support an unfiltered override")
+
     cli("Brazil snapshot requires network", *offline, "--download-brazil-raster-snapshot",
         status=1, expect="requires online access")
     brazil_download = cli("Brazil snapshot reports download failure", *cache, "--download-brazil-raster-snapshot",
