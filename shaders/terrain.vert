@@ -101,7 +101,8 @@ float projectedSample(sampler2D tile, ivec2 grid, float fallback, float scale) {
     return projectedHeight(elevationValue == -32768.0 ? fallback : elevationValue, scale);
 }
 
-vec3 normalAt(sampler2D tile, ivec2 grid, float z, float step, float northing) {
+vec3 normalAt(sampler2D tile, ivec2 grid, SurfaceSample center, float step, float northing) {
+    float z = center.elevation;
     // Differentiate actual displaced samples, including different land and
     // seabed stretches, local scale and the nonlinear height limit.
     float scale = mercatorScale(northing);
@@ -111,7 +112,15 @@ vec3 normalAt(sampler2D tile, ivec2 grid, float z, float step, float northing) {
     float south = projectedSample(tile, grid + ivec2(0, 1), z, mercatorScale(northing - step));
     // Keep z == 1 until fragment normalization. Gradients then interpolate
     // linearly when a source or parent surface contributes to the height.
-    return vec3(vec2(west - east, south - north) / (2.0 * step), 1.0);
+    // A steep drop behind a crest must not light the opposite face when
+    // more detail arrives. Limit the centered difference independently on
+    // each axis to twice the smaller one-sided slope, zero at extrema.
+    vec2 a = vec2(west, south) - center.projected;
+    vec2 b = center.projected - vec2(east, north);
+    vec2 mean = 0.5 * (a + b);
+    vec2 bound = min(abs(a), abs(b));
+    vec2 slope = (sign(a) + sign(b)) * min(0.5 * abs(mean), bound);
+    return vec3(slope / step, 1.0);
 }
 
 vec3 normalDuringMorph(vec3 fine, vec3 coarse, vec2 offset, ivec2 odd, float morph,
@@ -183,11 +192,11 @@ struct SurfaceKnot {
 SurfaceKnot terrainKnot(sampler2D source, sampler2D previous, ivec2 grid, float step,
                         float northing, float replacement, bool computeNormal) {
     SurfaceSample current = surfaceAt(source, grid, northing);
-    vec3 currentNormal = computeNormal ? normalAt(source, grid, current.elevation, step, northing) : vec3(0);
+    vec3 currentNormal = computeNormal ? normalAt(source, grid, current, step, northing) : vec3(0);
     if (replacement < 1.0) {
         SurfaceSample earlier = surfaceAt(previous, grid, northing);
         if (computeNormal) {
-            vec3 earlierNormal = normalAt(previous, grid, earlier.elevation, step, northing);
+            vec3 earlierNormal = normalAt(previous, grid, earlier, step, northing);
             currentNormal = mix(earlierNormal, currentNormal, replacement);
         }
         current = blendSurface(earlier, current, replacement);

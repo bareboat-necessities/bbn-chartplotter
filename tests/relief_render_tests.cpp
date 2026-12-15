@@ -2453,6 +2453,70 @@ void testGpuHeightTiles(SDL_Window* window) {
            "Explicit drying and land material must take precedence over the sign of height");
 }
 
+void testLakeBedLighting(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    // Synthetic lake bed at Lake Geneva's latitude. The chart can mark
+    // water both above and below the height grid's zero datum.
+    const TerrainTileId id{10, 530, 362};
+    const auto start = terrainTileSample(id, 16, 16);
+    const auto step = terrainTileSample(id, 17, 16).x - start.x;
+    View view{start, step / 64, 0, 65};
+    view.relief.mode = ReliefPresentation::nautical3d;
+    view.relief.lightElevation = 20;
+    const Point size{width, height};
+    for (const bool aboveDatum : {true, false}) {
+        const int base = aboveDatum ? 200 : -70;
+        const int rise = aboveDatum ? 80 : 20;
+        std::vector<std::shared_ptr<const HeightTile>> tiles;
+        for (auto parent = id; parent.zoom > 0;) {
+            parent = {parent.zoom - 1, parent.x / 2, parent.y / 2};
+            auto tile = uniformHeightTile(base, TerrainSurface::water);
+            tile->id = parent;
+            tiles.push_back(tile);
+        }
+        // Knots 16 and 17 bound the same west-facing slope in both
+        // observations. Only the far side of the ridge becomes deeper.
+        for (const bool refined : {false, true}) {
+            auto bed = uniformHeightTile(base, TerrainSurface::water);
+            bed->id = id;
+            for (int y = -HeightTile::halo; y <= HeightTile::intervals + HeightTile::halo; ++y) {
+                for (int x = -HeightTile::halo; x <= HeightTile::intervals + HeightTile::halo; ++x) {
+                    const int delta = refined && x > 17 ? -2 : std::clamp(x - 16, -1, 2);
+                    bed->elevations[HeightTile::sampleIndex(x, y)] = base + rise * delta;
+                }
+            }
+            tiles.push_back(bed);
+            renderer.setTerrainTiles(tiles);
+            tiles.pop_back();
+            for (const double pixels : {72., 90.}) {
+                view.metersPerPixel = step / pixels;
+                view.relief.lightAzimuth = 270;
+                const auto west = settledTerrain(renderer, view);
+                view.relief.lightAzimuth = 90;
+                const auto east = settledTerrain(renderer, view);
+                expect(renderer.presentedTerrainTile(id, bed.get()), "Lake bed detail was not resident");
+                const ChartCoordinates camera(view, size, size);
+                const auto index = [&](double fraction, int elevation) {
+                    const auto screen = camera.screenAtRelief({start.x + fraction * step, start.y}, elevation);
+                    expect(screen.x >= 0 && screen.x < width && screen.y >= 0 && screen.y < height,
+                           "Lake bed sample left the viewport");
+                    return (static_cast<std::size_t>(screen.y) * west.width + static_cast<std::size_t>(screen.x)) * 4;
+                };
+                for (int quarter : {3, 2, 1}) {
+                    const auto i = index(quarter * 0.25, base + quarter * rise / 4);
+                    expect(west.rgba[i + 2] > west.rgba[i], "Lake bed fixture did not render as water");
+                    expect(west.rgba[i + 2] > east.rgba[i + 2] + 3,
+                           "Refinement reversed the light on an unchanged underwater slope");
+                }
+                const auto flat = index(-1.25, base - rise);
+                expect(std::abs(west.rgba[flat + 2] - east.rgba[flat + 2]) <= 2,
+                       "A neighboring slope cast false directional shading on flat lake water");
+            }
+        }
+    }
+}
+
 void testCompressedTerrainNormals(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -3157,6 +3221,7 @@ int main(int argc, char** argv) {
             SDL_CreateWindow("Relief rendering test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                              width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
         if (!window) throw std::runtime_error(SDL_GetError());
+        testLakeBedLighting(window.get());
         testGpuHeightTiles(window.get());
         testCompressedTerrainNormals(window.get());
         testTerrainDistanceMorph(window.get());
