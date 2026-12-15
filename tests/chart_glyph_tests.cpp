@@ -28,6 +28,16 @@ int main() {
     require(chart1_label_codes("X\t½°∞🚤") == U"X ½°∞?", "units, spaces and unsupported scalar");
     require(chart1_label_codes("Ł\xffZ") == U"Ł?Z", "invalid byte damaged adjacent letters");
     require(chart1_label_codes(std::string_view("Łódź", 4)) == U"Łó", "bounded UTF-8 input");
+    // The Strait's OSM name is one mixed-direction label. Verify the actual
+    // visual sequence including final, initial and medial joining forms.
+    const auto strait = chart1_label_codes("Estrecho de Gibraltar / Détroit de Gibraltar / مضيق جبل طارق");
+    require(strait == U"Estrecho de Gibraltar / Détroit de Gibraltar / "
+                      U"\ufed5\ufead\ufe8e\ufec3 \ufede\ufe92\ufe9f \ufed6\ufef4\ufec0\ufee3",
+            "Gibraltar label lost Arabic joining or reordered its Latin names");
+    require(chart1_label_codes("لا") == U"\ufefb", "Lam-alef ligature left a placeholder");
+    require(chart1_label_codes("مضيق 12 (A)") == U"(A) 12 \ufed6\ufef4\ufec0\ufee3",
+            "Right-to-left label reversed numbers or parentheses");
+    require(chart1_label_codes("برج ١٢") == U"١٢ \ufe9d\ufeae\ufe91", "Arabic-Indic digits out of order");
 
     const auto glyphs = make_chart1_glyphs(8, 0, 0xff00ff);
     require(glyphs.size() == chart1_glyph_count, "glyph count mismatch");
@@ -37,7 +47,7 @@ int main() {
         require(chart1_glyph_supported(glyph.code), "lookup and rasterization disagree");
         require(unique.emplace(glyph.code, glyph.magenta).second, "overlapping ranges");
         bytes += glyph.rgba.size();
-        if (glyph.code == U' ' || label.find(glyph.code) == label.npos) continue;
+        if (glyph.code == U' ' || (label.find(glyph.code) == label.npos && strait.find(glyph.code) == strait.npos)) continue;
         bool ink = false;
         for (std::size_t i = 3; i < glyph.rgba.size(); i += 4) ink |= glyph.rgba[i] != 0;
         require(ink && glyph.advance > 0, "invisible chart letter");

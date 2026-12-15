@@ -195,6 +195,7 @@ struct Raster {
     float anchor_y;
     Bytes pixels;
     float advance{};
+    int margin{gutter};
 };
 
 void extend_transparent_colors(Raster& raster) {
@@ -369,7 +370,7 @@ PortrayalAtlas pack_atlas(std::span<const std::uint8_t> archive, ChartPalette pa
                                          colors.color("CHBLK"), colors.color("CHMGD"))) {
         Raster raster{chart1_glyph_name(glyph.code, glyph.magenta), glyph.width, glyph.height,
                       glyph.baseline_x * screen_size, glyph.baseline_y * screen_size,
-                      std::move(glyph.rgba), glyph.advance * screen_size};
+                      std::move(glyph.rgba), glyph.advance * screen_size, 0};
         extend_transparent_colors(raster);
         rasters.push_back(std::move(raster));
     }
@@ -377,28 +378,35 @@ PortrayalAtlas pack_atlas(std::span<const std::uint8_t> archive, ChartPalette pa
         throw std::runtime_error("Incomplete Chart 1 label glyph set");
     }
     std::ranges::sort(rasters, [](const Raster& a, const Raster& b) {
-        if (a.height != b.height) {
-            return a.height > b.height;
+        const int ah = a.height + 2 * a.margin, bh = b.height + 2 * b.margin;
+        if (ah != bh) {
+            return ah > bh;
         }
         return a.name < b.name;
     });
 
     struct Position { int x; int y; };
     std::vector<Position> locations;
-    int x = gutter;
-    int y = gutter;
-    int shelf = 0;
+    // Glyph bitmaps already include two transparent pixels on each
+    // edge. Keep the extra gutter for SVGs and reuse free shelf ends.
+    struct Shelf { int y, height, used; };
+    std::vector<Shelf> shelves;
+    int atlas_height = 0;
     for (const auto& raster : rasters) {
-        if (x + raster.width + gutter > atlas_width) {
-            x = gutter;
-            y += shelf + 2 * gutter;
-            shelf = 0;
+        const auto width = raster.width + 2 * raster.margin;
+        const auto height = raster.height + 2 * raster.margin;
+        if (width > atlas_width) throw std::runtime_error("Symbol exceeds GPU atlas width");
+        auto row = std::ranges::find_if(shelves, [&](const Shelf& shelf) {
+            return height <= shelf.height && shelf.used + width <= atlas_width;
+        });
+        if (row == shelves.end()) {
+            shelves.push_back({atlas_height, height, 0});
+            row = shelves.end() - 1;
+            atlas_height += height;
         }
-        locations.push_back({x, y});
-        x += raster.width + 2 * gutter;
-        shelf = std::max(shelf, raster.height);
+        locations.push_back({row->used + raster.margin, row->y + raster.margin});
+        row->used += width;
     }
-    const auto atlas_height = y + shelf + gutter;
     if (atlas_height > atlas_height_limit) {
         throw std::runtime_error("IHO S-101 symbols exceed the GPU atlas dimensions");
     }

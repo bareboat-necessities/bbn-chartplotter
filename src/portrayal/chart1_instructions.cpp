@@ -5,6 +5,7 @@
 #include "portrayal/chart1_instructions.hpp"
 
 #include <cairo.h>
+#include <fribidi.h>
 #include <glib.h>
 
 #include <algorithm>
@@ -185,6 +186,7 @@ std::u32string chart1_label_codes(std::string_view text) {
     }
     std::u32string result;
     result.reserve(text.size());
+    bool bidi = false;
     const char* const end = text.data() + text.size();
     for (auto cursor = text.data(); cursor < end;) {
         const auto code = g_utf8_get_char_validated(cursor, end - cursor);
@@ -194,8 +196,33 @@ std::u32string chart1_label_codes(std::string_view text) {
             continue;
         }
         cursor = g_utf8_next_char(cursor);
-        result.push_back(g_unichar_isspace(code) ? U' ' : chart1_glyph_supported(code) ? code : U'?');
+        if (!bidi && code >= 0x0590) {
+            const auto type = fribidi_get_bidi_type(code);
+            bidi = FRIBIDI_IS_RTL(type) || FRIBIDI_IS_EXPLICIT_OR_BN(type) ||
+                   FRIBIDI_IS_ISOLATE(type) || code == 0x200e;
+        }
+        result.push_back(g_unichar_isspace(code) ? U' ' : code);
     }
+    if (bidi) {
+        // A chart label is one line. Resolve the entire mixed-language
+        // line before atlas lookup so joining forms, digits and separators
+        // follow their surrounding text. Inspection retains logical UTF-8.
+        if (!std::in_range<FriBidiStrIndex>(result.size())) throw std::length_error("Chart label too long");
+        const auto length = static_cast<FriBidiStrIndex>(result.size());
+        const std::vector<FriBidiChar> logical(result.begin(), result.end());
+        std::vector<FriBidiChar> visual(logical.size());
+        FriBidiParType direction = FRIBIDI_PAR_ON;
+        if (!fribidi_log2vis(logical.data(), length, &direction, visual.data(), nullptr, nullptr, nullptr))
+            throw std::runtime_error("Cannot shape chart label");
+        const auto count = fribidi_remove_bidi_marks(visual.data(), length, nullptr, nullptr, nullptr);
+        if (count < 0) throw std::runtime_error("Cannot resolve chart label direction");
+        result.assign(visual.begin(), visual.begin() + count);
+        std::erase_if(result, [](char32_t code) {
+            return code == 0x061c || FRIBIDI_IS_ISOLATE(fribidi_get_bidi_type(code));
+        });
+    }
+    for (auto& code : result)
+        if (!chart1_glyph_supported(code)) code = U'?';
     return result;
 }
 
