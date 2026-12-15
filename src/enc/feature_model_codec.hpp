@@ -128,7 +128,7 @@ public:
         charge(bytes.size());
         return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
     }
-    std::string_view name();
+    FeatureName name();
     std::string string() { return std::string(text()); }
     Bytes bytes() {
         const auto value = take(count());

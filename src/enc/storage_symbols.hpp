@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
 #pragma once
 
+#include "core/shared_name.hpp"
+
 #include <cstdint>
 #include <string_view>
 
@@ -12,5 +14,6 @@ using Symbol = std::uint16_t;
 inline constexpr Symbol firstExtension = 1024;
 Symbol symbol(std::string_view name);
 std::string_view spelling(Symbol id);
+SharedName sharedName(Symbol id);
 
 } // namespace chart::storage

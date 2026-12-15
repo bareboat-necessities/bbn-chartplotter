@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
 #include "enc/storage_symbols.hpp"
+#include "enc/feature_model.hpp"
 
 #include <array>
 #include <stdexcept>
@@ -40,6 +41,11 @@ struct Index {
     }
 };
 constexpr Index index;
+
+void checkId(Symbol id) {
+    // A zero-length spelling is valid, an unassigned slot has no data.
+    if (id >= index.byId.size() || !index.byId[id].data()) throw std::runtime_error("Invalid chart vocabulary ID");
+}
 } // namespace
 
 Symbol symbol(std::string_view name) {
@@ -52,7 +58,20 @@ Symbol symbol(std::string_view name) {
 }
 
 std::string_view spelling(Symbol id) {
-    if (id >= index.byId.size() || !index.byId[id].data()) throw std::runtime_error("Invalid chart vocabulary ID");
+    checkId(id);
     return index.byId[id];
+}
+
+SharedName sharedName(Symbol id) {
+    checkId(id);
+    // Resolve the fixed vocabulary once. Reuse the crosswalk's entries and
+    // never retain arbitrary names from a dataset in this process-wide table.
+    static const auto fixed = [] {
+        FeatureVocabulary vocabulary;
+        std::array<SharedName, firstExtension> table;
+        for (const auto& entry : symbols) table[entry.id] = entry.name;
+        return table;
+    }();
+    return fixed[id];
 }
 } // namespace chart::storage

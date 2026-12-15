@@ -118,33 +118,41 @@ public:
     ReadStatements() = default;
     ReadStatements(const ReadStatements&) = delete;
     ~ReadStatements() {
-        for (auto* item : entries_) sqlite3_finalize(item);
+        while (count_) sqlite3_finalize(entries_[--count_].statement);
     }
     sqlite3_stmt* take(std::string_view sql) {
-        for (auto& item : entries_) {
-            if (item && sql == sqlite3_sql(item)) {
-                used_ -= memory(item);
-                return std::exchange(item, nullptr);
-            }
+        for (std::size_t i = 0; i < count_; ++i) {
+            if (sql == sqlite3_sql(entries_[i].statement)) return remove(i);
         }
         return nullptr;
     }
     void release(sqlite3_stmt* item) {
-        const auto slot = std::ranges::find(entries_, nullptr);
-        if (slot == entries_.end() || sqlite3_reset(item) != SQLITE_OK ||
-            sqlite3_clear_bindings(item) != SQLITE_OK || memory(item) > limit - used_) {
+        if (sqlite3_reset(item) != SQLITE_OK || sqlite3_clear_bindings(item) != SQLITE_OK) {
             sqlite3_finalize(item);
             return;
         }
-        *slot = item;
-        used_ += memory(item);
+        const auto bytes = static_cast<std::size_t>(sqlite3_stmt_status(item, SQLITE_STMTSTATUS_MEMUSED, 0));
+        if (bytes > limit) {
+            sqlite3_finalize(item);
+            return;
+        }
+        // A switch from inspection to search can fill the pool. Keep the
+        // most recently used queries, never any bindings or open snapshots.
+        while (count_ == entries_.size() || bytes > limit - used_) sqlite3_finalize(remove(0));
+        entries_[count_++] = {item, bytes};
+        used_ += bytes;
     }
 private:
-    static std::size_t memory(sqlite3_stmt* item) {
-        return static_cast<std::size_t>(sqlite3_stmt_status(item, SQLITE_STMTSTATUS_MEMUSED, 0));
+    sqlite3_stmt* remove(std::size_t index) {
+        const auto item = entries_[index];
+        used_ -= item.bytes;
+        std::move(entries_.begin() + index + 1, entries_.begin() + count_, entries_.begin() + index);
+        --count_;
+        return item.statement;
     }
-    std::array<sqlite3_stmt*, 10> entries_{};
-    std::size_t used_{};
+    struct Entry { sqlite3_stmt* statement; std::size_t bytes; };
+    std::array<Entry, 10> entries_{};
+    std::size_t count_{}, used_{};
 };
 
 class Statement {
@@ -196,15 +204,23 @@ public:
         reader.finish();
         return result;
     }
-    std::string_view symbolView(int index) const {
-        if (sqlite3_column_type(statement_, index) != SQLITE_INTEGER) {
-            const auto* value = reinterpret_cast<const char*>(sqlite3_column_text(statement_, index));
-            if (!value) invalidModel();
-            return {value, static_cast<std::size_t>(sqlite3_column_bytes(statement_, index))};
-        }
+    std::string_view literal(int index) const {
+        const auto* value = reinterpret_cast<const char*>(sqlite3_column_text(statement_, index));
+        if (!value) invalidModel();
+        return {value, static_cast<std::size_t>(sqlite3_column_bytes(statement_, index))};
+    }
+    storage::Symbol symbolId(int index) const {
         const auto id = integer(index);
         if (id <= 0 || id >= storage::firstExtension) invalidModel();
-        return storage::spelling(static_cast<storage::Symbol>(id));
+        return static_cast<storage::Symbol>(id);
+    }
+    std::string_view symbolView(int index) const {
+        return sqlite3_column_type(statement_, index) == SQLITE_INTEGER
+            ? storage::spelling(symbolId(index)) : literal(index);
+    }
+    FeatureName name(int index) const {
+        return sqlite3_column_type(statement_, index) == SQLITE_INTEGER
+            ? storage::sharedName(symbolId(index)) : FeatureName(literal(index));
     }
     std::string symbol(int index) const {
         return std::string(symbolView(index));
@@ -821,8 +837,8 @@ ChartFeature readRecord(const Statement& row, View extensions, bool attributes =
     ChartFeature record;
     record.kind = recordKind(row.integer(1));
     record.sourceId = row.identifier(2);
-    record.sourceType = row.symbolView(3);
-    record.type = row.symbolView(4);
+    record.sourceType = row.name(3);
+    record.type = row.name(4);
     record.conversion = row.symbolView(5);
     if (attributes) decodeFields(record, row.bytes(6), extensions, row.integer(14));
     record.geometry = row.blob(7);
@@ -833,7 +849,7 @@ ChartFeature readRecord(const Statement& row, View extensions, bool attributes =
 }
 
 FeatureLink readLink(const Statement& row) {
-    return {recordKind(row.integer(2)), row.symbolView(3), row.identifier(4), row.symbolView(5), row.symbolView(6)};
+    return {recordKind(row.integer(2)), row.name(3), row.identifier(4), row.name(5), row.name(6)};
 }
 
 constexpr std::string_view linksSelect = R"sql(
@@ -896,6 +912,7 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
         bind(*links);
     }
     bool hasLink = links && links->row();
+    const auto extensions = snapshot.extensions();
     sqlite3_int64 previousOrdinal = -1;
     std::size_t visited = 0;
     while (records.row()) {
@@ -904,7 +921,7 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
         if (visited >= expected || recordOrdinal <= previousOrdinal ||
             static_cast<std::uint64_t>(recordOrdinal) >= count ||
             (filter.empty() && recordOrdinal != static_cast<sqlite3_int64>(visited))) invalidModel();
-        auto record = readRecord(records, snapshot.extensions());
+        auto record = readRecord(records, extensions);
         while (hasLink && links->integer(0) == recordOrdinal) {
             checkReplayStop();
             if (links->integer(1) != static_cast<sqlite3_int64>(record.links.size())) invalidModel();
@@ -1485,7 +1502,8 @@ std::vector<FeatureSearchResult> FeatureStore::search(const FeatureSearch& query
     const auto active = impl_->beginVisibleRead();
     const auto order = query.text.empty() ? " ORDER BY d.cell, f.source_id, f.id" :
                                           " ORDER BY rank, d.cell, f.source_id, f.id";
-    const Statement rows(impl_->database.get(), "SELECT " + std::string(summaries) + matching(query) + order + " LIMIT ?7");
+    const Statement rows(impl_->database.get(), "SELECT " + std::string(summaries) + matching(query) + order + " LIMIT ?7",
+                         &impl_->statements);
     bindQuery(rows, query);
     rows.bind(7, static_cast<sqlite3_int64>(std::min<std::size_t>(query.limit, std::numeric_limits<sqlite3_int64>::max())));
     std::vector<FeatureSearchResult> result;

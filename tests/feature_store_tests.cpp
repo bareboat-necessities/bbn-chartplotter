@@ -331,14 +331,32 @@ void testCompactCodec() {
     using namespace chart;
     using namespace chart::feature_model_codec;
     const auto check = [](std::string_view text) {
-        require(storage::spelling(storage::symbol(text)) == text, "compiled crosswalk missing from storage vocabulary");
+        const auto id = storage::symbol(text);
+        require(storage::spelling(id) == text && storage::sharedName(id) == text,
+                "compiled crosswalk missing from storage vocabulary");
     };
+    check("");
+    check("osea:LandArea");
+    for (storage::Symbol id : {0, 1023, 1024}) {
+        bool rejected = false;
+        try { (void)storage::sharedName(id); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "unassigned or non-vocabulary name ID accepted");
+    }
     for (auto [a, b] : s57::feature_codes) { check(a); check(b); }
     for (auto [a, b] : s57::geometry_codes) { check(a); check(b); }
     for (auto item : s57::attributes) { check(item.source); check(item.target); }
     for (auto description : Conversion::descriptions) check(description);
     require(storage::symbol("RCID") == 1 && storage::symbol("Point3D") == 117,
             "stable storage IDs changed");
+    ModelWriter names;
+    names.name("osea:LandArea");
+    const auto readName = [&] {
+        FeatureVocabulary vocabulary;
+        return ModelReader(names.data()).name();
+    };
+    const auto first = readName(), second = readName();
+    require(&first.text() == &second.text(), "fixed names were allocated again in a second replay scope");
 
     ChartFeature model;
     constexpr auto nanBits = UINT64_C(0x7ff8000000002345);
@@ -469,6 +487,14 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
     for (const auto* term : {"Port de", "ميناء", "上海", "東京", "부산", "quartzite"}) {
         require(store.search({term, {}, {}}).size() == 3, "phrase, Unicode or extension lookup changed");
     }
+    require(store.search({"Port de", {}, {}, 1}).size() == 1 &&
+            store.search({"Palma", {}, {}, 3}).empty() &&
+            store.search({"quartzite", {}, {}, 0}).empty() &&
+            store.search({"東京", {}, {}, 3}).size() == 3,
+            "a repeated search retained a previous phrase or limit");
+    require(store.search({"quartzite", {}, FeatureQueryExtent{4, 40, 5, 41}}).empty() &&
+            store.search({"quartzite", {}, FeatureQueryExtent{3.14, 40.14, 3.16, 40.16}}).size() == 1,
+            "a repeated search retained a previous extent");
     require(store.search({{}, "Coastline", {}}).size() == 1 &&
             storedCoast->sourceAttributes.find("quartzite") != std::string::npos,
             "shared coastline not available for inspection");
@@ -684,6 +710,20 @@ void run(const std::filesystem::path& path) {
     require(store.search({"\" OR (", {}, {}}).empty(), "search interpreted SQL or FTS syntax");
     require(store.search({{}, {}, FeatureQueryExtent{179.95, -0.01, -179.95, 0.01}}).size() == 3,
             "antimeridian extent query missed an indexed feature");
+    // Cycle through more query shapes than the connection can retain.
+    const std::optional<FeatureQueryExtent> extents[]{
+        {}, FeatureQueryExtent{-180, -1, 180, 1}, FeatureQueryExtent{179.95, -0.01, -179.95, 0.01}};
+    for (const auto limit : {1u, 4u}) {
+        for (const auto& extent : extents) {
+            for (std::string text : {"", "anchorage"}) {
+                for (const auto* type : {"", "ACHARE"}) {
+                    const auto expected = extent || !text.empty() ? 3u : 4u;
+                    require(store.search({text, type, extent, limit}).size() == std::min(expected, limit),
+                            "search results changed after statement eviction");
+                }
+            }
+        }
+    }
     const auto subset = store.subset({"archive", "test.000", "before"}, {179.95, -0.01, -179.95, 0.01});
     require(subset && subset->features.size() == 2 && subset->features[0].sourceId == "1" &&
             subset->features[1].sourceId == "2", "exact subset did not reject an overlapping but disjoint envelope");

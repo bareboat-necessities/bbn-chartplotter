@@ -18,16 +18,16 @@ storage::Symbol Extensions::intern(std::string_view name) {
     return it->second;
 }
 
-std::string_view ModelReader::name() {
+FeatureName ModelReader::name() {
     const auto id = count();
     if (!id) return text();
-    if (id < storage::firstExtension) return storage::spelling(static_cast<storage::Symbol>(id));
+    if (id < storage::firstExtension) return storage::sharedName(static_cast<storage::Symbol>(id));
     const auto offset = id - storage::firstExtension;
     if (offset >= extensions_.size()) invalidModel();
     const auto n = extensions_[offset];
     if (!n || n > extensions_.size() - offset - 1) invalidModel();
     charge(n);
-    return {reinterpret_cast<const char*>(extensions_.data() + offset + 1), n};
+    return std::string_view(reinterpret_cast<const char*>(extensions_.data() + offset + 1), n);
 }
 
 namespace {
@@ -129,7 +129,7 @@ void ModelWriter::attribute(const AttributeValue& field) {
 
 std::vector<FeatureAttribute> ModelReader::attributes(std::span<FeatureAttribute> sources) {
     return list([&] {
-        FeatureName code(name());
+        auto code = name();
         const auto tag = static_cast<AttributeTag>(byte());
         if (tag != AttributeTag::source) return FeatureAttribute{std::move(code), attribute(tag)};
         const auto index = count();
