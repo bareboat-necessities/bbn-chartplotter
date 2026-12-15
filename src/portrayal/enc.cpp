@@ -1211,7 +1211,7 @@ public:
             // without drawing a fictitious area or a missing-symbol mark.
             const bool lockPoint = primitive == 1 && acronym == "LOKBSN";
             const bool labelOnly = acronym == "IslandGroup" ||
-                (acronym == "LAKARE" && primitive < 3) ||
+                (acronym == "LAKARE" && primitive < 3 && object.sourceType != "osea:boundary") ||
                 (acronym == "SEAARE" && primitive == 2) ||
                 (primitive == 1 && (acronym == "RIVERS" || acronym == "CANALS" || acronym == "Tideway" ||
                                     acronym == "DOCARE" || acronym == "RUNWAY" ||

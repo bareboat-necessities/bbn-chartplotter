@@ -221,6 +221,12 @@ void run(const fs::path& cache) {
     const auto saved = providerPackagePath(cache, cell);
     fs::create_directories(saved.parent_path());
     fs::copy_file(path, saved);
+    const auto cachedIndex = providerCataloguePath(cache, cell.provider);
+    fs::copy_file(index, cachedIndex);
+    const auto recovered = cache / "restored.osea";
+    recoverOseaTile(cache, cell.cell, cell.packageVersion, recovered, {});
+    validateOseaTile(recovered, cell.packageVersion, {});
+    rejects([&] { recoverOseaTile(cache, cell.cell, previous.packageVersion, recovered, {}); });
     require(oseaReadAhead(neighbours, cache, view, 200, {}).size() == 4, "Unbounded or missing read-ahead");
     for (auto radius : {0, 1}) {
         require(oseaReadAhead(neighbours, cache, view, radius, {}).empty(), "Ignored prefetch radius");
@@ -234,6 +240,10 @@ void run(const fs::path& cache) {
     std::ofstream(path, std::ios::binary) << pack.substr(0, pack.size() - 1) << char(pack.back() ^ 1);
     rejects([&] { validateOseaPack(path, cell, {}); });
     rejects([&] { extractOseaTile(path, cell, output, {}); });
+    fs::copy_file(path, saved, fs::copy_options::overwrite_existing);
+    rejects([&] { recoverOseaTile(cache, cell.cell, cell.packageVersion, recovered, {}); });
+    fs::remove(saved);
+    rejects([&] { recoverOseaTile(cache, cell.cell, cell.packageVersion, recovered, {}); });
     catalog["assets"][name]["url"] = "https://example.org/" + name;
     std::ofstream(index) << catalog;
     rejects([&] { readOseaCatalogue(index, {}); });

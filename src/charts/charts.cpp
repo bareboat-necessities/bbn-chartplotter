@@ -1656,14 +1656,25 @@ std::optional<Chart> loadPublished(const ChartCompiler& compiler, const Inventor
         manifest.mesh.stem() != fingerprintSources({}, stop, oseaNormalization)) {
         // Re-index the pinned tile even if its pack has already been evicted.
         // The old generation stays active until its replacement is verified.
-        validateOseaTile(manifest.source, revision.providerFingerprint, stop);
-        const auto key = fingerprintSources({manifest.source}, stop, oseaNormalization);
+        auto source = manifest.source;
+        std::optional<TemporaryDirectory> recovery;
+        try {
+            validateOseaTile(source, revision.providerFingerprint, stop);
+        } catch (const std::runtime_error&) {
+            if (stop.stop_requested()) throw;
+            // Never modify the active generation. A checked, fresh slice
+            // can seed its replacement even for an unchanged pack version.
+            recovery.emplace(compiler.cacheDirectory());
+            source = recovery->path() / manifest.source.filename();
+            recoverOseaTile(compiler.cacheDirectory(), revision.cell.cell, revision.providerFingerprint, source, stop);
+        }
+        const auto key = fingerprintSources({source}, stop, oseaNormalization);
         ProviderCell cell;
         cell.provider = revision.cell.provider;
         cell.cell = revision.cell.cell;
         cell.producer = revision.producer;
         cell.packageVersion = revision.providerFingerprint;
-        return prepareGeneration(compiler, cell.provider, revision.identity, revision.cell.source, manifest.source,
+        return prepareGeneration(compiler, cell.provider, revision.identity, revision.cell.source, source,
                                  {}, {}, key, revision, stop, request, warmOnly, false, &cell);
     }
     return prepareGeneration(compiler, revision.cell.provider, revision.identity, revision.cell.source,
