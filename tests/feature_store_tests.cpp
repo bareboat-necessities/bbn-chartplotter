@@ -420,6 +420,22 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
     store.replace(version.source, version.member, version.fingerprint, cell);
     const auto saved = store.dataset(version).value();
     requireSameDataset(cell, saved);
+    {
+        sqlite3* raw{};
+        require(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK, "storage fixture");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        sqlite3_stmt* statement{};
+        require(sqlite3_prepare_v2(raw, R"sql(
+            SELECT count(owner), count(*) FILTER (WHERE ordinal=1 AND payload IS NULL),
+                   count(*) FILTER (WHERE source_id IN (2,50,197521) AND typeof(source_id)='integer'),
+                   count(*) FILTER (WHERE source_id='Edge:0003' AND typeof(source_id)='text')
+            FROM dataset_record
+        )sql", -1, &statement, nullptr) == SQLITE_OK, "prepare physical record checks");
+        const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(statement, sqlite3_finalize);
+        require(sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int(statement, 0) == 1 &&
+                sqlite3_column_int(statement, 1) == 1 && sqlite3_column_int(statement, 2) == 3 &&
+                sqlite3_column_int(statement, 3) == 1, "boundary ownership or persistent primitive IDs changed");
+    }
     require(std::signbit(saved.features[0].bounds->minX) && std::signbit(saved.features[0].scaleMaximum),
             "SQL discarded signed zero");
     const auto resolved = store.resolveLinks(version, 0).value();

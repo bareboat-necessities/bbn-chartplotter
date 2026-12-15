@@ -80,9 +80,21 @@ using feature_model_codec::View;
 
 // Pack only canonical decimal primitive IDs. The prefix is part of the ID,
 // independent of an optional or conflicting target layer.
-constexpr std::array<std::string_view, 10> primitives{
-    "IsolatedNode:", "ConnectedNode:", "Edge:", "Face:", "Point:", "Point3D:",
-    "MultiPoint:", "MultiPoint3D:", "Curve:", "Surface:"};
+constexpr auto primitives = [] {
+    // The low nibble is a wire ID, independent of declaration order.
+    std::array<std::string_view, 10> names{};
+    names[0] = "IsolatedNode:";
+    names[1] = "ConnectedNode:";
+    names[2] = "Edge:";
+    names[3] = "Face:";
+    names[4] = "Point:";
+    names[5] = "Point3D:";
+    names[6] = "MultiPoint:";
+    names[7] = "MultiPoint3D:";
+    names[8] = "Curve:";
+    names[9] = "Surface:";
+    return names;
+}();
 
 std::optional<sqlite3_int64> primitiveId(std::string_view text) {
     for (std::size_t i = 0; i < primitives.size(); ++i) {
