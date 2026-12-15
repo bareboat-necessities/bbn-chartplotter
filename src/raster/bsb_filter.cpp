@@ -72,7 +72,10 @@ struct Patch {
     int x{}, y{}, width{}, height{};
     std::vector<std::uint8_t> indices;
 
+    std::vector<Pixel> enlarged;
+
     Pixel at(int u, int v) const {
+        if (!enlarged.empty()) return enlarged[(v - y) * width + u - x];
         return palette[indices[(v - y) * width + u - x]];
     }
 };
@@ -188,6 +191,141 @@ struct Cutline {
     }
 };
 
+// Weber et al., Rapid, Detail-Preserving Image Downscaling (2016).
+// Keep the area estimate (and especially coverage) independent of contrast.
+// Interpolate the exponent table instead of evaluating pow for each tap.
+double ramp(double from, double to, double x) {
+    const auto t = std::clamp((x - from) / (to - from), 0.0, 1.0);
+    return t * t * (3 - 2 * t);
+}
+
+double strength(double footprint) {
+    return ramp(1.1, 1.85, footprint) * (0.30 - 0.15 * ramp(2.9, 5.3, footprint)) *
+           (1.0 - ramp(6, 12, footprint));
+}
+
+struct Contrast {
+    double r, g, b;
+    unsigned index;
+    double fraction;
+
+    double weight(Pixel p) const {
+        static const auto table = [] {
+            std::array<std::array<float, 443>, 31> values;
+            for (unsigned i = 0; i < values.size(); ++i) {
+                for (unsigned j = 0; j < values[i].size(); ++j) {
+                    values[i][j] = std::pow(std::max(1U, j), i * 0.01);
+                }
+            }
+            return values;
+        }();
+        const auto dr = p[0] - r, dg = p[1] - g, db = p[2] - b;
+        const auto d = static_cast<unsigned>(std::sqrt(dr * dr + dg * dg + db * db) + 0.5);
+        return std::lerp(double(table[index][d]), double(table[index + 1][d]), fraction);
+    }
+};
+
+Contrast guide(const Pixel* center, int pitch, double exponent) {
+    Sum sum;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            sum.add(center[y * pitch + x], (x == 0 ? 2 : 1) * (y == 0 ? 2 : 1));
+        }
+    }
+    const auto index = std::min(29U, static_cast<unsigned>(100 * exponent));
+    return {sum.r / sum.mass, sum.g / sum.mass, sum.b / sum.mass, index, exponent * 100 - index};
+}
+
+bool dark(Pixel pixel) {
+    return pixel[0] < 128 && pixel[1] < 128 && pixel[2] < 128;
+}
+
+// Test the 8-connected foreground and 4-connected background around a
+// possible change. Count only components that touch the central point.
+constexpr bool simple(unsigned mask) {
+    const auto components = [](unsigned bits, bool diagonal) {
+        unsigned count = 0;
+        const unsigned adjacent = diagonal ? 0x1ef : 0x0aa;
+        while (bits & adjacent) {
+            unsigned group = (bits & adjacent) & -(bits & adjacent);
+            for (;;) {
+                const auto horizontal = [](unsigned set) {
+                    return ((set & 0x1b6) >> 1) | ((set & 0x0db) << 1);
+                };
+                auto step = group | (group >> 3) | (group << 3);
+                step |= horizontal(diagonal ? step : group);
+                step &= bits;
+                if (step == group) break;
+                group = step;
+            }
+            bits &= ~group;
+            ++count;
+        }
+        return count;
+    };
+    const auto ink = (mask & 15) | ((mask & 240) << 1);
+    return components(ink, true) == 1 && components(0x1ef ^ ink, false) == 1;
+}
+
+constexpr auto simplePoints = [] {
+    std::array<bool, 256> table{};
+    for (unsigned i = 0; i < table.size(); ++i) table[i] = simple(i);
+    return table;
+}();
+static_assert(std::ranges::count(simplePoints, true) == 116);
+
+bool canChange(const Pixel* center, int pitch) {
+    unsigned mask = 0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            if (x || y) mask = mask * 2 + dark(center[y * pitch + x]);
+        }
+    }
+    return simplePoints[mask];
+}
+
+// Reconstruct only supported diagonal corners of a 3x source patch.
+// Keep the center, axial samples, isolated dots and opposing runs intact.
+// Each pass updates non-neighboring sites in a fixed source-grid phase.
+bool enlarge(Patch& patch, ResourceReservation& work, std::stop_token stop) {
+    const auto count = 9 * patch.indices.size();
+    if (count > (1U << 20) || !work.tryGrow(count * sizeof(Pixel))) {
+        throw ResourcePressure("BSB enlargement exceeds available memory");
+    }
+    const int pitch = patch.width * 3;
+    patch.enlarged.resize(count);
+    const auto source = [&](int x, int y) { return patch.palette[patch.indices[y * patch.width + x]]; };
+    for (int y = 0; y < patch.height; ++y) {
+        if (stop.stop_requested()) return false;
+        for (int x = 0; x < patch.width; ++x) {
+            const auto center = source(x, y);
+            for (int i = 0; i < 3; ++i) {
+                std::fill_n(&patch.enlarged[(y * 3 + i) * pitch + x * 3], 3, center);
+            }
+        }
+    }
+    for (int dy : {-1, 1}) for (int dx : {-1, 1}) {
+        for (int y = 1; y + 1 < patch.height; ++y) {
+            if (stop.stop_requested()) return false;
+            for (int x = 1; x + 1 < patch.width; ++x) {
+                const auto center = source(x, y);
+                const auto ink = source(x + dx, y);
+                if (ink == center || ink[3] != 255 || center[3] != 255 || source(x, y + dy) != ink ||
+                    source(x - dx, y) == ink || source(x, y - dy) == ink) continue;
+                auto& corner = patch.enlarged[(y * 3 + 1 + dy) * pitch + x * 3 + 1 + dx];
+                Pixel proposal = center;
+                for (unsigned c = 0; c < 3; ++c) proposal[c] = (center[c] + 3 * ink[c] + 2) / 4;
+                if (dark(proposal) == dark(center) || canChange(&corner, pitch)) corner = proposal;
+            }
+        }
+    }
+    patch.x *= 3;
+    patch.y *= 3;
+    patch.width *= 3;
+    patch.height *= 3;
+    return true;
+}
+
 } // namespace
 
 bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const Point> grid,
@@ -210,7 +348,7 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
         throw ResourcePressure("BSB filter patch exceeds available memory");
     }
 
-    Patch patch{palette, x0, y0, x1 - x0, y1 - y0, std::vector<std::uint8_t>(pixels)};
+    Patch patch{palette, x0, y0, x1 - x0, y1 - y0, std::vector<std::uint8_t>(pixels), {}};
     std::vector<std::uint8_t> scanline(band.GetXSize());
     for (int y = y0; y < y1; ++y) {
         if (stop.stop_requested()) return false;
@@ -228,12 +366,27 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
         const auto i = (y + 1 - first) * stride + (x + 1);
         return Footprint{grid[i], grid[i + 1], grid[i + 1 + stride], grid[i + stride]};
     };
-    (void)scaling;
+    // Compute the contrast guide only on reduction. Its extra row and
+    // column at each edge make it independent of strip and tile boundaries.
+    const auto cellScale = [&](int x, int y) { return std::sqrt(footprint(x, y).area()); };
+    bool magnify = false, detail = false;
     for (int y = int(first); y < int(first + rows); ++y) {
-        if (stop.stop_requested()) return false;
+        for (int x = 0; x < int(output.width); ++x) {
+            const auto scale = cellScale(x, y);
+            magnify |= scale < 0.8;
+            detail |= scaling == RasterScaling::detail && scale > 1.1 && scale < 12;
+        }
+    }
+    const auto count = detail ? (rows + 2) * pitch : 0;
+    if (!work.tryGrow(count * sizeof(Pixel))) throw ResourcePressure("BSB contrast guide exceeds available memory");
+    std::vector<Pixel> averages(count);
+    if (magnify && !enlarge(patch, work, stop)) return false;
+
+    const auto render = [&](int y, bool guideOnly) {
         std::ranges::fill(sums, Sum{});
         mask.visit(cutline, y, output.width, [&](int x, Polygon* part) {
-            const auto cell = footprint(x, y);
+            auto cell = footprint(x, y);
+            const auto area = cell.area();
             if (part) {
                 for (unsigned i = 0; i < part->size; ++i) {
                     auto& p = part->points[i];
@@ -241,14 +394,48 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
                 }
             }
             auto& sum = sums[x + 1];
-            integrate(patch, cell, part, [&](int u, int v, double weight) {
-                sum.add(patch.at(u, v), weight);
-            });
+            if (magnify) {
+                const auto triple = [](Point& p) { p.x *= 3; p.y *= 3; };
+                triple(cell.nw);
+                triple(cell.ne);
+                triple(cell.sw);
+                triple(cell.se);
+                if (part) for (unsigned i = 0; i < part->size; ++i) triple(part->points[i]);
+                const auto blend = part ? 0.0 : 1 - ramp(0.50, 0.80, std::sqrt(area));
+                integrate(patch, cell, part, [&](int u, int v, double weight) {
+                    const auto center = patch.at(u / 3 * 3 + 1, v / 3 * 3 + 1);
+                    sum.add(center, weight * (1 - blend) / 9);
+                    sum.add(patch.at(u, v), weight * blend / 9);
+                });
+            } else if (!guideOnly && detail && !part && x >= 0 && x < int(output.width) &&
+                       averages[(y + 1 - first) * pitch + x + 1][3] == 255 && strength(std::sqrt(area)) > 0) {
+                const auto contrast = guide(&averages[(y + 1 - first) * pitch + x + 1], pitch, strength(std::sqrt(area)));
+                integrate(patch, cell, nullptr, [&](int u, int v, double weight) {
+                    const auto p = patch.at(u, v);
+                    sum.add(p, weight, contrast.weight(p));
+                });
+            } else {
+                integrate(patch, cell, part, [&](int u, int v, double weight) {
+                    sum.add(patch.at(u, v), weight);
+                });
+            }
         });
-        for (int x = 0; x < int(output.width); ++x) {
+        const int border = guideOnly ? 1 : 0;
+        for (int x = -border; x < int(output.width) + border; ++x) {
             const auto color = sums[x + 1].color(footprint(x, y).area());
-            std::ranges::copy(color, output.rgba.data() + (y * output.width + x) * 4);
+            if (guideOnly) averages[(y + 1 - first) * pitch + x + 1] = color;
+            else std::ranges::copy(color, output.rgba.data() + (y * output.width + x) * 4);
         }
+    };
+    if (detail) {
+        for (int y = int(first) - 1; y <= int(first + rows); ++y) {
+            if (stop.stop_requested()) return false;
+            render(y, true);
+        }
+    }
+    for (int y = int(first); y < int(first + rows); ++y) {
+        if (stop.stop_requested()) return false;
+        render(y, false);
     }
     return true;
 }
