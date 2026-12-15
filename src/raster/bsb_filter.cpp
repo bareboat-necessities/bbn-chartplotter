@@ -31,9 +31,9 @@ struct Polygon {
             const auto db = distance(b);
             if ((da < 0) != (db < 0)) {
                 const auto t = da / (da - db);
-                result.points[result.size++] = {std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t)};
+                result.points.at(result.size++) = {std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t)};
             }
-            if (db >= 0) result.points[result.size++] = b;
+            if (db >= 0) result.points.at(result.size++) = b;
             a = b;
             da = db;
         }
@@ -70,7 +70,7 @@ struct Footprint {
 struct Patch {
     const Palette& palette;
     int x{}, y{}, width{}, height{};
-    std::vector<std::uint8_t> indices;
+    std::span<const std::uint8_t> indices;
 
     std::vector<Pixel> enlarged;
 
@@ -380,14 +380,15 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
         throw ResourcePressure("BSB filter patch exceeds available memory");
     }
 
-    Patch patch{palette, x0, y0, x1 - x0, y1 - y0, std::vector<std::uint8_t>(pixels), {}};
+    std::vector<std::uint8_t> indices(pixels);
+    const Patch source{palette, x0, y0, x1 - x0, y1 - y0, indices, {}};
     std::vector<std::uint8_t> scanline(band.GetXSize());
     for (int y = y0; y < y1; ++y) {
         if (stop.stop_requested()) return false;
         if (band.ReadBlock(0, y, scanline.data()) != CE_None) {
             throw std::runtime_error("Cannot decode a BSB panel scanline");
         }
-        std::copy_n(scanline.data() + x0, patch.width, patch.indices.data() + (y - y0) * patch.width);
+        std::copy_n(scanline.data() + x0, source.width, indices.data() + (y - y0) * source.width);
     }
 
     Cutline mask;
@@ -412,7 +413,10 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
     const auto count = detail ? (rows + 2) * pitch : 0;
     if (!work.tryGrow(count * sizeof(Pixel))) throw ResourcePressure("BSB contrast guide exceeds available memory");
     std::vector<Pixel> averages(count);
-    if (magnify && !enlarge(patch, work, stop)) return false;
+    // One skewed strip may cross a scale threshold. A neighboring
+    // magnified footprint must not change the samples for a reduced one.
+    auto expanded = source;
+    if (magnify && !enlarge(expanded, work, stop)) return false;
 
     const auto render = [&](int y, bool guideOnly) {
         std::ranges::fill(sums, Sum{});
@@ -426,10 +430,10 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
                 }
             }
             auto& sum = sums[x + 1];
-            if (magnify) {
-                const auto blend = part ? 0.0 : 1 - ramp(0.50, 0.80, std::sqrt(area));
+            if (magnify && !guideOnly && !part && area < 0.8 * 0.8) {
+                const auto blend = 1 - ramp(0.50, 0.80, std::sqrt(area));
                 Pixel original{};
-                const auto keep = blend > 0 ? blend * originalWeight(patch, cell.interpolate(0.5, 0.5), original) : 0.0;
+                const auto keep = blend * originalWeight(expanded, cell.interpolate(0.5, 0.5), original);
                 if (keep > 0) sum.add(original, keep * area);
                 if (keep == 1) return;
                 const auto triple = [](Point& p) { p.x *= 3; p.y *= 3; };
@@ -437,22 +441,21 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
                 triple(cell.ne);
                 triple(cell.sw);
                 triple(cell.se);
-                if (part) for (unsigned i = 0; i < part->size; ++i) triple(part->points[i]);
-                integrate(patch, cell, part, [&](int u, int v, double weight) {
+                integrate(expanded, cell, nullptr, [&](int u, int v, double weight) {
                     const auto w = weight * (1 - keep) / 9;
-                    if (blend < 1) sum.add(patch.at(u / 3 * 3 + 1, v / 3 * 3 + 1), w * (1 - blend));
-                    if (blend > 0) sum.add(patch.at(u, v), w * blend);
+                    if (blend < 1) sum.add(source.at(u / 3, v / 3), w * (1 - blend));
+                    sum.add(expanded.at(u, v), w * blend);
                 });
             } else if (!guideOnly && detail && !part && x >= 0 && x < int(output.width) &&
                        averages[(y + 1 - first) * pitch + x + 1][3] == 255 && strength(std::sqrt(area)) > 0) {
                 const auto contrast = guide(&averages[(y + 1 - first) * pitch + x + 1], pitch, strength(std::sqrt(area)));
-                integrate(patch, cell, nullptr, [&](int u, int v, double weight) {
-                    const auto p = patch.at(u, v);
+                integrate(source, cell, nullptr, [&](int u, int v, double weight) {
+                    const auto p = source.at(u, v);
                     sum.add(p, weight, contrast.weight(p));
                 });
             } else {
-                integrate(patch, cell, part, [&](int u, int v, double weight) {
-                    sum.add(patch.at(u, v), weight);
+                integrate(source, cell, part, [&](int u, int v, double weight) {
+                    sum.add(source.at(u, v), weight);
                 });
             }
         });

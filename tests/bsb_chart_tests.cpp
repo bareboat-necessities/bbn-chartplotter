@@ -327,6 +327,15 @@ void testFilterKernel() {
     const auto detail = render(half, full, RasterScaling::detail);
     require(area.rgba[0] == 191 && detail.rgba[0] < 191 && detail.rgba[0] > 135 && detail.rgba[3] == 255,
             "Detail weighting failed to retain fine ink or distorted coverage");
+
+    // The first footprint is identical to the half-scale case. The next
+    // one is narrow enough to need enlargement in the same strip.
+    const auto mixed = [](int x, int y) {
+        return Point{x <= 1 ? 19.0 + 2 * x : 21.0 + 0.2 * (x - 1), 19.0 + 2 * y};
+    };
+    const auto adjacent = render(mixed, full, RasterScaling::detail, 2);
+    require(std::ranges::equal(detail.rgba, std::span(adjacent.rgba).first(4)),
+            "Enlarging a neighboring footprint disabled reduction in the same strip");
 }
 
 void testBsbReaderReuse() {
