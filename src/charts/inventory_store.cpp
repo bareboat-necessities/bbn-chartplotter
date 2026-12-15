@@ -273,7 +273,8 @@ sqlite3_int64 RevisionWriter::insert(const InventoryRevision& revision, const Co
         part.bind(3, bounds.south);
         part.bind(4, bounds.east);
         part.bind(5, bounds.north);
-        part.bind(6, wkb);
+        if (wkb.empty()) part.bindNull(6);
+        else part.bind(6, wkb);
         part.bind(7, static_cast<sqlite3_int64>(exclusion));
         part.row();
         part.reset();

@@ -18,7 +18,7 @@
 #include <gdal_priv.h>
 #include <ogrsf_frmts.h>
 #include <ogr_geometry.h>
-#include <sqlite3.h>
+#include "sqlite/sqlite.hpp"
 
 #include <algorithm>
 #include <array>
@@ -829,6 +829,11 @@ void run(const std::filesystem::path& path) {
     FeatureStore store(path);
     store.replace("archive", "test.000", "before", cell);
     require(store.contains("archive", "test.000", "before"), "first generation missing");
+    {
+        auto db = sqlite::open(path.c_str(), SQLITE_OPEN_READONLY);
+        const sqlite::Statement absent(db.get(), "SELECT geometry FROM dataset_record WHERE source_id='4'");
+        require(absent.row() && absent.null(0), "Missing geometry must remain SQL NULL");
+    }
     store.replace("archive", "test.000", "before", cell);
     require(store.search({"anchorage", "ACHARE", {}}).size() == 2, "text or class filter failed");
     require(store.search({"\" OR (", {}, {}}).empty(), "search interpreted SQL or FTS syntax");

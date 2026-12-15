@@ -1341,7 +1341,8 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         // can own a boundary's fields. Keep geometry and bounds independent.
         if (edge && parentId && previous == recordPayload.data()) insertRecord.bind(17, parentId);
         else insertRecord.bind(18, recordPayload.data());
-        insertRecord.bind(19, record.geometry);
+        if (record.geometry.empty()) insertRecord.bindNull(19);
+        else insertRecord.bind(19, record.geometry);
         insertRecord.run();
         const auto id = sqlite3_last_insert_rowid(db);
         parentId = 0;
@@ -1393,7 +1394,8 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
                               "search_digest=?5 WHERE id=?1");
     count.bind(1, datasetId);
     count.bind(2, ordinal);
-    count.bind(3, extensions.data());
+    if (extensions.data().empty()) count.bindNull(3);
+    else count.bind(3, extensions.data());
     count.bind(4, std::bit_cast<sqlite3_int64>(order.value()));
     count.bind(5, std::bit_cast<sqlite3_int64>(search.value()));
     count.run();
