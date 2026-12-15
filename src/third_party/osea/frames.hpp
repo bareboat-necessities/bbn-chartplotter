@@ -123,14 +123,6 @@ struct Cursor {
     }
   }
 };
-int64_t integer(const Json &v) {
-  require(v.is_number_integer(), "integer required");
-  if (v.is_number_unsigned())
-    require(v.get<uint64_t>() <= UINT32_MAX, "integer too large");
-  auto x = v.get<int64_t>();
-  require(x >= INT32_MIN && x <= INT32_MAX, "integer overflow");
-  return x;
-}
 Point point(int64_t x, int64_t y) {
   require(x >= -1800000000 && x <= 1800000000 && y >= -900000000 &&
               y <= 900000000,
@@ -172,32 +164,6 @@ std::vector<Path> parsePaths(Cursor &cursor, bool edges, std::stop_token cancel)
   }
   return result;
 }
-// Copy the CBOR metadata in runs. Replace each pair of path arrays with
-// nulls so row indices stay fixed. Validate every length before allocation.
-Json decodeFrame(const Bytes &bytes, std::vector<Feature> &features,
-                 std::stop_token cancel) {
-  Cursor cursor{bytes};
-  require(cursor.array() == 2, "bad frame");
-  cursor.skip(1); // string pool
-  require(cursor.array() == features.size(), "row count mismatch");
-  Bytes metadata;
-  size_t start = 0;
-  for (auto &f : features) {
-    require(cursor.array() == 11, "bad row");
-    for (unsigned field = 0; field < 8; ++field)
-      cursor.skip(3);
-    metadata.insert(metadata.end(), bytes.begin() + start,
-                    bytes.begin() + cursor.pos);
-    f.geometry = parsePaths(cursor, false, cancel);
-    f.realEdges = parsePaths(cursor, true, cancel);
-    metadata.insert(metadata.end(), 2, 0xf6);
-    start = cursor.pos;
-    cursor.skip(3); // visibility reason
-  }
-  require(cursor.pos == bytes.size(), "trailing CBOR");
-  metadata.insert(metadata.end(), bytes.begin() + start, bytes.end());
-  return Json::from_cbor(metadata);
-}
 Bounds featureBounds(const Feature &f, const Bounds &tile) {
   Bounds b{180, 90, -180, -90};
   for (const auto &path : f.geometry)
@@ -235,7 +201,8 @@ Bounds featureBounds(const Feature &f, const Bounds &tile) {
          dx = dy / std::max(0.1, std::cos(y * std::numbers::pi / 180.));
   return {b[0] - dx, b[1] - dy, b[2] + dx, b[3] + dy};
 }
-Stats readFrames(unsigned version, unsigned surfaces, unsigned level,
+template<class Decode>
+Stats readFrames(Decode decode, unsigned version, unsigned surfaces, unsigned level,
            const Tile &t, const Query &q, Visitor visit, Limits limits,
            std::stop_token cancel) {
   poll(cancel);
@@ -257,6 +224,7 @@ Stats readFrames(unsigned version, unsigned surfaces, unsigned level,
                      ctx.get(), ZSTD_d_windowLogMax, limits.windowLog)),
           "invalid decoder limits");
   Stats stats;
+  uint64_t thematic = 0;
   uint64_t expected = 28 + dir.size();
   for (unsigned i = 0; i < n; i++) {
     poll(cancel);
@@ -274,6 +242,7 @@ Stats readFrames(unsigned version, unsigned surfaces, unsigned level,
                 expected + len <= in.size,
             "invalid block extent");
     expected += len;
+    if (kind) thematic += count;
     if (!intersects(bounds, q.bounds) ||
         (kind == 0 ? (!q.surfaces || lod != level)
                    : (!q.features || q.scale > scale)))
@@ -300,37 +269,9 @@ Stats readFrames(unsigned version, unsigned surfaces, unsigned level,
     stats.compressed += len;
     stats.decoded += raw;
     std::vector<Feature> features(count);
-    auto doc = decodeFrame(bytes, features, cancel);
-    auto &pool = doc.at(0);
-    auto &rows = doc.at(1);
-    require(pool.is_array() && rows.is_array() && rows.size() == count,
-            "row count mismatch");
-    auto str = [&](const Json &idx) {
-      return pool.at(size_t(integer(idx))).get<std::string>();
-    };
-    for (size_t j = 0; j < rows.size(); ++j) {
-      poll(cancel);
-      auto &row = rows.at(j);
-      auto &f = features[j];
-      f.id = row.at(0);
-      if (!q.id.empty() && q.id != f.id)
-        continue;
-      f.type = str(row.at(1));
-      f.attributes = row.at(2);
-      f.source = Json::object();
-      require(f.attributes.is_object() &&
-                  (!kind || f.attributes.at("scaleMinimum") == scale),
-              "scale mismatch");
-      for (auto &kv : row.at(3))
-        f.source[str(kv.at(0))] = str(kv.at(1));
-      for (auto &a : row.at(4))
-        f.associations.push_back({a.at(0), a.at(1)});
-      f.provenance = row.at(5);
-      const auto &anchor = row.at(6);
-      if (!anchor.is_null())
-        f.anchor = point(integer(anchor.at(0)), integer(anchor.at(1)));
-      f.ownsSymbol = row.at(7);
-      f.visibilityReason = row.at(10);
+    decode(bytes, features, kind, scale, cancel, limits);
+    for (auto &f : features) {
+      if (!q.id.empty() && q.id != f.id) continue;
       require(!f.geometry.empty(), "empty geometry");
       if (!intersects(featureBounds(f, tileBox), q.bounds))
         continue;
@@ -338,6 +279,7 @@ Stats readFrames(unsigned version, unsigned surfaces, unsigned level,
       visit(std::move(f));
     }
   }
+  require(!t.featureCount || *t.featureCount == thematic, "chart feature count mismatch");
   require(expected == in.size, "inconsistent tile length");
   return stats;
 }
