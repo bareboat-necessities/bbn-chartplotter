@@ -304,6 +304,20 @@ void testSemanticReads(const std::filesystem::path& path) {
     const auto empty = reader.subset(version, {-180, 42.49, -179.95, 42.51}, 0);
     require(empty && empty->features.empty(), "zero spatial result limit included records");
 
+    {
+        sqlite3* raw{};
+        require(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "open workspace fixture");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        for (const auto* value : {"9223372036854775807", "-1"}) {
+            const auto sql = std::string("UPDATE dataset_record SET header_bytes=") + value + " WHERE ordinal=0";
+            require(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK, "set malformed size");
+            ResourceReservation workspace;
+            bool rejected = false;
+            try { (void)reader.metadataRecord(version, key, workspace); }
+            catch (const std::runtime_error&) { rejected = true; }
+            require(rejected, "corrupt header length bypassed the linked record budget");
+        }
+    }
     writer.replace(version.source, version.member, "edition-5", original);
     const auto replaced = reader.metadata(version.source, version.member);
     require(replaced && replaced->version.fingerprint == "edition-5" && !reader.dataset(version) &&

@@ -25,6 +25,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <mutex>
 #include <numbers>
@@ -254,6 +255,19 @@ private:
     ReadStatements* pool_;
     sqlite3_stmt* statement_{};
 };
+
+// Sizes read from the cache must be validated before multiplication or
+// addition, including the expanded cost of encoded IDs and linked geometry.
+std::size_t recordWorkspace(const Statement& row, std::size_t bytes, std::initializer_list<std::size_t> factors) {
+    int column = 0;
+    for (const auto factor : factors) {
+        const auto value = row.integer(column++);
+        if (value < 0 || static_cast<std::uint64_t>(value) >
+                (std::numeric_limits<std::size_t>::max() - bytes) / factor) invalidModel();
+        bytes += static_cast<std::size_t>(value) * factor;
+    }
+    return bytes;
+}
 
 sqlite3_int64 scalar(sqlite3* db, const char* sql) {
     const Statement statement(db, sql);
@@ -1494,10 +1508,9 @@ std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef
     if (!size.row()) return std::nullopt;
     // Includes OGR/GEOS representations of spatial primitives retained while
     // resolving the observation as well as the decoded normalized record.
-    const auto bytes = 2048 + size.integer(0) + 12 * size.integer(1) + 2 * size.integer(2);
+    const auto bytes = recordWorkspace(size, 2048, {1, 12, 2});
     constexpr std::size_t maximum = 1024 * 1024;
-    if (bytes < 0 || static_cast<std::uint64_t>(bytes) > maximum ||
-        !workspace.tryGrow(static_cast<std::size_t>(bytes))) {
+    if (bytes > maximum || !workspace.tryGrow(bytes)) {
         throw ResourcePressure("Linked chart metadata working memory");
     }
     checkStop(stop);
@@ -1765,7 +1778,7 @@ bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, 
     }
     const Statement candidates(db, "SELECT f.ordinal, f.id" + from + classes + " ORDER BY f.ordinal");
     const Statement sizes(db, R"sql(
-        SELECT length(r.geometry), r.workspace, (SELECT coalesce(sum(384 + length(CAST(l.target_layer AS BLOB)) +
+        SELECT r.workspace, length(r.geometry), r.header_bytes, (SELECT coalesce(sum(384 + length(CAST(l.target_layer AS BLOB)) +
             length(CAST(l.target_id AS BLOB)) + length(CAST(l.association AS BLOB)) + length(CAST(l.role AS BLOB))), 0) FROM dataset_link l
             WHERE l.dataset_id = r.dataset_id AND l.record_ordinal = r.ordinal)
         FROM dataset_record r WHERE r.id = ?1
@@ -1788,12 +1801,9 @@ bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, 
             if (!sizes.row()) invalidModel();
             // Includes decoded geometry for the exact predicate and space for the
             // decoded model and link identifiers retained during the callback.
-            const auto bytes = 4096 + 8 * sizes.integer(0) + sizes.integer(1) + sizes.integer(2);
+            const auto bytes = recordWorkspace(sizes, 4096, {1, 8, 2, 1});
             sizes.reset();
-            if (bytes < 0 || static_cast<std::uint64_t>(bytes) > std::numeric_limits<std::size_t>::max()) {
-                invalidModel();
-            }
-            auto charge = impl_->resources->tryReserve(ResourceKind::query, static_cast<std::size_t>(bytes));
+            auto charge = impl_->resources->tryReserve(ResourceKind::query, bytes);
             if (!charge) throw ResourcePressure("Chart spatial record working memory");
             recordCharge = std::move(*charge);
         }

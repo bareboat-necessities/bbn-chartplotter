@@ -77,6 +77,8 @@ Three pairs ran before/after, after/before, before/after. Each fresh cache was r
 
 Ordered record digests cover metadata, source and normalized values, binary64 bits, identities, links and WKB. All six runs matched across the 122 mesh files and 61 manifests. One earlier exploratory Boston safety mesh differed before the paired series. Its cause was not established. All six retained Boston files subsequently had the same hash. [Collection and reinstallation](feature-storage/removal.json) matched all ordered result identities and exact BM25 scores for 31,201 hits, 19,406 with the largest cells removed and 31,201 after reinstall. [Eight 1100×760 Vulkan PNGs](feature-storage/screens.json) matched byte for byte using Mesa llvmpipe with an SDL dummy window and headless surface. The offline rebuild check repopulated 51,100 NOAA records from a copy of a superseded index using four workers. Both the model and query hashes matched.
 
+[Forced interruption tests](feature-storage/recovery.json) used eight workers and fresh private OSea caches. After the WAL crossed 128 KiB, 2 MiB or 10 MiB, the test stopped its own preparation process with SIGKILL and checked the database, foreign keys and FTS index. The three interrupted stores had 4, 14 and 44 committed cells. Every restart recovered all 54 cells and 146,222 records with matching model and query digests.
+
 Use a separate directory for each build and an empty output path. Input files are identified by [SHA-256](feature-storage/inputs.sha256). Public releases change. Supply the retained editions for a byte-identical comparison.
 
 * Put the signed catalogue ZIP at the root of the input directory. Put extracted [NOAA](https://charts.noaa.gov/ENCs/ENCsIndv.shtml) US3NY1AE, US4NY1AQ, US5BOSCD, US5NYCBG and US5NYCDG with updates in `noaa/`.
@@ -101,6 +103,7 @@ manifest=$PWD/docs/feature-storage/inputs.sha256
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 python3 "$T/paired.py" ../base ../candidate "$INPUTS" ../paired
 bash "$T/experiments.sh" ../base ../candidate "$INPUTS" ../paired ../measurements
+python3 "$T/recovery.py" ../candidate "$INPUTS" ../measurements/report.json > ../measurements/recovery.json
 xvfb-run -a python3 "$T/screens.py" ../base/chartplotter ../candidate/chartplotter \
   "$INPUTS" ../paired ../images > ../measurements/screens.json
 ```
