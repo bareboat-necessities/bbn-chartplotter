@@ -66,13 +66,16 @@ struct Sample {
 };
 
 template<class F>
-double p95(std::size_t n, F work) {
+double p95(const char* metric, std::size_t n, F work) {
     std::vector<double> times;
     for (std::size_t i = 0; i < n; ++i) {
         const auto start = Clock::now();
         work(i);
         times.push_back(std::chrono::duration<double, std::micro>(Clock::now() - start).count());
     }
+    std::cout << '"' << metric << "_samples\":[";
+    for (std::size_t i = 0; i < n; ++i) std::cout << (i ? "," : "") << times[i];
+    std::cout << "],";
     std::ranges::sort(times);
     return times[(n * 95 - 1) / 100];
 }
@@ -104,15 +107,16 @@ int main(int argc, char** argv) {
         const auto records = store.records(key).value();
         model.metadata(records.metadata);
         std::size_t ordinal = 0;
-        records.replay([&](const auto& r) {
+        records.replay([&](const ChartFeature& r) {
             model.record(r);
-            if (r.kind == RecordKind::feature && r.bounds) {
+            if (r.kind == RecordKind::feature && r.bounds && r.bounds->minX > -179 && r.bounds->minX < 179 &&
+                r.bounds->minY > -89 && r.bounds->minY < 89) {
                 const auto x = r.bounds->minX, y = r.bounds->minY;
                 const auto index = eligible < 512 ? eligible : rng() % (eligible + 1);
-                if (index < 512 && x > -179 && x < 179 && y > -89 && y < 89) {
+                if (index < 512) {
                     Sample sample{key, ordinal, {x - .002, y - .002, x + .002, y + .002}};
                     if (index == samples.size()) samples.push_back(sample);
-                    else if (index < samples.size()) samples[index] = sample;
+                    else samples[index] = sample;
                 }
                 ++eligible;
             }
@@ -127,11 +131,12 @@ int main(int argc, char** argv) {
     for (const auto& key : keys) store.records(key).value().replay([&](const auto&) { ++replayed; });
     const auto seconds = std::chrono::duration<double>(Clock::now() - start).count();
     if (count != replayed) return 4;
-    const auto get = p95(samples.size(), [&](int i) {
+    std::cout << '{';
+    const auto get = p95("get", samples.size(), [&](int i) {
         const auto& s = samples[i];
         if (!store.recordAtOrdinal(s.version, s.ordinal)) throw std::runtime_error("missing record");
     });
-    const auto inspect = p95(samples.size(), [&](int i) {
+    const auto inspect = p95("inspect", samples.size(), [&](int i) {
         const auto& s = samples[i];
         const auto result = store.inspect(s.version, s.ordinal, {}, 4 * 1024 * 1024);
         if (!result || !result->record) throw std::runtime_error("inspection");
@@ -149,9 +154,9 @@ int main(int argc, char** argv) {
     constexpr const char* terms[]{"harbour", "bridge", "road", "anchorage", "cala", "Palma", "Port de", "Weser",
         "Pittsburgh", "River", "New York", "east", "light", "beacon", "coastline", "park", "marina", "sand",
         "red", "green", "bay", "rock", "Gibraltar", "canal"};
-    const auto text = p95(3 * std::size(terms), [&](int i) { search({terms[i % std::size(terms)], {}, {}, 25}); });
-    const auto spatial = p95(128, [&](int i) { search({{}, {}, samples[i % samples.size()].extent, 25}); });
-    std::cout << "{\"records\":" << count << ",\"seconds\":" << seconds << ",\"get_us\":" << get
+    const auto text = p95("text", 3 * std::size(terms), [&](int i) { search({terms[i % std::size(terms)], {}, {}, 25}); });
+    const auto spatial = p95("spatial", 128, [&](int i) { search({{}, {}, samples[i % samples.size()].extent, 25}); });
+    std::cout << "\"records\":" << count << ",\"seconds\":" << seconds << ",\"get_us\":" << get
               << ",\"inspect_us\":" << inspect << ",\"text_us\":" << text << ",\"spatial_us\":" << spatial
               << ",\"model\":\"" << model.hash.value() << "\",\"queries\":\"" << queries.hash.value() << "\"}\n";
 }

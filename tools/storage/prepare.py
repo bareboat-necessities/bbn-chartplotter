@@ -29,17 +29,26 @@ def measure(command, cache, log):
             except (FileNotFoundError, PermissionError):
                 pass
             # Sample live preparation spools, including ones unlinked while open.
-            total = 0
+            sizes = {}
+            for folder in cache.glob('dataset-generations/*/.staging-*'):
+                for path in folder.rglob('*'):
+                    try:
+                        if path.is_file():
+                            stat = path.stat()
+                            sizes[stat.st_dev, stat.st_ino] = stat.st_size
+                    except FileNotFoundError:
+                        pass
             try:
                 for fd in Path(f'/proc/{child.pid}/fd').iterdir():
                     try:
                         if '/.staging-' in os.readlink(fd):
-                            total += fd.stat().st_size
+                            stat = fd.stat()
+                            sizes[stat.st_dev, stat.st_ino] = stat.st_size
                     except (FileNotFoundError, PermissionError):
                         pass
             except (FileNotFoundError, PermissionError):
                 pass
-            staging = max(staging, total)
+            staging = max(staging, sum(sizes.values()))
             time.sleep(.01)
         elapsed = time.monotonic() - start
         if child.returncode:

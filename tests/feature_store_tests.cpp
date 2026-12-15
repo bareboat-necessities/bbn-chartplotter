@@ -392,6 +392,8 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
     parent.sourceType = "osea:LandArea";
     parent.type = "LandArea";
     parent.sourceAttributes.emplace_back("national:Ω", std::string("quartzite"));
+    parent.sourceAttributes.emplace_back("osea:visibility",
+        std::string("waterfront footprint base 8 neighbours 0 rank 0 extent 001.20m range 0.000000NM"));
     parent.scaleMaximum = -0.0;
     parent.bounds->minX = -0.0;
     auto coast = parent;

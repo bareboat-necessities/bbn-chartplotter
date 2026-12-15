@@ -37,7 +37,7 @@ private:
 
 enum class AttributeTag : std::uint8_t {
     absent = 0, integer = 1, number = 2, no = 3, text = 4, integers = 5, numbers = 6, strings = 7,
-    yes = 8, source = 9, repeatedIntegers = 10, repeatedNumbers = 11, symbol = 12,
+    yes = 8, source = 9, repeatedIntegers = 10, repeatedNumbers = 11, symbol = 12, visibility = 13,
 };
 
 class ModelWriter {

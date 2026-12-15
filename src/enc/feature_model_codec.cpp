@@ -31,6 +31,11 @@ std::string_view ModelReader::name() {
 }
 
 namespace {
+// These two literal spans recur in community visibility annotations.
+// Store the varying extent verbatim, including units, punctuation and zeros.
+constexpr std::string_view extentMarker = " extent ";
+constexpr std::string_view rangeSuffix = "m range 0.000000NM";
+
 bool sameValue(const AttributeValue& a, const AttributeValue& b) {
     if (&a == &b) return true;
     if (a.index() != b.index()) return false;
@@ -59,6 +64,20 @@ void ModelWriter::attributes(const std::vector<FeatureAttribute>& values, std::s
                     tag(AttributeTag::source);
                     count(i);
                     return;
+                }
+            }
+        }
+        if (field.code == "osea:visibility") {
+            if (const auto* text = std::get_if<std::string>(&value); text && text->ends_with(rangeSuffix)) {
+                const auto stem = std::string_view(*text).substr(0, text->size() - rangeSuffix.size());
+                const auto split = stem.find(extentMarker);
+                if (split != std::string_view::npos) {
+                    if (const auto id = storage::symbol(stem.substr(0, split))) {
+                        tag(AttributeTag::visibility);
+                        count(id);
+                        string(stem.substr(split + extentMarker.size()));
+                        return;
+                    }
                 }
             }
         }
@@ -130,6 +149,17 @@ AttributeValue ModelReader::attribute(AttributeTag tag) {
         case AttributeTag::yes: return true;
         case AttributeTag::no: return false;
         case AttributeTag::text: return string();
+        case AttributeTag::visibility: {
+            const auto id = count();
+            if (!id || id >= storage::firstExtension) invalidModel();
+            const auto prefix = storage::spelling(static_cast<storage::Symbol>(id));
+            const auto extent = text();
+            charge(prefix.size() + extentMarker.size() + rangeSuffix.size());
+            std::string result;
+            result.reserve(prefix.size() + extentMarker.size() + extent.size() + rangeSuffix.size());
+            result.append(prefix).append(extentMarker).append(extent).append(rangeSuffix);
+            return result;
+        }
         case AttributeTag::symbol: {
             const auto id = count();
             if (!id || id >= storage::firstExtension) invalidModel();
