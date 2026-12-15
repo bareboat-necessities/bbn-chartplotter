@@ -187,7 +187,8 @@ void run(const fs::path& cache) {
     west["assets"][name]["url"] = westUrl;
     std::ofstream(index) << west;
     require(readOseaCatalogue(index, {}).front().packageUrl == westUrl, "Wrong release west of Greenwich");
-    for (const auto& url : {base + "tiles-europe-catalog-v1/" + name, packUrl + "?alt",
+    for (const auto& url : {base + "tiles-europe-v1/" + name, base + "tiles-europe-catalog-v1/" + name,
+                            packUrl + "?alt",
                             base + "tiles-europe-v1-n45-e0/../" + name, base + "tiles-europe-v1-n45-e0/other.pack"}) {
         auto bad = catalog;
         bad["assets"][name]["url"] = url;
@@ -195,7 +196,6 @@ void run(const fs::path& cache) {
         rejects([&] { readOseaCatalogue(index, {}); });
     }
     auto earlier = catalog;
-    earlier["assets"][name]["url"] = base + "tiles-europe-v1/" + name;
     earlier["assets"][name]["unused"] = {{prior.size(), data.size()}};
     earlier["tiles"][0]["offset"] = 0;
     earlier["tiles"][0]["length"] = prior.size();
