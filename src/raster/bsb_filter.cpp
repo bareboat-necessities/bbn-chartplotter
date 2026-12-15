@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 namespace chart::bsb {
 namespace {
@@ -95,7 +96,12 @@ struct Sum {
 
     Pixel color(double area) const {
         if (!(mass > 0 && area > 0)) return {};
-        const auto byte = [](double v) { return static_cast<std::uint8_t>(std::clamp(v + 0.5, 0.0, 255.0)); };
+        // Equal half-code values can fall on either side of a rounding
+        // tie when adjacent tiles accumulate a slightly different area.
+        const auto byte = [](double v) {
+            constexpr double roundingTolerance = 1e-7;
+            return static_cast<std::uint8_t>(std::clamp(v + 0.5 + roundingTolerance, 0.0, 255.0));
+        };
         return {byte(r / mass), byte(g / mass), byte(b / mass), byte(coverage / area)};
     }
 };
@@ -274,9 +280,9 @@ constexpr auto simplePoints = [] {
 }();
 static_assert(std::ranges::count(simplePoints, true) == 116);
 
-// A projected texel near a diagonal-only join may separate the two
-// strokes under the *next* (Vulkan bilinear) filter. Preserve the original
-// sample there. Also protect weak ink near the dark/light threshold.
+// Limit the effect of two successive filters (this one and Vulkan's
+// bilinear sampler) on narrow marks. Anchor the core of each source pixel,
+// then release its edges smoothly. Keep weak ink near the threshold.
 double originalWeight(const Patch& patch, Point center, Pixel& original) {
     const int u = int(std::floor(center.x)), v = int(std::floor(center.y));
     const auto left = u - (center.x < u + 0.5);
@@ -288,22 +294,12 @@ double originalWeight(const Patch& patch, Point center, Pixel& original) {
     const auto a = source(left, top), b = source(left + 1, top);
     const auto c = source(left, top + 1), d = source(left + 1, top + 1);
     if (a[3] != 255 || b[3] != 255 || c[3] != 255 || d[3] != 255) return 0;
-    // Vulkan can blend from both sides of a junction. Preserve all four
-    // source pixels incident on it, including the opposite texel edges.
-    for (const int dy : {-1, 1}) {
-        if ((v + dy) * 3 < patch.y || (v + dy) * 3 >= patch.y + patch.height) continue;
-        if (dark(source(u, v + dy)) == dark(original)) continue;
-        for (const int dx : {-1, 1}) {
-            if ((u + dx) * 3 < patch.x || (u + dx) * 3 >= patch.x + patch.width) continue;
-            if (dark(source(u + dx, v)) != dark(original) &&
-                dark(source(u + dx, v + dy)) == dark(original)) return 1;
-        }
-    }
     for (const auto p : {a, b, c, d}) {
         const auto level = std::max({p[0], p[1], p[2]});
         if (level >= 80 && level <= 176) return 0.75;
     }
-    return 0;
+    const double r = std::max(std::abs(center.x - u - 0.5), std::abs(center.y - v - 0.5));
+    return 0.75 * (1 - ramp(0.16, 0.32, r));
 }
 
 bool canChange(const Pixel* center, int pitch) {
@@ -316,15 +312,115 @@ bool canChange(const Pixel* center, int pitch) {
     return simplePoints[mask];
 }
 
-// Reconstruct only supported diagonal corners of a 3x source patch.
-// Keep the center, axial samples, isolated dots and opposing runs intact.
-// Each pass updates non-neighboring sites in a fixed source-grid phase.
+// Smooth one 3x3 block, using the unchanged indexed pixels for direction.
+template<class Source>
+void smoothBlock(Source source, int x, int y, Pixel* block, int pitch) {
+    const auto center = source(x, y);
+    if (center[3] != 255) return;
+    // Most of a chart is solid paper or solid ink.
+    if (center == source(x - 1, y) && center == source(x + 1, y)) return;
+    if (center == source(x, y - 1) && center == source(x, y + 1)) return;
+
+    struct Proposal {
+        unsigned weight{};
+        Pixel color{};
+    };
+    std::array<Proposal, 9> changes{};
+    for (const int dy : {-1, 1}) for (const int dx : {-1, 1}) {
+        auto ink = source(x + dx, y);
+        if (ink == center || ink[3] != 255) continue;
+        const auto other = source(x, y + dy);
+        // A contour or a dotted ring can straddle two pale fills. Use
+        // the actual diagonal fill there. Never mix two competing inks.
+        if (ink != other) {
+            if (!dark(center) || other[3] != 255) continue;
+            const auto paper = [](Pixel p) { return std::min({p[0], p[1], p[2]}) >= 144; };
+            if (!paper(ink) || !paper(other)) continue;
+            const auto diagonal = source(x + dx, y + dy);
+            if (diagonal != ink && diagonal != other) continue;
+            ink = diagonal;
+        }
+        const auto inside = [&](int i, int j) { return source(x + i * dx, y + j * dy) == center; };
+        // At a checkerboard junction preserve the dark diagonal.
+        const bool saddle = inside(1, 1);
+        if (saddle && dark(center)) continue;
+        // Trace the two sides of this step for up to three pixels.
+        // A long horizontal run spreads the correction across a row.
+        // A vertical run uses the same weights down a column.
+        const bool alongX = inside(-1, 0);
+        const bool alongY = inside(0, -1);
+        const bool flat = alongX && !inside(-1, 1);
+        const bool steep = alongY && !inside(1, -1);
+        const bool tip = !alongX && !alongY && !saddle;
+        const bool longRun = (flat && inside(-2, 0) && !inside(-2, 1)) ||
+                             (steep && inside(0, -2) && !inside(1, -2));
+        // Coverage in sixteenths. Where two ramps reach the same
+        // subpixel use the stronger one once. Never move the center.
+        const auto propose = [&](int u, int v, unsigned weight) {
+            auto& target = changes[4 + 3 * dy * v + dx * u];
+            if (weight > target.weight) target = {weight, ink};
+        };
+        if (tip) {
+            propose(1, 1, inside(1, -1) && inside(-1, 1) ? 14 : 7);
+        } else if (flat && steep) {
+            propose(1, 1, 12);
+        } else {
+            propose(1, 1, 16);
+            propose(0, 1, flat ? (longRun ? 13 : 10) : 2);
+            propose(1, 0, steep ? (longRun ? 13 : 10) : 2);
+            if (flat) propose(-1, 1, longRun ? 7 : 3);
+            if (steep) propose(1, -1, longRun ? 7 : 3);
+        }
+    }
+
+    for (int i = 0; i < 9; ++i) {
+        const auto& [weight, color] = changes[i];
+        if (!weight) continue;
+        auto& p = block[(i / 3) * pitch + i % 3];
+        Pixel proposal = center;
+        for (unsigned c = 0; c < 3; ++c) {
+            proposal[c] = ((16 - weight) * center[c] + weight * color[c] + 8) / 16;
+        }
+        if (dark(proposal) == dark(p) || canChange(&p, pitch)) p = proposal;
+    }
+}
+
+// Soften only stair steps in the reconstructed grid. Keep straight
+// interiors, source centers, cutouts and the tested binary mask intact.
+// One saved row prevents feedback from already filtered neighbors.
+bool softenSteps(std::span<Pixel> pixels, int pitch, int height, std::stop_token stop) {
+    std::vector<Pixel> previous(pixels.begin(), pixels.begin() + pitch);
+    for (int y = 1; y < height - 1; ++y) {
+        if (stop.stop_requested()) return false;
+        auto* row = pixels.data() + y * pitch;
+        Pixel left = *row;
+        for (int x = 1; x + 1 < pitch; ++x) {
+            auto& p = row[x];
+            const auto center = p;
+            const auto above = std::exchange(previous[x], center);
+            const auto west = std::exchange(left, center);
+            if (x % 3 == 1 && y % 3 == 1) continue;
+            const auto east = row[x + 1];
+            if (west == center && east == center) continue;
+            const auto below = row[x + pitch];
+            if (above == center && below == center) continue;
+            if ((center[3] & west[3] & east[3] & above[3] & below[3]) != 255) continue;
+            Pixel q = center;
+            for (int c = 0; c < 3; ++c) {
+                q[c] = (8 * center[c] + above[c] + below[c] + west[c] + east[c] + 6) / 12;
+            }
+            if (dark(q) == dark(center)) p = q;
+        }
+    }
+    return true;
+}
+
 bool enlarge(Patch& patch, ResourceReservation& work, std::stop_token stop) {
     const auto count = 9 * patch.indices.size();
-    if (count > (1U << 20) || !work.tryGrow(count * sizeof(Pixel))) {
+    const int pitch = patch.width * 3;
+    if (count > (1U << 20) || !work.tryGrow((count + pitch) * sizeof(Pixel))) {
         throw ResourcePressure("BSB enlargement exceeds available memory");
     }
-    const int pitch = patch.width * 3;
     patch.enlarged.resize(count);
     const auto source = [&](int x, int y) { return patch.palette[patch.indices[y * patch.width + x]]; };
     for (int y = 0; y < patch.height; ++y) {
@@ -336,21 +432,17 @@ bool enlarge(Patch& patch, ResourceReservation& work, std::stop_token stop) {
             }
         }
     }
-    for (int dy : {-1, 1}) for (int dx : {-1, 1}) {
-        for (int y = 1; y + 1 < patch.height; ++y) {
+    // Four independent sets of non-touching blocks. Phase is absolute
+    // in source space so adjacent tiles see the same connectivity tests.
+    for (int row = 0; row < 2; ++row) for (int col = 0; col < 2; ++col) {
+        for (int y = 2 + ((row + patch.y) & 1); y + 2 < patch.height; y += 2) {
             if (stop.stop_requested()) return false;
-            for (int x = 1; x + 1 < patch.width; ++x) {
-                const auto center = source(x, y);
-                const auto ink = source(x + dx, y);
-                if (ink == center || ink[3] != 255 || center[3] != 255 || source(x, y + dy) != ink ||
-                    source(x - dx, y) == ink || source(x, y - dy) == ink) continue;
-                auto& corner = patch.enlarged[(y * 3 + 1 + dy) * pitch + x * 3 + 1 + dx];
-                Pixel proposal = center;
-                for (unsigned c = 0; c < 3; ++c) proposal[c] = (center[c] + 3 * ink[c] + 2) / 4;
-                if (dark(proposal) == dark(center) || canChange(&corner, pitch)) corner = proposal;
+            for (int x = 2 + ((col + patch.x) & 1); x + 2 < patch.width; x += 2) {
+                smoothBlock(source, x, y, &patch.enlarged[3 * y * pitch + 3 * x], pitch);
             }
         }
     }
+    if (!softenSteps(patch.enlarged, pitch, 3 * patch.height, stop)) return false;
     patch.x *= 3;
     patch.y *= 3;
     patch.width *= 3;
@@ -366,10 +458,13 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
     Bounds extent;
     for (auto p : grid) extent.include(p);
     const auto limit = [](double value, int end) { return int(std::clamp(value, 0.0, double(end))); };
-    const int x0 = limit(std::floor(extent.west) - 2, band.GetXSize());
-    const int y0 = limit(std::floor(extent.south) - 2, band.GetYSize());
-    const int x1 = limit(std::ceil(extent.east) + 2, band.GetXSize());
-    const int y1 = limit(std::ceil(extent.north) + 2, band.GetYSize());
+    // Two pixels for run direction, up to three neighboring block
+    // dependencies across the four passes and one for the final stencil.
+    constexpr int margin = 6;
+    const int x0 = limit(std::floor(extent.west) - margin, band.GetXSize());
+    const int y0 = limit(std::floor(extent.south) - margin, band.GetYSize());
+    const int x1 = limit(std::ceil(extent.east) + margin, band.GetXSize());
+    const int y1 = limit(std::ceil(extent.north) + margin, band.GetYSize());
     if (x1 <= x0 || y1 <= y0) return true;
     const auto stride = output.width + 3;
     const auto pitch = output.width + 2;

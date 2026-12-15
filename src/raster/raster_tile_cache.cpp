@@ -79,7 +79,7 @@ std::string tileId(const RasterTileKey& key) {
     // The generation name is the immutable package fingerprint. Keep
     // existing original tiles reusable. Filtered tiles live only in RAM.
     if (key.scaling != RasterScaling::original) {
-        source += key.scaling == RasterScaling::detail ? "kap-detail-v1\n" : "kap-smooth-v1\n";
+        source += key.scaling == RasterScaling::detail ? "kap-detail-v2\n" : "kap-smooth-v2\n";
     }
     source += generation + '\n' + std::to_string(key.level) + ',' + std::to_string(key.x) + ',' + std::to_string(key.y);
     return fingerprintSources({}, {}, source);

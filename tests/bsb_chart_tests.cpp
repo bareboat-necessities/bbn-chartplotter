@@ -322,6 +322,33 @@ void testFilterKernel() {
     require(pixel(zoom, 7, 7, palette[2]) && pixel(zoom, 13, 13, palette[1]) &&
             pixel(zoom, 16, 16, palette[1]) && pixel(zoom, 22, 22, palette[1]) &&
             pixel(zoom, 19, 19, palette[0]), "Enlargement lost a colored dot, contact, isolated mark or gap");
+
+    // A long step has support beyond a single elevated corner. Smooth
+    // along its run and preserve each source center, in both directions.
+    for (const bool transpose : {false, true}) {
+        for (int y = 0; y < 32; ++y) {
+            for (int x = 0; x < 32; ++x) {
+                ink[transpose ? x * 32 + y : y * 32 + x] = y >= 15 + (x >= 16);
+            }
+        }
+        write();
+        const auto slope = render(triple, full, RasterScaling::smooth, 27);
+        const auto red = [&](int x, int y) {
+            return slope.rgba[4 * (transpose ? x * 27 + y : y * 27 + x)];
+        };
+        require(red(12, 11) < red(13, 11) && red(13, 11) < 128 &&
+                red(14, 11) > 128 && red(14, 11) < 255,
+                "A shallow contour still has a full source-pixel step");
+        for (int y = 0; y < 9; ++y) {
+            for (int x = 0; x < 9; ++x) {
+                require(pixel(slope, 3 * x + 1, 3 * y + 1, palette[ink[(y + 12) * 32 + x + 12]]),
+                        "Smoothing displaced a source pixel center");
+            }
+        }
+    }
+    ink.fill(0);
+    ink[19 * 32 + 19] = 1;
+    write();
     const auto half = [](int x, int y) { return Point{19.0 + 2 * x, 19.0 + 2 * y}; };
     const auto area = render(half, full, RasterScaling::smooth);
     const auto detail = render(half, full, RasterScaling::detail);
