@@ -1,6 +1,6 @@
 {
-  "revision": "fcd552e069c69c14d48c73488d10a345099d2e52",
-  "plotter_sha256": "61d8b735e0ec30d402d4a9ebb0f5517cda17e6fb90df5f3c9932bd3fa312c152",
+  "revision": "21606ef735d8bec79aa990e9a48e5c98aad26cd0",
+  "plotter_sha256": "fc43e6c5b8e596848de0c4f9c0ef2338d3decb47c7f589a93b416e29de9f5e27",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "noaa_comparisons": [
     {
@@ -47,14 +47,14 @@
       "noaa_identify_datasets_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/MapServer/identifyDatasets?mapExtent=-7897720.5777523033%2C5209731.5422940161%2C-7887160.5777523033%2C5216771.5422940161&insr=3857&imageDisplay=1200%2C800%2C96&returnGeometry=false&full=true&outFields=dsnm%2Cedtn%2Cupdn%2Cisdt%2Cuadt%2Ccscl&f=json",
       "noaa_datasets": "noaa/boston-outer-harbor-datasets.json",
       "noaa_getmap_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/WMSServer?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=0%2C1%2C2%2C3%2C4%2C5%2C6%2C7&STYLES=&CRS=EPSG%3A3857&FORMAT=image%2Fpng&BBOX=-7897720.5777523033%2C5209731.5422940161%2C-7887160.5777523033%2C5216771.5422940161&WIDTH=1200&HEIGHT=800",
-      "retrieved_utc": "2026-12-15T04:59:57.229972+00:00",
+      "retrieved_utc": "2026-12-15T05:54:11.056231+00:00",
       "native": {
         "path": "noaa/boston-outer-harbor-native.png",
         "sha256": "d5c1f154302ca72ef943bad29729da367254cecf64e1e05eb2810ef09f2b4d66"
       },
       "noaa": {
         "path": "noaa/boston-outer-harbor-noaa.png",
-        "sha256": "ae931a6e96b911f74e849a1327b61cf8fac766c38a3e954b4afd61a0c31e2167"
+        "sha256": "e64311aeababd1e418092b3424f25d9ccf71a778fb7535964dd5e3647effaa95"
       },
       "comparison": "noaa/boston-outer-harbor-comparison.png",
       "cells": [
@@ -114,7 +114,7 @@
       "noaa_identify_datasets_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/MapServer/identifyDatasets?mapExtent=-8242971.3474996975%2C4965537.7904193494%2C-8237211.3474996975%2C4969377.7904193494&insr=3857&imageDisplay=1200%2C800%2C96&returnGeometry=false&full=true&outFields=dsnm%2Cedtn%2Cupdn%2Cisdt%2Cuadt%2Ccscl&f=json",
       "noaa_datasets": "noaa/new-york-harbor-datasets.json",
       "noaa_getmap_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/WMSServer?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=0%2C1%2C2%2C3%2C4%2C5%2C6%2C7&STYLES=&CRS=EPSG%3A3857&FORMAT=image%2Fpng&BBOX=-8242971.3474996984%2C4965537.7904193504%2C-8237211.3474996984%2C4969377.7904193504&WIDTH=1200&HEIGHT=800",
-      "retrieved_utc": "2026-12-15T05:00:00.209050+00:00",
+      "retrieved_utc": "2026-12-15T05:54:14.516730+00:00",
       "native": {
         "path": "noaa/new-york-harbor-native.png",
         "sha256": "427bab1ca5cf458236bc96ded1398f873795282cec0dfbbf55487c6ed34fa05f"
@@ -191,7 +191,7 @@
       "noaa_identify_datasets_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/MapServer/identifyDatasets?mapExtent=-13636059.564581107%2C4550726.2081421111%2C-13627419.564581107%2C4556486.2081421111&insr=3857&imageDisplay=1200%2C800%2C96&returnGeometry=false&full=true&outFields=dsnm%2Cedtn%2Cupdn%2Cisdt%2Cuadt%2Ccscl&f=json",
       "noaa_datasets": "noaa/golden-gate-datasets.json",
       "noaa_getmap_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/WMSServer?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=0%2C1%2C2%2C3%2C4%2C5%2C6%2C7&STYLES=&CRS=EPSG%3A3857&FORMAT=image%2Fpng&BBOX=-13636059.564581107%2C4550726.2081421111%2C-13627419.564581107%2C4556486.2081421129&WIDTH=1200&HEIGHT=800",
-      "retrieved_utc": "2026-12-15T05:00:03.182911+00:00",
+      "retrieved_utc": "2026-12-15T05:54:17.872504+00:00",
       "native": {
         "path": "noaa/golden-gate-native.png",
         "sha256": "b0dd59c839b5a06989b1cd1f5ddb0e5080d3414d7ed2c6655637dcdfeeacae43"
@@ -223,10 +223,10 @@
           }
         },
         {
-          "id": "US5OAKEF",
-          "zip_sha256": "56be022c0d08c1341ab286087c241a529edcdaaf5f620b9d2a4d31c4e3e10c3a",
+          "id": "US5OAKEG",
+          "zip_sha256": "8c4c241b0b2acf44a47b7ff8eb03c579f060cf1cbc56b39c68bc42d28bedd8fa",
           "noaa_service_dsid": {
-            "dsnm": "US5OAKEF.000",
+            "dsnm": "US5OAKEG.000",
             "edtn": "1",
             "updn": "0",
             "isdt": "20251205",
@@ -234,10 +234,10 @@
           }
         },
         {
-          "id": "US5OAKEG",
-          "zip_sha256": "8c4c241b0b2acf44a47b7ff8eb03c579f060cf1cbc56b39c68bc42d28bedd8fa",
+          "id": "US5OAKEF",
+          "zip_sha256": "56be022c0d08c1341ab286087c241a529edcdaaf5f620b9d2a4d31c4e3e10c3a",
           "noaa_service_dsid": {
-            "dsnm": "US5OAKEG.000",
+            "dsnm": "US5OAKEF.000",
             "edtn": "1",
             "updn": "0",
             "isdt": "20251205",
