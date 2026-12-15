@@ -3,6 +3,7 @@
 */
 
 #include "portrayal/enc.hpp"
+#include "portrayal/osea_density.hpp"
 #include "charts/chart_viewport.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "enc/osea.hpp"
@@ -306,6 +307,7 @@ struct Style {
     std::vector<PositionedText> catalogue_text{};
     const ApproximateBoundary* approximate_boundary{};
     PlaceName* place_name{};
+    const OseaBankDensity* banks{};
     float max_scale{};
     float fill_max_scale{};
 };
@@ -1294,7 +1296,26 @@ public:
         // safety contour remains available as the view scale changes.
         style.max_scale = safety_line || number(feature, "GRUP") == 1 ? 0 : feature_scale_limit(feature);
         const bool inlandWaterwayLine = acronym == "WTWAXS" || acronym == "WTWPRF";
+        OseaBankDensity banks;
         if (community_ && object.sourceType == "osea:boundary") {
+            if (acronym == "COALNE" && metres_per_mm_ >= 15 && metres_per_mm_ <= 200) {
+                const auto measure = [&](const auto& self, const OGRGeometry& part) -> void {
+                    if (wkbFlatten(part.getGeometryType()) == wkbLineString) {
+                        const auto& curve = *part.toLineString();
+                        if (curve.getNumPoints() < 2) return;
+                        auto a = project(curve, 0);
+                        for (int i = 1; i < curve.getNumPoints(); ++i) {
+                            const auto b = project(curve, i);
+                            if (finite(a) && finite(b)) banks.add(a, b);
+                            a = b;
+                        }
+                    } else if (OGR_GT_IsSubClassOf(part.getGeometryType(), wkbGeometryCollection)) {
+                        for (const auto* child : *part.toGeometryCollection()) self(self, *child);
+                    }
+                };
+                measure(measure, *geometry);
+                style.banks = &banks;
+            }
             // A real polygon edge is a stroke, never a new point or curve
             // feature for a surface-only catalogue rule.
             if (acronym == "LNDARE" || acronym == "SEAARE" || acronym == "BUISGL") return;
@@ -1528,6 +1549,12 @@ public:
     }
 
     EncScene finish(std::stop_token stop = {}) && {
+        std::move(waterwayNames_).finish([&](EncPoint point, float scale) {
+            checkPortrayalStop(stop);
+            point.attributes.emplace_back("PORTRAYAL_RULE_SCALE", std::to_string(scale));
+            point.attributes.emplace_back("SCAMIN", std::to_string(scale));
+            emitPoint(std::move(point));
+        });
         if (!consumer_) {
             // Depth areas and hazard shapes are no longer needed once the
             // catalogue's surrounding-depth attributes have been derived.
@@ -2021,15 +2048,34 @@ private:
             // Keep local captions at harbour scale. Named geography already
             // carries a producer scale based on the feature's extent.
             if (catalogue_text && place_name.empty()) max_scale = stricter_scale_limit(max_scale, 22000);
-            // OSM classifies small seasonal streams as rivers too. Their
-            // length alone can otherwise promote a whole hillside of names.
-            if (catalogue_text && place_class == "RIVERS" && current_feature_) {
+            // Length alone can promote an entire drainage network. Keep
+            // mapped navigation routes eligible at their published scales.
+            if (catalogue_text && current_feature_ &&
+                (place_class == "RIVERS" || place_class == "CANALS" || place_class == "SEAARE")) {
                 const auto& tags = current_feature_->sourceAttributes;
-                const auto* waterway = featureAttribute(tags, "waterway");
-                if (waterway && attributeText(*waterway) == "stream" &&
-                    !featureAttribute(tags, "boat") && !featureAttribute(tags, "ship") &&
-                    !featureAttribute(tags, "seamark:type")) {
-                    max_scale = stricter_scale_limit(max_scale, 15000);
+                const auto tag = [&](const char* key) {
+                    const auto* v = featureAttribute(tags, key);
+                    return v ? attributeText(*v) : std::string{};
+                };
+                const auto access = [&](const char* key) {
+                    const auto value = tag(key);
+                    return value == "yes" || value == "designated" || value == "permissive";
+                };
+                if (!featureAttribute(tags, "seamark:type") && !access("boat") && !access("ship") &&
+                    !access("motorboat")) {
+                    if (tag("waterway") == "stream") max_scale = stricter_scale_limit(max_scale, 15000);
+                    if (place_class == "CANALS" && !featureAttribute(tags, "CEMT"))
+                        max_scale = stricter_scale_limit(max_scale, 30000);
+                    if (place_class == "SEAARE" && tag("natural") == "water" && tag("water").empty())
+                        max_scale = stricter_scale_limit(max_scale, 45000);
+                }
+                if (!place_name.empty() && (place_class != "SEAARE" || tag("natural") == "water")) {
+                    const float source = stricter_scale_limit(feature_scale_limit(feature), max_scale);
+                    if (source > 0) {
+                        geometry_bounds_.include(position);
+                        waterwayNames_.add(place_name, std::move(point), source);
+                        return;
+                    }
                 }
             }
         }
@@ -2143,8 +2189,11 @@ private:
             const auto current = project(source, i);
             if (finite(previous) && finite(current) &&
                 (current.x != previous.x || current.y != previous.y)) {
-                output.push_back(vertex(previous, style.edge, style.max_scale));
-                output.push_back(vertex(current, style.edge, style.max_scale));
+                const auto limit = style.banks
+                    ? stricter_scale_limit(style.max_scale, style.banks->limit(previous, current))
+                    : style.max_scale;
+                output.push_back(vertex(previous, style.edge, limit));
+                output.push_back(vertex(current, style.edge, limit));
                 geometry_bounds_.include(previous);
                 geometry_bounds_.include(current);
             }
@@ -2832,6 +2881,7 @@ private:
     Projection projection_;
     const ChartFeature* current_feature_{};
     bool community_{};
+    OseaWaterwayNames waterwayNames_;
     std::uint32_t source_record_{};
     EncStandard current_standard_{EncStandard::s57};
     std::vector<std::pair<int, std::unique_ptr<OGRGeometry>>> buoyage_systems_;
