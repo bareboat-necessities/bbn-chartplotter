@@ -30,7 +30,7 @@ void measure(const std::vector<Bytes>& data, const Bytes& dict, std::size_t thre
     checked(ZSTD_CCtx_loadDictionary(encoder.get(), dict.data(), dict.size()));
     checked(ZSTD_DCtx_loadDictionary(decoder.get(), dict.data(), dict.size()));
     std::vector<Bytes> frames(data.size());
-    std::size_t size{}, saved{}, maxFrame{};
+    std::size_t size{}, saved{}, maxOutput{}, maxFrame{};
     std::vector<std::size_t> ids;
     const auto start = Clock::now();
     for (std::size_t i = 0; i != data.size(); ++i) {
@@ -39,6 +39,7 @@ void measure(const std::vector<Bytes>& data, const Bytes& dict, std::size_t thre
         if (row.size() < threshold) continue;
         auto& frame = frames[i];
         frame.resize(ZSTD_compressBound(row.size()));
+        maxOutput = std::max(maxOutput, frame.size());
         const auto n = checked(ZSTD_compress2(encoder.get(), frame.data(), frame.size(), row.data(), row.size()));
         if (n + 8 >= row.size()) continue;
         saved += row.size() - n - 1;
@@ -68,7 +69,7 @@ void measure(const std::vector<Bytes>& data, const Bytes& dict, std::size_t thre
               << ",\"stored\":" << size - saved + dict.size() << ",\"compressed\":" << ids.size()
               << ",\"encode_s\":" << encode << ",\"decode_s\":" << seconds
               << ",\"random_p95_us\":" << (latency.empty() ? 0 : latency[latency.size()*95/100])
-              << ",\"encoder_bytes\":" << ZSTD_sizeof_CCtx(encoder.get()) + ZSTD_compressBound(maxFrame)
+              << ",\"encoder_bytes\":" << ZSTD_sizeof_CCtx(encoder.get()) + maxOutput
               << ",\"decoder_bytes\":" << ZSTD_sizeof_DCtx(decoder.get()) + maxFrame << "}\n";
 }
 } // namespace

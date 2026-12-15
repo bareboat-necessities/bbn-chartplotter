@@ -1,11 +1,33 @@
 #!/usr/bin/env python3
 """Pin the 54 retained OSea slices without depending on mutable regional releases."""
 import argparse
+from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
 
 from prepare import CELLS
+
+
+def read_slice(tile, candidates, directory):
+    size = tile['length']
+    for path in candidates:
+        if path.stat().st_size != size:
+            continue
+        payload = path.read_bytes()
+        if len(payload) == size and hashlib.sha256(payload).hexdigest() == tile['sha256']:
+            return payload
+    original = tile['pack']
+    if Path(original).name != original or not original.endswith('.pack'):
+        raise ValueError('invalid pack filename')
+    pack = directory / original
+    if pack.is_file():
+        with pack.open('rb') as f:
+            f.seek(tile['offset'])
+            payload = f.read(size)
+        if len(payload) == size and hashlib.sha256(payload).hexdigest() == tile['sha256']:
+            return payload
+    raise ValueError('missing slice or tile digest mismatch for ' + tile['id'])
 
 
 def main():
@@ -21,22 +43,16 @@ def main():
     selected = [row for row in catalog['tiles'] if row['id'] in ids]
     if {row['id'] for row in selected} != ids:
         raise ValueError('catalog is missing benchmark cells')
-    sources = {p.name: p for p in args.slices.rglob('*.osea') if p.name in ids}
+    sources = defaultdict(list)
+    for path in args.slices.rglob('*.osea'):
+        if path.name in ids and path.is_file():
+            sources[path.name].append(path)
     assets = {}
     for original in sorted({t['pack'] for t in selected}):
         group = [t for t in selected if t['pack'] == original]
         data = bytearray()
         for tile in group:
-            if tile['id'] in sources:
-                payload = sources[tile['id']].read_bytes()
-            else:
-                if Path(original).name != original or not original.endswith('.pack'):
-                    raise ValueError('invalid pack filename')
-                with (args.slices / original).open('rb') as f:
-                    f.seek(tile['offset'])
-                    payload = f.read(tile['length'])
-            if len(payload) != tile['length'] or hashlib.sha256(payload).hexdigest() != tile['sha256']:
-                raise ValueError('tile digest mismatch for ' + tile['id'])
+            payload = read_slice(tile, sources[tile['id']], args.slices)
             tile['offset'] = len(data)
             data.extend(payload)
         digest = hashlib.sha256(data).hexdigest()
