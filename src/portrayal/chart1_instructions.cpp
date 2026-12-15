@@ -174,6 +174,31 @@ std::vector<Chart1PointInstruction> parse_chart1_point_instructions(std::string_
     return result;
 }
 
+std::u32string chart1_label_codes(std::string_view text) {
+    if (text.empty()) return {};
+    // Normalize for portrayal only. Keep original spellings for inspection.
+    std::unique_ptr<char, decltype(&g_free)> composed(nullptr, g_free);
+    if (std::ranges::any_of(text, [](unsigned char c) { return c >= 0x80; }) &&
+        text.find('\0') == text.npos) {
+        composed.reset(g_utf8_normalize(text.data(), text.size(), G_NORMALIZE_NFC));
+        if (composed) text = composed.get();
+    }
+    std::u32string result;
+    result.reserve(text.size());
+    const char* const end = text.data() + text.size();
+    for (auto cursor = text.data(); cursor < end;) {
+        const auto code = g_utf8_get_char_validated(cursor, end - cursor);
+        if (code == static_cast<gunichar>(-1) || code == static_cast<gunichar>(-2)) {
+            result.push_back(U'?');
+            ++cursor;
+            continue;
+        }
+        cursor = g_utf8_next_char(cursor);
+        result.push_back(g_unichar_isspace(code) ? U' ' : chart1_glyph_supported(code) ? code : U'?');
+    }
+    return result;
+}
+
 void set_chart1_font(cairo_t* context, double pixels_per_mm) {
     cairo_select_font_face(context, "DejaVu Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
     const FontOptions options(cairo_font_options_create(), cairo_font_options_destroy);
@@ -259,13 +284,9 @@ std::vector<Chart1Glyph> make_chart1_glyphs(int raster_pixels_per_mm, std::uint3
         glyphs.push_back(std::move(glyph));
         glyphs.push_back(std::move(magenta));
     };
-    for (auto code = U' '; code <= U'~'; ++code) {
-        rasterize(code);
+    for (auto range : chart1_ranges) {
+        for (auto code = range.first; code <= range.last; ++code) rasterize(code);
     }
-    for (char32_t code = 0xa1U; code <= 0xffU; ++code) {
-        rasterize(code);
-    }
-    rasterize(U'∞');
     return glyphs;
 }
 

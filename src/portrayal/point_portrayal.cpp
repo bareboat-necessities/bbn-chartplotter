@@ -2414,20 +2414,7 @@ bool label(SymbolOutput& output, const EncPoint& point, const Chart1PointInstruc
     std::vector<Glyph> glyphs;
     glyphs.reserve(command.text.size());
     float width_mm = 0.0F;
-    const auto end = command.text.data() + command.text.size();
-    for (auto cursor = command.text.data(); cursor < end;) {
-        auto code = g_utf8_get_char_validated(cursor, end - cursor);
-        if (code == static_cast<gunichar>(-1) || code == static_cast<gunichar>(-2)) {
-            code = U'?';
-            ++cursor;
-        } else {
-            cursor = g_utf8_next_char(cursor);
-            if (g_unichar_isspace(code)) {
-                code = U' ';
-            } else if (!chart1_glyph_supported(code)) {
-                code = U'?';
-            }
-        }
+    for (auto code : chart1_label_codes(command.text)) {
         auto name = chart1_glyph_name(code, command.magenta);
         const auto advance = output.atlas.symbols.at(name).advance * scale / portrayal_pixels_per_mm;
         if (code == U' ') {
