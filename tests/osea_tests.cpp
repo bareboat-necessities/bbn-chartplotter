@@ -315,11 +315,21 @@ void drainageBanks() {
     for (int n = 20; n < 100; ++n) density.add({0, n * 9.0}, {1000, n * 9.0});
     require(density.limit(a, b) == 15000, "Bank strokes hidden at Berthing scale");
     OseaWaterwayNames names;
-    require(names.limit("Canal", a, 100000) == 100000 &&
-            names.limit("Canal", b, 100000) == 16666 &&
-            names.limit("Canal", {8000, 10}, 100000) == 100000 &&
-            names.limit("River", b, 100000) == 100000,
-            "Incorrect spacing for repeated waterway names");
+    const auto add = [&](std::string_view name, float x, float scale) {
+        names.add(name, EncPoint{x, 10, "NEWOBJ", {}}, scale);
+    };
+    add("Canal", 0, 100000);
+    add("Canal", 1000, 100000);
+    add("Canal", 8000, 100000);
+    add("River", 1000, 100000);
+    add("Minor first", 0, 15000);
+    add("Minor first", 500, 30000);
+    add("Major first", 500, 30000);
+    add("Major first", 0, 15000);
+    std::vector<float> limits;
+    std::move(names).finish([&](EncPoint, float scale) { limits.push_back(scale); });
+    require(limits == std::vector<float>{100000, 16666, 100000, 100000, 8333, 30000, 30000, 8333},
+            "Repeated waterway names lost spacing or visibility priority");
 }
 
 } // namespace

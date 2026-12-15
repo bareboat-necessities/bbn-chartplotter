@@ -1549,6 +1549,12 @@ public:
     }
 
     EncScene finish(std::stop_token stop = {}) && {
+        std::move(waterwayNames_).finish([&](EncPoint point, float scale) {
+            checkPortrayalStop(stop);
+            point.attributes.emplace_back("PORTRAYAL_RULE_SCALE", std::to_string(scale));
+            point.attributes.emplace_back("SCAMIN", std::to_string(scale));
+            emitPoint(std::move(point));
+        });
         if (!consumer_) {
             // Depth areas and hazard shapes are no longer needed once the
             // catalogue's surrounding-depth attributes have been derived.
@@ -2065,7 +2071,11 @@ private:
                 }
                 if (!place_name.empty() && (place_class != "SEAARE" || tag("natural") == "water")) {
                     const float source = stricter_scale_limit(feature_scale_limit(feature), max_scale);
-                    max_scale = waterwayNames_.limit(place_name, position, source);
+                    if (source > 0) {
+                        geometry_bounds_.include(position);
+                        waterwayNames_.add(place_name, std::move(point), source);
+                        return;
+                    }
                 }
             }
         }
