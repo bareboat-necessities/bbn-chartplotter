@@ -74,7 +74,7 @@ std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas, bool retai
     if (!retainPixels) std::vector<std::uint8_t>().swap(atlas.image.rgba);
     using enum SymbolAtlas::PointDetail;
     constexpr std::pair<std::string_view, SymbolAtlas::PointDetail> details[]{
-        {"MORFAC03", shoreline}, {"PILPNT02", shoreline},
+        {"OSMPEAK", elevation}, {"MORFAC03", shoreline}, {"PILPNT02", shoreline},
         {"WRECKS01", hazard}, {"WRECKS04", hazard}, {"WRECKS05", hazard},
         {"OBSTRN01", hazard}, {"OBSTRN03", hazard},
     };

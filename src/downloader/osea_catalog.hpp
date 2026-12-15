@@ -8,7 +8,7 @@
 namespace chart {
 
 inline constexpr std::string_view oseaCatalogUrl =
-    "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v1/catalog.json";
+    "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v2/catalog.json";
 
 struct OseaSlice {
     std::uint64_t offset{}, length{};

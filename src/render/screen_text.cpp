@@ -4,7 +4,7 @@
 
 #include "render/screen_overlay.hpp"
 
-#include <cairo.h>
+#include <pango/pangocairo.h>
 
 #include <algorithm>
 #include <cmath>
@@ -42,12 +42,21 @@ void check(cairo_status_t status) {
 }
 
 struct Line {
-    std::string text;
-    cairo_text_extents_t extents{};
-    Point origin{}; // Framebuffer pixels; baselines are snapped before drawing.
+    PangoLayoutLine* glyphs; // Borrowed from the layout until the final draw.
+    Bounds ink;
+    Point origin{};
 };
 
 } // namespace
+
+unsigned screenCharacterColumns(std::string_view character) {
+    if (character.empty()) return 0;
+    if (static_cast<unsigned char>(character.front()) < 0x80) return 1;
+    const auto value = g_utf8_get_char_validated(character.data(), character.size());
+    if (!g_unichar_validate(value)) return 1;
+    if (g_unichar_iszerowidth(value)) return 0;
+    return g_unichar_iswide(value) ? 2 : 1;
+}
 
 ScreenOverlayRaster rasterizeScreenText(const OverlayAnnotation& annotation, double fontSizePixels,
                                         Point pixelsPerLogical, ResourceManager* resources,
@@ -89,79 +98,63 @@ ScreenOverlayRaster rasterizeScreenText(const OverlayAnnotation& annotation, dou
     cairo_font_options_set_hint_style(fontOptions.get(), CAIRO_HINT_STYLE_FULL);
     cairo_font_options_set_hint_metrics(fontOptions.get(), CAIRO_HINT_METRICS_ON);
     cairo_set_font_options(context.get(), fontOptions.get());
-    cairo_select_font_face(context.get(), "DejaVu Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-    cairo_scale(context.get(), pixelsPerLogical.x, pixelsPerLogical.y);
+    // Shape the complete UTF-8 string once. Pango selects a matching font
+    // for each run using the system language and available glyph coverage.
+    // Measure and paint the same glyphs in native framebuffer pixels.
+    using Layout = std::unique_ptr<PangoLayout, decltype(&g_object_unref)>;
+    using Description = std::unique_ptr<PangoFontDescription, decltype(&pango_font_description_free)>;
+    Layout layout(pango_cairo_create_layout(context.get()), g_object_unref);
+    Description font(pango_font_description_new(), pango_font_description_free);
+    const double size = fontSizePixels * pixelsPerLogical.y;
+    pango_font_description_set_family(font.get(), "DejaVu Sans");
+    pango_font_description_set_absolute_size(font.get(), size * PANGO_SCALE);
+    pango_layout_set_font_description(layout.get(), font.get());
+    std::unique_ptr<gchar, decltype(&g_free)> utf8(
+        g_utf8_make_valid(annotation.text.data(), annotation.text.size()), g_free);
+    pango_layout_set_text(layout.get(), utf8.get(), -1);
+    if (pango_layout_get_line_count(layout.get()) > static_cast<int>(maximumLines))
+        throw ResourcePressure("Screen text exceeds the bounded line count");
+    result.missingGlyphs = pango_layout_get_unknown_glyphs_count(layout.get());
 
     std::vector<Line> lines;
     lines.reserve(lineCount);
-    for (std::size_t start = 0;;) {
-        const auto end = annotation.text.find('\n', start);
-        lines.push_back({annotation.text.substr(start, end == std::string::npos ? end : end - start)});
-        if (end == std::string::npos) break;
-        start = end + 1;
+    double widest = 0, lineHeight = size;
+    for (auto* entry = pango_layout_get_lines_readonly(layout.get()); entry; entry = entry->next) {
+        auto* glyphs = static_cast<PangoLayoutLine*>(entry->data);
+        PangoRectangle ink{}, logical{};
+        pango_layout_line_get_extents(glyphs, &ink, &logical);
+        constexpr double unit = 1.0 / PANGO_SCALE;
+        const Bounds bounds{ink.x * unit, ink.y * unit,
+                            ink.x * unit + ink.width * unit, ink.y * unit + ink.height * unit};
+        widest = std::max(widest, ink.width * unit);
+        lineHeight = std::max(lineHeight, logical.height * unit);
+        lines.push_back({glyphs, bounds});
     }
-
-    auto measureLines = [&](double horizontalScale) {
-        cairo_matrix_t matrix;
-        cairo_matrix_init_scale(&matrix, fontSizePixels * horizontalScale, fontSizePixels);
-        cairo_set_font_matrix(context.get(), &matrix);
-        double width = 0;
-        for (auto& line : lines) {
-            cairo_text_extents(context.get(), line.text.c_str(), &line.extents);
-            width = std::max(width, line.extents.width);
-        }
-        check(cairo_status(context.get()));
-        return width;
-    };
     const auto maximumWidth = annotation.maxWidthPixels > 0 ? annotation.maxWidthPixels : 1024.;
-    // Leave room for the native antialiasing fringe and integer baseline snap.
-    const auto availableWidth = std::min(maximumWidth, (maximumDimension - 4.) / pixelsPerLogical.x);
-    const auto targetWidth = availableWidth - 2. / pixelsPerLogical.x;
-    if (!(targetWidth > 0)) return result;
-    auto width = measureLines(1);
-    double horizontalScale = 1;
-    if (width > targetWidth) {
-        // Fit outlines before rasterization, not the resulting bitmap. Avoid
-        // rounded glyph advances accumulating past the requested width when
-        // an unusually long line needs to be compressed.
-        cairo_font_options_set_hint_metrics(fontOptions.get(), CAIRO_HINT_METRICS_OFF);
-        cairo_set_font_options(context.get(), fontOptions.get());
-        for (int attempt = 0; attempt < 8 && width > targetWidth; ++attempt) {
-            horizontalScale *= targetWidth / width;
-            width = measureLines(horizontalScale);
-        }
-        if (width > availableWidth) {
-            throw ResourcePressure("Screen text could not fit its bounded width");
-        }
-    }
-
-    cairo_font_extents_t fontExtents{};
-    cairo_font_extents(context.get(), &fontExtents);
-    check(cairo_status(context.get()));
-    const auto lineHeight = std::max(fontSizePixels, fontExtents.height);
+    const auto targetWidth = std::min(maximumWidth * pixelsPerLogical.x, maximumDimension - 4.) - 2.;
+    if (!(targetWidth > 0 && widest > 0)) return result;
+    // Fit outlines, keeping the final raster at one texel per physical pixel.
+    const double horizontalScale = std::min(pixelsPerLogical.x / pixelsPerLogical.y, targetWidth / widest);
     Bounds ink;
     for (std::size_t i = 0; i < lines.size(); ++i) {
-        const auto& extents = lines[i].extents;
-        if (!(extents.width > 0 && extents.height > 0)) continue;
-        ink.include({0, i * lineHeight + extents.y_bearing});
-        ink.include({extents.width, i * lineHeight + extents.y_bearing + extents.height});
+        const auto& box = lines[i].ink;
+        if (!box.valid()) continue;
+        ink.include({0, i * lineHeight + box.south});
+        ink.include({(box.east - box.west) * horizontalScale, i * lineHeight + box.north});
     }
     if (!ink.valid()) return result;
 
     Bounds physical;
-    const auto verticalOffset = anchor.y - ink.center().y * pixelsPerLogical.y;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         auto& line = lines[i];
-        const auto& extents = line.extents;
-        const auto offset = extents.x_bearing + (annotation.leftAligned ? 0 : extents.width * .5);
-        const auto baselineX = anchor.x - offset * pixelsPerLogical.x;
+        const auto& box = line.ink;
+        if (!box.valid()) continue;
+        const auto offset = annotation.leftAligned ? box.west : box.center().x;
+        const auto baselineX = anchor.x - offset * horizontalScale;
         line.origin = {annotation.leftAligned ? std::ceil(baselineX) : std::round(baselineX),
-                       std::round(verticalOffset + i * lineHeight * pixelsPerLogical.y)};
-        if (!(extents.width > 0 && extents.height > 0)) continue;
-        physical.include({line.origin.x + extents.x_bearing * pixelsPerLogical.x,
-                           line.origin.y + extents.y_bearing * pixelsPerLogical.y});
-        physical.include({line.origin.x + (extents.x_bearing + extents.width) * pixelsPerLogical.x,
-                           line.origin.y + (extents.y_bearing + extents.height) * pixelsPerLogical.y});
+                       std::round(anchor.y - ink.center().y + i * lineHeight)};
+        physical.include({line.origin.x + box.west * horizontalScale, line.origin.y + box.south});
+        physical.include({line.origin.x + box.east * horizontalScale, line.origin.y + box.north});
     }
     const auto left = std::floor(physical.west) - 1;
     const auto top = std::floor(physical.south) - 1;
@@ -185,16 +178,12 @@ ScreenOverlayRaster rasterizeScreenText(const OverlayAnnotation& annotation, dou
     Context draw(cairo_create(surface.get()), cairo_destroy);
     check(cairo_status(draw.get()));
     cairo_set_font_options(draw.get(), fontOptions.get());
-    cairo_select_font_face(draw.get(), "DejaVu Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-    cairo_scale(draw.get(), pixelsPerLogical.x, pixelsPerLogical.y);
-    cairo_matrix_t matrix;
-    cairo_matrix_init_scale(&matrix, fontSizePixels * horizontalScale, fontSizePixels);
-    cairo_set_font_matrix(draw.get(), &matrix);
+    cairo_scale(draw.get(), horizontalScale, 1);
     cairo_set_source_rgba(draw.get(), 1, 1, 1, 1);
     for (const auto& line : lines) {
-        cairo_move_to(draw.get(), (line.origin.x - left) / pixelsPerLogical.x,
-                                 (line.origin.y - top) / pixelsPerLogical.y);
-        cairo_show_text(draw.get(), line.text.c_str());
+        if (!line.ink.valid()) continue;
+        cairo_move_to(draw.get(), (line.origin.x - left) / horizontalScale, line.origin.y - top);
+        pango_cairo_show_layout_line(draw.get(), line.glyphs);
     }
     check(cairo_status(draw.get()));
     cairo_surface_flush(surface.get());

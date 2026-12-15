@@ -179,8 +179,7 @@ std::vector<ChartInventoryCell> withRemoteInventory(const ChartSources& sources,
         std::span<const ChartInventoryCell> local, const ChartViewport& viewport, ChartProviderSelection providers) {
     std::vector<ChartInventoryCell> result;
     if (providers.contains(ChartProvider::local)) result.assign(local.begin(), local.end());
-    if (!sources.providerCatalogue || viewport.maxUsageBand <= 1 ||
-        viewport.area.north - viewport.area.south > 20) return result;
+    if (!sources.providerCatalogue) return result;
     appendViewportCells(result, *sources.providerCatalogue, sources.cacheDirectory, viewport, providers);
     return result;
 }

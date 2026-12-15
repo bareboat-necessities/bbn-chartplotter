@@ -39,22 +39,46 @@ struct Tile {
   uint64_t offset = 0, length = 0;
   std::string sha256, id;
   Bounds bounds{}, display{};
+  unsigned band{};
 };
 struct Query {
   Bounds bounds{-180, -90, 180, 90};
   unsigned scale = 0; // zero bypasses SCAMIN
-  std::optional<unsigned> level;
   std::string id;
   bool features = true, surfaces = true;
 };
 struct Stats {
   uint64_t compressed{}, decoded{}, blocks{}, features{};
 };
+struct Band {
+  const char *name;
+  unsigned scale; // representative compilation denominator
+  unsigned floor; // exclusive minimum display denominator
+  double step;
+  unsigned surface;
+};
+inline constexpr std::array<Band, 6> bands{{
+    {"Overview", 5000000, 2000000, 15, 0},
+    {"General", 1000000, 700000, 5, 1},
+    {"Coastal", 350000, 200000, 1.25, 2},
+    {"Approach", 90000, 65000, .25, 3},
+    {"Harbor", 22000, 15000, .25, 4},
+    {"Berthing", 5000, 0, .25, 4},
+}};
+inline constexpr unsigned bandForScale(unsigned scale) {
+  for (unsigned i = 0; i < 5; ++i)
+    if (scale > bands[i].floor)
+      return i + 1;
+  return 6;
+}
+Json bandTable();
+std::string packUrl(Bounds, const std::string &pack);
+Tile tileIdentity(const std::string &id);
 struct Catalog {
   Json metadata;
   std::vector<Tile> tiles;
   static Catalog open(const std::filesystem::path &, Limits = {});
-  std::vector<Tile> query(Bounds, bool includeDisplay = true) const;
+  std::vector<Tile> query(Bounds, unsigned scale, bool includeDisplay = true) const;
 };
 using Visitor = std::function<void(Feature &&)>;
 Stats read(const Tile &, const Query &, Visitor, Limits = {},

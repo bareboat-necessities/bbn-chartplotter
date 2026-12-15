@@ -7,30 +7,12 @@
 #include <osea/reader.hpp>
 #include <ogr_geometry.h>
 
-#include <charconv>
 
 namespace chart {
 namespace {
 
 using osea::Json;
 using osea::Path;
-
-osea::Bounds tileBounds(std::string_view cell) {
-    const auto parse = [](std::string_view field) {
-        std::int32_t value{};
-        const auto end = field.data() + field.size();
-        const auto result = std::from_chars(field.data(), end, value);
-        if (result.ec != std::errc{} || result.ptr != end || value % 2500000 != 0) {
-            throw std::runtime_error("Invalid OpenSeaMap cell grid coordinate");
-        }
-        return value / 1e7;
-    };
-    const auto separator = cell.find('_');
-    if (separator == cell.npos) throw std::runtime_error("Invalid OpenSeaMap cell name");
-    const auto west = parse(cell.substr(0, separator));
-    const auto south = parse(cell.substr(separator + 1));
-    return {west, south, west + .25, south + .25};
-}
 
 void encode(ChartFeature& record, const OGRGeometry& geometry) {
     OGREnvelope box;
@@ -191,10 +173,12 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
     metadata.standard = EncStandard::s101;
     metadata.horizontalCrs = "EPSG:4326";
     metadata.producer = "© OpenStreetMap contributors";
-    metadata.compilationScale = oseaPortrayalScale;
-    metadata.usageBand = chartBandForScale(metadata.compilationScale);
+    auto tile = osea::tileIdentity(path.filename().string());
+    tile.file = path;
+    metadata.usageBand = tile.band;
+    metadata.compilationScale = osea::bands.at(tile.band - 1).scale;
     metadata.sourceAttributes.emplace_back("osea:profile", std::string("Community evaluation data, unknown depth"));
-    const auto b = tileBounds(metadata.cell);
+    const auto& b = tile.bounds;
     OGRLinearRing ring;
     ring.addPoint(b[0], b[1]);
     ring.addPoint(b[2], b[1]);
@@ -210,9 +194,7 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
     encode(coverage, polygon);
     consume(coverage);
 
-    // Persist one full-resolution, scale-independent mesh. The renderer
-    // applies each row's inclusive SCAMIN when zooming without a new decode.
-    const osea::Tile tile{path, 0, 0, {}, path.filename().string(), b, b};
+    // The pack selected the surface. Keep inclusive SCAMIN for zooming within this band.
     osea::read(tile, {}, [&](osea::Feature&& row) { emitFeature(row, b, consume); }, {}, stop);
     return metadata;
 }

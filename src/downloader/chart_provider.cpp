@@ -54,10 +54,10 @@ bool oseaRegion(Bounds view) {
     return providerCoverageIntersects({-32, 27, 74, 83}, view);
 }
 
-constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", "osea-v1",
+constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", "osea-v2",
     "OpenSeaMap community tiles (evaluation only)", "© OpenStreetMap contributors",
     "https://www.openstreetmap.org/copyright", oseaCatalogUrl, ProductProfile::osea, DeliveryProtection::none,
-    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v1.json", ".pack", oseaRegion};
+    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v2.json", ".pack", oseaRegion};
 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(
@@ -160,12 +160,13 @@ std::vector<ChartProvider> chartProvidersForView(std::span<const ChartProvider> 
     const auto& area = viewport.area;
     Bounds view{area.west, area.south, area.east, area.north};
     if (view.east < view.west) view.east += 360.0;
-    if (!view.valid() || viewport.maxUsageBand <= 1 || view.north - view.south > 20.0 ||
-        view.east - view.west > 40.0) return {};
+    if (!view.valid() || view.east - view.west >= 300.0) return {};
+    const bool broad = viewport.maxUsageBand <= 1 || view.north - view.south > 20.0 ||
+                       view.east - view.west > 40.0;
     std::vector<ChartProvider> result;
     for (const auto provider : enabled) {
         const auto& descriptor = chartProvider(provider);
-        if (provider == ChartProvider::openseamap && viewport.maxUsageBand < 3) continue;
+        if (broad && (provider != ChartProvider::openseamap || viewport.maxUsageBand > 2)) continue;
         if (descriptor.readCatalogue && (!descriptor.overlapsCoverageHint || descriptor.overlapsCoverageHint(view))) {
             result.push_back(provider);
         }
@@ -184,9 +185,11 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
         // A 200 NM prefetch circle can contain thousands of quarter-degree
         // tiles. Limit community work to the view and symbols reaching it.
         if (cell.provider == ChartProvider::openseamap) {
-            if (viewport.maxUsageBand < 3) continue;
-            if (cell.osea && !providerCoverageIntersects(cell.coverage.front(), view) &&
+            if (!cell.osea || cell.usage != viewport.maxUsageBand || view.east - view.west >= 300.0) continue;
+            if (!providerCoverageIntersects(cell.coverage.front(), view) &&
                 !providerCoverageIntersects(cell.osea->display, view)) continue;
+        } else if (viewport.maxUsageBand <= 1 || view.north - view.south > 20.0) {
+            continue;
         }
         auto& item = cells.emplace_back(cell.inventoryCell(cache));
         if (cell.osea && !providerCoverageIntersects(item.coverage.front(), view)) {
@@ -325,8 +328,7 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     const bool brazil = provider == ChartProvider::brasil;
     const bool peru = provider == ChartProvider::peru;
-    const bool installedFallback = chartProvider(provider).profile == ProductProfile::inlandEnc24 ||
-                                   provider == ChartProvider::openseamap;
+    const bool installedFallback = chartProvider(provider).profile == ProductProfile::inlandEnc24;
     const bool includeSnapshot = brazil && (!offline || hasCachedBrazilRasterSnapshot(cache));
     if (!brazil && !installedFallback && !peru) {
         return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
@@ -340,9 +342,6 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
     }
     try {
         const auto remote = openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
-        // A valid OSEA catalog is authoritative, even offline. Superseded
-        // slices can still exist in packs and in rollback generations.
-        if (provider == ChartProvider::openseamap && !remote->empty()) return remote;
         if ((!installed || installed->empty()) && !includeSnapshot) return remote;
         if (!brazil || (!offline && policy.manualSince != RefreshTime{})) {
             // Prefer publisher metadata over the installed fallback. Imported

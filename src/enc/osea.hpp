@@ -7,8 +7,6 @@
 
 namespace chart {
 
-inline constexpr unsigned oseaPortrayalScale = 22000;
-
 // A single OSM way can supply the footprint of a structure and the
 // equipment mounted on it. The catalogue portrays these at a point.
 inline constexpr bool oseaPointEquipment(std::string_view type) {

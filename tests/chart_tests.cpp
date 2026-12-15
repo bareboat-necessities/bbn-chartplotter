@@ -1739,7 +1739,7 @@ void testCommunityCaptions() {
     )");
     catalogue->rules.emplace("LandElevation", R"(
         function LandElevation(feature, portrayal, context)
-            portrayal:AddInstructions('LocalOffset:3.51,0')
+            portrayal:AddInstructions('PointInstruction:POSGEN04;LocalOffset:3.51,0')
             portrayal:AddTextInstruction('354 m', 28, 24, 32010, 12)
         end
     )");
@@ -1754,6 +1754,7 @@ void testCommunityCaptions() {
     const chart::AtlasSymbol glyph{8, 10, 0, 0, 0, 0, 1, 1, 8};
     for (const auto code : std::u32string_view(U"M S354m")) atlas.symbols.emplace(chart::chart1_glyph_name(code, false), glyph);
     atlas.symbols.emplace("MOORTEST", glyph);
+    atlas.symbols.emplace("OSMPEAK", chart::AtlasSymbol{9, 8, 4.5, 4, .2F, .3F, .4F, .5F});
     chart::EncScene scene;
     scene.points.push_back({0, 0, "SBDARE", {{"NATSUR", "1,4"}}});
     scene.points.push_back({5, 5, "LNDELV", {{"ELEVAT", "353.6"}}});
@@ -1767,9 +1768,12 @@ void testCommunityCaptions() {
     }
     std::vector<chart::SymbolInstance> symbols;
     const auto stats = chart::portray(scene, atlas, symbols, {}, false, true);
-    expect(stats.rule_errors == 0 && stats.mapped_points == 3 && symbols.size() == 7 &&
-           std::ranges::all_of(symbols, [](const auto& s) {
-               return s.layout_movable == (s.source_record != 3);
+    expect(stats.rule_errors == 0 && stats.mapped_points == 3 && symbols.size() == 8 &&
+           std::ranges::count_if(symbols, [](const auto& s) {
+               return s.source_record == 2 && s.layout_rank == -353.6F && !s.layout_movable &&
+                      s.visibility.ruleScale == 65000;
+           }) == 1 && std::ranges::all_of(symbols, [](const auto& s) {
+               return s.layout_movable == (s.source_record != 3 && s.layout_rank != -353.6F);
            }), "Seabed and elevation text must be able to clear fixed community marks");
 }
 

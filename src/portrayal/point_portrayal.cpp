@@ -1517,7 +1517,14 @@ VisibilityMetadata pointVisibility(const EncPoint& point, float compilationScale
     const auto limits = classify(point, usageBand, inland);
     const auto originalScale = get(point, "PORTRAYAL_SOURCE_SCALE");
     const auto source = visibilityDenominator(originalScale.empty() ? get(point, "SCAMIN") : originalScale);
-    const auto rule = visibilityDenominator(get(point, "PORTRAYAL_RULE_SCALE"));
+    auto rule = visibilityDenominator(get(point, "PORTRAYAL_RULE_SCALE"));
+    if (point.acronym == "LNDELV" && !get(point, "PORTRAYAL_OSEA").empty()) {
+        // A multi-role OSM landmark can inherit the SCAMIN of a major aid.
+        // Limit its spot height independently, including both text labels.
+        const auto height = number<double>(get(point, "ELEVAT")).value_or(0);
+        const unsigned limit = height >= 1000 ? 120000 : height >= 200 ? 65000 : 30000;
+        rule = rule ? std::min(rule, limit) : limit;
+    }
     return {.feature = pointIdentity(point),
             .parent = number<std::uint64_t>(get(point, "PORTRAYAL_PARENT_FEATURE")).value_or(0),
             .sourceScale = source, .ruleScale = rule,
@@ -3021,6 +3028,8 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         const auto alternateUnit = [&] { return unit != SoundingUnit::any && unit != SoundingUnit::metres; };
         const auto emit = [&](std::string_view list) {
             instructions(list, placement, max_scale, [&](auto symbol, auto options) {
+                const bool summit = community && point.acronym == "LNDELV" && symbol == "POSGEN04";
+                if (summit) symbol = "OSMPEAK";
                 const bool depth = isDepthPortrayalSymbol(symbol);
                 if (alternateUnit() && !depth) return;
                 if (community && (symbol == "INFORM01" || symbol == "CHINFO07")) {
@@ -3048,6 +3057,11 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                 output.visibility = primary;
                 output.source_record = point.source_record;
                 if (drawn && depth) output.layers[options.priority].back().soundingUnit = unit;
+                if (drawn && summit) {
+                    // Prefer the higher peak when two compete for the same screen space.
+                    output.layers[options.priority].back().layout_rank =
+                        -number<float>(get(point, "ELEVAT")).value_or(0);
+                }
                 if (drawn && (visibility_layout || point.world_units_per_pixel <= 0)) {
                     output.mark(static_cast<std::size_t>(options.priority), attached ? topmark_group : mark_group, mark_kind);
                 }

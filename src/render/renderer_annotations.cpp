@@ -231,7 +231,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         const Point anchor{tile.origin.x + draw.shift + corner.x, tile.origin.y + corner.y};
         using enum SymbolAtlas::PointDetail;
         auto detail = none;
-        if (hazardGeneralization > 0 && isPointSymbol(kind) && tile.layer == ChartLayer::symbols && chart.atlas) {
+        if (isPointSymbol(kind) && tile.layer == ChartLayer::symbols && chart.atlas) {
             const auto& details = chart.atlas->detailSymbols;
             const auto found = std::ranges::find_if(details, [&](const SymbolAtlas::DetailSymbol& symbol) {
                 return corner.u == symbol.u && corner.v == symbol.v;
@@ -605,7 +605,11 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         auto placementBounds = entry.pixels;
         if (!entry.visibility.mandatory && isPointSymbol(entry.kind) &&
             (entry.visibility.category == VisibilityClass::hazard || entry.detail != SymbolAtlas::PointDetail::none)) {
-            const auto gap = (entry.detail == SymbolAtlas::PointDetail::none ? 3 : 6) * hazardGeneralization;
+            // The collision index spans charts, so a seam never doubles the
+            // peak density. Rejected markers also suppress their captions.
+            const auto gap = entry.detail == SymbolAtlas::PointDetail::elevation
+                ? 8.0 + 15.0 * hazardGeneralization
+                : (entry.detail == SymbolAtlas::PointDetail::none ? 3 : 6) * hazardGeneralization;
             placementBounds = {placementBounds.west - gap, placementBounds.south - gap,
                                placementBounds.east + gap, placementBounds.north + gap};
         }

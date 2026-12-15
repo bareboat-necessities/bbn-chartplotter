@@ -7,6 +7,8 @@
 #include "render/overlays.hpp"
 #include "scheduler/resource_manager.hpp"
 
+#include <string_view>
+
 namespace chart {
 
 // A grayscale coverage mask in straight-alpha white RGBA. Bounds are aligned
@@ -16,7 +18,11 @@ struct ScreenOverlayRaster {
     Bounds bounds;
     std::shared_ptr<const OverlayImage> image;
     ResourceReservation charge;
+    unsigned missingGlyphs{};
 };
+
+// Width of one UTF-8 code point for fixed-column inspection panels.
+unsigned screenCharacterColumns(std::string_view character);
 
 ScreenOverlayRaster rasterizeScreenText(const OverlayAnnotation& annotation, double fontSizePixels,
                                         Point pixelsPerLogical, ResourceManager* resources,
