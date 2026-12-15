@@ -162,6 +162,9 @@ public:
         // Target for the SQLite page cache per connection. Pages may spill to disk.
         std::size_t pageCacheKiB{2048};
         std::shared_ptr<ResourceManager> resources{};
+        // Managed writers supply this at open so an existing binding can be
+        // checked before even an obsolete, disposable index is replaced.
+        std::filesystem::path inventory{};
     };
 
     explicit FeatureStore(const std::filesystem::path& database, Mode mode = Mode::readWrite);

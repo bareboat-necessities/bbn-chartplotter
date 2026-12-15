@@ -764,9 +764,9 @@ public:
         vector->featureDatabase = sources.featureDatabase.empty() ? cacheDirectory_ / "features.sqlite" :
             fs::absolute(sources.featureDatabase).lexically_normal();
         vector->featureStore.emplace(vector->featureDatabase, FeatureStore::Mode::readWrite,
-                                     FeatureStore::Options{.resources = resources_});
+                                     FeatureStore::Options{.resources = resources_,
+                                                           .inventory = cacheDirectory_ / "chart-inventory.sqlite"});
         vector->featureDatabase = fs::canonical(vector->featureDatabase);
-        vector->featureStore->bindInventory(cacheDirectory_ / "chart-inventory.sqlite");
 #else
         static_cast<void>(parallelIndexReads);
         if (!sources.featureDatabase.empty()) {
@@ -1508,16 +1508,17 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                     writeWorkspace.emplace();
                 }
             }
-            if (needsIndex && !writeWorkspace && !index.write(*dataset, stop)) {
-                // A concurrent preparation or an adopted legacy version may
-                // already have assigned ordinals. Use that version's order.
-                dataset = index.read(stop);
-                if (!dataset) throw std::runtime_error("Cannot replay the indexed ENC generation for " + origin.string());
-            }
             if (!writeWorkspace) {
-                if (needsIndex) selectMesh(index.meshVersion());
+                const bool retained = needsIndex && !index.write(*dataset, stop);
                 observe({IngestionState::indexed});
                 ingesting = false;
+                if (needsIndex) selectMesh(index.meshVersion());
+                if (retained) {
+                    // Another writer supplied the authoritative pick ordinals.
+                    dataset = index.read(stop);
+                    if (!dataset) throw std::runtime_error("Cannot replay the indexed ENC generation for " + origin.string());
+                    indexedRecords = true;
+                }
             }
         }
         if (!cached) {
@@ -1542,9 +1543,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             }
             const bool wrote = parallelWrite.get();
             writeWorkspace.reset();
-            selectMesh(index.meshVersion());
             observe({IngestionState::indexed});
             ingesting = false;
+            selectMesh(index.meshVersion());
             if (wrote) {
                 if (portrayalFailure) std::rethrow_exception(portrayalFailure);
                 fs::rename(provisional, mesh);

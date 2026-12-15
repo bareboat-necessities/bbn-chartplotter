@@ -482,6 +482,29 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
         store.removeOlderMembers("osea", "1");
         require(ranks() == baseline && store.search({"Palma", {}, {}}).empty(), "retirement changed BM25 or left tokens");
     }
+    // A partial token deletion followed by an undecodable row must rebuild
+    // every surviving FTS document, including the shared coastline.
+    auto damaged = transient;
+    damaged.features.push_back(feature("damaged", "Port de Cabrera", &p));
+    const auto damage = [&](const char* sql) {
+        sqlite3* raw{};
+        require(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "open damaged dataset fixture");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        require(sqlite3_exec(raw, sql, nullptr, nullptr, nullptr) == SQLITE_OK && sqlite3_changes(raw) == 1,
+                "could not truncate one field payload");
+    };
+    store.replace("osea", "extra", "bad", damaged);
+    damage("UPDATE dataset_record SET payload=x'01' WHERE source_id='damaged'");
+    store.removeOlderMembers("osea", "1");
+    require(ranks() == baseline && store.search({"Cabrera", {}, {}}).empty() &&
+            store.search({"Palma", {}, {}}).empty(), "FTS reconstruction changed rankings or left old hits");
+    store.replace("osea", "extra", "bad", damaged);
+    damage("UPDATE dataset_record SET payload=x'01' WHERE source_id='damaged'");
+    store.replace("osea", "extra", "fixed", transient);
+    require(store.search({"Cabrera", {}, {}}).empty() && ranks().size() == 4,
+            "replacement did not remove damaged FTS content");
+    store.removeOlderMembers("osea", "1");
+    require(ranks() == baseline, "FTS ranks changed after a recovered replacement");
     store.replace("osea", "tile", "2", transient);
     require(store.search({"quartzite", {}, {}}).empty() && ranks().size() == 1, "old coastline tokens survived");
 }
@@ -1104,8 +1127,7 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
     // preparation pass. A newly portrayed mesh must use those same ordinals.
     std::ranges::reverse(installed.features);
     const auto stage = [&] {
-        FeatureStore store(sources.featureDatabase);
-        store.bindInventory(authority);
+        FeatureStore store(sources.featureDatabase, FeatureStore::Mode::readWrite, {.inventory = authority});
         store.stage(version, installed);
         return store.managedRecordOrder(version).value();
     };
@@ -1161,8 +1183,35 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
         require(sqlite3_exec(raw, "PRAGMA user_version=1", nullptr, nullptr, nullptr) == SQLITE_OK,
                 "could not mark the prior chart index obsolete");
     }
+    const auto other = root / "another-inventory.sqlite";
+    InventoryStore otherInventory(other);
+    for (const auto& requested : {other, fs::path{}}) {
+        bool rejected = false;
+        try {
+            FeatureStore unexpected(sources.featureDatabase, FeatureStore::Mode::readWrite, {.inventory = requested});
+        } catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "obsolete bound index was reset without its owning inventory");
+        sqlite3* raw{};
+        require(sqlite3_open_v2(sources.featureDatabase.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK,
+                "check rejected rebuild");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        sqlite3_stmt* stmt{};
+        require(sqlite3_prepare_v2(raw, "SELECT user_version, path, (SELECT count(*) FROM dataset_record) "
+                                   "FROM pragma_user_version, generation_inventory_path", -1, &stmt, nullptr) == SQLITE_OK,
+                "read protected inventory path");
+        const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row(stmt, sqlite3_finalize);
+        require(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == 1 &&
+                fs::canonical(authority) == reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)) &&
+                sqlite3_column_int(stmt, 2) == 2, "rejected rebuild modified the original index");
+    }
     std::ranges::reverse(installed.features);
     require(stage() != initialOrder, "the rebuilt index reused the old record order key");
+    {
+        FeatureStore reopened(sources.featureDatabase);
+        bool rejected = false;
+        try { reopened.bindInventory(other); } catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "index lost its inventory binding across a rebuild");
+    }
     require(prepare(false) == bundle, "a stale safety variant changed the active generation");
     sources.portrayal = {};
     require(prepare(true) == bundle && prepare(false) == bundle, "a stale default mesh changed the active generation");

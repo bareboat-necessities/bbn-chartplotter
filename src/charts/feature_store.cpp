@@ -274,39 +274,58 @@ sqlite3_int64 scalar(sqlite3* db, const char* sql) {
     return statement.row() ? statement.integer(0) : 0;
 }
 
-void initialize(sqlite3* db, FeatureStore::Mode mode) {
+// The inventory owns publication and rollback independently of the disposable
+// chart index. Never let another cache claim an index during a rebuild.
+void verifyInventory(sqlite3* db, const std::filesystem::path& expected) {
+    const Statement stored(db, "SELECT path FROM generation_inventory_path");
+    if (stored.row() && (expected.empty() || stored.text(0) != expected.string() || stored.row())) {
+        throw std::runtime_error("Chart feature database already belongs to a different generation inventory");
+    }
+}
+
+void discardIndex(sqlite3* db) {
+    // Enumerate top-level objects only. SQLite drops the shadow tables of
+    // virtual indexes itself. Keep ownership metadata throughout the reset.
+    std::vector<std::string> drop;
+    {
+        const Statement objects(db, R"sql(
+            SELECT 'DROP ' || CASE WHEN type='view' THEN 'VIEW' ELSE 'TABLE' END
+                   || ' main."' || replace(name, '"', '""') || '"'
+            FROM pragma_table_list WHERE schema='main' AND type IN ('view','table','virtual')
+            AND name NOT GLOB 'sqlite_*' AND name <> 'generation_inventory_path'
+        )sql");
+        while (objects.row()) drop.push_back(objects.text(0));
+    }
+    for (const auto& sql : drop) execute(db, sql.c_str());
+}
+
+void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::path& inventory) {
     const auto owned = [&] { return scalar(db, "PRAGMA application_id") == applicationId; };
     const auto version = [&] { return scalar(db, "PRAGMA user_version"); };
     if (mode != FeatureStore::Mode::readWrite) {
         if (!owned() || version() != schemaVersion) throw std::runtime_error("Incompatible chart feature index");
+        if (!inventory.empty()) verifyInventory(db, inventory);
         if (mode == FeatureStore::Mode::maintenance) {
             execute(db, "PRAGMA foreign_keys = ON");
             execute(db, "PRAGMA synchronous = FULL");
         }
         return;
     }
-    // Only discard an obsolete BBN-owned cache. A new index is filled
-    // through normal generation staging from retained chart sources.
-    if (owned() && version() < schemaVersion) {
-        const auto lockPath = std::string(sqlite3_db_filename(db, "main")) + ".rebuild.lock";
-        const auto file = ::open(lockPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-        if (file < 0) throw std::system_error(errno, std::generic_category(), "Open feature rebuild lock");
-        struct Lock { int fd; ~Lock() { ::close(fd); } } lock{file};
-        if (::flock(file, LOCK_EX)) throw std::system_error(errno, std::generic_category(), "Lock feature rebuild");
-        if (owned() && version() < schemaVersion) {
-            if (sqlite3_db_config(db, SQLITE_DBCONFIG_RESET_DATABASE, 1, nullptr) != SQLITE_OK) {
-                databaseError(db, "Reset obsolete feature index");
-            }
-            const auto rc = sqlite3_exec(db, "VACUUM", nullptr, nullptr, nullptr);
-            sqlite3_db_config(db, SQLITE_DBCONFIG_RESET_DATABASE, 0, nullptr);
-            if (rc != SQLITE_OK) databaseError(db, "Rebuild feature index");
-        }
-    }
-    execute(db, "PRAGMA foreign_keys = ON");
+    // Serialize the ownership check, reset and schema creation with SQLite's
+    // writer lock. A crash leaves either the old index or a bound fresh one.
+    execute(db, "PRAGMA foreign_keys = OFF");
+    bool reset = false;
     {
         Transaction transaction(db);
-        if (scalar(db, "PRAGMA application_id") == 0 && version() == 0 &&
-            scalar(db, "SELECT count(*) FROM sqlite_schema") == 0) {
+        reset = owned() && version() < schemaVersion;
+        if (reset) {
+            if (scalar(db, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='generation_inventory_path'")) {
+                verifyInventory(db, inventory);
+            }
+            discardIndex(db);
+        }
+        if (reset || (scalar(db, "PRAGMA application_id") == 0 && version() == 0 &&
+                      scalar(db, "SELECT count(*) FROM sqlite_schema") == 0)) {
             // Symbol and identity columns deliberately have no affinity.
             // SQLite distinguishes an integer code from literal text, even
             // for extensions spelled like decimal numbers.
@@ -320,7 +339,7 @@ void initialize(sqlite3* db, FeatureStore::Mode mode) {
                     attribute_workspace INTEGER NOT NULL, record_count INTEGER NOT NULL DEFAULT 0,
                     extensions BLOB, record_order INTEGER NOT NULL DEFAULT 0, UNIQUE (source, member, fingerprint)
                 );
-                CREATE TABLE generation_inventory_path (path TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS generation_inventory_path (path TEXT NOT NULL);
                 CREATE TABLE dataset_record (
                     id INTEGER PRIMARY KEY, dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
                     ordinal INTEGER NOT NULL, record_kind INTEGER NOT NULL CHECK (record_kind IN (0, 1, 2)),
@@ -348,8 +367,17 @@ void initialize(sqlite3* db, FeatureStore::Mode mode) {
             execute(db, ("PRAGMA user_version = " + std::to_string(schemaVersion)).c_str());
         }
         if (!owned() || version() != schemaVersion) throw std::runtime_error("Unrecognized chart feature database or schema version");
+        if (!inventory.empty()) {
+            verifyInventory(db, inventory);
+            const Statement bind(db, "INSERT INTO generation_inventory_path SELECT ?1 "
+                                     "WHERE NOT EXISTS (SELECT 1 FROM generation_inventory_path)");
+            bind.bind(1, inventory.string());
+            bind.run();
+        }
         transaction.commit();
     }
+    execute(db, "PRAGMA foreign_keys = ON");
+    if (reset) execute(db, "VACUUM");
     execute(db, "PRAGMA journal_mode = WAL");
     execute(db, "PRAGMA synchronous = FULL");
 }
@@ -627,32 +655,56 @@ void removeDatasets(sqlite3* db, const std::string& selected, std::initializer_l
         int i = 0;
         for (auto key : keys) statement.bind(++i, key);
     };
-    const Statement rows(db, R"sql(
-        SELECT f.id, f.type, f.source_type, f.name, coalesce(f.payload,p.payload), d.extensions, f.workspace
-        FROM dataset_record f JOIN dataset d ON d.id=f.dataset_id
-        LEFT JOIN dataset_record p ON p.id=f.owner AND p.dataset_id=f.dataset_id AND p.ordinal=f.ordinal-1
-        WHERE f.name IS NOT NULL AND f.dataset_id IN ()sql" + selected + ")");
-    bind(rows);
-    const Statement erase(db, "INSERT INTO feature_text(feature_text,rowid,type,source_type,name,attributes) "
-                              "VALUES ('delete', ?1, ?2, ?3, ?4, ?5)");
-    FeatureVocabulary vocabulary;
-    while (rows.row()) {
-        checkStop(stop);
-        ChartFeature record;
-        decodeFields(record, rows.bytes(4), rows.bytes(5), rows.integer(6));
-        erase.bind(1, rows.integer(0));
-        erase.bind(2, rows.symbol(1));
-        erase.bind(3, rows.symbol(2));
-        erase.bind(4, rows.text(3));
-        erase.bind(5, indexText(record));
-        erase.run();
-    }
+    const auto project = [&](bool removing) {
+        const Statement rows(db, R"sql(
+            SELECT f.id, f.type, f.source_type, f.name, coalesce(f.payload,p.payload), d.extensions, f.workspace
+            FROM dataset_record f JOIN dataset d ON d.id=f.dataset_id
+            LEFT JOIN dataset_record p ON p.id=f.owner AND p.dataset_id=f.dataset_id AND p.ordinal=f.ordinal-1
+            WHERE f.name IS NOT NULL
+        )sql" + (removing ? " AND f.dataset_id IN (" + selected + ')' : std::string{}));
+        if (removing) bind(rows);
+        const Statement change(db, removing
+            ? "INSERT INTO feature_text(feature_text,rowid,type,source_type,name,attributes) "
+              "VALUES ('delete', ?1, ?2, ?3, ?4, ?5)"
+            : "INSERT INTO feature_text(rowid,type,source_type,name,attributes) VALUES (?1, ?2, ?3, ?4, ?5)");
+        FeatureVocabulary vocabulary;
+        while (rows.row()) {
+            checkStop(stop);
+            ChartFeature record;
+            std::string_view type, source;
+            try {
+                decodeFields(record, rows.bytes(4), rows.bytes(5), rows.integer(6));
+                type = rows.symbolView(1);
+                source = rows.symbolView(2);
+            } catch (const std::runtime_error&) {
+                // A damaged retiring row cannot supply its original FTS tokens.
+                // A damaged surviving row must abort the entire transaction.
+                if (removing) return false;
+                throw;
+            }
+            change.bind(1, rows.integer(0));
+            change.bind(2, type);
+            change.bind(3, source);
+            change.bind(4, rows.text(3));
+            change.bind(5, indexText(record));
+            change.run();
+        }
+        return true;
+    };
+    const bool complete = project(true);
     for (const auto& sql : {"DELETE FROM feature_extent WHERE id IN (SELECT id FROM dataset_record "
                             "WHERE name IS NOT NULL AND dataset_id IN (" + selected + "))",
                             "DELETE FROM dataset WHERE id IN (" + selected + ')'}) {
         const Statement remove(db, sql);
         bind(remove);
         remove.run();
+    }
+    if (!complete) {
+        // Contentless FTS has no backing text for its own rebuild command.
+        // Reconstruct every surviving document in the caller's transaction.
+        checkStop(stop);
+        execute(db, "INSERT INTO feature_text(feature_text) VALUES ('delete-all')");
+        project(false);
     }
 }
 
@@ -1077,7 +1129,7 @@ struct FeatureStore::Impl {
         if (!database) throw std::runtime_error("Could not allocate chart feature database");
         if (opened != SQLITE_OK) databaseError(handle, "Open chart feature database " + path.string());
         sqlite3_busy_timeout(handle, 2000);
-        initialize(handle, mode);
+        initialize(handle, mode, options.inventory.empty() ? options.inventory : std::filesystem::canonical(options.inventory));
         execute(handle, ("PRAGMA cache_size = -" + std::to_string(options.pageCacheKiB)).c_str());
         execute(handle, "PRAGMA temp_store = FILE");
         if (exactVersionsOnly) return;
