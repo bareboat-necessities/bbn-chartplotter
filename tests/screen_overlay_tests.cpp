@@ -82,6 +82,25 @@ void fontCoverage() {
     expect(!empty.image, "Empty text allocated a visible screen image");
 }
 
+void inspectionLanguages() {
+    for (const auto scale : {Point{1, 1}, Point{1.25, 1.5}, Point{2, 2}}) {
+        const auto render = [&](std::string text) {
+            auto raster = rasterizeScreenText({{12, 40}, std::move(text), true, 340},
+                                              15, scale, nullptr, Priority::visibleChart);
+            checkRaster(raster, scale);
+            expect(raster.missingGlyphs == 0, "Inspection text needs a font covering East Asian scripts");
+            expect(raster.bounds.east - raster.bounds.west <= 340 + 4 / scale.x,
+                   "Mixed-script inspection text exceeds the panel width");
+            return raster.image;
+        };
+        render("name:ja = 横浜港（よこはまこう）\nname:ko = 부산항\nname:zh = 上海港 / 臺灣");
+        for (const auto& pair : {std::pair{"あ", "い"}, std::pair{"부", "산"}, std::pair{"港", "海"}}) {
+            expect(render(pair.first)->rgba != render(pair.second)->rgba,
+                   "Different inspection characters produced identical glyph masks");
+        }
+    }
+}
+
 OverlayScreenPath ring() {
     OverlayScreenPath result{{}, true};
     for (int point = 0; point < 32; ++point) {
@@ -289,6 +308,7 @@ void coveragePicking() {
 int main() {
     try {
         fontCoverage();
+        inspectionLanguages();
         strokeCoverage();
         rasterBudgets();
         sceneCaching();

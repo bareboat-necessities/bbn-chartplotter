@@ -20,9 +20,15 @@ namespace {
 
 constexpr auto highlightId = std::numeric_limits<OverlayId>::max();
 
+std::string_view clippedDetails(std::string_view input, std::size_t limit) {
+    auto count = std::min(limit, input.size());
+    while (count && count < input.size() && (static_cast<unsigned char>(input[count]) & 0xc0) == 0x80) --count;
+    return input.substr(0, count);
+}
+
 std::string known(std::string_view value, std::size_t limit = 240) {
     if (value.empty()) return "unknown";
-    std::string printable(value.substr(0, limit));
+    std::string printable(clippedDetails(value, limit));
     for (auto& c : printable) {
         if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
     }
@@ -147,12 +153,6 @@ std::string formatInspection(const InspectionResult& result, bool profile) {
             << " managed_bytes=" << result.reservation.bytes() << '\n';
     }
     return std::move(out).str();
-}
-
-std::string_view clippedDetails(std::string_view input, std::size_t limit) {
-    auto count = std::min(limit, input.size());
-    while (count && count < input.size() && (static_cast<unsigned char>(input[count]) & 0xc0) == 0x80) --count;
-    return input.substr(0, count);
 }
 #endif
 

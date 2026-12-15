@@ -91,8 +91,14 @@ void pagination() {
            "UTF-8 or an explicit text line was damaged");
     const auto last = crosshairTextPage(note, 14, 2, std::numeric_limits<std::size_t>::max());
     expect(last.page + 1 == last.pages && last.lines.back() == "END", "Last page lost the end of a note");
-    const auto wide = crosshairTextPage("航路航路航路航路", 3, 2, 0);
+    const auto wide = crosshairTextPage("航路航路航路航路", 6, 2, 0);
     expect(wide.lines[0] == "航路航" && wide.lines[1] == "路航路", "Wrapping split a UTF-8 character");
+    const auto mixed = crosshairTextPage("A港湾부산上海", 5, 3, 0);
+    expect(mixed.lines == std::vector<std::string>{"A港湾", "부산", "上海"},
+           "Wide inspection characters were squeezed into Latin-width columns");
+    const auto narrow = crosshairTextPage("か\u3099港", 1, 2, 0);
+    expect(narrow.lines == std::vector<std::string>{"か\u3099", "港"},
+           "A combining mark was separated from its kana at a line break");
     const auto empty = crosshairTextPage({}, 0, 0, 99);
     expect(empty.pages == 1 && empty.page == 0 && empty.lines.empty(), "Empty document paging was invalid");
     const auto huge = crosshairTextPage(std::string(128 * 1024, 'W'), 20, 8, 100);

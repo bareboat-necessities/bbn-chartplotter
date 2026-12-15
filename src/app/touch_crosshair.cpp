@@ -5,6 +5,7 @@
 #include "app/touch_crosshair.hpp"
 #include "app/selection_inspector.hpp"
 #include "render/renderer.hpp"
+#include "render/screen_overlay.hpp"
 
 #include <SDL.h>
 
@@ -34,12 +35,18 @@ struct TextLine { std::size_t end; std::size_t next; };
 TextLine lineEnd(std::string_view text, std::size_t start, std::size_t columns) {
     auto position = start;
     std::size_t lastSpace = std::string_view::npos;
-    for (std::size_t column = 0; position < text.size() && column < columns; ++column) {
+    std::size_t column = 0;
+    while (position < text.size()) {
         if (text[position] == '\n') return {position, position + 1};
+        const auto next = nextCharacter(text, position);
+        const auto width = screenCharacterColumns(text.substr(position, next - position));
+        // Always consume the first character, even in a one-column panel.
+        // A combining mark can still join the last character of a full row.
+        if (width && position != start && column + width > columns) break;
         if (text[position] == ' ') lastSpace = position;
-        position = nextCharacter(text, position);
+        column += width;
+        position = next;
     }
-    if (position < text.size() && text[position] == '\n') return {position, position + 1};
     if (position < text.size() && lastSpace != std::string_view::npos && lastSpace > start) {
         return {lastSpace, lastSpace + 1};
     }

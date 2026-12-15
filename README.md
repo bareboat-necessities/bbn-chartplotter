@@ -154,8 +154,8 @@ The build requires GDAL 3.10 or newer. Debian 13 Trixie supplies it through `lib
 
 ```sh
 sudo apt update
-sudo apt install build-essential ca-certificates cmake fonts-dejavu-core git glslang-tools ninja-build pkg-config \
-  libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev libpng-dev libproj-dev librsvg2-dev \
+sudo apt install build-essential ca-certificates cmake fonts-dejavu-core fonts-noto-cjk git glslang-tools ninja-build pkg-config \
+  libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev liblua5.4-dev libpng-dev libpango1.0-dev libproj-dev librsvg2-dev \
   libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev \
   mesa-vulkan-drivers vulkan-tools zlib1g-dev
 
