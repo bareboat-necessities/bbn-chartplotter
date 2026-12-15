@@ -61,6 +61,7 @@ void ModelWriter::attributes(const std::vector<FeatureAttribute>& values, std::s
         if (value.index() >= 2 && !std::holds_alternative<bool>(value)) {
             for (std::size_t i = 0; i < sources.size(); ++i) {
                 if (sameValue(value, sources[i].value())) {
+                    charge(aliasBytes);
                     tag(AttributeTag::source);
                     count(i);
                     return;
@@ -73,6 +74,7 @@ void ModelWriter::attributes(const std::vector<FeatureAttribute>& values, std::s
                 const auto split = stem.find(extentMarker);
                 if (split != std::string_view::npos) {
                     if (const auto id = storage::symbol(stem.substr(0, split))) {
+                        charge(split + extentMarker.size() + rangeSuffix.size());
                         tag(AttributeTag::visibility);
                         count(id);
                         string(stem.substr(split + extentMarker.size()));
@@ -98,6 +100,7 @@ void ModelWriter::attribute(const AttributeValue& field) {
         } else if constexpr (std::is_same_v<T, std::string>) {
             const auto id = value.size() <= 32 ? storage::symbol(value) : 0;
             if (id) {
+                charge(value.size());
                 tag(AttributeTag::symbol);
                 count(id);
             } else {
@@ -116,6 +119,7 @@ void ModelWriter::attribute(const AttributeValue& field) {
             if (value.size() > 1 && std::ranges::all_of(value, [&](const auto& item) {
                     return std::bit_cast<std::uint64_t>(item) == std::bit_cast<std::uint64_t>(value.front());
                 })) {
+                charge(value.size(), sizeof(value.front()));
                 tag(integral ? AttributeTag::repeatedIntegers : AttributeTag::repeatedNumbers);
                 count(value.size());
                 emit(value.front());
@@ -136,7 +140,7 @@ std::vector<FeatureAttribute> ModelReader::attributes(std::span<FeatureAttribute
         if (index >= sources.size() || index >= 256) invalidModel();
         // A long source buffer gets shared by alias(). Short copies are
         // bounded by the inline sharing thresholds in FeatureAttribute.
-        charge(64);
+        charge(aliasBytes);
         return sources[index].alias(std::move(code));
     });
 }

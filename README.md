@@ -441,6 +441,8 @@ Coverage reports the finest applicable source first, while retaining potentially
 
 Keep the original chart files and updates. The next preparation replaces an obsolete BBN feature index with the current format. Run `chartplotter --offline --prepare-cached` to rebuild all installed charts, using the same `--cache-dir` and `--feature-db` paths if customized. Prepare any local files outside the inventory again. Read-only queries and cache pruning require the current format. Prepared meshes are tied to the indexed record order so a chart tap still selects the correct object after a rebuild. See the [storage measurements and reproduction steps](docs/feature-storage.md).
 
+If all charts have been retired, run `--prepare-cached` before `--prune-cache`. Preparation checks the default `features.sqlite` even with no installed cells. Repeat preparation with `--feature-db` for each custom index. An empty inventory can rebuild only an existing index bound to that cache.
+
 ### Supporting ENC text notes
 
 Object inspection resolves `TXTDSC` and national-language `NTXTDS` references to the additional text files supplied with an ENC. It shows the referenced filename, availability, and decoded note. In center-crosshair mode, the details panel has **Back** and **More** buttons for reading longer notes. Missing files, ambiguous filename matches, unsupported references, and truncated text are reported explicitly.

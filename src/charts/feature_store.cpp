@@ -1154,6 +1154,11 @@ struct FeatureStore::Impl {
         if (!database) throw std::runtime_error("Could not allocate chart feature database");
         if (opened != SQLITE_OK) databaseError(handle, "Open chart feature database " + path.string());
         sqlite3_busy_timeout(handle, 2000);
+        // initialize() can replace an obsolete index. Admit the attached
+        // inventory before committing that change to a managed writer.
+        if (!options.inventory.empty() && (mode == Mode::readWrite || mode == Mode::rebuildBound)) {
+            reserveInventoryCache();
+        }
         initialize(handle, mode, options.inventory.empty() ? options.inventory : std::filesystem::canonical(options.inventory));
         execute(handle, ("PRAGMA cache_size = -" + std::to_string(options.pageCacheKiB)).c_str());
         execute(handle, "PRAGMA temp_store = FILE");
@@ -1166,12 +1171,16 @@ struct FeatureStore::Impl {
         else attachInventory();
     }
 
-    void attachInventory() {
-        if (resources) {
+    void reserveInventoryCache() {
+        if (resources && !inventoryCache.bytes()) {
             auto charge = resources->tryReserve(ResourceKind::featureIndex, 256 * 1024);
             if (!charge) throw ResourcePressure("Attached generation inventory SQLite page cache");
             inventoryCache = std::move(*charge);
         }
+    }
+
+    void attachInventory() {
+        reserveInventoryCache();
         auto* db = database.get();
         if (!std::filesystem::is_regular_file(inventoryPath)) {
             throw std::runtime_error("Chart generation inventory is unavailable: " + inventoryPath.string());

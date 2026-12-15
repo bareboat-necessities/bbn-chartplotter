@@ -40,7 +40,22 @@ enum class AttributeTag : std::uint8_t {
     yes = 8, source = 9, repeatedIntegers = 10, repeatedNumbers = 11, symbol = 12, visibility = 13,
 };
 
-class ModelWriter {
+// A record must fit the same decoded budget when it is spooled and replayed.
+// Count expanded values before inserting bytes or allocating output storage.
+class DecodedBudget {
+protected:
+    static constexpr std::size_t aliasBytes = 64;
+    explicit DecodedBudget(std::size_t limit = maxDecodedBytes) : remaining_(std::min(limit, maxDecodedBytes)) {}
+    void charge(std::uint64_t count, std::size_t unit = 1) {
+        if (count > remaining_ / unit) throw std::runtime_error("Chart record exceeds its decoded byte budget");
+        remaining_ -= count * unit;
+    }
+    void resetBudget(std::size_t limit) { remaining_ = std::min(limit, maxDecodedBytes); }
+private:
+    std::size_t remaining_;
+};
+
+class ModelWriter : private DecodedBudget {
 public:
     explicit ModelWriter(Extensions* extensions = nullptr) : extensions_(extensions) {}
     void byte(std::uint8_t value) { output_.push_back(value); }
@@ -60,6 +75,7 @@ public:
         count((static_cast<std::uint64_t>(value) << 1) ^ (0ULL - (value < 0)));
     }
     void bytes(View value) {
+        charge(value.size());
         count(value.size());
         output_.insert(output_.end(), value.begin(), value.end());
     }
@@ -69,17 +85,22 @@ public:
     void name(std::string_view value) {
         auto id = storage::symbol(value);
         if (!id && extensions_) id = extensions_->intern(value);
+        if (id >= storage::firstExtension) charge(value.size());
         count(id);
         if (!id) string(value);
     }
     template<class T, class Write>
     void list(const std::vector<T>& values, Write write) {
+        charge(values.size(), sizeof(T));
         count(values.size());
         for (const auto& value : values) write(value);
     }
     void attributes(const std::vector<FeatureAttribute>& values, std::span<const FeatureAttribute> sources = {});
     const Bytes& data() const { return output_; }
-    void clear() { output_.clear(); }
+    void clear(std::size_t budget = maxDecodedBytes) {
+        output_.clear();
+        resetBudget(budget);
+    }
     Bytes take() && { return std::move(output_); }
 private:
     void tag(AttributeTag value) { byte(static_cast<std::uint8_t>(value)); }
@@ -88,10 +109,10 @@ private:
     Extensions* extensions_;
 };
 
-class ModelReader {
+class ModelReader : private DecodedBudget {
 public:
     explicit ModelReader(View bytes, View extensions = {}, std::size_t budget = maxDecodedBytes)
-        : input_(bytes), extensions_(extensions), remaining_(std::min(budget, maxDecodedBytes)) {
+        : DecodedBudget(budget), input_(bytes), extensions_(extensions) {
         if (extensions.size() > Extensions::capacity) invalidModel();
     }
     std::uint8_t byte() { return take(1).front(); }
@@ -149,10 +170,6 @@ public:
     std::vector<FeatureAttribute> attributes(std::span<FeatureAttribute> sources = {});
     void finish() const { if (!input_.empty()) invalidModel(); }
 private:
-    void charge(std::uint64_t n, std::size_t size = 1) {
-        if (n > remaining_ / size) invalidModel();
-        remaining_ -= n * size;
-    }
     View take(std::uint64_t size) {
         if (size > input_.size()) invalidModel();
         const auto chunk = input_.first(static_cast<std::size_t>(size));
@@ -161,7 +178,6 @@ private:
     }
     AttributeValue attribute(AttributeTag tag);
     View input_, extensions_;
-    std::size_t remaining_;
 };
 
 // SQLite stores bounds and scale separately. The transient record spool

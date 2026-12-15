@@ -306,15 +306,35 @@ void testSemanticReads(const std::filesystem::path& path) {
     require(empty && empty->features.empty(), "zero spatial result limit included records");
 
     {
+        constexpr std::size_t limit = 1024 * 1024;
+        ResourceManager resources(ResourceBudgets{.cpuBytes = limit, .temporaryBytes = 0});
+        auto workspace = resources.tryReserve(ResourceKind::featureIndex, 1);
+        auto held = resources.tryReserve(ResourceKind::featureIndex, limit - 1024);
+        require(workspace && held, "could not constrain linked metadata workspace");
+        bool denied = false;
+        try { (void)reader.metadataRecord(version, key, *workspace); }
+        catch (const ResourcePressure&) { denied = true; }
+        require(denied && workspace->bytes() == 1, "linked metadata ignored reservation denial");
+        held.reset();
+        require(reader.metadataRecord(version, key, *workspace).has_value() && workspace->bytes() > 1,
+                "valid linked metadata did not recover after releasing memory");
+
         sqlite3* raw{};
         require(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "open workspace fixture");
         const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+        require(sqlite3_exec(raw, "UPDATE dataset_record SET header_bytes=524288 WHERE ordinal=0",
+                             nullptr, nullptr, nullptr) == SQLITE_OK, "set oversized metadata header");
+        ResourceReservation unlimited;
+        bool capped = false;
+        try { (void)reader.metadataRecord(version, key, unlimited); }
+        catch (const ResourcePressure&) { capped = true; }
+        require(capped, "linked metadata exceeded the 1 MiB cap");
         for (const auto* value : {"9223372036854775807", "-1"}) {
             const auto sql = std::string("UPDATE dataset_record SET header_bytes=") + value + " WHERE ordinal=0";
             require(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK, "set malformed size");
-            ResourceReservation workspace;
             bool rejected = false;
-            try { (void)reader.metadataRecord(version, key, workspace); }
+            try { (void)reader.metadataRecord(version, key, unlimited); }
+            catch (const ResourcePressure&) { throw; }
             catch (const std::runtime_error&) { rejected = true; }
             require(rejected, "corrupt header length bypassed the linked record budget");
         }
@@ -378,14 +398,19 @@ void testCompactCodec() {
         throw std::runtime_error("malformed model was accepted");
     };
     for (std::size_t i = 0; i < encoded.size(); ++i) reject(feature_model_codec::View(encoded).first(i));
+    auto empty = encode(ChartFeature{});
+    decode(restored, empty);
+    empty.insert(empty.begin() + 1, 0x80); // Overlong zero for the first list, otherwise complete.
+    reject(empty);
     for (const auto& bad : std::vector<Bytes>{
-            {2}, {1, 128, 0}, {1, 0, 1, 1, 9, 0}, {1, 1, 1, 255},
+            {2}, {1, 0, 1, 1, 9, 0}, {1, 1, 1, 255},
             {1, 1, 1, 10, 255, 255, 255, 255, 127, 0}, {1, 1, 128, 8, 0},
             {1, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2}}) reject(bad);
     Extensions extensions;
     ModelWriter writer(&extensions);
     for (std::size_t i = 0; i < 1500; ++i) writer.name("national:entry:" + std::to_string(i));
     writer.name(std::string(4000, 'a'));
+    require(ModelReader(writer.data()).count() == storage::firstExtension, "first extension was encoded inline");
     require(extensions.data().size() <= Extensions::capacity, "unbounded extension dictionary");
     ModelReader reader(writer.data(), extensions.data());
     for (std::size_t i = 0; i < 1500; ++i) {
@@ -393,6 +418,47 @@ void testCompactCodec() {
     }
     require(reader.name() == std::string(4000, 'a'), "long extension lost");
     reader.finish();
+    writer.clear();
+    writer.name("national:entry:" + std::to_string(Extensions::entries));
+    require(ModelReader(writer.data()).count() == 0, "dictionary exceeded the entry limit");
+    writer.clear();
+    writer.name("national:entry:0");
+    require(ModelReader(writer.data()).count() == storage::firstExtension, "full dictionary forgot an existing name");
+
+    Extensions full;
+    ModelWriter keys(&full);
+    for (std::size_t i = 0; i <= Extensions::capacity / 256; ++i) {
+        auto key = std::to_string(i);
+        key.resize(255, 'x');
+        keys.clear();
+        keys.name(key);
+        const auto id = ModelReader(keys.data()).count();
+        require(id == (i < Extensions::capacity / 256 ? storage::firstExtension + i * 256 : 0) &&
+                ModelReader(keys.data(), full.data()).name() == key, "dictionary byte boundary lost a key");
+    }
+    require(full.data().size() == Extensions::capacity, "long names did not fill the byte budget");
+
+    // A repeated array occupies only a few encoded bytes. Its full decoded
+    // size, the ID and the geometry must all fit in the same spool record.
+    const std::vector<FeatureAttribute> fields{{"RCID", std::vector<std::int64_t>(32, 1)}};
+    const Bytes geometry(32, 7);
+    const auto budget = 2 + sizeof(FeatureAttribute) + 32 * sizeof(std::int64_t) + geometry.size();
+    ModelWriter spool;
+    const auto write = [&](std::size_t limit) {
+        spool.clear(limit);
+        spool.string("id");
+        spool.attributes(fields);
+        spool.bytes(geometry);
+    };
+    bool oversized = false;
+    try { write(budget - 1); }
+    catch (const std::runtime_error&) { oversized = true; }
+    require(oversized, "spool writer accepted a record over the decoded byte budget");
+    write(budget);
+    ModelReader replay(spool.data(), {}, budget);
+    require(replay.string() == "id" && sameAttributes(replay.attributes(), fields) && replay.bytes() == geometry,
+            "a record at the decoded limit did not replay");
+    replay.finish();
 }
 
 void testBoundariesAndSearch(const std::filesystem::path& path) {
@@ -475,14 +541,21 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
     }
     require(std::signbit(saved.features[0].bounds->minX) && std::signbit(saved.features[0].scaleMaximum),
             "SQL discarded signed zero");
-    const auto hits = store.search({"quartzite", {}, FeatureQueryExtent{3.14, 40.14, 3.16, 40.16}});
+    const auto checkCoast = [&] {
+        const auto hits = store.search({"quartzite", {}, FeatureQueryExtent{3.14, 40.14, 3.16, 40.16}});
+        require(hits.size() == 1 && hits.front().sourceId == coast.sourceId, "coastline lost its shared search token");
+    };
+    checkCoast();
     const auto storedCoast = store.feature(version.source, version.member, coast.sourceId);
-    require(hits.size() == 1 && hits.front().sourceId == coast.sourceId && storedCoast &&
-            storedCoast->geometry == coast.geometry,
+    require(storedCoast && storedCoast->geometry == coast.geometry,
             "shared fields replaced the coastline's independent spatial index or geometry");
     const auto resolved = store.resolveLinks(version, 0).value();
-    for (const auto& link : resolved) {
-        require(link.resolution == LinkResolution::resolved, "primitive suffix was folded or lost");
+    require(resolved.size() == 6, "missing primitive resolutions");
+    for (std::size_t i = 0; i < resolved.size(); ++i) {
+        const auto& expected = cell.features.front().links[i];
+        require(resolved[i].resolution == LinkResolution::resolved &&
+                resolved[i].target == ChartRecordKey{RecordKind::spatial, expected.targetId, "unknown layer"},
+                "primitive suffix was folded or lost");
     }
     for (const auto* term : {"Port de", "ميناء", "上海", "東京", "부산", "quartzite"}) {
         require(store.search({term, {}, {}}).size() == 3, "phrase, Unicode or extension lookup changed");
@@ -509,8 +582,8 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
         store.removeOlderMembers("osea", "1");
         require(ranks() == baseline && store.search({"Palma", {}, {}}).empty(), "retirement changed BM25 or left tokens");
     }
-    // A partial token deletion followed by an undecodable row must rebuild
-    // every surviving FTS document, including the shared coastline.
+    // Recovery must restore all surviving documents regardless of which
+    // retiring record SQLite visits first.
     auto damaged = transient;
     damaged.features.push_back(feature("damaged", "Port de Cabrera", &p));
     const auto damage = [&](const char* sql) {
@@ -525,11 +598,13 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
     store.removeOlderMembers("osea", "1");
     require(ranks() == baseline && store.search({"Cabrera", {}, {}}).empty() &&
             store.search({"Palma", {}, {}}).empty(), "FTS reconstruction changed rankings or left old hits");
+    checkCoast();
     store.replace("osea", "extra", "bad", damaged);
     damage("UPDATE dataset_record SET payload=x'01' WHERE source_id='damaged'");
     store.replace("osea", "extra", "fixed", transient);
     require(store.search({"Cabrera", {}, {}}).empty() && ranks().size() == 4,
             "replacement did not remove damaged FTS content");
+    checkCoast();
     store.removeOlderMembers("osea", "1");
     require(ranks() == baseline, "FTS ranks changed after a recovered replacement");
     store.replace("osea", "tile", "2", transient);
@@ -700,25 +775,29 @@ void run(const std::filesystem::path& path) {
     cell.features.push_back(feature("1", "East Anchorage", &close));
     cell.features.push_back(feature("2", "West Anchorage", &far));
     cell.features.push_back(feature("3", "Outlying Anchorage", &misleadingExtent));
+    cell.features.back().sourceType = "RESARE";
+    cell.features.back().type = "RestrictedArea";
     cell.features.push_back(feature("4", "Missing Geometry", nullptr));
 
     FeatureStore store(path);
     store.replace("archive", "test.000", "before", cell);
     require(store.contains("archive", "test.000", "before"), "first generation missing");
     store.replace("archive", "test.000", "before", cell);
-    require(store.search({"anchorage", "ACHARE", {}}).size() == 3, "text or class filter failed");
+    require(store.search({"anchorage", "ACHARE", {}}).size() == 2, "text or class filter failed");
     require(store.search({"\" OR (", {}, {}}).empty(), "search interpreted SQL or FTS syntax");
     require(store.search({{}, {}, FeatureQueryExtent{179.95, -0.01, -179.95, 0.01}}).size() == 3,
             "antimeridian extent query missed an indexed feature");
     // Cycle through more query shapes than the connection can retain.
     const std::optional<FeatureQueryExtent> extents[]{
         {}, FeatureQueryExtent{-180, -1, 180, 1}, FeatureQueryExtent{179.95, -0.01, -179.95, 0.01}};
-    for (const auto limit : {1u, 4u}) {
+    for (const auto limit : {4u, 3u}) {
         for (const auto& extent : extents) {
             for (std::string text : {"", "anchorage"}) {
-                for (const auto* type : {"", "ACHARE"}) {
-                    const auto expected = extent || !text.empty() ? 3u : 4u;
-                    require(store.search({text, type, extent, limit}).size() == std::min(expected, limit),
+                for (std::string type : {"", "ACHARE"}) {
+                    const auto hits = store.search({text, type, extent, limit});
+                    const auto expected = (extent || !text.empty() ? 3u : 4u) - (type.empty() ? 0u : 1u);
+                    const auto restricted = std::ranges::find(hits, "3", &FeatureSearchResult::sourceId);
+                    require(hits.size() == std::min(expected, limit) && (restricted != hits.end()) == type.empty(),
                             "search results changed after statement eviction");
                 }
             }
@@ -875,9 +954,10 @@ void testReplayBudget(const std::filesystem::path& path) {
     auto held = resources->tryReserve(ResourceKind::featureIndex, 3 * MiB - initial - 512 * 1024);
     require(held.has_value(), "cannot constrain the replay fixture");
     bool rejected = false;
-    try { records->replay([](const ChartFeature&) {}); }
+    std::size_t callbacks{};
+    try { records->replay([&](const ChartFeature&) { ++callbacks; }); }
     catch (const ResourcePressure&) { rejected = true; }
-    require(rejected, "capped replay bypassed the feature index budget");
+    require(rejected && callbacks == 0, "capped replay delivered records before reserving its workspace");
     held.reset();
     std::size_t during{};
     records->replay([&](const ChartFeature&) { during = inUse(); });
@@ -1224,15 +1304,20 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
     }
     require(mesh && fs::remove(*mesh), "could not discard the reissued test mesh before re-preparation");
     require(prepare(true) == bundle, "nearby re-preparation replaced the reissued source generation");
+    const auto oldDefault = *mesh;
+    require(fs::is_regular_file(oldDefault), "default mesh was not restored");
     sources.portrayal.safety_depth = 7;
     prepare(false);
-    std::vector<fs::path> superseded;
+    fs::path oldDepth7;
     std::vector<fs::path> manifests;
     for (const auto& file : fs::recursive_directory_iterator(bundle / "prepared")) {
-        if (file.path().extension() == ".mesh") superseded.push_back(file.path());
+        if (file.path().extension() == ".mesh" && file.path() != oldDefault) {
+            require(oldDepth7.empty(), "unexpected third mesh variant");
+            oldDepth7 = file.path();
+        }
         if (file.path().extension() == ".manifest") manifests.push_back(file.path());
     }
-    require(superseded.size() == 2 && !manifests.empty(), "missing reissued variants or source manifest");
+    require(!oldDepth7.empty() && !manifests.empty(), "missing reissued variants or source manifest");
 
     // Simulate an interruption after rebuilding the same fingerprint in a
     // different order, before publishing any mesh. Both old variants remain.
@@ -1245,12 +1330,7 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
     }
     const auto other = root / "another-inventory.sqlite";
     InventoryStore otherInventory(other);
-    for (const auto& requested : {other, fs::path{}}) {
-        bool rejected = false;
-        try {
-            FeatureStore unexpected(sources.featureDatabase, FeatureStore::Mode::readWrite, {.inventory = requested});
-        } catch (const std::runtime_error&) { rejected = true; }
-        require(rejected, "obsolete bound index was reset without its owning inventory");
+    const auto checkOriginal = [&] {
         sqlite3* raw{};
         require(sqlite3_open_v2(sources.featureDatabase.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK,
                 "check rejected rebuild");
@@ -1263,6 +1343,33 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
         require(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == 1 &&
                 fs::canonical(authority) == reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)) &&
                 sqlite3_column_int(stmt, 2) == 2, "rejected rebuild modified the original index");
+    };
+    for (const auto& requested : {other, fs::path{}}) {
+        bool rejected = false;
+        try {
+            FeatureStore unexpected(sources.featureDatabase, FeatureStore::Mode::readWrite, {.inventory = requested});
+        } catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "obsolete bound index was reset without its owning inventory");
+        checkOriginal();
+    }
+    for (const auto mode : {FeatureStore::Mode::readWrite, FeatureStore::Mode::rebuildBound}) {
+        // Admit the 432 KiB writer but deny its additional 256 KiB inventory.
+        auto limited = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 600 * 1024, .temporaryBytes = 0});
+        bool denied = false;
+        try {
+            FeatureStore writer(sources.featureDatabase, mode,
+                                {.pageCacheKiB = 128, .resources = limited, .inventory = authority});
+        } catch (const ResourcePressure&) { denied = true; }
+        require(denied && limited->snapshot().peakCpuBytes == 432 * 1024 && limited->snapshot().cpuBytes == 0,
+                "bound rebuild failed to reserve and release the writer before reset");
+        checkOriginal();
+    }
+    {
+        auto exact = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 688 * 1024, .temporaryBytes = 0});
+        FeatureStore writer(sources.featureDatabase, FeatureStore::Mode::rebuildBound,
+                            {.pageCacheKiB = 128, .resources = exact, .inventory = authority});
+        require(exact->snapshot().cpuBytes == 688 * 1024 && !writer.containsManaged(version),
+                "bound rebuild did not reuse the inventory reservation");
     }
     std::ranges::reverse(installed.features);
     require(stage() != initialOrder, "the rebuilt index reused the old record order key");
@@ -1273,20 +1380,20 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
         require(rejected, "index lost its inventory binding across a rebuild");
     }
     require(prepare(false) == bundle, "a stale safety variant changed the active generation");
-    const auto countOld = [&] {
-        return std::ranges::count_if(superseded, [](const auto& file) { return fs::is_regular_file(file); });
-    };
     {
         const DatasetGeneration pin(sources.cacheDirectory, version, sources.featureDatabase);
         pruneCache(sources.cacheDirectory);
-        require(countOld() == 2, "pruning reclaimed a leased generation's mesh");
+        require(fs::is_regular_file(oldDefault) && fs::is_regular_file(oldDepth7),
+                "pruning reclaimed a leased generation's mesh");
     }
     pruneCache(sources.cacheDirectory);
-    require(countOld() == 1, "pruning did not keep the variant without a replacement");
+    require(fs::is_regular_file(oldDefault) && !fs::exists(oldDepth7),
+            "pruning did not keep the default variant without a replacement");
     sources.portrayal = {};
     require(prepare(true) == bundle && prepare(false) == bundle, "a stale default mesh changed the active generation");
     pruneCache(sources.cacheDirectory);
-    require(countOld() == 0 && std::ranges::all_of(manifests, [](const auto& file) { return fs::is_regular_file(file); }),
+    require(!fs::exists(oldDefault) && !fs::exists(oldDepth7) &&
+            std::ranges::all_of(manifests, [](const auto& file) { return fs::is_regular_file(file); }),
             "pruning kept a superseded mesh or lost an active manifest");
     std::size_t meshes = 0;
     for (const auto& file : fs::recursive_directory_iterator(bundle / "prepared")) {

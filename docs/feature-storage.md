@@ -6,7 +6,7 @@ The 61-cell workload used **152.23 MiB**, down from **353.16 MiB**. All 219,562 
 
 Keep the chart sources, updates and signed portrayal catalogue. Opening an obsolete BBN-owned index for preparation resets it. Read-only queries and cache pruning require the current format. A pruning pass defers collection until preparation has rebuilt the index. Use `chartplotter --offline --prepare-cached` with the same cache and feature database paths to rebuild from retained chart sources. Prepare local files again if they are outside the inventory. There is no migration or old schema reader. Foreign databases and newer versions are rejected.
 
-For a custom index, repeat the following pair with the original paths for **each** registered database. Rebuilding only the default database leaves custom indexes untouched. A cache that has retired all its cells can still rebuild an explicitly selected index bound to that inventory. An index owned by another cache is rejected before any reset. Library callers opening a managed writer should pass the inventory path in `FeatureStore::Options::inventory`.
+For a custom index, repeat the following pair with the original paths for **each** registered database. Rebuilding only the default database leaves custom indexes untouched. A cache that has retired all its cells still checks its default `features.sqlite` or the index selected with `--feature-db`. Only an existing index bound to that inventory is eligible for an empty rebuild. An index owned by another cache is rejected before any reset. Library callers opening a managed writer should pass the inventory path in `FeatureStore::Options::inventory`.
 
 ```sh
 chartplotter --offline --cache-dir "$CACHE" --feature-db "$DATABASE" --prepare-cached

@@ -1287,14 +1287,16 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     cells.reserve(archiveSizes.size());
     for (auto& [id, bytes] : archiveSizes) cells.push_back(std::move(id));
 #ifdef BBN_HAS_FEATURE_DATABASE
-    // With only retired generations left, warmCached has no work and never
-    // opens a writer. An explicit custom index still needs to be rebuilt
-    // against its own inventory before pruning can finish those retirements.
-    if (cells.empty() && cached.errors.empty() && !sources.featureDatabase.empty() &&
-        std::filesystem::is_regular_file(sources.featureDatabase) &&
-        std::filesystem::is_regular_file(sources.cacheDirectory / "chart-inventory.sqlite")) {
-        const chart::FeatureStore index(sources.featureDatabase, chart::FeatureStore::Mode::rebuildBound,
-            {.resources = sources.resources, .inventory = sources.cacheDirectory / "chart-inventory.sqlite"});
+    // With only retired generations left, warmCached never opens a writer.
+    // Only an existing index bound to this cache is eligible for a reset.
+    if (cells.empty() && cached.errors.empty()) {
+        const auto database = sources.featureDatabase.empty() ? sources.cacheDirectory / "features.sqlite"
+                                                               : sources.featureDatabase;
+        const auto inventory = sources.cacheDirectory / "chart-inventory.sqlite";
+        if (std::filesystem::is_regular_file(database) && std::filesystem::is_regular_file(inventory)) {
+            const chart::FeatureStore index(database, chart::FeatureStore::Mode::rebuildBound,
+                {.resources = sources.resources, .inventory = inventory});
+        }
     }
 #endif
     if (!cells.empty()) {
