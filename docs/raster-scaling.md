@@ -1,9 +1,11 @@
 # Brazil and Peru raster scaling
 
-The viewer and library default to `original`. Smoothing can change the apparent
-contact between a sounding and a contour. No filter adds surveyed detail.
-Use **O** in any filtered mode to check the original, then press it again
-to return. The switch uses the same chart, camera and source generation.
+The viewer and library default to `xbrz` for Brazil and Peru. Use
+`--raster-scaling original` to disable filtering for the session.
+Smoothing can change the apparent contact between a sounding and a
+contour. No filter adds surveyed detail. Press **O** in any filtered mode
+to check the original, then press it again to return. The switch uses
+the same chart, camera and source generation.
 It needs no network or CPU reprojection. Textures may need uploading.
 
 | `--raster-scaling` | Reduction | Enlargement |
@@ -11,11 +13,11 @@ It needs no network or CPU reprojection. Textures may need uploading.
 | `original` | Existing regular grid of 1 to 4 taps per axis | Original palette sampling |
 | `smooth` | Fractional area | Area plus directional 3× smoothing |
 | `detail` | Fractional area with scale-dependent detail weighting | Same as smooth |
-| `xbrz` | Same as detail | Tuned 3× xBRZ with bilinear projection |
+| `xbrz` (default) | Same as detail | Tuned 3× xBRZ with bilinear projection |
 
-In C++, set `ChartSources::meshRequest.rasterScaling` to
-`chart::RasterScaling::smooth`, `chart::RasterScaling::detail` or
-`chart::RasterScaling::xbrz`.
+In C++, `ChartMeshRequest::rasterScaling` defaults to `chart::RasterScaling::xbrz`.
+Set `sources.meshRequest.rasterScaling = chart::RasterScaling::original;`
+on a `ChartSources` instance to request only the original pages.
 Call `Renderer::showOriginalRaster(true)` to select original pages and
 `showOriginalRaster(false)` to resume filtering. Direct callers can pass
 the mode after the stop token to `BsbChart::readWindow`. Its default path
@@ -82,7 +84,7 @@ floor, calibration and Vulkan linear sampler remain in use.
   grid level, coordinates and a version per filter with fixed settings.
   Bump that version when changing coefficients. Only original tiles go to
   disk. A tight budget can suppress enhancement without forcing an extra
-  level reduction. Reopening a process recomputes the optional filter.
+  level reduction. Reopening a process recomputes the selected filter.
 
 ## Enlarged lettering and contours
 
@@ -134,7 +136,7 @@ At Santos (4763, 4585) the tuned filter opens a small gap between the
 The xBRZ check also flagged the digits near (3666, 5744) crossed by
 a magenta line. Thresholds miss color-only changes. Other alignments,
 rotation, tilt and reduction can change the apparent shape or darkness of
-small marks. Keep all enhancement opt-in and use **O** to verify a mark.
+small marks. Use **O** to verify a mark or select `--raster-scaling original`.
 
 ## Timing and storage
 
@@ -254,8 +256,9 @@ specific applications and do not include BBN.
 Use the [pinned Brazil snapshot](https://github.com/chartcatalogs/br_rnc_archive/releases/tag/2025-11-13)
 and [Peru catalog](https://www.dhn.mil.pe/portal/cartas-raster).
 Run with installed charts and the same cache path. Omit the scaling
-argument on the baseline. Use the validation layer and a Vulkan display
-for the interactive render tests.
+argument on the unmodified baseline. On the current viewer, compare the
+default against `--raster-scaling original`. Use the validation layer and
+a Vulkan display for the interactive render tests.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -273,5 +276,5 @@ box=-46.34157599699246,-23.91999585580782,-46.33838282300753,-23.918171517751098
 build/chartplotter --offline --chart-provider brasil --chart-cell brasil:1712 \
     --area "$box" --view "$box" --size 768x480 --rotation 0 --tilt 0 \
     --no-relief --prefetch-nm 0 --msaa 1 --profile --frames 1 \
-    --raster-scaling xbrz --snapshot santos.png
+    --snapshot santos.png
 ```
