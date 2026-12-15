@@ -102,6 +102,9 @@ set(TERRAIN_SOURCES
     src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp
     src/terrain/regional_terrain_store.cpp src/terrain/terrain_trace.cpp)
 
+add_library(chart-serde INTERFACE)
+target_include_directories(chart-serde INTERFACE src)
+
 add_library(chart-sqlite INTERFACE)
 target_include_directories(chart-sqlite INTERFACE src)
 target_link_libraries(chart-sqlite INTERFACE SQLite::SQLite3)
@@ -116,6 +119,7 @@ target_link_libraries(chart-geodesics PRIVATE PkgConfig::CHART_DATA)
 
 add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp src/enc/storage_symbols.cpp src/enc/feature_model_codec.cpp)
 target_include_directories(chart-feature-attributes PUBLIC src)
+target_link_libraries(chart-feature-attributes PUBLIC chart-serde)
 
 add_library(chart-spatial-partition STATIC src/charts/spatial_partition.cpp)
 target_include_directories(chart-spatial-partition PUBLIC src)
@@ -265,6 +269,9 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
 if(BUILD_TESTING)
+    add_executable(serde-tests tests/serde_tests.cpp)
+    target_link_libraries(serde-tests PRIVATE chart-serde)
+    add_test(NAME serde-tests COMMAND serde-tests)
     add_executable(sqlite-tests tests/sqlite_tests.cpp)
     target_link_libraries(sqlite-tests PRIVATE chart-sqlite)
     add_test(NAME sqlite-tests COMMAND sqlite-tests)
