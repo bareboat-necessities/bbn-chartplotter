@@ -477,6 +477,52 @@ void testCursorScope(const FeatureStore& store) {
     require(rawExtent.cursorScopeMismatch && !rawExtent.next, "The spatial scan accepted a different extent");
 }
 
+void testStableSpatialPages(const std::filesystem::path& path) {
+    FeatureStore store(path);
+    const auto add = [&](std::string_view source, std::string_view member, std::string cell, std::string id) {
+        ChartDataset data;
+        data.metadata.cell = std::move(cell);
+        data.features.push_back(coverage(id, rectangle(-1, -1, 1, 1)));
+        for (const auto suffix : {"-z", "-a"}) {
+            data.features.push_back(feature(id + suffix, "Wreck", "WRECKS", OGRPoint(0, 0)));
+        }
+        store.replace(source, member, id, data);
+    };
+    // Reverse chart order, including equal cell names and multiple members of one source.
+    add("a", "", "B", "fourth");
+    add("z", "", "A", "third");
+    add("b", "2", "A", "second");
+    add("b", "1", "A", "first");
+
+    const std::vector<std::string> expected{
+        "first-z", "first-a", "second-z", "second-a", "third-z", "third-a", "fourth-z", "fourth-a"};
+    for (const auto candidates : {1u, 100u}) {
+        NavigationQuery query;
+        query.points = {{0, 0}};
+        query.featureClass = "WRECKS";
+        query.limit = 3;
+        query.candidateLimit = candidates;
+        const auto perPage = std::min(query.limit, query.candidateLimit);
+        std::vector<std::string> ids;
+        do {
+            const auto page = queryNavigation(store, query);
+            require(ids.size() < expected.size() &&
+                    page.matches.size() == std::min(perPage, expected.size() - ids.size()),
+                    "Spatial pagination skipped a match or exceeded a page limit");
+            for (const auto& item : page.matches) ids.push_back(item.feature.sourceId);
+            query.cursor = page.next;
+        } while (query.cursor);
+        require(ids == expected, "Spatial pages followed insertion order or lost records at a chart boundary");
+    }
+
+    std::vector<std::string> coverageIds;
+    const auto result = store.visitSpatialCandidates({-1, -1, 1, 1}, "WRECKS", {}, 1,
+        [&](const auto& item) { coverageIds.push_back(item.summary.sourceId); }, [](const auto&) { return true; });
+    require(result.coverageCandidateLimit && result.candidateLimit && result.next &&
+            coverageIds == std::vector<std::string>{"first"},
+            "The coverage cap selected a different chart from the candidate scan");
+}
+
 void run(const std::filesystem::path& path) {
     auto writer = std::make_shared<FeatureStore>(path);
     writer->replace("coarse", "coarse.000", "c-3-9", coarseCell());
@@ -669,6 +715,7 @@ int main() {
     if (!mkdtemp(directory.data())) return 1;
     int code = 0;
     try {
+        testStableSpatialPages(std::filesystem::path(directory) / "pages.sqlite");
         run(std::filesystem::path(directory) / "features.sqlite");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
