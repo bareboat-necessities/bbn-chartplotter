@@ -19,6 +19,26 @@ void checkStop(std::stop_token stop) {
 
 Bounds bounds(const osea::Bounds& b) { return {b[0], b[1], b[2], b[3]}; }
 
+// Catalog::open has already validated lowercase SHA-256 strings.
+std::array<std::uint8_t, 32> binaryDigest(std::string_view value) {
+    std::array<std::uint8_t, 32> digest;
+    const auto digit = [](char c) { return c <= '9' ? c - '0' : 10 + c - 'a'; };
+    for (std::size_t i = 0; i < digest.size(); ++i)
+        digest[i] = static_cast<std::uint8_t>((digit(value[2*i]) << 4) | digit(value[2*i+1]));
+    return digest;
+}
+
+std::string hexDigest(std::span<const std::uint8_t> digest) {
+    constexpr char digits[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(digest.size() * 2);
+    for (auto b : digest) {
+        hex += digits[b >> 4];
+        hex += digits[b & 15];
+    }
+    return hex;
+}
+
 // Verify the pack on transfer and hash just the chosen slice while copying
 // it. CBOR decoding happens once, under the preparation memory reservation.
 void verifyBytes(std::istream& input, std::uint64_t length, std::string_view expected,
@@ -39,16 +59,15 @@ void verifyBytes(std::istream& input, std::uint64_t length, std::string_view exp
     if (!EVP_DigestFinal_ex(hash.get(), digest.data(), nullptr)) {
         throw std::runtime_error("Cannot verify OpenSeaMap data");
     }
-    constexpr char digits[] = "0123456789abcdef";
-    std::string hex;
-    for (auto b : digest) {
-        hex += digits[b >> 4];
-        hex += digits[b & 15];
-    }
-    if (hex != expected) throw std::runtime_error("OpenSeaMap SHA-256 mismatch");
+    if (hexDigest(digest) != expected) throw std::runtime_error("OpenSeaMap SHA-256 mismatch");
 }
 
 } // namespace
+
+const std::string& ProviderCell::archiveId() const { return osea ? osea->pack->id : packageId; }
+const std::string& ProviderCell::downloadUrl() const { return osea ? osea->pack->url : packageUrl; }
+std::uint64_t ProviderCell::downloadBytes() const { return osea ? osea->pack->bytes : packageBytes; }
+std::string ProviderCell::version() const { return osea ? hexDigest(osea->digest) : packageVersion; }
 
 std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_token stop) {
     checkStop(stop);
@@ -56,26 +75,26 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
     const auto& assets = catalogue.metadata.at("assets");
     std::vector<ProviderCell> cells;
     cells.reserve(catalogue.tiles.size());
+    std::unordered_map<std::string, std::shared_ptr<const OseaPack>> packs;
+    packs.reserve(assets.size());
     for (auto& tile : catalogue.tiles) {
         checkStop(stop);
         const auto pack = tile.file.filename().string();
-        const auto& asset = assets.at(pack);
+        auto& descriptor = packs[pack];
+        if (!descriptor) {
+            const auto& asset = assets.at(pack);
+            descriptor = std::make_shared<const OseaPack>(tile.file.stem().string(),
+                asset.at("url").get<std::string>(), asset.at("bytes").get<std::uint64_t>());
+        }
         ProviderCell cell;
         cell.provider = ChartProvider::openseamap;
         cell.producer = chartProvider(cell.provider).producer;
         cell.cell = fs::path(tile.id).stem().string();
-        cell.packageId = tile.file.stem().string();
-        cell.packageBytes = asset.at("bytes").get<std::uint64_t>();
-        cell.packageUrl = osea::packUrl(tile.bounds, pack);
-        if (asset.at("sha256") != cell.packageId || asset.at("url") != cell.packageUrl) {
-            throw std::runtime_error("Invalid OpenSeaMap pack identity");
-        }
-        // A pack can change while a particular chart remains identical.
-        cell.packageVersion = tile.sha256;
         cell.coverage.push_back(bounds(tile.bounds));
         cell.usage = tile.band;
         cell.compilationScale = osea::bands.at(tile.band - 1).scale;
-        cell.osea = std::make_shared<OseaSlice>(tile.offset, tile.length, std::move(tile.sha256), bounds(tile.display));
+        cell.osea = std::make_shared<OseaSlice>(tile.offset, tile.length, binaryDigest(tile.sha256),
+                                                descriptor, bounds(tile.display));
         cells.push_back(std::move(cell));
     }
     return cells;
@@ -107,9 +126,9 @@ std::vector<std::string> oseaReadAhead(const ProviderCatalogue& catalogue, const
 }
 
 void validateOseaPack(const fs::path& path, const ProviderCell& cell, std::stop_token stop) {
-    if (fs::file_size(path) != cell.packageBytes) throw std::runtime_error("Incorrect OpenSeaMap pack length");
+    if (fs::file_size(path) != cell.downloadBytes()) throw std::runtime_error("Incorrect OpenSeaMap pack length");
     std::ifstream input(path, std::ios::binary);
-    verifyBytes(input, cell.packageBytes, cell.packageId, stop);
+    verifyBytes(input, cell.downloadBytes(), cell.archiveId(), stop);
 }
 
 void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::path& target, std::stop_token stop) {
@@ -118,7 +137,7 @@ void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::p
     std::ifstream in(pack, std::ios::binary);
     in.seekg(slice.offset);
     std::ofstream out(target, std::ios::binary);
-    verifyBytes(in, slice.length, slice.sha256, stop, &out);
+    verifyBytes(in, slice.length, cell.version(), stop, &out);
     out.close();
     if (!out || fs::file_size(target) != slice.length) throw std::runtime_error("Incomplete OpenSeaMap tile");
 }

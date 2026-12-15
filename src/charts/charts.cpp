@@ -204,11 +204,11 @@ std::string cachedPackageVersion(const fs::path& path) {
 
 bool advertisedPackageVersion(const fs::path& path, const ProviderCell& source) {
     const auto installed = cachedPackageVersion(path);
-    return !installed.empty() && installed == (source.osea ? source.packageId : source.packageVersion);
+    return !installed.empty() && installed == (source.osea ? source.archiveId() : source.packageVersion);
 }
 
 void writePackageVersion(const fs::path& path, const ProviderCell& cell) {
-    const auto& version = cell.osea ? cell.packageId : cell.packageVersion;
+    const auto& version = cell.osea ? cell.archiveId() : cell.packageVersion;
     const auto handle = std::span(reinterpret_cast<const std::uint8_t*>(version.data()), version.size());
     publishFile(path.string() + ".version", {handle});
 }
@@ -434,7 +434,7 @@ private:
                 const bool immutable = provider && provider->osea;
                 bool repair = false;
                 if (immutable && existed && !replace) {
-                    repair = fs::file_size(saved) != provider->packageBytes;
+                    repair = fs::file_size(saved) != provider->downloadBytes();
                     if (!repair && refresh && !preparation_) {
                         try {
                             validateOseaPack(saved, *provider, cellToken);
@@ -458,11 +458,11 @@ private:
                 }
                 if (provider && startedTransfer) {
                     const auto& descriptor = chartProvider(provider->provider);
-                    const OriginTransfer origin(provider->packageUrl, descriptor.perOrigin, cellToken);
+                    const OriginTransfer origin(provider->downloadUrl(), descriptor.perOrigin, cellToken);
                     const auto incoming = saved.parent_path() /
-                        (provider->packageId + ".incoming" + std::string(descriptor.archiveExtension));
+                        (provider->archiveId() + ".incoming" + std::string(descriptor.archiveExtension));
                     const PackageTransfer transferring(skip_, cell);
-                    const auto downloaded = downloadChartPackage(provider->packageUrl, incoming, descriptor.transferLimit,
+                    const auto downloaded = downloadChartPackage(provider->downloadUrl(), incoming, descriptor.transferLimit,
                         [&](const fs::path& path) {
                             if (descriptor.profile == ProductProfile::osea) {
                                 validateOseaPack(path, *provider, cellToken);
@@ -1591,7 +1591,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             if (advertised) {
                 revision->producer = advertised->producer;
                 revision->standard = chartProvider(provider).product;
-                revision->providerFingerprint = advertised->packageVersion;
+                revision->providerFingerprint = advertised->version();
             }
         }
         dataset.reset();
@@ -1614,7 +1614,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 result.inventoryId = "file:" + identity;
             } else if (provider != ChartProvider::noaa) {
                 result.inventoryId = identity;
-                result.sourcePackageVersion = advertised ? advertised->packageVersion :
+                result.sourcePackageVersion = advertised ? advertised->version() :
                     installed ? installed->providerFingerprint : std::string{};
                 result.usageBand = chartBandForScale(result.compilationScale);
             }
@@ -1764,7 +1764,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     try {
         packageLock.emplace(saved.string() + ".lock", stop, LOCK_SH);
         if (cell.provider == ChartProvider::openseamap) {
-            if (installed && installed->providerFingerprint == cell.packageVersion &&
+            if (installed && installed->providerFingerprint == cell.version() &&
                 currentOseaGeneration(*installed, stop)) {
                 return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
             }
@@ -2147,7 +2147,7 @@ std::optional<CellCancellation::Package> CellCancellation::package(const std::st
     if (!catalogue_) return std::nullopt;
     const auto found = catalogue_->find(cell);
     if (found == catalogue_->end()) return std::nullopt;
-    return Package{found->second.provider, found->second.packageId};
+    return Package{found->second.provider, found->second.archiveId()};
 }
 
 void CellCancellation::keepOnly(const std::vector<std::string>& keep) {

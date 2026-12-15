@@ -88,7 +88,7 @@ std::shared_ptr<const ProviderCatalogue> readCatalogue(const ProviderDescriptor&
     auto result = std::make_shared<ProviderCatalogue>();
     for (auto& cell : provider.readCatalogue(path, stop)) {
         if (stop.stop_requested()) throw std::runtime_error("Chart catalogue read canceled");
-        if (cell.provider != provider.provider || !safeIdentifier(cell.cell) || !safeIdentifier(cell.packageId)) {
+        if (cell.provider != provider.provider || !safeIdentifier(cell.cell) || !safeIdentifier(cell.archiveId())) {
             throw std::runtime_error("Invalid cell or package identity in " + std::string(provider.title));
         }
         auto id = cell.id();
@@ -112,12 +112,12 @@ void publishCatalogue(const ProviderDescriptor& provider, const fs::path& path, 
             InventoryRevision revision;
             revision.identity = id;
             revision.cell = cell.inventoryCell(cache);
-            revision.cell.fingerprint = fingerprintSources({}, stop, id + '\n' + cell.packageVersion);
+            revision.providerFingerprint = cell.version();
+            revision.cell.fingerprint = fingerprintSources({}, stop, id + '\n' + revision.providerFingerprint);
             revision.producer = cell.producer;
             revision.issueDate = cell.issueDate;
-            revision.providerFingerprint = cell.packageVersion;
             revision.standard = provider.product;
-            revision.sourceBytes = cell.packageBytes;
+            revision.sourceBytes = cell.downloadBytes();
             revisions.push_back(std::move(revision));
         }
         return revisions;
@@ -223,9 +223,9 @@ ChartInventoryCell ProviderCell::inventoryCell(const fs::path& cache) const {
 }
 
 fs::path providerPackagePath(const fs::path& cache, const ProviderCell& cell) {
-    if (!safeIdentifier(cell.packageId)) throw std::invalid_argument("Invalid chart package ID");
+    if (!safeIdentifier(cell.archiveId())) throw std::invalid_argument("Invalid chart package ID");
     const auto& provider = chartProvider(cell.provider);
-    return cache / "providers" / provider.id / "packages" / (cell.packageId + std::string(provider.archiveExtension));
+    return cache / "providers" / provider.id / "packages" / (cell.archiveId() + std::string(provider.archiveExtension));
 }
 
 fs::path providerCataloguePath(const fs::path& cache, ChartProvider provider) {
@@ -304,7 +304,7 @@ static std::shared_ptr<ProviderCatalogue> openInstalledProviderCatalogue(ChartPr
         cell.provider = provider;
         cell.cell = std::move(revision.cell.cell);
         cell.packageId = brazil ? cell.cell : revision.cell.source.stem().string();
-        if (!safeIdentifier(cell.cell) || !safeIdentifier(cell.packageId)) continue;
+        if (!safeIdentifier(cell.cell) || !safeIdentifier(cell.archiveId())) continue;
         cell.edition = std::move(revision.cell.edition);
         cell.update = std::move(revision.cell.update);
         cell.issueDate = std::move(revision.issueDate);
@@ -410,11 +410,11 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
             for (const auto& [id, cell] : *metadata) {
                 checkCacheDiscoveryStop(stop);
                 if (cell.provider != provider) continue;
-                const auto package = packages.find(cell.packageId);
+                const auto package = packages.find(cell.archiveId());
                 if (package == packages.end()) continue;
                 result.archives.emplace(id, package->second);
                 catalogue->try_emplace(id, cell);
-                describedPackages.insert(cell.packageId);
+                describedPackages.insert(cell.archiveId());
             }
         }
         // Only the catalog identifies live slices. A retained pack may

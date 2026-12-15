@@ -901,7 +901,7 @@ struct BackgroundLoader::Session {
         if (!sources.providerCatalogue) return false;
         const auto provider = sources.providerCatalogue->find(cell);
         return provider != sources.providerCatalogue->end() &&
-            provider->second.packageVersion != residency.residentCharts.at(cell).packageVersion &&
+            provider->second.version() != residency.residentCharts.at(cell).packageVersion &&
             (status.failure.empty() || now - status.lastAttempt >= sources.cellRefresh.retryAfter);
     }
 

@@ -31,7 +31,13 @@ struct ProviderCell {
     std::shared_ptr<const OseaSlice> osea{};
 
     [[nodiscard]] std::string id() const;
-    [[nodiscard]] bool installedOnly() const { return packageUrl.empty() && !snapshotOnly; }
+    // Always use these for reads. OSEA keeps one immutable descriptor per
+    // pack and stores the independently versioned tile digest in its slice.
+    [[nodiscard]] const std::string& archiveId() const;
+    [[nodiscard]] const std::string& downloadUrl() const;
+    [[nodiscard]] std::uint64_t downloadBytes() const;
+    [[nodiscard]] std::string version() const;
+    [[nodiscard]] bool installedOnly() const { return downloadUrl().empty() && !snapshotOnly; }
     [[nodiscard]] ChartInventoryCell inventoryCell(const std::filesystem::path& cache) const;
 };
 
