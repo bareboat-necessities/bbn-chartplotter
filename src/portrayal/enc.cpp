@@ -5,6 +5,7 @@
 #include "portrayal/enc.hpp"
 #include "charts/chart_viewport.hpp"
 #include "enc/feature_model_gdal.hpp"
+#include "enc/osea.hpp"
 #include "portrayal/area_geometry_cache.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/chart1_patterns.hpp"
@@ -1208,24 +1209,28 @@ public:
             // OSM may supply only a label point or an axis for a feature
             // whose catalogue rule requires a surface. Keep the owner name
             // without drawing a fictitious area or a missing-symbol mark.
-            const bool nameOnly = acronym == "IslandGroup" ||
+            const bool lockPoint = primitive == 1 && acronym == "LOKBSN";
+            const bool labelOnly = acronym == "IslandGroup" ||
                 (acronym == "LAKARE" && primitive < 3) ||
                 (acronym == "SEAARE" && primitive == 2) ||
                 (primitive == 1 && (acronym == "RIVERS" || acronym == "CANALS" || acronym == "Tideway" ||
                                     acronym == "DOCARE" || acronym == "RUNWAY" ||
                                     (acronym == "LNDELV" && !number(feature, "ELEVAT"))));
-            if (nameOnly) {
+            if (labelOnly || lockPoint) {
                 const auto position = communityAnchor();
                 if (!position) return;
+                if (lockPoint) {
+                    add_chart_instruction(*position, feature, "SY(POSGEN04,0)", false, 0, {}, acronym);
+                }
                 const auto name = encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
                 if (!name.empty()) {
-                    const PositionedText text{.label = name, .offset_y = 0};
+                    const PositionedText text{.label = name, .offset_y = lockPoint ? -3.51 : 0};
                     add_chart_instruction(*position, feature, catalogue_text_instruction(text), true, 0, name, acronym);
                 }
                 return;
             }
-            if ((acronym == "LIGHTS" && primitive > 1) || (acronym == "CRANES" && primitive == 2)) {
-                // Use the point symbol for a light on a structure or a crane
+            if ((oseaPointEquipment(object.type) && primitive > 1) || (acronym == "CRANES" && primitive == 2)) {
+                // Use the point symbol for equipment on a structure or a crane
                 // represented by the length of its boom.
                 if (const auto position = communityAnchor()) {
                     auto mark = feature_point(*position, acronym, feature);
@@ -1355,7 +1360,7 @@ public:
             style.edge = 0;
         }
         const bool coastalName = community_ && (acronym == "MooringArea" || acronym == "FORSTC" ||
-            acronym == "AIRARE" || acronym == "Tideway" || acronym == "RUNWAY");
+            acronym == "AIRARE" || acronym == "Tideway" || acronym == "RUNWAY" || acronym == "LOKBSN");
         const auto name = !settings_.chart_one && primitive >= 2 && primitive <= 3 &&
                                   (geographic_name_class(acronym) || coastalName)
             ? encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"))

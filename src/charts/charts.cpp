@@ -1186,7 +1186,7 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
 
 // OSEA normalization changes affect stored feature records as well as meshes.
 // Keep the upstream tile checksum independent of this local generation key.
-constexpr std::string_view oseaNormalization = "osea-2-coastal-context";
+constexpr std::string_view oseaNormalization = "osea-2-coastal-features";
 
 fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGeneration& generation,
                                const fs::path& input, std::span<const fs::path> files, std::string_view context,
