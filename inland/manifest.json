@@ -1,6 +1,6 @@
 {
-  "revision": "21606ef735d8bec79aa990e9a48e5c98aad26cd0",
-  "plotter_sha256": "fc43e6c5b8e596848de0c4f9c0ef2338d3decb47c7f589a93b416e29de9f5e27",
+  "revision": "564622b8f5e1a7db434422cc7c5c8ec5dea43d0f",
+  "plotter_sha256": "9f98ff6c9d03396ce3abe9245de5ba25e525d888385967377685a4c70402a4ce",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-15T05:54:25.860269+00:00",
+      "retrieved_utc": "2026-12-15T16:03:48.282822+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "7dc2a6bdbb29e9ff481a106b78c100860261c5894dc538df5e7ab8119f85052a"
@@ -102,7 +102,7 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-15T05:54:31.669021+00:00",
+      "retrieved_utc": "2026-12-15T16:03:54.444962+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
         "sha256": "e48d15b2cd8455a7efc39120196b08ee9a7764f933388d1074f6d737510525f9"
@@ -178,7 +178,7 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-15T05:54:49.289477+00:00",
+      "retrieved_utc": "2026-12-15T16:04:13.978398+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
         "sha256": "087b9bdec56efb5222b80016d2abc272328ca57fd6cf4ff3a828727dda8fbb9c"
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-15T05:54:53.223809+00:00",
+      "retrieved_utc": "2026-12-15T16:04:18.165336+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "09e4779c400e096c401262a951e19af6637b59da1861a30a6d3bd1b3490b65af"
