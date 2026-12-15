@@ -120,14 +120,17 @@ BackgroundLoader::BackgroundLoader(WorkerPool& preparation, ChartSources sources
           load(preparation, std::move(sources), stop);
       }) {}
 
-void BackgroundLoader::requestViewport(NoaaViewport viewport) {
+void BackgroundLoader::requestViewport(NoaaViewport viewport, std::optional<ChartProviderSelection> providers) {
     if (!followViewport_) return;
     const std::lock_guard lock(mutex_);
     if (viewport_) stabilizeViewportBand(viewport, viewport_->viewport);
-    if (viewport_ && viewport_->viewport == viewport) return;
+    if (!providers && viewport_ && viewport_->viewport == viewport) return;
+    // A provider edit changes coverage even at a stationary camera. Interrupt
+    // the old selection and let the worker apply the edit after its watcher joins.
+    if (providers) pendingProviders_ = providers;
     // A distant jump cannot use the previous visible batch. For a nearby
     // pan or zoom, the watcher checks which cells and mesh pages still serve it.
-    if (activity_ == Activity::background || selectingViewport_ ||
+    if (providers || activity_ == Activity::background || selectingViewport_ ||
         (loadingViewport_ && !overlapsViewport(loadingViewport_->area, viewport.area))) {
         viewportStop_.request_stop();
     }
@@ -173,11 +176,12 @@ bool rasterPackagePending(const ChartSources& sources, const std::string& id) {
 }
 
 std::vector<ChartInventoryCell> withRemoteInventory(const ChartSources& sources,
-        std::span<const ChartInventoryCell> local, const ChartViewport& viewport) {
-    std::vector<ChartInventoryCell> result(local.begin(), local.end());
+        std::span<const ChartInventoryCell> local, const ChartViewport& viewport, ChartProviderSelection providers) {
+    std::vector<ChartInventoryCell> result;
+    if (providers.contains(ChartProvider::local)) result.assign(local.begin(), local.end());
     if (!sources.providerCatalogue || viewport.maxUsageBand <= 1 ||
         viewport.area.north - viewport.area.south > 20) return result;
-    appendViewportCells(result, *sources.providerCatalogue, sources.cacheDirectory, viewport);
+    appendViewportCells(result, *sources.providerCatalogue, sources.cacheDirectory, viewport, providers);
     return result;
 }
 
@@ -185,12 +189,13 @@ std::vector<ChartInventoryCell> withRemoteInventory(const ChartSources& sources,
 
 void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, CellCancellation& cells,
                              const std::vector<std::string>& unavailable, std::span<const ChartInventoryCell> local,
-                             bool includeNoaa, std::span<const std::string> pending,
+                             ChartProviderSelection providers, std::span<const std::string> pending,
                              const std::function<bool(const std::string&, const NoaaViewport&)>& pinnedOnScreen,
                              const std::function<bool(const std::string&, const NoaaViewport&)>& resident) {
     std::unique_lock lock(mutex_);
     std::optional<ViewRequest> examined;
     while (changed_.wait(lock, done, [&] { return viewportPending_ && viewport_ != examined; })) {
+        if (pendingProviders_) return;
         const auto next = *viewport_;
         if (changed_.wait_until(lock, done, next.requested + selectionSettle, [&] { return *viewport_ != next; })) {
             continue;
@@ -200,10 +205,10 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
         lock.unlock();
         std::optional<NoaaViewSelection> selection;
         try {
-            const auto cells = withRemoteInventory(sources, local, next.viewport);
+            const auto cells = withRemoteInventory(sources, local, next.viewport, providers);
             // The watcher only reads existing metadata. The new visible batch owns cold catalogue discovery.
             std::error_code ignored;
-            const bool cachedNoaa = includeNoaa && std::filesystem::is_regular_file(
+            const bool cachedNoaa = providers.contains(ChartProvider::noaa) && std::filesystem::is_regular_file(
                 sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
             selection = chartCellsForViewportAndNearby(next.viewport, cells, sources.cacheDirectory, cachedNoaa,
                                                        false, sources.offline, done, 0, {}, unavailable);
@@ -489,11 +494,18 @@ struct ProviderInventory {
     ChartInventory inventory;
     loader_detail::LocalCells localById;
     std::map<ChartProvider, Clock::time_point> providerPoll;
-    const bool requestedNoaa;
+    ChartProviderSelection selection;
 
-    explicit ProviderInventory(ChartSources& inputs)
-        : sources(inputs), requestedNoaa(sources.enableNoaa &&
-              (sources.localInputs.empty() || !sources.noaaCells.empty() || sources.area.has_value())) {}
+    explicit ProviderInventory(ChartSources& inputs) : sources(inputs), selection(inputs.selectedProviders()) {}
+
+    void selectProviders(ChartProviderSelection next) {
+        selection = next;
+        sources.enableNoaa = next.contains(ChartProvider::noaa);
+        sources.providers.clear();
+        for (const auto provider : activeChartProviders) {
+            if (provider != ChartProvider::noaa && next.contains(provider)) sources.providers.push_back(provider);
+        }
+    }
 
     void refreshProviders(std::vector<ChartProvider> providers, std::stop_token token) {
         const auto now = Clock::now();
@@ -519,8 +531,13 @@ struct ProviderInventory {
         const auto regional = chartProvidersForView(sources.providers, viewport);
         if (checkRefresh) refreshProviders(regional, token);
         if (token.stop_requested()) return NoaaViewSelection{};
-        const bool includeNoaa = requestedNoaa && noaaCatalogueForView(sources, !regional.empty());
-        const auto combined = withRemoteInventory(sources, inventory.cells, viewport);
+        // USACE has no regional discovery hint. Enabling it must not prevent
+        // a cold NOAA catalogue from loading in an otherwise automatic US view.
+        const bool regionalHint = std::ranges::any_of(regional, [](auto provider) {
+            return chartProvider(provider).overlapsCoverageHint != nullptr;
+        });
+        const bool includeNoaa = selection.contains(ChartProvider::noaa) && noaaCatalogueForView(sources, regionalHint);
+        const auto combined = withRemoteInventory(sources, inventory.cells, viewport, selection);
         const auto selectCells = [&](bool refresh) {
             return chartCellsForViewportAndNearby(viewport, combined, sources.cacheDirectory, includeNoaa,
                                                   refresh, sources.offline, token, sources.prefetchNm, motion, unavailable);
@@ -584,13 +601,14 @@ struct BackgroundLoader::CachedMeshSweep {
     void scanCachedMeshes(std::stop_token token) {
         // A downloaded OSEA pack can contain many remote harbours. Only
         // explicit --prepare-cached should warm its off-screen tiles.
-        auto sweep = std::vector(activeChartProviders.begin(), activeChartProviders.end());
+        auto sweep = sources.providers;
         std::erase(sweep, ChartProvider::openseamap);
-        auto found = discoverCachedEncSources(sources.cacheDirectory, true, sweep,
+        auto found = discoverCachedEncSources(sources.cacheDirectory, providers.selection.contains(ChartProvider::noaa), sweep,
                                               sources.providerCatalogue, token, sources.resources.get());
         if (token.stop_requested()) return;
         std::deque<CachedMeshJob> jobs;
         const auto add = [&](std::string id, const std::filesystem::path& path) {
+            if (!providers.selection.includesCell(id)) return;
             if (auto source = cachedMeshSource(path)) {
                 const auto prior = preparedMeshSources.find(id);
                 if (prior == preparedMeshSources.end() || prior->second != *source) {
@@ -615,7 +633,7 @@ struct BackgroundLoader::CachedMeshSweep {
     }
 
     void recordCachedMesh(CachedMeshResult result) {
-        if (result.revision != sources.portrayalRevision) return;
+        if (result.revision != sources.portrayalRevision || !providers.selection.includesCell(result.job.cell)) return;
         if (!result.failure) {
             if (result.finished) preparedMeshSources.insert_or_assign(result.job.cell, std::move(result.job.source));
             else cachedMeshJobs.push_front(std::move(result.job));
@@ -801,7 +819,7 @@ struct BackgroundLoader::Session {
             }
         }
         awaitingInventory = providers.inventory.cells.empty() && !providers.inventory.deferred.empty() &&
-            !(providers.requestedNoaa && noaaCatalogueForView(sources, false)) && initialError.empty();
+            !(providers.selection.contains(ChartProvider::noaa) && noaaCatalogueForView(sources, false)) && initialError.empty();
         if (!awaitingInventory) {
             if (!owner.followViewport_ && !owner.warmCachedMeshes_) residency.trimCache(stop);
             finish(std::move(initialError));
@@ -914,6 +932,10 @@ struct BackgroundLoader::Session {
             }
         }
         lock.lock();
+        if (owner.pendingProviders_ && token.stop_requested()) {
+            // Retry an interrupted safety edit against the newly visible providers.
+            attemptedSafety = sources.portrayalRevision;
+        }
         if (!token.stop_requested() && owner.safety_.revision == requested.revision) {
             if (batch.status().state == SafetyPreparationState::active) {
                 sources.portrayal = requested.portrayal;
@@ -1051,7 +1073,7 @@ struct BackgroundLoader::Session {
             if (selection && !needed.empty()) {
                 const auto skipped = unavailable();
                 const std::jthread monitor([&](std::stop_token done) {
-                    owner.watch(done, sources, cancelled, skipped, providers.inventory.cells, providers.requestedNoaa,
+                    owner.watch(done, sources, cancelled, skipped, providers.inventory.cells, providers.selection,
                           needed, [&](const auto& id, const auto& viewport) {
                               return residency.view().pinnedOnScreen(id, viewport);
                           }, [&](const auto& id, const auto& viewport) {
@@ -1284,8 +1306,19 @@ struct BackgroundLoader::Session {
         attemptedSafety = sources.portrayalRevision;
         std::unique_lock lock(owner.mutex_);
         retryInventoryAt = Clock::now();
+        const auto allPinned = owner.pinned_;
         while (!stop.stop_requested()) {
             sweep.takeCompleted();
+            if (owner.pendingProviders_) {
+                providers.selectProviders(*owner.pendingProviders_);
+                owner.pendingProviders_.reset();
+                owner.pinned_.clear();
+                std::ranges::copy_if(allPinned, std::back_inserter(owner.pinned_),
+                    [&](const auto& id) { return providers.selection.includesCell(id); });
+                sweep.cachedMeshJobs.clear();
+                sweep.nextMeshScan = Clock::time_point::min();
+                nearbyToWarm.clear();
+            }
             if (owner.viewport_ && attemptedSafety != owner.safety_.revision) {
                 prepareSafety(lock, sweep);
             } else if (!owner.viewportPending_) {

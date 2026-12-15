@@ -31,6 +31,7 @@ struct TitleContext {
 // Owned by the main thread. These values persist across presentation frames.
 struct ViewerStatus {
     ChartDisplay display;
+    ProviderLayers providers, initialProviders;
     ChartPalette palette{ChartPalette::day};
     std::optional<ChartPalette> pendingPalette;
     SafetyConfiguration requestedSafety;

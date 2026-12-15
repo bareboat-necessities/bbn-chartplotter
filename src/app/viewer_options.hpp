@@ -82,6 +82,43 @@ struct Options {
     bool showSoundings{true};
 };
 
+struct ProviderLayers {
+    ChartProviderSelection charts{0};
+    bool noaaTiles{};
+
+    bool operator==(const ProviderLayers&) const = default;
+};
+
+inline ProviderLayers initialProviderLayers(const Options& options) {
+    if (options.basemapOnly) return {};
+    return {options.sources.selectedProviders(), options.portrayal == Portrayal::noaa};
+}
+
+inline std::string_view providerLabel(ChartProvider provider) {
+    switch (provider) {
+    case ChartProvider::local: return "Local ENC files";
+    case ChartProvider::usace: return "US inland (USACE)";
+    case ChartProvider::elwis: return "German inland (ELWIS)";
+    case ChartProvider::brasil: return "Brazil raster";
+    case ChartProvider::peru: return "Peru raster";
+    case ChartProvider::openseamap: return "OpenSeaMap (OSEA)";
+    default: return chartProvider(provider).title;
+    }
+}
+
+inline constexpr std::uint64_t noaaTilesLayerId = std::uint64_t{1} << 32;
+constexpr std::uint64_t providerLayerId(ChartProvider provider) {
+    return noaaTilesLayerId + 1 + static_cast<std::uint64_t>(provider);
+}
+
+inline std::optional<ChartProvider> providerForLayer(std::uint64_t id) {
+    if (id == providerLayerId(ChartProvider::local)) return ChartProvider::local;
+    for (const auto provider : activeChartProviders) {
+        if (id == providerLayerId(provider)) return provider;
+    }
+    return {};
+}
+
 struct BuiltInLayer {
     chart::ChartLayer layer;
     std::string_view option;

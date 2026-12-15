@@ -1589,7 +1589,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             result.encSource = {source, archiveIndex, key, update};
             result.generation = generation;
             result.portrayalRevision = compiler.portrayalRevision();
-            if (provider != ChartProvider::local && provider != ChartProvider::noaa) {
+            if (provider == ChartProvider::local) {
+                // Direct file and archive loads use the same ID as viewport discovery.
+                result.inventoryId = "file:" + identity;
+            } else if (provider != ChartProvider::noaa) {
                 result.inventoryId = identity;
                 result.sourcePackageVersion = advertised ? advertised->packageVersion :
                     installed ? installed->providerFingerprint : std::string{};
@@ -1869,10 +1872,8 @@ Chart loadLocalCell(const fs::path& source, const ChartCompiler& compiler, std::
 
 Chart loadInventoryCell(const ChartInventoryCell& cell, const ChartCompiler& compiler, std::stop_token stop,
                         const ChartMeshRequest& request) {
-    auto result = std::move(*loadLocalGeneration(compiler, cell.source, cell.member, cell.archiveIndex,
-                                                 cell.fingerprint, stop, request));
-    result.inventoryId = cell.id();
-    return result;
+    return std::move(*loadLocalGeneration(compiler, cell.source, cell.member, cell.archiveIndex,
+                                          cell.fingerprint, stop, request));
 }
 
 void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, WorkerPool& pool,

@@ -475,10 +475,11 @@ void ChartActivation::finishViewport(std::uint64_t generation) {
     if (desired_ && desired_->generation == generation) finishedViewportGeneration_ = generation;
 }
 
-bool ChartActivation::update() {
+bool ChartActivation::update(ChartProviderSelection providers) {
     ActivePlan next;
     if (!desired_) {
         for (const auto* chart : residents_) {
+            if (!providers.includesCell(chart->id())) continue;
             if (chart->rasterPage || chart->portrayalRevision == portrayalRevision_) {
                 next.charts.push_back({chart, ChartRole::preferred});
             }
@@ -488,13 +489,14 @@ bool ChartActivation::update() {
         next.generation = desired.generation;
         next.targetBand = desired.targetBand;
         next.truncated = desired.truncated;
-        next.missing = desired.unavailable;
+        std::ranges::copy_if(desired.unavailable, std::back_inserter(next.missing),
+                             [&](const auto& id) { return providers.includesCell(id); });
         bool expectsRaster = false;
         bool rasterPending = false;
-        bool rasterDegraded = std::ranges::any_of(desired.unavailable, rasterIdentity);
+        bool rasterDegraded = std::ranges::any_of(next.missing, rasterIdentity);
         std::unordered_set<std::string_view> wanted;
         for (const auto& cell : desired.charts) {
-            if (!wanted.insert(cell).second) continue;
+            if (!providers.includesCell(cell) || !wanted.insert(cell).second) continue;
             bool found = false;
             bool staleRasterPage = false;
             bool raster = std::ranges::find(desired.rasterCells, cell) != desired.rasterCells.end();
@@ -551,6 +553,7 @@ bool ChartActivation::update() {
             for (const auto* chart : previous_) {
                 // Only resident charts are alive: check that before reading one.
                 if (std::ranges::find(residents_, chart) == residents_.end()) continue;
+                if (!providers.includesCell(chart->id())) continue;
                 if (!chart->rasterPage && chart->portrayalRevision != portrayalRevision_) continue;
                 if (chart->rasterPage && chart->rasterPage->hasPixels()) {
                     if (desired.camera && !rasterPending && !rasterDegraded) continue;

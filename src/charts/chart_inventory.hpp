@@ -12,6 +12,7 @@
 #include <span>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace chart {
@@ -19,6 +20,22 @@ namespace chart {
 class ResourceManager;
 
 enum class ChartProvider { noaa, local, usace, elwis, euris, brasil, peru, openseamap };
+
+// Provider visibility is independent of the feature layers within each chart.
+struct ChartProviderSelection {
+    unsigned mask{~0U};
+
+    [[nodiscard]] constexpr bool contains(ChartProvider provider) const {
+        return (mask & (1U << static_cast<unsigned>(provider))) != 0;
+    }
+    constexpr void set(ChartProvider provider, bool enabled) {
+        const auto bit = 1U << static_cast<unsigned>(provider);
+        if (enabled) mask |= bit;
+        else mask &= ~bit;
+    }
+    [[nodiscard]] bool includesCell(std::string_view id) const;
+    bool operator==(const ChartProviderSelection&) const = default;
+};
 
 // A discoverable base cell. This record owns no decoded features or meshes.
 // Coverage boxes are candidate hints in WGS84 degrees, with unwrapped east

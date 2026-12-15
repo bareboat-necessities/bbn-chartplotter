@@ -79,6 +79,20 @@ std::string ViewerStatus::title(const TitleContext& context) const {
         }
         if (separator.empty()) label << "hidden";
     }
+    if (providers != initialProviders) {
+        label << " | Providers ";
+        std::string_view separator;
+        const auto append = [&](std::string_view id) {
+            label << separator << id;
+            separator = ", ";
+        };
+        for (const auto provider : activeChartProviders) {
+            if (providers.charts.contains(provider)) append(chartProvider(provider).id);
+        }
+        if (providers.charts.contains(ChartProvider::local)) append("local");
+        if (providers.noaaTiles) append("noaa-tiles");
+        if (separator.empty()) label << "none";
+    }
     if (!worldOverview && (!reliefActive || planarRelief) && !official &&
         (display.shows(chart::ChartLayer::soundings) || display.shows(chart::ChartLayer::symbols)) &&
         (display.inspecting() || display.soundingUnit != chart::SoundingUnit::metres)) {

@@ -103,6 +103,10 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
     const ChartViewport viewport{{-.08, 50.1, -.02, 50.2}, 5};
     ProviderCatalogue catalogue{{cell.id(), cell}};
     std::vector<ChartInventoryCell> inventory;
+    ChartProviderSelection providers;
+    providers.set(ChartProvider::openseamap, false);
+    appendViewportCells(inventory, catalogue, cache, viewport, providers);
+    require(inventory.empty(), "A hidden community provider still contributed cross-tile symbols");
     appendViewportCells(inventory, catalogue, cache, viewport);
     require(inventory.size() == 1 && inventory.front().symbolReachOnly, "Missing cross-tile light reach");
     auto west = cell.inventoryCell(cache);
@@ -122,7 +126,22 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
     const auto covered = visible();
     require(covered.visible == std::vector{official.id()} && covered.nearby.empty(),
             "Community data displaced official coverage or triggered extra downloads");
+    // Leave both providers in the cached catalogue and change only the filter.
+    // Coverage selection must see the newly exposed community tile and light.
+    ProviderCell inland;
+    inland.cell = official.cell;
+    inland.provider = official.provider;
+    inland.coverage = official.coverage;
+    inland.usage = official.usageBand;
+    inland.packageId = "TEST";
+    catalogue.emplace(inland.id(), inland);
+    providers.set(ChartProvider::openseamap, true);
+    providers.set(ChartProvider::elwis, false);
+    inventory = {west};
+    appendViewportCells(inventory, catalogue, cache, viewport, providers);
+    require(visible().visible == both.visible, "Hidden ELWIS coverage prevented OSEA gap filling");
     inventory.clear();
+    catalogue.erase(inland.id());
     appendViewportCells(inventory, catalogue, cache, {viewport.area, 2});
     require(inventory.empty(), "World view requested detailed community tiles");
 }

@@ -639,6 +639,57 @@ void testCoveragePolygons() {
            "E: an unrotated view drew outside its footprint");
 }
 
+void testProviderLayers() {
+    using namespace chart;
+    const NoaaArea area{-1, -1, 1, 1};
+    const std::array sources{
+        std::pair{ChartProvider::noaa, "US5TEST1"}, std::pair{ChartProvider::local, "file:8:/US5TEST"},
+        std::pair{ChartProvider::usace, "usace:TEST"}, std::pair{ChartProvider::elwis, "elwis:TEST"},
+        std::pair{ChartProvider::openseamap, "openseamap:TEST"},
+        std::pair{ChartProvider::brasil, "brasil:123"}, std::pair{ChartProvider::peru, "peru:123"}};
+    std::list<Chart> residents;
+    ChartActivation activation;
+    auto desired = wanted(1, 5, area, {});
+    for (const auto& [provider, id] : sources) {
+        auto& entry = residents.emplace_back(makeChart("US5TEST1", {-1, -1, 1, 1}));
+        entry.inventoryId = id;
+        if (provider == ChartProvider::brasil || provider == ChartProvider::peru) {
+            entry.tiles.clear();
+            auto page = std::make_shared<ChartRasterPage>();
+            page->raster = {entry.bounds, 1, 1, {1, 2, 3, 255}};
+            entry.rasterPage = std::move(page);
+            desired.rasterCells.push_back(id);
+        }
+        activation.addResident(entry);
+        desired.charts.push_back(id);
+        desired.pinned.push_back(id);
+    }
+    ChartProviderSelection selection{0};
+    activation.update(selection);
+    expect(activation.plan().charts.empty(), "Hidden providers leaked into the initial resident plan");
+    activation.setDesired(desired);
+    for (const auto& [provider, id] : sources) {
+        selection.set(provider, true);
+        activation.update(selection);
+        const auto& plan = activation.plan();
+        expect(plan.complete() && plan.charts.size() == 1 && plan.charts.front().chart->id() == id,
+               "Only the selected provider may draw, including pinned charts");
+        selection.set(provider, false);
+    }
+    activation.update();
+    expect(activation.plan().charts.size() == sources.size(), "Showing all did not restore the resident providers");
+    auto next = wanted(2, 5, area, {"US5WAIT1", "brasil:456"});
+    next.unavailable = {"elwis:404"};
+    next.rasterCells = {"brasil:456"};
+    activation.setDesired(next);
+    selection.set(ChartProvider::noaa, true);
+    activation.update(selection);
+    const auto& fallback = activation.plan();
+    expect(fallback.charts.size() == 1 && fallback.charts.front().role == ChartRole::fallback &&
+           fallback.charts.front().chart->id() == "US5TEST1" && fallback.pending == Strings{"US5WAIT1"} &&
+           fallback.missing.empty(), "Hidden sheets or unavailable cells leaked into the fallback plan");
+}
+
 void testRasterPanCoverage() {
     using namespace chart;
     auto old = makeChart("US5RASTA", {-47, -25, -45, -23});
@@ -1040,6 +1091,7 @@ int main() {
         testMixedScaleCoverage(root / "d");
         testScaleTransitions();
         testCoveragePolygons();
+        testProviderLayers();
         testRasterPanCoverage();
         testVectorPagePan();
         testManyCells(root / "f");

@@ -170,7 +170,8 @@ public:
     void finishViewport(std::uint64_t generation);
     void activatePortrayal(std::uint64_t revision) { portrayalRevision_ = revision; }
     // Recomputes the plan. Returns true when the drawn charts or their order changed.
-    bool update();
+    // Apply visibility even while an older selection or fallback is resident.
+    bool update(ChartProviderSelection providers = {});
 
     [[nodiscard]] const ActivePlan& plan() const { return plan_; }
     [[nodiscard]] bool following() const { return desired_.has_value(); }

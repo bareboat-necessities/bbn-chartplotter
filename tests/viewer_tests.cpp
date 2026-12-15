@@ -105,6 +105,33 @@ void startup() {
            !basemap.nativeSession && !basemap.expectInitialCharts, "Basemap only should disable chart providers");
 }
 
+void providerLayers() {
+    Options options;
+    options.sources.providers.assign(automaticChartProviders.begin(), automaticChartProviders.end());
+    const auto defaults = initialProviderLayers(options);
+    for (const auto provider : activeChartProviders) {
+        expect(providerForLayer(providerLayerId(provider)) == provider && !providerLabel(provider).empty(),
+               "Every chart provider should have a distinct, named Layers row");
+        expect(defaults.charts.contains(provider) == (provider != ChartProvider::usace),
+               "Initial Layers rows must match automatic providers plus NOAA");
+    }
+    expect(!providerForLayer(nauticalLayerId) && !providerForLayer(noaaTilesLayerId) && !defaults.noaaTiles,
+           "Online imagery and the nautical master must be independent of NOAA ENC");
+    options.sources.enableNoaa = false;
+    options.sources.providers = {ChartProvider::usace};
+    const auto inland = initialProviderLayers(options);
+    expect(inland.charts.contains(ChartProvider::usace) && !inland.charts.contains(ChartProvider::noaa) &&
+           !inland.charts.contains(ChartProvider::openseamap), "Explicit providers should replace automatic ones");
+    options.sources = {};
+    options.portrayal = Portrayal::noaa;
+    expect(initialProviderLayers(options).noaaTiles, "NOAA portrayal did not enable its online layer");
+    options.portrayal.reset();
+    options.sources.localInputs = {"US5TEST1.000"};
+    const auto local = initialProviderLayers(options);
+    expect(local.charts.contains(ChartProvider::local) && !local.charts.contains(ChartProvider::noaa),
+           "A local ENC must not implicitly enable the NOAA catalogue");
+}
+
 void titles() {
     View view{.center = {}, .metersPerPixel = 2};
     ActivePlan plan;
@@ -135,6 +162,11 @@ void titles() {
 
     plan = {};
     status.error.clear();
+    status.providers.noaaTiles = true;
+    check(" | Providers noaa-tiles");
+    status.providers.charts.set(ChartProvider::brasil, true);
+    check(" | Providers brasil, noaa-tiles");
+    status.providers = {};
     status.rasterPending = true;
     check(" | Loading NOAA portrayal");
     context.offline = true;
@@ -178,6 +210,7 @@ void titles() {
 int main() {
     try {
         startup();
+        providerLayers();
         titles();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -220,6 +220,19 @@ ChartInventoryCell probeCandidate(const DeferredLocalChart& candidate, const fs:
 
 } // namespace
 
+bool ChartProviderSelection::includesCell(std::string_view id) const {
+    // Mirror ChartInventoryCell::id(). In particular a local US*.000 is
+    // independent of a NOAA download bearing the same cell name.
+    const auto separator = id.find(':');
+    if (separator == id.npos) return contains(ChartProvider::noaa);
+    // Installed local generations use the length-prefixed path without "file:".
+    if (id.starts_with("file:") || (separator && std::isdigit(static_cast<unsigned char>(id.front())))) {
+        return contains(ChartProvider::local);
+    }
+    const auto provider = chartProviderById(id.substr(0, separator));
+    return !provider || contains(*provider);
+}
+
 std::string ChartInventoryCell::id() const {
     if (provider == ChartProvider::noaa) return cell;
     if (provider != ChartProvider::local) return std::string(chartProvider(provider).id) + ':' + cell;

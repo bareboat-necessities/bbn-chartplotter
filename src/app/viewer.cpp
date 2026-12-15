@@ -66,11 +66,25 @@ chart::ChartViewport chartViewport(SDL_Window* window, chart::View view, Point l
 }
 
 void refreshLayerMenu(chart::LayerMenu& layerMenu, const Options& options,
-                      const chart::ChartDisplay& display, const chart::ReliefStyle& reliefStyle) {
+                      const ViewerStatus& status, const chart::ReliefStyle& reliefStyle) {
+    const auto& display = status.display;
     std::vector<chart::LayerMenuEntry> entries;
-    entries.reserve(1 + builtInLayers.size() + terrainModes.size() + terrainLayers.size() + terrainSettings.size());
+    entries.reserve(3 + activeChartProviders.size() + builtInLayers.size() + terrainModes.size() +
+                    terrainLayers.size() + terrainSettings.size());
     entries.push_back({nauticalLayerId, "Nautical charts", display.showsNautical(), true});
     for (const auto& entry : builtInLayers) {
+        // Group the provider switches below the two master switches.
+        if (entry.layer == ChartLayer::areas && !options.basemapOnly) {
+            const auto addProvider = [&](ChartProvider provider) {
+                entries.push_back({.id = providerLayerId(provider), .label = std::string(providerLabel(provider)),
+                    .visible = status.providers.charts.contains(provider),
+                    .notifyWhenHidden = status.initialProviders.charts.contains(provider)});
+            };
+            for (const auto provider : activeChartProviders) addProvider(provider);
+            if (!options.sources.localInputs.empty()) addProvider(ChartProvider::local);
+            entries.push_back({.id = noaaTilesLayerId, .label = "NOAA online tiles",
+                .visible = status.providers.noaaTiles, .notifyWhenHidden = status.initialProviders.noaaTiles});
+        }
         if (entry.layer == chart::ChartLayer::relief && !options.reliefEnabled) continue;
         const chart::ChartDisplay withoutLayer{.layers = chart::allChartLayers & ~chart::layerBit(entry.layer)};
         entries.push_back({entry.id(), std::string(entry.label), (display.layers & chart::layerBit(entry.layer)) != 0,
@@ -126,6 +140,7 @@ struct ViewerState {
     bool dirty = true;
     bool moved = false;
     bool initialReady = false;
+    bool followViewport = startup.followViewport;
     bool reportedRasterError = false;
     std::chrono::steady_clock::time_point nextReliefMemoryReport = std::chrono::steady_clock::time_point::min();
     bool draftSettled = true;
@@ -238,7 +253,7 @@ struct ViewerState {
             status.pendingPalette.reset();
             return;
         }
-        if (charts.empty() && !startup.expectInitialCharts && !startup.followViewport) {
+        if (charts.empty() && !startup.expectInitialCharts && !followViewport) {
             status.pendingPalette.reset();
             status.palette = next;
             renderer.setBasemapPalette(status.palette);
@@ -263,7 +278,7 @@ struct ViewerState {
             constexpr std::array next{chart::SoundingUnit::feet, chart::SoundingUnit::fathoms,
                                       chart::SoundingUnit::metres};
             status.display.soundingUnit = next[static_cast<std::size_t>(status.display.soundingUnit)];
-        } else if (key == SDLK_d && options.portrayal != Portrayal::noaa) {
+        } else if (key == SDLK_d && !status.official) {
             constexpr std::array next{chart::DeclutterMode::overview, chart::DeclutterMode::full,
                                       chart::DeclutterMode::standard};
             status.display.visibility.mode = next[static_cast<std::size_t>(status.display.visibility.mode)];
@@ -277,7 +292,7 @@ struct ViewerState {
 
     bool handleSafetyInput(const SDL_Event& event) {
         const auto key = event.type == SDL_KEYDOWN ? event.key.keysym.sym : SDLK_UNKNOWN;
-        if (initialReady && startup.followViewport && options.portrayal != Portrayal::noaa &&
+        if (initialReady && followViewport && !status.official &&
             (key == SDLK_F7 || key == SDLK_F8) && !event.key.repeat) {
             status.safetyInput = key == SDLK_F7 ? SafetyField::contour : SafetyField::depth;
             status.safetyText.clear();
@@ -337,8 +352,17 @@ struct ViewerState {
             interaction.cancelGesture();
             if (!menuWasOpen && layerMenu.open()) crosshair.cancelGesture();
             const auto previous = status.display;
+            const auto previousProviders = status.providers;
             const auto previousReliefStyle = reliefStyle;
             for (const auto& change : layerMenu.takeChanges()) {
+                if (change.id == noaaTilesLayerId) {
+                    status.providers.noaaTiles = change.visible;
+                    continue;
+                }
+                if (const auto provider = providerForLayer(change.id)) {
+                    status.providers.charts.set(*provider, change.visible);
+                    continue;
+                }
                 if (change.id == nauticalLayerId) {
                     status.display.nautical = change.visible;
                     if (change.visible && !(status.display.layers & chart::nauticalChartLayers)) {
@@ -376,10 +400,18 @@ struct ViewerState {
                 if (change.visible) status.display.layers |= bit;
                 else status.display.layers &= ~bit;
             }
-            if (status.display != previous || reliefStyle != previousReliefStyle) {
-                refreshLayerMenu(layerMenu, options, status.display, reliefStyle);
+            if (status.display != previous || reliefStyle != previousReliefStyle || status.providers != previousProviders) {
+                refreshLayerMenu(layerMenu, options, status, reliefStyle);
                 renderer.setChartDisplay(status.display);
                 if (reliefStyle != previousReliefStyle) interaction.setReliefStyle(reliefStyle);
+                if (status.providers.charts != previousProviders.charts) {
+                    // Hide resident charts immediately. Recompute coverage to reveal
+                    // other providers that were previously obscured or not selected.
+                    updateActiveCharts();
+                    followViewport = true;
+                    const auto view = chart::presentationView(interaction.view(), status.display);
+                    loader.requestViewport(chartViewport(window.get(), view, size), status.providers.charts);
+                }
                 if (crosshair.enabled()) crosshair.invalidate(renderer, inspector, true);
                 else inspector.clear(renderer);
             }
@@ -485,6 +517,32 @@ struct ViewerState {
         return {chartGeometryBlocked, rasterUploadBlocked};
     }
 
+    void updateActiveCharts(bool finishedViewport = false) {
+        // The renderer ignores an unchanged list, and a list it lost to
+        // removeChart is restored here even if the plan looks the same.
+        const auto previousRasterViewport = activation.plan().presentedRasterViewport;
+        activeChartsChanged |= activation.update(status.providers.charts);
+        loader.protectDisplayedCharts(activation.plan().charts);
+        const auto drawOrder = activation.plan().drawOrder();
+        renderer.setActiveCharts(drawOrder, activation.plan().presentedRasterViewport);
+        if (terrain) {
+            std::vector<std::shared_ptr<const chart::Chart>> terrainCharts;
+            terrainCharts.reserve(drawOrder.size());
+            for (const auto* active : drawOrder) {
+                if (active->rasterPage) continue;
+                const auto owner = std::ranges::find_if(charts, [active](const auto& item) {
+                    return item.get() == active;
+                });
+                if (owner != charts.end()) terrainCharts.push_back(*owner);
+            }
+            terrain->setCharts(terrainCharts);
+        }
+        if (finishedViewport && previousRasterViewport != activation.plan().presentedRasterViewport) {
+            crosshair.invalidate(renderer, inspector, false);
+        }
+        planStale = false;
+    }
+
     void applyLoadUpdate(LoadUpdate& update) {
         if (!update.charts.empty() || !update.retiredCells.empty() || update.desired) {
             crosshair.invalidate(renderer, inspector, false);
@@ -548,31 +606,7 @@ struct ViewerState {
             }
             status.diskCacheOverBudget = *update.diskCacheOverBudget;
         }
-        if (planStale) {
-            // The renderer ignores an unchanged list, and a list it lost to
-            // removeChart is restored here even if the plan looks the same.
-            const auto previousRasterViewport = activation.plan().presentedRasterViewport;
-            activeChartsChanged |= activation.update();
-            loader.protectDisplayedCharts(activation.plan().charts);
-            const auto drawOrder = activation.plan().drawOrder();
-            renderer.setActiveCharts(drawOrder, activation.plan().presentedRasterViewport);
-            if (terrain) {
-                std::vector<std::shared_ptr<const chart::Chart>> terrainCharts;
-                terrainCharts.reserve(drawOrder.size());
-                for (const auto* active : drawOrder) {
-                    if (active->rasterPage) continue;
-                    const auto owner = std::ranges::find_if(charts, [active](const auto& item) {
-                        return item.get() == active;
-                    });
-                    if (owner != charts.end()) terrainCharts.push_back(*owner);
-                }
-                terrain->setCharts(terrainCharts);
-            }
-            if (update.finishedViewportGeneration && previousRasterViewport != activation.plan().presentedRasterViewport) {
-                crosshair.invalidate(renderer, inspector, false);
-            }
-            planStale = false;
-        }
+        if (planStale) updateActiveCharts(update.finishedViewportGeneration.has_value());
         if ((!initialReady || firstChart) && !startup.saved && !startup.requestedView && !update.charts.empty()) {
             interaction.setHome(chart::combinedBounds(bounds), !moved);
         }
@@ -654,7 +688,8 @@ struct ViewerState {
         const bool community = status.display.showsNautical() && std::ranges::any_of(activation.plan().charts,
             [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
         updateAttribution(community || (basemap.usingOsm() && (status.display.layers & chart::basemapLayers) != 0), logical, community);
-        dirty |= cacheCoverage.update(renderer, view, logical, !options.basemapOnly && !status.display.inspecting());
+        dirty |= cacheCoverage.update(renderer, view, logical, !options.basemapOnly && !status.display.inspecting(),
+                                      status.providers.charts);
         const bool worldOverview = (!status.display.inspecting() || !status.display.showsNautical()) &&
                                    chart::usesWorldOverview(view, logical);
         const bool reliefAllowed = options.reliefEnabled && status.display.shows(chart::ChartLayer::relief);
@@ -667,14 +702,16 @@ struct ViewerState {
             reliefEntered = std::chrono::steady_clock::now();
             chart::terrain_trace::instant("terrain_presentation_started");
         }
-        if (startup.followViewport && (initialReady || moved)) {
+        if (followViewport && (initialReady || moved)) {
             loader.requestViewport(chartViewport(window.get(), view, logical));
         }
         return {view, logical, worldOverview, reliefActive, reliefSoon, planarRelief, detailedReliefActive};
     }
 
     void updateNoaa(const FrameView& camera) {
-        if (noaa && (camera.worldOverview || (camera.reliefActive && !camera.planarRelief) || status.display.inspecting())) {
+        if (!status.providers.noaaTiles || camera.worldOverview || (camera.reliefActive && !camera.planarRelief) ||
+            status.display.inspecting()) {
+            if (!noaa) return;
             noaa->suspend();
             if (status.official) {
                 renderer.clearRaster();
@@ -682,7 +719,12 @@ struct ViewerState {
             }
             status.rasterPending = false;
             status.official = false;
-        } else if (noaa && (startup.requestedView || !charts.empty())) {
+        } else if (startup.requestedView || !charts.empty() || initialReady) {
+            if (!noaa) {
+                const auto event = SDL_RegisterEvents(1);
+                if (event == static_cast<Uint32>(-1)) throw std::runtime_error("Could not register NOAA portrayal events");
+                noaa.emplace(options.sources.cacheDirectory, options.sources.offline, options.sources.refresh, event);
+            }
             int drawableWidth{}, drawableHeight{};
             SDL_Vulkan_GetDrawableSize(window.get(), &drawableWidth, &drawableHeight);
             if (drawableWidth > 0 && drawableHeight > 0) {
@@ -819,7 +861,7 @@ struct ViewerState {
             std::clog << "  " << cell << ' '
                       << (reason == coverageLimits.end() ? "managed resource pressure" : reason->second) << '\n';
         }
-        if (options.portrayal != Portrayal::noaa) {
+        if (!status.official) {
             std::clog << "Safety portrayal generation " << status.safetyStatus.effective.revision;
             if (status.safetyStatus.state == chart::SafetyPreparationState::pending) {
                 std::clog << " | pending generation " << status.requestedSafety.revision;
@@ -896,7 +938,7 @@ struct ViewerState {
                                 (!camera.reliefActive || (draftSettled && !terrainTransitionPending));
         const bool capturing = batchFrame && presented + 1 == targetFrames && !options.snapshot.empty();
         if (capturing) {
-            if (options.portrayal == Portrayal::noaa && !camera.worldOverview && (!camera.reliefActive || camera.planarRelief) && !status.official &&
+            if (status.providers.noaaTiles && !camera.worldOverview && (!camera.reliefActive || camera.planarRelief) && !status.official &&
                 !status.display.inspecting()) {
                 throw std::runtime_error("Official NOAA portrayal is unavailable for the requested snapshot");
             }
@@ -1118,8 +1160,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     chart::LayerMenu layerMenu;
     ViewerStatus status;
     status.display = options.display;
+    status.providers = status.initialProviders = initialProviderLayers(options);
     auto reliefStyle = options.reliefStyle;
-    refreshLayerMenu(layerMenu, options, status.display, reliefStyle);
+    refreshLayerMenu(layerMenu, options, status, reliefStyle);
     renderer.setChartDisplay(status.display);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
     const auto camera = chart::presentationView(interaction.view(), status.display);
@@ -1127,9 +1170,14 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     const auto metres = startup.requestedView || startup.saved
         ? metresPerDrawablePixel(window.get(), camera, logicalSize) : camera.metersPerPixel;
     selectStartupCharts(startup, options, camera, logicalSize, metres);
-    chart::BackgroundLoader loader(preparation, std::move(startup.sources), startup.followViewport,
-                                  !options.sources.noaaCells.empty() || !options.sources.remoteCells.empty(),
-                                  options.chartCacheMiB, !startup.batchMode && !options.basemapOnly);
+    // Even an empty offline view can enable a different cached provider later.
+    const bool interactiveCharts = !startup.batchMode && !options.basemapOnly;
+    // Without a catalogue, a recovered offline cell cannot be rediscovered by
+    // the next viewport selection. Keep it pinned like an explicit --cell.
+    const bool pinStartup = !options.sources.noaaCells.empty() || !options.sources.remoteCells.empty() ||
+                            (interactiveCharts && !startup.followViewport);
+    chart::BackgroundLoader loader(preparation, std::move(startup.sources), interactiveCharts, pinStartup,
+                                  options.chartCacheMiB, interactiveCharts);
     const auto coverageEvent = SDL_RegisterEvents(1);
     if (coverageEvent == static_cast<Uint32>(-1)) {
         throw std::runtime_error("Could not register cached chart coverage events");
@@ -1157,13 +1205,6 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         });
     }
     std::optional<chart::NoaaViewLoader> noaa;
-    if (options.portrayal == Portrayal::noaa) {
-        const auto event = SDL_RegisterEvents(1);
-        if (event == static_cast<Uint32>(-1)) {
-            throw std::runtime_error("Could not register NOAA portrayal events");
-        }
-        noaa.emplace(options.sources.cacheDirectory, options.sources.offline, options.sources.refresh, event);
-    }
 
     status.palette = options.sources.portrayal.palette;
     status.requestedSafety = {options.sources.portrayalRevision, options.sources.portrayal};

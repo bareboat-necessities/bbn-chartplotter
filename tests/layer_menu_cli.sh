@@ -101,19 +101,53 @@ open_menu
 xdotool key --delay 100 Home space End Return
 wait_for 'nautical charts without terrain' title_contains ' | Layers areas, contours,'
 
-xdotool key Escape
-deadline=$((SECONDS + 10))
-while kill -0 "$plotter_pid" 2>/dev/null; do
-    if (( SECONDS >= deadline )); then
-        printf 'Chartplotter did not close after Escape.\n' >&2
-        exit 1
-    fi
-    sleep 0.05
-done
-wait "$plotter_pid"
-plotter_pid=
+close_plotter() {
+    xdotool key Escape
+    deadline=$((SECONDS + 10))
+    while kill -0 "$plotter_pid" 2>/dev/null; do
+        if (( SECONDS >= deadline )); then
+            printf 'Chartplotter did not close after Escape.\n' >&2
+            exit 1
+        fi
+        sleep 0.05
+    done
+    wait "$plotter_pid"
+    plotter_pid=
+}
+close_plotter
+
+# Start with only NOAA ENC selected. A cached chart is not required to edit
+# any of the provider rows, including the separate NOAA imagery switch.
+"$plotter" --offline --chart-provider noaa --view=-74.03,40.68,-73.99,40.72 \
+    --size 800x600 --cache-dir "$work/cache" >> "$work/plotter.log" 2>&1 &
+plotter_pid=$!
+window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
+xdotool windowfocus --sync "$window"
+wait_for 'the NOAA-only view' title_contains ' m/px'
+open_menu
+# First two rows are the nautical and relief switches. Toggle NOAA ENC off
+# and USACE on, then enable the online overlay without enabling NOAA ENC.
+xdotool key --delay 120 Home Down Down space Down space End Return
+wait_for 'inland alone' title_contains ' | Providers usace'
+open_menu
+xdotool mousemove --window "$window" 622 360 click 1
+sleep 0.15
+xdotool mousemove --window "$window" 734 533 click 1
+wait_for 'inland and NOAA tiles' title_contains ' | Providers usace, noaa-tiles'
+open_menu
+xdotool key --delay 120 Home space End Return
+wait_for 'the master switch preserving provider selections' title_contains ' | Layers relief, coastline,'
+title_contains ' | Providers usace, noaa-tiles'
+open_menu
+xdotool key --delay 120 End shift+Tab shift+Tab Return End Return
+wait_for 'all chart providers' title_contains ' | Providers noaa, usace, elwis, brasil, peru, openseamap, noaa-tiles'
+open_menu
+# Brazil and Peru are consecutive but independent rows.
+xdotool key --delay 120 Home Down Down Down Down Down space End Return
+wait_for 'Peru without Brazil' title_contains ' | Providers noaa, usace, elwis, peru, openseamap, noaa-tiles'
+close_plotter
 
 if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work/plotter.log"; then
     exit 1
 fi
-printf '%s\n' 'Layer menu mouse controls, keyboard cancel and restore, independent chart and terrain switches, and removed number shortcuts passed.'
+printf '%s\n' 'Layer menu mouse controls, keyboard cancel and restore, independent providers, chart and terrain switches, and removed number shortcuts passed.'
