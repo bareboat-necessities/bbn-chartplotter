@@ -216,16 +216,45 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     dataset.features.push_back(area); // Neighbouring fragment without ownership.
     area.sourceAttributes.emplace_back("osea:anchor", std::vector<std::int64_t>{249800000, 601300000});
     dataset.features.push_back(area);
+    const auto add = [&](std::string type, std::string name, const OGRGeometry& shape) {
+        auto feature = area;
+        feature.type = type;
+        feature.sourceType = "osea:" + type;
+        feature.sourceId = "r2/" + type;
+        feature.attributes.clear();
+        feature.attributes.emplace_back("featureName.name", name);
+        feature.geometry.resize(shape.WkbSize());
+        require(shape.exportToWkb(wkbNDR, feature.geometry.data(), wkbVariantIso) == OGRERR_NONE, "OSEA shape");
+        dataset.features.push_back(feature);
+    };
+    add("IslandGroup", "Illes Pitiüses", island);
+    add("MooringArea", "Visitor moorings", island);
+    add("AirportAirfield", "Airport", island);
+    add("FortifiedStructure", "Castell", island);
+    add("LandRegion", "Platja", island);
+    add("Lake", "Estany", OGRPoint(24.98, 60.13));
+    OGRLineString axis;
+    axis.addPoint(24.95, 60.12);
+    axis.addPoint(24.99, 60.12);
+    add("SeaAreaNamedWaterArea", "Canal", axis);
+    add("Crane", "Crane", axis);
 
     chart::EncCellLayout layout;
     chart::EncSceneConsumer consumer;
-    unsigned names{};
+    unsigned names{}, cranes{};
+    std::set<std::string> coastalNames;
     consumer.point = [&](chart::EncPoint point) {
         const auto field = [&](std::string_view name) -> std::string {
             const auto i = std::ranges::find(point.attributes, name, &std::pair<std::string, std::string>::first);
             return i == point.attributes.end() ? std::string{} : i->second;
         };
-        if (field("ENC_PLACE_NAME") != "Vallisaari") return;
+        if (point.acronym == "CRANES" && field("PRIM") == "1") ++cranes;
+        const auto name = field("ENC_PLACE_NAME");
+        if (name.empty()) return;
+        if (name != "Vallisaari") {
+            require(coastalNames.insert(name).second, "Duplicate community label");
+            return;
+        }
         ++names;
         require(field("ENC_PLACE_CLASS") == "LNDARE" && std::stod(field("SCAMIN")) == 119999,
                 "Community geography inherited the local caption scale");
@@ -233,6 +262,9 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     consumer.sounding = [](chart::Sounding) {};
     chart::read_enc_streamed("ISLAND.osea", &layout, nullptr, {}, chart::chartRecords(dataset), workspace, consumer);
     require(names == 1, "Only the owning fragment should label the island");
+    require(cranes == 1 && coastalNames == std::set<std::string>{
+        "Illes Pitiüses", "Visitor moorings", "Airport", "Castell", "Platja", "Estany", "Canal"},
+        "Community landmarks or water names were lost during portrayal");
 }
 
 void writeS57Feature(GDALDataset& dataset, const char* name, const OGRGeometry* geometry,

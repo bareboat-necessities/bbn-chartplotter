@@ -117,11 +117,19 @@ void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const Chart
     }
     // Only the primary component owns the assembly label. Attached lights
     // still have their own colour, rhythm and sectors.
-    const bool localLight = f.anchor && f.type.starts_with("Light") &&
+    // Restrictions and bottom material may be attached to an anchorage or
+    // mooring field. The assembly owns one name, but each of these components
+    // needs its own portrayal at that location.
+    const bool localComponent = f.anchor &&
+        (f.type.starts_with("Light") || f.type == "SeabedArea" || f.type == "RestrictedArea" ||
+         f.type == "MooringArea" || f.type == "LandElevation") &&
         f.anchor->lonE7 / 1e7 >= bounds[0] && f.anchor->lonE7 / 1e7 < bounds[2] &&
         f.anchor->latE7 / 1e7 >= bounds[1] && f.anchor->latE7 / 1e7 < bounds[3];
-    if (f.anchor && (f.ownsSymbol || localLight)) {
+    if (f.anchor && (f.ownsSymbol || localComponent)) {
         record.sourceAttributes.emplace_back("osea:anchor", std::vector<std::int64_t>{f.anchor->lonE7, f.anchor->latE7});
+        if (!f.ownsSymbol && !f.type.starts_with("Light")) {
+            record.sourceAttributes.emplace_back("osea:component", true);
+        }
     }
     if (f.ownsSymbol) {
         if (!featureAttribute(record.attributes, "featureName.name") && f.type != "Building") {

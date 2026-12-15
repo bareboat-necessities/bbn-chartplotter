@@ -1366,7 +1366,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         const auto prepared = generation->bundle() / "prepared" / configuration;
         // Keep the community water token out of the ordinary ENC cache key.
         const auto selector = fingerprintSources({}, stop,
-            provider == ChartProvider::openseamap ? "osea-1-signal-groups" : member);
+            provider == ChartProvider::openseamap ? "osea-1-coastal-context" : member);
         // Polygon triangulation depends on normalized geometry and the cell
         // projection, independently of the active portrayal catalogue and safety profile.
         const auto areaGeometry = generation->bundle() / "geometry" / "enc-areas-1" / (selector + ".sqlite");
