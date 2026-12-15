@@ -1,6 +1,6 @@
 # Compact feature storage
 
-The 61-cell workload used **152.23 MiB**, down from **353.16 MiB**. All 219,562 records, their geometry and links, and all eight Vulkan renders matched the baseline. These measurements apply to this workload and machine.
+The 61-cell workload used **152.24 MiB**, down from **353.16 MiB**. All 219,562 records, their geometry and links, and all eight Vulkan renders matched the baseline. These measurements apply to this workload and machine.
 
 ## Format and rebuild
 
@@ -15,16 +15,38 @@ chartplotter --offline --cache-dir "$CACHE" --prune-cache
 
 Pruning requires an exclusive lease on the generation. For a chart still in use, repeat the prune after closing the viewer. A superseded mesh can be reclaimed once a current mesh exists for the same configuration and selector. The collector keeps the sources, publication manifests, unmatched variants and record orders used by other registered indexes. Retired bundles remain subject to the normal age and active/rollback checks.
 
-* The SQLite application ID is BBNF. Schema 6 stores a single generation header and one integer-keyed row per ordinal. A nullable search name distinguishes unindexed records from searchable records with an empty name. Bounds, scale, identity, class and WKB stay independent of attribute decoding. R-tree and FTS row IDs point to the record. The inventory remains the authority for active and rollback generations.
+* The SQLite application ID is BBNF. Schema 7 stores a single generation header and one integer-keyed row per ordinal. A nullable search name distinguishes unindexed records from searchable records with an empty name. Bounds, scale, identity, class and WKB stay independent of attribute decoding. R-tree and FTS row IDs point to the record. The inventory remains the authority for active and rollback generations.
 * A streaming XXH64 digest covers ordered record identities, typed fields, geometry, scale rules, associations and the extension dictionary. Staging commits `dataset.record_order` with the rows. Every prepared mesh directory includes the committed digest, even when a concurrent writer supplied the record order. This prevents a restart between index commit and mesh publication from reusing obsolete pick ordinals. Builds without a feature database use a separate directory.
-* Payload version 1 stores ordered source fields followed by ordered normalized fields. Unsigned varints encode lengths, symbol IDs and counts. Signed integers use ZigZag. Binary64 values are little endian. SQLite real columns use an eight-byte escape for negative zero and nonfinite values. Numeric runs and exact value references preserve floating-point bits. A reference can point only into the preceding source list. The transient model spool uses the same field codec.
-* Fixed IDs are assigned explicitly in [storage_symbols.inc](../src/enc/storage_symbols.inc) and checked against the compiled crosswalk. Append assignments without changing existing IDs. Zero escapes to literal UTF-8. IDs from 1024 refer to byte offsets in one immutable dictionary per dataset, limited to 512 entries and 16 KiB. Large or excess keys remain literal. SQL columns without affinity distinguish numeric symbols from arbitrary strings, including numeric-looking text.
+* Payload version 1 stores ordered source fields followed by ordered normalized fields. Unsigned varints encode lengths, symbol IDs and counts. Signed integers use ZigZag. Binary64 values are little endian. SQLite real columns use an eight-byte escape for negative zero and nonfinite values. Numeric runs and exact value references preserve floating-point bits. A reference can point only into the preceding source list. The transient model spool uses the same field codec. Both spool directions enforce the same 256 MiB decoded record limit, including expanded references, arrays and geometry.
+* Fixed IDs are assigned explicitly in [storage_symbols.inc](../src/enc/storage_symbols.inc) and checked against the compiled crosswalk. Append assignments without changing existing IDs. Zero escapes to literal UTF-8. IDs from 1024 refer to byte offsets in one immutable dictionary per dataset, limited to 512 entries and 16 KiB. The decoder marks valid entry starts and rejects offsets inside an entry. Large or excess keys remain literal. SQL columns without affinity distinguish numeric symbols from arbitrary strings, including numeric-looking text.
 * Replay resolves fixed name IDs directly to immutable names shared across readers. The table holds only the compiled vocabulary. User-defined names stay in the existing bounded reader scope. Each SQLite connection reuses the most recently used statements within its 96 KiB budget. Returning a statement resets it and clears every binding. Each search still takes a fresh snapshot of the visible generations.
 * Canonical spatial IDs store the 32-bit suffix and a four-bit prefix code. Noncanonical spellings survive verbatim. Links keep their ordinal, independent target layer, association and role. Boundary rows may point back one row within the same dataset after byte-for-byte field comparison. They retain independent geometry, identity and visibility. The writer keeps at most 64 KiB of prior fields.
 * Contentless FTS5 uses the same indexed column projection for insert and explicit delete within the generation transaction. JSON is produced for indexing, deletion and API responses. Read reservations account for expanded fields, shared values, dictionary space and a bounded 96 KiB statement pool. Each independent replay connection reserves its page cache and 112 KiB for statements and the dictionary. A visible chart can use 512 KiB of pages and a nearby chart can use 256 KiB. Retirement streams the original text projection without sorting the fields. There is no attribute decompression workspace in production.
-* If a retiring field payload is unreadable, FTS5 cannot delete its original tokens individually. The transaction rebuilds the text index from all surviving searchable records. An unreadable survivor or cancellation aborts the transaction. The normal retirement path touches only the retiring records.
+* Each generation stores one 64-bit `dataset.search_digest` covering searchable row IDs, decoding budgets, types, names, effective field payloads and the dictionary. Before explicit deletion, retirement verifies the original search inputs in ordinal order. The two scans run in the same write transaction and skip geometry and links. This also catches changed text that still decodes successfully. Otherwise, a replacement chart could inherit a stale search hit when SQLite reuses a row ID.
+* If the retiring data fails verification, the transaction rebuilds FTS5 from verified surviving datasets. An invalid survivor or cancellation aborts the transaction. Ordinary retirement reads only the retiring datasets. A four-row SQLite 3.46.1 experiment using contentless row-ID deletion changed the BM25 scores of surviving records. Explicit deletion preserved the reference scores.
 
-## Matched results
+## Schema 7 verification
+
+[Three interleaved pairs](feature-storage/schema7.json) compared the original layout at `472914d` with `a72c01f`. Both builds include the anchor-berth label lifetime fix. The study predates the change to OSea turbine placement and bridge labels in #125 to keep portrayal identical. These are medians on tmpfs. They measure application work with in-memory files. The separate block-device measurements below used schema 6.
+
+| Metric | Original | Schema 7 |
+|---|---:|---:|
+| Database size | 353.16 MiB | 152.24 MiB |
+| Cold preparation | 24.284 s | 21.208 s |
+| Warm preparation | 0.437 s | 0.433 s |
+| Safety re-portrayal | 12.836 s | 11.023 s |
+| Peak RSS | 125.54 MiB | 125.99 MiB |
+| Sequential replay | 428,309 records/s | 491,500 records/s |
+| Random retrieval p95 | 203.5 µs | 21.5 µs |
+| Feature inspection p95 | 145.4 µs | 22.3 µs |
+| Text search p95 | 16.370 ms | 2.940 ms |
+| Spatial search p95 | 6.884 ms | 1.066 ms |
+
+Database size fell 56.9% and cold preparation time fell 12.7% in these runs. Peak RSS rose 0.45 MiB. Replay and warm-start timings have varied between studies. There are no physical SD-card measurements in this series.
+
+The 61 charts matched the reference model, ordered query and mesh digests. All [eight rendered images](feature-storage/screens.json) matched byte for byte. The [24 search phrases](feature-storage/removal.json) matched the exact ordered identities and BM25 scores for 31,201 initial hits, 19,406 after collection and 31,201 after reinstall. SQLite used the dataset ordinal index and a primary-key lookup for the shared fields in the retirement query. Three interrupted eight-worker OSea preparations recovered all 54 cells and 146,222 records. Preparation also rebuilt empty bound default and custom indexes after the last cell retired.
+
+## Schema 6 measurements
 
 The baseline uses the storage implementation from main at `472914d90b651616432e0c8dc5b06430c9680b84`. Both builds include the anchor-berth label lifetime fix from `0b6f7ba` to isolate storage effects. The timed candidate is `1378d7cb9e278973f19f9d7d36379b949a284afb`. The subsequent ownership, retirement and pruning tests use the same schema with fixes through `bd749083593f7150d1a7cd3a43a849bae473bd27`. The Release executables have these SHA-256 digests.
 
@@ -139,7 +161,7 @@ Use a separate directory for each build and an empty output path. Input files ar
 * Put [USACE U37AG001](https://ienccloud.us/ienc/products/files/u37/ienc_s57/U37AG001.zip) with updates and [ELWIS Weser 1W7WE220](https://www.elwis.de/DE/dynamisch/IENC/File:WW52_2026-09-02_210_367:%20Weser) in `inland/`. The initial DE5NOBRM candidate exceeded the baseline Chart 1 pattern repetition limit and was excluded from both builds.
 * [OSea source slice manifest](feature-storage/slices.json) lists the original offsets, checksums and regional pack URLs. The 54 cells span bands 1–6 with counts 24/4/7/7/10/2 including Mallorca and Gibraltar. Repack locally from retained .osea generation sources or the original .pack files. When several generations have the same filename, the packer checks each candidate against the pinned length and SHA-256. The subset catalogue is only for these offline trials. © OpenStreetMap contributors, ODbL 1.0, OpenSeaMap, OpenCPN OSMSHP.
 
-From the candidate checkout with the normal Debian build dependencies, set INPUTS and SLICES to absolute paths. Use `1378d7c` to repeat the timed study or the PR head to include maintenance fixes. Reserve several GiB of temporary space. Place `../paired` on a block-backed filesystem to measure output blocks. The `runs` and `medians` fields in the generated report correspond to the values in `disk.json`.
+From the candidate checkout with the normal Debian build dependencies, set INPUTS and SLICES to absolute paths. Use `a72c01f` for the schema 7 comparison, before subsequent changes to OSea normalization and portrayal. Use `1378d7c` for the original schema 6 study. Reserve several GiB of temporary space. Place `../paired` on tmpfs for the schema 7 timings or on a block-backed filesystem to measure output blocks. The `runs` and `medians` fields in the generated report correspond to those in the timing files.
 
 ```sh
 set -eu
@@ -166,7 +188,7 @@ xvfb-run -a python3 "$T/screens.py" ../base/chartplotter ../candidate/chartplott
 
 The screenshot comparison needs the same Vulkan implementation, fonts and display configuration for both sides. Cross-machine PNG hashes can vary. The benchmark tools inspect the baseline with its own build. Only the new schema ships in the application.
 
-To repeat the warm reader comparison, keep the last pair of caches from `paired.py`. Use the PR head for `../candidate` and the same compiler and Release flags for all three builds. The two schema 6 readers open the same files.
+To repeat the historical warm reader comparison, build `../candidate` from `4edd4e0c7a78f32e4b999c060b2dcc03ac4f29ef` and prepare fresh caches with that build using `paired.py`. Keep the last pair. Use the same compiler and Release flags for all three builds. The two schema 6 readers open the same files.
 
 ```sh
 git worktree add --detach ../storage-previous de22f0285b00f2d9129102460e74e64fede1154d
