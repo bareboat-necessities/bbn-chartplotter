@@ -11,7 +11,7 @@
 #include <cpl_string.h>
 #include <ogr_geometry.h>
 #include <ogr_spatialref.h>
-#include <sqlite3.h>
+#include "sqlite/sqlite.hpp"
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -50,31 +50,8 @@ constexpr double radians = std::numbers::pi / 180;
 constexpr double earthRadiusMetres = 6371008.8;
 constexpr double metresPerNm = 1852;
 
-[[noreturn]] void databaseError(sqlite3* db, std::string_view action) {
-    throw std::runtime_error(std::string(action) + ": " + sqlite3_errmsg(db));
-}
-
-void execute(sqlite3* db, const char* sql) {
-    if (sqlite3_exec(db, sql, nullptr, nullptr, nullptr) != SQLITE_OK) databaseError(db, "Chart feature database");
-}
-
-class Transaction {
-public:
-    explicit Transaction(sqlite3* db, bool immediate = true) : db_(db) {
-        execute(db_, immediate ? "BEGIN IMMEDIATE" : "BEGIN");
-    }
-    ~Transaction() {
-        if (active_) sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
-    }
-    void commit() {
-        execute(db_, "COMMIT");
-        active_ = false;
-    }
-
-private:
-    sqlite3* db_;
-    bool active_{true};
-};
+using sqlite::execute;
+using sqlite::Transaction;
 
 using feature_model_codec::invalidModel;
 using feature_model_codec::View;
@@ -110,75 +87,14 @@ std::optional<sqlite3_int64> primitiveId(std::string_view text) {
     return {};
 }
 
-// Per serialized SQLite connection. A borrowed statement is absent from
-// the pool until the owner releases its snapshot and clears every binding.
-class ReadStatements {
-public:
+struct ReadStatements : sqlite::Pool {
     static constexpr std::size_t limit = 96 * 1024;
-    ReadStatements() = default;
-    ReadStatements(const ReadStatements&) = delete;
-    ~ReadStatements() {
-        while (count_) sqlite3_finalize(entries_[--count_].statement);
-    }
-    sqlite3_stmt* take(std::string_view sql) {
-        for (std::size_t i = 0; i < count_; ++i) {
-            if (sql == sqlite3_sql(entries_[i].statement)) return remove(i);
-        }
-        return nullptr;
-    }
-    void release(sqlite3_stmt* item) {
-        if (sqlite3_reset(item) != SQLITE_OK || sqlite3_clear_bindings(item) != SQLITE_OK) {
-            sqlite3_finalize(item);
-            return;
-        }
-        const auto bytes = static_cast<std::size_t>(sqlite3_stmt_status(item, SQLITE_STMTSTATUS_MEMUSED, 0));
-        if (bytes > limit) {
-            sqlite3_finalize(item);
-            return;
-        }
-        // A switch from inspection to search can fill the pool. Keep the
-        // most recently used queries, never any bindings or open snapshots.
-        while (count_ == entries_.size() || bytes > limit - used_) sqlite3_finalize(remove(0));
-        entries_[count_++] = {item, bytes};
-        used_ += bytes;
-    }
-private:
-    sqlite3_stmt* remove(std::size_t index) {
-        const auto item = entries_[index];
-        used_ -= item.bytes;
-        std::move(entries_.begin() + index + 1, entries_.begin() + count_, entries_.begin() + index);
-        --count_;
-        return item.statement;
-    }
-    struct Entry { sqlite3_stmt* statement; std::size_t bytes; };
-    std::array<Entry, 10> entries_{};
-    std::size_t count_{}, used_{};
+    ReadStatements() : Pool(limit) {}
 };
 
-class Statement {
+class Statement : public sqlite::Statement {
 public:
-    Statement(sqlite3* db, const std::string& sql, ReadStatements* pool = nullptr) : db_(db), pool_(pool) {
-        if (pool_ && (statement_ = pool_->take(sql))) return;
-        if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &statement_, nullptr) != SQLITE_OK) {
-            databaseError(db_, "Prepare feature query");
-        }
-    }
-    ~Statement() {
-        if (pool_) pool_->release(statement_);
-        else sqlite3_finalize(statement_);
-    }
-    Statement(const Statement&) = delete;
-    Statement& operator=(const Statement&) = delete;
-
-    void bind(int index, std::string_view value) const {
-        check(sqlite3_bind_text64(statement_, index, value.empty() ? "" : value.data(), value.size(),
-                                  SQLITE_TRANSIENT, SQLITE_UTF8));
-    }
-    void bind(int index, sqlite3_int64 value) const { check(sqlite3_bind_int64(statement_, index, value)); }
-    void bind(int index, double value) const { check(sqlite3_bind_double(statement_, index, value)); }
-    void bind(int index, const std::vector<std::uint8_t>& value) const {
-        check(sqlite3_bind_blob64(statement_, index, value.data(), value.size(), SQLITE_TRANSIENT));
-    }
+    using sqlite::Statement::Statement;
     void bindSymbol(int index, std::string_view value) const {
         if (const auto id = storage::symbol(value)) bind(index, static_cast<sqlite3_int64>(id));
         else bind(index, value);
@@ -198,16 +114,15 @@ public:
         bind(index, writer.data());
     }
     double exact(int index) const {
-        if (sqlite3_column_type(statement_, index) != SQLITE_BLOB) return real(index);
+        if (type(index) != SQLITE_BLOB) return real(index);
         feature_model_codec::ModelReader reader(bytes(index));
         const auto result = reader.number();
         reader.finish();
         return result;
     }
     std::string_view literal(int index) const {
-        const auto* value = reinterpret_cast<const char*>(sqlite3_column_text(statement_, index));
-        if (!value) invalidModel();
-        return {value, static_cast<std::size_t>(sqlite3_column_bytes(statement_, index))};
+        if (null(index)) invalidModel();
+        return textView(index);
     }
     storage::Symbol symbolId(int index) const {
         const auto id = integer(index);
@@ -215,61 +130,22 @@ public:
         return static_cast<storage::Symbol>(id);
     }
     std::string_view symbolView(int index) const {
-        return sqlite3_column_type(statement_, index) == SQLITE_INTEGER
+        return type(index) == SQLITE_INTEGER
             ? storage::spelling(symbolId(index)) : literal(index);
     }
     FeatureName name(int index) const {
-        return sqlite3_column_type(statement_, index) == SQLITE_INTEGER
+        return type(index) == SQLITE_INTEGER
             ? storage::sharedName(symbolId(index)) : FeatureName(literal(index));
     }
     std::string symbol(int index) const {
         return std::string(symbolView(index));
     }
     std::string identifier(int index) const {
-        if (sqlite3_column_type(statement_, index) != SQLITE_INTEGER) return text(index);
+        if (type(index) != SQLITE_INTEGER) return text(index);
         const auto id = integer(index);
         if (id < 0 || id / 16 > UINT32_MAX || static_cast<std::size_t>(id % 16) >= primitives.size()) invalidModel();
         return std::string(primitives[id % 16]) + std::to_string(id / 16);
     }
-    bool row() const {
-        const auto status = sqlite3_step(statement_);
-        if (status == SQLITE_ROW) return true;
-        if (status == SQLITE_DONE) return false;
-        databaseError(db_, "Run feature query");
-    }
-    void run() const {
-        if (row()) throw std::runtime_error("Unexpected result from chart feature write");
-        reset();
-    }
-    void reset() const {
-        check(sqlite3_reset(statement_));
-        check(sqlite3_clear_bindings(statement_));
-    }
-    [[nodiscard]] sqlite3_int64 integer(int index) const { return sqlite3_column_int64(statement_, index); }
-    [[nodiscard]] double real(int index) const { return sqlite3_column_double(statement_, index); }
-    [[nodiscard]] bool null(int index) const { return sqlite3_column_type(statement_, index) == SQLITE_NULL; }
-    [[nodiscard]] std::string text(int index) const {
-        const auto* result = reinterpret_cast<const char*>(sqlite3_column_text(statement_, index));
-        return result ? std::string(result, sqlite3_column_bytes(statement_, index)) : std::string{};
-    }
-    [[nodiscard]] std::span<const std::uint8_t> bytes(int index) const {
-        const auto* result = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement_, index));
-        return result ? std::span(result, static_cast<std::size_t>(sqlite3_column_bytes(statement_, index)))
-                      : std::span<const std::uint8_t>{};
-    }
-    [[nodiscard]] std::vector<std::uint8_t> blob(int index) const {
-        const auto* result = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement_, index));
-        return result ? std::vector(result, result + sqlite3_column_bytes(statement_, index))
-                      : std::vector<std::uint8_t>{};
-    }
-
-private:
-    void check(int status) const {
-        if (status != SQLITE_OK) databaseError(db_, "Bind feature query");
-    }
-    sqlite3* db_;
-    ReadStatements* pool_;
-    sqlite3_stmt* statement_{};
 };
 
 // Sizes read from the cache must be validated before multiplication or
@@ -1180,7 +1056,7 @@ struct FeatureStore::Impl {
     std::shared_ptr<ResourceManager> resources;
     std::size_t pageCacheKiB;
     ResourceReservation pageCache, inventoryCache;
-    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database{nullptr, sqlite3_close};
+    sqlite::Connection database{nullptr, sqlite3_close};
     mutable ReadStatements statements;
     mutable std::mutex mutex;
     std::filesystem::path inventoryPath;
@@ -1204,15 +1080,12 @@ struct FeatureStore::Impl {
         if (mode == Mode::readWrite && path.has_parent_path()) {
             std::filesystem::create_directories(path.parent_path());
         }
-        sqlite3* handle{};
         const int flags = mode == Mode::readOnly ? SQLITE_OPEN_READONLY :
             SQLITE_OPEN_READWRITE | (mode == Mode::readWrite ? SQLITE_OPEN_CREATE : 0);
         // Public operations serialize this connection with mutex. Record replays
         // open an independent connection owned by their calling thread.
-        const auto opened = sqlite3_open_v2(path.c_str(), &handle, flags | SQLITE_OPEN_NOMUTEX, nullptr);
-        database.reset(handle);
-        if (!database) throw std::runtime_error("Could not allocate chart feature database");
-        if (opened != SQLITE_OK) databaseError(handle, "Open chart feature database " + path.string());
+        database = sqlite::open(path.c_str(), flags | SQLITE_OPEN_NOMUTEX, "Open chart feature database " + path.string());
+        auto* handle = database.get();
         sqlite3_busy_timeout(handle, 2000);
         // initialize() can replace an obsolete index. Admit the attached
         // inventory before committing that change to a managed writer.
@@ -1468,7 +1341,8 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         // can own a boundary's fields. Keep geometry and bounds independent.
         if (edge && parentId && previous == recordPayload.data()) insertRecord.bind(17, parentId);
         else insertRecord.bind(18, recordPayload.data());
-        insertRecord.bind(19, record.geometry);
+        if (record.geometry.empty()) insertRecord.bindNull(19);
+        else insertRecord.bind(19, record.geometry);
         insertRecord.run();
         const auto id = sqlite3_last_insert_rowid(db);
         parentId = 0;
@@ -1520,7 +1394,8 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
                               "search_digest=?5 WHERE id=?1");
     count.bind(1, datasetId);
     count.bind(2, ordinal);
-    count.bind(3, extensions.data());
+    if (extensions.data().empty()) count.bindNull(3);
+    else count.bind(3, extensions.data());
     count.bind(4, std::bit_cast<sqlite3_int64>(order.value()));
     count.bind(5, std::bit_cast<sqlite3_int64>(search.value()));
     count.run();
@@ -1746,13 +1621,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
-    struct EndRead {
-        sqlite3* db;
-        ~EndRead() { sqlite3_progress_handler(db, 0, nullptr, nullptr); }
-    } endRead{db};
-    sqlite3_progress_handler(db, 256, [](void* data) {
-        return static_cast<int>(static_cast<const std::stop_token*>(data)->stop_requested());
-    }, &stop);
+    const sqlite::Progress progress(db, 256, stop);
     const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     const auto count = snapshot.recordCount();
     if (!count || ordinal >= *count) return std::nullopt;
@@ -1920,13 +1789,7 @@ bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, 
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
-    struct ResetProgress {
-        sqlite3* db;
-        ~ResetProgress() { sqlite3_progress_handler(db, 0, nullptr, nullptr); }
-    } progress{db};
-    sqlite3_progress_handler(db, 512, [](void* data) -> int {
-        return static_cast<const std::stop_token*>(data)->stop_requested();
-    }, &stop);
+    const sqlite::Progress progress(db, 512, stop);
 
     const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     const auto count = snapshot.recordCount();
@@ -2069,15 +1932,7 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
 
-    struct EndRead {
-        sqlite3* db;
-        ~EndRead() {
-            sqlite3_progress_handler(db, 0, nullptr, nullptr);
-        }
-    } endRead{db};
-    sqlite3_progress_handler(db, 512, [](void* data) -> int {
-        return static_cast<const std::stop_token*>(data)->stop_requested();
-    }, &stop);
+    const sqlite::Progress progress(db, 512, stop);
     SpatialCandidateScan result;
     try {
         const auto version = [&] {

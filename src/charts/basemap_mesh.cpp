@@ -17,7 +17,7 @@
 #include <gdal_priv.h>
 #include <geos_c.h>
 #include <ogrsf_frmts.h>
-#include <sqlite3.h>
+#include "sqlite/sqlite.hpp"
 #include <zstd.h>
 
 #include <fcntl.h>
@@ -103,97 +103,26 @@ std::string immutableSqliteUri(const fs::path& file) {
 
 class Database {
 public:
-    Database(const fs::path& file, int flags) {
-        const auto filename = flags & SQLITE_OPEN_URI ? immutableSqliteUri(file) : file.native();
-        const auto result = sqlite3_open_v2(filename.c_str(), &db_, flags, nullptr);
-        if (result == SQLITE_OK) return;
-        const std::string message = db_ ? sqlite3_errmsg(db_) : sqlite3_errstr(result);
-        sqlite3_close(db_);
-        throw std::runtime_error("Open basemap mesh database: " + message);
-    }
-
-    ~Database() { sqlite3_close(db_); }
-    Database(const Database&) = delete;
-    Database& operator=(const Database&) = delete;
-
-    [[nodiscard]] sqlite3* get() const { return db_; }
-
-    void exec(const char* sql) const {
-        if (sqlite3_exec(db_, sql, nullptr, nullptr, nullptr) != SQLITE_OK) fail();
-    }
-
-    [[noreturn]] void fail() const {
-        throw std::runtime_error(std::string("Basemap mesh database: ") + sqlite3_errmsg(db_));
-    }
-
+    Database(const fs::path& file, int flags)
+        : db_(sqlite::open((flags & SQLITE_OPEN_URI ? immutableSqliteUri(file) : file.native()).c_str(),
+                           flags, "Open basemap mesh database")) {}
+    sqlite3* get() const { return db_.get(); }
+    void exec(const char* sql) const { sqlite::execute(get(), sql); }
 private:
-    sqlite3* db_{};
+    sqlite::Connection db_;
 };
 
-class Query {
+class Query : public sqlite::Statement {
 public:
-    Query(const Database& db, const char* sql) : db_(db) {
-        const auto result = sqlite3_prepare_v2(db.get(), sql, -1, &query_, nullptr);
-        if (result != SQLITE_OK) {
-            sqlite3_finalize(query_);
-            db.fail();
-        }
+    Query(const Database& db, const char* sql) : Statement(db.get(), sql) {}
+    bool next() const { return row(); }
+    void execute() const { run(); }
+    sqlite3_int64 number(int n) const { return integer(n); }
+    std::string text(int n) const {
+        const auto v = textView(n);
+        if (v.size() > 8192) throw std::runtime_error("Invalid basemap metadata text length");
+        return std::string(v);
     }
-
-    ~Query() { sqlite3_finalize(query_); }
-    Query(const Query&) = delete;
-    Query& operator=(const Query&) = delete;
-
-    void bind(int n, sqlite3_int64 value) {
-        if (sqlite3_bind_int64(query_, n, value) != SQLITE_OK) db_.fail();
-    }
-
-    void bind(int n, std::string_view value) {
-        if (sqlite3_bind_text64(query_, n, value.data(), value.size(), SQLITE_TRANSIENT, SQLITE_UTF8) != SQLITE_OK) {
-            db_.fail();
-        }
-    }
-
-    void bind(int n, std::span<const std::uint8_t> value) {
-        if (sqlite3_bind_blob64(query_, n, value.data(), value.size(), SQLITE_TRANSIENT) != SQLITE_OK) db_.fail();
-    }
-
-    [[nodiscard]] bool next() {
-        const auto result = sqlite3_step(query_);
-        if (result == SQLITE_ROW) return true;
-        if (result == SQLITE_DONE) return false;
-        db_.fail();
-    }
-
-    void execute() {
-        if (next()) throw std::logic_error("Unexpected basemap mesh database row");
-        reset();
-    }
-
-    void reset() {
-        if (sqlite3_reset(query_) != SQLITE_OK || sqlite3_clear_bindings(query_) != SQLITE_OK) db_.fail();
-    }
-
-    [[nodiscard]] sqlite3_int64 number(int n) const { return sqlite3_column_int64(query_, n); }
-
-    [[nodiscard]] std::string text(int n) const {
-        const auto size = sqlite3_column_bytes(query_, n);
-        if (size < 0 || size > 8192) throw std::runtime_error("Invalid basemap metadata text length");
-        if (const auto* value = sqlite3_column_text(query_, n)) {
-            return {reinterpret_cast<const char*>(value), static_cast<std::size_t>(size)};
-        }
-        return {};
-    }
-
-    [[nodiscard]] std::span<const std::uint8_t> bytes(int n) const {
-        const auto size = sqlite3_column_bytes(query_, n);
-        const auto* blob = static_cast<const std::uint8_t*>(sqlite3_column_blob(query_, n));
-        return blob && size > 0 ? std::span(blob, static_cast<std::size_t>(size)) : std::span<const std::uint8_t>{};
-    }
-
-private:
-    const Database& db_;
-    sqlite3_stmt* query_{};
 };
 
 class Grid {

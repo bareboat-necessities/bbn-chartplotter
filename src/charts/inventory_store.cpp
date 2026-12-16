@@ -5,7 +5,7 @@
 #include "charts/inventory_store.hpp"
 #include "charts/dataset_generation.hpp"
 
-#include <sqlite3.h>
+#include "sqlite/sqlite.hpp"
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -145,72 +145,9 @@ void recover(InventoryObservation& observation, const std::string& owner) {
     observation.detail = "Previous process stopped before this work finished";
 }
 
-[[noreturn]] void error(sqlite3* database) {
-    throw std::runtime_error(std::string("Chart inventory: ") + sqlite3_errmsg(database));
-}
-
-void execute(sqlite3* database, const char* sql) {
-    if (sqlite3_exec(database, sql, nullptr, nullptr, nullptr) != SQLITE_OK) error(database);
-}
-
-class Statement {
-public:
-    Statement(sqlite3* database, const char* sql) : database_(database) {
-        if (sqlite3_prepare_v2(database, sql, -1, &statement_, nullptr) != SQLITE_OK) error(database);
-    }
-    ~Statement() { sqlite3_finalize(statement_); }
-    Statement(const Statement&) = delete;
-    Statement& operator=(const Statement&) = delete;
-
-    void bind(int position, std::string_view value) const {
-        check(sqlite3_bind_text64(statement_, position, value.empty() ? "" : value.data(), value.size(),
-                                  SQLITE_TRANSIENT, SQLITE_UTF8));
-    }
-    void bind(int position, sqlite3_int64 value) const { check(sqlite3_bind_int64(statement_, position, value)); }
-    void real(int position, double value) const { check(sqlite3_bind_double(statement_, position, value)); }
-    void bind(int position, std::span<const std::uint8_t> value) const {
-        check(sqlite3_bind_blob64(statement_, position, value.data(), value.size(), SQLITE_TRANSIENT));
-    }
-    void reset() const {
-        check(sqlite3_reset(statement_));
-        check(sqlite3_clear_bindings(statement_));
-    }
-    bool step() const {
-        const auto status = sqlite3_step(statement_);
-        if (status == SQLITE_ROW) return true;
-        if (status == SQLITE_DONE) return false;
-        error(database_);
-    }
-    std::string text(int column) const {
-        const auto* value = sqlite3_column_text(statement_, column);
-        return value ? std::string(reinterpret_cast<const char*>(value), sqlite3_column_bytes(statement_, column)) : "";
-    }
-    sqlite3_int64 integer(int column) const { return sqlite3_column_int64(statement_, column); }
-    double real(int column) const { return sqlite3_column_double(statement_, column); }
-    std::vector<std::uint8_t> blob(int column) const {
-        const auto* bytes = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement_, column));
-        const auto size = sqlite3_column_bytes(statement_, column);
-        return bytes && size ? std::vector<std::uint8_t>(bytes, bytes + size) : std::vector<std::uint8_t>{};
-    }
-private:
-    void check(int status) const { if (status != SQLITE_OK) error(database_); }
-
-    sqlite3* database_;
-    sqlite3_stmt* statement_{};
-};
-
-class Transaction {
-public:
-    explicit Transaction(sqlite3* database) : database_(database) { execute(database_, "BEGIN IMMEDIATE"); }
-    ~Transaction() { if (!complete_) sqlite3_exec(database_, "ROLLBACK", nullptr, nullptr, nullptr); }
-    void commit() {
-        execute(database_, "COMMIT");
-        complete_ = true;
-    }
-private:
-    sqlite3* database_;
-    bool complete_{};
-};
+using sqlite::execute;
+using sqlite::Statement;
+using sqlite::Transaction;
 
 void checkStop(std::stop_token stop) {
     if (stop.stop_requested()) throw std::runtime_error("Chart inventory update canceled");
@@ -263,7 +200,7 @@ InventoryRevision readRevision(const Statement& row, const Statement* parts) {
     result.qualitySummary = row.text(27);
     if (!parts) return result;
     parts->bind(1, row.integer(0));
-    while (parts->step()) {
+    while (parts->row()) {
         const Bounds envelope{parts->real(0), parts->real(1), parts->real(2), parts->real(3)};
         auto geometry = parts->blob(4);
         const bool exclusion = parts->integer(5) != 0;
@@ -293,7 +230,7 @@ sqlite3_int64 RevisionWriter::insert(const InventoryRevision& revision, const Co
     if (revision.identity.empty() || revision.cell.fingerprint.empty() || revision.cell.cell.empty()) {
         throw std::invalid_argument("Chart inventory revision is missing its identity, cell name or fingerprint");
     }
-    if (!next.step()) throw std::runtime_error("Chart publication sequence exhausted");
+    if (!next.row()) throw std::runtime_error("Chart publication sequence exhausted");
     const auto id = next.integer(0);
     next.reset();
     const auto& cell = revision.cell;
@@ -325,20 +262,21 @@ sqlite3_int64 RevisionWriter::insert(const InventoryRevision& revision, const Co
     row.bind(26, revision.updateDate);
     row.bind(27, revision.qualitySummary);
     row.bind(28, id);
-    row.step();
+    row.row();
     row.reset();
     const auto writePart = [&](Bounds bounds, std::span<const std::uint8_t> wkb, bool exclusion) {
         if (!validCoverage(bounds) || wkb.size() > (32U << 20)) {
             throw std::invalid_argument("Invalid chart inventory coverage geometry");
         }
         part.bind(1, id);
-        part.real(2, bounds.west);
-        part.real(3, bounds.south);
-        part.real(4, bounds.east);
-        part.real(5, bounds.north);
-        part.bind(6, wkb);
+        part.bind(2, bounds.west);
+        part.bind(3, bounds.south);
+        part.bind(4, bounds.east);
+        part.bind(5, bounds.north);
+        if (wkb.empty()) part.bindNull(6);
+        else part.bind(6, wkb);
         part.bind(7, static_cast<sqlite3_int64>(exclusion));
-        part.step();
+        part.row();
         part.reset();
     };
     if (coverage) {
@@ -376,7 +314,7 @@ std::optional<InventoryObservation> observation(sqlite3* database, const Invento
     bindKey(row, key);
     row.bind(4, static_cast<sqlite3_int64>(dimension));
     row.bind(5, configuration);
-    if (!row.step()) return {};
+    if (!row.row()) return {};
     return readObservation(row);
 }
 
@@ -399,14 +337,14 @@ void writeObservation(sqlite3* database, const InventoryGenerationKey& key, cons
     row.bind(10, static_cast<sqlite3_int64>(next.retryAfter));
     row.bind(11, static_cast<sqlite3_int64>(std::time(nullptr)));
     row.bind(12, transient(next.state) ? std::string_view(ownStamp()) : std::string_view{});
-    row.step();
+    row.row();
 }
 
 bool referencedBundle(sqlite3* database, std::string_view fingerprint) {
     const Statement row(database, "SELECT 1 FROM revision r JOIN head h ON (r.id=h.active OR r.id=h.previous) "
                                  "WHERE h.collection='installed' AND r.fingerprint=? AND r.generation_manifest<>'' LIMIT 1");
     row.bind(1, fingerprint);
-    return row.step();
+    return row.row();
 }
 
 void setHead(sqlite3* database, std::string_view collection, const InventoryRevision& revision,
@@ -415,7 +353,7 @@ void setHead(sqlite3* database, std::string_view collection, const InventoryRevi
         const Statement old(database, "SELECT r.fingerprint FROM head h JOIN revision r ON r.id=h.active "
                                       "WHERE h.collection='installed' AND h.identity=?");
         old.bind(1, revision.identity);
-        if (old.step() && old.text(0) != revision.cell.fingerprint) {
+        if (old.row() && old.text(0) != revision.cell.fingerprint) {
             const InventoryGenerationKey retired{"installed", revision.identity, old.text(0)};
             writeObservation(database, retired, {ActivationState::retired});
             writeObservation(database, retired, {SourceFreshness::superseded});
@@ -430,7 +368,7 @@ void setHead(sqlite3* database, std::string_view collection, const InventoryRevi
     write.bind(1, collection);
     write.bind(2, revision.identity);
     write.bind(3, id);
-    write.step();
+    write.row();
     removeUnreferenced(database);
 }
 
@@ -451,15 +389,13 @@ std::string_view lifecycleStateName(const LifecycleState& state) {
 struct InventoryStore::Impl {
     explicit Impl(const std::filesystem::path& path) : cacheDirectory(path.parent_path()) {
         if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path());
-        sqlite3* handle{};
-        const auto status = sqlite3_open_v2(path.c_str(), &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
-        database.reset(handle);
-        if (status != SQLITE_OK) error(database.get());
+        database = sqlite::open(path.c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "Open chart inventory");
+        auto* handle = database.get();
         sqlite3_busy_timeout(handle, 5000);
         execute(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-2048");
         const auto schemaVersion = [&] {
             const Statement read(handle, "PRAGMA user_version");
-            return read.step() ? read.integer(0) : 0;
+            return read.row() ? read.integer(0) : 0;
         };
         if (schemaVersion() == 4) return;
         Transaction schema(handle);
@@ -468,7 +404,7 @@ struct InventoryStore::Impl {
         if (version < 0 || version > 4) throw std::runtime_error("Unsupported chart inventory version");
         const bool hasLifecycle = [&] {
             const Statement table(handle, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lifecycle'");
-            return table.step();
+            return table.row();
         }();
         execute(handle, R"sql(
             CREATE TABLE IF NOT EXISTS revision(
@@ -523,7 +459,7 @@ struct InventoryStore::Impl {
         schema.commit();
     }
 
-    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database{nullptr, sqlite3_close};
+    sqlite::Connection database{nullptr, sqlite3_close};
     std::filesystem::path cacheDirectory;
     mutable std::mutex mutex;
 };
@@ -540,7 +476,7 @@ std::optional<InventoryRevision> InventoryStore::active(std::string_view collect
     const Statement row(database, query.c_str());
     row.bind(1, collection);
     row.bind(2, identity);
-    if (!row.step()) return {};
+    if (!row.row()) return {};
     if (!includeCoverage) return readRevision(row, nullptr);
     const Statement parts(database, polygonQuery);
     return readRevision(row, &parts);
@@ -566,21 +502,21 @@ std::vector<InventoryRevision> InventoryStore::candidates(std::string_view colle
         WHERE h.collection=?9
     )sql" + (provider ? " AND r.provider=?10" : "") + " ORDER BY h.identity";
     const Statement rows(database, query.c_str());
-    rows.real(1, view.east);
-    rows.real(2, view.west);
-    rows.real(3, view.east - 360);
-    rows.real(4, view.west - 360);
-    rows.real(5, view.east + 360);
-    rows.real(6, view.west + 360);
-    rows.real(7, view.north);
-    rows.real(8, view.south);
+    rows.bind(1, view.east);
+    rows.bind(2, view.west);
+    rows.bind(3, view.east - 360);
+    rows.bind(4, view.west - 360);
+    rows.bind(5, view.east + 360);
+    rows.bind(6, view.west + 360);
+    rows.bind(7, view.north);
+    rows.bind(8, view.south);
     rows.bind(9, collection);
     if (provider) rows.bind(10, static_cast<sqlite3_int64>(*provider));
     std::vector<InventoryRevision> result;
     std::optional<Statement> parts;
     if (coverage != InventoryCoverage::none)
         parts.emplace(database, coverage == InventoryCoverage::bounds ? boundsQuery : polygonQuery);
-    while (rows.step()) result.push_back(readRevision(rows, parts ? &*parts : nullptr));
+    while (rows.row()) result.push_back(readRevision(rows, parts ? &*parts : nullptr));
     return result;
 }
 
@@ -593,7 +529,7 @@ std::vector<InstalledChartGeneration> InventoryStore::installedGenerations(std::
         WHERE h.collection='installed' AND r.generation_manifest<>'' ORDER BY h.identity
     )sql");
     std::vector<InstalledChartGeneration> result;
-    while (rows.step()) {
+    while (rows.row()) {
         checkStop(stop);
         result.push_back({static_cast<ChartProvider>(rows.integer(0)), rows.text(1), rows.text(2)});
     }
@@ -608,7 +544,7 @@ void InventoryStore::refreshCatalogue(std::string_view collection, std::string_v
         const std::scoped_lock lock(impl_->mutex);
         const Statement seen(impl_->database.get(), "SELECT fingerprint FROM catalogue WHERE collection=?");
         seen.bind(1, collection);
-        if (seen.step() && seen.text(0) == fingerprint) return;
+        if (seen.row() && seen.text(0) == fingerprint) return;
     }
     replaceCatalogue(collection, fingerprint, build(), stop, retainWithdrawals);
 }
@@ -622,7 +558,7 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
     {
         const Statement seen(database, "SELECT fingerprint FROM catalogue WHERE collection=?");
         seen.bind(1, collection);
-        if (seen.step() && seen.text(0) == fingerprint) return;
+        if (seen.row() && seen.text(0) == fingerprint) return;
     }
     std::vector<InventoryRevision> withdrawn;
     if (retainWithdrawals) {
@@ -633,7 +569,7 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
         const Statement old(database, query.c_str());
         old.bind(1, collection);
         const Statement parts(database, polygonQuery);
-        while (old.step()) {
+        while (old.row()) {
             checkStop(stop);
             if (advertised.contains(old.text(1))) continue;
             auto record = readRevision(old, &parts);
@@ -644,7 +580,7 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
     }
     const Statement remove(database, "DELETE FROM head WHERE collection=?");
     remove.bind(1, collection);
-    remove.step();
+    remove.row();
     const RevisionWriter writer(database);
     const Statement write(database, "INSERT INTO head(collection,identity,active) VALUES(?,?,?)");
     const auto install = [&](const InventoryRevision& record) {
@@ -653,7 +589,7 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
         write.bind(1, collection);
         write.bind(2, record.identity);
         write.bind(3, id);
-        write.step();
+        write.row();
         write.reset();
     };
     for (const auto& record : records) install(record);
@@ -662,7 +598,7 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
                                    "ON CONFLICT(collection) DO UPDATE SET fingerprint=excluded.fingerprint");
     stamp.bind(1, collection);
     stamp.bind(2, fingerprint);
-    stamp.step();
+    stamp.row();
     removeUnreferenced(database);
     checkStop(stop);
     update.commit();
@@ -677,7 +613,7 @@ bool InventoryStore::activate(std::string_view collection, const InventoryRevisi
                                       "WHERE h.collection=? AND h.identity=?");
     current.bind(1, collection);
     current.bind(2, revision.identity);
-    const bool exists = current.step();
+    const bool exists = current.row();
     const auto old = exists ? current.text(0) : std::string{};
     if (old != expected) return false;
     if (old == revision.cell.fingerprint) return true;
@@ -700,7 +636,7 @@ bool InventoryStore::activateGeneration(const InventoryRevision& revision, std::
     const Statement current(database, "SELECT r.id,r.fingerprint,r.generation_manifest "
         "FROM head h JOIN revision r ON r.id=h.active WHERE h.collection='installed' AND h.identity=?");
     current.bind(1, revision.identity);
-    const auto exists = current.step();
+    const auto exists = current.row();
     if ((exists ? current.integer(0) : 0) != expectedPublication) return false;
     checkStop(stop);
     if (exists && current.text(1) == revision.cell.fingerprint && !current.text(2).empty()) return true;
@@ -729,7 +665,7 @@ bool InventoryStore::reconcileLocalArchive(const std::filesystem::path& source, 
             "WHERE h.collection='installed' AND r.provider=? AND r.source=? AND r.archive_index>=0");
         rows.bind(1, static_cast<sqlite3_int64>(ChartProvider::local));
         rows.bind(2, source.generic_string());
-        while (rows.step()) {
+        while (rows.row()) {
             checkStop(stop);
             if (!members.contains(rows.text(1))) {
                 removed.push_back({"installed", rows.text(0), rows.text(2)});
@@ -744,7 +680,7 @@ bool InventoryStore::reconcileLocalArchive(const std::filesystem::path& source, 
         checkStop(stop);
         const Statement retire(database, "DELETE FROM head WHERE collection='installed' AND identity=?");
         retire.bind(1, key.identity);
-        retire.step();
+        retire.row();
         writeObservation(database, key, {ActivationState::retired, {}, "Removed from the validated replacement archive"});
         writeObservation(database, key, {SourceFreshness::superseded});
     }
@@ -754,7 +690,7 @@ bool InventoryStore::reconcileLocalArchive(const std::filesystem::path& source, 
         "ON CONFLICT(collection) DO UPDATE SET fingerprint=excluded.fingerprint WHERE fingerprint<>excluded.fingerprint");
     stamp.bind(1, "local-archive:" + source.generic_string());
     stamp.bind(2, fingerprint);
-    stamp.step();
+    stamp.row();
     if (!removed.empty()) removeUnreferenced(database);
     checkStop(stop);
     update.commit();
@@ -774,13 +710,13 @@ bool InventoryStore::rollback(std::string_view collection, std::string_view iden
         "ON r.id=h.previous WHERE h.collection=? AND h.identity=?");
     previous.bind(1, collection);
     previous.bind(2, identity);
-    if (!previous.step()) return false;
+    if (!previous.row()) return false;
     const Statement revert(database, "UPDATE head SET active=previous,previous=NULL WHERE collection=? AND identity=? "
         "AND previous IS NOT NULL AND (SELECT fingerprint FROM revision WHERE id=active)=?");
     revert.bind(1, collection);
     revert.bind(2, identity);
     revert.bind(3, failed);
-    revert.step();
+    revert.row();
     if (!sqlite3_changes(database)) return false;
     if (collection == "installed") {
         writeObservation(database, {"installed", std::string(identity), std::string(failed)},
@@ -841,7 +777,7 @@ void InventoryStore::recordState(const InventoryGenerationKey& key, const Invent
         bindKey(trim, key);
         trim.bind(4, static_cast<sqlite3_int64>(dimension));
         trim.bind(5, next.configuration);
-        trim.step();
+        trim.row();
     }
     update.commit();
 }
@@ -870,7 +806,7 @@ void InventoryStore::recordRelief(const DatasetVersionRef& version, const Invent
         row.bind(1, version.source);
         row.bind(2, version.member);
         row.bind(3, version.fingerprint);
-        if (!row.step()) return;
+        if (!row.row()) return;
         identity = row.text(0);
     }
     recordState({"installed", std::move(identity), version.fingerprint}, next, true);
@@ -932,11 +868,11 @@ std::vector<InventoryLifecycle> InventoryStore::lifecycle(std::string_view colle
         ",r.id=h.active FROM head h JOIN revision r ON (r.id=h.active OR r.id=h.previous) "
         "WHERE h.collection=? AND h.identity=? AND r.fingerprint=? ORDER BY r.id=h.active DESC LIMIT 1";
     std::vector<InventoryLifecycle> result;
-    while (keys.step()) {
+    while (keys.row()) {
         InventoryLifecycle entry{{keys.text(0), keys.text(1), keys.text(2)}, {}, {}, 0, false};
         const Statement revision(database, revisionQuery.c_str());
         bindKey(revision, entry.key);
-        const bool referenced = revision.step();
+        const bool referenced = revision.row();
         if (referenced) {
             const Statement parts(database, polygonQuery);
             entry.revision = readRevision(revision, &parts);
@@ -944,7 +880,7 @@ std::vector<InventoryLifecycle> InventoryStore::lifecycle(std::string_view colle
         const Statement rows(database, "SELECT dimension,configuration,value,detail,artifact,bytes,retry_after,changed,"
             "owner FROM lifecycle WHERE collection=? AND identity=? AND fingerprint=? ORDER BY dimension,configuration");
         bindKey(rows, entry.key);
-        while (rows.step()) {
+        while (rows.row()) {
             auto item = readObservation(rows);
             if (const auto* activation = std::get_if<ActivationState>(&item.state);
                 activation && oneOf(*activation, {ActivationState::retired, ActivationState::failed}) &&
@@ -987,7 +923,7 @@ std::vector<InventoryLifecycle> InventoryStore::lifecycle(std::string_view colle
             remote.bind(1, entry.key.identity);
             remote.bind(2, static_cast<sqlite3_int64>(entry.revision->cell.provider));
             bool updateAvailable = false;
-            while (remote.step()) {
+            while (remote.row()) {
                 entry.withdrawn |= remote.integer(0) == static_cast<sqlite3_int64>(InventoryStatus::withdrawn);
                 updateAvailable |= newerAdvertisedVersion(remote.text(1), remote.text(2), entry.revision->cell);
             }
@@ -1035,7 +971,7 @@ void InventoryStore::forgetGenerationObservations(std::string_view fingerprint) 
         )
     )sql");
     remove.bind(1, fingerprint);
-    remove.step();
+    remove.row();
 }
 
 } // namespace chart

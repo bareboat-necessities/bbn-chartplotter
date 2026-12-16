@@ -17,12 +17,12 @@ def main():
     here = Path(__file__).resolve().parent
     src = here.parents[1] / 'src'
     original = (src / 'charts/feature_store.cpp').read_text()
-    if original.count('pool_(pool)') != 1:
+    if original.count('ReadStatements() : Pool(limit)') != 1:
         raise ValueError('statement constructor changed')
     with tempfile.TemporaryDirectory() as tmp:
         uncached = Path(tmp) / 'uncached'
         modified = Path(tmp) / 'feature_store.cpp'
-        modified.write_text(original.replace('pool_(pool)', 'pool_(nullptr)'))
+        modified.write_text(original.replace('ReadStatements() : Pool(limit)', 'ReadStatements() : Pool(0)'))
         libs = subprocess.check_output(['pkg-config', '--cflags', '--libs', 'sqlite3', 'gdal', 'geos',
                                         'proj', 'libzstd'], text=True).split()
         subprocess.run(['c++', '-O3', '-DNDEBUG', '-std=c++20', '-I' + str(src), here / 'read.cpp',

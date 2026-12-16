@@ -7,7 +7,7 @@
 
 #include <cpl_conv.h>
 #include <cpl_vsi.h>
-#include <sqlite3.h>
+#include "sqlite/sqlite.hpp"
 
 #include <algorithm>
 #include <array>
@@ -180,56 +180,24 @@ private:
     fs::path directory_;
 };
 
-void sqliteCheck(sqlite3* database, int result) {
-    if (result != SQLITE_OK) {
-        throw std::runtime_error(std::string("S-57 preparation index: ") + sqlite3_errmsg(database));
-    }
-}
-
 void sql(sqlite3* database, const char* statement) {
-    sqliteCheck(database, sqlite3_exec(database, statement, nullptr, nullptr, nullptr));
+    sqlite::execute(database, statement);
 }
 
-class Statement {
+class Statement : public sqlite::Statement {
 public:
-    Statement(sqlite3* database, const char* source) : database_(database) {
-        sqliteCheck(database, sqlite3_prepare_v2(database, source, -1, &statement_, nullptr));
-    }
-    ~Statement() { sqlite3_finalize(statement_); }
-    Statement(const Statement&) = delete;
-    Statement& operator=(const Statement&) = delete;
-
-    template<class... Values>
-    void integers(Values... values) {
+    using sqlite::Statement::Statement;
+    template<class... Values> void integers(Values... values) {
         int column = 0;
-        (sqliteCheck(database_, sqlite3_bind_int64(statement_, ++column, values)), ...);
+        (bind(++column, values), ...);
     }
-    void blob(int column, std::string_view bytes) {
-        sqliteCheck(database_, sqlite3_bind_blob64(statement_, column, bytes.data(), bytes.size(), SQLITE_TRANSIENT));
+    void blob(int column, std::string_view v) {
+        bind(column, sqlite::Bytes(reinterpret_cast<const std::uint8_t*>(v.data()), v.size()));
     }
-    bool row() {
-        const auto result = sqlite3_step(statement_);
-        if (result == SQLITE_ROW) return true;
-        if (result != SQLITE_DONE) sqliteCheck(database_, result);
-        return false;
+    std::string_view blob(int column) const {
+        const auto v = bytes(column);
+        return v.empty() ? std::string_view{} : std::string_view(reinterpret_cast<const char*>(v.data()), v.size());
     }
-    void run() {
-        if (row()) throw std::logic_error("Unexpected S-57 index query result");
-        reset();
-    }
-    void reset() {
-        sqliteCheck(database_, sqlite3_reset(statement_));
-        sqliteCheck(database_, sqlite3_clear_bindings(statement_));
-    }
-    sqlite3_int64 integer(int index) const { return sqlite3_column_int64(statement_, index); }
-    std::string_view blob(int index) const {
-        return {static_cast<const char*>(sqlite3_column_blob(statement_, index)),
-                static_cast<std::size_t>(sqlite3_column_bytes(statement_, index))};
-    }
-
-private:
-    sqlite3* database_;
-    sqlite3_stmt* statement_{};
 };
 
 std::bitset<1 << 16> knownClasses() {
@@ -273,10 +241,8 @@ class SliceIndex {
 public:
     SliceIndex(const fs::path& databasePath, std::size_t workingBytes, std::stop_token stop)
         : workingBytes_(workingBytes), stop_(stop) {
-        sqlite3* raw{};
-        const auto result = sqlite3_open(databasePath.c_str(), &raw);
-        database_.reset(raw);
-        sqliteCheck(raw, result);
+        database_ = sqlite::open(databasePath.c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "S-57 index");
+        auto* raw = database_.get();
         sql(raw, R"sql(
             PRAGMA journal_mode=OFF;
             PRAGMA synchronous=OFF;
@@ -477,7 +443,7 @@ private:
         }
     }
 
-    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database_{nullptr, sqlite3_close};
+    sqlite::Connection database_{nullptr, sqlite3_close};
     std::size_t workingBytes_;
     std::stop_token stop_;
     unsigned fileCount_{};

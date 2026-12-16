@@ -6,7 +6,7 @@
 #include "cache/cache_file.hpp"
 
 #include <fcntl.h>
-#include <sqlite3.h>
+#include "sqlite/sqlite.hpp"
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -26,8 +26,8 @@
 namespace chart {
 namespace {
 
-using Database = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
-using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+using Database = sqlite::Connection;
+using Statement = sqlite::Prepared;
 
 constexpr std::size_t maxFrameVertices = 6144;
 static_assert(maxFrameVertices % 3 == 0);
@@ -38,23 +38,15 @@ void check(int actual, int expected, sqlite3* database) {
 }
 
 Database open(const std::filesystem::path& path) {
-    sqlite3* raw{};
-    const auto status = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_PRIVATECACHE, nullptr);
-    Database database(raw, sqlite3_close);
-    check(status, SQLITE_OK, raw);
-    return database;
+    return sqlite::open(path.c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_PRIVATECACHE, "Open ENC tile staging");
 }
 
 Statement prepare(sqlite3* database, const std::string& sql) {
-    sqlite3_stmt* raw{};
-    const auto status = sqlite3_prepare_v2(database, sql.c_str(), -1, &raw, nullptr);
-    Statement statement(raw, sqlite3_finalize);
-    check(status, SQLITE_OK, database);
-    return statement;
+    return sqlite::prepare(database, sql.c_str());
 }
 
 void execute(sqlite3* database, const std::string& sql) {
-    check(sqlite3_exec(database, sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK, database);
+    sqlite::execute(database, sql.c_str());
 }
 
 template <typename T>
