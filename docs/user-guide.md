@@ -15,7 +15,9 @@ chartplotter --cell US4NY1AQ --cell US5NYCBG --cell US5NYCDG
 
 The viewer starts with the visible area. Broader charts can appear first while finer detail loads. At world scale the basemap takes over. Start without a location or file to restore the last saved NOAA view, including rotation and tilt. Use **Home** to return to the starting view during a session.
 
-Press **Shift+L** to switch individual providers, including **Local ENC files** when present. **Show all** followed by **Apply** also enables USACE and NOAA online tiles and can start downloads. **Nautical charts** hides the whole group without losing the individual selections. The basemap and 3D relief have separate switches. The **Layers hidden** notice indicates a filter on a layer enabled at startup.
+Press **Shift+L** to switch individual providers, including **Local ENC files** when present. **Show all** followed by **Apply** also enables NOAA online tiles and can start downloads. **Nautical charts** hides the whole group without losing the individual selections. The basemap and 3D relief have separate switches. The **Layers hidden** notice indicates a filter on a layer enabled at startup.
+
+**German inland (ELWIS)** and **US inland (USACE)** start enabled. The online viewer queues overlapping waterway packages from a country or regional view, starting near the center. A country view can fetch the whole inland catalog. ELWIS groups several charts in one ZIP. The overview can cache those ZIPs while you still see OpenSeaMap. Zoom closer to see the inland charts over the community map. Use `--prefetch-nm 0` to skip read-ahead, or turn off an inland layer to exclude it.
 
 ### Local charts and updates
 
@@ -76,7 +78,7 @@ For both countries, `--raster-scaling detail` is the default. Use `smooth` for p
 
 ## Prepare for offline use
 
-For the [New York example](../README.md#prepare-an-area-for-offline-use), `--download-radius` takes longitude, latitude and nautical miles, up to 500 NM. It downloads packages that intersect the area and available terrain data. Use `--no-relief` for charts alone, or repeat `--chart-provider` to limit sources. The radius command can include USACE even though the viewer disables that layer by default.
+For the [New York example](../README.md#prepare-an-area-for-offline-use), `--download-radius` takes longitude, latitude and nautical miles, up to 500 NM. It downloads packages that intersect the area and available terrain data. Use `--no-relief` for charts alone, or repeat `--chart-provider` to limit sources.
 
 For one chart, `--prepare-only` runs without a display. Use `--refresh` while online to check for a new edition. For periodic checks as you encounter charts, set `--cell-max-age HOURS` and `--catalogue-max-age HOURS`. Zero disables the corresponding age check. A failed update leaves the previous installed edition available.
 

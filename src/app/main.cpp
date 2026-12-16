@@ -138,7 +138,7 @@ Chart selection and access
   --chart-cell PROVIDER:CELL      Select a cell from an enabled non-NOAA source.
   --chart-provider ID             Enable noaa, usace, elwis, brasil, peru or openseamap.
                                   Repeat to enable multiple. Replaces defaults.
-                                  Defaults are NOAA, ELWIS, Brazil, Peru and OpenSeaMap.
+                                  Defaults are NOAA, USACE, ELWIS, Brazil, Peru and OpenSeaMap.
                                   OpenSeaMap uses European .osea community tiles.
   --list-chart-providers          List providers and cached access status.
   --cache-dir DIR                 Store charts, terrain and settings in DIR.

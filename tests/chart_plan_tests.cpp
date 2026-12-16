@@ -639,6 +639,29 @@ void testCoveragePolygons() {
            "E: an unrotated view drew outside its footprint");
 }
 
+void testInlandOverCommunity() {
+    using namespace chart;
+    auto background = makeChart("US2OSEAA", {7.4, 50.1, 7.9, 50.5});
+    background.inventoryId = "openseamap:b2";
+    auto river = makeChart("US6LAHNA", {7.60, 50.30, 7.65, 50.32});
+    river.inventoryId = "elwis:1W7LA130";
+    ChartActivation activation;
+    activation.setDesired(wanted(1, 2, {7.4, 50.1, 7.9, 50.5}, {river.id(), background.id()}));
+    activation.addResident(background);
+    activation.update();
+    const auto channel = mercator(7.62, 50.31);
+    expect(chartAt(activation.plan().charts, channel) == &background, "Missing OSEA while ELWIS is pending");
+    activation.addResident(river);
+    activation.update();
+    expect(chartAt(activation.plan().charts, channel) == &river &&
+           chartAt(activation.plan().charts, mercator(7.7, 50.31)) == &background,
+           "A late ELWIS fill must paint above OSEA only within its coverage");
+    ChartProviderSelection providers;
+    providers.set(ChartProvider::elwis, false);
+    activation.update(providers);
+    expect(chartAt(activation.plan().charts, channel) == &background, "Hiding ELWIS must expose OSEA");
+}
+
 void testProviderLayers() {
     using namespace chart;
     const NoaaArea area{-1, -1, 1, 1};
@@ -1291,6 +1314,7 @@ int main() {
         testMixedScaleCoverage(root / "d");
         testScaleTransitions();
         testCoveragePolygons();
+        testInlandOverCommunity();
         testProviderLayers();
         testChartPiano(root / "piano");
         testRasterPanCoverage();

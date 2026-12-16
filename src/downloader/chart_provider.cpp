@@ -38,10 +38,18 @@ constexpr ProviderDescriptor noaa{ChartProvider::noaa, "noaa", spelling(Inventor
     spelling(ChartProducer::noaa),
     "https://nauticalcharts.noaa.gov/charts/noaa-enc.html", "", ProductProfile::marineS57,
     DeliveryProtection::none, 128ULL << 20, maxEncArchiveBytes, 4, nullptr};
+
+// The U37 catalogue covers the Mississippi basin and connected waterways.
+// Allow some room around its outer cells. Only the live rectangles select ZIPs.
+bool usaceRegion(Bounds view) {
+    return providerCoverageIntersects({-98, 28, -78, 47}, view);
+}
+
 constexpr ProviderDescriptor usace{ChartProvider::usace, "usace", spelling(InventoryStandard::inland), "USACE Inland ENC",
     spelling(ChartProducer::usace),
     "https://ienccloud.us/ienc_s57.html",
-    usaceCatalogueUrl, ProductProfile::inlandEnc24, DeliveryProtection::none, maxUsaceCatalogueBytes, 128ULL << 20, 2, readUsaceCatalogue};
+    usaceCatalogueUrl, ProductProfile::inlandEnc24, DeliveryProtection::none,
+    maxUsaceCatalogueBytes, 128ULL << 20, 2, readUsaceCatalogue, "catalog-v1.xml", ".zip", usaceRegion};
 
 constexpr ProviderDescriptor elwis{ChartProvider::elwis, "elwis", spelling(InventoryStandard::inland), "ELWIS Inland ENC",
     elwisProducer, elwisTermsUrl, elwisCatalogueUrl, ProductProfile::inlandEnc24, DeliveryProtection::none,
@@ -199,14 +207,18 @@ std::vector<ChartProvider> chartProvidersForView(std::span<const ChartProvider> 
     Bounds view{area.west, area.south, area.east, area.north};
     if (view.east < view.west) view.east += 360.0;
     if (!view.valid() || view.east - view.west >= 300.0) return {};
-    const bool broad = viewport.maxUsageBand <= 1 || view.north - view.south > 20.0 ||
-                       view.east - view.west > 40.0;
+    const auto width = view.east - view.west, height = view.north - view.south;
     std::vector<ChartProvider> result;
     for (const auto provider : enabled) {
         const auto& descriptor = chartProvider(provider);
         if (isRasterProvider(provider)) {
             if (!allowRasters(viewport, view)) continue;
-        } else if (broad && (provider != ChartProvider::openseamap || viewport.maxUsageBand > 2)) {
+        } else if (isInlandProvider(provider)) {
+            // A fitted country view often uses Overview, even on a large
+            // display. Discover the packages before admitting river meshes.
+            const double span = provider == ChartProvider::usace ? 40.0 : 20.0;
+            if (height > span || width > 2 * span) continue;
+        } else if (viewport.maxUsageBand > 2 && (height > 20.0 || width > 40.0)) {
             continue;
         }
         if (descriptor.hasCatalogue() && (!descriptor.overlapsCoverageHint || descriptor.overlapsCoverageHint(view))) {
@@ -244,6 +256,8 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
                 return providerCoverageIntersects(box, vicinity);
             })) continue;
         } else if (viewport.maxUsageBand <= 1 || view.north - view.south > 20.0) {
+            // The overview download queue works directly from package
+            // footprints. Do not make every member a foreground chart.
             continue;
         }
         auto& item = cells.emplace_back(cell.inventoryCell(cache));

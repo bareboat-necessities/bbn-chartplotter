@@ -77,7 +77,12 @@ struct CachedEncSources {
 
 inline constexpr std::array activeChartProviders{ChartProvider::noaa, ChartProvider::usace,
     ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru, ChartProvider::openseamap};
-inline constexpr std::array automaticChartProviders{ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru, ChartProvider::openseamap};
+inline constexpr std::array automaticChartProviders{ChartProvider::usace, ChartProvider::elwis,
+    ChartProvider::brasil, ChartProvider::peru, ChartProvider::openseamap};
+
+[[nodiscard]] constexpr bool isInlandProvider(ChartProvider provider) {
+    return provider == ChartProvider::usace || provider == ChartProvider::elwis;
+}
 
 [[nodiscard]] inline bool isCommunityChart(std::string_view id) {
     return id.starts_with("openseamap:");

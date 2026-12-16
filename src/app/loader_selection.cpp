@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <tuple>
 
 namespace chart::loader_detail {
@@ -92,6 +93,58 @@ NoaaMotion updateMotion(NoaaMotion motion, const std::optional<NoaaViewport>& pr
     return motion;
 }
 
+static double viewportDistance(const ProviderCell& cell, const ViewFootprint& footprint, const View& view) {
+    double distance = std::numeric_limits<double>::infinity();
+    for (const auto& box : cell.coverage) {
+        const auto sw = mercator(box.west, box.south);
+        const auto ne = mercator(box.east, box.north);
+        const Bounds panel{sw.x, sw.y, ne.x, ne.y};
+        if (std::ranges::any_of(footprint.shifts(panel), [&](double shift) {
+            return footprint.intersects(panel, shift);
+        })) distance = std::min(distance, screenDistance(view, panel));
+    }
+    return distance;
+}
+
+std::vector<std::string> inlandViewportDownloads(const ChartSources& sources, const ChartViewport& viewport,
+                                                 std::span<const std::string> visible, const RetryTimes& retryAfter) {
+    if (sources.offline || !sources.prefetchNm || !sources.providerCatalogue || !viewport.view ||
+        !viewport.logicalSize || usesWorldOverview(*viewport.view, *viewport.logicalSize)) return {};
+    // The merged catalogue retains previously visited regions and disabled
+    // layers. Apply the current discovery bounds again, including on zoom out.
+    const auto regional = chartProvidersForView(sources.providers, viewport);
+    if (std::ranges::none_of(regional, isInlandProvider)) return {};
+
+    const ViewFootprint footprint(*viewport.view, *viewport.logicalSize);
+    const auto& catalogue = *sources.providerCatalogue;
+    using Package = std::pair<ChartProvider, std::string_view>;
+    std::set<Package> seen;
+    for (const auto& id : visible) {
+        const auto it = catalogue.find(id);
+        if (it != catalogue.end()) seen.emplace(it->second.provider, it->second.archiveId());
+    }
+    std::vector<std::pair<double, std::string_view>> ranked;
+    for (const auto& [id, cell] : catalogue) {
+        if (!isInlandProvider(cell.provider) || std::ranges::find(regional, cell.provider) == regional.end() ||
+            cell.downloadUrl().empty() || retryAfter.contains(id) ||
+            (viewport.quilt && viewport.quilt->hidden.contains(id))) continue;
+        const auto distance = viewportDistance(cell, footprint, *viewport.view);
+        if (std::isfinite(distance)) ranked.emplace_back(distance, id);
+    }
+    std::ranges::sort(ranked);
+    // The nearest eligible cell represents the entire ZIP. ELWIS can
+    // supply dozens of members from a single waterway download.
+    std::vector<std::string> result;
+    for (const auto& [distance, id] : ranked) {
+        const auto& cell = catalogue.at(std::string(id));
+        if (!seen.emplace(cell.provider, cell.archiveId()).second) continue;
+        std::error_code ignored;
+        if (!std::filesystem::is_regular_file(providerPackagePath(sources.cacheDirectory, cell), ignored))
+            result.emplace_back(id);
+    }
+    return result;
+}
+
 std::vector<std::string> peruViewportDownloads(const ChartSources& sources, const ChartViewport& viewport,
                                                std::span<const std::string> visible, const RetryTimes& retryAfter) {
     if (sources.offline || !sources.prefetchNm || !sources.providerCatalogue ||
@@ -110,15 +163,7 @@ std::vector<std::string> peruViewportDownloads(const ChartSources& sources, cons
         const auto found = sources.providerCatalogue->find(id);
         if (found == sources.providerCatalogue->end() || found->second.downloadUrl().empty()) continue;
         const auto& cell = found->second;
-        double distance = std::numeric_limits<double>::infinity();
-        for (const auto& box : cell.coverage) {
-            const auto sw = mercator(box.west, box.south);
-            const auto ne = mercator(box.east, box.north);
-            const Bounds panel{sw.x, sw.y, ne.x, ne.y};
-            if (std::ranges::any_of(footprint.shifts(panel), [&](double shift) {
-                return footprint.intersects(panel, shift);
-            })) distance = std::min(distance, screenDistance(*viewport.view, panel));
-        }
+        const double distance = viewportDistance(cell, footprint, *viewport.view);
         if (!std::isfinite(distance)) continue;
         std::error_code ignored;
         if (std::filesystem::is_regular_file(providerPackagePath(sources.cacheDirectory, cell), ignored)) continue;
