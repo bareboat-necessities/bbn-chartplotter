@@ -2632,16 +2632,19 @@ private:
     }
 
     bool triangulate_area_part(const GEOSGeometry* area, Color color, float max_scale,
-                               VertexBatch& output, unsigned level) {
+                               VertexBatch& output, unsigned splits) {
         checkPortrayalStop(stop_);
         const auto ctx = geos_.context;
         const auto type = GEOSGeomTypeId_r(ctx, area);
         if (type == GEOS_GEOMETRYCOLLECTION || type == GEOS_MULTIPOLYGON) {
             const auto count = GEOSGetNumGeometries_r(ctx, area);
             if (count < 0) return false;
+            // A cut through a shoreline often returns several islands.
+            // Visiting those parts makes no new cut. Counting it twice can
+            // exhaust the limit and retry the entire polygon in one GEOS call.
             for (int index = 0; index < count; ++index) {
                 const auto* part = GEOSGetGeometryN_r(ctx, area, index);
-                if (!part || !triangulate_area_part(part, color, max_scale, output, level + 1)) return false;
+                if (!part || !triangulate_area_part(part, color, max_scale, output, splits)) return false;
             }
             return true;
         }
@@ -2664,7 +2667,7 @@ private:
         }
 
         chart::Bounds bounds;
-        if (level >= 20 || !GEOSGeom_getExtent_r(ctx, area, &bounds.west, &bounds.south, &bounds.east, &bounds.north)) {
+        if (splits >= 20 || !GEOSGeom_getExtent_r(ctx, area, &bounds.west, &bounds.south, &bounds.east, &bounds.north)) {
             return false;
         }
         auto first = bounds;
@@ -2686,8 +2689,8 @@ private:
             std::abs((left + right) - total) > total * 1e-8) {
             return false;
         }
-        return triangulate_area_part(lower.get(), color, max_scale, output, level + 1) &&
-               triangulate_area_part(upper.get(), color, max_scale, output, level + 1);
+        return triangulate_area_part(lower.get(), color, max_scale, output, splits + 1) &&
+               triangulate_area_part(upper.get(), color, max_scale, output, splits + 1);
     }
 
     void fairway_area_labels(const OGRPolygon& polygon, const GEOSGeometry* shape, PlaceName& name) const {

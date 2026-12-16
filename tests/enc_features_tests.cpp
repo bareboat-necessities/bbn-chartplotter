@@ -1684,6 +1684,50 @@ void testLargePolygonHoles() {
     geometry.commit();
 }
 
+void testShorelineSubdivisionDepth() {
+    // At each vertical cut the upper arm separates from the shore on the
+    // left. The dense tip needs more than ten cuts to fit in a single part.
+    OGRLinearRing shore;
+    shore.addPoint(0, 0);
+    shore.addPoint(1, 0);
+    shore.addPoint(1, 0.00004);
+    for (double span = 1; span >= 1.0 / 2048; span /= 2) {
+        shore.addPoint(0.77 * span, 0.00004);
+        shore.addPoint(0.77 * span, 0.00008);
+        shore.addPoint(0.46 * span, 0.00008);
+        shore.addPoint(0.46 * span, 0.00006);
+        shore.addPoint(0.74 * span, 0.00006);
+        shore.addPoint(0.74 * span, 0.00004);
+    }
+    for (int i = 600; i >= 0; --i) shore.addPoint(i * 0.0000003, i % 2 ? 0.00003 : 0.00004);
+    shore.closeRings();
+    OGRPolygon polygon;
+    require(polygon.addRing(&shore) == OGRERR_NONE && polygon.IsValid(), "Invalid shoreline fixture");
+    chart::ChartDataset dataset;
+    dataset.metadata.cell = "SHORE";
+    dataset.metadata.compilationScale = 14'000;
+    auto& land = dataset.features.emplace_back();
+    land.sourceType = "LNDARE";
+    land.type = "LandArea";
+    land.bounds = chart::FeatureBounds{0, 0, 1, 0.00008};
+    land.sourceAttributes = {{"PRIM", std::int64_t{3}}, {"GRUP", std::int64_t{2}}};
+    land.geometry.resize(polygon.WkbSize());
+    require(static_cast<const OGRGeometry&>(polygon).exportToWkb(wkbNDR, land.geometry.data(), wkbVariantIso)
+                == OGRERR_NONE, "Cannot encode shoreline fixture");
+
+    const ScratchDirectory workspace("shoreline-subdivision");
+    chart::AreaGeometryCache geometry(workspace.path / "areas.sqlite", {});
+    chart::EncCellLayout layout;
+    layout.origin = chart::EncOrigin{0, 0};
+    chart::EncSceneConsumer consumer;
+    consumer.point = [](chart::EncPoint) {};
+    consumer.sounding = [](chart::Sounding) {};
+    consumer.triangles = [](std::span<const chart::ChartVertex>) {};
+    chart::read_enc_streamed("SHORE.000", &layout, nullptr, {}, chart::chartRecords(dataset),
+                             workspace.path, consumer, {}, &geometry);
+    require(geometry.writes() == 1, "Multipart cuts forced whole-polygon triangulation");
+}
+
 void testSoundingObstacleLookup(const std::filesystem::path& scratch) {
     chart::ChartDataset fixture;
     fixture.metadata.compilationScale = 14'000;
@@ -2046,6 +2090,7 @@ int main(int argc, char** argv) {
         testAreaGeometryCacheRejectsIncompatibleSchema();
         testNonblockingCacheLockReportsContention();
         testLargePolygonHoles();
+        testShorelineSubdivisionDepth();
         testColdPreparation(6);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
