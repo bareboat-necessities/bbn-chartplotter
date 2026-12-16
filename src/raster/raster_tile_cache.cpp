@@ -82,7 +82,6 @@ std::string tileId(const RasterTileKey& key) {
     case RasterScaling::original: break;
     case RasterScaling::smooth: source += "kap-smooth-v2\n"; break;
     case RasterScaling::detail: source += "kap-detail-v2\n"; break;
-    case RasterScaling::xbrz: source += "kap-xbrz-3x-v1\n"; break;
     }
     source += generation + '\n' + std::to_string(key.level) + ',' + std::to_string(key.x) + ',' + std::to_string(key.y);
     return fingerprintSources({}, {}, source);

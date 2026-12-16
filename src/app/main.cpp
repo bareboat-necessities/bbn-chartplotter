@@ -214,8 +214,8 @@ Terrain settings
   --relief-labels on|off         Toggle geographic labels over terrain.
 
 Portrayal and inspection
-  --raster-scaling MODE           BSB/KAP xbrz (default), original, smooth or detail.
-                                  xbrz may change small marks. Press O to compare
+  --raster-scaling MODE           BSB/KAP detail (default), smooth or original.
+                                  Filtering may change marks. Press O to compare
                                   or use original to disable filtering.
   --portrayal MODE                Use native (IHO rules) or noaa (NOAA imagery).
                                   Default is native vectors with basic fallback.
@@ -534,8 +534,7 @@ Options parse(int argc, char** argv) {
             if (value == "original") scaling = chart::RasterScaling::original;
             else if (value == "smooth") scaling = chart::RasterScaling::smooth;
             else if (value == "detail") scaling = chart::RasterScaling::detail;
-            else if (value == "xbrz") scaling = chart::RasterScaling::xbrz;
-            else throw std::invalid_argument("--raster-scaling requires original, smooth, detail or xbrz");
+            else throw std::invalid_argument("--raster-scaling requires original, smooth or detail");
         } else if (argument == "--portrayal") {
             const auto value = next();
             if (value == "noaa") {

@@ -35,7 +35,7 @@ struct ChartMeshRequest {
     std::size_t residentLimit{std::numeric_limits<std::size_t>::max()};
     bool metadataOnly{};
     bool verifyFrames{};
-    RasterScaling rasterScaling{RasterScaling::xbrz};
+    RasterScaling rasterScaling{RasterScaling::detail};
 };
 
 struct ChartSources {

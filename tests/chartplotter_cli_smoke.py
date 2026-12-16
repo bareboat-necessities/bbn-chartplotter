@@ -160,7 +160,7 @@ def run_suite(args, work):
     charts = work / "brazil"
     run("generate Brazil KAP fixture", assets / "bsb-chart-tests", "--write-brazil-fixture", charts)
     cli("import Brazil KAP files", *cache, *offline, "--import-brazil-raster", charts, expect="installed 1")
-    for mode in ("original", "smooth", "detail", "xbrz"):
+    for mode in ("original", "smooth", "detail"):
         cli(f"select imported Brazil chart with {mode} scaling", *cache, *offline, "--chart-provider", "brasil",
             "--chart-cell", "brasil:1501", "--raster-scaling", mode, "--prepare-only", expect="Ready with 1 raster chart(s)")
 
@@ -177,8 +177,8 @@ def run_suite(args, work):
         return path.read_bytes()
 
     default_kap = kap_snapshot()
-    if default_kap != kap_snapshot("xbrz") or default_kap == kap_snapshot("original"):
-        raise AssertionError("KAP rendering must default to xBRZ and support an unfiltered override")
+    if default_kap != kap_snapshot("detail") or default_kap == kap_snapshot("original"):
+        raise AssertionError("KAP rendering must default to detail and support an unfiltered override")
 
     cli("Brazil snapshot requires network", *offline, "--download-brazil-raster-snapshot",
         status=1, expect="requires online access")
