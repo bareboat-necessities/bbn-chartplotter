@@ -225,6 +225,8 @@ jobs:
           env -u DISPLAY -u WAYLAND_DISPLAY "$plotter" \
             --prepare-catalogue --offline --cache-dir "$cache" 2>&1 | tee "$work_dir/catalogue-again.log"
           grep -Fq '(0 atlas(es) built' "$work_dir/catalogue-again.log"
+          # Exercise three cold OSEA cells against the same signed catalogue.
+          build/osea-tests "$cache/portrayal/Signed101_PC_2.1.0.zip"
           # The PDF generator reuses the portrayal atlases the chartplotter prepared.
           /usr/bin/chart-pdf --cell US5BOSCD --cache-dir "$cache" --pdf "$work_dir/US5BOSCD.pdf" 2>&1 | tee "$work_dir/pdf.log"
           grep -Fq 'Portrayal atlas cache hit' "$work_dir/pdf.log"

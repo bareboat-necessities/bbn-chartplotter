@@ -3,6 +3,7 @@
 */
 
 #include "render/renderer_impl.hpp"
+#include "downloader/chart_provider.hpp"
 
 namespace chart {
 namespace {
@@ -606,6 +607,15 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             continue;
         }
         auto placementBounds = entry.pixels;
+        // OSM waterways can have a distinct name at every junction. Leave
+        // more space around names on regional views, across cell boundaries.
+        // Only the collision box grows. Symbols and linework stay independent.
+        if (entry.kind == LayoutKind::name && !entry.visibility.mandatory && settings.mode != DeclutterMode::full &&
+            isCommunityChart(active_[entry.chartIndex]->chart->id())) {
+            const double gap = std::clamp(groundMpp / 12., 1., 12.);
+            placementBounds = {placementBounds.west - gap, placementBounds.south - gap * 0.5,
+                               placementBounds.east + gap, placementBounds.north + gap * 0.5};
+        }
         if (!entry.visibility.mandatory && isPointSymbol(entry.kind) &&
             (entry.visibility.category == VisibilityClass::hazard || entry.detail != SymbolAtlas::PointDetail::none)) {
             // The collision index spans charts, so a seam never doubles the

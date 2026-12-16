@@ -256,6 +256,13 @@ int fairway_sections(double span, double spacing) {
 
 constexpr double fairway_label_spacing_mm = 65.0;
 
+// OSEA can carry just the axis of a route or the edge of a zone.
+// These S-101 rules require a surface.
+bool osea_route_area(std::string_view acronym) {
+    return acronym == "TSSLPT" || acronym == "ISTZNE" || acronym == "TWRTPT" ||
+           acronym == "RCTLPT" || acronym == "DWRTPT" || acronym == "TSSCRS" || acronym == "TSSRON";
+}
+
 bool geographic_name_class(std::string_view acronym) {
     static constexpr std::string_view classes[]{
         "LNDARE", "LNDRGN", "BUAARE", "SEAARE", "RIVERS", "LAKARE", "CANALS",
@@ -1222,7 +1229,8 @@ public:
             const bool labelOnly = localName || acronym == "IslandGroup" ||
                 (acronym == "LAKARE" && primitive < 3 && object.sourceType != "osea:boundary") ||
                 (acronym == "SEAARE" && primitive == 2) ||
-                (primitive == 1 && (acronym == "RIVERS" || acronym == "CANALS" || acronym == "Tideway" ||
+                (primitive == 1 && (acronym == "FAIRWY" || osea_route_area(acronym) ||
+                                    acronym == "RIVERS" || acronym == "CANALS" || acronym == "Tideway" ||
                                     acronym == "DOCARE" || acronym == "RUNWAY" ||
                                     (acronym == "LNDELV" && !number(feature, "ELEVAT"))));
             if (labelOnly || lockPoint) {
@@ -1321,14 +1329,19 @@ public:
             // feature for a surface-only catalogue rule.
             if (acronym == "LNDARE" || acronym == "SEAARE" || acronym == "BUISGL") return;
             if (!style.edge) style.edge = chart_one_color("CHGRD", patterns_);
-            if (acronym == "RESARE" || acronym == "TSSBND" || acronym == "MooringArea" || acronym == "ACHARE") {
+            if (acronym == "RESARE" || acronym == "TSSBND" || osea_route_area(acronym) ||
+                acronym == "MooringArea" || acronym == "ACHARE") {
                 style.edge = chart_one_color("CHMGD", patterns_);
                 style.dashed = true;
                 style.width_mm = 0.24;
             }
-        } else if (community_ && primitive == 2 && (acronym == "LOKBSN" || acronym == "TSSLPT")) {
-            // OSM may only have an axis. Keep its line style without
-            // submitting a curve to a surface-only portrayal rule.
+        } else if (community_ && primitive == 2 && osea_route_area(acronym)) {
+            style.edge = chart_one_color("CHMGD", patterns_);
+            style.pass = Pass::boundaries;
+            style.dashed = acronym == "ISTZNE";
+            style.width_mm = 0.24;
+        } else if (community_ && primitive == 2 && acronym == "LOKBSN") {
+            // Keep the lock axis without invoking the basin surface rule.
         } else if (community_ && primitive == 2 && (acronym == "CANALS" || acronym == "RIVERS")) {
             // OSM waterway axes run down the middle of the surface polygon.
             // Use a fine dotted line instead of drawing a second bank.
@@ -1359,7 +1372,8 @@ public:
             } else {
                 style.edge = chart_one_color("CHGRD", patterns_);
             }
-        } else if (community_ && (acronym == "TSSBND" || acronym == "BUISGL") && primitive == 3) {
+        } else if (community_ && primitive == 3 &&
+                   (acronym == "TSSBND" || acronym == "BUISGL" || acronym == "CBLSUB")) {
             // The boundary has its own line record. Plain building footprints
             // need only the simple palette fill.
         } else if (patterns_ && (inlandWaterwayLine || acronym == "HRBBSN")) {
@@ -1439,7 +1453,15 @@ public:
                 style.edge = 0;
                 style.complex_line = {};
                 style.catalogue_strokes.clear();
-                if (acronym == "LNDARE") style.fill = 0;
+                // Named lakes, rivers and basins overlay the authoritative
+                // OSEA surface. A shallow-water fill here masks PRTSUR01
+                // and suggests a depth the community data does not supply.
+                if (acronym == "LNDARE" || acronym == "LAKARE" || acronym == "RIVERS" ||
+                    acronym == "CANALS" || acronym == "DOCARE" || acronym == "LOKBSN") {
+                    style.fill = 0;
+                    style.pattern_fill = {};
+                    style.catalogue_fills.clear();
+                }
             }
             read_geometry(*geometry, acronym, feature, style, false);
             return;
@@ -1915,6 +1937,16 @@ private:
             if (current_feature_->sourceType.starts_with("osea:")) {
                 point.attributes.emplace_back("PORTRAYAL_FEATURE_ID", current_feature_->sourceId);
                 point.attributes.emplace_back("PORTRAYAL_OSEA", "1");
+                // A lighthouse can be owned by a lateral or special-purpose
+                // beacon. Check the site tags before promoting its support.
+                if (current_feature_->scaleMinimum >= 5'000'000 &&
+                    (acronym == "LNDMRK" || acronym == "BUISGL" || acronym.starts_with("BCN"))) {
+                    const auto type = field("seamark:type");
+                    if (type == "light_major" || type == "lighthouse" || field("man_made") == "lighthouse" ||
+                        field("building") == "lighthouse" || field("seamark:landmark:category") == "lighthouse") {
+                        point.attributes.emplace_back("PORTRAYAL_LIGHTHOUSE", "1");
+                    }
+                }
                 if ((acronym == "BRIDGE" || acronym == "DAMCON") && number(feature, "PRIM") == 1) {
                     point.s101_type.clear(); // Use the point landmark conversion for these structures.
                 }
@@ -2053,7 +2085,9 @@ private:
             if (catalogue_text && place_name.empty()) max_scale = stricter_scale_limit(max_scale, 22000);
             // Several carriageways and footpaths can share a single crossing.
             // Space only their names. Clearance text and symbols stay independent.
-            bool spaceName = place_class == "BRIDGE" || place_class == "LOKBSN";
+            bool spaceName = place_class == "BRIDGE" || place_class == "LOKBSN" ||
+                place_class == "FAIRWY" || place_class == "LAKARE" || place_class == "DOCARE" ||
+                place_class == "HRBARE" || place_class == "HRBBSN" || osea_route_area(place_class);
             // Length alone can promote an entire drainage network. Keep
             // mapped navigation routes eligible at their published scales.
             if (catalogue_text && current_feature_ &&
@@ -2075,7 +2109,7 @@ private:
                     if (place_class == "SEAARE" && tag("natural") == "water" && tag("water").empty())
                         max_scale = stricter_scale_limit(max_scale, 45000);
                 }
-                spaceName = place_class != "SEAARE" || tag("natural") == "water";
+                spaceName = true;
             }
             if (catalogue_text && spaceName && !place_name.empty()) {
                 const float source = stricter_scale_limit(feature_scale_limit(feature), max_scale);
