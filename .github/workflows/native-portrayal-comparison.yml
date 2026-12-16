@@ -15,7 +15,7 @@ concurrency:
 jobs:
   compare:
     runs-on: ubuntu-latest
-    container: debian:trixie
+    container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 45
     outputs:
       inland_ready: ${{ steps.inland.outcome == 'success' }}

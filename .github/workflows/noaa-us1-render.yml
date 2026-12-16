@@ -20,7 +20,7 @@ jobs:
   prepare:
     name: Discover US1 cells and build the renderer
     runs-on: ubuntu-latest
-    container: debian:trixie
+    container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 20
     outputs:
       shards: ${{ steps.catalog.outputs.shards }}
@@ -101,7 +101,7 @@ jobs:
     name: Render US1 shard ${{ matrix.id }}
     needs: prepare
     runs-on: ubuntu-latest
-    container: debian:trixie
+    container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -192,7 +192,7 @@ jobs:
     name: Publish the complete PNG archive and contact sheet
     needs: [prepare, render]
     runs-on: ubuntu-latest
-    container: debian:trixie
+    container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 10
     defaults:
       run:

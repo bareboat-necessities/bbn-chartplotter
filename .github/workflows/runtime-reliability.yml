@@ -158,7 +158,7 @@ jobs:
        contains(github.event.pull_request.labels.*.name, 'runtime-reliability-inland'))
     name: Trixie amd64 raster replay binary with ASan and UBSan
     runs-on: ubuntu-latest
-    container: debian:trixie
+    container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 30
     defaults:
       run:

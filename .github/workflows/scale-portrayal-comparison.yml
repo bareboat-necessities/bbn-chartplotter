@@ -22,7 +22,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'scale-portrayal')
     name: Matched scale comparisons (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    container: debian:trixie
+    container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 65
     strategy:
       fail-fast: false

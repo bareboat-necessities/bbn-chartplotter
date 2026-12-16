@@ -29,7 +29,7 @@ jobs:
       contains(github.event.pull_request.labels.*.name, 'basemap-visuals') ||
       contains(github.event.pull_request.labels.*.name, 'basemap-visuals-full')
     runs-on: ${{ matrix.runner }}
-    container: debian:trixie
+    container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 120
     strategy:
       fail-fast: false

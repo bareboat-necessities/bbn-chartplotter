@@ -12,7 +12,7 @@ jobs:
     if: github.event.label.name == 'terrain-endurance' || github.event.label.name == 'terrain-endurance-720p'
     name: Release navigation with ${{ github.event.label.name == 'terrain-endurance' && 'Boston ENCs' || 'Hawaii terrain' }}
     runs-on: ubuntu-24.04
-    container: debian:trixie
+    container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 180
     env:
       REPLAY_SIZE: ${{ github.event.label.name == 'terrain-endurance' && '1920x1080' || '1280x720' }}
