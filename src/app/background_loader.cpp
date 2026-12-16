@@ -171,7 +171,7 @@ bool rasterPackagePending(const ChartSources& sources, const std::string& id) {
     if (sources.offline || !isRasterCell(sources, id)) return false;
     const auto& cell = sources.providerCatalogue->at(id);
     std::error_code ignored;
-    return !cell.installedOnly() && !cell.snapshotOnly && !std::filesystem::is_regular_file(
+    return !cell.downloadUrl().empty() && !std::filesystem::is_regular_file(
         providerPackagePath(sources.cacheDirectory, cell), ignored);
 }
 
@@ -744,7 +744,8 @@ struct BackgroundLoader::Session {
             auto batch = sources;
             // Repage an installed chart immediately. Optional updates can run once the view has coverage.
             if (cells) batch.refreshCachedCells = false;
-            // Show original coverage while the first view is being refined.
+            // Use a complete cached enhancement immediately. A miss shows
+            // original coverage while the first view is being refined.
             // During a pan retain the already presented page instead of briefly
             // switching back to unfiltered pixels on each new tile boundary.
             const auto scaling = batch.meshRequest.rasterScaling;
@@ -753,10 +754,11 @@ struct BackgroundLoader::Session {
                     const auto prior = residency.residentCharts.find(id);
                     return prior != residency.residentCharts.end() && prior->second.raster;
                 });
-            if (preview) batch.meshRequest.rasterScaling = RasterScaling::original;
+            if (preview) batch.meshRequest.rasterPass = RasterPass::preview;
             std::vector<std::string> refine;
             loader.stream(batch, [&](Chart chart) {
-                const bool pending = preview && chart.rasterPage && !chart.rasterPage->tiles.empty();
+                const bool pending = preview && chart.rasterPage && !chart.rasterPage->tiles.empty() &&
+                    chart.rasterPage->filteredTiles.empty();
                 if (pending) refine.push_back(chart.id());
                 residency.admit(std::move(chart), token, pending);
             },
@@ -770,7 +772,7 @@ struct BackgroundLoader::Session {
             if (!refine.empty() && !token.stop_requested()) {
                 // The first pass installed the immutable generation and filled
                 // the shared tile cache. Reuse both without another transfer.
-                batch.meshRequest.rasterScaling = scaling;
+                batch.meshRequest.rasterPass = RasterPass::display;
                 batch.offline = true;
                 batch.refresh = batch.refreshCachedCells = false;
                 batch.area.reset();
@@ -893,8 +895,13 @@ struct BackgroundLoader::Session {
     }
 
     bool dueForRefresh(const std::string& cell) const {
-        if (sources.offline || providers.localById.contains(cell) || loader_detail::installedOnly(sources, cell) ||
-            loader_detail::snapshotOnly(sources, cell)) return false;
+        if (sources.offline || providers.localById.contains(cell)) return false;
+        // Never consult stale publisher status for a local ZIP, installed
+        // edition or snapshot. Only direct downloads have a refresh cycle.
+        if (sources.providerCatalogue) {
+            const auto provider = sources.providerCatalogue->find(cell);
+            if (provider != sources.providerCatalogue->end() && provider->second.downloadUrl().empty()) return false;
+        }
         const auto status = readRefreshStatus(remoteChartArchive(sources, cell));
         const auto now = refreshNow();
         if (status.due(sources.cellRefresh, now)) return true;

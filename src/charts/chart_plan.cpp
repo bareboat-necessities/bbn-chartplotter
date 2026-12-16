@@ -239,12 +239,21 @@ private:
     bool empty_{};
 };
 
+// A full printed sheet about a metre across fits in roughly 700 logical
+// pixels at 5x its native scale denominator (0.28 mm per display pixel).
+// More compressed sheets are useful only where no coarser chart exists.
+bool readableRaster(std::uint32_t compilationScale, double displayScale) {
+    return compilationScale * 5.0 >= displayScale;
+}
+
 ChartRole roleFor(const Chart& chart, const DesiredCharts& desired) {
-    const unsigned target = desired.targetBand;
-    if (target == 0 || chart.usageBand == 0 || chart.usageBand <= target ||
-        std::ranges::find(desired.pinned, chart.id()) != desired.pinned.end()) {
-        return ChartRole::preferred;
+    if (std::ranges::find(desired.pinned, chart.id()) != desired.pinned.end()) return ChartRole::preferred;
+    if (chart.rasterPage && desired.camera) {
+        return readableRaster(chart.compilationScale, displayedScale(*desired.camera))
+            ? ChartRole::preferred : ChartRole::fill;
     }
+    const unsigned target = desired.targetBand;
+    if (target == 0 || chart.usageBand == 0 || chart.usageBand <= target) return ChartRole::preferred;
     return ChartRole::fill;
 }
 
@@ -337,8 +346,13 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         }
         ordered.push_back(&candidate);
     }
-    std::ranges::sort(ordered, {}, [](const CoverageCandidate* candidate) {
-        return std::tuple{candidate->band, candidate->distance, std::string_view(candidate->id)};
+    const bool raster = request.rasterDisplayScale > 0;
+    std::ranges::sort(ordered, {}, [&](const CoverageCandidate* candidate) {
+        const auto scale = candidate->compilationScale;
+        const bool fill = raster && !readableRaster(scale, request.rasterDisplayScale);
+        unsigned rank = candidate->band;
+        if (raster) rank = fill ? std::numeric_limits<unsigned>::max() - scale : scale;
+        return std::tuple{fill, rank, candidate->distance, std::string_view(candidate->id)};
     });
 
     CoverageSelection result;
@@ -359,23 +373,17 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         if (exact) exact->subtract(exactFootprints.at(&candidate).get());
         else gaps.subtract(candidate.footprints);
     };
-    // Every preferred chart, whatever finer coverage exists: finer preferred
-    // charts paint over coarser ones within their exact coverage.
+    // Keep every preferred vector band. For raster charts start with the
+    // finest readable sheet and add others only for remaining coverage,
+    // so a harbour plan need not load the entire ocean chart stack.
     for (const auto* candidate : ordered) {
         checkStop(stop);
-        if (candidate->usable && !isCommunityChart(candidate->id) && candidate->band <= result.targetBand) {
+        const bool preferred = !raster && candidate->band <= result.targetBand;
+        if (!preferred && !hasGaps()) break;
+        if (!candidate->usable || isCommunityChart(candidate->id)) continue;
+        if (preferred || fillsGap(*candidate)) {
             result.charts.push_back(candidate->id);
             if (hasGaps()) claim(*candidate);
-        }
-    }
-    // Finer charts where they supply the only usable coverage, nearest the
-    // target band first.
-    for (const auto* candidate : ordered) {
-        checkStop(stop);
-        if (!hasGaps()) break;
-        if (candidate->usable && !isCommunityChart(candidate->id) && candidate->band > result.targetBand && fillsGap(*candidate)) {
-            result.charts.push_back(candidate->id);
-            claim(*candidate);
         }
     }
     // Symbol reach may overlap a gap but never supplies surface coverage.
@@ -407,7 +415,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         }
     }
     if (result.charts.size() > request.maxCharts) {
-        // Charts are in band order, so the finest are dropped first.
+        // Keep the highest-priority coverage in selection order.
         result.charts.resize(request.maxCharts);
         result.truncated = true;
     }

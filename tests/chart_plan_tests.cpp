@@ -712,9 +712,12 @@ void testRasterPanCoverage() {
     ChartActivation activation;
     activation.addResident(old);
     activation.addResident(coast);
-    auto close = wanted(1, 5, NoaaArea{-46.5, -24.5, -46, -24}, {old.id(), coast.id()});
+    old.compilationScale = 15'000;
+    coast.compilationScale = 300'000;
+    auto close = wanted(1, 3, NoaaArea{-46.5, -24.5, -46, -24}, {old.id(), coast.id()});
     close.meshViewport = metres({-46.6, -24.6, -45.9, -23.9});
     close.rasterViewport = tileBounds;
+    close.camera = View{tileBounds.center(), 15};
     activation.setDesired(close);
     activation.update();
     const std::vector<ActiveChart> initial{{&coast, ChartRole::preferred}, {&old, ChartRole::preferred}};

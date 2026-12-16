@@ -122,22 +122,17 @@ StartupPlan resolveStartup(const Options& options) {
         startupSources.enableNoaa = false;
         startupSources.providers.clear();
     }
-    const bool brazilEnabled = std::ranges::find(startupSources.providers, chart::ChartProvider::brasil) !=
-        startupSources.providers.end();
-    if (brazilEnabled) {
-        try {
-            const auto imported = chart::openInstalledBrazilRasterCatalogue(startupSources.cacheDirectory);
-            if (!imported->empty()) startupSources.providerCatalogue = imported;
-        } catch (const std::exception& error) {
-            std::clog << "Brazil raster inventory: " << error.what() << '\n';
-        }
-    }
+    // A partial installed inventory must not replace the other sheets in
+    // the archive or prevent the loader from opening a second provider.
     std::error_code catalogError;
     const bool cachedCatalog = startupSources.providerCatalogue ||
-        (brazilEnabled && chart::hasCachedBrazilRasterSnapshot(startupSources.cacheDirectory)) ||
         (options.sources.enableNoaa && std::filesystem::is_regular_file(
         options.sources.cacheDirectory / "noaa" / "catalog-v1.txt", catalogError)) ||
         std::ranges::any_of(options.sources.providers, [&](const auto provider) {
+            if (provider == chart::ChartProvider::brasil) {
+                return chart::hasCachedBrazilRasterSnapshot(startupSources.cacheDirectory) ||
+                    std::filesystem::is_directory(startupSources.cacheDirectory / "providers/brasil/packages", catalogError);
+            }
             return std::filesystem::is_regular_file(chart::providerCataloguePath(options.sources.cacheDirectory, provider),
                                                     catalogError);
         }) || (startupSources.offline && (hasInstalledRegionalCharts(startupSources) ||
@@ -205,7 +200,8 @@ void selectStartupCharts(StartupPlan& plan, const Options& options, View camera,
             // adjacent scale-band sheets reaching the actual screen edges.
             const bool community = std::ranges::find(visibleProviders, chart::ChartProvider::openseamap) !=
                                    visibleProviders.end();
-            startupSources.area = localTerrain || community ? startupView->area : *plan.requestedView;
+            const bool raster = std::ranges::any_of(visibleProviders, chart::isRasterProvider);
+            startupSources.area = localTerrain || community || raster ? startupView->area : *plan.requestedView;
         } else if (startupSources.enableNoaa && (!plan.requestedView || options.portrayal == Portrayal::noaa ||
                                                  (plan.batchMode && !plan.optionalNauticalCoverage))) {
             auto cell = defaultCell(startupSources, plan.resume);

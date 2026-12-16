@@ -1,6 +1,6 @@
 # Issue 124 · navigation, inventory and terrain
 
-Debian 13 amd64, GCC 14, Release, SQLite 3.46.1. Baseline c4ed98b9c14994f1eef5b611d7adb1e0275965bb. Navigation 3676ecf, terrain 7dc309d, inventory 6014cf1. No schema or index changes. These are host measurements. Background build activity affects elapsed times, especially tails. No device or SD-card claims.
+Debian 13 amd64, GCC 14, Release, SQLite 3.46.1. Baseline c4ed98b9c14994f1eef5b611d7adb1e0275965bb. Navigation 0e7a7b7fc1a130085ba6a7378966e6425d27cd1f, terrain bded46ba05406f862fcddbf90a4a85b8ee141ae0, inventory 70e550aa1687070fb9a6eafc26ca73a138c50a78. No schema or index changes. These are host measurements. Background build activity affects elapsed times, especially tails. No device or SD-card claims.
 
 ## Navigation with attached inventory
 

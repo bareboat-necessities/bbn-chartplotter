@@ -181,9 +181,7 @@ fs::path ensureSnapshot(const fs::path& cacheDirectory, std::stop_token stop,
     try {
         const auto path = downloadChartPackage(brazilRasterSnapshotUrl, destination, snapshotBytes,
             [&](const fs::path& downloaded) {
-                if (!matchesSnapshot(downloaded, stop)) {
-                    throw std::runtime_error("Brazil raster archive does not match the pinned SHA-256");
-                }
+                verifyBrazilRasterSnapshot(downloaded, stop);
             }, stop, {}, 300, resources);
         // Promotion only renames the verified file in this locked cache directory.
         rememberSnapshot(snapshotIdentity(path));
@@ -511,6 +509,12 @@ fs::path brazilRasterSnapshotPath(const fs::path& cacheDirectory) {
 
 bool hasCachedBrazilRasterSnapshot(const fs::path& cacheDirectory) {
     return snapshotIdentity(brazilRasterSnapshotPath(cacheDirectory)).has_value();
+}
+
+void verifyBrazilRasterSnapshot(const fs::path& archive, std::stop_token stop) {
+    if (!matchesSnapshot(archive, stop)) {
+        throw std::runtime_error("Brazil raster archive does not match the pinned SHA-256");
+    }
 }
 
 fs::path downloadBrazilRasterSnapshot(const fs::path& cacheDirectory, std::stop_token stop,

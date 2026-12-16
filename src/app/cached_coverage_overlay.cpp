@@ -4,7 +4,6 @@
 
 #include "app/cached_coverage_overlay.hpp"
 #include "downloader/chart_provider.hpp"
-#include "raster/brazil_chart_inputs.hpp"
 #include "render/renderer.hpp"
 
 #include <SDL.h>
@@ -44,7 +43,6 @@ std::vector<fs::file_time_type> cacheStamp(const fs::path& cache) {
     note(cache / "chart-inventory.sqlite-wal");
     note(cache / "noaa");
     note(cache / "noaa" / "catalog-v1.txt");
-    note(brazilRasterSnapshotPath(cache));
     for (const auto provider : activeChartProviders) {
         if (provider == ChartProvider::noaa) continue;
         note(providerCataloguePath(cache, provider));

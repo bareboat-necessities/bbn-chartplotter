@@ -3,6 +3,7 @@
 import argparse
 import random
 import sqlite3
+from pathlib import Path
 from statistics import median
 from time import perf_counter
 
@@ -77,7 +78,7 @@ if __name__ == '__main__':
             if not dense:
                 trial(db, 'spread', 0, 0, 360)
     for spec in args.chart:
-        path, x, y = spec.split(',')
-        db = sqlite3.connect('file:'+path+'?mode=ro', uri=True)
+        path, x, y = spec.rsplit(',', 2)
+        db = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
         for width in (.004, .02, .05, .2, 1, 5, 30, 90, 180):
             trial(db, path, float(x), float(y), width)

@@ -27,6 +27,7 @@ struct BrazilRasterSheetInputs {
 // Retain a private copy of the historical snapshot after verifying its pinned digest.
 [[nodiscard]] std::filesystem::path brazilRasterSnapshotPath(const std::filesystem::path& cacheDirectory);
 [[nodiscard]] bool hasCachedBrazilRasterSnapshot(const std::filesystem::path& cacheDirectory);
+void verifyBrazilRasterSnapshot(const std::filesystem::path& archive, std::stop_token stop = {});
 [[nodiscard]] std::filesystem::path downloadBrazilRasterSnapshot(const std::filesystem::path& cacheDirectory,
     std::stop_token stop = {}, const ResourceManager* resources = nullptr);
 

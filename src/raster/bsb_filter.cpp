@@ -3,7 +3,6 @@
 */
 
 #include "raster/bsb_filter.hpp"
-#include "third_party/xbrz/xbrz.h"
 
 #include <gdal_priv.h>
 
@@ -11,7 +10,6 @@
 #include <array>
 #include <cmath>
 #include <stdexcept>
-#include <utility>
 
 namespace chart::bsb {
 namespace {
@@ -303,6 +301,22 @@ double originalWeight(const Patch& patch, Point center, Pixel& original) {
     return 0.75 * (1 - ramp(0.16, 0.32, r));
 }
 
+// At overzoom most texels fall entirely within a flat fill. All four
+// corners and the anchored source center must agree. Skewed footprints,
+// coverage boundaries and larger spans still use the full area integral.
+bool solid(const Patch& patch, const Footprint& cell, Pixel& color) {
+    if (cell.nw.y != cell.ne.y || cell.sw.y != cell.se.y ||
+        cell.nw.x != cell.sw.x || cell.ne.x != cell.se.x) return false;
+    const int x = int(std::floor(3 * cell.nw.x)), y = int(std::floor(3 * cell.nw.y));
+    const int u = int(std::floor(3 * cell.se.x)), v = int(std::floor(3 * cell.se.y));
+    if (x < patch.x || y < patch.y || u >= patch.x + patch.width || v >= patch.y + patch.height ||
+        u < x || v < y || u > x + 1 || v > y + 1) return false;
+    color = patch.at(x, y);
+    if (color[3] != 255 || color != patch.at(u, v) || color != patch.at(x, v) || color != patch.at(u, y)) return false;
+    const auto p = cell.interpolate(0.5, 0.5);
+    return color == patch.at(int(p.x) * 3 + 1, int(p.y) * 3 + 1);
+}
+
 bool canChange(const Pixel* center, int pitch) {
     unsigned mask = 0;
     for (int y = -1; y <= 1; ++y) {
@@ -364,11 +378,18 @@ void smoothBlock(Source source, int x, int y, Pixel* block, int pitch) {
         if (tip) {
             propose(1, 1, inside(1, -1) && inside(-1, 1) ? 14 : 7);
         } else if (flat && steep) {
-            propose(1, 1, 12);
+            // Two straight edges meeting at a square corner (e.g. a
+            // capital L) have no evidence of a continuing slope.
+            const bool square = inside(-1, -1) && inside(-2, 0) && inside(0, -2) &&
+                !inside(-2, 1) && !inside(1, -2);
+            propose(1, 1, square ? 3 : 12);
+        } else if ((flat && !inside(1, -1)) || (steep && !inside(-1, 1))) {
+            // The stroke ends here. Keep the corners of its cap.
+            propose(1, 1, 5);
         } else {
             propose(1, 1, 16);
-            propose(0, 1, flat ? (longRun ? 13 : 10) : 2);
-            propose(1, 0, steep ? (longRun ? 13 : 10) : 2);
+            propose(0, 1, flat ? (longRun ? 14 : 11) : 2);
+            propose(1, 0, steep ? (longRun ? 14 : 11) : 2);
             if (flat) propose(-1, 1, longRun ? 7 : 3);
             if (steep) propose(1, -1, longRun ? 7 : 3);
         }
@@ -386,107 +407,60 @@ void smoothBlock(Source source, int x, int y, Pixel* block, int pitch) {
     }
 }
 
-// Soften only stair steps in the reconstructed grid. Keep straight
-// interiors, source centers, cutouts and the tested binary mask intact.
-// One saved row prevents feedback from already filtered neighbors.
+// A 5x5 tent softens the remaining stair steps on the 3x grid. Restore
+// contrast around the local midpoint without inventing channel extrema.
+// Read the saved rows so the result does not depend on traversal direction.
 bool softenSteps(std::span<Pixel> pixels, int pitch, int height, std::stop_token stop) {
-    std::vector<Pixel> previous(pixels.begin(), pixels.begin() + pitch);
-    for (int y = 1; y < height - 1; ++y) {
+    if (height < 5 || pitch < 5) return true;
+    std::vector<Pixel> rows(5 * pitch);
+    std::copy_n(pixels.data(), 4 * pitch, rows.data());
+    constexpr std::array weights{1, 2, 3, 2, 1};
+    for (int y = 2; y + 2 < height; ++y) {
         if (stop.stop_requested()) return false;
-        auto* row = pixels.data() + y * pitch;
-        Pixel left = *row;
-        for (int x = 1; x + 1 < pitch; ++x) {
-            auto& p = row[x];
-            const auto center = p;
-            const auto above = std::exchange(previous[x], center);
-            const auto west = std::exchange(left, center);
+        std::copy_n(&pixels[(y + 2) * pitch], pitch, &rows[((y + 2) % 5) * pitch]);
+        std::array<const Pixel*, 5> taps{};
+        for (int j = 0; j < 5; ++j) taps[j] = &rows[((y + j - 2) % 5) * pitch];
+        for (int x = 2; x + 2 < pitch; ++x) {
             if (x % 3 == 1 && y % 3 == 1) continue;
-            const auto east = row[x + 1];
-            if (west == center && east == center) continue;
-            const auto below = row[x + pitch];
-            if (above == center && below == center) continue;
-            if ((center[3] & west[3] & east[3] & above[3] & below[3]) != 255) continue;
+            const auto center = taps[2][x];
+            // A long straight edge has no stair step. Filtering only its
+            // sides would vary stroke weight between anchored centers.
+            const bool horizontal = taps[2][x - 1] == center && taps[2][x + 1] == center;
+            const bool vertical = taps[1][x] == center && taps[3][x] == center;
+            if ((horizontal && vertical) ||
+                (horizontal && taps[2][x - 2] == center && taps[2][x + 2] == center) ||
+                (vertical && taps[0][x] == center && taps[4][x] == center)) continue;
+            Pixel lo = center, hi = center;
+            std::array<int, 3> sum{};
+            for (int j = 0; j < 5; ++j) {
+                for (int i = 0; i < 5; ++i) {
+                    const auto p = taps[j][x + i - 2];
+                    const int weight = weights[i] * weights[j];
+                    for (int c = 0; c < 3; ++c) {
+                        lo[c] = std::min(lo[c], p[c]);
+                        hi[c] = std::max(hi[c], p[c]);
+                        sum[c] += weight * p[c];
+                    }
+                    lo[3] &= p[3];
+                }
+            }
+            if (lo[3] != 255) continue;
             Pixel q = center;
             for (int c = 0; c < 3; ++c) {
-                q[c] = (8 * center[c] + above[c] + below[c] + west[c] + east[c] + 6) / 12;
+                // Twice the tent average minus the midpoint, rounded once.
+                const auto value = (4 * sum[c] - 81 * (lo[c] + hi[c]) + 81) / 162;
+                q[c] = std::clamp(value, int(lo[c]), int(hi[c]));
             }
-            if (dark(q) == dark(center)) p = q;
+            if (dark(q) == dark(center)) pixels[y * pitch + x] = q;
         }
     }
     return true;
 }
 
-// xBRZ accepts packed ARGB. Use its unbuffered path to avoid the 64 MiB
-// process-wide color table. Only this strip and its apron are expanded.
-struct XbrzPatch {
-    std::vector<std::uint32_t> pixels;
-    bool opaque{true};
-
-    bool prepare(const Patch& source, ResourceReservation& work, std::stop_token stop) {
-        const auto count = source.indices.size();
-        if (count * 9 > (1U << 20) || !work.tryGrow(count * 10 * sizeof(std::uint32_t))) {
-            throw ResourcePressure("BSB xBRZ patch exceeds available memory");
-        }
-        std::vector<std::uint32_t> input(count);
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto p = source.palette[source.indices[i]];
-            opaque &= p[3] == 255;
-            input[i] = (std::uint32_t(p[3]) << 24) | (p[0] << 16) | (p[1] << 8) | p[2];
-        }
-        pixels.resize(count * 9);
-        // Tuned study values for luminance, color tolerance, center bias,
-        // dominant direction and steepness. Slices share one source grid.
-        constexpr xbrz::ScalerCfg settings{1, 60, 6, 2.5, 4};
-        constexpr int slice = 16;
-        for (int y = 0; y < source.height; y += slice) {
-            if (stop.stop_requested()) return false;
-            xbrz::scale(3, input.data(), pixels.data(), source.width, source.height,
-                        xbrz::ColorFormat::ARGB_UNBUFFERED, settings, y, std::min(y + slice, source.height));
-        }
-        return true;
-    }
-
-    // The study samples the 3x grid bilinearly at projected texel centers.
-    // Leave transparent edges to the original area and coverage integrator.
-    bool sample(const Patch& source, const Footprint& cell, double mass, Sum& sum) const {
-        // At fractional zoom a transparent sliver can fall outside all
-        // four bilinear taps. Check the actual extent before using them.
-        const auto [left, right] = std::minmax({cell.nw.x, cell.ne.x, cell.se.x, cell.sw.x});
-        const auto [top, bottom] = std::minmax({cell.nw.y, cell.ne.y, cell.se.y, cell.sw.y});
-        if (left < source.x || right > source.x + source.width ||
-            top < source.y || bottom > source.y + source.height) return false;
-        if (!opaque) {
-            for (int j = int(top); j < bottom; ++j) {
-                for (int i = int(left); i < right; ++i) {
-                    if (source.at(i, j)[3] != 255) return false;
-                }
-            }
-        }
-        const auto center = cell.interpolate(0.5, 0.5);
-        const double u = (center.x - source.x) * 3 - 0.5;
-        const double v = (center.y - source.y) * 3 - 0.5;
-        const int x = int(std::floor(u)), y = int(std::floor(v));
-        const int pitch = 3 * source.width;
-        if (x < 0 || y < 0 || x + 1 >= pitch || y + 1 >= 3 * source.height) return false;
-        const auto* p = pixels.data() + y * pitch + x;
-        if (((p[0] & p[1] & p[pitch] & p[pitch + 1]) >> 24) != 255) return false;
-        const auto add = [&](std::uint32_t color, double weight) {
-            sum.add({std::uint8_t(color >> 16), std::uint8_t(color >> 8), std::uint8_t(color), 255},
-                    mass * weight);
-        };
-        const double dx = u - x, dy = v - y;
-        add(p[0], (1 - dx) * (1 - dy));
-        add(p[1], dx * (1 - dy));
-        add(p[pitch], (1 - dx) * dy);
-        add(p[pitch + 1], dx * dy);
-        return true;
-    }
-};
-
 bool enlarge(Patch& patch, ResourceReservation& work, std::stop_token stop) {
     const auto count = 9 * patch.indices.size();
     const int pitch = patch.width * 3;
-    if (count > (1U << 20) || !work.tryGrow((count + pitch) * sizeof(Pixel))) {
+    if (count > (1U << 20) || !work.tryGrow((count + 5 * pitch) * sizeof(Pixel))) {
         throw ResourcePressure("BSB enlargement exceeds available memory");
     }
     patch.enlarged.resize(count);
@@ -565,8 +539,7 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
     // Compute the contrast guide only on reduction. Its extra row and
     // column at each edge make it independent of strip and tile boundaries.
     const auto cellScale = [&](int x, int y) { return std::sqrt(footprint(x, y).area()); };
-    const bool useXbrz = scaling == RasterScaling::xbrz;
-    const bool weightDetail = scaling == RasterScaling::detail || useXbrz;
+    const bool weightDetail = scaling == RasterScaling::detail;
     bool magnify = false, detail = false;
     for (int y = int(first); y < int(first + rows); ++y) {
         for (int x = 0; x < int(output.width); ++x) {
@@ -581,14 +554,7 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
     // One skewed strip may cross a scale threshold. A neighboring
     // magnified footprint must not change the samples for a reduced one.
     auto expanded = source;
-    XbrzPatch xbrzPatch;
-    if (magnify) {
-        if (useXbrz) {
-            if (!xbrzPatch.prepare(source, work, stop)) return false;
-        } else if (!enlarge(expanded, work, stop)) {
-            return false;
-        }
-    }
+    if (magnify && !enlarge(expanded, work, stop)) return false;
 
     const auto render = [&](int y, bool guideOnly) {
         std::ranges::fill(sums, Sum{});
@@ -603,17 +569,12 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
             }
             auto& sum = sums[x + 1];
             if (magnify && !guideOnly && !part && area < 0.8 * 0.8) {
-                const auto blend = 1 - ramp(0.50, 0.80, std::sqrt(area));
-                if (useXbrz) {
-                    const auto ratio = xbrzPatch.sample(source, cell, area * blend, sum) ? blend : 0.0;
-                    if (ratio < 1) {
-                        integrate(source, cell, nullptr, [&](int u, int v, double weight) {
-                            sum.add(source.at(u, v), weight * (1 - ratio));
-                        });
-                    }
+                Pixel original{};
+                if (area <= 0.25 && solid(expanded, cell, original)) {
+                    sum.add(original, area);
                     return;
                 }
-                Pixel original{};
+                const auto blend = 1 - ramp(0.50, 0.80, std::sqrt(area));
                 const auto keep = blend * originalWeight(expanded, cell.interpolate(0.5, 0.5), original);
                 if (keep > 0) sum.add(original, keep * area);
                 if (keep == 1) return;

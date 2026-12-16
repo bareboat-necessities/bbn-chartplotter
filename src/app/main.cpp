@@ -155,6 +155,8 @@ Headless chart and cache commands
                                   Downloads only. Radius must be 0 < NM <= 500.
                                   Add --no-relief to download charts only.
   --prepare-only                  Prepare the selected charts without a window.
+                                  For KAP use --view and --size to cache the
+                                  original and filtered tiles at that scale.
   --prepare-cached                Build or verify cached ENC and basemap meshes.
                                   Use the same portrayal options as the viewer.
   --prepare-catalogue             Compile IHO rules and build palette atlases.
@@ -162,6 +164,7 @@ Headless chart and cache commands
   --download-brazil-raster-snapshot
                                   Install the OpenCPN Brazil BSB/KAP snapshot.
   --import-brazil-raster DIR      Install local Brazil BSB/KAP charts.
+                                  Add --view and --size to prepare that view.
 
 Basemap
   --install-basemap LEVEL         Download and prepare OSM levels through LEVEL.
@@ -214,8 +217,8 @@ Terrain settings
   --relief-labels on|off         Toggle geographic labels over terrain.
 
 Portrayal and inspection
-  --raster-scaling MODE           BSB/KAP xbrz (default), original, smooth or detail.
-                                  xbrz may change small marks. Press O to compare
+  --raster-scaling MODE           BSB/KAP detail (default), smooth or original.
+                                  Filtering may change marks. Press O to compare
                                   or use original to disable filtering.
   --portrayal MODE                Use native (IHO rules) or noaa (NOAA imagery).
                                   Default is native vectors with basic fallback.
@@ -534,8 +537,7 @@ Options parse(int argc, char** argv) {
             if (value == "original") scaling = chart::RasterScaling::original;
             else if (value == "smooth") scaling = chart::RasterScaling::smooth;
             else if (value == "detail") scaling = chart::RasterScaling::detail;
-            else if (value == "xbrz") scaling = chart::RasterScaling::xbrz;
-            else throw std::invalid_argument("--raster-scaling requires original, smooth, detail or xbrz");
+            else throw std::invalid_argument("--raster-scaling requires original, smooth or detail");
         } else if (argument == "--portrayal") {
             const auto value = next();
             if (value == "noaa") {
@@ -848,7 +850,7 @@ Options parse(int argc, char** argv) {
         throw std::invalid_argument("--download-brazil-raster-snapshot requires online access and its own command");
     }
     if ((options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty()) &&
-        (hasSources(options.sources) || options.view || options.prepareCatalogue || options.prepareOnly ||
+        (hasSources(options.sources) || options.prepareCatalogue || options.prepareOnly ||
          options.pruneCache || options.listChartProviders || options.sources.refresh ||
          options.overlayDemo || options.frames || !options.snapshot.empty())) {
         throw std::invalid_argument("Brazil raster installation is a separate headless command");
@@ -929,6 +931,33 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     // The relief pass uses chart bounds for the initial view. Only 2D cache
     // preparation needs to confirm every prepared portrayal frame here.
     sources.meshRequest.verifyFrames = !steep;
+    const auto& requestedView = options.view ? options.view : options.sources.area;
+    const Point size{static_cast<double>(options.width), static_cast<double>(options.height)};
+    const auto fittedView = [&](chart::Bounds initial) {
+        Navigation camera;
+        camera.setReliefStyle(options.reliefStyle);
+        camera.setReliefEnabled(options.reliefEnabled);
+        camera.fit(initial, size, options.view ? 1.0 : 0.88,
+                   options.rotation.value_or(0), options.tilt.value_or(0));
+        return camera.view();
+    };
+    if (!options.prepareRelief && std::ranges::any_of(sources.providers, chart::isRasterProvider)) {
+        sources.meshRequest.rasterPass = chart::RasterPass::prepare;
+        if (requestedView) {
+            // As in selectStartupCharts, fit first with the viewer's actual
+            // relief style, then remove the terrain margin from the chart plane.
+            auto plane = fittedView(initialBounds(requestedView));
+            plane.relief.mode = chart::ReliefPresentation::standard;
+            const auto viewport = chart::noaaViewport(plane, size);
+            sources.meshRequest.viewport = viewport.meshViewport;
+            // Prepare the same automatic sheets as the viewer at this size.
+            // Preserve a separate explicit --area as the source restriction.
+            if (std::ranges::any_of(chart::chartProvidersForView(sources.providers, viewport), chart::isRasterProvider)) {
+                sources.areaView = viewport;
+                if (!hasSources(sources)) sources.area = viewport.area;
+            }
+        }
+    }
     sources.optionalAreaCoverage = options.prepareRelief && sources.offline && (options.view || sources.area)
         && sources.noaaCells.empty() && sources.remoteCells.empty() && sources.localInputs.empty();
     if (!hasSources(sources)) {
@@ -945,15 +974,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     }
     stats.print();
     if (options.portrayal == Portrayal::noaa || steep) {
-        Navigation navigation;
-        navigation.setReliefStyle(options.reliefStyle);
-        navigation.setReliefEnabled(options.reliefEnabled);
-        const Point size{static_cast<double>(options.width), static_cast<double>(options.height)};
-        const auto& requestedView = options.view ? options.view : options.sources.area;
-        const auto initial = requestedView ? initialBounds(requestedView) : chart::combinedBounds(bounds);
-        navigation.fit(initial, size, options.view ? 1.0 : 0.88,
-                       options.rotation.value_or(0), options.tilt.value_or(0));
-        const auto view = navigation.view();
+        const auto view = fittedView(requestedView ? initialBounds(requestedView) : chart::combinedBounds(bounds));
         if (steep) {
             const auto started = std::chrono::steady_clock::now();
             const bool worldwide = std::ranges::any_of(options.reliefProviders, [](bool enabled) { return enabled; });
@@ -1485,7 +1506,27 @@ int main(int argc, char** argv) {
                                                  options.sources.resources.get());
             std::cout << "Brazil raster sheets | installed " << installed.imported
                       << " | retained " << installed.retained << " | rejected " << installed.rejected << '\n';
-            return installed.imported || installed.retained ? 0 : 1;
+            if (!installed.imported && !installed.retained) return 1;
+            if (!options.view) return 0;
+            // Prepare only the requested camera from the installed sheets.
+            // An import must never start another provider or transfer.
+            options.prepareOnly = true;
+            options.sources.offline = true;
+            options.sources.enableNoaa = false;
+            options.sources.automaticRegionalProviders = false;
+            options.sources.providers = {chart::ChartProvider::brasil};
+            options.sources.providerCatalogue = chart::openInstalledBrazilRasterCatalogue(options.sources.cacheDirectory);
+            const auto& area = *options.view;
+            chart::Bounds view{area.west, area.south, area.east, area.north};
+            if (view.east < view.west) view.east += 360;
+            for (const auto& [id, cell] : *options.sources.providerCatalogue) {
+                if (std::ranges::any_of(cell.coverage, [&](auto footprint) {
+                    return chart::providerCoverageIntersects(footprint, view);
+                })) options.sources.remoteCells.push_back(id);
+            }
+            if (options.sources.remoteCells.empty()) {
+                throw std::runtime_error("No installed Brazil raster sheets overlap the requested view");
+            }
         }
         options.rendering.resources = options.sources.resources;
         if (options.overlayDemo) {
