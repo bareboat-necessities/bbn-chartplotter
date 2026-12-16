@@ -58,7 +58,7 @@ inline constexpr std::size_t framesInFlight = 2;
 inline constexpr VkDeviceSize mebibyte = 1024U * 1024;
 inline constexpr VkDeviceSize pageBytes = 2 * mebibyte;
 inline constexpr VkDeviceSize basemapBufferBytes = 512 * 1024;
-inline constexpr VkDeviceSize inactiveRasterTileBytes = 16 * mebibyte;
+inline constexpr VkDeviceSize inactiveRasterTileBytes = 32 * mebibyte;
 inline constexpr double reliefBuoyGroundLimit = 4.0;
 inline constexpr std::size_t maxOptionalAnnotations = 65'536;
 inline constexpr std::size_t noAnnotation = std::numeric_limits<std::size_t>::max();
@@ -250,6 +250,7 @@ struct Texture {
     std::weak_ptr<const OverlayImage> overlaySource;
     // A cached raster is owned by its tile or by a legacy single-image chart.
     std::optional<std::weak_ptr<const void>> rasterSource;
+    bool rasterOpaque{};
     Bounds bounds;
     Buffer staging;
     SymbolAtlas::WaterPattern waterPattern{};

@@ -44,6 +44,9 @@ struct ResidencyView {
 
 NoaaMotion updateMotion(NoaaMotion motion, const std::optional<NoaaViewport>& previousView,
                         const NoaaViewport& viewport);
+// Project one wheel step or the next exposed strips into the raster grid.
+std::vector<ChartPageRequest> rasterReadAhead(const NoaaViewport& viewport,
+                                              const std::optional<NoaaViewport>& previous);
 bool installedOnly(const ChartSources& sources, const std::string& id);
 bool snapshotOnly(const ChartSources& sources, const std::string& id);
 bool unknownRegionalCell(const ChartSources& sources, const std::string& id);

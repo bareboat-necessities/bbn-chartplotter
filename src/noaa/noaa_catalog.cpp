@@ -678,7 +678,10 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
             prepared ? prepared->cell.compilationScale : cell.compilationScale);
     }
     CoverageRequest request{bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)};
-    if (rasterOnly && viewport.view) request.rasterDisplayScale = displayedScale(*viewport.view);
+    if (rasterOnly && viewport.view) {
+        request.rasterDisplayScale = viewport.rasterSelectionScale > 0
+            ? viewport.rasterSelectionScale : displayedScale(*viewport.view);
+    }
     return selectCoverage(request, ordered, stop);
 }
 

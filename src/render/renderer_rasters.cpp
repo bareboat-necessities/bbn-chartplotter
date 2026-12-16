@@ -15,6 +15,37 @@ std::optional<Bounds> rasterOverlap(Bounds first, Bounds second) {
     return {};
 }
 
+// A lower tile may span multiple ready upper tiles. Subtract only fully
+// opaque interiors, with a small fixed fragmentation limit. In a complex
+// quilt, fall back to painting the underlay.
+bool coveredByQuilt(Bounds tile, std::span<const ChartRasterDraw> upper) {
+    if (upper.empty() || upper.size() > 256) return false;
+    std::array<Bounds, 32> gaps;
+    gaps[0] = tile;
+    std::size_t count = 1;
+    for (const auto& draw : upper) {
+        if (!draw.texture->rasterOpaque) continue;
+        const auto overlap = rasterOverlap(tile, draw.bounds());
+        if (!overlap) continue;
+        for (auto i = count; i-- > 0;) {
+            const auto gap = gaps[i];
+            const auto& cut = *overlap;
+            if (cut.east <= gap.west || cut.west >= gap.east ||
+                cut.north <= gap.south || cut.south >= gap.north) continue;
+            if (count + 3 > gaps.size()) return false;
+            gaps[i] = gaps[--count];
+            if (gap.west < cut.west) gaps[count++] = {gap.west, gap.south, cut.west, gap.north};
+            if (gap.east > cut.east) gaps[count++] = {cut.east, gap.south, gap.east, gap.north};
+            const auto west = std::max(cut.west, gap.west);
+            const auto east = std::min(cut.east, gap.east);
+            if (gap.south < cut.south) gaps[count++] = {west, gap.south, east, cut.south};
+            if (gap.north > cut.north) gaps[count++] = {west, cut.north, east, gap.north};
+        }
+        if (!count) return true;
+    }
+    return false;
+}
+
 } // namespace
 
 void Renderer::Impl::uploadRaster(VkCommandBuffer commands) {
@@ -137,7 +168,11 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
     std::ranges::sort(selection.inactive, std::greater{}, [&](const RasterTextureKey& key) {
         return chartRasterTextures_.at(key)->lastUse;
     });
-    const auto budget = showRasters ? inactiveRasterTileBytes : 0;
+    auto budget = showRasters ? inactiveRasterTileBytes : 0;
+    if (budget && options_.resources) {
+        const auto status = options_.resources->snapshot();
+        budget = status.pressured() ? 0 : std::min<VkDeviceSize>(budget, status.budget.gpuBytes / 8);
+    }
     while (inactiveBytes > budget) {
         const auto item = chartRasterTextures_.find(selection.inactive.back());
         inactiveBytes -= bytes(*item->second);
@@ -177,8 +212,17 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
             try {
                 auto texture = createTexture({raster.width, raster.height}, raster.rgba, nullptr, Priority::visibleChart);
                 texture->bounds = raster.bounds;
-                if (draw.tile) texture->rasterSource.emplace(draw.tile);
-                else if (const auto owner = chartOwners_.find(draw.chart); owner != chartOwners_.end()) {
+                if (draw.tile) {
+                    texture->rasterSource.emplace(draw.tile);
+                    // Count guards too. Even a transparent neighbour can
+                    // affect sampling along an otherwise opaque edge.
+                    texture->rasterOpaque = true;
+                    for (std::size_t i = 3; i < raster.rgba.size(); i += 4) {
+                        if (raster.rgba[i] == 255) continue;
+                        texture->rasterOpaque = false;
+                        break;
+                    }
+                } else if (const auto owner = chartOwners_.find(draw.chart); owner != chartOwners_.end()) {
                     texture->rasterSource.emplace(owner->second);
                 }
                 return chartRasterTextures_.emplace(key, std::move(texture)).first->second.get();
@@ -220,6 +264,16 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
         return true;
     };
     for (auto& sheet : selection.sheets | std::views::reverse) {
+        // Higher-priority sheets have already secured their textures.
+        // Cull the matching original and filtered interiors together.
+        if (!chartRasterDraws_.empty()) {
+            const auto hidden = [&](const ChartRasterDraw& draw) {
+                return draw.tile && coveredByQuilt(draw.bounds(), chartRasterDraws_);
+            };
+            std::erase_if(sheet.requested, hidden);
+            std::erase_if(sheet.filtered, hidden);
+            if (sheet.requested.empty()) continue;
+        }
         if (refine(sheet)) {
             for (auto& draw : sheet.filtered | std::views::reverse) chartRasterDraws_.push_back(std::move(draw));
             continue;

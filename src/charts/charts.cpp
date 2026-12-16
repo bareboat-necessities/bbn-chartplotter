@@ -2441,6 +2441,27 @@ void ChartLoader::prefetchRemote(const ChartSources& sources, const std::vector<
         });
 }
 
+void ChartLoader::warmRasterTiles(std::span<const std::string> cells, ChartMeshRequest request,
+                                  std::stop_token stop) {
+    if (!impl_->compiler || !request.viewport || !request.viewport->rasterRequired) return;
+    const auto& compiler = *impl_->compiler;
+    request.rasterPass = RasterPass::readAhead;
+    request.metadataOnly = false;
+    // Reuse this compiler's cache and immutable installed generations. Yield
+    // the pool between sheets so visible work can run even with one worker.
+    for (const auto& id : cells) {
+        if (stop.stop_requested() || (compiler.resources() && compiler.resources()->snapshot().pressured())) break;
+        impl_->pool.submit(Priority::nearbyChart, [&] {
+            if (stop.stop_requested()) return;
+            const auto active = compiler.inventory().active("installed", id, false);
+            if (active && active->standard == InventoryStandard::bsbKap && !active->generationManifest.empty()) {
+                loadPublishedRaster(*active, compiler.cacheDirectory(), request, false,
+                                    compiler.portrayalRevision(), compiler.resources(), stop, &compiler.rasterCache());
+            }
+        }).get();
+    }
+}
+
 void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std::string>& cells,
                            const std::function<void(const std::string&)>& onWarmed, std::stop_token stop) {
     if (cells.empty() || stop.stop_requested()) return;

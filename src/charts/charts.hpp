@@ -32,7 +32,7 @@ class ResourceManager;
 
 // The viewer can present originals while missing enhancements are built.
 // Headless preparation waits for space in the bounded disk writer instead.
-enum class RasterPass { display, preview, prepare };
+enum class RasterPass { display, preview, prepare, readAhead };
 
 struct ChartMeshRequest {
     std::optional<ChartPageRequest> viewport;
@@ -176,6 +176,9 @@ public:
                       const std::function<void(Chart)>& onChart, std::stop_token stop);
     void prefetchLocal(const ChartSources& sources, const std::vector<const ChartInventoryCell*>& cells,
                        const std::function<void(Chart)>& onChart, std::stop_token stop);
+    // Decode installed bitmap tiles into the viewer's own cache. Never
+    // activate a new generation, transfer data or replace a displayed page.
+    void warmRasterTiles(std::span<const std::string> cells, ChartMeshRequest request, std::stop_token stop);
     void warmRemote(const ChartSources& sources, const std::vector<std::string>& cells,
                   const std::function<void(const std::string&)>& onWarmed, std::stop_token stop);
     // Prepare full ENC meshes from installed generations or existing packages.

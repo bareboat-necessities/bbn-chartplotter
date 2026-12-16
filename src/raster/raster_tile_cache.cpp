@@ -41,7 +41,16 @@ using RasterTilePtr = std::shared_ptr<const ChartRasterTile>;
 constexpr std::size_t shardCount = 32;
 constexpr std::size_t shardBytes = 8U << 20;
 constexpr std::size_t shardEntries = 192;
-constexpr std::size_t residentLimit = 32U << 20;
+// Leave room for active pages, other providers and temporary decode buffers.
+// Two adjacent zoom levels of a three-sheet harbour quilt use about 51 MiB.
+std::size_t decodedTileBudget(const ResourceManager* resources) {
+    if (!resources) return 64U << 20;
+    const auto budget = resources->snapshot().budget;
+    const auto resident = budget.cpuBytes - std::min(budget.cpuBytes, budget.temporaryBytes);
+    auto bytes = std::min<std::size_t>(128U << 20, resident / 4);
+    if (budget.sharedBytes) bytes = std::min(bytes, budget.sharedBytes / 12);
+    return bytes;
+}
 constexpr std::size_t residentEntries = 512;
 constexpr std::size_t pendingLimit = 8U << 20;
 constexpr std::size_t pendingEntries = 16;
@@ -256,7 +265,7 @@ struct RasterTileCache::Impl {
 
     explicit Impl(const fs::path& cache, const ResourceManager* manager)
         : directory(cache.empty() ? fs::path{} : cache / rasterTileCacheDirectory),
-          resources(manager ? std::optional(*manager) : std::nullopt), readers(manager) {}
+          resources(manager ? std::optional(*manager) : std::nullopt), readers(manager), residentLimit(decodedTileBudget(manager)) {}
 
     // jthread requests stop and joins while the shared state is still alive.
     ~Impl() = default;
@@ -278,6 +287,7 @@ struct RasterTileCache::Impl {
             resident.erase(old);
         }
         const auto bytes = tile->raster.rgba.size();
+        if (bytes > residentLimit) return;
         while (!resident.empty() && (residentBytes > residentLimit - bytes || resident.size() >= residentEntries)) {
             residentBytes -= resident.back().tile->raster.rgba.size();
             byId.erase(resident.back().id);
@@ -425,6 +435,7 @@ struct RasterTileCache::Impl {
     fs::path directory;
     std::optional<ResourceManager> resources;
     BsbReaderCache readers;
+    const std::size_t residentLimit;
     std::mutex mutex;
     std::condition_variable_any changed;
     std::list<Entry> resident;

@@ -575,7 +575,8 @@ std::optional<BsbWindow> prepareSmallPage(RasterTileCache& cache, const fs::path
 }
 
 std::shared_ptr<const ChartRasterTile> prepareTile(RasterTileCache& cache, const RasterTileKey& key,
-    const TileGrid& grid, std::span<const Panel* const> panels, RasterPass pass, std::stop_token stop) {
+    const TileGrid& grid, std::span<const Panel* const> panels, RasterPass pass, std::stop_token stop,
+    bool* cacheMiss = nullptr) {
     const Bounds tile{grid.edge(key.x), grid.edge(key.y), grid.edge(key.x + 1),
                       key.y + 1 == grid.across ? 0.5 * worldWidth : grid.edge(key.y + 1)};
     const auto size = tileSize(grid, key.y);
@@ -586,6 +587,10 @@ std::shared_ptr<const ChartRasterTile> prepareTile(RasterTileCache& cache, const
     const bool preparing = pass == RasterPass::prepare;
     if (auto ready = cache.lookup(key, tile, padded, size.width(), size.height(), stop, preparing)) return ready;
 
+    if (cacheMiss) {
+        *cacheMiss = true;
+        return {};
+    }
     if (pass == RasterPass::preview && key.scaling != RasterScaling::original) return {};
     checkStop(stop);
     auto image = readRasterWindow(cache, key.generation / "source", padded, size.width(), size.height(), panels, stop, key.scaling);
@@ -682,15 +687,46 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
                                      pageBudget, target);
     if (layout) {
         const auto& grid = layout->grid;
-        page->metresPerPixel = grid.metresPerPixel();
-        chart.meshPage = ChartMeshPage{layout->covered, true};
-        page->tiles.reserve(layout->tiles.size());
-        for (const auto& [x, y] : layout->tiles) {
+        const auto checkWork = [&] {
             checkStop(stop);
-            const RasterTileKey key{generation->bundle(), grid.level, x, y};
-            if (auto tile = prepareTile(*tileCache, key, grid, panels, request.rasterPass, stop)) {
-                page->tiles.push_back(std::move(tile));
+            if (request.rasterPass == RasterPass::readAhead && resources && resources->snapshot().pressured()) {
+                throw ResourcePressure("Raster read-ahead paused");
             }
+        };
+        const auto originals = [&](const RasterLayout& level, bool cachedOnly) {
+            page->tiles.clear();
+            page->tiles.reserve(level.tiles.size());
+            bool miss = false;
+            for (const auto& [x, y] : level.tiles) {
+                checkWork();
+                const RasterTileKey key{generation->bundle(), level.grid.level, x, y};
+                if (auto tile = prepareTile(*tileCache, key, level.grid, panels, request.rasterPass, stop,
+                                            cachedOnly ? &miss : nullptr)) {
+                    page->tiles.push_back(std::move(tile));
+                }
+                if (miss) return false;
+            }
+            page->metresPerPixel = level.grid.metresPerPixel();
+            chart.meshPage = ChartMeshPage{level.covered, true};
+            return true;
+        };
+        // Keep full-resolution hits on the fast path. For a new footprint
+        // prefer an ingested overview, or build just the quarter-size preview.
+        // A preview is always followed by a demand pass at the exact level.
+        constexpr unsigned reductions[] = {levelsPerOctave, 2 * levelsPerOctave};
+        const auto overview = [&](unsigned reduction) {
+            return fitLayout(tileGrid(grid.level - reduction), visible, std::min(pageBudget, maxPageBytes));
+        };
+        const bool progressive = request.rasterPass == RasterPass::preview &&
+            layout->tiles.size() > 4 && grid.level >= reductions[1];
+        if (progressive && !originals(*layout, true)) {
+            for (const auto reduction : reductions) {
+                if (auto lower = overview(reduction); lower && lower->tiles.size() < layout->tiles.size() &&
+                    originals(*lower, reduction != reductions[1]) && !page->tiles.empty()) return chart;
+            }
+            originals(*layout, false);
+        } else if (!progressive) {
+            originals(*layout, false);
         }
         // Never force a coarser level to fit a filter. The original set
         // doubles as a fallback under pressure and for extreme reductions.
@@ -701,7 +737,7 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
             filtered.reserve(page->tiles.size());
             try {
                 for (const auto& [x, y] : layout->tiles) {
-                    checkStop(stop);
+                    checkWork();
                     const RasterTileKey key{generation->bundle(), grid.level, x, y, request.rasterScaling};
                     if (auto tile = prepareTile(*tileCache, key, grid, panels, request.rasterPass, stop)) {
                         filtered.push_back(std::move(tile));
@@ -710,6 +746,20 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
                 if (filtered.size() == page->tiles.size()) page->filteredTiles = std::move(filtered);
             } catch (const ResourcePressure&) {
                 // Keep full-resolution source tiles when refinement cannot fit.
+            }
+        }
+        // Explicit ingest also primes two reduced original levels. Stream
+        // one tile at a time under the same writer backpressure and quota.
+        if (request.rasterPass == RasterPass::prepare) {
+            for (const auto reduction : reductions) {
+                if (grid.level < reduction) break;
+                const auto lower = overview(reduction);
+                if (!lower || lower->tiles.size() >= layout->tiles.size()) continue;
+                for (const auto& [x, y] : lower->tiles) {
+                    checkStop(stop);
+                    const RasterTileKey key{generation->bundle(), lower->grid.level, x, y};
+                    prepareTile(*tileCache, key, lower->grid, panels, request.rasterPass, stop);
+                }
             }
         }
         checkStop(stop);
