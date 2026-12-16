@@ -74,6 +74,17 @@ void pageAndPortrayal() {
     expect(!covers(cell, view), "Zooming in beyond a spatial query must expose finer detail");
     view.meshViewport->metresPerPixel = 2;
     cell.bounds = {30, 30, 40, 40};
+    Chart neighbor;
+    neighbor.bounds = cell.bounds;
+    neighbor.meshPage = cell.page;
+    expect(!needsOseaRefinement(neighbor), "An empty offscreen light query should not index the whole cell");
+    neighbor.tiles.emplace_back();
+    expect(needsOseaRefinement(neighbor), "A light reaching the view still needs refinement");
+    neighbor.tiles.clear();
+    neighbor.bounds = {worldWidth, 0, worldWidth + 10, 10};
+    expect(needsOseaRefinement(neighbor), "An in-view cell across the date line still needs refinement");
+    cell.awaitingRefinement = false;
+    expect(residents.current("cell", view), "An empty offscreen light query must settle for this view");
     cell.page->region = visible;
     expect(!covers(cell, view), "Offscreen light queries must be refreshed after panning beyond the page");
     cell.bounds = {-20, -20, 20, 20};

@@ -820,7 +820,7 @@ struct BackgroundLoader::Session {
             std::exception_ptr loadError;
             try {
                 loader.stream(batch, [&](Chart chart) {
-                    const bool pending = (chart.meshPage && chart.meshPage->previewScale) ||
+                    const bool pending = loader_detail::needsOseaRefinement(chart) ||
                         (preview && chart.rasterPage && !chart.rasterPage->tiles.empty() &&
                          chart.rasterPage->filteredTiles.empty());
                     if (pending) refine.push_back(chart.id());
