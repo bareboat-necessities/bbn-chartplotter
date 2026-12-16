@@ -38,6 +38,8 @@ struct ResidencyView {
 
     bool current(const std::string& cell, const NoaaViewport& view) const;
     bool pinnedOnScreen(const std::string& cell, const NoaaViewport& view) const;
+    // A resident sheet can be in view even when its page or scale needs replacing.
+    bool anyOnScreen(const NoaaViewport& view) const;
     std::vector<std::string> missing(const NoaaViewSelection& selection, const NoaaViewport& view,
                                      std::span<const std::string> pinned, const RetryTimes& retryAfter) const;
 };

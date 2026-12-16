@@ -36,9 +36,9 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// Sample a moving raster view periodically. Debounce expensive discovery
+// Sample moving views of local tiles periodically. Debounce expensive discovery
 // when entering a new region, and leave transfer timing independent.
-constexpr auto rasterInterval = std::chrono::milliseconds(16);
+constexpr auto tileSelectionInterval = std::chrono::milliseconds(16);
 constexpr auto selectionSettle = std::chrono::milliseconds(80);
 // Downloads start only after a longer pause; cells already on disk load at once.
 constexpr auto networkSettle = std::chrono::milliseconds(220);
@@ -201,7 +201,7 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
     std::unique_lock lock(mutex_);
     std::optional<ViewRequest> examined;
     const bool rasterBatch = std::ranges::any_of(pending, [&](const auto& id) { return isRasterCell(sources, id); });
-    auto checkAt = Clock::now() + 2 * rasterInterval;
+    auto checkAt = Clock::now() + 2 * tileSelectionInterval;
     while (changed_.wait(lock, done, [&] { return viewportPending_ && viewport_ != examined; })) {
         if (pendingProviders_) return;
         // A cold refinement can outlast many camera events. Reconsider it
@@ -213,7 +213,7 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
             })) continue;
         if (done.stop_requested()) return;
         const auto next = *viewport_;
-        checkAt = Clock::now() + 2 * rasterInterval;
+        checkAt = Clock::now() + 2 * tileSelectionInterval;
         examined = next;
         lock.unlock();
         std::optional<NoaaViewSelection> selection;
@@ -246,7 +246,11 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
             bool obsoletePage = false;
             if (nextNeeded != visible.end() && loading && required && isRasterCell(sources, *nextNeeded)) {
                 const auto bounds = required->rasterRequired.value_or(required->required);
-                obsoletePage = !chartMeshCovers(bounds, ChartMeshPage{loading->preferred}, bounds) ||
+                // Only vector mesh reads promise the preferred margin.
+                // Raster refinement builds the visible rectangle rounded
+                // to tile boundaries. Never wait on an imaginary margin.
+                const auto target = loading->rasterRequired.value_or(loading->required);
+                obsoletePage = !chartMeshCovers(bounds, ChartMeshPage{target}, bounds) ||
                     !sameRasterScale(loading->metresPerPixel, required->metresPerPixel);
             }
             // ENC preparation writes a full mesh independent of the requested page. If the
@@ -313,7 +317,6 @@ void BackgroundLoader::stageDesired(const NoaaViewport& viewport, const NoaaView
         update.progress.emplace();
         update.error.clear();
         update.finished = false;
-        update.finishedViewportGeneration.reset();
         update.resourceLimitedCells.clear();
         update.resourceLimits.clear();
     })) {
@@ -747,8 +750,9 @@ struct BackgroundLoader::Session {
     bool preferCachedMeshes = true;
     std::optional<NoaaViewport> previousView;
     NoaaMotion motion;
-    Clock::time_point nextRasterSelection{};
+    Clock::time_point nextTileSelection{};
     bool trackingRaster{};
+    bool trackingCommunity{};
     std::uint64_t attemptedSafety{};
     Clock::time_point retryInventoryAt{};
 
@@ -764,17 +768,20 @@ struct BackgroundLoader::Session {
             if (cells) batch.refreshCachedCells = false;
             // Use a complete cached enhancement immediately. A miss shows
             // original coverage while the first view is being refined.
-            // During a pan retain the already presented page instead of briefly
-            // switching back to unfiltered pixels on each new tile boundary.
-            const auto scaling = batch.meshRequest.rasterScaling;
-            const bool preview = scaling != RasterScaling::original && batch.meshRequest.viewport &&
-                std::ranges::none_of(batch.remoteCells, [&](const auto& id) {
+            // Keep the filtered pixels on short pans. On a large pan,
+            // one already loaded sheet must not force all its new neighbours
+            // to finish filtering before any preview can appear.
+            const auto& request = batch.meshRequest;
+            const bool preview = request.rasterScaling != RasterScaling::original && request.viewport &&
+                (batch.remoteCells.empty() || std::ranges::any_of(batch.remoteCells, [&](const auto& id) {
+                    if (!isRasterCell(batch, id)) return false;
                     const auto prior = residency.residentCharts.find(id);
-                    if (prior == residency.residentCharts.end() || !prior->second.raster) return false;
-                    // When zooming out the old page cannot cover the newly
-                    // exposed area. Offer a complete overview before refinement.
-                    return batch.meshRequest.viewport->metresPerPixel <= prior->second.rasterRequestScale * 1.14;
-                });
+                    if (prior == residency.residentCharts.end() || !prior->second.raster) return true;
+                    const auto& resident = prior->second;
+                    if (request.viewport->metresPerPixel > resident.rasterRequestScale * 1.14) return true;
+                    const auto center = request.viewport->rasterRequired.value_or(request.viewport->required).center();
+                    return resident.page && !chartPageIntersects(*resident.page, {center.x, center.y, center.x, center.y});
+                }));
             if (preview) batch.meshRequest.rasterPass = RasterPass::preview;
             std::vector<std::string> refine;
             std::exception_ptr loadError;
@@ -799,6 +806,15 @@ struct BackgroundLoader::Session {
                 loadError = std::current_exception();
             }
             if (!refine.empty() && !token.stop_requested()) {
+                // A newer viewport gets a chance to fill its missing areas
+                // before we start an expensive second pass on this one.
+                if (cells) {
+                    const std::lock_guard lock(owner.mutex_);
+                    if (owner.viewportPending_) {
+                        owner.viewportStop_.request_stop();
+                        return;
+                    }
+                }
                 // The first pass installed the immutable generation and filled
                 // the shared tile cache. Reuse both without another transfer.
                 batch.meshRequest.rasterPass = RasterPass::display;
@@ -821,7 +837,7 @@ struct BackgroundLoader::Session {
         }
     }
 
-    void finish(std::string error, const ViewRequest* completedViewport = nullptr) {
+    void finish(std::string error) {
         residency.trimPending = true;
         owner.publish([&](LoadUpdate& update) {
             residency.syncResidency();
@@ -832,9 +848,6 @@ struct BackgroundLoader::Session {
             update.progress.reset();
             update.error = std::move(error);
             update.finished = true;
-            if (completedViewport && !owner.viewportPending_ && owner.viewport_ == *completedViewport) {
-                update.finishedViewportGeneration = owner.generation_;
-            }
         });
     }
 
@@ -1314,7 +1327,7 @@ struct BackgroundLoader::Session {
             }
             owner.activity_ = backgroundWork ? Activity::background : Activity::idle;
             lock.unlock();
-            finish(std::move(error), &view);
+            finish(std::move(error));
             if (backgroundWork) {
                 if (!rasterCells.empty()) {
                     try {
@@ -1395,9 +1408,12 @@ struct BackgroundLoader::Session {
 
     void updateViewport(std::unique_lock<std::mutex>& lock) {
         const auto initial = *owner.viewport_;
-        const bool tracking = trackingRaster && previousView &&
-            overlapsViewport(previousView->area, initial.viewport.area);
-        const auto deadline = tracking ? nextRasterSelection : initial.requested + selectionSettle;
+        // Home can jump back to a chart already in memory. Select its
+        // current page promptly. Transfers still wait for networkSettle.
+        const bool tracking = (trackingRaster || trackingCommunity) && previousView &&
+            (overlapsViewport(previousView->area, initial.viewport.area) ||
+             residency.view().anyOnScreen(initial.viewport));
+        const auto deadline = tracking ? nextTileSelection : initial.requested + selectionSettle;
         if (owner.changed_.wait_until(lock, stop, deadline, [&] {
                 return owner.pendingProviders_ || owner.safety_.revision != attemptedSafety ||
                     (!tracking && *owner.viewport_ != initial);
@@ -1405,7 +1421,7 @@ struct BackgroundLoader::Session {
         // Read the newest camera after waiting. A steady stream of events
         // must never move the deadline into the future.
         const auto view = *owner.viewport_;
-        nextRasterSelection = Clock::now() + rasterInterval;
+        nextTileSelection = Clock::now() + tileSelectionInterval;
         // Catalogue selection may refresh over the network. Use the same
         // cancellable token as the batch so a safety request can interrupt it.
         owner.activity_ = Activity::visible;
@@ -1437,9 +1453,7 @@ struct BackgroundLoader::Session {
             if (!sources.offline && sources.prefetchNm && sources.downloadJobs > 1 && sources.providerCatalogue &&
                 !needed.empty() && needed.size() == selection->visible.size() &&
                 std::ranges::all_of(needed, isCommunityChart) &&
-                std::ranges::none_of(residency.residentCharts, [&](const auto& item) {
-                    return residency.view().pinnedOnScreen(item.first, view.viewport);
-                })) {
+                !residency.view().anyOnScreen(view.viewport)) {
                 std::error_code ec;
                 if (!std::filesystem::is_regular_file(remoteChartArchive(sources, needed.front()), ec)) {
                     auto preview = oseaPreview(*sources.providerCatalogue, view.viewport, token);
@@ -1472,6 +1486,7 @@ struct BackgroundLoader::Session {
         // ready charts appear or hide without waiting for downloads.
         if (selection) {
             const auto raster = [&](const auto& id) { return isRasterCell(sources, id); };
+            trackingCommunity = std::ranges::any_of(selection->visible, isCommunityChart);
             trackingRaster = std::ranges::any_of(selection->visible, raster) ||
                 std::ranges::any_of(owner.pinned_, raster);
             owner.stageDesired(view.viewport, *selection);
@@ -1501,7 +1516,7 @@ struct BackgroundLoader::Session {
         while (!stop.stop_requested()) {
             sweep.takeCompleted();
             if (owner.pendingProviders_) {
-                trackingRaster = false;
+                trackingRaster = trackingCommunity = false;
                 providers.selectProviders(*owner.pendingProviders_);
                 owner.pendingProviders_.reset();
                 owner.pinned_.clear();

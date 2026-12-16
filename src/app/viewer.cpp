@@ -522,14 +522,13 @@ struct ViewerState {
         return {chartGeometryBlocked, rasterUploadBlocked};
     }
 
-    void updateActiveCharts(bool finishedViewport = false) {
+    void updateActiveCharts() {
         // The renderer ignores an unchanged list, and a list it lost to
         // removeChart is restored here even if the plan looks the same.
-        const auto previousRasterViewport = activation.plan().presentedRasterViewport;
         activeChartsChanged |= activation.update(status.providers.charts);
         loader.protectDisplayedCharts(activation.plan().charts);
         const auto drawOrder = activation.plan().drawOrder();
-        renderer.setActiveCharts(drawOrder, activation.plan().presentedRasterViewport);
+        renderer.setActiveCharts(drawOrder);
         if (terrain) {
             std::vector<std::shared_ptr<const chart::Chart>> terrainCharts;
             terrainCharts.reserve(drawOrder.size());
@@ -541,9 +540,6 @@ struct ViewerState {
                 if (owner != charts.end()) terrainCharts.push_back(*owner);
             }
             terrain->setCharts(terrainCharts);
-        }
-        if (finishedViewport && previousRasterViewport != activation.plan().presentedRasterViewport) {
-            crosshair.invalidate(renderer, inspector, false);
         }
         planStale = false;
     }
@@ -600,10 +596,6 @@ struct ViewerState {
             activation.markResourceLimited(cell, generation);
             planStale = true;
         }
-        if (update.finishedViewportGeneration) {
-            activation.finishViewport(*update.finishedViewportGeneration);
-            planStale = true;
-        }
         if (update.memory) status.chartMemory = *update.memory;
         if (update.diskCacheOverBudget) {
             if (*update.diskCacheOverBudget && !status.diskCacheOverBudget) {
@@ -611,7 +603,7 @@ struct ViewerState {
             }
             status.diskCacheOverBudget = *update.diskCacheOverBudget;
         }
-        if (planStale) updateActiveCharts(update.finishedViewportGeneration.has_value());
+        if (planStale) updateActiveCharts();
         if ((!initialReady || firstChart) && !startup.saved && !startup.requestedView && !update.charts.empty()) {
             interaction.setHome(chart::combinedBounds(bounds), !moved);
         }

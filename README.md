@@ -163,8 +163,12 @@ the same position and scale. Press it again to return.
 See [raster scaling and measurements](docs/raster-scaling.md).
 
 The renderer draws georeferenced raster tiles beneath vector chart coverage.
-It keeps the available sheet visible during zoom and refines it as tiles
-at the new scale arrive. Tile preparation reuses recently opened KAP panels,
+As you pan, each ready sheet fills its part of the screen. An overlapping
+sheet can remain visible beneath it until the requested detail arrives.
+Reversing a zoom can reuse a complete set of textures for the same chart
+edition while the loader catches up. A vector chart stays visible within
+the part of its mesh already loaded, including while changing European
+chart bands. Tile preparation reuses recently opened KAP panels,
 filters downsampled pixels to preserve fine labels and lines, and writes
 compressed tiles in the background. The cache retains tiles at several scales
 for panning, zooming and offline reopening. Raster sheets expose their producer, edition and

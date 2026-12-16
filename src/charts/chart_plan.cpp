@@ -481,10 +481,6 @@ void ChartActivation::markResourceLimited(const std::string& cell, std::uint64_t
     stamp = std::max(stamp, generation);
 }
 
-void ChartActivation::finishViewport(std::uint64_t generation) {
-    if (desired_ && desired_->generation == generation) finishedViewportGeneration_ = generation;
-}
-
 bool ChartActivation::update(ChartProviderSelection providers) {
     ActivePlan next;
     if (!desired_) {
@@ -501,9 +497,7 @@ bool ChartActivation::update(ChartProviderSelection providers) {
         next.truncated = desired.truncated;
         std::ranges::copy_if(desired.unavailable, std::back_inserter(next.missing),
                              [&](const auto& id) { return providers.includesCell(id); });
-        bool expectsRaster = false;
-        bool rasterPending = false;
-        bool rasterDegraded = std::ranges::any_of(next.missing, rasterIdentity);
+        bool rasterIncomplete = std::ranges::any_of(next.missing, rasterIdentity);
         std::unordered_set<std::string_view> wanted;
         for (const auto& cell : desired.charts) {
             if (!providers.includesCell(cell) || !wanted.insert(cell).second) continue;
@@ -537,13 +531,12 @@ bool ChartActivation::update(ChartProviderSelection providers) {
             const bool resourceLimited = limited != resourceLimits_.end() && limited->second >= desired.generation;
             // The loader can retire a pinned raster page to make room for its retry.
             raster |= resourceLimited && rasterIdentity(cell);
-            expectsRaster |= raster;
             if (found && !staleRasterPage) continue;
             const auto failed = failures_.find(cell);
             const bool loadFailed = failed != failures_.end() && failed->second >= desired.generation;
-            rasterDegraded |= raster && (resourceLimited || loadFailed);
-            // Keep the previous raster layer while the loader can retry memory-limited sheets.
-            rasterPending |= raster && !loadFailed && (!resourceLimited || finishedViewportGeneration_ != desired.generation);
+            // Keep an underlay even when a desired sheet is present at
+            // the old sampling scale or cannot be admitted at this time.
+            rasterIncomplete |= raster;
             if (found) continue;
             if (partialPage) {
                 // Keep the available part in its paint tier while the next
@@ -571,7 +564,7 @@ bool ChartActivation::update(ChartProviderSelection providers) {
         }
         // Keep what was shown beneath the new charts until they cover the view,
         // or while some coverage cannot be shown at all.
-        if (rasterPending || incomplete) {
+        if (rasterIncomplete || incomplete) {
             const Bounds view = desired.view ? mercatorArea(*desired.view) : Bounds{};
             for (const auto* chart : previous_) {
                 // Only resident charts are alive: check that before reading one.
@@ -579,11 +572,11 @@ bool ChartActivation::update(ChartProviderSelection providers) {
                 if (!providers.includesCell(chart->id())) continue;
                 if (!chart->rasterPage && chart->portrayalRevision != portrayalRevision_) continue;
                 if (chart->rasterPage && chart->rasterPage->hasPixels()) {
-                    if (desired.camera && !rasterPending && !rasterDegraded) continue;
+                    if (desired.camera && !rasterIncomplete) continue;
                     const auto bounds = chart->meshPage ? chart->meshPage->region : chart->bounds;
                     const auto visible = desired.rasterViewport.value_or(desired.meshViewport.value_or(view));
-                    // Let the raster renderer clip the old coverage to the new view.
-                    // The replacement must cover the request before taking its place.
+                    // Keep only overlapping underlays. Each ready sheet
+                    // paints immediately in its own tier, with its actual alpha.
                     if ((visible.valid() && !overlapsArea(bounds, visible)) ||
                         std::ranges::any_of(next.charts, [&](const auto& entry) {
                             return entry.chart->id() == chart->id();
@@ -592,49 +585,22 @@ bool ChartActivation::update(ChartProviderSelection providers) {
                     continue;
                 }
                 if (wanted.contains(chart->id()) || (view.valid() && !overlapsArea(chart->bounds, view))) continue;
-                if (desired.meshViewport && !chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport)) {
+                if (desired.meshViewport && chart->meshPage &&
+                    !chartPageIntersects(*chart->meshPage, *desired.meshViewport)) {
                     continue;
                 }
                 next.charts.push_back({chart, ChartRole::fallback});
             }
         }
-        if (desired.camera && desired.rasterViewport && expectsRaster) {
-            if (rasterPending) {
-                next.presentedRasterViewport = plan_.presentedRasterViewport;
-                if (next.presentedRasterViewport && next.presentedRasterViewport->sameProjection(*desired.camera)) {
-                    // Keep the previous raster composition while the newly exposed area
-                    // loads. Replace it in one draw after the selected sheets have settled.
-                    std::erase_if(next.charts, [&](const ActiveChart& entry) {
-                        return entry.chart->rasterPage && !presentedRasterTiers_.contains(entry.chart->id());
-                    });
-                    for (auto& entry : next.charts) {
-                        if (entry.chart->rasterPage) entry.role = presentedRasterTiers_.at(entry.chart->id());
-                    }
-                }
-            } else {
-                next.presentedRasterViewport = ChartRasterViewport{*desired.camera, *desired.rasterViewport};
-                presentedRasterTiers_.clear();
-                const Chart* sheet = nullptr;
-                for (const auto& entry : next.charts) {
-                    if (entry.chart->rasterPage && entry.chart->rasterPage->hasPixels()) {
-                        sheet = entry.chart;
-                        presentedRasterTiers_.emplace(sheet->id(), entry.role);
-                    }
-                }
-                // A single tiled sheet can safely reveal unused edge pixels
-                // immediately. Keep a multi-sheet composition clipped until
-                // every replacement in the new strip is ready.
-                if (!rasterDegraded && presentedRasterTiers_.size() == 1 && sheet && sheet->meshPage &&
-                    !sheet->rasterPage->tiles.empty() && sheet->meshPage->region.contains(*desired.rasterViewport)) {
-                    next.presentedRasterViewport->bounds = sheet->meshPage->region;
-                }
-            }
-        }
     }
     std::ranges::sort(next.charts, paintsBelow);
-    const bool changed = next.charts != plan_.charts || next.presentedRasterViewport != plan_.presentedRasterViewport;
+    const bool changed = next.charts != plan_.charts;
     plan_ = std::move(next);
     return changed;
+}
+
+bool chartPageIntersects(const ChartMeshPage& page, Bounds viewport) {
+    return viewport.valid() && overlapsArea(page.region, viewport);
 }
 
 bool chartMeshCovers(Bounds chartBounds, const std::optional<ChartMeshPage>& page, Bounds viewport) {

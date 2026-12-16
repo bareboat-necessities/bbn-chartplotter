@@ -1853,6 +1853,47 @@ void testDriverRasterAllocationFailure(chart::Renderer& renderer) {
     renderer.removeChart(*chart);
 }
 
+void testPartialChartPage(chart::Renderer& renderer) {
+    using namespace chart;
+    const auto edge = worldWidth * 0.5;
+    const Bounds bounds{edge - 640, -640, edge + 640, 640};
+    const auto underlay = std::make_shared<Chart>();
+    auto page = std::make_shared<ChartRasterPage>();
+    page->raster = {bounds, 1, 1, {40, 120, 180, 255}};
+    underlay->bounds = bounds;
+    underlay->rasterPage = std::move(page);
+    const auto chart = std::make_shared<Chart>();
+    chart->bounds = bounds;
+    // A cached area triangle spans well beyond the decoded half of the
+    // chart. Both the draw and the pick must stop at the page boundary.
+    chart->meshPage = ChartMeshPage{{-edge - 640, -640, -edge, 640}, true};
+    auto& fill = chart->tiles.emplace_back();
+    fill.origin = {edge, 0};
+    fill.bounds = bounds;
+    fill.order = coverageTileOrder;
+    fill.layer = ChartLayer::coverage;
+    for (const auto point : triangles({-640, -640, 640, 640})) {
+        fill.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, areaColor});
+    }
+    renderer.addChart(underlay);
+    renderer.addChart(chart);
+    renderer.setActiveCharts(std::array<const Chart*, 2>{underlay.get(), chart.get()});
+    for (const double rotation : {0.0, 40.0, 130.0}) {
+        const View view{{-edge, 0}, 1, rotation, 20};
+        const ChartCoordinates coordinates(view, {width, height}, {width, height});
+        const auto image = snapshot(renderer, view);
+        for (const auto x : {-100, 100}) {
+            const auto p = coordinates.screenAtGeo(toGeographic({edge + x, 0}));
+            const auto ink = pixel(image, static_cast<int>(p.x), static_cast<int>(p.y));
+            expect(x < 0 ? ink == areaColor && !renderer.pick(p).rasterChart :
+                           ink == color(40, 120, 180) && renderer.pick(p).rasterChart == underlay,
+                   "A rotated partial page must draw and pick only decoded coverage across the antimeridian");
+        }
+    }
+    renderer.removeChart(*chart);
+    renderer.removeChart(*underlay);
+}
+
 void testRasterPanHandoff(chart::Renderer& renderer) {
     using namespace chart;
     const double edge = worldWidth * 0.5;
@@ -1890,7 +1931,6 @@ void testRasterPanHandoff(chart::Renderer& renderer) {
     const auto at = [](const Raster& raster, Point point) {
         return pixel(raster, static_cast<int>(point.x), static_cast<int>(point.y));
     };
-    const auto background = at(snapshot(renderer, panned), exposed);
     ChartActivation activation;
     const auto add = [&](const std::shared_ptr<Chart>& chart) {
         activation.addResident(*chart);
@@ -1902,7 +1942,7 @@ void testRasterPanHandoff(chart::Renderer& renderer) {
     };
     const auto update = [&] {
         activation.update();
-        renderer.setActiveCharts(activation.plan().drawOrder(), activation.plan().presentedRasterViewport);
+        renderer.setActiveCharts(activation.plan().drawOrder());
     };
     add(overview);
     add(oldDetail);
@@ -1910,48 +1950,43 @@ void testRasterPanHandoff(chart::Renderer& renderer) {
     update();
     snapshot(renderer, original);
 
-    const auto intermediate = [&] {
+    // Existing georeferenced pixels are usable beyond the old viewport.
+    // New sheets can fill the strip before every replacement is available.
+    const auto intermediate = [&](const auto& underlay, auto ink) {
         const auto image = snapshot(renderer, panned);
         expect(at(image, overlap) == color(230, 100, 30) && renderer.pick(overlap).rasterChart == oldDetail &&
-               at(image, retainedCoarse) == color(30, 120, 180) && renderer.pick(retainedCoarse).rasterChart == overview &&
-               at(image, exposed) == background && !renderer.pick(exposed).rasterChart,
-               "A panned strip changed raster scales before the complete raster layer was available");
+               at(image, retainedCoarse) == ink && renderer.pick(retainedCoarse).rasterChart == underlay &&
+               at(image, exposed) == ink && renderer.pick(exposed).rasterChart == underlay,
+               "A ready sheet must fill the pan strip beneath the overlapping detail, including picks");
     };
-    intermediate();
+    intermediate(overview, color(30, 120, 180));
     activation.setDesired(desiredCharts(2, next, nextSelection, pinned));
     update();
-    intermediate();
+    intermediate(overview, color(30, 120, 180));
     add(coast);
     update();
-    intermediate();
+    intermediate(coast, color(120, 30, 180));
 
     const View zoomed{panned.center, 2};
     snapshot(renderer, zoomed);
-    expect(renderer.pick(exposed).rasterChart == overview,
-           "A different zoom should display available raster coverage while the replacement loads");
+    expect(renderer.pick(exposed).rasterChart == coast,
+           "A different zoom should display the best available raster while the replacement loads");
     const auto narrower = noaaViewport(panned, {size.x - 20, size.y});
     activation.setDesired(desiredCharts(3, narrower, nextSelection, pinned));
     update();
-    intermediate();
+    intermediate(coast, color(120, 30, 180));
 
     activation.markResourceLimited(oldDetail->id(), 3);
     update();
     expect(std::ranges::find(activation.plan().resourceLimited, oldDetail->id()) !=
                activation.plan().resourceLimited.end(),
            "Retryable raster pressure must still be reported to the UI");
-    intermediate();
-    activation.finishViewport(2);
-    update();
-    intermediate();
+    intermediate(coast, color(120, 30, 180));
     remove(oldDetail);
     update();
-    expect(at(snapshot(renderer, panned), exposed) == background && !renderer.pick(exposed).rasterChart,
-           "Retiring a pinned sheet to retry its admission must keep the new raster strip closed");
-    activation.finishViewport(3);
-    update();
     expect(at(snapshot(renderer, panned), exposed) == color(120, 30, 180) &&
-           renderer.pick(exposed).rasterChart == coast,
-           "A memory-limited sheet must release the pan handoff and leave the usable sheets visible");
+           renderer.pick(exposed).rasterChart == coast && renderer.pick(overlap).rasterChart == coast,
+           "Retiring a memory-limited sheet must leave the available underlay visible");
     add(newDetail);
     update();
     expect(!activation.plan().settled() && at(snapshot(renderer, panned), exposed) == color(230, 100, 30) &&
@@ -2117,6 +2152,38 @@ void testChartRasterReplacementUnderPressure(chart::Renderer& renderer, const ch
            "The renderer silently reused a raster from a superseded dataset generation");
     pressure.reset();
     renderer.removeChart(*revised);
+
+    // A reversal reaches the renderer one frame before the loader can
+    // publish its cached page. Reuse the upload only for the same edition.
+    const auto paged = [&](char revision, Bounds region, double scale, auto pixels) {
+        auto chart = sheet(generation(revision), {pixels});
+        auto bitmap = std::make_shared<ChartRasterPage>(*chart->rasterPage);
+        bitmap->requestedMetresPerPixel = bitmap->metresPerPixel = scale;
+        chart->rasterPage = std::move(bitmap);
+        chart->meshPage = ChartMeshPage{region, true};
+        return chart;
+    };
+    const auto overviewTile = tile(coverage, 4, {234, 100, 33, 255});
+    auto wide = paged('c', coverage, 2, overviewTile);
+    activate(wide);
+    snapshot(renderer, before);
+    renderer.removeChart(*wide);
+    wide.reset();
+    const auto westTile = tile(west, 4, {38, 105, 201, 255});
+    auto narrow = paged('c', west, 1, westTile);
+    activate(narrow);
+    snapshot(renderer, zoomed);
+    const auto priorUploads = renderer.geometryActivity().chartRasterUploads;
+    expect(pixel(snapshot(renderer, before), rightProbe.x, rightProbe.y) == coarseColor &&
+           renderer.geometryActivity().chartRasterUploads == priorUploads &&
+           renderer.pick(rightProbe).rasterChart == narrow,
+           "Reversing a zoom must draw and pick the uploaded page without another upload");
+    renderer.removeChart(*narrow);
+    auto changed = paged('d', west, 1, tile(west, 4, {38, 105, 201, 255}));
+    activate(changed);
+    expect(pixel(snapshot(renderer, before), rightProbe.x, rightProbe.y) != coarseColor &&
+           !renderer.pick(rightProbe).rasterChart, "A previous edition leaked through a partially loaded sheet");
+    renderer.removeChart(*changed);
     renderer.setActiveCharts({});
 }
 
@@ -3225,6 +3292,17 @@ void testExactNauticalCoverageOnTerrain(SDL_Window* window) {
                at(terrainOnly, {-150, 0}) != chartInk,
            "Exploration with nautical content hidden must reveal terrain under ENC coverage");
     renderer.removeChart(fixture);
+
+    // The decoded page stops halfway through a coverage triangle. A
+    // discarded fragment must not reserve chart depth in the unloaded half.
+    fixture.meshPage = ChartMeshPage{{-230, -220, 0, 220}, true};
+    renderer.setChartDisplay({});
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
+    const auto partial = snapshot(renderer, view);
+    expect(at(partial, {-150, 0}) == chartInk && at(partial, {150, 0}) == at(uncovered, {150, 0}),
+           "Partial ENC coverage must leave the terrain visible outside the decoded page");
+    renderer.removeChart(fixture);
 }
 
 } // namespace
@@ -3272,6 +3350,7 @@ int main(int argc, char** argv) {
         testChartRasterPages(renderer);
         testChartRasterTiles(renderer);
         testDriverRasterAllocationFailure(renderer);
+        testPartialChartPage(renderer);
         testRasterPanHandoff(renderer);
         testChartRasterReplacementUnderPressure(renderer, *resources);
         testDynamicOverlays(renderer, fixture, *resources);
