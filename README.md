@@ -105,14 +105,14 @@ files from a local folder to update individual charts.
 from the cached Brazil archive. `--chart-cell` selects a specific sheet.
 
 Peru's free charts cover parts of the northern coast, the Lima area and
-inland waterways. In the online viewer, teal outlines mark known panels at
-scales smaller than 1:200,000. Once the current view has loaded, the viewer
-caches the remaining Peru packages whose panels intersect the screen, even
-beyond the nearby radius. A view of the whole country can cache all 13
-verified packages without zooming into each port. The extra archives stay
-compressed until needed. Use `--prefetch-nm 0` to disable read-ahead or
-`--refresh` to check the publisher listing. Cached packages and installed
-sheets work offline.
+inland waterways. A country view loads all 13 verified packages for display,
+including the 25 Amazon panels in chart 4101. Small harbour and river plans
+draw over broader charts even when they span only a few pixels. In the
+online viewer, teal outlines mark known panels at scales smaller than
+1:200,000. When you zoom into a port, the viewer can cache a wider sheet
+hidden beneath it for zooming back out. Use `--prefetch-nm 0` to disable
+read-ahead or `--refresh` to check the publisher listing. Cached packages
+and installed sheets work offline.
 
 At either end of the zoom range, faint outlines show the coverage of cached
 NOAA ENC, USACE Inland ENC, ELWIS Inland ENC, Brazil and Peru charts.

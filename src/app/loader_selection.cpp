@@ -88,9 +88,8 @@ std::vector<std::string> peruViewportDownloads(const ChartSources& sources, cons
         !sources.selectedProviders().contains(ChartProvider::peru) || !viewport.view || !viewport.logicalSize ||
         usesWorldOverview(*viewport.view, *viewport.logicalSize)) return {};
 
-    // A harbour plan may be covered by a coastal sheet or occupy too few
-    // pixels to draw. Test its actual panels independently of those decisions
-    // and of the distance from the centre of a country-wide view.
+    // A port plan can cover the entire screen. Cache intersecting sheets
+    // beneath it for zooming out, regardless of the nearby radius.
     const ViewFootprint footprint(*viewport.view, *viewport.logicalSize);
     std::vector<std::tuple<int, double, std::string>> ranked;
     for (const auto& sheet : peruRasterSheets()) {

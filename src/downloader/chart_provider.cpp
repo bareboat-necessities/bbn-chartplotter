@@ -161,7 +161,6 @@ bool providerCoverageIntersects(Bounds footprint, Bounds view) {
 }
 
 // Sparse Peruvian sheets also need to be discoverable at regional zooms.
-// The coverage selector rejects sub-pixel gaps at the actual display scale.
 static bool allowRasters(const ChartViewport& viewport, Bounds view) {
     if (viewport.view && viewport.logicalSize) return !usesWorldOverview(*viewport.view, *viewport.logicalSize);
     return view.east - view.west < 180.0;
