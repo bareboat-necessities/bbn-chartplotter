@@ -44,7 +44,7 @@ Use `--chart-cell` with the matching provider to request a sheet. To prepare a p
 chartplotter --chart-provider brasil --chart-cell brasil:1501 --prepare-only \
   --view=-43.21,-22.94,-43.10,-22.87 --size 1280x800
 chartplotter --chart-provider peru --chart-cell peru:2235 --prepare-only \
-  --view=-77.173,-12.064,-77.123,-12.035 --size 1280x800
+  --view=-77.175,-12.062,-77.137,-12.038 --size 1280x800
 ```
 
 For Brasil, `--download-brazil-raster-snapshot` installs the entire [OpenCPN Brasil RNC bundle](https://github.com/chartcatalogs/br_rnc_archive/releases/tag/2025-11-13). A radius download that includes Brasil also caches the whole archive. In the viewer, a server that declines partial requests can trigger a full download. A local import scans subdirectories and keeps newer installed sheets. Check each chart's own edition and notices.

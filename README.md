@@ -52,10 +52,10 @@ Compare **New York Harbor** in BBN's native view on the left with the [NOAA ENC 
 
 ### Brasil
 
-Zoom into the port of Santos or open chart 1501 of Baía de Guanabara. BBN uses installed sheets first and fetches missing coverage from the [OpenCPN Brasil RNC snapshot](https://github.com/chartcatalogs/br_rnc_archive/releases/tag/2025-11-13).
+Open chart 1712 for the port of Santos or chart 1501 for Baía de Guanabara. BBN uses installed sheets first and fetches missing coverage from the [OpenCPN Brasil RNC snapshot](https://github.com/chartcatalogs/br_rnc_archive/releases/tag/2025-11-13).
 
 ```sh
-chartplotter --chart-provider brasil --view=-46.44,-23.98,-46.23,-23.85
+chartplotter --chart-provider brasil --chart-cell brasil:1712 --view=-46.36,-23.966,-46.27,-23.91
 chartplotter --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
 ```
 
@@ -66,7 +66,7 @@ Check the edition and notices on each sheet. `--refresh` stays on the same snaps
 [DIHIDRONAV](https://www.dhn.mil.pe/portal/cartas-raster) supplies raster charts for parts of the coast and inland waterways. Try Puerto del Callao and the Amazon near Iquitos. Zoom in on the teal outlines to find smaller panels.
 
 ```sh
-chartplotter --chart-provider peru --view=-77.173,-12.064,-77.123,-12.035
+chartplotter --chart-provider peru --chart-cell peru:2235 --view=-77.175,-12.062,-77.137,-12.038
 chartplotter --chart-provider peru --chart-cell peru:4101 --view=-73.31,-3.82,-73.12,-3.68
 ```
 
