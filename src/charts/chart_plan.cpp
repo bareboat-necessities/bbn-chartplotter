@@ -257,18 +257,24 @@ private:
     bool empty_{};
 };
 
-// A full printed sheet about a metre across fits in roughly 700 logical
-// pixels at 5x its native scale denominator (0.28 mm per display pixel).
-// More compressed sheets are useful only where no coarser chart exists.
-bool readableRaster(std::uint32_t compilationScale, double displayScale) {
-    return compilationScale * 5.0 >= displayScale;
+// Peru's sparse portfolio has no national sheet. Even a tiny harbour
+// or river panel may be the only chart of that location.
+bool isPeruSheet(std::string_view id) {
+    return id.starts_with("peru:");
+}
+
+// Use the same preference for claiming coverage and painting it. Keep
+// Peru's insets above the coast and river at overview scales. Elsewhere
+// prefer sheets down to one fifth of their printed size.
+bool preferRaster(std::string_view id, std::uint32_t compilationScale, double displayScale) {
+    return isPeruSheet(id) || compilationScale * 5.0 >= displayScale;
 }
 
 ChartRole roleFor(const Chart& chart, const DesiredCharts& desired) {
     if (std::ranges::find(desired.pinned, chart.id()) != desired.pinned.end()) return ChartRole::preferred;
     if (chart.rasterPage && desired.camera) {
         const double scale = desired.rasterSelectionScale > 0 ? desired.rasterSelectionScale : displayedScale(*desired.camera);
-        return readableRaster(chart.compilationScale, scale)
+        return preferRaster(chart.id(), chart.compilationScale, scale)
             ? ChartRole::preferred : ChartRole::fill;
     }
     const unsigned target = desired.targetBand;
@@ -392,7 +398,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
     const bool raster = request.rasterDisplayScale > 0;
     std::ranges::sort(ordered, {}, [&](const CoverageCandidate* candidate) {
         const auto scale = candidate->compilationScale;
-        const bool fill = raster && !readableRaster(scale, request.rasterDisplayScale);
+        const bool fill = raster && !preferRaster(candidate->id, scale, request.rasterDisplayScale);
         unsigned rank = candidate->band;
         if (raster) rank = fill ? std::numeric_limits<unsigned>::max() - scale : scale;
         return std::tuple{fill, rank, candidate->distance, std::string_view(candidate->id)};
@@ -409,7 +415,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
     const auto hasGaps = [&] { return !(exact ? exact->empty() : gaps.empty()); };
     const auto fillsGap = [&](const CoverageCandidate& candidate) {
         const auto overlap = exact ? exact->overlap(exactFootprints.at(&candidate).get()) : gaps.overlap(candidate.footprints);
-        return overlap >= 0 && overlap >= request.minimumGapArea;
+        return overlap >= 0 && (overlap >= request.minimumGapArea || (raster && isPeruSheet(candidate.id)));
     };
     const auto claim = [&](const CoverageCandidate& candidate) {
         if (exact) exact->subtract(exactFootprints.at(&candidate).get());

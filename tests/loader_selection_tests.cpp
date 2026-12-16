@@ -153,23 +153,25 @@ void peruDownloads() {
     appendViewportCells(cells, *sources.providerCatalogue, path, country);
     const auto plan = chartCellsForViewportAndNearby(country, cells, path, false, false, false, {}, sources.prefetchNm);
     const auto downloads = peruViewportDownloads(sources, country, plan.visible, {});
-    expect(plan.visible.size() == 4 && downloads.size() == 9,
-           "A national view needs four display sheets and nine additional packages");
+    expect(plan.visible.size() == 13 && downloads.empty() && plan.visible.front() == "peru:126",
+           "Show all 13 packages in the national view, loading the coast before the insets");
     for (const auto& sheet : peruRasterSheets()) {
-        expect(std::ranges::count(plan.visible, sheet.id()) + std::ranges::count(downloads, sheet.id()) == 1,
-               "Every Peru package must be scheduled exactly once across display and background work");
+        expect(std::ranges::count(plan.visible, sheet.id()) == 1,
+               "Each Peru package should be displayed once, including the 25-panel Amazon sheet");
     }
     sources.prefetchNm = 1;
-    expect(peruViewportDownloads(sources, country, plan.visible, {}) == downloads,
-           "A short nearby radius must not clip the visible coastline");
     const auto wide = noaaViewport({mercator(-75, -9), 19000}, {480, 320});
     const auto small = chartCellsForViewportAndNearby(wide, cells, path, false, false, false, {}, sources.prefetchNm);
-    const auto all = peruViewportDownloads(sources, wide, small.visible, {});
-    expect(small.visible.empty() && small.nearby.empty() && all.size() == 13 &&
-           std::ranges::count(all, "peru:4101") == 1 && all.front() == "peru:126",
-           "Queue all packages coarse first, even when no sheet is large enough to draw");
+    expect(small.visible.size() == 13 && small.nearby.empty() && small.visible.front() == "peru:126",
+           "Small displays and short read-ahead radii must keep the river and coastal sheets visible");
+    const auto port = noaaViewport({mercator(-80.39, -3.45), 6}, size);
+    const auto close = chartCellsForViewportAndNearby(port, cells, path, false, false, false, {}, sources.prefetchNm);
+    expect(close.visible == std::vector<std::string>{"peru:1112"} &&
+           peruViewportDownloads(sources, port, close.visible, {}) == std::vector<std::string>{"peru:111"},
+           "In a fully covered harbour, draw only the inset and cache the coast for zooming out");
     const auto gap = noaaViewport({mercator(-72.4, -4.43), 10}, size);
-    expect(peruViewportDownloads(sources, gap, {}, {}).empty(), "Do not fetch 4101 between its river panels");
+    expect(chartCellsForViewportAndNearby(gap, cells, path, false, false, false, {}, 0).visible.empty() &&
+           peruViewportDownloads(sources, gap, {}, {}).empty(), "Do not draw or fetch 4101 between its river panels");
 
     const auto lima = noaaViewport({mercator(-77.14, -12.04), 120}, size);
     const auto callao = providerPackagePath(path, sources.providerCatalogue->at("peru:2235"));
