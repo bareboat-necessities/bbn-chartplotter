@@ -381,6 +381,8 @@ void Renderer::Impl::printProfile(double idleTime) {
               << static_cast<double>(p.reliefUploadBytes) / mebibyte << " relief_upload_ms=" << p.reliefUpload;
     std::clog << " raster_uploads=" << geometryActivity_.chartRasterUploads
               << " raster_upload_bytes=" << geometryActivity_.chartRasterUploadBytes
+              << " raster_prepare_ms=" << p.rasterPrepare / frames
+              << " raster_prepare_max_ms=" << p.rasterPrepareMax
               << " vector_upload_bytes=" << p.vectorUploadBytes
               << " annotation_layout_ms=" << p.annotationLayout
               << " annotation_candidates=" << visibilityReport_.annotationCandidates
@@ -465,7 +467,15 @@ bool Renderer::Impl::draw(View view) {
     prepareGeometry(frame, chartRasters.inactive);
     prepareOverlays(overlays_, frame.overlays);
     prepareOverlays(ui_, frame.ui);
-    prepareChartRasters(chartRasters);
+    if (options_.profile) {
+        const auto begin = Clock::now();
+        prepareChartRasters(chartRasters);
+        const auto elapsed = millis(Clock::now() - begin);
+        profile_.rasterPrepare += elapsed;
+        profile_.rasterPrepareMax = std::max(profile_.rasterPrepareMax, elapsed);
+    } else {
+        prepareChartRasters(chartRasters);
+    }
     prepareBasemap(frame, view, width, height);
     const bool terrainWasEmpty = visibleTerrain_.empty();
     visibilityReport_.resourceLimitedRelief = prepareTerrain(view, width, height);

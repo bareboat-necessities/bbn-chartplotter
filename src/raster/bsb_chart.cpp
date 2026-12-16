@@ -33,11 +33,15 @@ constexpr std::size_t maxGeographyRecords = 4096;
 constexpr std::uintmax_t maxKapBytes = 1ULL << 30;
 constexpr std::size_t stripHeight = 32;
 constexpr std::size_t maxIdleReaders = 4;
-constexpr std::size_t maxIdleReaderBytes = 4 * 1024 * 1024;
+constexpr std::size_t maxIdleReaderBytes = 16 * 1024 * 1024;
 constexpr std::uintmax_t maxBufferedKapBytes = 8 * 1024 * 1024;
 constexpr std::size_t vsiChunkBytes = 32 * 1024;
-constexpr std::size_t maxVsiBufferBytes = 512 * 1024;
+constexpr std::size_t maxVsiBufferBytes = 3 * 1024 * 1024;
 constexpr std::size_t vsiOverheadBytes = 64 * 1024;
+
+std::size_t idleReaderBudget(const ResourceManager* manager) {
+    return manager ? std::min(maxIdleReaderBytes, manager->snapshot().budget.cpuBytes / 8) : maxIdleReaderBytes;
+}
 
 using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
 using Transformer = std::unique_ptr<void, decltype(&GDALDestroyGenImgProjTransformer)>;
@@ -47,6 +51,11 @@ struct Sample {
     unsigned column;
     std::uint32_t destination;
     std::uint32_t next;
+};
+
+struct SampleRow {
+    std::uint32_t head{};
+    unsigned begin{}, end{};
 };
 
 struct Sampling {
@@ -400,6 +409,8 @@ struct BsbChart::Impl {
     ResourceReservation memory;
     std::size_t residentBytes{};
     bool buffered{};
+    bsb::Scanlines scanlines;
+    WorkerPool* workers{};
     BsbMetadata metadata;
     std::vector<Point> cutline;
     std::optional<double> mercatorBranchCut;
@@ -426,6 +437,8 @@ std::unique_ptr<BsbChart> BsbChart::openPanel(const std::filesystem::path& path,
     // Bound GDAL's header copies, calibration tables, scanline index and transformer.
     impl->residentBytes = 512 * 1024 + 6 * header.bytes + 8 * header.metadata.rows + 4 * header.metadata.columns;
     impl->memory = reserve(resources, ResourceKind::decodedChart, impl->residentBytes);
+    // Optional buffers must not make a reusable reader too big to retain.
+    const auto budget = idleReaderBudget(resources);
     registerGdalDrivers();
     // Auxiliary metadata outside the validated set must not override chart calibration.
     const ThreadGdalOption disablePam("GDAL_PAM_ENABLED", "NO");
@@ -436,11 +449,13 @@ std::unique_ptr<BsbChart> BsbChart::openPanel(const std::filesystem::path& path,
         if (buffering == VsiBuffer::bounded && header.fileBytes <= maxBufferedKapBytes) {
             const auto fileBytes = static_cast<std::size_t>(header.fileBytes);
             const auto blocks = (fileBytes + vsiChunkBytes - 1) / vsiChunkBytes;
-            const auto bufferBytes = std::min(maxVsiBufferBytes, blocks * vsiChunkBytes);
+            const auto available = budget - std::min(budget, impl->residentBytes + vsiOverheadBytes);
+            const auto bufferBytes = std::min({maxVsiBufferBytes, blocks * vsiChunkBytes,
+                                               available / vsiChunkBytes * vsiChunkBytes});
             // GDAL validates row markers during open. A bounded compressed
             // buffer avoids issuing a file read for each small forward seek.
             // Admit extra space for GDAL's short-lived identification handle.
-            if (impl->memory.tryGrow(bufferBytes + 2 * vsiOverheadBytes)) {
+            if (bufferBytes && impl->memory.tryGrow(bufferBytes + 2 * vsiOverheadBytes, Priority::nearbyChart)) {
                 impl->buffered = true;
                 impl->residentBytes += bufferBytes + vsiOverheadBytes;
                 const auto limit = std::to_string(bufferBytes);
@@ -484,6 +499,12 @@ std::unique_ptr<BsbChart> BsbChart::openPanel(const std::filesystem::path& path,
         impl->palette[index] = {static_cast<std::uint8_t>(color.c1), static_cast<std::uint8_t>(color.c2),
                                 static_cast<std::uint8_t>(color.c3), static_cast<std::uint8_t>(color.c4)};
     }
+    if (buffering == VsiBuffer::bounded) {
+        const auto extra = impl->scanlines.enable(header.metadata.columns, header.metadata.rows,
+            budget - std::min(budget, impl->residentBytes), impl->memory);
+        impl->residentBytes += extra;
+        impl->buffered |= extra != 0;
+    }
     impl->metadata = std::move(header.metadata);
     impl->cutline = std::move(header.cutline);
     return std::unique_ptr<BsbChart>(new BsbChart(std::move(impl)));
@@ -506,13 +527,12 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
         // apron for the reduction kernel even outside the Vulkan guard band.
         const auto stride = width + 3;
         constexpr unsigned bandRows = 32;
-        const auto nodes = stride * (std::min(height, bandRows) + 3);
         const auto pixels = std::size_t(width) * height;
         auto memory = reserve(impl_->manager(), ResourceKind::decodedChart, pixels * 4);
-        auto work = reserve(impl_->manager(), ResourceKind::preparation,
-            (nodes + impl_->cutline.size()) * sizeof(Point) + stride * (2 * sizeof(double) + sizeof(int)));
+        const auto scratch = reserve(impl_->manager(), ResourceKind::preparation,
+            impl_->cutline.size() * sizeof(Point) + stride * (2 * sizeof(double) + sizeof(int)));
         BsbWindow result{std::move(memory), {bounds, width, height, std::vector<std::uint8_t>(pixels * 4)}};
-        std::vector<Point> grid(nodes), ring;
+        std::vector<Point> ring;
         ring.reserve(impl_->cutline.size());
         const auto shift = std::round((bounds.center().x - centre * metersPerDegree) / worldWidth) * worldWidth;
         for (auto p : impl_->cutline) {
@@ -523,8 +543,12 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
         std::vector<double> x(stride), y(stride);
         std::vector<int> valid(stride);
         const auto transformer = impl_->transformer.get();
+        bsb::FilterBatch batch(impl_->workers);
         for (unsigned first = 0; first < height; first += bandRows) {
             const auto rows = std::min(bandRows, height - first);
+            const auto nodes = stride * (rows + 3);
+            auto work = reserve(impl_->manager(), ResourceKind::preparation, nodes * sizeof(Point));
+            std::vector<Point> grid(nodes);
             for (unsigned j = 0; j < rows + 3; ++j) {
                 if (stop.stop_requested()) return {};
                 const double northing = bounds.north - (first + j - 1.0) * pixelHeight;
@@ -550,12 +574,11 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
                     grid[k] = p;
                 }
             }
-            const auto before = work.bytes();
-            if (!bsb::filterStrip(*impl_->dataset->GetRasterBand(1), impl_->palette,
-                                  std::span(grid).first(stride * (rows + 3)), ring, result.raster,
-                                  first, rows, scaling, work, stop)) return {};
-            work.shrink(before);
+            if (!bsb::filterStrip(*impl_->dataset->GetRasterBand(1), impl_->palette, std::move(grid), ring,
+                                  result.raster, first, rows, scaling, std::move(work), stop,
+                                  impl_->scanlines, batch)) return {};
         }
+        if (!batch.finish() || stop.stop_requested()) return {};
         return result;
     }
     const auto sampling = windowSampling(impl_->transformer.get(), bounds, footprint, pixelWidth, pixelHeight);
@@ -569,7 +592,7 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
     auto memory = reserve(impl_->manager(), ResourceKind::decodedChart, pixelCount * 4);
     // Thinner strips keep the sample list bounded as filtering adds taps.
     const auto workBytes = stripSamples * sizeof(Sample) + (taps > 1 ? stripPixels * sizeof(PixelSum) : 0) +
-        (m.rows + maxTouchedRows) * sizeof(std::uint32_t) + m.columns + impl_->cutline.size() * sizeof(double) +
+        m.rows * sizeof(SampleRow) + maxTouchedRows * sizeof(std::uint32_t) + m.columns + impl_->cutline.size() * sizeof(double) +
         samplesPerRow * (sizeof(double) * 5 + sizeof(int));
     const auto workMemory = reserve(impl_->manager(), ResourceKind::preparation, workBytes);
     BsbWindow result{std::move(memory), {bounds, width, height, std::vector<std::uint8_t>(pixelCount * 4)}};
@@ -577,7 +600,8 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
     std::vector<Sample> samples;
     samples.reserve(stripSamples);
     // One-based links allow zero to mark an empty bucket or the end of a row.
-    std::vector<std::uint32_t> rowHeads(m.rows), touchedRows;
+    std::vector<SampleRow> rowHeads(m.rows);
+    std::vector<std::uint32_t> touchedRows;
     touchedRows.reserve(maxTouchedRows);
     std::vector<PixelSum> sums(taps > 1 ? stripPixels : 0);
     std::vector<std::uint8_t> scanline(m.columns);
@@ -598,7 +622,10 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
         GDALDestroyApproxTransformer);
     auto& band = *impl_->dataset->GetRasterBand(1);
 
+    const bool continuous = std::ranges::is_sorted(projectedX) && std::ranges::is_sorted(longitude);
     for (std::uint32_t firstRow = 0; firstRow < height; firstRow += rowsPerStrip) {
+        std::ranges::fill(sums, PixelSum{});
+        auto* pixels = result.raster.rgba.data() + static_cast<std::size_t>(firstRow) * width * 4;
         samples.clear();
         touchedRows.clear();
         const auto end = std::min(height, firstRow + rowsPerStrip);
@@ -620,7 +647,8 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
                         ++first;
                         continue;
                     }
-                    auto last = first + 1;
+                    const bool full = continuous && !first && intersections.size() == 2 && inside(samplesPerRow - 1);
+                    auto last = full ? samplesPerRow : first + 1;
                     // Approximate only continuous runs on one side of the
                     // antimeridian. The cutline itself is tested exactly.
                     while (last < samplesPerRow && projectedX[last] >= projectedX[last - 1] && inside(last)) ++last;
@@ -637,16 +665,48 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
                             std::span{x}.first(count), std::span{y}.first(count), std::span{success}.first(count))) ||
                             GDALGenImgProjTransform(transformer, true, count, x.data(), y.data(), nullptr, success.data());
                     }
+                    // A full horizontal run can sample its row directly.
+                    // Validate every projected point before skipping the general
+                    // bucket path used for rotated grids and partial coverage.
+                    if (transformed && full && y[0] >= 0 && y[0] < m.rows &&
+                        x[0] >= 0 && x[count - 1] < m.columns && x[count - 1] >= x[0]) {
+                        const auto row = static_cast<unsigned>(y[0]);
+                        std::size_t valid{};
+                        while (valid < count && success[valid] && y[valid] >= row && y[valid] < row + 1 &&
+                               x[valid] >= x[0] && x[valid] <= x[count - 1]) ++valid;
+                        if (valid == count) {
+                            const auto left = static_cast<unsigned>(x[0]);
+                            const auto right = static_cast<unsigned>(x[count - 1]) + 1;
+                            const auto indices = impl_->scanlines.read(band, row, left, right, scanline);
+                            const auto out = (outputRow - firstRow) * width;
+                            std::size_t i{};
+                            for (unsigned column = 0; column < width; ++column) {
+                                for (unsigned j = 0; j < sampling.horizontal; ++j) {
+                                    const auto& color = impl_->palette[indices[static_cast<unsigned>(x[i++]) - left]];
+                                    if (taps == 1) std::ranges::copy(color, pixels + (out + column) * 4);
+                                    else sums[out + column].add(color);
+                                }
+                            }
+                            break;
+                        }
+                    }
                     if (transformed) {
                         for (std::size_t i = 0; i < count; ++i) {
                             if (success[i] && x[i] >= 0 && x[i] < m.columns && y[i] >= 0 && y[i] < m.rows) {
                                 const auto column = static_cast<unsigned>((first + i) / sampling.horizontal);
                                 const auto row = static_cast<std::uint32_t>(y[i]);
-                                auto& head = rowHeads[row];
-                                if (!head) touchedRows.push_back(row);
-                                samples.push_back({static_cast<unsigned>(x[i]),
-                                                   (outputRow - firstRow) * width + column, head});
-                                head = static_cast<std::uint32_t>(samples.size());
+                                auto& bucket = rowHeads[row];
+                                const auto source = static_cast<unsigned>(x[i]);
+                                if (!bucket.head) {
+                                    touchedRows.push_back(row);
+                                    bucket.begin = source;
+                                    bucket.end = source + 1;
+                                } else {
+                                    bucket.begin = std::min(bucket.begin, source);
+                                    bucket.end = std::max(bucket.end, source + 1);
+                                }
+                                samples.push_back({source, (outputRow - firstRow) * width + column, bucket.head});
+                                bucket.head = static_cast<std::uint32_t>(samples.size());
                             }
                         }
                     }
@@ -657,16 +717,13 @@ std::optional<BsbWindow> BsbChart::readWindow(Bounds bounds, std::uint32_t width
 
         // Sort only the touched rows and read each of them once in file order.
         std::ranges::sort(touchedRows);
-        std::ranges::fill(sums, PixelSum{});
-        auto* pixels = result.raster.rgba.data() + static_cast<std::size_t>(firstRow) * width * 4;
         for (const auto row : touchedRows) {
             if (stop.stop_requested()) return std::nullopt;
-            if (band.ReadBlock(0, static_cast<int>(row), scanline.data()) != CE_None) {
-                throw std::runtime_error("Cannot decode a BSB panel scanline");
-            }
-            for (auto link = std::exchange(rowHeads[row], 0); link;) {
+            auto& bucket = rowHeads[row];
+            const auto indices = impl_->scanlines.read(band, row, bucket.begin, bucket.end, scanline);
+            for (auto link = std::exchange(bucket.head, 0); link;) {
                 const auto& sample = samples[link - 1];
-                const auto& color = impl_->palette[scanline[sample.column]];
+                const auto& color = impl_->palette[indices[sample.column - bucket.begin]];
                 if (taps == 1) std::ranges::copy(color, pixels + sample.destination * 4);
                 else sums[sample.destination].add(color);
                 link = sample.next;
@@ -688,10 +745,9 @@ struct BsbReaderCache::Impl {
         std::unique_ptr<BsbChart> reader;
     };
 
-    explicit Impl(const ResourceManager* manager)
-        : resources(manager ? std::optional(*manager) : std::nullopt),
-          byteLimit(manager ? std::min(maxIdleReaderBytes, manager->snapshot().budget.cpuBytes / 8)
-                            : maxIdleReaderBytes) {}
+    Impl(const ResourceManager* manager, WorkerPool* pool)
+        : resources(manager ? std::optional(*manager) : std::nullopt), workers(pool),
+          byteLimit(idleReaderBudget(manager)) {}
 
     auto checkout(const std::filesystem::path& panel) {
         std::lock_guard lock(mutex);
@@ -731,6 +787,7 @@ struct BsbReaderCache::Impl {
     }
 
     std::optional<ResourceManager> resources;
+    WorkerPool* workers;
     const std::size_t byteLimit;
     std::mutex mutex;
     std::vector<IdleReader> idle;
@@ -738,7 +795,8 @@ struct BsbReaderCache::Impl {
     std::uint64_t epoch{};
 };
 
-BsbReaderCache::BsbReaderCache(const ResourceManager* resources) : impl_(std::make_unique<Impl>(resources)) {}
+BsbReaderCache::BsbReaderCache(const ResourceManager* resources, WorkerPool* workers)
+    : impl_(std::make_unique<Impl>(resources, workers)) {}
 BsbReaderCache::~BsbReaderCache() = default;
 
 std::optional<BsbWindow> BsbReaderCache::readWindow(const std::filesystem::path& immutableGenerationPanel,
@@ -751,6 +809,7 @@ std::optional<BsbWindow> BsbReaderCache::readWindow(const std::filesystem::path&
                                          stop, buffering);
         }
         if (!reader) return {};
+        reader->impl_->workers = buffering == BsbChart::VsiBuffer::bounded ? impl_->workers : nullptr;
         return reader->readWindow(bounds, width, height, stop, scaling);
     };
 
@@ -760,9 +819,10 @@ std::optional<BsbWindow> BsbReaderCache::readWindow(const std::filesystem::path&
     } catch (const ResourcePressure&) {
         if (stop.stop_requested()) return {};
         // A checked-out reader's buffer is still charged after clearing idle entries.
+        const bool retrySerial = reader && reader->impl_->workers;
         const bool dropBuffer = reader && reader->impl_->buffered;
         if (dropBuffer) reader.reset();
-        if (!impl_->releaseIdle() && !dropBuffer) throw;
+        if (!impl_->releaseIdle() && !dropBuffer && !retrySerial) throw;
         window = read(BsbChart::VsiBuffer::disabled);
     }
     // Cancellation stops between scanlines. The immutable reader can still

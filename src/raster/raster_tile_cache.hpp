@@ -5,6 +5,7 @@
 #pragma once
 
 #include "charts/cache_pruning.hpp"
+#include "charts/charts.hpp"
 #include "raster/bsb_chart.hpp"
 
 #include <filesystem>
@@ -31,18 +32,18 @@ CachePruneResult pruneRasterTileCache(const std::filesystem::path& cacheDirector
 class RasterTileCache {
 public:
     explicit RasterTileCache(const std::filesystem::path& cacheDirectory,
-                             const ResourceManager* resources = nullptr);
+                             const ResourceManager* resources = nullptr, WorkerPool* workers = nullptr);
     ~RasterTileCache();
     RasterTileCache(const RasterTileCache&) = delete;
     RasterTileCache& operator=(const RasterTileCache&) = delete;
 
     [[nodiscard]] std::shared_ptr<const ChartRasterTile> lookup(const RasterTileKey& key,
         Bounds interior, Bounds padded, unsigned width, unsigned height, std::stop_token stop = {},
-        bool requireStored = false);
+        RasterPass pass = RasterPass::display);
     // Return the shared tile if another worker already published the same key.
-    // A preparation token allows backpressure. Interactive callers never wait on the writer.
+    // Only preparation waits for the writer. Predictions stay in RAM until requested.
     std::shared_ptr<const ChartRasterTile> remember(const RasterTileKey& key,
-        std::shared_ptr<const ChartRasterTile> tile, std::optional<std::stop_token> preparation = {});
+        std::shared_ptr<const ChartRasterTile> tile, RasterPass pass = RasterPass::display, std::stop_token stop = {});
     [[nodiscard]] std::optional<BsbWindow> readWindow(const std::filesystem::path& panel, Bounds bounds,
         unsigned width, unsigned height, std::stop_token stop = {},
         RasterScaling scaling = RasterScaling::original);

@@ -260,25 +260,46 @@ struct RasterTileCache::Impl {
     struct Entry {
         std::string id;
         RasterTilePtr tile;
-        bool required{};
+        RasterPass pass{};
     };
 
-    explicit Impl(const fs::path& cache, const ResourceManager* manager)
+    explicit Impl(const fs::path& cache, const ResourceManager* manager, WorkerPool* workers)
         : directory(cache.empty() ? fs::path{} : cache / rasterTileCacheDirectory),
-          resources(manager ? std::optional(*manager) : std::nullopt), readers(manager), residentLimit(decodedTileBudget(manager)) {}
+          resources(manager ? std::optional(*manager) : std::nullopt), readers(manager, workers),
+          residentLimit(decodedTileBudget(manager)) {}
 
     // jthread requests stop and joins while the shared state is still alive.
     ~Impl() = default;
 
-    // The caller holds mutex while accessing the list and its index.
-    RasterTilePtr findResident(const std::string& id, Bounds interior, Bounds padded, unsigned width, unsigned height) {
+    // The caller holds mutex for the queue and the resident list.
+    bool available(std::size_t bytes) const {
+        return pending.size() < pendingEntries && pendingBytes <= pendingLimit - bytes;
+    }
+
+    void enqueue(std::string id, const RasterTilePtr& tile, RasterPass pass) {
+        if (!writer.joinable()) writer = std::jthread([this](std::stop_token stop) { writerLoop(stop); });
+        pending.push_back({std::move(id), tile, pass});
+        pendingBytes += tile->raster.rgba.size();
+        changed.notify_all();
+    }
+
+    RasterTilePtr findResident(const std::string& id, Bounds interior, Bounds padded, unsigned width, unsigned height,
+                               RasterPass pass) {
         const auto found = byId.find(id);
         if (found == byId.end() || !matches(*found->second->tile, interior, padded, width, height)) return {};
         resident.splice(resident.begin(), resident, found->second);
-        return found->second->tile;
+        auto& hit = resident.front();
+        // Avoid compressing, publishing and scanning the quota for strips
+        // that the camera never visits. Promote at most once on demand.
+        if (hit.pass == RasterPass::readAhead && pass != RasterPass::readAhead &&
+            !directory.empty() && available(hit.tile->raster.rgba.size())) {
+            enqueue(id, hit.tile, pass);
+            hit.pass = pass;
+        }
+        return hit.tile;
     }
 
-    void retain(const std::string& id, const RasterTilePtr& tile) {
+    void retain(const std::string& id, const RasterTilePtr& tile, RasterPass pass = RasterPass::display) {
         const auto found = byId.find(id);
         if (found != byId.end()) {
             residentBytes -= found->second->tile->raster.rgba.size();
@@ -293,7 +314,7 @@ struct RasterTileCache::Impl {
             byId.erase(resident.back().id);
             resident.pop_back();
         }
-        resident.push_front({id, tile});
+        resident.push_front({id, tile, pass});
         try {
             byId.emplace(resident.front().id, resident.begin());
         } catch (...) {
@@ -309,7 +330,7 @@ struct RasterTileCache::Impl {
             byId.clear();
             resident.clear();
             residentBytes = 0;
-            if (std::ranges::any_of(pending, &Entry::required)) preparationFailed = true;
+            if (std::ranges::find(pending, RasterPass::prepare, &Entry::pass) != pending.end()) preparationFailed = true;
             pending.clear();
             pendingBytes = writingBytes;
         }
@@ -416,7 +437,7 @@ struct RasterTileCache::Impl {
             lock.lock();
             pendingBytes -= writingBytes;
             writingBytes = 0;
-            if (!published && entry.required) preparationFailed = true;
+            if (!published && entry.pass == RasterPass::prepare) preparationFailed = true;
             if (published && resources && !quotaDirty) {
                 quotaDirty = true;
                 trimAt = Clock::now() + quotaTrimInterval;
@@ -448,27 +469,28 @@ struct RasterTileCache::Impl {
     std::jthread writer;
 };
 
-RasterTileCache::RasterTileCache(const fs::path& cacheDirectory, const ResourceManager* resources)
-    : impl_(std::make_unique<Impl>(cacheDirectory, resources)) {}
+RasterTileCache::RasterTileCache(const fs::path& cacheDirectory, const ResourceManager* resources,
+                                 WorkerPool* workers)
+    : impl_(std::make_unique<Impl>(cacheDirectory, resources, workers)) {}
 
 RasterTileCache::~RasterTileCache() = default;
 
 RasterTilePtr RasterTileCache::lookup(const RasterTileKey& key, Bounds interior, Bounds padded, unsigned width,
-                             unsigned height, std::stop_token stop, bool requireStored) {
+                             unsigned height, std::stop_token stop, RasterPass pass) {
     if (!validTileGeometry(interior, padded, width, height) || stop.stop_requested()) return {};
     try {
         const auto id = tileId(key);
         if (id.empty()) return {};
         // A viewer can retain a tile even when its write failed or was
         // skipped. Only a disk hit can satisfy explicit preparation.
-        if (requireStored) {
+        if (pass == RasterPass::prepare) {
             if (impl_->directory.empty()) return {};
             return impl_->read(id, interior, padded, width, height, key.scaling != RasterScaling::original, stop);
         }
         RasterTilePtr resident;
         {
             const std::lock_guard lock(impl_->mutex);
-            resident = impl_->findResident(id, interior, padded, width, height);
+            resident = impl_->findResident(id, interior, padded, width, height, pass);
         }
         if (stop.stop_requested()) return {};
         const bool pressured = impl_->resources && impl_->resources->snapshot().pressured();
@@ -479,7 +501,7 @@ RasterTilePtr RasterTileCache::lookup(const RasterTileKey& key, Bounds interior,
         if (!tile || stop.stop_requested()) return {};
         if (!pressured) {
             const std::lock_guard lock(impl_->mutex);
-            if (auto same = impl_->findResident(id, interior, padded, width, height)) return same;
+            if (auto same = impl_->findResident(id, interior, padded, width, height, pass)) return same;
             impl_->retain(id, tile);
         }
         return tile;
@@ -489,9 +511,10 @@ RasterTilePtr RasterTileCache::lookup(const RasterTileKey& key, Bounds interior,
 }
 
 RasterTilePtr RasterTileCache::remember(const RasterTileKey& key, RasterTilePtr tile,
-                                        std::optional<std::stop_token> preparation) {
+                                        RasterPass pass, std::stop_token stop) {
+    const bool preparation = pass == RasterPass::prepare;
     const auto skipped = [&] {
-        if (preparation && !preparation->stop_requested()) {
+        if (preparation && !stop.stop_requested()) {
             const std::lock_guard lock(impl_->mutex);
             impl_->preparationFailed = true;
         }
@@ -510,23 +533,15 @@ RasterTilePtr RasterTileCache::remember(const RasterTileKey& key, RasterTilePtr 
         std::unique_lock lock(impl_->mutex);
         if (!preparation) {
             if (auto same = impl_->findResident(id, tile->bounds, tile->raster.bounds,
-                                                tile->raster.width, tile->raster.height)) return same;
-            impl_->retain(id, tile);
-            if (impl_->directory.empty()) return tile;
+                                                tile->raster.width, tile->raster.height, pass)) return same;
+            impl_->retain(id, tile, pass);
+            if (impl_->directory.empty() || pass == RasterPass::readAhead) return tile;
         }
-        const auto bytes = tile->raster.rgba.size();
-        const auto available = [&] {
-            return impl_->pending.size() < pendingEntries && impl_->pendingBytes <= pendingLimit - bytes;
-        };
+        const auto available = [&] { return impl_->available(tile->raster.rgba.size()); };
         if (preparation) {
-            if (!impl_->changed.wait(lock, *preparation, available) || preparation->stop_requested()) return tile;
+            if (!impl_->changed.wait(lock, stop, available) || stop.stop_requested()) return tile;
         } else if (!available()) return tile;
-        if (!impl_->writer.joinable()) {
-            impl_->writer = std::jthread([state = impl_.get()](std::stop_token stop) { state->writerLoop(stop); });
-        }
-        impl_->pending.push_back({std::move(id), tile, preparation.has_value()});
-        impl_->pendingBytes += bytes;
-        impl_->changed.notify_all();
+        impl_->enqueue(std::move(id), tile, pass);
     } catch (const std::exception&) {
         return skipped();
     }

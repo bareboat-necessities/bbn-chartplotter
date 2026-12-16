@@ -15,6 +15,22 @@ std::optional<Bounds> rasterOverlap(Bounds first, Bounds second) {
     return {};
 }
 
+// Keep the current page intact when a drag exposes new edges. Clip a
+// previously uploaded tile in its own world copy. Painting it underneath
+// the whole page would change partially transparent cutlines and picks.
+template<class Emit>
+void uncoveredRaster(Bounds tile, Bounds current, Emit emit) {
+    const auto cut = rasterOverlap(tile, current);
+    if (!cut) {
+        emit(tile);
+        return;
+    }
+    if (tile.west < cut->west) emit(Bounds{tile.west, tile.south, cut->west, tile.north});
+    if (tile.east > cut->east) emit(Bounds{cut->east, tile.south, tile.east, tile.north});
+    if (tile.south < cut->south) emit(Bounds{cut->west, tile.south, cut->east, cut->south});
+    if (tile.north > cut->north) emit(Bounds{cut->west, cut->north, cut->east, tile.north});
+}
+
 // A lower tile may span multiple ready upper tiles. Subtract only fully
 // opaque interiors, with a small fixed fragmentation limit. In a complex
 // quilt, fall back to painting the underlay.
@@ -67,10 +83,13 @@ void Renderer::Impl::rememberRasterPage(const Chart& chart) {
     const auto& tiles = filtered ? page.filteredTiles : page.tiles;
     // Keep only small descriptors for recent single-step reversals. Require
     // the exact edition and a complete set of uploads again when drawing.
-    constexpr std::size_t maxRecentPages = 8;
+    // A zoom step can now have both an original and a refined page.
+    constexpr std::size_t maxRecentPages = 16;
     if (recentRasterPages_.size() == maxRecentPages) recentRasterPages_.erase(recentRasterPages_.begin());
     recentRasterPages_.push_back({chart.generation->version(), chart.id(), *chart.meshPage,
-        page.requestedMetresPerPixel, {tiles.begin(), tiles.end()}, filtered});
+        // A half- or quarter-size preview carries the final request scale.
+        // Treat it as an overview when deciding what can replace a sharp page.
+        std::max(page.requestedMetresPerPixel, page.metresPerPixel), {tiles.begin(), tiles.end()}, filtered});
 }
 
 ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, int height) {
@@ -112,34 +131,50 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
             // may already be in Vulkan while the active page still describes
             // the last camera. Use a whole compatible page for this frame.
             const auto& chart = *entry->chart;
-            if (chart.generation && chart.meshPage &&
-                (!sameRasterScale(page.requestedMetresPerPixel, view.metersPerPixel,
-                                  page.minimumProjectedMetresPerPixel) ||
-                 !chartMeshCovers(chart.bounds, chart.meshPage, footprint.bounds()))) {
+            const bool currentScale = sameRasterScale(std::max(page.requestedMetresPerPixel, page.metresPerPixel),
+                view.metersPerPixel, page.minimumProjectedMetresPerPixel);
+            const bool complete = chartMeshCovers(chart.bounds, chart.meshPage, footprint.bounds());
+            if (chart.generation && chart.meshPage && (!currentScale || !complete)) {
+                std::vector<ChartRasterDraw> edges;
                 for (const auto& prior : recentRasterPages_ | std::views::reverse) {
                     if (prior.id != chart.id() || prior.version != chart.generation->version() ||
-                        (prior.filtered && originalRaster_) ||
-                        !sameRasterScale(prior.requestedScale, view.metersPerPixel,
-                                         page.minimumProjectedMetresPerPixel) ||
-                        !chartMeshCovers(chart.bounds, prior.page, footprint.bounds())) continue;
+                        (prior.filtered && originalRaster_)) continue;
+                    const bool match = sameRasterScale(prior.requestedScale, view.metersPerPixel,
+                                                       page.minimumProjectedMetresPerPixel);
+                    const bool replace = match && (!currentScale || prior.filtered || sheet.filtered.empty()) &&
+                        chartMeshCovers(chart.bounds, prior.page, footprint.bounds());
+                    if (!replace && (complete || !edges.empty())) continue;
                     std::vector<ChartRasterDraw> ready;
                     for (const auto& weak : prior.tiles) {
                         auto tile = weak.lock();
-                        if (!tile) { ready.clear(); break; }
+                        if (!tile) {
+                            if (replace) { ready.clear(); break; }
+                            continue;
+                        }
                         if (!inView(tile->bounds)) continue;
                         const auto texture = chartRasterTextures_.find(tile.get());
                         if (texture == chartRasterTextures_.end() || texture->second->rasterSourceExpired() ||
                             !texture->second->uploadSerial) {
-                            ready.clear();
-                            break;
+                            if (replace) { ready.clear(); break; }
+                            continue;
                         }
-                        ready.push_back({&chart, std::move(tile)});
+                        if (replace) {
+                            ready.push_back({&chart, std::move(tile)});
+                        } else {
+                            uncoveredRaster(tile->bounds, chart.meshPage->region, [&](Bounds bounds) {
+                                if (inView(bounds)) edges.push_back({&chart, tile, nullptr, {}, bounds});
+                            });
+                        }
                     }
                     if (ready.empty()) continue;
                     sheet.requested = std::move(ready);
                     sheet.filtered.clear();
+                    edges.clear();
                     break;
                 }
+                // Both alternatives use the same already uploaded margins.
+                sheet.requested.insert(sheet.requested.end(), edges.begin(), edges.end());
+                if (!sheet.filtered.empty()) sheet.filtered.insert(sheet.filtered.end(), edges.begin(), edges.end());
             }
             if (sheet.requested.empty()) continue;
             for (const auto& draw : sheet.requested) visible.insert(draw.key());
@@ -199,8 +234,11 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
         }
         ++item;
     }
+    // Reclaim temporary previews before the finished pages that a wheel
+    // reversal can reuse. In original mode the preference reverses too.
     std::ranges::sort(selection.inactive, std::greater{}, [&](const RasterTextureKey& key) {
-        return chartRasterTextures_.at(key)->lastUse;
+        const auto& texture = *chartRasterTextures_.at(key);
+        return std::pair{texture.rasterFiltered != originalRaster_, texture.lastUse};
     });
     auto budget = showRasters ? inactiveRasterTileBytes : 0;
     if (budget && options_.resources) {
@@ -250,6 +288,7 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
                 texture->bounds = raster.bounds;
                 if (draw.tile) {
                     texture->rasterSource.emplace(draw.tile);
+                    texture->rasterFiltered = draw.tile->filtered;
                     // Count guards too. Even a transparent neighbour can
                     // affect sampling along an otherwise opaque edge.
                     texture->rasterOpaque = true;

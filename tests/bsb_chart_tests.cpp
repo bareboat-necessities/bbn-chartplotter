@@ -30,6 +30,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <latch>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -290,8 +291,9 @@ void testFilterKernel() {
             for (int x = -1; x <= size + 1; ++x) grid.push_back(project(x, y));
         }
         Raster output{{}, unsigned(size), unsigned(size), std::vector<std::uint8_t>(size * size * 4)};
-        ResourceReservation work;
-        require(bsb::filterStrip(band, palette, grid, ring, output, 0, size, mode, work, {}),
+        bsb::Scanlines lines;
+        bsb::FilterBatch serial(nullptr);
+        require(bsb::filterStrip(band, palette, std::move(grid), ring, output, 0, size, mode, {}, {}, lines, serial),
                 "Synthetic footprint failed");
         return output;
     };
@@ -455,7 +457,7 @@ void testBsbReaderReuse() {
     require(resources.snapshot().cpuBytes == cached, "Repeated reads accumulated KAP reader reservations");
     require(cached > unbufferedCharge, "The pressure fixture did not retain optional KAP buffering");
     const auto budget = resources.snapshot().budget;
-    const auto windowHeadroom = expectedTile.size() + (cached - unbufferedCharge) / 2;
+    const auto windowHeadroom = cached - unbufferedCharge + expectedTile.size() / 2;
     const auto withheld = resources.tryReserve(ResourceKind::decodedChart,
         budget.cpuBytes - budget.temporaryBytes - unbufferedCharge - windowHeadroom);
     require(withheld.has_value(), "Cannot create managed pressure for the buffered KAP reader");
@@ -467,6 +469,41 @@ void testBsbReaderReuse() {
     cache.clear();
     require(resources.snapshot().cpuBytes == withheld->bytes(),
         "Clearing the KAP reader cache leaked a memory reservation");
+}
+
+void testParallelFilter() {
+    using namespace chart;
+    const Scratch scratch;
+    const auto path = scratch.path / "parallel.KAP";
+    writePanel(path);
+    const ResourceManager resources;
+    WorkerPool pool(2, {}, WorkerPool::CountPolicy::headless);
+    BsbReaderCache cache(&resources, &pool);
+    // Cross a sharp palette change and two strip boundaries. Exercise
+    // both reconstruction and reduction with an incomplete last strip.
+    for (double span : {0.006, 0.025}) {
+        const auto bounds = projected(180 - span, -span, 180 + span, span);
+        const auto expected = BsbChart::open(path)->readWindow(bounds, 258, 129, {}, RasterScaling::detail);
+        const auto read = [&] {
+            const auto result = cache.readWindow(path, bounds, 258, 129, {}, RasterScaling::detail);
+            return result && expected && result->raster.rgba == expected->raster.rgba;
+        };
+        require(read(), "Parallel filter changed pixels");
+        // Both pool workers can own pages. Queued strips must be claimed
+        // inline in this case rather than waiting on another loader.
+        std::latch entered(2);
+        const auto load = [&] {
+            entered.arrive_and_wait();
+            return read();
+        };
+        auto first = pool.submit(Priority::visibleChart, load);
+        auto second = pool.submit(Priority::visibleChart, load);
+        const bool a = first.get();
+        const bool b = second.get();
+        require(a && b, "Competing page filters changed pixels");
+    }
+    cache.clear();
+    require(!resources.snapshot().cpuBytes, "Parallel strips leaked chart or temporary memory");
 }
 
 void testRasterTileDiskCache() {
@@ -510,13 +547,13 @@ void testRasterTileDiskCache() {
         cache.remember(key, original);
         require(cache.flushWrites() && cache.lookup(key, interior, padded, edge, edge) == original,
                 "A failed interactive write must keep the displayed tile available");
-        require(!cache.lookup(key, interior, padded, edge, edge, {}, true),
+        require(!cache.lookup(key, interior, padded, edge, edge, {}, RasterPass::prepare),
                 "A RAM-only tile was mistaken for a prepared disk tile");
-        cache.remember(key, original, std::stop_token{});
+        cache.remember(key, original, RasterPass::prepare);
         require(!cache.flushWrites(), "A failed headless tile write went unreported");
         fs::remove(blocked);
-        cache.remember(key, original, std::stop_token{});
-        require(cache.flushWrites() && cache.lookup(key, interior, padded, edge, edge, {}, true),
+        cache.remember(key, original, RasterPass::prepare);
+        require(cache.flushWrites() && cache.lookup(key, interior, padded, edge, edge, {}, RasterPass::prepare),
                 "A failed headless write blocked a successful retry");
         fs::remove_all(blocked);
     }
@@ -527,7 +564,10 @@ void testRasterTileDiskCache() {
     {
         RasterTileCache cache(scratch.path, &resources);
         require(!cache.lookup(key, interior, padded, edge, edge), "Empty raster cache contained a tile");
-        cache.remember(key, original);
+        cache.remember(key, original, RasterPass::readAhead);
+        require(cache.lookup(key, interior, padded, edge, edge, {}, RasterPass::readAhead) == original &&
+                cache.flushWrites() && !cache.lookup(key, interior, padded, edge, edge, {}, RasterPass::prepare),
+                "Unused predictions should stay in RAM without creating a disk tile");
         require(cache.lookup(key, interior, padded, edge, edge) == original,
             "A completed tile did not become available in RAM");
         require(cache.flushWrites(), "Unexpected preparation failure during interactive caching");
@@ -982,11 +1022,19 @@ void testBrazilRasterImport() {
         }
         return count;
     };
+    auto zoom = prepare.meshRequest;
+    zoom.rasterPass = RasterPass::zoomPreview;
+    const auto zoomed = loadPublishedRaster(*updated, cache, zoom, false, 0, &resources, {});
+    const auto nativePreview = zoomed ? zoomed->rasterPage : nullptr;
+    require(nativePreview && nativePreview->metresPerPixel < preview->metresPerPixel &&
+            nativePreview->filteredTiles.empty(), "Zooming in should show originals without a coarser preview");
     const auto initialTiles = tileCount();
     prepare.meshRequest.metadataOnly = true;
     prepare.meshRequest.rasterPass = RasterPass::prepare;
     const auto built = load();
     require(built->filteredTiles.size() == built->tiles.size(), "Headless preparation skipped KAP tiles");
+    require(built->metresPerPixel == nativePreview->metresPerPixel && built->tiles.size() == nativePreview->tiles.size(),
+            "Zoom preview and refinement chose different grids");
     require(tileCount() > initialTiles + built->tiles.size() + built->filteredTiles.size(),
             "Preparation failed to persist a reduced level beyond the cold preview");
     prepare.meshRequest.metadataOnly = false;
@@ -1152,6 +1200,7 @@ int main(int argc, char** argv) try {
     testFractionalFootprints();
     testFilterKernel();
     testBsbReaderReuse();
+    testParallelFilter();
     testRasterTileDiskCache();
     testRasterGeneration();
     testPeruPanelIdentities();

@@ -231,6 +231,7 @@ struct Texture {
     // A cached raster is owned by its tile or by a legacy single-image chart.
     std::optional<std::weak_ptr<const void>> rasterSource;
     bool rasterOpaque{};
+    bool rasterFiltered{};
     Bounds bounds;
     Buffer staging;
     SymbolAtlas::WaterPattern waterPattern{};
@@ -464,7 +465,7 @@ struct Profile {
     double cpu{}, wait{}, tiles{}, record{}, present{}, gpu{}, slowest{}, slowestGpu{}, reliefUpload{};
     VkDeviceSize geometry{}, basemapGeometry{}, staging{}, multisample{}, reliefUploadBytes{};
     VkDeviceSize vectorUploadBytes{};
-    double annotationLayout{};
+    double annotationLayout{}, rasterPrepare{}, rasterPrepareMax{};
     std::vector<double> frameTimes{};
     std::vector<double> gpuTimes{};
 };

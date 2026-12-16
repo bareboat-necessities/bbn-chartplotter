@@ -2208,6 +2208,9 @@ void testChartRasterReplacementUnderPressure(chart::Renderer& renderer, const ch
     };
     const auto overviewTile = tile(coverage, 4, {234, 100, 33, 255});
     auto wide = paged('c', coverage, 2, overviewTile);
+    auto preview = std::make_shared<ChartRasterPage>(*wide->rasterPage);
+    preview->requestedMetresPerPixel = 1;
+    wide->rasterPage = std::move(preview);
     activate(wide);
     snapshot(renderer, before);
     renderer.removeChart(*wide);
@@ -2215,7 +2218,11 @@ void testChartRasterReplacementUnderPressure(chart::Renderer& renderer, const ch
     const auto westTile = tile(west, 4, {38, 105, 201, 255});
     auto narrow = paged('c', west, 1, westTile);
     activate(narrow);
-    snapshot(renderer, zoomed);
+    const auto pan = snapshot(renderer, zoomed);
+    expect(pixel(pan, leftProbe.x, leftProbe.y) == eastColor &&
+           pixel(pan, rightProbe.x, rightProbe.y) == coarseColor &&
+           renderer.pick(rightProbe).rasterChart == narrow,
+           "A coarse preview should fill only the exposed edge during a pan");
     const auto priorUploads = renderer.geometryActivity().chartRasterUploads;
     expect(pixel(snapshot(renderer, before), rightProbe.x, rightProbe.y) == coarseColor &&
            renderer.geometryActivity().chartRasterUploads == priorUploads &&
