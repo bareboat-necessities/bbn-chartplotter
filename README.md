@@ -126,6 +126,12 @@ cache. The following command opens a cached Guanabara chart.
 chartplotter --offline --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
 ```
 
+Add `--prepare-only` to a Brazil or Peru chart command with `--view` and
+`--size` to cache that view before opening a window. A Brazil folder or
+snapshot import can also take `--view` and `--size` directly. Both original
+and filtered tiles persist under the raster cache limit. Other views and
+zoom levels fill on demand.
+
 Brazil and Peru use BBN’s **detail** filter by default. It smooths
 enlarged lettering, symbols and contours along the direction of the
 printed strokes. When zooming out, it weights fine detail during area
