@@ -22,6 +22,7 @@
 #include "cache/cache_lock.hpp"
 
 #include <algorithm>
+#include <iostream>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -50,6 +51,17 @@ constexpr ProviderDescriptor peru{ChartProvider::peru, "peru", spelling(Inventor
     peruRasterProducer, peruRasterTermsUrl, peruRasterCatalogueUrl, ProductProfile::rasterBsb,
     DeliveryProtection::none, peruRasterCatalogueBytes, 128ULL << 20, 2,
     readPeruRasterCatalogue, "catalog-v1.html", ".rar", peruRasterCoverageIntersects};
+
+// Same provider, transfer limits and cache tree. Each publisher page owns its
+// validators and its withdrawals independently.
+constexpr auto sehinav = [] {
+    auto descriptor = peru;
+    descriptor.title = "Peru SEHINAV river raster";
+    descriptor.catalogUrl = sehinavCatalogueUrl;
+    descriptor.catalogueFile = sehinavCatalogueFile;
+    descriptor.readCatalogue = readSehinavCatalogue;
+    return descriptor;
+}();
 
 // The coastal plan envelope only gates discovery. The grid coordinates
 // of the released catalogue determine which cells actually exist.
@@ -108,7 +120,9 @@ std::shared_ptr<ProviderCatalogue> readCatalogue(const ProviderDescriptor& provi
 void publishCatalogue(const ProviderDescriptor& provider, const fs::path& path, const fs::path& cache,
                       const ProviderCatalogue& catalogue, std::stop_token stop) {
     InventoryStore inventory(cache / "chart-inventory.sqlite");
-    inventory.refreshCatalogue(std::string(provider.id) + " provider catalogue",
+    const auto collection = provider.catalogueFile == sehinavCatalogueFile
+        ? "peru SEHINAV catalogue" : std::string(provider.id) + " provider catalogue";
+    inventory.refreshCatalogue(collection,
                                fingerprintSources({path}, stop, provider.product), [&] {
         std::vector<InventoryRevision> revisions;
         revisions.reserve(catalogue.size());
@@ -213,8 +227,8 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
                 !providerCoverageIntersects(cell.osea->display, view)) continue;
         } else if (isRasterProvider(cell.provider)) {
             if (!rasters) continue;
-            // Peru has just thirteen verified packages. Keep the rest in
-            // the radius search even when only one is visible.
+            // Keep Peru's sparse index available to the radius search.
+            // Only the selected sheets are downloaded and prepared.
             if (cell.provider == ChartProvider::brasil && std::ranges::none_of(cell.coverage, [&](Bounds box) {
                 return providerCoverageIntersects(box, vicinity);
             })) continue;
@@ -266,12 +280,12 @@ fs::path providerCataloguePath(const fs::path& cache, ChartProvider provider) {
     return cache / "providers" / product.id / product.catalogueFile;
 }
 
-static std::shared_ptr<ProviderCatalogue> openRemoteProviderCatalogue(ChartProvider provider, const fs::path& cache,
+static std::shared_ptr<ProviderCatalogue> openRemoteProviderCatalogue(const ProviderDescriptor& descriptor, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources,
         bool indexCatalogue) {
-    const auto& descriptor = chartProvider(provider);
+    const auto provider = descriptor.provider;
     if (!descriptor.readCatalogue) throw std::invalid_argument("Provider has no shared catalogue adapter");
-    const auto path = providerCataloguePath(cache, provider);
+    const auto path = cache / "providers" / descriptor.id / descriptor.catalogueFile;
     if (offline && !fs::is_regular_file(path)) return std::make_shared<ProviderCatalogue>();
     fs::create_directories(path.parent_path());
     const CacheLock lock(path.string() + ".lock", stop);
@@ -371,6 +385,49 @@ static void addBrazilRasterSources(ProviderCatalogue& catalogue, const fs::path&
     }
 }
 
+static std::shared_ptr<ProviderCatalogue> openPeruCatalogue(const fs::path& cache, RefreshPolicy policy,
+        bool offline, std::stop_token stop, const ResourceManager* resources, bool forDownload) {
+    auto result = openInstalledProviderCatalogue(ChartProvider::peru, cache, stop);
+    for (auto& cell : cachedPeruRasterPackages(cache, stop)) {
+        // Local copies of withdrawn sheets remain usable but cannot trigger a
+        // repair or refresh from a URL no longer advertised by its publisher.
+        cell.packageSource = PackageSource::cachedArchive;
+        cell.packageUrl.clear();
+        auto id = cell.id();
+        result->try_emplace(std::move(id), std::move(cell));
+    }
+
+    const auto append = [&](const ProviderDescriptor& source) {
+        const auto path = cache / "providers" / source.id / source.catalogueFile;
+        const bool refresh = !offline && (policy.manualSince != RefreshTime{} || policy.maxAge.count() > 0);
+        // A cold viewer can start directly from the verified KAP index. A
+        // saved national page has no authority over the SEHINAV rows or vice versa.
+        if (refresh || fs::is_regular_file(path)) {
+            try {
+                auto listed = openRemoteProviderCatalogue(source, cache, policy, offline, stop, resources, !forDownload);
+                for (auto& [id, cell] : *listed) result->insert_or_assign(id, std::move(cell));
+                return;
+            } catch (const std::exception& error) {
+                if (stop.stop_requested()) throw;
+                std::clog << source.title << ": " << error.what() << " (using verified footprints)\n";
+            }
+        }
+        for (const auto& cell : peruRasterSheets()) {
+            if (stop.stop_requested()) throw std::runtime_error("Peru catalogue read canceled");
+            const bool river = cell.cell.find('-') != std::string::npos;
+            if (river == (source.catalogueFile == sehinavCatalogueFile)) result->insert_or_assign(cell.id(), cell);
+        }
+    };
+    if (!offline || forDownload) {
+        append(peru);
+        append(sehinav);
+    }
+    if (result->contains("peru:4101")) {
+        std::erase_if(*result, [](const auto& entry) { return entry.first.starts_with("peru:4101-"); });
+    }
+    return result;
+}
+
 std::shared_ptr<ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     if (provider == ChartProvider::brasil) {
@@ -378,7 +435,8 @@ std::shared_ptr<ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider p
         addBrazilRasterSources(*catalogue, cache, true, stop);
         return catalogue;
     }
-    return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, false);
+    if (provider == ChartProvider::peru) return openPeruCatalogue(cache, policy, offline, stop, resources, true);
+    return openRemoteProviderCatalogue(chartProvider(provider), cache, policy, offline, stop, resources, false);
 }
 
 std::shared_ptr<ProviderCatalogue> openProviderCatalogue(ChartProvider provider, const fs::path& cache,
@@ -389,33 +447,19 @@ std::shared_ptr<ProviderCatalogue> openProviderCatalogue(ChartProvider provider,
         addBrazilRasterSources(*installed, cache, !offline, stop);
         return installed;
     }
-    const bool peru = provider == ChartProvider::peru;
+    if (provider == ChartProvider::peru) return openPeruCatalogue(cache, policy, offline, stop, resources, false);
     const bool installedFallback = chartProvider(provider).profile == ProductProfile::inlandEnc24;
-    if (!installedFallback && !peru) {
+    if (!installedFallback) {
         // OSEA selection and withdrawal are driven by the validated, versioned
         // JSON catalog. Mirroring every European tile into SQLite before the
         // first pack request adds no lookup capability. Installed generations
         // still go through the normal inventory transaction.
-        return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources,
+        return openRemoteProviderCatalogue(chartProvider(provider), cache, policy, offline, stop, resources,
                                            provider != ChartProvider::openseamap);
     }
-    auto installed = peru || offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
-    if (peru) {
-        // The web table adds names only. A clean online view can go straight
-        // to the verified URLs. Respect an existing or explicitly refreshed
-        // listing, including any packages withdrawn from it.
-        if (!offline && policy.manualSince == RefreshTime{} && policy.maxAge.count() == 0 &&
-            !fs::is_regular_file(providerCataloguePath(cache, provider))) {
-            for (const auto& cell : peruRasterSheets()) installed->insert_or_assign(cell.id(), cell);
-            return installed;
-        }
-        for (auto& cell : cachedPeruRasterPackages(cache, stop)) {
-            auto id = cell.id();
-            installed->try_emplace(std::move(id), std::move(cell));
-        }
-    }
+    auto installed = offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
     try {
-        const auto remote = openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
+        const auto remote = openRemoteProviderCatalogue(chartProvider(provider), cache, policy, offline, stop, resources, true);
         if (!installed || installed->empty()) return remote;
         remote->merge(*installed);
         return remote;

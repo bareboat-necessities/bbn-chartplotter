@@ -177,16 +177,49 @@ void peruDownloads() {
     appendViewportCells(cells, *sources.providerCatalogue, path, country);
     const auto plan = chartCellsForViewportAndNearby(country, cells, path, false, false, false, {}, sources.prefetchNm);
     const auto downloads = peruViewportDownloads(sources, country, plan.visible, {});
-    expect(plan.visible.size() == 13 && downloads.empty() && plan.visible.front() == "peru:126",
-           "Show all 13 packages in the national view, loading the coast before the insets");
+    expect(plan.visible.size() == 104 && downloads.empty() && plan.visible.front() == "peru:126",
+           "Show all 104 sheets in the national view, loading the coast before the insets");
     for (const auto& sheet : peruRasterSheets()) {
         expect(std::ranges::count(plan.visible, sheet.id()) == 1,
-               "Each Peru package should be displayed once, including the 25-panel Amazon sheet");
+               "Every Amazon, Ucayali and national sheet should be displayed once");
     }
+    // The December 16 KAP reference uses rectangle containment. Radius
+    // selection includes all overlapping sheets even when one is eclipsed.
+    using Ids = std::vector<std::string>;
+    const auto check = [&](double lon, double lat, const Ids& expected) {
+        const Bounds tiny{lon - 0.00001, lat - 0.00001, lon + 0.00001, lat + 0.00001};
+        expect(peruRasterCoverageIntersects(tiny) == !expected.empty(), "Peru discovery hint disagrees with KAPs");
+        auto found = chartCellsWithinRadius({lon, lat}, 0.0001, cells, path, false, false, false);
+        std::ranges::sort(found);
+        expect(found == expected, "Incorrect radius selection at a verified Peru coordinate");
+        const auto camera = noaaViewport({mercator(lon, lat), 0.25}, size);
+        const auto selected = chartCellsForViewportAndNearby(camera, cells, path, false, false, false, {}, 0);
+        expect(selected.nearby.empty() && selected.visible.empty() == expected.empty() &&
+               std::ranges::all_of(selected.visible, [&](const auto& id) {
+                   return std::ranges::find(expected, id) != expected.end();
+               }), "Read-ahead disabled should select only visible sheets");
+    };
+    check(-73.80, -10.66, {"peru:5301-01"});
+    check(-74.50, -8.41, {"peru:5301-23", "peru:5301-24"});
+    check(-75.01, -7.33, {"peru:5301-34"});
+    check(-73.25, -3.73, {"peru:4101-06", "peru:4151"});
+    check(-76.12, -5.89, {"peru:5231"});
+    check(-70.02, -4.35, {"peru:4101-25"});
+    check(-72.40, -4.43, {});
+    check(-77.15, -12.04, {"peru:2235"});
+    check(-81.00, -3.98, {"peru:111", "peru:112", "peru:1121"});
+    const auto pucallpa = noaaViewport({mercator(-74.50, -8.41), 6}, size);
+    expect(peruViewportDownloads(sources, pucallpa, {}, {{"peru:5301-23", {}}}) == Ids{"peru:5301-24"},
+           "A deferred transfer must not block the adjacent Pucallpa sheet");
+    CellCancellation pan({"peru:4101-23", "peru:5301-23"}, sources.providerCatalogue);
+    const auto amazon = pan.transferToken("peru:4101-23");
+    const auto ucayali = pan.transferToken("peru:5301-23");
+    pan.keepOnly(Ids{"peru:5301-23"});
+    expect(amazon.stop_requested() && !ucayali.stop_requested(), "Stop the old 2301.KAP transfer after a pan");
     sources.prefetchNm = 1;
     const auto wide = noaaViewport({mercator(-75, -9), 19000}, {480, 320});
     const auto small = chartCellsForViewportAndNearby(wide, cells, path, false, false, false, {}, sources.prefetchNm);
-    expect(small.visible.size() == 13 && small.nearby.empty() && small.visible.front() == "peru:126",
+    expect(small.visible.size() == 104 && small.nearby.empty() && small.visible.front() == "peru:126",
            "Small displays and short read-ahead radii must keep the river and coastal sheets visible");
     const auto port = noaaViewport({mercator(-80.39, -3.45), 6}, size);
     const auto close = chartCellsForViewportAndNearby(port, cells, path, false, false, false, {}, sources.prefetchNm);

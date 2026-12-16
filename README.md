@@ -63,11 +63,12 @@ Check the edition and notices on each sheet. `--refresh` stays on the same snaps
 
 ### Perú
 
-[DIHIDRONAV](https://www.dhn.mil.pe/portal/cartas-raster) supplies raster charts for parts of the coast and inland waterways. Try Puerto del Callao and the Amazon near Iquitos. Zoom in on the teal outlines to find smaller panels.
+The **Peru raster** layer combines [DIHIDRONAV](https://www.dhn.mil.pe/portal/cartas-raster) coastal and port charts with [SEHINAV](https://www.dhn.mil.pe/sehinav/index.php?seccion=carta_bsb) sheets of the Amazon and Ucayali. Zoom in on the teal outlines to see individual sheets. **SEHINAV river rasters are for reference only. Use official paper charts for navigation.**
 
 ```sh
 chartplotter --chart-provider peru --chart-cell peru:2235 --view=-77.175,-12.062,-77.137,-12.038
-chartplotter --chart-provider peru --chart-cell peru:4101 --view=-73.31,-3.82,-73.12,-3.68
+chartplotter --chart-provider peru --chart-cell peru:4101-06 --view=-73.29,-3.76,-73.18,-3.68
+chartplotter --chart-provider peru --prefetch-nm 0 --view=-73.85,-10.70,-73.76,-10.63
 ```
 
 For both Brasil and Perú, press **O** to compare filtered lettering and symbols with the original sheet. Press it again to return. Printed depths are part of the image. Object and depth queries require vector data. [Prepare raster sheets offline](docs/user-guide.md#raster-sheets) · [Provider terms](docs/chart-provider-access.md#brazil-and-peru-raster-charts)

@@ -109,7 +109,7 @@ bool CachedCoverageOverlay::updatePeruHints(Renderer& renderer, View view, Point
     if (show == peruHints_) return false;
     OverlayBatch batch;
     if (show) {
-        // The same 37 panel boxes can stay on the GPU throughout a pan.
+        // The verified panel boxes can stay on the GPU throughout a pan.
         CoveragePaths paths;
         for (const auto& sheet : peruRasterSheets()) {
             for (const auto& b : sheet.coverage) {

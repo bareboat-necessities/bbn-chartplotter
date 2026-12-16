@@ -12,6 +12,7 @@
 #include "core/raster.hpp"
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
+#include "downloader/peru_raster_catalog.hpp"
 #include "downloader/osea_catalog.hpp"
 #include <osea/reader.hpp>
 #include "enc/catalogue.hpp"
@@ -292,6 +293,11 @@ public:
         // Keep one worker available to replace a corrupt local archive.
         auto count = std::min<std::size_t>(std::max(1u, sources.downloadJobs),
                                            std::max<std::size_t>(1, cells.size() - localCount_));
+        // Keep Peru's ranked visible queue in order. Starting more workers
+        // than the origin admits can otherwise put distant sheets first.
+        if (!cells.empty() && std::ranges::all_of(cells, [](const auto& id) { return id.starts_with("peru:"); })) {
+            count = std::min<std::size_t>(count, chartProvider(ChartProvider::peru).perOrigin);
+        }
         // All OSEA packs share an origin. Dispatch the ranked queue directly
         // into its available slots. Extra workers racing for the origin lock
         // can otherwise download every light-only neighbour before the centre.
@@ -2158,6 +2164,10 @@ std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSourc
         if (sources.refreshStatus) {
             sources.refreshStatus(std::string(descriptor.title),
                                   readRefreshStatus(providerCataloguePath(sources.cacheDirectory, provider)));
+            if (provider == ChartProvider::peru) {
+                sources.refreshStatus("Peru SEHINAV river raster", readRefreshStatus(
+                    providerCataloguePath(sources.cacheDirectory, provider).parent_path() / sehinavCatalogueFile));
+            }
         }
     }
     // Retain unaffected providers and the last good rows of failed refreshes.
@@ -2208,7 +2218,7 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
             if (stop.stop_requested()) return;
             const auto& descriptor = chartProvider(provider);
             try {
-                if (sources.offline && descriptor.readCatalogue &&
+                if (sources.offline && provider != ChartProvider::peru && descriptor.readCatalogue &&
                     !fs::is_regular_file(providerCataloguePath(sources.cacheDirectory, provider))) {
                     if (sources.automaticRegionalProviders) continue;
                     throw std::runtime_error("catalogue is not cached");

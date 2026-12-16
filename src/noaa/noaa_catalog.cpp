@@ -759,7 +759,10 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
                 : std::hypot(std::max(0.0, std::abs(std::remainder(bounds.center().x - center.x, 360.0)) -
                                           (bounds.east - bounds.west) * 0.5) * cosine,
                              std::clamp(center.y, bounds.south, bounds.north) - center.y);
-            const VisibleRank rank{record.symbolReachOnly, record.band(), scale, distance};
+            // Peru's sparse river sheets can enter the edge of a port view
+            // at a coarser band. Show the chart under the camera first.
+            const bool focus = record.raster && record.cell.starts_with("peru:") && distance == 0;
+            const VisibleRank rank{record.symbolReachOnly, focus ? 0U : record.band(), scale, distance};
             const auto [entry, inserted] = onScreen.try_emplace(record.cell, rank);
             if (!inserted) entry->second = std::min(entry->second, rank);
             continue;
