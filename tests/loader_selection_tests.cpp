@@ -90,6 +90,12 @@ void visibleAndPinned() {
     charts.at("away").bounds = {30, 30, 50, 50};
     charts.at("wrapped").bounds = {worldWidth - 2, -1, worldWidth + 2, 1};
     const ResidencyView residents{charts, 2};
+    expect(residents.anyOnScreen(view), "Returning to a resident area should allow immediate chart selection");
+    auto outside = view;
+    outside.meshViewport->required = {100, 100, 120, 120};
+    expect(!residents.anyOnScreen(outside), "A distant cold view should still wait for discovery");
+    outside.meshViewport->required = {30 + worldWidth, 30, 50 + worldWidth, 50};
+    expect(residents.anyOnScreen(outside), "Resident chart discovery must include the next world copy");
     NoaaViewSelection selection;
     selection.visible = {"ready", "new", "stale"};
     selection.nearby = {"predicted"};

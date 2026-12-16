@@ -1408,8 +1408,11 @@ struct BackgroundLoader::Session {
 
     void updateViewport(std::unique_lock<std::mutex>& lock) {
         const auto initial = *owner.viewport_;
+        // Home can jump back to a chart already in memory. Select its
+        // current page promptly. Transfers still wait for networkSettle.
         const bool tracking = (trackingRaster || trackingCommunity) && previousView &&
-            overlapsViewport(previousView->area, initial.viewport.area);
+            (overlapsViewport(previousView->area, initial.viewport.area) ||
+             residency.view().anyOnScreen(initial.viewport));
         const auto deadline = tracking ? nextTileSelection : initial.requested + selectionSettle;
         if (owner.changed_.wait_until(lock, stop, deadline, [&] {
                 return owner.pendingProviders_ || owner.safety_.revision != attemptedSafety ||
@@ -1450,9 +1453,7 @@ struct BackgroundLoader::Session {
             if (!sources.offline && sources.prefetchNm && sources.downloadJobs > 1 && sources.providerCatalogue &&
                 !needed.empty() && needed.size() == selection->visible.size() &&
                 std::ranges::all_of(needed, isCommunityChart) &&
-                std::ranges::none_of(residency.residentCharts, [&](const auto& item) {
-                    return residency.view().pinnedOnScreen(item.first, view.viewport);
-                })) {
+                !residency.view().anyOnScreen(view.viewport)) {
                 std::error_code ec;
                 if (!std::filesystem::is_regular_file(remoteChartArchive(sources, needed.front()), ec)) {
                     auto preview = oseaPreview(*sources.providerCatalogue, view.viewport, token);
