@@ -38,3 +38,7 @@ The pinned reader supplies the producer, product, feature class and association 
 ## Production gate
 
 The two samples leave European release coverage unverified. Compare the complete six-band candidate with a frozen baseline from the same source snapshot, including shared edges and ordered records. Verify the regional packs and the stable catalog after publication. Keep the BBN switch in draft until then. The new provider requires fresh downloads. No Raspberry Pi or physical SD measurements are included.
+
+### Full European comparison
+
+The read-only [comparison workflow](../../../.github/workflows/osea-europe.yml) freezes the completed 519-region production snapshot. The immutable working index is `a0bbe3ceb7ab3b411f519faaf50dfd0a646542b17cd6ad947f5bd5f18150c21f`. Its matching v2 catalog is `cf18e8c154f84faee0e2d0a6d0ae95754a9cc278b54e0e8be23b0181549e323d` with 32,887 charts across six bands. Each job verifies its own input by hash. The baseline job uses the previous reader in a separate checkout. The candidate job rebuilds from the working packs, verifies the vendored source against the pinned upstream commit, and measures the elapsed production time. The comparison requires identical ordered dumps, coverage and BBN reports. Only the small reports are uploaded. This workflow has no release permissions.
