@@ -64,7 +64,7 @@ Crude through High total about 157 MB compressed. Full adds about 634 MB compres
 | --- | --- |
 | Chart preparation, viewer memory and frame times | [Chart memory](compact-memory/README.md) and [cached package results](compact-memory/preparation.csv) |
 | Feature database and European chart storage | [Storage measurements](feature-storage.md) and [OSEA 4 workload](feature-storage.md#reproduce-the-osea-4-workload) |
-| Raster scaling | [Timing and storage](raster-scaling.md#timing-and-storage) |
+| Raster scaling | [Zoom and pan replay](raster-scaling.md#motion-replay) and [timing and storage](raster-scaling.md#timing-and-storage) |
 | Chart detail by scale | [Matched views and frame measurements](scale-portrayal-validation.md) |
 | Terrain rendering | [Renderer replay](terrain-benchmarks.md), [land and shelf detail](terrain-surface-benchmarks.md) and [software Vulkan results](terrain-final-software-validation.md) |
 | Worldwide relief | [Grid downloads and native reads](world-relief-benchmarks.md) and [Raspberry Pi 4 and 5 runs](world-relief-benchmarks.md#opt-in-raspberry-pi-4-and-5-benchmark) |
