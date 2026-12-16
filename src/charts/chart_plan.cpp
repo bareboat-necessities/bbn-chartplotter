@@ -292,7 +292,7 @@ bool paintsBelow(const ActiveChart& left, const ActiveChart& right) {
     if (isCommunityChart(a.id()) != isCommunityChart(b.id())) return isCommunityChart(a.id());
     if (left.role != right.role) return left.role < right.role;
     const auto source = [](const Chart& chart) {
-        return std::tuple{std::string_view(chart.name), std::basic_string_view(chart.encSource.path.native()),
+        return std::tuple{std::string_view(chart.name), std::basic_string_view<std::filesystem::path::value_type>(chart.encSource.path.native()),
                           chart.encSource.archiveIndex.value_or(std::numeric_limits<std::size_t>::max()),
                           std::string_view(chart.encSource.fingerprint)};
     };

@@ -34,7 +34,8 @@ jobs:
         run: |
           set -euxo pipefail
           test "$(gcc -dumpmachine)" = x86_64-w64-mingw32
-          cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DPKG_CONFIG_EXECUTABLE="$(cygpath -am "$MINGW_PREFIX/bin/pkg-config.exe")"
           cmake --build build-win --parallel 4 --target chartplotter chart-pdf chart-query platform-tests windows-bundle-tests
           build-win/platform-tests.exe
           for shader in build-win/shaders/*.spv; do

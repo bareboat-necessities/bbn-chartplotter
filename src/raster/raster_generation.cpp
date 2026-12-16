@@ -643,7 +643,7 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
     std::ranges::sort(panels, [](const Panel* a, const Panel* b) {
         const auto rank = [](const Panel& p) {
             const auto scale = p.scale ? p.scale : std::numeric_limits<unsigned>::max();
-            return std::tuple{scale, std::string_view(p.number), std::basic_string_view(p.member.native())};
+            return std::tuple{scale, std::string_view(p.number), std::basic_string_view<std::filesystem::path::value_type>(p.member.native())};
         };
         return rank(*a) > rank(*b); // Composite finer publisher panels over smaller-scale panels.
     });

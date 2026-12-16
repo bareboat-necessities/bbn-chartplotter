@@ -30,6 +30,31 @@ pkg_check_modules(CATALOGUE REQUIRED IMPORTED_TARGET librsvg-2.0 lua5.4 fribidi>
 pkg_check_modules(SCREEN_TEXT REQUIRED IMPORTED_TARGET pangocairo)
 pkg_check_modules(PDF REQUIRED IMPORTED_TARGET cairo-pdf)
 pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
+
+# MSYS2's GDAL metadata can include literal /ucrt64 paths in its flags.
+# Native CMake and GCC need the actual Windows installation directory.
+if(WIN32 AND DEFINED ENV{MSYSTEM} AND "$ENV{MSYSTEM}" STREQUAL "UCRT64")
+    get_filename_component(UCRT_BIN "${PKG_CONFIG_EXECUTABLE}" DIRECTORY)
+    get_filename_component(UCRT_PREFIX "${UCRT_BIN}" DIRECTORY)
+    foreach(MODULE CHART_DATA SDL CATALOGUE SCREEN_TEXT PDF ZSTD)
+        foreach(PROP INTERFACE_INCLUDE_DIRECTORIES INTERFACE_LINK_DIRECTORIES
+                     INTERFACE_LINK_LIBRARIES INTERFACE_LINK_OPTIONS INTERFACE_COMPILE_OPTIONS)
+            get_target_property(VALUES PkgConfig::${MODULE} ${PROP})
+            if(VALUES)
+                set(NORMALIZED)
+                foreach(VALUE IN LISTS VALUES)
+                    string(REGEX REPLACE "^/ucrt64/" "${UCRT_PREFIX}/" VALUE "${VALUE}")
+                    string(REGEX REPLACE "^(-I|-L|-isystem)/ucrt64/" "\\1${UCRT_PREFIX}/" VALUE "${VALUE}")
+                    list(APPEND NORMALIZED "${VALUE}")
+                endforeach()
+                list(REMOVE_DUPLICATES NORMALIZED)
+                set_property(TARGET PkgConfig::${MODULE} PROPERTY ${PROP} "${NORMALIZED}")
+            endif()
+        endforeach()
+    endforeach()
+    string(REGEX REPLACE "^/ucrt64/" "${UCRT_PREFIX}/" PROJ_DATA_DIR "${PROJ_DATA_DIR}")
+endif()
+
 # The native HDF5 fast path pins a Linux file via /proc/self/fd.
 # Other platforms use the existing GDAL window reader.
 if(NOT WIN32)
