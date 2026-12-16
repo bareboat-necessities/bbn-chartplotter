@@ -391,6 +391,33 @@ void pruneStore(const FixtureDirectory& fixture) {
             expect(store.write("generation", tile({8, x, 1})), "Could not create fine terrain fixture");
         }
     }
+    // A failing second deletion must roll back the first. The protected
+    // root is id 1 and all fine tiles have equal retention scores.
+    mutate(database, "CREATE TRIGGER stop_trim BEFORE DELETE ON terrain_tiles WHEN old.id=3 "
+                     "BEGIN SELECT RAISE(ABORT,'interrupted'); END");
+    bool failed{};
+    try { (void)pruneNormalizedTerrain(cache, 0); } catch (const std::runtime_error&) { failed = true; }
+    expect(failed && count(database, "SELECT count(*) FROM terrain_tiles") == 81, "Interrupted prune leaked a deletion");
+    mutate(database, "DROP TRIGGER stop_trim");
+    // Give the first victim a different payload and a deterministic rank.
+    mutate(database, "UPDATE terrain_tiles SET samples=zeroblob(16000) WHERE id=2;"
+                     "UPDATE terrain_activity SET last_access=0 WHERE id=2");
+    const auto full = fs::file_size(database);
+    const auto small = pruneNormalizedTerrain(cache, full - 1);
+    expect(small.rows == 1 && count(database, "SELECT count(*) FROM terrain_tiles WHERE id=2") == 0,
+           "Minimal overage evicted more than the first eligible tile");
+    {
+        sqlite3* raw{};
+        expect(sqlite3_open(database.c_str(), &raw) == SQLITE_OK, "Open concurrent reader");
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> reader(raw, sqlite3_close);
+        expect(sqlite3_exec(raw, "BEGIN; SELECT count(*) FROM terrain_tiles", nullptr, nullptr, nullptr) == SQLITE_OK,
+               "Pin terrain snapshot");
+        mutate(database, "UPDATE terrain_activity SET accesses=2 WHERE id=4");
+        failed = false;
+        try { (void)pruneNormalizedTerrain(cache, 0); } catch (const std::runtime_error&) { failed = true; }
+        expect(failed && count(database, "SELECT count(*) FROM terrain_tiles") == 80,
+               "A pinned WAL prevented the pre-prune checkpoint but rows were deleted");
+    }
     constexpr auto quota = 64U << 10;
     const auto before = normalizedTerrainStatus(cache, false);
     const auto pruned = pruneNormalizedTerrain(cache, quota);

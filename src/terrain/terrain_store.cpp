@@ -603,7 +603,7 @@ std::string evictionOrder(bool useFocus) {
         sql += "+ "
             "max(0, 900 - 150 * (min(abs(column - ?1), 32 - abs(column - ?1)) + abs(row - ?2))) ";
     }
-    return sql + (useFocus ? ", t.id LIMIT ?3" : ", t.id LIMIT 1");
+    return sql + (useFocus ? ", t.id LIMIT ?3" : ", t.id LIMIT ?1");
 }
 
 } // namespace
@@ -1058,11 +1058,29 @@ TerrainPruneResult pruneNormalizedTerrain(const std::filesystem::path& cacheDire
     const auto targetPages = maximumBytes / pageSize;
     TerrainPruneResult result;
     if (usedPages() > targetPages) execute(db, "DROP TABLE IF EXISTS terrain_certificates_v1");
-    const auto evict = "DELETE FROM terrain_tiles WHERE id IN (" + evictionOrder(false) + ")";
+    // Rank only once per bounded writer transaction. A large tile can
+    // satisfy the quota by itself, so check live pages after every delete.
+    constexpr int batch = 64;
+    const auto ranked = prepare(db, evictionOrder(false).c_str());
+    const auto erase = prepare(db, "DELETE FROM terrain_tiles WHERE id=?1");
     while (usedPages() > targetPages) {
         const Transaction transaction(db);
-        execute(db, evict.c_str());
-        const auto removed = sqlite3_changes(db);
+        std::array<sqlite3_int64, batch> victims;
+        int count{};
+        {
+            const StatementUse rows(ranked.get());
+            rows.bind(1, batch);
+            int status;
+            while ((status = rows.step()) == SQLITE_ROW) victims.at(count++) = sqlite3_column_int64(ranked.get(), 0);
+            if (status != SQLITE_DONE) databaseError(db);
+        }
+        int removed{};
+        for (int i = 0; i < count && usedPages() > targetPages; ++i) {
+            const StatementUse remove(erase.get());
+            remove.bind(1, victims[i]);
+            if (remove.step() != SQLITE_DONE) databaseError(db);
+            removed += sqlite3_changes(db);
+        }
         if (!removed) break;
         transaction.commit();
         result.rows += static_cast<std::uint64_t>(removed);

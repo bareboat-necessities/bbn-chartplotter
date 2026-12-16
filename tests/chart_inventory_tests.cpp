@@ -127,7 +127,7 @@ void testGeneration(const std::filesystem::path& root) {
     expect(interrupted && store.active("installed", a.identity)->cell.fingerprint == "old",
            "An interrupted revision must leave the previous generation active");
     expect(store.activate("installed", b, "old"), "Activate the fully validated replacement");
-    const InventoryStore reader(path);
+    InventoryStore reader(path);
     const auto supersededToken = reader.active("installed", a.identity)->publication;
     const auto indexed = reader.candidates("installed", {-180, -1, -179, 1});
     expect(indexed.size() == 1 && indexed.front().cell.edition == "2" && indexed.front().polygons.size() == 1,
@@ -170,13 +170,25 @@ void testGeneration(const std::filesystem::path& root) {
     const auto spatial = reader.candidates("installed", {-180, -1, -179, 1});
     expect(spatial.size() == 1 && spatial.front().polygons.size() == 2,
            "Keep spatial selection indexed for streamed coverage");
+    const auto bounds = reader.candidates("installed", {-180, -1, -179, 1}, {}, InventoryCoverage::bounds);
+    const auto keys = reader.candidates("installed", {-180, -1, -179, 1}, {}, InventoryCoverage::none);
+    expect(bounds.size() == 1 && bounds[0].cell.coverage.size() == 1 && bounds[0].polygons.empty() &&
+               keys.size() == 1 && keys[0].publication == current->publication && keys[0].cell.coverage.empty(),
+           "Bounds-only query loaded exclusions or lost the snapshot");
     auto stale = b;
     stale.cell.fingerprint = std::string(64, 'b');
     stale.generationManifest = "stale.manifest";
     expect(current && current->publication > supersededToken && !store.activateGeneration(stale, supersededToken),
            "Rollback reused a publication token and accepted an older background job");
 
-    store.replaceCatalogue("remote", "first", std::array{a});
+    store.refreshCatalogue("remote", "first", [&] {
+        reader.replaceCatalogue("remote", "first", std::array{a});
+        return std::vector{b};
+    });
+    store.refreshCatalogue("remote", "first", []() -> std::vector<InventoryRevision> {
+        throw std::logic_error("Unchanged provider built revision vector");
+    });
+    expect(reader.active("remote", a.identity)->cell.fingerprint == "old", "Skipped transactional recheck");
     try {
         store.replaceCatalogue("remote", "second", std::array{b}, stopped.get_token());
         throw std::logic_error("Cancelled catalogue should not publish");

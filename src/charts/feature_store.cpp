@@ -620,20 +620,36 @@ std::string phrase(std::string_view text) {
     return result + '"';
 }
 
+// Every stored box wider than 180 degrees spans Greenwich. Its geometry
+// may wrap across the date line into the tile even if the box misses it.
+// The second scan includes only these additional hits.
+constexpr auto localBoxes = R"sql(
+    SELECT id FROM feature_extent WHERE north >= ?1 AND south <= ?2 AND east >= ?3 AND west <= ?4
+    UNION ALL
+    SELECT id FROM feature_extent WHERE north >= ?1 AND south <= ?2 AND east >= 0 AND west <= 0
+        AND east - west > 180 AND (east < ?3 OR west > ?4)
+)sql";
+
 // Parameters are numbered the same way across optional clauses. SQLite allows
 // a numbered parameter to follow an unused position.
 std::string matching(const FeatureSearch& query, std::string_view additionalJoin = {}, bool active = true,
                      bool wrappedGeometry = false) {
-    std::string result(features);
-
+    // Navigation only. On wider or wrapped windows the second scan can
+    // cost more than it saves. See tools/storage/spatial_probes.py.
+    const bool local = active && wrappedGeometry && query.extent &&
+        query.extent->west <= query.extent->east && query.extent->east <= query.extent->west + 0.02 + 1e-12;
+    std::string result = local
+        ? " FROM (" + std::string(localBoxes) + ") e CROSS JOIN dataset_record f ON f.id=e.id"
+          " JOIN dataset d ON d.id=f.dataset_id "
+        : std::string(features);
     result += additionalJoin;
-    if (query.extent) result += " JOIN feature_extent e ON e.id = f.id";
+    if (query.extent && !local) result += " JOIN feature_extent e ON e.id = f.id";
     if (!query.text.empty()) result += " JOIN feature_text t ON t.rowid = f.id";
     result += " WHERE f.name IS NOT NULL";
     // Evaluate visibility once per dataset. Unary + disqualifies the
     // dataset_id index here so a small viewport still starts at the R-tree.
     if (active) result += " AND +f.dataset_id IN (SELECT id FROM visible_dataset)";
-    if (query.extent) {
+    if (query.extent && !local) {
         result += " AND e.north >= ?1 AND e.south <= ?2";
         result += query.extent->west <= query.extent->east
             ? (wrappedGeometry ? " AND ((e.east >= ?3 AND e.west <= ?4) OR e.east - e.west > 180)"
@@ -1932,20 +1948,11 @@ bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, 
     // by rowid. Drive the join from spatial hits when that is the smaller scan.
     std::string from;
     if (extent.west <= extent.east && *count >= 256) {
-        constexpr auto boxes = R"sql(
-            SELECT id FROM feature_extent WHERE north >= ?1 AND south <= ?2 AND east >= ?3 AND west <= ?4
-            UNION ALL
-            SELECT id FROM feature_extent WHERE north >= ?1 AND south <= ?2 AND east >= 0 AND west <= 0
-                AND east - west > 180 AND (east < ?3 OR west > ?4)
-        )sql";
-        // Every stored box wider than 180 degrees spans Greenwich. Its geometry
-        // may wrap across the date line into the tile even if the box misses it.
-        // The second scan includes only these additional hits.
-        const Statement many(db, std::string(boxes) + " LIMIT 1 OFFSET ?5");
+        const Statement many(db, std::string(localBoxes) + " LIMIT 1 OFFSET ?5");
         bindQuery(many, query);
         many.bind(5, static_cast<sqlite3_int64>(std::min<std::size_t>(2048, *count / 8)));
         if (!many.row()) {
-            from = " FROM (" + std::string(boxes) + ") e CROSS JOIN dataset_record f ON f.id = e.id"
+            from = " FROM (" + std::string(localBoxes) + ") e CROSS JOIN dataset_record f ON f.id = e.id"
                    " WHERE f.dataset_id = ?7 AND f.name IS NOT NULL";
         }
     }

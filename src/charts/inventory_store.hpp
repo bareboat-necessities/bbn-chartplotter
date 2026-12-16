@@ -8,6 +8,7 @@
 #include "charts/geographic_coverage.hpp"
 #include "enc/feature_model.hpp"
 
+#include <functional>
 #include <memory>
 #include <unordered_set>
 #include <variant>
@@ -87,6 +88,8 @@ struct InstalledChartGeneration {
     std::filesystem::path manifest;
 };
 
+enum class InventoryCoverage { polygons, bounds, none };
+
 class InventoryStore {
 public:
     explicit InventoryStore(const std::filesystem::path& database);
@@ -95,7 +98,8 @@ public:
     [[nodiscard]] std::optional<InventoryRevision> active(std::string_view collection, std::string_view identity,
                                                           bool includeCoverage = true) const;
     [[nodiscard]] std::vector<InventoryRevision> candidates(std::string_view collection, Bounds view,
-        std::optional<ChartProvider> provider = {}) const;
+        std::optional<ChartProvider> provider = {},
+        InventoryCoverage coverage = InventoryCoverage::polygons) const;
     [[nodiscard]] std::vector<InstalledChartGeneration> installedGenerations(std::stop_token stop = {}) const;
 
     // Swaps an entire provider catalogue as one transaction. A failed or
@@ -103,6 +107,13 @@ public:
     void replaceCatalogue(std::string_view collection, std::string_view fingerprint,
                          std::span<const InventoryRevision> records, std::stop_token stop = {},
                          bool retainWithdrawals = false);
+
+    // Avoid materializing a complete provider revision vector on unchanged
+    // refresh. The factory runs outside the mutex. Publication checks again
+    // under BEGIN IMMEDIATE, including after concurrent refreshes.
+    void refreshCatalogue(std::string_view collection, std::string_view fingerprint,
+                          const std::function<std::vector<InventoryRevision>()>& build,
+                          std::stop_token stop = {}, bool retainWithdrawals = false);
 
     // Only a job that still sees the version it started with may publish.
     // An empty expected fingerprint means there was no active edition.
