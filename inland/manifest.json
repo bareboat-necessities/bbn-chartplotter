@@ -1,6 +1,6 @@
 {
-  "revision": "e9823392bdb804ffc841179a85b2eff1abf16fac",
-  "plotter_sha256": "6f1175cd39a0d01da71e14ee16657d139ed9b3df942973d975a4071baeaf24fb",
+  "revision": "c7506bd25175adcdc26df10ae1450a8021467620",
+  "plotter_sha256": "5973d49126d4b78b97dd57379db56d52b1fc8736c3b5359beb4af9cb0e39e667",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-16T16:47:20.827680+00:00",
+      "retrieved_utc": "2026-12-16T16:58:38.391146+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "571a5a4e1d88f5efa7434e698651d85a2cc1c986cb490f9c315ec57589110550"
@@ -102,7 +102,7 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-16T16:47:25.880758+00:00",
+      "retrieved_utc": "2026-12-16T16:58:44.402855+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
         "sha256": "26e1af37c3ce9e6fe4894b088ec98d24336131ddbd0b0a49a2c7f67964c1b0af"
@@ -178,7 +178,7 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-16T16:47:45.195433+00:00",
+      "retrieved_utc": "2026-12-16T16:58:59.122208+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
         "sha256": "5bd34566f7daf375dd79eb8873eda34500e30cb1a0d2c821ba19167a39095751"
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-16T16:47:49.425700+00:00",
+      "retrieved_utc": "2026-12-16T16:59:02.958803+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "b1f883ee95e804531e0608f4f9e27804cec9aae86d1232a58c766fa2629f6430"
