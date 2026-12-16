@@ -361,9 +361,17 @@ void testPeru(const fs::path& path) {
                "A saved national page must not withdraw the other publisher's sheets");
         write(rivers, riverList);
         const auto refreshed = open(ChartProvider::peru, cache, {}, false, {}, nullptr);
-        expect(refreshed->size() == 10 && refreshed->contains("peru:5301-01") &&
+        expect(peruRasterHints(*refreshed).size() == 10 && refreshed->size() == 10 &&
+               refreshed->contains("peru:5301-01") &&
                !refreshed->contains("peru:5301-02") && refreshed->at("peru:4101-08").downloadUrl().empty(),
                "A valid new list controls downloads, keeping withdrawn archives local only");
+        // A failed conditional refresh retains the last valid withdrawal.
+        const auto now = refreshNow();
+        writeRefreshStatus(national, {now, now, {}});
+        writeRefreshStatus(rivers, {now, now, "simulated publisher outage"});
+        const auto stale = open(ChartProvider::peru, cache, {.manualSince = now}, false, {}, nullptr);
+        expect(stale->size() == 10 && !stale->contains("peru:5301-02"),
+               "An outage cannot resurrect a sheet removed from the last good listing");
         write(national, "unavailable");
         const auto riverOnly = open(ChartProvider::peru, cache, {}, false, {}, nullptr);
         expect(riverOnly->contains("peru:111") && !riverOnly->contains("peru:5301-02") &&

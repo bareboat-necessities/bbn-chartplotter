@@ -422,6 +422,7 @@ struct ViewerState {
     }
 
     void applyLoadUpdate(LoadUpdate& update) {
+        if (update.peruHints) cacheCoverage.setPeruHints(std::move(*update.peruHints));
         if (!update.charts.empty() || !update.retiredCells.empty() || update.desired) {
             ui.invalidate(false);
         }

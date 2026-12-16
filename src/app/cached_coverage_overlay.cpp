@@ -4,12 +4,12 @@
 
 #include "app/cached_coverage_overlay.hpp"
 #include "downloader/chart_provider.hpp"
-#include "downloader/peru_raster_catalog.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "render/renderer.hpp"
 
 #include <SDL.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -102,20 +102,25 @@ bool CachedCoverageOverlay::update(Renderer& renderer, View view, Point size, bo
     return true;
 }
 
+void CachedCoverageOverlay::setPeruHints(std::vector<Bounds> coverage) {
+    if (peruCoverage_ == coverage) return;
+    peruCoverage_ = std::move(coverage);
+    peruChanged_ = true;
+}
+
 bool CachedCoverageOverlay::updatePeruHints(Renderer& renderer, View view, Point size, bool enabled) {
     constexpr auto id = outlineId - 1;
+    const auto area = geographicBounds(view, size, 0);
     const bool show = enabled && !usesWorldOverview(view, size) && displayedScale(view) > 200'000 &&
-                      peruRasterCoverageIntersects(geographicBounds(view, size, 0));
-    if (show == peruHints_) return false;
+        std::ranges::any_of(peruCoverage_, [&](Bounds b) { return providerCoverageIntersects(b, area); });
+    if (show == peruHints_ && !(show && peruChanged_)) return false;
     OverlayBatch batch;
     if (show) {
         // The verified panel boxes can stay on the GPU throughout a pan.
         CoveragePaths paths;
-        for (const auto& sheet : peruRasterSheets()) {
-            for (const auto& b : sheet.coverage) {
-                paths.push_back({{b.west, b.south}, {b.east, b.south}, {b.east, b.north},
-                                 {b.west, b.north}, {b.west, b.south}});
-            }
+        for (const auto& b : peruCoverage_) {
+            paths.push_back({{b.west, b.south}, {b.east, b.south}, {b.east, b.north},
+                             {b.west, b.north}, {b.west, b.south}});
         }
         batch.upsert.push_back({id, OverlayPaths{std::move(paths)},
             {.stroke = color(30, 157, 168), .lineWidthPixels = 1.6, .sizePixels = 1, .opacity = 0.85},
@@ -125,6 +130,7 @@ bool CachedCoverageOverlay::updatePeruHints(Renderer& renderer, View view, Point
     }
     if (!renderer.applyOverlayBatch(std::move(batch)).rejected.empty()) return false;
     peruHints_ = show;
+    peruChanged_ = false;
     return true;
 }
 

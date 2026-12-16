@@ -154,6 +154,19 @@ bool peruRasterCoverageIntersects(Bounds view) {
     });
 }
 
+std::vector<Bounds> peruRasterHints(const ProviderCatalogue& catalogue) {
+    std::vector<Bounds> hints;
+    const auto add = [&](const std::string& id) {
+        const auto row = catalogue.find(id);
+        if (row == catalogue.end()) return;
+        const auto& coverage = row->second.coverage;
+        hints.insert(hints.end(), coverage.begin(), coverage.end());
+    };
+    for (const auto& sheet : peruRasterSheets()) add(sheet.id());
+    add("peru:4101");
+    return hints;
+}
+
 std::vector<ProviderCell> cachedPeruRasterPackages(const std::filesystem::path& cache, std::stop_token stop) {
     std::vector<ProviderCell> cells;
     // A retained national 4101 is one local product with all its own cutlines.

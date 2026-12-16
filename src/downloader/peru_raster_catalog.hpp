@@ -19,6 +19,8 @@ inline constexpr std::uint64_t peruRasterCatalogueBytes = 512ULL << 10;
 // Verified KAP envelopes and matching DIHIDRONAV and SEHINAV package URLs. No I/O.
 [[nodiscard]] const std::vector<ProviderCell>& peruRasterSheets();
 [[nodiscard]] bool peruRasterCoverageIntersects(Bounds view);
+// Lightweight overview hints from the same validated snapshot as the loader.
+[[nodiscard]] std::vector<Bounds> peruRasterHints(const ProviderCatalogue& catalogue);
 [[nodiscard]] std::vector<ProviderCell> readPeruRasterCatalogue(const std::filesystem::path& path,
                                                                std::stop_token stop = {});
 [[nodiscard]] std::vector<ProviderCell> readSehinavCatalogue(const std::filesystem::path& path,

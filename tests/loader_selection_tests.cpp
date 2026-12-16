@@ -211,6 +211,12 @@ void peruDownloads() {
     const auto pucallpa = noaaViewport({mercator(-74.50, -8.41), 6}, size);
     expect(peruViewportDownloads(sources, pucallpa, {}, {{"peru:5301-23", {}}}) == Ids{"peru:5301-24"},
            "A deferred transfer must not block the adjacent Pucallpa sheet");
+    auto hidden = pucallpa;
+    auto quilt = std::make_shared<ChartQuilt>();
+    quilt->hidden.insert("peru:5301-23");
+    hidden.quilt = std::move(quilt);
+    expect(peruViewportDownloads(sources, hidden, {}, {}) == Ids{"peru:5301-24"},
+           "Do not prefetch a hidden river sheet through the in-view download pass");
     CellCancellation pan({"peru:4101-23", "peru:5301-23"}, sources.providerCatalogue);
     const auto amazon = pan.transferToken("peru:4101-23");
     const auto ucayali = pan.transferToken("peru:5301-23");

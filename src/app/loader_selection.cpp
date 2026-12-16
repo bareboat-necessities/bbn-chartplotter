@@ -5,6 +5,7 @@
 #include "app/loader_selection.hpp"
 #include "charts/chart_plan.hpp"
 #include "core/raster.hpp"
+#include "downloader/peru_raster_catalog.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -101,9 +102,14 @@ std::vector<std::string> peruViewportDownloads(const ChartSources& sources, cons
     // beneath it for zooming out, regardless of the nearby radius.
     const ViewFootprint footprint(*viewport.view, *viewport.logicalSize);
     std::vector<std::tuple<int, double, std::string>> ranked;
-    for (const auto& [id, cell] : *sources.providerCatalogue) {
-        if (cell.provider != ChartProvider::peru || cell.downloadUrl().empty() ||
-            retryAfter.contains(id) || std::ranges::find(visible, id) != visible.end()) continue;
+    // Bound the lookup even when the shared catalogue includes all of Europe.
+    for (const auto& sheet : peruRasterSheets()) {
+        auto id = sheet.id();
+        if (retryAfter.contains(id) || (viewport.quilt && viewport.quilt->hidden.contains(id)) ||
+            std::ranges::find(visible, id) != visible.end()) continue;
+        const auto found = sources.providerCatalogue->find(id);
+        if (found == sources.providerCatalogue->end() || found->second.downloadUrl().empty()) continue;
+        const auto& cell = found->second;
         double distance = std::numeric_limits<double>::infinity();
         for (const auto& box : cell.coverage) {
             const auto sw = mercator(box.west, box.south);
@@ -116,7 +122,7 @@ std::vector<std::string> peruViewportDownloads(const ChartSources& sources, cons
         if (!std::isfinite(distance)) continue;
         std::error_code ignored;
         if (std::filesystem::is_regular_file(providerPackagePath(sources.cacheDirectory, cell), ignored)) continue;
-        ranked.emplace_back(-static_cast<int>(cell.compilationScale), distance, id);
+        ranked.emplace_back(-static_cast<int>(cell.compilationScale), distance, std::move(id));
     }
     std::ranges::sort(ranked);
     std::vector<std::string> result;
