@@ -54,6 +54,8 @@ chartplotter --offline --chart-provider peru --chart-cell peru:2235 \
   coordinates. Bump the filter version when changing its output.
   The writer uses checksummed Zstd data and atomic publication. Headless
   preparation waits for queue space and drains the writer at the end.
+  A failed tile write makes the command exit unsuccessfully. Fix the
+  cache path or available space and rerun with the same view.
   Interactive writes are best effort. Early shutdown, memory or disk
   pressure can leave gaps. Invalid entries are cache misses.
 * Preview uses a complete filtered page immediately when available.

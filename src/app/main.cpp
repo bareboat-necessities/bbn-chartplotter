@@ -932,16 +932,21 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     // preparation needs to confirm every prepared portrayal frame here.
     sources.meshRequest.verifyFrames = !steep;
     const auto& requestedView = options.view ? options.view : options.sources.area;
+    const Point size{static_cast<double>(options.width), static_cast<double>(options.height)};
+    const auto fittedView = [&](chart::Bounds initial) {
+        Navigation camera;
+        camera.setReliefStyle(options.reliefStyle);
+        camera.setReliefEnabled(options.reliefEnabled);
+        camera.fit(initial, size, options.view ? 1.0 : 0.88,
+                   options.rotation.value_or(0), options.tilt.value_or(0));
+        return camera.view();
+    };
     if (!options.prepareRelief && std::ranges::any_of(sources.providers, chart::isRasterProvider)) {
         sources.meshRequest.rasterPass = chart::RasterPass::prepare;
         if (requestedView) {
-            // Match the viewer's fitted chart plane, including rotation,
-            // tilt and the unpadded raster footprint. ENC stays metadata-only.
-            Navigation camera;
-            const Point size{static_cast<double>(options.width), static_cast<double>(options.height)};
-            camera.fit(initialBounds(requestedView), size, options.view ? 1.0 : 0.88,
-                       options.rotation.value_or(0), options.tilt.value_or(0));
-            auto plane = camera.view();
+            // As in selectStartupCharts, fit first with the viewer's actual
+            // relief style, then remove the terrain margin from the chart plane.
+            auto plane = fittedView(initialBounds(requestedView));
             plane.relief.mode = chart::ReliefPresentation::standard;
             sources.meshRequest.viewport = chart::noaaViewport(plane, size).meshViewport;
         }
@@ -962,14 +967,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     }
     stats.print();
     if (options.portrayal == Portrayal::noaa || steep) {
-        Navigation navigation;
-        navigation.setReliefStyle(options.reliefStyle);
-        navigation.setReliefEnabled(options.reliefEnabled);
-        const Point size{static_cast<double>(options.width), static_cast<double>(options.height)};
-        const auto initial = requestedView ? initialBounds(requestedView) : chart::combinedBounds(bounds);
-        navigation.fit(initial, size, options.view ? 1.0 : 0.88,
-                       options.rotation.value_or(0), options.tilt.value_or(0));
-        const auto view = navigation.view();
+        const auto view = fittedView(requestedView ? initialBounds(requestedView) : chart::combinedBounds(bounds));
         if (steep) {
             const auto started = std::chrono::steady_clock::now();
             const bool worldwide = std::ranges::any_of(options.reliefProviders, [](bool enabled) { return enabled; });

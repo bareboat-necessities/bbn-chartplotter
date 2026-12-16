@@ -583,7 +583,8 @@ std::shared_ptr<const ChartRasterTile> prepareTile(RasterTileCache& cache, const
     const Bounds padded{tile.west - pixel * size.horizontalGuard, tile.south - pixel * size.bottomGuard,
                         tile.east + pixel * size.horizontalGuard, tile.north + pixel * size.topGuard};
     if (std::ranges::none_of(panels, [&](const Panel* panel) { return overlapsPanel(padded, *panel); })) return {};
-    if (auto ready = cache.lookup(key, tile, padded, size.width(), size.height(), stop)) return ready;
+    const bool preparing = pass == RasterPass::prepare;
+    if (auto ready = cache.lookup(key, tile, padded, size.width(), size.height(), stop, preparing)) return ready;
 
     if (pass == RasterPass::preview && key.scaling != RasterScaling::original) return {};
     checkStop(stop);
@@ -592,7 +593,7 @@ std::shared_ptr<const ChartRasterTile> prepareTile(RasterTileCache& cache, const
     auto ready = std::make_shared<ChartRasterTile>(ChartRasterTile{
         std::move(image->raster), tile, std::make_shared<ResourceReservation>(std::move(image->memory)),
         key.scaling != RasterScaling::original});
-    return cache.remember(key, std::move(ready), pass == RasterPass::prepare ? std::optional{stop} : std::nullopt);
+    return cache.remember(key, std::move(ready), preparing ? std::optional{stop} : std::nullopt);
 }
 
 std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generation, const InventoryRevision& revision,

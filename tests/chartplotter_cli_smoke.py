@@ -160,15 +160,28 @@ def run_suite(args, work):
     charts = work / "brazil"
     run("generate Brazil KAP fixture", assets / "bsb-chart-tests", "--write-brazil-fixture", charts)
     cli("import Brazil KAP files", *cache, *offline, "--import-brazil-raster", charts, expect="installed 1")
+    tiles = cache[1] / "raster-tiles"
+    kap_view = ["--view=179.25,-0.04,179.39,0.04", "--size", "320x200"]
+    prepare_kap = [*cache, *offline, "--chart-provider", "brasil", "--chart-cell", "brasil:1501",
+                   "--prepare-only", *kap_view]
+    # A file in place of the directory fails consistently even as root.
+    tiles.write_text("blocked")
+    cli("report an unwritable KAP cache", *prepare_kap, status=1, expect="Raster preparation incomplete")
+    tiles.unlink()
     cli("install and precompute a Brazil view", *cache, *offline, "--import-brazil-raster", charts,
-        "--view=179.25,-0.04,179.39,0.04", "--size", "320x200", expect="Ready with 1 raster chart(s)")
-    if not any((cache[1] / "raster-tiles").rglob("*.tile")):
+        *kap_view, expect="Ready with 1 raster chart(s)")
+    upright = set(tiles.rglob("*.tile"))
+    if not upright:
         raise AssertionError("The imported KAP view was not persisted")
+    for mode in ("standard", "shaded"):
+        cli(f"reuse the planar KAP view in {mode} mode", *prepare_kap, "--relief-mode", mode, "--tilt", "60",
+            expect="Ready with 1 raster chart(s)")
+        if set(tiles.rglob("*.tile")) != upright:
+            raise AssertionError(f"Planar {mode} preparation used a tilted tile grid")
     for mode in ("original", "smooth", "detail"):
         cli(f"select imported Brazil chart with {mode} scaling", *cache, *offline, "--chart-provider", "brasil",
             "--chart-cell", "brasil:1501", "--raster-scaling", mode, "--prepare-only", expect="Ready with 1 raster chart(s)")
 
-    tiles = cache[1] / "raster-tiles"
     existing = set(tiles.rglob("*.tile"))
     cli("prepare a KAP view before starting the viewer", *cache, *offline, "--chart-provider", "brasil",
         "--chart-cell", "brasil:1501", "--view=178.987,-0.04,179.12,0.04", "--no-relief",

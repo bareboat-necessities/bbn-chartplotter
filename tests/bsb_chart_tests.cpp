@@ -499,6 +499,23 @@ void testRasterTileDiskCache() {
         require(cache.lookup(key, interior, padded, 1, 1) == replacement && !get(2),
                 "Replacing a geometry under the same digest left a dangling index");
     }
+    {
+        const auto blocked = scratch.path / "blocked";
+        std::ofstream(blocked) << "regular file";
+        RasterTileCache cache(blocked);
+        cache.remember(key, original);
+        require(cache.flushWrites() && cache.lookup(key, interior, padded, edge, edge) == original,
+                "A failed interactive write must keep the displayed tile available");
+        require(!cache.lookup(key, interior, padded, edge, edge, {}, true),
+                "A RAM-only tile was mistaken for a prepared disk tile");
+        cache.remember(key, original, std::stop_token{});
+        require(!cache.flushWrites(), "A failed headless tile write went unreported");
+        fs::remove(blocked);
+        cache.remember(key, original, std::stop_token{});
+        require(cache.flushWrites() && cache.lookup(key, interior, padded, edge, edge, {}, true),
+                "A failed headless write blocked a successful retry");
+        fs::remove_all(blocked);
+    }
     auto memory = resources.tryReserve(ResourceKind::decodedChart, original->raster.rgba.size());
     require(memory.has_value(), "Cannot reserve fixture tile pixels");
     original->memory = std::make_shared<ResourceReservation>(std::move(*memory));
@@ -509,7 +526,7 @@ void testRasterTileDiskCache() {
         cache.remember(key, original);
         require(cache.lookup(key, interior, padded, edge, edge) == original,
             "A completed tile did not become available in RAM");
-        cache.flushWrites();
+        require(cache.flushWrites(), "Unexpected preparation failure during interactive caching");
     }
     {
         RasterTileCache fresh(scratch.path, &resources);
@@ -548,7 +565,7 @@ void testRasterTileDiskCache() {
     {
         RasterTileCache constrained(scratch.path, &tightDisk);
         constrained.remember(key, original);
-        constrained.flushWrites();
+        require(constrained.flushWrites(), "Interactive writes failed the preparation status");
         require(constrained.lookup(key, interior, padded, edge, edge) == original &&
             fs::is_regular_file(stored.front()) && fs::file_size(chartSource) == diskLimit,
             "Protected chart data prevented a valid raster tile from being cached within the disk quota");

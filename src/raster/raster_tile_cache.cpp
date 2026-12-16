@@ -251,6 +251,7 @@ struct RasterTileCache::Impl {
     struct Entry {
         std::string id;
         RasterTilePtr tile;
+        bool required{};
     };
 
     explicit Impl(const fs::path& cache, const ResourceManager* manager)
@@ -298,6 +299,7 @@ struct RasterTileCache::Impl {
             byId.clear();
             resident.clear();
             residentBytes = 0;
+            if (std::ranges::any_of(pending, &Entry::required)) preparationFailed = true;
             pending.clear();
             pendingBytes = writingBytes;
         }
@@ -404,6 +406,7 @@ struct RasterTileCache::Impl {
             lock.lock();
             pendingBytes -= writingBytes;
             writingBytes = 0;
+            if (!published && entry.required) preparationFailed = true;
             if (published && resources && !quotaDirty) {
                 quotaDirty = true;
                 trimAt = Clock::now() + quotaTrimInterval;
@@ -430,7 +433,7 @@ struct RasterTileCache::Impl {
     std::unordered_map<std::string_view, std::list<Entry>::iterator> byId;
     std::deque<Entry> pending;
     std::size_t residentBytes{}, pendingBytes{}, writingBytes{};
-    bool quotaDirty{}, flushing{};
+    bool quotaDirty{}, flushing{}, preparationFailed{};
     std::jthread writer;
 };
 
@@ -440,11 +443,17 @@ RasterTileCache::RasterTileCache(const fs::path& cacheDirectory, const ResourceM
 RasterTileCache::~RasterTileCache() = default;
 
 RasterTilePtr RasterTileCache::lookup(const RasterTileKey& key, Bounds interior, Bounds padded, unsigned width,
-                             unsigned height, std::stop_token stop) {
+                             unsigned height, std::stop_token stop, bool requireStored) {
     if (!validTileGeometry(interior, padded, width, height) || stop.stop_requested()) return {};
     try {
         const auto id = tileId(key);
         if (id.empty()) return {};
+        // A viewer can retain a tile even when its write failed or was
+        // skipped. Only a disk hit can satisfy explicit preparation.
+        if (requireStored) {
+            if (impl_->directory.empty()) return {};
+            return impl_->read(id, interior, padded, width, height, key.scaling != RasterScaling::original, stop);
+        }
         RasterTilePtr resident;
         {
             const std::lock_guard lock(impl_->mutex);
@@ -470,21 +479,30 @@ RasterTilePtr RasterTileCache::lookup(const RasterTileKey& key, Bounds interior,
 
 RasterTilePtr RasterTileCache::remember(const RasterTileKey& key, RasterTilePtr tile,
                                         std::optional<std::stop_token> preparation) {
+    const auto skipped = [&] {
+        if (preparation && !preparation->stop_requested()) {
+            const std::lock_guard lock(impl_->mutex);
+            impl_->preparationFailed = true;
+        }
+        return tile;
+    };
     if (!tile || tile->filtered != (key.scaling != RasterScaling::original) ||
         !validTileGeometry(tile->bounds, tile->raster.bounds, tile->raster.width, tile->raster.height) ||
-        tile->raster.rgba.size() != pixelBytes(tile->raster.width, tile->raster.height)) return tile;
-    if (impl_->resources && impl_->resources->snapshot().pressured()) {
+        tile->raster.rgba.size() != pixelBytes(tile->raster.width, tile->raster.height)) return skipped();
+    if (!preparation && impl_->resources && impl_->resources->snapshot().pressured()) {
         impl_->clear();
         return tile;
     }
     try {
         auto id = tileId(key);
-        if (id.empty()) return tile;
+        if (id.empty() || (preparation && impl_->directory.empty())) return skipped();
         std::unique_lock lock(impl_->mutex);
-        if (auto same = impl_->findResident(id, tile->bounds, tile->raster.bounds,
-                                            tile->raster.width, tile->raster.height)) return same;
-        impl_->retain(id, tile);
-        if (impl_->directory.empty()) return tile;
+        if (!preparation) {
+            if (auto same = impl_->findResident(id, tile->bounds, tile->raster.bounds,
+                                                tile->raster.width, tile->raster.height)) return same;
+            impl_->retain(id, tile);
+            if (impl_->directory.empty()) return tile;
+        }
         const auto bytes = tile->raster.rgba.size();
         const auto available = [&] {
             return impl_->pending.size() < pendingEntries && impl_->pendingBytes <= pendingLimit - bytes;
@@ -495,11 +513,11 @@ RasterTilePtr RasterTileCache::remember(const RasterTileKey& key, RasterTilePtr 
         if (!impl_->writer.joinable()) {
             impl_->writer = std::jthread([state = impl_.get()](std::stop_token stop) { state->writerLoop(stop); });
         }
-        impl_->pending.push_back({std::move(id), tile});
+        impl_->pending.push_back({std::move(id), tile, preparation.has_value()});
         impl_->pendingBytes += bytes;
         impl_->changed.notify_all();
     } catch (const std::exception&) {
-        // Cache admission and disk publication are optional.
+        return skipped();
     }
     return tile;
 }
@@ -514,12 +532,13 @@ double RasterTileCache::minimumProjectedMetresPerPixel(const fs::path& panel, st
     return impl_->readers.minimumProjectedMetresPerPixel(panel, stop);
 }
 
-void RasterTileCache::flushWrites() {
+bool RasterTileCache::flushWrites() {
     std::unique_lock lock(impl_->mutex);
     impl_->flushing = true;
     impl_->changed.notify_all();
     impl_->changed.wait(lock, [&] { return impl_->pendingBytes == 0 && !impl_->quotaDirty; });
     impl_->flushing = false;
+    return !std::exchange(impl_->preparationFailed, false);
 }
 
 } // namespace chart

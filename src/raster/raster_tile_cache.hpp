@@ -37,7 +37,8 @@ public:
     RasterTileCache& operator=(const RasterTileCache&) = delete;
 
     [[nodiscard]] std::shared_ptr<const ChartRasterTile> lookup(const RasterTileKey& key,
-        Bounds interior, Bounds padded, unsigned width, unsigned height, std::stop_token stop = {});
+        Bounds interior, Bounds padded, unsigned width, unsigned height, std::stop_token stop = {},
+        bool requireStored = false);
     // Return the shared tile if another worker already published the same key.
     // A preparation token allows backpressure. Interactive callers never wait on the writer.
     std::shared_ptr<const ChartRasterTile> remember(const RasterTileKey& key,
@@ -47,8 +48,9 @@ public:
         RasterScaling scaling = RasterScaling::original);
     [[nodiscard]] double minimumProjectedMetresPerPixel(const std::filesystem::path& panel, std::stop_token stop = {});
 
-    // Wait for queued publications and their quota pass. Closing cancels pending writes.
-    void flushWrites();
+    // Drain writes and quota work. Report failed preparation requests since
+    // the previous flush. Interactive writes remain best effort.
+    [[nodiscard]] bool flushWrites();
 
 private:
     struct Impl;
