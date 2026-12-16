@@ -26,7 +26,21 @@ struct BrazilRasterSheetInputs {
 
 // Retain a private copy of the historical snapshot after verifying its pinned digest.
 [[nodiscard]] std::filesystem::path brazilRasterSnapshotPath(const std::filesystem::path& cacheDirectory);
+[[nodiscard]] std::filesystem::path brazilRasterBlockDirectory(const std::filesystem::path& cacheDirectory);
 [[nodiscard]] bool hasCachedBrazilRasterSnapshot(const std::filesystem::path& cacheDirectory);
+// Inspect the block directory once per discovery pass. Extraction verifies
+// the digest again before exposing any bytes to the decoder.
+class BrazilRasterAvailability {
+public:
+    explicit BrazilRasterAvailability(const std::filesystem::path& cache);
+    [[nodiscard]] bool any() const { return full_ || blocks_; }
+    [[nodiscard]] bool full() const { return full_; }
+    [[nodiscard]] bool contains(std::string_view chartNumber) const;
+
+private:
+    bool full_{};
+    std::uint32_t blocks_{};
+};
 void verifyBrazilRasterSnapshot(const std::filesystem::path& archive, std::stop_token stop = {});
 [[nodiscard]] std::filesystem::path downloadBrazilRasterSnapshot(const std::filesystem::path& cacheDirectory,
     std::stop_token stop = {}, const ResourceManager* resources = nullptr);

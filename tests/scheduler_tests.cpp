@@ -111,10 +111,12 @@ void testPriority() {
     enqueue(Priority::visibleRelief, 4);
     enqueue(Priority::nearbyChart, 6);
     enqueue(Priority::visibleChart, 2);
+    enqueue(Priority::firstVisibleChart, 0);
+    enqueue(Priority::criticalOverlay, -1);
     release.set_value();
     blocker.get();
     for (auto& task : tasks) task.get();
-    expect(order == std::vector{1, 2, 3, 4, 5, 6},
+    expect(order == std::vector{-1, 0, 1, 2, 3, 4, 5, 6},
            "Preparation should run visible charts first and preserve FIFO within each priority");
 }
 

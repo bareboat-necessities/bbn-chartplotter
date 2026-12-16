@@ -6,7 +6,9 @@
 
 #include <osea/reader.hpp>
 #include <openssl/evp.h>
+#include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <fstream>
 #include <utility>
 
@@ -105,29 +107,63 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
     return cells;
 }
 
-std::vector<std::string> oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& cache,
-                                      const ChartViewport& viewport, unsigned prefetchNm, std::stop_token stop) {
-    if (!prefetchNm || viewport.maxUsageBand < 3 || viewport.maxUsageBand > 6) return {};
+std::string oseaPreview(const ProviderCatalogue& catalogue, const ChartViewport& viewport, std::stop_token stop) {
+    if (viewport.maxUsageBand < 3 || !viewport.center) return {};
+    const auto [x, y] = *viewport.center;
+    const ProviderCell* best = nullptr;
+    for (const auto& [id, cell] : catalogue) {
+        checkStop(stop);
+        if (!cell.osea || cell.usage > 2 || cell.downloadBytes() > (1U << 20)) continue;
+        const auto& b = cell.coverage.front();
+        if (x < b.west || x >= b.east || y < b.south || y >= b.north) continue;
+        if (!best || cell.usage > best->usage) best = &cell;
+    }
+    return best ? best->id() : std::string{};
+}
+
+OseaReadAhead oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& cache,
+                            const ChartViewport& viewport, unsigned prefetchNm, std::stop_token stop,
+                            ChartMotion motion, bool online) {
+    const auto band = viewport.maxUsageBand;
+    if (!prefetchNm || !band || band > 6) return {};
     const auto& a = viewport.area;
     const Bounds view{a.west, a.south, a.east < a.west ? a.east + 360 : a.east, a.north};
-    // One grid cell beyond the chart. A single pack can also contain tiles
-    // hundreds of miles away, which are poor predictions for the next pan.
-    const auto step = osea::bands[viewport.maxUsageBand - 1].step;
+    const auto step = osea::bands[band - 1].step;
     const Bounds ring{view.west - step, view.south - step, view.east + step, view.north + step};
     std::vector<ChartInventoryCell> candidates;
     for (const auto& [id, cell] : catalogue) {
         checkStop(stop);
-        if (!cell.osea || cell.usage != viewport.maxUsageBand || !providerCoverageIntersects(cell.coverage.front(), ring) ||
-            providerCoverageIntersects(cell.coverage.front(), view) ||
-            providerCoverageIntersects(cell.osea->display, view)) continue;
-        std::error_code error;
-        if (fs::is_regular_file(providerPackagePath(cache, cell), error)) candidates.push_back(cell.inventoryCell(cache));
+        if (!cell.osea || cell.usage + 1 < band || cell.usage > band + 1) continue;
+        const auto& box = cell.coverage.front();
+        if (cell.usage == band) {
+            if (!providerCoverageIntersects(box, ring) || providerCoverageIntersects(box, view) ||
+                providerCoverageIntersects(cell.osea->display, view)) continue;
+        } else if (!providerCoverageIntersects(box, view)) continue;
+        candidates.push_back(cell.inventoryCell(cache));
     }
-    if (candidates.empty()) return {};
-    const auto centre = viewport.center ? Point{viewport.center->first, viewport.center->second} : view.center();
-    auto ids = chartCellsWithinRadius(centre, prefetchNm, candidates, cache, false, false, true, stop);
-    if (ids.size() > 4) ids.resize(4);
-    return ids;
+    const auto ids = rankChartReadAhead(viewport, candidates, prefetchNm, motion, stop);
+    OseaReadAhead result;
+    const auto center = viewport.center ? Point{viewport.center->first, viewport.center->second} : view.center();
+    for (const auto& id : ids) {
+        checkStop(stop);
+        const auto& cell = catalogue.at(id);
+        std::error_code error;
+        if (!fs::is_regular_file(providerPackagePath(cache, cell), error)) {
+            // No speculative transfers at rest. Limit a directional prediction
+            // to one new pack even when several neighbouring tiles share it.
+            const auto& box = cell.coverage.front();
+            const auto dx = std::clamp(center.x, box.west, box.east) - center.x;
+            const auto dy = std::clamp(center.y, box.south, box.north) - center.y;
+            const bool predicted = motion.zoom ? int(cell.usage) == int(band) + motion.zoom :
+                cell.usage == band && dx * motion.east * std::cos(center.y * std::numbers::pi / 180.0) + dy * motion.north > 0;
+            if (!online || !predicted || cell.downloadBytes() > (32U << 20) ||
+                (!result.downloadPack.empty() && result.downloadPack != cell.archiveId())) continue;
+            result.downloadPack = cell.archiveId();
+        }
+        result.cells.push_back(id);
+        if (result.cells.size() == 4) break;
+    }
+    return result;
 }
 
 void validateOseaPack(const fs::path& path, const ProviderCell& cell, std::stop_token stop) {

@@ -119,6 +119,7 @@ struct DesiredCharts {
     std::vector<std::string> rasterCells{};
     double rasterMetresPerPixel{};
     double rasterSelectionScale{};
+    std::string preview{};
 };
 
 [[nodiscard]] DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewport,

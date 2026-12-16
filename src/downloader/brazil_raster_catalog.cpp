@@ -3,6 +3,7 @@
 */
 
 #include "downloader/brazil_raster_catalog.hpp"
+#include "raster/brazil_chart_inputs.hpp"
 
 #include <algorithm>
 
@@ -51,10 +52,11 @@ bool brazilRasterCoverageIntersects(Bounds view) {
     return std::ranges::any_of(snapshotFootprints, intersects);
 }
 
-void addBrazilRasterSnapshotCoverage(ProviderCatalogue& catalogue) {
+void addBrazilRasterSnapshotCoverage(ProviderCatalogue& catalogue, const BrazilRasterAvailability* local) {
+    const auto source = local && !local->full() ? PackageSource::brazilBlocks : PackageSource::brazilSnapshot;
     for (auto first = std::begin(snapshotFootprints); first != std::end(snapshotFootprints);) {
         const auto last = std::ranges::upper_bound(first, std::end(snapshotFootprints), first->cell, {}, &Footprint::cell);
-        addSheet(catalogue, first->cell, PackageSource::brazilSnapshot, {first, last});
+        if (!local || local->contains(first->cell)) addSheet(catalogue, first->cell, source, {first, last});
         first = last;
     }
 }

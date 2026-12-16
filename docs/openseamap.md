@@ -43,10 +43,20 @@ chartplotter --chart-provider openseamap --chart-cell openseamap:b6_247500000_60
 The viewer downloads the catalog and the immutable packs needed by the view
 in the background. The visible surface and the reach of lights and symbols
 are separate selection criteria. A neighboring light may enter the view
-without claiming the local shoreline. After visible work finishes in bands 3 through 6, the viewer can prepare up to four same-band neighboring
-tiles from cached packs within one grid step of the view and within the
-configured prefetch radius. Use `--prefetch-nm 0` to disable read-ahead.
-Off-screen tiles do not trigger extra community pack downloads.
+without claiming the local shoreline.
+
+On an empty screen with parallel downloads enabled, the viewer can fetch a
+small Overview or General pack (up to 1 MiB) covering the center while the
+detailed packs arrive. The preview stays visible if detail fails to load or
+exceeds the memory budget. It disappears once the requested tiles are ready
+and never counts toward complete coverage.
+
+After visible work finishes, the viewer can prepare up to four nearby tiles
+within the prefetch radius. A pan favors the next grid step in the direction
+of travel. Zooming favors the adjacent band over the current view. At rest,
+read-ahead uses cached packs. During movement it can download one additional
+pack of up to 32 MiB per settled view. Use `--prefetch-nm 0` to disable both
+the preview and read-ahead.
 
 ## Cache and updates
 

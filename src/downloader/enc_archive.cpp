@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -158,13 +159,15 @@ la_int64_t seekBlock(archive* reader, void* opaque, la_int64_t offset, int whenc
 }
 
 struct ArchiveInput {
+    ResourceReservation dictionary;
     std::unique_ptr<ArchiveReadContext> context;
     ArchiveReader reader;
     PackageFormat format;
     ZipDirectory zip;
 };
 
-ArchiveInput openArchive(const fs::path& path, std::stop_token stop, ResourceReservation& reservation) {
+ArchiveInput openArchive(const fs::path& path, std::stop_token stop, ResourceReservation& reservation,
+                         const ResourceManager* resources) {
     checkStop(stop);
     if (!fs::is_regular_file(fs::symlink_status(path)) || fs::file_size(path) > maxEncArchiveBytes) {
         throw std::runtime_error("Chart exchange set must be a regular archive no larger than 1 GiB: " + path.string());
@@ -186,9 +189,21 @@ ArchiveInput openArchive(const fs::path& path, std::stop_token stop, ResourceRes
     // The packaged RAR decoder's dictionary can reach 64 MiB, with a second
     // buffer for filter output. Include both while either inspecting a solid
     // archive or reading its contents.
-    const auto readerBytes = format == PackageFormat::zip ? zip.bytes + zip.bytes / 46 * 256 : 128ULL << 20;
-    if (!reservation.tryGrow(readerBytes)) {
-        throw ResourcePressure("Chart archive directory exceeds the preparation memory budget");
+    ResourceReservation dictionary;
+    if (format == PackageFormat::zip) {
+        if (!reservation.tryGrow(zip.bytes + zip.bytes / 46 * 256)) {
+            throw ResourcePressure("Chart archive directory exceeds the preparation memory budget");
+        }
+    } else if (resources) {
+        // Multiple Peruvian downloads can finish together. Only one RAR
+        // dictionary fits a typical viewer budget. Let the current reader
+        // drain before admitting the next, without relaxing the memory cap.
+        const auto priority = std::max(currentJobPriority(), Priority::visibleChart);
+        auto charge = resources->reserve(ResourceKind::decompression, 128ULL << 20, stop, priority,
+                                         std::chrono::seconds(2));
+        checkStop(stop);
+        if (!charge) throw ResourcePressure("RAR decoder exceeds the preparation memory budget");
+        dictionary = std::move(*charge);
     }
     // ELWIS appends a server footer after a complete ZIP. Limit the
     // seekable view to the validated ZIP while leaving the artifact intact.
@@ -207,7 +222,7 @@ ArchiveInput openArchive(const fs::path& path, std::stop_token stop, ResourceRes
         archive_read_open(reader.get(), context.get(), nullptr, readBlock, nullptr) != ARCHIVE_OK) {
         throw archiveError(reader.get(), "Cannot open chart archive " + path.string());
     }
-    return {std::move(context), std::move(reader), format, zip};
+    return {std::move(dictionary), std::move(context), std::move(reader), format, zip};
 }
 
 struct Entry {
@@ -266,11 +281,11 @@ private:
 
 template<class Visit>
 void visitEntries(const fs::path& package, std::stop_token stop, ResourceReservation& reservation,
-                  const Visit& visit, bool zipOnly = false) {
+                  const ResourceManager* resources, const Visit& visit, bool zipOnly = false) {
     // ZIP Unicode path metadata is converted to the current thread locale
     // by libarchive, even when the caller requests the UTF-8 pathname.
     const ArchiveFilenameLocale utf8FilenameLocale;
-    const auto input = openArchive(package, stop, reservation);
+    const auto input = openArchive(package, stop, reservation, resources);
     if (zipOnly && input.format != PackageFormat::zip) throw std::runtime_error("ENC cell virtualization requires ZIP");
     archive_entry* entry{};
     std::size_t count{};
@@ -309,7 +324,7 @@ ChartArchiveManifest readManifest(const fs::path& package, std::stop_token stop,
     ChartArchiveManifest result;
     std::vector<Entry> entries;
     std::size_t manifestBytes{};
-    visitEntries(package, stop, working, [&](Entry entry, archive*) {
+    visitEntries(package, stop, working, resources, [&](Entry entry, archive*) {
         if (entry.path.empty()) return;
         if (entry.size > limit - result.expandedBytes) {
             throw std::runtime_error("Chart archive exceeds the expanded limit of " + std::to_string(limit) + " bytes");
@@ -397,7 +412,7 @@ void visitChartArchiveFiles(const fs::path& package, const ChartArchiveManifest&
         throw ResourcePressure("Chart archive selection exceeds the preparation memory budget");
     }
     std::vector<bool> visited(manifest.files.size());
-    visitEntries(package, stop, working, [&](const Entry& entry, archive* reader) {
+    visitEntries(package, stop, working, resources, [&](const Entry& entry, archive* reader) {
         if (entry.directory || (!members.empty() && !requested.contains(entry.path))) return;
         const auto file = std::ranges::lower_bound(manifest.files, entry.path, {}, &ChartArchiveFile::path);
         if (file == manifest.files.end() || file->path != entry.path || file->size != entry.size) {

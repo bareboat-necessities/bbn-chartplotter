@@ -53,6 +53,10 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
                                                  NoaaMotion motion = {},
                                                  std::span<const std::string> unavailable = {});
 
+// Rank an already filtered set of speculative cells, without inventory IO.
+std::vector<std::string> rankChartReadAhead(const ChartViewport&, std::span<const ChartInventoryCell>,
+                                            unsigned radiusNm, ChartMotion, std::stop_token);
+
 // Select every advertised scale band whose coverage meets the radius. Offline
 // selection still includes missing archives so the caller can report them.
 std::vector<std::string> chartCellsWithinRadius(Point longitudeLatitude, double radiusNm,

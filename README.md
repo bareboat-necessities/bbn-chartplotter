@@ -91,16 +91,24 @@ from other available sheets. World overview stays on the basemap.
 
 The Brazil provider uses installed charts first. For missing sheets it
 uses the [OpenCPN Brasil RNC snapshot](https://github.com/chartcatalogs/br_rnc_archive/releases/tag/2025-11-13).
-The first request downloads one 236 MiB archive and checks its SHA-256.
-Later views reuse it and extract only the sheets they need. A
-`--download-radius` request that includes Brazil can cache this same
+The viewer requests only the compressed blocks needed by the visible sheets
+and checks each block and extracted file against its pinned SHA-256. Nearby
+sheets reuse blocks. Even if installation is interrupted, the offline viewer
+can recover any sheet whose blocks are all on disk. For example, three Santos sheets share two blocks
+totaling about 21 MiB. If the server declines byte ranges, the viewer
+downloads and verifies the complete 236 MiB archive. A
+`--download-radius` request that includes Brazil still caches the complete
 archive. `--refresh` keeps the pinned edition. Import newer BSB/KAP
 files from a local folder to update individual charts.
 
 `--offline` opens installed charts, cached individual packages and sheets
 from the cached Brazil archive. `--chart-cell` selects a specific sheet.
-Peru's free BSB catalog covers parts of the northern coast and the Lima area.
-Cached Peru packages and installed sheets remain available without the publisher's catalog.
+
+Peru's free charts cover parts of the northern coast and the Lima area.
+In the online viewer, teal outlines mark known panel footprints at scales
+smaller than 1:200,000. Zoom into a box to inspect the sheet. A fresh cache
+can request a known package directly. Use `--refresh` to check the current
+publisher listing. Cached packages and installed sheets work offline.
 
 At either end of the zoom range, faint outlines show the coverage of cached
 NOAA ENC, USACE Inland ENC, ELWIS Inland ENC, Brazil and Peru charts.
@@ -109,6 +117,7 @@ NOAA ENC, USACE Inland ENC, ELWIS Inland ENC, Brazil and Peru charts.
 chartplotter --chart-provider brasil --view=-58,-35,-24,6
 chartplotter --chart-provider brasil --view=-46.44,-23.98,-46.23,-23.85
 chartplotter --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
+chartplotter --chart-provider peru --view=-77.6,-12.3,-76.8,-11.5
 chartplotter --chart-provider peru --area=-77.173,-12.064,-77.123,-12.035
 chartplotter --chart-provider peru --offline --chart-cell peru:2235 --view=-77.173,-12.064,-77.123,-12.035
 ```
@@ -391,7 +400,21 @@ chartplotter --download-radius=-79.945,40.469,25
 
 The command downloads chart packages whose catalogued coverage meets the radius. It checks NOAA and the regional providers that cover the area, including USACE where applicable, and caches relief rasters from ETOPO and USGS 3DEP where available. Relief resolution follows the scale needed to fit the area. Existing downloads are reused. Use `--refresh` to check for chart updates, `--cache-dir DIR` to choose the cache, `--no-relief` for charts alone, or `--chart-provider` to restrict chart providers. With `--offline`, the command checks the selected files using cached catalogues. After downloading, run `--prepare-cached` for ENC meshes or `--prepare-cached-relief` for terrain.
 
-While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas outside chart coverage show the basemap. The window title reports charts that are still loading, unavailable or beyond the per-view limit. It then downloads and prepares cells whose coverage comes within 200 nautical miles of the view center, nearest first. Cells ahead of the direction of travel, and in the scale band you are zooming toward, rank closer. Moving to a new view reprioritizes the queues. Once the view has been still for a moment, downloads and preparation for cells that have left it stop, and visible cells appear as soon as each is ready. Downloaded ZIPs and prepared meshes remain on disk for later visits.
+While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas outside chart coverage show the basemap. The window title reports charts that are still loading, unavailable or beyond the per-view limit.
+
+The viewer starts with the current screen. It requests broader coverage first,
+working outward from the center within a scale band. Charts appear as soon
+as they are ready. Panning can reuse a catalog transfer already in progress.
+After a short pause the loader drops obsolete requests and prioritizes the
+new view.
+
+Once the screen has coverage, nearby charts are queued in expanding rings
+within the prefetch radius (200 NM by default). Recent movement favors
+charts ahead of a pan and the next scale band in a zoom. The loader can also
+prepare a small raster patch near the next screen edge or zoom center.
+Read-ahead uses only local data for Brazil. Use
+`--prefetch-nm 0` to turn off chart read-ahead. Downloaded packages and
+prepared meshes stay on disk for later visits.
 
 The decoded chart cache budgets one eighth of physical memory by default, between 64 MiB and 1 GiB. It gives visible charts priority, followed by nearby charts predicted for the next pan or zoom. Evicted charts reload from disk when you return. The window title reports when the budget limits chart coverage.
 
@@ -697,7 +720,7 @@ On Raspberry Pi, the CPU and GPU share physical memory. A **relief tile waiting 
 | `--msaa 1\|2\|4` | Limit Vulkan multisampling. The automatic setting uses up to 4 samples for the chart and 1 for steep relief. Set 4 explicitly to retain multisampling in relief. Atlas glyph filtering also works with 1 sample. |
 | `--gpu-cache-mib MIB` | Target size of the Vulkan geometry cache. Defaults to 128 MiB. Geometry needed by the current view or in-flight frames can exceed the target. |
 | `--chart-cache-mib MIB` | Decoded chart memory budget for viewport loading. Defaults to one eighth of physical memory, clamped to 64–1,024 MiB. Visible charts take precedence over predicted pan and zoom targets. Explicitly pinned NOAA cells stay loaded. |
-| `--prepare-memory-mib MIB` | Budget for concurrent chart preparation reservations. The automatic range is 32–192 MiB for the viewer and up to 352 MiB for High and Full basemap installation. |
+| `--prepare-memory-mib MIB` | Budget for concurrent chart preparation reservations. The viewer uses 32–192 MiB. With automatic CPU and preparation budgets, enabling Peru sets a 144 MiB minimum for its RAR decoder and metadata. High and Full basemap installation can use up to 352 MiB. |
 | `--managed-cpu-mib MIB` | Combined estimated chart residency and preparation budget. Temporary allocations retain headroom inside the total. |
 | `--gpu-memory-mib MIB` | Total budget for tracked Vulkan allocations. Defaults to the geometry cache target plus 256 MiB for attachments, staging and textures. Allocations stay charged until their owning GPU work retires. |
 | `--disk-cache-mib MIB` | Quota for disposable chart meshes and raster tiles. Defaults to 2,048 MiB. Eviction skips locked meshes and preserves downloaded chart and relief data, normalized terrain, and installed chart generations. |

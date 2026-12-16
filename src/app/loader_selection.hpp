@@ -44,6 +44,9 @@ struct ResidencyView {
 
 NoaaMotion updateMotion(NoaaMotion motion, const std::optional<NoaaViewport>& previousView,
                         const NoaaViewport& viewport);
+// A small original-tile page at the predicted pan edge or next zoom step.
+std::optional<ChartPageRequest> neighborRasterPage(const ChartViewport&, ChartMotion, const ProviderCell&);
+
 // Project one wheel step or the next exposed strips into the raster grid.
 std::vector<ChartPageRequest> rasterReadAhead(const NoaaViewport& viewport,
                                               const std::optional<NoaaViewport>& previous);
