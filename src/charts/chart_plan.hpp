@@ -118,6 +118,7 @@ struct DesiredCharts {
     std::optional<View> camera{};
     std::vector<std::string> rasterCells{};
     double rasterMetresPerPixel{};
+    double rasterSelectionScale{};
 };
 
 [[nodiscard]] DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewport,

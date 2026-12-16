@@ -16,6 +16,7 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "cache/cache_lock.hpp"
+#include "scheduler/worker_pool.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -490,7 +491,9 @@ void testRasterTileDiskCache() {
         };
         for (int x = 0; x < 100; ++x) put(x);
         require(get(0) == original && get(2) == original, "Raster lookup used an expired temporary digest");
-        for (int x = 100; x < 150; ++x) put(x);
+        for (int x = 100; x < 202; ++x) put(x);
+        require(get(3) && get(0), "Two adjacent harbour zooms exceeded the default tile budget");
+        for (int x = 202; x < 270; ++x) put(x);
         require(get(0) == original && !get(1), "LRU splice or eviction invalidated the wrong raster key");
         auto replacement = std::make_shared<ChartRasterTile>();
         replacement->bounds = interior;
@@ -913,14 +916,28 @@ void testBrazilRasterImport() {
         require(page && !page->tiles.empty(), "Missing original during KAP preparation");
         return page;
     };
-    require(load()->filteredTiles.empty(), "A cold preview performed filtering");
+    const auto preview = load();
+    require(preview->filteredTiles.empty(), "A cold preview performed filtering");
+    const auto tileCount = [&] {
+        std::size_t count = 0;
+        for (const auto& entry : fs::recursive_directory_iterator(cache / rasterTileCacheDirectory)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".tile") ++count;
+        }
+        return count;
+    };
+    const auto initialTiles = tileCount();
     prepare.meshRequest.metadataOnly = true;
     prepare.meshRequest.rasterPass = RasterPass::prepare;
     const auto built = load();
     require(built->filteredTiles.size() == built->tiles.size(), "Headless preparation skipped KAP tiles");
+    require(tileCount() > initialTiles + built->tiles.size() + built->filteredTiles.size(),
+            "Preparation failed to persist a reduced level beyond the cold preview");
     prepare.meshRequest.metadataOnly = false;
     prepare.meshRequest.rasterPass = RasterPass::preview;
     const auto cached = load();
+    require(preview->tiles.size() < built->tiles.size() &&
+            preview->metresPerPixel > built->metresPerPixel,
+            "A cold preview decoded the full viewport before presenting an overview");
     require(cached->filteredTiles.size() == built->filteredTiles.size(), "Missing filtered disk tiles after ingest");
     for (std::size_t i = 0; i < cached->tiles.size(); ++i) {
         require(!cached->tiles[i]->filtered && cached->filteredTiles[i]->filtered &&
@@ -932,6 +949,30 @@ void testBrazilRasterImport() {
     require(load()->filteredTiles.empty(), "A different scaling mode reused the detail cache");
     prepare.meshRequest.rasterScaling = RasterScaling::original;
     require(load()->filteredTiles.empty(), "Original mode displayed prepared enhancements");
+
+    // A neighbouring view uses the installed generation without returning a
+    // page to the viewer. Its filtered pixels must be ready on the next preview.
+    {
+        WorkerPool pool(1);
+        ChartLoader loader(pool);
+        const auto next = projected(179.82, -0.04, 179.92, 0.04);
+        prepare.meshRequest.rasterScaling = RasterScaling::detail;
+        prepare.meshRequest.viewport = ChartPageRequest{next, next, 12, next};
+        std::shared_ptr<const ChartRasterPage> last;
+        const auto read = [&](Chart chart) { last = chart.rasterPage; };
+        loader.stream(prepare, read, {}, {});
+        require(last && last->filteredTiles.empty(), "A new strip should have no prepared enhancements");
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        loader.warmRasterTiles(prepare.remoteCells, prepare.meshRequest, cancelled.get_token());
+        loader.stream(prepare, read, {}, {});
+        require(last && last->filteredTiles.empty(), "A cancelled prediction still prepared tiles");
+        loader.warmRasterTiles(prepare.remoteCells, prepare.meshRequest, {});
+        last.reset();
+        loader.stream(prepare, read, {}, {});
+        require(last && !last->tiles.empty() && last->filteredTiles.size() == last->tiles.size(),
+                "Installed raster read-ahead did not prime the next preview");
+    }
 
     std::vector<Chart> charts;
     streamCharts(sources, [&](Chart chart) { charts.push_back(std::move(chart)); });

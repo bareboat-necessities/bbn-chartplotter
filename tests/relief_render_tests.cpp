@@ -1772,6 +1772,23 @@ void testChartRasterTiles(chart::Renderer& renderer) {
     expect(renderer.geometryActivity().chartRasterUploads == cold.chartRasterUploads &&
            renderer.pick({width / 2 + 27, height / 2}).rasterChart == replacement,
            "An overlapping replacement page or brief pan must reuse resident tile textures");
+    // An opaque tile hides its underlay, but the neighbouring tile has
+    // transparent pixels. Its coarse coverage must still upload and pick.
+    const auto coarse = std::make_shared<Chart>();
+    coarse->inventoryId = "test:underlay";
+    coarse->bounds = replacement->bounds;
+    auto underlay = std::make_shared<ChartRasterPage>();
+    underlay->tiles = {tile(west->bounds, true), tile(east->bounds, true)};
+    coarse->rasterPage = underlay;
+    renderer.addChart(coarse);
+    renderer.setActiveCharts(std::array<const Chart*, 2>{coarse.get(), replacement.get()});
+    const auto quilt = snapshot(renderer, view);
+    expect(renderer.geometryActivity().chartRasterUploads == cold.chartRasterUploads + 1 &&
+           renderer.pick({width / 2 - 84, height / 2}).rasterChart == replacement &&
+           renderer.pick({width / 2 + 99, height / 2}).rasterChart == coarse &&
+           pixel(quilt, width / 2 + 99, height / 2) == color(30, 120, 180),
+           "An opaque upper tile should save an upload without losing coverage through a hole");
+    renderer.removeChart(*coarse);
     renderer.removeChart(*replacement);
 
     auto dual = std::make_shared<Chart>();

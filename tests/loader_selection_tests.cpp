@@ -17,6 +17,35 @@ void expect(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
 
+void rasterMotion() {
+    auto camera = [](double x, double y, double metres) {
+        NoaaViewport view{{-1, -1, 1, 1}, 5};
+        Bounds visible{x - 640 * metres, y - 400 * metres, x + 640 * metres, y + 400 * metres};
+        view.meshViewport = ChartPageRequest{visible, visible, metres, visible};
+        return view;
+    };
+    const auto initial = camera(0, 0, 1);
+    const auto east = rasterReadAhead(camera(20, 0, 1), initial);
+    expect(east.size() == 1 && east[0].rasterRequired == Bounds{660, -400, 916, 400},
+           "An eastward pan should warm only the leading strip");
+    const auto diagonal = rasterReadAhead(camera(-250, 80, 1), initial);
+    expect(diagonal.size() == 2 && diagonal[0].required.west == -1402 && diagonal[1].required.south == 480,
+           "A rapid diagonal pan needs two bounded strips");
+    const auto wrap = rasterReadAhead(camera(10 - worldWidth / 2, 0, 1), camera(worldWidth / 2 - 10, 0, 1));
+    expect(wrap.size() == 1 && wrap[0].required.west == 650 - worldWidth / 2, "Date line pan reversed direction");
+    expect(rasterReadAhead(camera(5000, 0, 1), initial).empty(), "A jump should discard speculative work");
+    const auto zoom = rasterReadAhead(camera(40, -30, std::exp2(-0.25)), initial);
+    expect(zoom.size() == 1 && std::abs(zoom[0].metresPerPixel - std::sqrt(0.5)) < 1e-8 &&
+           std::abs(zoom[0].required.center().x - 40 * (1 + std::exp2(-0.25))) < 1e-8,
+           "Zoom prediction should follow the cursor by one wheel step");
+    const auto out = rasterReadAhead(camera(0, 0, std::exp2(0.25)), initial);
+    expect(out.size() == 1 && std::abs(out[0].metresPerPixel - std::sqrt(2.0)) < 1e-8,
+           "Zooming out predicted a finer page");
+    expect(rasterScaleForView(74999, 75001) > 75000 && rasterScaleForView(75001, 74999) < 75000 &&
+           rasterScaleForView(70000, 75001) < 75000 && rasterScaleForView(81000, 74999) > 75000 &&
+           rasterScaleForView(25000, 75001) == 25000, "Raster hysteresis stuck or oscillated at the Santos boundary");
+}
+
 void pageAndPortrayal() {
     NoaaViewport view{{-1, -1, 1, 1}, 6};
     const Bounds required{-10, -10, 10, 10};
@@ -106,6 +135,7 @@ void sourcesAndMotion() {
 
 int main() {
     try {
+        rasterMotion();
         pageAndPortrayal();
         visibleAndPinned();
         sourcesAndMotion();

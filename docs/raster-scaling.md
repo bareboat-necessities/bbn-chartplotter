@@ -45,10 +45,10 @@ chartplotter --offline --chart-provider peru --chart-cell peru:2235 \
   with `--view` prepare matching installed sheets after activation.
   Without a view these bulk commands only install sources.
   `--prepare-cached` continues to handle vector charts and basemaps.
-* Preparation targets the requested tiles, including their guards.
-  Precomputing every level of every chart would increase ingest time and
-  storage. Panning and zooming fill gaps on demand. The overzoom floor
-  lets several large magnifications share a tile level.
+* Preparation targets the requested tiles, including their guards. It
+  also stores original tiles at half and quarter resolution for the same
+  footprint when they reduce tile count. The overzoom floor lets several
+  large magnifications share a tile level.
 * The `raster-tiles` store keeps originals and versioned filtered tiles
   under one quota. Keys include the immutable generation, grid level and
   coordinates. Bump the filter version when changing its output.
@@ -62,6 +62,28 @@ chartplotter --offline --chart-provider peru --chart-cell peru:2235 \
   On a miss it can show originals while rebuilding the missing tiles.
   It never mixes filtered and original tiles in one page. Pressing **O**
   can require a texture upload, without another projection or download.
+
+## Moving through a raster quilt
+
+During a pan over active raster sheets the loader samples the newest
+camera at most once per 16 ms. The wait for a transfer remains separate.
+A single sheet can show the unused parts of its resident edge tiles. A
+quilt keeps its previous composition until its replacement is ready.
+A 5% band stabilizes sheet selection near the printed-scale threshold.
+The camera and pixel sampling always use the actual display scale.
+
+With prefetch enabled, installed sheets can warm the next strip along
+each direction of movement or one predicted zoom level. This uses the
+same original and filtered tile cache as the foreground and never fetches
+a package. A new camera request cancels speculative decoding. The viewer
+limits this work to four sheets, skips it under pressure and disables
+it with `--prefetch-nm 0`.
+
+The decoded tile cache uses up to one quarter of the resident CPU budget,
+capped at 128 MiB and a twelfth of the shared memory budget when present.
+The renderer can retain up to 32 MiB of inactive textures within its GPU
+budget. Higher priority sheets get texture space first. A lower tile can
+skip its upload only when ready opaque tiles completely cover it.
 
 ## What changes the pixels
 

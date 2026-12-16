@@ -249,7 +249,8 @@ bool readableRaster(std::uint32_t compilationScale, double displayScale) {
 ChartRole roleFor(const Chart& chart, const DesiredCharts& desired) {
     if (std::ranges::find(desired.pinned, chart.id()) != desired.pinned.end()) return ChartRole::preferred;
     if (chart.rasterPage && desired.camera) {
-        return readableRaster(chart.compilationScale, displayedScale(*desired.camera))
+        const double scale = desired.rasterSelectionScale > 0 ? desired.rasterSelectionScale : displayedScale(*desired.camera);
+        return readableRaster(chart.compilationScale, scale)
             ? ChartRole::preferred : ChartRole::fill;
     }
     const unsigned target = desired.targetBand;
@@ -428,7 +429,8 @@ DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewpo
                           {}, selection.unavailable, selection.truncated,
                           viewport.meshViewport ? std::optional{viewport.meshViewport->required} : std::nullopt,
                           viewport.meshViewport ? viewport.meshViewport->rasterRequired : std::nullopt,
-                          viewport.view, {}, viewport.meshViewport ? viewport.meshViewport->metresPerPixel : 0};
+                          viewport.view, {}, viewport.meshViewport ? viewport.meshViewport->metresPerPixel : 0,
+                          viewport.rasterSelectionScale};
     std::ranges::copy_if(selection.visible, std::back_inserter(desired.rasterCells), rasterIdentity);
     for (const auto& cell : pinned) {
         if (std::ranges::find(desired.charts, cell) == desired.charts.end()) desired.charts.push_back(cell);
@@ -599,10 +601,19 @@ bool ChartActivation::update(ChartProviderSelection providers) {
             } else {
                 next.presentedRasterViewport = ChartRasterViewport{*desired.camera, *desired.rasterViewport};
                 presentedRasterTiers_.clear();
+                const Chart* sheet = nullptr;
                 for (const auto& entry : next.charts) {
                     if (entry.chart->rasterPage && entry.chart->rasterPage->hasPixels()) {
-                        presentedRasterTiers_.emplace(entry.chart->id(), entry.role);
+                        sheet = entry.chart;
+                        presentedRasterTiers_.emplace(sheet->id(), entry.role);
                     }
+                }
+                // A single tiled sheet can safely reveal unused edge pixels
+                // immediately. Keep a multi-sheet composition clipped until
+                // every replacement in the new strip is ready.
+                if (!rasterDegraded && presentedRasterTiers_.size() == 1 && sheet && sheet->meshPage &&
+                    !sheet->rasterPage->tiles.empty() && sheet->meshPage->region.contains(*desired.rasterViewport)) {
+                    next.presentedRasterViewport->bounds = sheet->meshPage->region;
                 }
             }
         }

@@ -718,6 +718,17 @@ void testRasterPanCoverage() {
     close.meshViewport = metres({-46.6, -24.6, -45.9, -23.9});
     close.rasterViewport = tileBounds;
     close.camera = View{tileBounds.center(), 15};
+    {
+        ChartActivation single;
+        single.addResident(old);
+        auto detail = close;
+        detail.charts = {old.id()};
+        detail.rasterViewport = metres({-46.45, -24.45, -46.05, -24.05});
+        single.setDesired(detail);
+        single.update();
+        expect(single.plan().presentedRasterViewport && single.plan().presentedRasterViewport->bounds == tileBounds,
+               "A complete single sheet should expose its resident edge pixels");
+    }
     activation.setDesired(close);
     activation.update();
     const std::vector<ActiveChart> initial{{&coast, ChartRole::preferred}, {&old, ChartRole::preferred}};

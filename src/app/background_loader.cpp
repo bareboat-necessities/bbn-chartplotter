@@ -34,8 +34,9 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// A view must stay still this long before its cells are selected, so
-// continuous panning does not start and cancel work every frame.
+// Sample a moving raster view periodically. Debounce expensive discovery
+// when entering a new region, and leave transfer timing independent.
+constexpr auto rasterInterval = std::chrono::milliseconds(16);
 constexpr auto selectionSettle = std::chrono::milliseconds(80);
 // Downloads start only after a longer pause; cells already on disk load at once.
 constexpr auto networkSettle = std::chrono::milliseconds(220);
@@ -80,7 +81,11 @@ bool overlapsViewport(const ChartArea& first, const ChartArea& second) {
 
 void stabilizeViewportBand(ChartViewport& viewport, const ChartViewport& previous) {
     if (viewport.view && overlapsViewport(viewport.area, previous.area)) {
-        viewport.maxUsageBand = chartBandForViewScale(displayedScale(*viewport.view), previous.maxUsageBand);
+        const auto scale = displayedScale(*viewport.view);
+        viewport.maxUsageBand = chartBandForViewScale(scale, previous.maxUsageBand);
+        const auto prior = previous.rasterSelectionScale > 0 || !previous.view
+            ? previous.rasterSelectionScale : displayedScale(*previous.view);
+        viewport.rasterSelectionScale = rasterScaleForView(scale, prior);
     }
 }
 
@@ -193,13 +198,20 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
                              const std::function<bool(const std::string&, const NoaaViewport&)>& resident) {
     std::unique_lock lock(mutex_);
     std::optional<ViewRequest> examined;
+    const bool rasterBatch = std::ranges::any_of(pending, [&](const auto& id) { return isRasterCell(sources, id); });
+    auto checkAt = Clock::now() + 2 * rasterInterval;
     while (changed_.wait(lock, done, [&] { return viewportPending_ && viewport_ != examined; })) {
         if (pendingProviders_) return;
-        const auto next = *viewport_;
-        if (changed_.wait_until(lock, done, next.requested + selectionSettle, [&] { return *viewport_ != next; })) {
-            continue;
-        }
+        // A cold refinement can outlast many camera events. Reconsider it
+        // periodically throughout the drag.
+        const auto initial = *viewport_;
+        const auto deadline = rasterBatch ? checkAt : initial.requested + selectionSettle;
+        if (changed_.wait_until(lock, done, deadline, [&] {
+                return pendingProviders_ || (!rasterBatch && *viewport_ != initial);
+            })) continue;
         if (done.stop_requested()) return;
+        const auto next = *viewport_;
+        checkAt = Clock::now() + 2 * rasterInterval;
         examined = next;
         lock.unlock();
         std::optional<NoaaViewSelection> selection;
@@ -732,6 +744,8 @@ struct BackgroundLoader::Session {
     bool preferCachedMeshes = true;
     std::optional<NoaaViewport> previousView;
     NoaaMotion motion;
+    Clock::time_point nextRasterSelection{};
+    bool trackingRaster{};
     std::uint64_t attemptedSafety{};
     Clock::time_point retryInventoryAt{};
 
@@ -752,7 +766,10 @@ struct BackgroundLoader::Session {
             const bool preview = scaling != RasterScaling::original && batch.meshRequest.viewport &&
                 std::ranges::none_of(batch.remoteCells, [&](const auto& id) {
                     const auto prior = residency.residentCharts.find(id);
-                    return prior != residency.residentCharts.end() && prior->second.raster;
+                    if (prior == residency.residentCharts.end() || !prior->second.raster) return false;
+                    // When zooming out the old page cannot cover the newly
+                    // exposed area. Offer a complete overview before refinement.
+                    return batch.meshRequest.viewport->metresPerPixel <= prior->second.rasterRequestScale * 1.14;
                 });
             if (preview) batch.meshRequest.rasterPass = RasterPass::preview;
             std::vector<std::string> refine;
@@ -857,6 +874,12 @@ struct BackgroundLoader::Session {
         }
         if (!owner.followViewport_ && !owner.warmCachedMeshes_) return false;
 
+        if (sources.areaView && std::ranges::any_of(residency.residentCharts, [](const auto& item) {
+                return item.second.raster;
+            })) {
+            previousView = sources.areaView;
+            trackingRaster = true;
+        }
         sources.area.reset();
         sources.localInputs.clear();
         sources.refresh = false;
@@ -1097,7 +1120,6 @@ struct BackgroundLoader::Session {
 
     void loadVisible(const ViewRequest& view, std::stop_token token, std::optional<NoaaViewSelection>& selection,
                      std::vector<std::string>& needed, std::string& error) {
-        previousView = view.viewport;
         if (!needed.empty() && sources.resources && sources.resources->snapshot().pressured()) {
             const auto before = sources.resources->snapshot().releaseSequence;
             if (residency.evictOptional()) static_cast<void>(sources.resources->waitForRelease(before, token, networkSettle));
@@ -1202,7 +1224,19 @@ struct BackgroundLoader::Session {
             if (!canPrefetch()) nearby.clear();
             const bool communityReadAhead = sources.prefetchNm && selection && sources.providerCatalogue &&
                 std::ranges::any_of(selection->visible, isCommunityChart) && canPrefetch();
-            const bool backgroundWork = communityReadAhead || !nearby.empty() || !maintenance.empty();
+            std::vector<std::string> rasterCells;
+            if (trackingRaster && sources.prefetchNm && selection && canPrefetch()) {
+                // Visible sheets only. Speculation never opens a remote package.
+                const auto include = [&](const std::string& id) {
+                    if (rasterCells.size() >= 4 || !isRasterCell(sources, id) ||
+                        !residency.view().current(id, view.viewport) ||
+                        std::ranges::find(rasterCells, id) != rasterCells.end()) return;
+                    rasterCells.push_back(id);
+                };
+                for (const auto& id : selection->visible) include(id);
+                for (const auto& id : owner.pinned_) include(id);
+            }
+            const bool backgroundWork = !rasterCells.empty() || communityReadAhead || !nearby.empty() || !maintenance.empty();
             // Before finish() wakes the main loop, so relief sees that only prefetch remains.
             lock.lock();
             owner.loadingViewport_.reset();
@@ -1216,6 +1250,19 @@ struct BackgroundLoader::Session {
             lock.unlock();
             finish(std::move(error), &view);
             if (backgroundWork) {
+                if (!rasterCells.empty()) {
+                    try {
+                        for (const auto& predicted : loader_detail::rasterReadAhead(view.viewport, previousView)) {
+                            if (token.stop_requested() || !canPrefetch()) break;
+                            auto request = sources.meshRequest;
+                            request.viewport = predicted;
+                            loader.warmRasterTiles(rasterCells, request, token);
+                        }
+                    } catch (const std::exception&) {
+                        // Speculative misses cannot fail a visible chart or
+                        // suppress refreshes. Demand loading will retry.
+                    }
+                }
                 if (preparation.size() == 1 && !maintenance.empty()) {
                     // Retrying a pinned offscreen cell shares the visible preparation worker.
                     lock.lock();
@@ -1269,13 +1316,18 @@ struct BackgroundLoader::Session {
     }
 
     void updateViewport(std::unique_lock<std::mutex>& lock) {
+        const auto initial = *owner.viewport_;
+        const bool tracking = trackingRaster && previousView &&
+            overlapsViewport(previousView->area, initial.viewport.area);
+        const auto deadline = tracking ? nextRasterSelection : initial.requested + selectionSettle;
+        if (owner.changed_.wait_until(lock, stop, deadline, [&] {
+                return owner.pendingProviders_ || owner.safety_.revision != attemptedSafety ||
+                    (!tracking && *owner.viewport_ != initial);
+            }) || stop.stop_requested()) return;
+        // Read the newest camera after waiting. A steady stream of events
+        // must never move the deadline into the future.
         const auto view = *owner.viewport_;
-        if (owner.changed_.wait_until(lock, stop, view.requested + selectionSettle, [&] {
-                return *owner.viewport_ != view || owner.safety_.revision != attemptedSafety;
-            })) {
-            return;
-        }
-        if (stop.stop_requested()) return;
+        nextRasterSelection = Clock::now() + rasterInterval;
         // Catalogue selection may refresh over the network. Use the same
         // cancellable token as the batch so a safety request can interrupt it.
         owner.activity_ = Activity::visible;
@@ -1321,7 +1373,12 @@ struct BackgroundLoader::Session {
         if (*owner.viewport_ != view || owner.safety_.revision != attemptedSafety || token.stop_requested()) return;
         // Activation follows the selection now, even if nothing has to load:
         // ready charts appear or hide without waiting for downloads.
-        if (selection) owner.stageDesired(view.viewport, *selection);
+        if (selection) {
+            const auto raster = [&](const auto& id) { return isRasterCell(sources, id); };
+            trackingRaster = std::ranges::any_of(selection->visible, raster) ||
+                std::ranges::any_of(owner.pinned_, raster);
+            owner.stageDesired(view.viewport, *selection);
+        }
         if (waitForNetwork && owner.changed_.wait_until(lock, stop, view.requested + networkSettle, [&] {
                 return *owner.viewport_ != view || owner.safety_.revision != attemptedSafety;
             })) {
@@ -1334,6 +1391,7 @@ struct BackgroundLoader::Session {
         lock.unlock();
         loadVisible(view, token, selection, needed, error);
         finishViewport(lock, view, token, selection, error);
+        previousView = view.viewport;
     }
 
     void run() {
@@ -1346,6 +1404,7 @@ struct BackgroundLoader::Session {
         while (!stop.stop_requested()) {
             sweep.takeCompleted();
             if (owner.pendingProviders_) {
+                trackingRaster = false;
                 providers.selectProviders(*owner.pendingProviders_);
                 owner.pendingProviders_.reset();
                 owner.pinned_.clear();
