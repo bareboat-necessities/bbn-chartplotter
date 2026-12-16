@@ -91,9 +91,12 @@ from other available sheets. World overview stays on the basemap.
 
 The Brazil provider uses installed charts first. For missing sheets it
 uses the [OpenCPN Brasil RNC snapshot](https://github.com/chartcatalogs/br_rnc_archive/releases/tag/2025-11-13).
-The first request downloads one 236 MiB archive and checks its SHA-256.
-Later views reuse it and extract only the sheets they need. A
-`--download-radius` request that includes Brazil can cache this same
+The viewer requests only the compressed blocks needed by the visible sheets
+and checks each block and extracted file against its pinned SHA-256. Nearby
+sheets reuse blocks. For example, three Santos sheets share two blocks
+totaling about 21 MiB. If the server declines byte ranges, the viewer
+downloads and verifies the complete 236 MiB archive. A
+`--download-radius` request that includes Brazil still caches the complete
 archive. `--refresh` keeps the pinned edition. Import newer BSB/KAP
 files from a local folder to update individual charts.
 
@@ -408,7 +411,7 @@ Once the screen has coverage, nearby charts are queued in expanding rings
 within the prefetch radius (200 NM by default). Recent movement favors
 charts ahead of a pan and the next scale band in a zoom. The loader can also
 prepare a small raster patch near the next screen edge or zoom center.
-Read-ahead never initiates the Brazil snapshot download. Use
+Read-ahead uses only local data for Brazil. Use
 `--prefetch-nm 0` to turn off chart read-ahead. Downloaded packages and
 prepared meshes stay on disk for later visits.
 

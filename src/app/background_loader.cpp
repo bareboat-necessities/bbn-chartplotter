@@ -756,7 +756,8 @@ struct BackgroundLoader::Session {
         : owner(parent), preparation(pool), sources(inputs), stop(shutdown), loader(pool),
           residency(parent, inputs), providers(inputs) {}
 
-    void loadBatch(std::stop_token token, CellCancellation* cells = nullptr) {
+    void loadBatch(std::stop_token token, CellCancellation* cells = nullptr,
+                   const std::function<void()>& afterAdmission = {}) {
         try {
             auto batch = sources;
             // Repage an installed chart immediately. Optional updates can run once the view has coverage.
@@ -783,6 +784,7 @@ struct BackgroundLoader::Session {
                         chart.rasterPage->filteredTiles.empty();
                     if (pending) refine.push_back(chart.id());
                     residency.admit(std::move(chart), token, pending);
+                    if (afterAdmission) afterAdmission();
                 },
                     [&](LoadProgress progress) {
                         owner.publish([&](LoadUpdate& update) {
@@ -1081,8 +1083,7 @@ struct BackgroundLoader::Session {
             const auto& cell = sources.providerCatalogue->at(first);
             auto id = std::move(nearbyToWarm.front());
             nearbyToWarm.pop_front();
-            // Only extract from a local snapshot. No speculative task may
-            // initiate the 236 MiB Brazil download, even after cache pruning.
+            // Never download Brazil blocks or the archive for speculative work.
             background.offline |= cell.snapshotOnly();
             const auto prediction = loader_detail::neighborRasterPage(*previousView, motion, cell);
             if (prediction) {
@@ -1191,10 +1192,20 @@ struct BackgroundLoader::Session {
                               return residency.view().current(id, viewport);
                           });
                 });
+                // A slow or unavailable preview must never delay a complete
+                // detailed view or turn it into a failed request.
+                const auto previewObsolete = [&] {
+                    return !selection->preview.empty() && !residency.view().current(selection->preview, view.viewport) &&
+                        std::ranges::all_of(selection->visible, [&](const auto& id) {
+                            return residency.view().current(id, view.viewport);
+                        });
+                };
                 try {
-                    loadBatch(token, &cancelled);
+                    loadBatch(token, &cancelled, [&] {
+                        if (previewObsolete()) cancelled.keepOnly(selection->visible);
+                    });
                 } catch (const std::exception& failure) {
-                    error = failure.what();
+                    if (!previewObsolete()) error = failure.what();
                 }
             }
             if (token.stop_requested()) break;
@@ -1353,9 +1364,11 @@ struct BackgroundLoader::Session {
                         if (providers.localById.contains(cell) || residency.cache.contains(cell) ||
                             warmed.contains(cell)) return true;
                         if (!isRasterCell(sources, cell)) return false;
+                        if (rasterCount >= 2) return true;
                         if (loader_detail::snapshotOnly(sources, cell) &&
-                            !hasCachedBrazilRasterSnapshot(sources.cacheDirectory)) return true;
-                        return ++rasterCount > 2;
+                            !hasCachedBrazilRasterSheet(sources.cacheDirectory, sources.providerCatalogue->at(cell).cell)) return true;
+                        ++rasterCount;
+                        return false;
                     });
                     if (canPrefetch()) {
                         nearbyToWarm.assign(std::make_move_iterator(nearby.begin()), std::make_move_iterator(nearby.end()));

@@ -30,6 +30,7 @@
 #include <set>
 #include <span>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 
 namespace chart {
@@ -55,6 +56,7 @@ constexpr SnapshotMember snapshotMembers[]{
 
 struct SnapshotBlock {
     std::uint64_t compressedOffset, offset, compressedBytes, size;
+    std::string_view digest;
 };
 
 constexpr SnapshotBlock snapshotBlocks[]{
@@ -123,13 +125,7 @@ void rememberSnapshot(std::optional<SnapshotIdentity> identity) {
     verifiedSnapshot = identity;
 }
 
-bool matchesSnapshot(const fs::path& path, std::stop_token stop) {
-    const auto identity = snapshotIdentity(path);
-    if (!identity) return false;
-    {
-        const std::lock_guard lock(verifiedSnapshotMutex);
-        if (verifiedSnapshot == identity) return true;
-    }
+bool matchesDigest(const fs::path& path, std::string_view expected, std::stop_token stop) {
     const Digest digest(EVP_MD_CTX_new(), EVP_MD_CTX_free);
     if (!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1) {
         throw std::runtime_error("Cannot initialize the Brazil raster archive digest");
@@ -143,7 +139,17 @@ bool matchesSnapshot(const fs::path& path, std::stop_token stop) {
         }
     }
     if (!input.eof() || input.bad()) throw std::runtime_error("Cannot read the Brazil raster archive: " + path.string());
-    if (!digestMatches(digest.get(), snapshotDigest) || snapshotIdentity(path) != identity) return false;
+    return digestMatches(digest.get(), expected);
+}
+
+bool matchesSnapshot(const fs::path& path, std::stop_token stop) {
+    const auto identity = snapshotIdentity(path);
+    if (!identity) return false;
+    {
+        const std::lock_guard lock(verifiedSnapshotMutex);
+        if (verifiedSnapshot == identity) return true;
+    }
+    if (!matchesDigest(path, snapshotDigest, stop) || snapshotIdentity(path) != identity) return false;
     rememberSnapshot(identity);
     return true;
 }
@@ -199,6 +205,90 @@ auto snapshotSheetMembers(std::string_view chartNumber) {
     return std::ranges::equal_range(snapshotMembers, chartNumber, {}, &SnapshotMember::sheet);
 }
 
+fs::path blockPath(const fs::path& cache, const SnapshotBlock& block) {
+    const auto archive = brazilRasterSnapshotPath(cache);
+    return archive.parent_path() / (archive.filename().string() + ".blocks") /
+           (std::to_string(block.compressedOffset) + ".xz-block");
+}
+
+bool blockPresent(const fs::path& path, const SnapshotBlock& block) {
+    std::error_code error;
+    return fs::is_regular_file(fs::symlink_status(path, error)) && fs::file_size(path, error) == block.compressedBytes;
+}
+
+// One independently decodable XZ block can serve several visible sheets.
+// A server refusing ranges falls back to the shared whole-archive transfer.
+// A damaged or unexpected 206 response must never reach the decoder.
+bool downloadBlock(const fs::path& path, const SnapshotBlock& block, const ResourceManager* resources,
+                   std::stop_token stop) {
+    const auto disk = reserveSnapshotResource(resources, ResourceKind::disk, block.compressedBytes, stop);
+    const auto transfer = reserveSnapshotResource(resources, ResourceKind::download, chartPackageDownloadMemoryBytes, stop);
+    StagedFile staged(path);
+    HttpFetchOptions options;
+    options.range = std::to_string(block.compressedOffset) + "-" +
+                    std::to_string(block.compressedOffset + block.compressedBytes - 1);
+    options.checkPayloadSpace = true;
+    HttpFetchResult response;
+    try {
+        fetchHttps(std::string(brazilRasterSnapshotUrl), staged.path(), block.compressedBytes, stop, options, response);
+    } catch (const std::system_error&) {
+        throw; // A local write failure cannot be repaired by fetching a larger file.
+    } catch (const std::runtime_error&) {
+        checkStop(stop);
+        if (response.status == 200 || response.status == 416) return false;
+        throw;
+    }
+    checkStop(stop);
+    if (response.status == 200 || response.status == 416) return false;
+    if (response.status != 206 || response.bytes != block.compressedBytes ||
+        !blockPresent(staged.path(), block) || !matchesDigest(staged.path(), block.digest, stop)) {
+        throw SnapshotDataError("Brazil raster block does not match its pinned size and SHA-256");
+    }
+    staged.publish();
+    return true;
+}
+
+std::ifstream openSnapshotBlock(const fs::path& cache, const SnapshotBlock& block, const ResourceManager* resources,
+                                std::stop_token stop, bool offline) {
+    auto path = brazilRasterSnapshotPath(cache);
+    auto offset = block.compressedOffset;
+    if (!hasCachedBrazilRasterSnapshot(cache)) {
+        const auto part = blockPath(cache, block);
+        if (!offline) fs::create_directories(part.parent_path());
+        if (offline && !blockPresent(part, block)) throw std::runtime_error("Brazil raster block is not cached");
+        const CacheLock lock(part.string() + ".lock", stop);
+        if (blockPresent(part, block) && matchesDigest(part, block.digest, stop)) {
+            path = part;
+            offset = 0;
+        } else if (offline) {
+            throw SnapshotDataError("Cached Brazil raster block does not match its pinned SHA-256");
+        } else if (!hasCachedBrazilRasterSnapshot(cache)) {
+            const auto status = readRefreshStatus(part);
+            if (!status.failure.empty() && refreshNow() - status.lastAttempt < RefreshPolicy{}.retryAfter) {
+                throw std::runtime_error(status.failure);
+            }
+            try {
+                if (downloadBlock(part, block, resources, stop)) {
+                    path = part;
+                    offset = 0;
+                    noteRefresh(part);
+                } else {
+                    path = ensureSnapshot(cache, stop, resources, true, false);
+                }
+            } catch (const ResourcePressure&) {
+                throw;
+            } catch (const std::exception& failure) {
+                if (!stop.stop_requested()) noteRefresh(part, failure.what());
+                throw;
+            }
+        }
+    }
+    std::ifstream input(path, std::ios::binary);
+    if (!input.seekg(static_cast<std::streamoff>(offset))) throw SnapshotDataError("Cannot read " + path.string());
+    markCacheEntryUsed(path);
+    return input;
+}
+
 class SnapshotBlockDecoder {
 public:
     SnapshotBlockDecoder() { filters.front().id = LZMA_VLI_UNKNOWN; }
@@ -218,7 +308,6 @@ void readSnapshotBlock(std::ifstream& input, const SnapshotBlock& entry, std::ui
         std::stop_token stop, const Write& write) {
     const auto invalid = [] { return SnapshotDataError("Invalid XZ block in Brazil raster snapshot"); };
     std::array<std::uint8_t, LZMA_BLOCK_HEADER_SIZE_MAX> header{};
-    input.seekg(static_cast<std::streamoff>(entry.compressedOffset));
     if (!input.read(reinterpret_cast<char*>(header.data()), 1) || !header.front()) throw invalid();
     lzma_block block{};
     block.check = LZMA_CHECK_CRC64;
@@ -528,12 +617,22 @@ std::uint64_t brazilRasterSnapshotSheetBytes(std::string_view chartNumber) {
     return total;
 }
 
-static BrazilRasterSheetInputs readSnapshotSheet(const fs::path& archive, const fs::path& staging,
-        std::string_view chartNumber, std::span<const SnapshotMember* const> selected,
-        const ResourceManager* resources, std::stop_token stop) {
-    std::ifstream input(archive, std::ios::binary);
-    if (!input) throw SnapshotDataError("Cannot read " + archive.string());
+bool hasCachedBrazilRasterSheet(const fs::path& cache, std::string_view chartNumber) {
+    const auto members = snapshotSheetMembers(chartNumber);
+    if (members.empty()) return false;
+    if (hasCachedBrazilRasterSnapshot(cache)) return true;
+    for (const auto& block : snapshotBlocks) {
+        const bool required = std::ranges::any_of(members, [&](const auto& member) {
+            return member.offset < block.offset + block.size && member.offset + member.size > block.offset;
+        });
+        if (required && !blockPresent(blockPath(cache, block), block)) return false;
+    }
+    return true;
+}
 
+static BrazilRasterSheetInputs readSnapshotSheet(const fs::path& cache, const fs::path& staging,
+        std::string_view chartNumber, std::span<const SnapshotMember* const> selected,
+        const ResourceManager* resources, std::stop_token stop, bool offline) {
     BrazilRasterSheetInputs sheet{std::string(chartNumber), {}};
     const Digest digest(EVP_MD_CTX_new(), EVP_MD_CTX_free);
     std::size_t next{};
@@ -585,6 +684,7 @@ static BrazilRasterSheetInputs readSnapshotSheet(const fs::path& archive, const 
             requiredEnd = std::max(requiredEnd, std::min(blockEnd, member->offset + member->size));
         }
         if (requiredEnd > block.offset) {
+            auto input = openSnapshotBlock(cache, block, resources, stop, offline);
             readSnapshotBlock(input, block, requiredEnd - block.offset, resources, stop, write);
         }
     }
@@ -601,20 +701,16 @@ BrazilRasterSheetInputs extractBrazilRasterSnapshotSheet(const fs::path& cacheDi
     std::ranges::sort(selected, {}, &SnapshotMember::offset);
 
     const bool cached = hasCachedBrazilRasterSnapshot(cacheDirectory);
-    const auto archive = cached ? brazilRasterSnapshotPath(cacheDirectory) :
-        ensureSnapshot(cacheDirectory, stop, resources, true, offline);
     if (!fs::create_directory(staging)) throw std::runtime_error("Brazil raster staging directory already exists");
     try {
-        auto sheet = readSnapshotSheet(archive, staging, chartNumber, selected, resources, stop);
-        if (cached) markCacheEntryUsed(archive);
-        return sheet;
+        return readSnapshotSheet(cacheDirectory, staging, chartNumber, selected, resources, stop, offline);
     } catch (const SnapshotDataError&) {
         if (offline || !cached || stop.stop_requested()) throw;
         rememberSnapshot({});
-        const auto refreshed = ensureSnapshot(cacheDirectory, stop, resources, true, false);
+        ensureSnapshot(cacheDirectory, stop, resources, true, false);
         fs::remove_all(staging);
         fs::create_directory(staging);
-        return readSnapshotSheet(refreshed, staging, chartNumber, selected, resources, stop);
+        return readSnapshotSheet(cacheDirectory, staging, chartNumber, selected, resources, stop, true);
     }
 }
 
