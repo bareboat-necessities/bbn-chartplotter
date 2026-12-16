@@ -5,6 +5,7 @@
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
 #include "downloader/osea_catalog.hpp"
+#include "downloader/provider_viewport.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
@@ -293,8 +294,33 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
     inland.usage = official.usageBand;
     inland.packageId = "TEST";
     catalogue.emplace(inland.id(), inland);
+    ProviderViewportIndex index;
+    auto shared = cell;
+    shared.cell = "b5_0_500000000";
+    shared.usage = 5;
+    auto slice = std::make_shared<OseaSlice>(*cell.osea);
+    slice->viewMask = osea::detailViews;
+    shared.osea = std::move(slice);
+    auto mixed = catalogue;
+    mixed.emplace(shared.id(), shared);
+    auto snapshot = std::make_shared<const ProviderCatalogue>(std::move(mixed));
+    const auto compare = [&](unsigned band, ChartProviderSelection filter) {
+        std::vector<ChartInventoryCell> indexed, direct;
+        index.append(indexed, snapshot, cache, {viewport.area, band}, filter);
+        appendViewportCells(direct, *snapshot, cache, {viewport.area, band}, filter);
+        require(indexed.size() == direct.size(), "Indexed viewport omitted or duplicated a chart");
+        for (std::size_t i = 0; i < direct.size(); ++i) {
+            require(indexed[i].id() == direct[i].id() && indexed[i].symbolReachOnly == direct[i].symbolReachOnly,
+                    "Indexed selection changed chart order or light reach");
+        }
+    };
+    for (unsigned band = 1; band <= 6; ++band) compare(band, {});
+    compare(6, providers);
+    snapshot = std::make_shared<const ProviderCatalogue>(catalogue);
+    compare(6, {});
     providers.set(ChartProvider::openseamap, true);
     providers.set(ChartProvider::elwis, false);
+    compare(6, providers);
     inventory = {west};
     appendViewportCells(inventory, catalogue, cache, viewport, providers);
     require(visible().visible == both.visible, "Hidden ELWIS coverage prevented OSEA gap filling");

@@ -7,6 +7,7 @@
 #include "charts/dataset_generation.hpp"
 #include "core/raster.hpp"
 #include "downloader/osea_catalog.hpp"
+#include "downloader/provider_viewport.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 #include "charts/cache_pruning.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -192,11 +193,13 @@ bool rasterPackagePending(const ChartSources& sources, const std::string& id) {
 }
 
 std::vector<ChartInventoryCell> withRemoteInventory(const ChartSources& sources,
-        std::span<const ChartInventoryCell> local, const ChartViewport& viewport, ChartProviderSelection providers) {
+        std::span<const ChartInventoryCell> local, const ChartViewport& viewport, ChartProviderSelection providers,
+        ProviderViewportIndex* index = nullptr) {
     std::vector<ChartInventoryCell> result;
     if (providers.contains(ChartProvider::local)) result.assign(local.begin(), local.end());
     if (!sources.providerCatalogue) return result;
-    appendViewportCells(result, *sources.providerCatalogue, sources.cacheDirectory, viewport, providers);
+    if (index) index->append(result, sources.providerCatalogue, sources.cacheDirectory, viewport, providers);
+    else appendViewportCells(result, *sources.providerCatalogue, sources.cacheDirectory, viewport, providers);
     return result;
 }
 
@@ -556,6 +559,7 @@ namespace {
 // Loader-thread inventory. The watcher borrows its cells until its jthread joins.
 struct ProviderInventory {
     ChartSources& sources;
+    ProviderViewportIndex viewportIndex;
     ChartInventory inventory;
     loader_detail::LocalCells localById;
     std::map<ChartProvider, Clock::time_point> providerPoll;
@@ -601,7 +605,7 @@ struct ProviderInventory {
         if (checkRefresh) refreshProviders(regional, token);
         if (token.stop_requested()) return NoaaViewSelection{};
         const bool includeNoaa = selection.contains(ChartProvider::noaa) && noaaCatalogueForView(sources, regional);
-        const auto combined = withRemoteInventory(sources, inventory.cells, viewport, selection);
+        const auto combined = withRemoteInventory(sources, inventory.cells, viewport, selection, &viewportIndex);
         const auto selectCells = [&](bool refresh) {
             return chartCellsForViewportAndNearby(viewport, combined, sources.cacheDirectory, includeNoaa,
                                                   refresh, sources.offline, token, sources.prefetchNm, motion, unavailable);
@@ -1496,7 +1500,8 @@ struct BackgroundLoader::Session {
         std::size_t slots = decodedPrefetchCells;
         for (const auto& next : loader_detail::vectorZoomViews(viewport, motion.zoom)) {
             if (token.stop_requested() || !canPrefetch()) return;
-            const auto cells = withRemoteInventory(sources, providers.inventory.cells, next, providers.selection);
+            const auto cells = withRemoteInventory(sources, providers.inventory.cells, next, providers.selection,
+                                                   &providers.viewportIndex);
             const auto selection = chartCellsForViewportAndNearby(next, cells, sources.cacheDirectory, noaa,
                                                                   false, true, token, 0, {}, unavailable());
             for (const auto& id : selection.visible) {
