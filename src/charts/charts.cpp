@@ -12,6 +12,7 @@
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
 #include "downloader/osea_catalog.hpp"
+#include <osea/reader.hpp>
 #include "enc/catalogue.hpp"
 #include "enc/s57_slices.hpp"
 #include "enc/enc.hpp"
@@ -1179,15 +1180,41 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
 
 // OSEA normalization changes affect stored feature records as well as meshes.
 // Keep the upstream tile checksum independent of this local generation key.
-constexpr std::string_view oseaNormalization = "osea-6-v3-typed-frames";
+constexpr std::string_view oseaNormalization = "osea-7-v4-shared-views";
 
 bool currentOseaGeneration(const InventoryRevision& revision, std::stop_token stop) {
     return revision.generationManifest.stem() == fingerprintSources({}, stop, oseaNormalization);
 }
 
+// Source fingerprints include the logical filename. Probe the other view
+// names with a temporary link to the verified input, so concurrent cold
+// prepares can share one immutable inode even before inventory activation.
+bool linkOseaSource(const fs::path& verified, const fs::path& output,
+                    const DatasetGeneration& generation, unsigned views, std::stop_token stop) {
+    std::error_code error;
+    for (unsigned band = 4; band <= 6; ++band) {
+        auto name = verified.filename().string();
+        if (!(views & osea::bandBit(band)) || name.size() < 3 || name[1] == static_cast<char>('0' + band)) continue;
+        name[1] = static_cast<char>('0' + band);
+        const auto alias = verified.parent_path() / name;
+        fs::create_hard_link(verified, alias, error);
+        if (error) break;
+        const auto key = fingerprintSources({alias}, stop, oseaNormalization);
+        const auto peer = generation.bundle().parent_path() / key / "source" / name;
+        fs::create_hard_link(peer, output, error);
+        if (error) continue;
+        // A pruned or corrupt sibling must never invalidate fresh input.
+        if (fingerprintSources({output}, stop, oseaNormalization) == generation.version().fingerprint)
+            return true;
+        fs::remove(output);
+    }
+    fs::create_hard_link(verified, output, error);
+    return !error;
+}
+
 fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGeneration& generation,
                                const fs::path& input, std::span<const fs::path> files, std::string_view context,
-                               std::stop_token stop) {
+                               std::stop_token stop, const ProviderCell* advertised) {
     const auto directory = generation.bundle() / "source";
     const auto path = directory / input.filename();
     if (fs::is_regular_file(path)) return path;
@@ -1195,10 +1222,19 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
     const CacheLock lock(generation.bundle() / ".source.lock", stop);
     if (fs::is_regular_file(path)) return path;
 
+    std::optional<CacheLock> shared;
+    const auto slice = advertised ? advertised->osea.get() : nullptr;
+    if (slice && (slice->viewMask & osea::detailViews) == osea::detailViews) {
+        // Bound the number of persistent lock files across catalog refreshes.
+        // Contention only spans source staging, never decoding or portrayal.
+        const auto slot = advertised->version().substr(0, 2);
+        shared.emplace(input.parent_path().parent_path() / (slot + ".views.lock"), stop);
+    }
     const TemporaryDirectory temporary(generation.bundle());
     std::vector<fs::path> staged;
     for (const auto& file : files) {
         auto& output = staged.emplace_back(temporary.path() / file.filename());
+        if (slice && linkOseaSource(file, output, generation, slice->viewMask, stop)) continue;
         copyGenerationInput(file, output, stop);
     }
     if (fingerprintSources(staged, stop, context) != generation.version().fingerprint ||
@@ -1363,7 +1399,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         auto files = encSourceFiles({input, archiveIndex, key});
         if (files.empty()) throw std::runtime_error("Missing chart inputs for " + origin.string());
         const auto context = provider == ChartProvider::openseamap ? oseaNormalization : std::string_view{};
-        const auto source = stageGenerationInputs(compiler, *generation, input, files, context, stop);
+        const auto source = stageGenerationInputs(compiler, *generation, input, files, context, stop, advertised);
         if (publishing) observe({SourceAvailability::local});
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
         const auto selector = fingerprintSources({}, stop, context.empty() ? std::string_view(member) : context);

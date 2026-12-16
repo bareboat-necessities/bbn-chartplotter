@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pin the 54 retained OSea slices without depending on mutable regional releases."""
+"""Pin the benchmark OSEA views without depending on mutable regional releases."""
 import argparse
 from collections import defaultdict
 import hashlib
@@ -7,6 +7,32 @@ import json
 from pathlib import Path
 
 from prepare import CELLS
+
+
+def physical(name):
+    return ('b4' + name[2:] if name[1] in '56' else name) + '.osea'
+
+
+def benchmark_tiles(catalog):
+    if catalog.get('format') != 4 or catalog.get('schema') != 4:
+        raise ValueError('the benchmark requires an OSEA 4 catalog')
+    ids = {physical(name) for name in CELLS}
+    selected = [row for row in catalog['tiles'] if row['id'] in ids]
+    if len(selected) != len(ids) or {row['id'] for row in selected} != ids:
+        raise ValueError('missing or duplicate benchmark cells')
+    views = set()
+    for row in selected:
+        counts = row['features']
+        sizes = (2, 3) if row['id'].startswith('b4_') else (1,)
+        if not isinstance(counts, list) or len(counts) not in sizes:
+            raise ValueError('invalid view counts for ' + row['id'])
+        if row['pack'] not in catalog['assets']:
+            raise ValueError('missing pack for ' + row['id'])
+        for i in range(len(counts)):
+            views.add('b' + str(int(row['id'][1]) + i) + row['id'][2:-5])
+    if not set(CELLS) <= views:
+        raise ValueError('catalog is missing benchmark views')
+    return selected
 
 
 def read_slice(tile, candidates, directory):
@@ -33,20 +59,25 @@ def read_slice(tile, candidates, directory):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('catalog', type=Path)
-    cli.add_argument('slices', type=Path, help='Retained .osea files or the original pack directory')
-    cli.add_argument('inputs', type=Path)
+    cli.add_argument('--check-catalog', action='store_true', help='Check the view selection without reading payloads')
+    cli.add_argument('slices', type=Path, nargs='?', help='Retained .osea files or the original pack directory')
+    cli.add_argument('inputs', type=Path, nargs='?')
     args = cli.parse_args()
+    if args.check_catalog and (args.slices or args.inputs):
+        cli.error('--check-catalog takes only a catalog')
+    if not args.check_catalog and not (args.slices and args.inputs):
+        cli.error('both the slices and inputs directories are required for repacking')
     catalog = json.loads(args.catalog.read_text())
+    selected = benchmark_tiles(catalog)
+    if args.check_catalog:
+        return
     packs = args.inputs / 'packages'
     packs.mkdir(parents=True)
-    ids = {name + '.osea' for name in CELLS}
-    selected = [row for row in catalog['tiles'] if row['id'] in ids]
-    if {row['id'] for row in selected} != ids:
-        raise ValueError('catalog is missing benchmark cells')
+    ids = {row['id'] for row in selected}
     sources = defaultdict(list)
     for path in args.slices.rglob('*.osea'):
-        if path.name in ids and path.is_file():
-            sources[path.name].append(path)
+        if len(path.stem) >= 3 and path.is_file() and physical(path.stem) in ids:
+            sources[physical(path.stem)].append(path)
     assets = {}
     for original in sorted({t['pack'] for t in selected}):
         group = [t for t in selected if t['pack'] == original]
@@ -65,7 +96,7 @@ def main():
     # This reduced catalogue is only for --offline tests. No pack is published.
     subset = {k: catalog[k] for k in ('format', 'schema', 'bands', 'attribution', 'generation')}
     subset.update(tiles=selected, assets=assets)
-    (args.inputs / 'europe-catalog-v3.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
+    (args.inputs / 'europe-catalog-v4.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
 
 
 if __name__ == '__main__':

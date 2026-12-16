@@ -53,12 +53,15 @@ struct Tile {
   Bounds bounds{}, display{};
   unsigned band{};
   std::optional<uint64_t> featureCount;
+  // Zero for a standalone file whose header has not yet been read.
+  unsigned viewMask{};
 };
 struct Query {
   Bounds bounds{-180, -90, 180, 90};
   unsigned scale = 0; // zero bypasses SCAMIN
   std::string id;
   bool features = true, surfaces = true;
+  bool inspection = true; // raw OSM context, revision and visibility reason
 };
 struct Stats {
   uint64_t compressed{}, decoded{}, blocks{}, features{};
@@ -84,6 +87,34 @@ inline constexpr unsigned bandForScale(unsigned scale) {
       return i + 1;
   return 6;
 }
+inline constexpr unsigned bandBit(unsigned band) {
+  return band >= 1 && band <= 6 ? 1u << (band - 1) : 0u;
+}
+inline constexpr unsigned detailViews = bandBit(4) | bandBit(5);
+inline constexpr bool selects(unsigned band, unsigned mask, unsigned wanted) {
+  return band == wanted || (band == 5 && wanted == 6 && mask == detailViews);
+}
+// Passage visibility only promotes rows that would otherwise disappear
+// within this view. Berthing always uses the original local SCAMIN.
+inline constexpr unsigned viewScale(unsigned band, unsigned passage,
+                                    unsigned local) {
+  return band == 6 ||
+                 ((band == 4 || band == 5) && local >= bands[band - 2].floor)
+             ? local
+             : passage;
+}
+// A detail bundle retains all rows for its finest supplied view. Coarser
+// views contain only blocks intersecting their display interval.
+inline constexpr unsigned blockViews(unsigned views, unsigned scale) {
+  if (!scale || !(views & bandBit(4)))
+    return views;
+  unsigned mask = views;
+  if (scale <= bands[3].floor)
+    mask &= ~bandBit(4);
+  if ((views & bandBit(6)) && scale <= bands[4].floor)
+    mask &= ~bandBit(5);
+  return mask;
+}
 Json bandTable();
 std::string packUrl(Bounds, const std::string &pack);
 Tile tileIdentity(const std::string &id);
@@ -96,5 +127,7 @@ struct Catalog {
 using Visitor = std::function<void(Feature &&)>;
 Stats read(const Tile &, const Query &, Visitor, Limits = {},
            std::stop_token = {});
+// Verify every block and inspection stream in the physical slice under one
+// byte budget. The optional catalog count still applies to the selected view.
 void verify(const Tile &, Limits = {}, std::stop_token = {});
 } // namespace osea

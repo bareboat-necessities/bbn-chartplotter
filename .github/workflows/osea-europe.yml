@@ -1,10 +1,16 @@
-name: Compare the frozen European OSEA products
+name: Verify the European OSEA 4 product
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/osea-europe.yml
+      - docs/feature-storage/osea-v4/**
+      - tools/storage/osea-cells.txt
+      - tools/storage/pack.py
       - tools/storage/osea_europe.sh
+      - src/downloader/osea_catalog.hpp
+      - src/third_party/osea/**
+      - tools/storage/osea_verify.cpp
 permissions:
   contents: read
 
@@ -14,14 +20,6 @@ jobs:
     runs-on: ubuntu-24.04
     container: debian:trixie
     timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: baseline
-            tiles: fcd6cbe607b39947f6caae3f03a65e5e50b588dc
-          - name: candidate
-            tiles: e7219abac3db4f69a0ab2d4588b18cb91f515158
     defaults:
       run:
         shell: bash
@@ -32,7 +30,7 @@ jobs:
         run: |
           apt-get -o Acquire::Retries=3 update -qq
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl git glslang-tools jq ninja-build pkg-config xz-utils \
+            build-essential ca-certificates cmake curl git glslang-tools jq ninja-build pkg-config python3 xz-utils \
             libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev \
             libhdf5-dev liblua5.4-dev libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev \
             libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev \
@@ -43,34 +41,23 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: ${{ matrix.tiles }}
+          ref: 0e9dd389f9be7103a5565078208261bcfd4c7cb3
           path: tiles
           persist-credentials: false
-      - if: matrix.name == 'baseline'
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          ref: e2e28f5eb200182b57892c262eac4cd8758fb1b5
-          path: comparison
-          persist-credentials: false
-      - name: Verify all six bands and stream ordered content to digests
-        run: bash tools/storage/osea_europe.sh "${{ matrix.name }}"
+      - name: Match the upstream reader, vocabulary and license
+        run: bash tools/storage/osea_europe.sh check-pin
+      - name: Check pinned benchmark cells and available views
+        run: python3 tools/storage/pack.py --check-catalog docs/feature-storage/osea-v4/slices.json
+      - name: Check live catalog availability and European coverage
+        if: github.event_name == 'pull_request'
+        run: bash tools/storage/osea_europe.sh check-live
+      - name: Verify the live catalog and all six views with both readers
+        if: github.event_name == 'workflow_dispatch'
+        run: bash tools/storage/osea_europe.sh verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch'
         with:
-          name: ${{ matrix.name }}
+          name: osea-v4
           path: report/
           if-no-files-found: error
           retention-days: 7
-  compare:
-    runs-on: ubuntu-24.04
-    needs: verify
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      - name: Compare coverage, geometry, source attributes and BBN models
-        run: |
-          for name in coverage.sha256 rows.sha256 models.tsv; do
-            cmp "baseline/$name" "candidate/$name"
-          done
-          for name in baseline candidate; do
-            echo "## $name" >> "$GITHUB_STEP_SUMMARY"
-            cat "$name/summary.md" >> "$GITHUB_STEP_SUMMARY"
-          done

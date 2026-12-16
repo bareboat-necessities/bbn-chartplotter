@@ -101,7 +101,7 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
             throw std::runtime_error("OpenSeaMap slice exceeds pack limits");
         cell.osea = std::make_shared<OseaSlice>(static_cast<std::uint32_t>(tile.offset),
             static_cast<std::uint32_t>(tile.length), tile.featureCount.value(), binaryDigest(tile.sha256),
-            descriptor, bounds(tile.display));
+            descriptor, bounds(tile.display), tile.viewMask);
         cells.push_back(std::move(cell));
     }
     return cells;
@@ -135,11 +135,12 @@ OseaReadAhead oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& 
         checkStop(stop);
         if (!cell.osea || cell.usage + 1 < band || cell.usage > band + 1) continue;
         const auto& box = cell.coverage.front();
-        if (cell.usage == band) {
+        if (osea::selects(cell.usage, cell.osea->viewMask, band)) {
             if (!providerCoverageIntersects(box, ring) || providerCoverageIntersects(box, view) ||
                 providerCoverageIntersects(cell.osea->display, view)) continue;
         } else if (!providerCoverageIntersects(box, view)) continue;
-        candidates.push_back(cell.inventoryCell(cache));
+        auto& candidate = candidates.emplace_back(cell.inventoryCell(cache));
+        if (osea::selects(cell.usage, cell.osea->viewMask, band)) candidate.usageBand = band;
     }
     const auto ids = rankChartReadAhead(viewport, candidates, prefetchNm, motion, stop);
     OseaReadAhead result;
@@ -155,7 +156,8 @@ OseaReadAhead oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& 
             const auto dx = std::clamp(center.x, box.west, box.east) - center.x;
             const auto dy = std::clamp(center.y, box.south, box.north) - center.y;
             const bool predicted = motion.zoom ? int(cell.usage) == int(band) + motion.zoom :
-                cell.usage == band && dx * motion.east * std::cos(center.y * std::numbers::pi / 180.0) + dy * motion.north > 0;
+                osea::selects(cell.usage, cell.osea->viewMask, band) &&
+                dx * motion.east * std::cos(center.y * std::numbers::pi / 180.0) + dy * motion.north > 0;
             if (!online || !predicted || cell.downloadBytes() > (32U << 20) ||
                 (!result.downloadPack.empty() && result.downloadPack != cell.archiveId())) continue;
             result.downloadPack = cell.archiveId();
@@ -187,6 +189,7 @@ void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::p
     auto tile = osea::tileIdentity(cell.cell + ".osea");
     tile.file = target;
     tile.featureCount = slice.featureCount;
+    tile.viewMask = slice.viewMask;
     osea::Query directory;
     directory.features = directory.surfaces = false;
     osea::read(tile, directory, {}, {}, stop);

@@ -11,7 +11,7 @@ import sqlite3
 
 # Experiment-only integers. The production schema still stores text.
 VALUES = {'producer': {'© OpenStreetMap contributors': 10},
-          'standard': {'osea-v2': 7, 'osea-v3': 8}}
+          'standard': {'osea-v4': 9}}
 
 
 def projected(source, numeric):
