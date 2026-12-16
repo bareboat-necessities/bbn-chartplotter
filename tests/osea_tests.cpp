@@ -206,7 +206,7 @@ void run(const fs::path& cache) {
     const Json asset = {{"bytes", pack.size()}, {"sha256", digest(pack)},
                         {"url", packUrl}, {"band", 6}};
     const Json entry = {{"id", output.filename().string()}, {"pack", name}, {"offset", 0},
-                        {"features", 7}, {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
+                        {"features", 6}, {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
                         {"display", {-.1, 50, .25, 50.25}}};
     Json catalog = {{"format", 3}, {"schema", 3}, {"bands", osea::bandTable()},
                     {"assets", {{name, asset}}}, {"tiles", Json::array({entry})}};
@@ -259,6 +259,13 @@ void run(const fs::path& cache) {
     old["format"] = old["schema"] = 2;
     std::ofstream(index) << old;
     rejects([&] { readOseaCatalogue(index, {}); });
+    for (unsigned n : {0u, 7u}) {
+        auto wrongCount = catalog;
+        wrongCount["tiles"][0]["features"] = n;
+        std::ofstream(index) << wrongCount;
+        const auto mismatched = readOseaCatalogue(index, {});
+        rejects([&] { extractOseaTile(path, mismatched.front(), output, {}); });
+    }
     ProviderCatalogue all;
     for (unsigned i = 1; i <= 6; ++i) {
         auto copy = cell;

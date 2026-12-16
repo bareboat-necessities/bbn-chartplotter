@@ -73,6 +73,15 @@ store and prepared mesh. This avoids raw OSM imports and a second shoreline
 download. Each band has its own cached chart identity. OSEA 3 requires a fresh download of each area. Earlier catalog files,
 tile packs and installed generations cannot supply offline selection,
 search results or rendering. Other providers keep their caches.
+
+Stop older Chartplotter processes before using this cache with OSEA 3.
+Installed tile identities share one inventory across versions. If you run
+an older binary again, give it a separate `--cache-dir` so it cannot
+replace the active charts in the OSEA 3 cache. When only incompatible
+installations or unmatched packs remain, `--prepare-cached` reports a
+download requirement and exits with an error. Download the desired areas
+online before preparing them offline.
+
 The renderer applies collision handling to community marks, draws only real
 polygon edges and places labels on the owning fragment. Geographic names
 follow the tile's scale limits even beyond the 1:22,000 cutoff for local

@@ -453,8 +453,10 @@ void testCachedEncDiscovery(const fs::path& cache) {
     expect(CPLCloseZip(archive) == CE_None && written, "Write the uncatalogued ENC archive fixture");
 
     InventoryStore inventory(cache / "chart-inventory.sqlite");
-    const auto install = [&](ChartProvider provider, std::string identity, std::string file) {
+    const auto install = [&](ChartProvider provider, std::string identity, std::string file,
+                             std::string_view product = {}) {
         InventoryRevision revision;
+        revision.standard = product;
         revision.cell.cell = identity.substr(identity.find(':') + 1);
         revision.identity = std::move(identity);
         revision.cell.provider = provider;
@@ -476,6 +478,31 @@ void testCachedEncDiscovery(const fs::path& cache) {
     expect(found.providerCatalogue->at("usace:U37ZZ001").packageVersion == "10.12@2024-02-29T06:15" &&
                found.providerCatalogue->at("usace:U37ZZ003").installedOnly(),
            "Reuse publisher metadata where available and keep inferred cache-only entries offline");
+
+    constexpr std::array community{ChartProvider::openseamap};
+    const auto discoverCommunity = [&] { return discoverCachedEncSources(cache, false, community, {}, {}); };
+    expect(discoverCommunity().errors.empty(), "An empty cache needs no download warning");
+    const auto orphan = providerCataloguePath(cache, community.front()).parent_path() / "packages" /
+                        (std::string(64, 'a') + ".pack");
+    fs::create_directories(orphan.parent_path());
+    write(orphan, "unusable without a current catalog");
+    const auto unmatched = discoverCommunity();
+    expect(unmatched.archives.empty() && unmatched.errors.size() == 1 &&
+           unmatched.errors.front().find("--download-radius") != std::string::npos,
+           "Report undeliverable offline coverage instead of preparing zero charts silently");
+    fs::remove(orphan);
+    install(community.front(), "openseamap:b6_0_0", "obsolete-osea", "osea-v2");
+    const auto obsolete = discoverCachedEncSources(cache, true, activeChartProviders, {}, {});
+    expect(obsolete.archives == found.archives && obsolete.errors.size() == 1,
+           "Report obsolete installations without dropping other providers");
+    constexpr std::array inland{ChartProvider::usace};
+    expect(discoverCachedEncSources(cache, true, inland, {}, {}).errors.empty(),
+           "A disabled community provider must not fail preparation");
+    install(community.front(), "openseamap:b6_2500000_0", "current-osea", "osea-v3");
+    const auto current = discoverCommunity();
+    expect(current.errors.empty() && current.archives.size() == 1 &&
+           current.archives.contains("openseamap:b6_2500000_0"),
+           "Unrelated old installations must not block fresh offline coverage");
 
     std::stop_source stopped;
     stopped.request_stop();

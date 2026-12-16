@@ -16,7 +16,8 @@ struct OseaPack {
 };
 
 struct OseaSlice {
-    std::uint64_t offset{}, length{};
+    std::uint32_t offset{}, length{};
+    std::uint64_t featureCount{};
     std::array<std::uint8_t, 32> digest;
     std::shared_ptr<const OseaPack> pack;
     Bounds display;

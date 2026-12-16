@@ -521,17 +521,26 @@ std::vector<InventoryRevision> InventoryStore::candidates(std::string_view colle
     return result;
 }
 
-std::vector<InstalledChartGeneration> InventoryStore::installedGenerations(std::stop_token stop) const {
+std::vector<InstalledChartGeneration> InventoryStore::installedGenerations(
+        std::stop_token stop, bool* skippedObsoleteOsea) const {
     checkStop(stop);
     const std::scoped_lock lock(impl_->mutex);
-    const Statement rows(impl_->database.get(), R"sql(
-        SELECT r.provider,h.identity,r.generation_manifest
+    // Report incompatible heads in the same snapshot without exposing them
+    // to offline discovery or scanning the inventory a second time.
+    const Statement rows(impl_->database.get(),
+        "SELECT r.provider,h.identity,r.generation_manifest," + currentProductPredicate() + R"sql(
         FROM head h JOIN revision r ON r.id=h.active
         WHERE h.collection='installed' AND r.generation_manifest<>''
-    )sql" + currentProductSql() + " ORDER BY h.identity");
+        ORDER BY h.identity
+    )sql");
     std::vector<InstalledChartGeneration> result;
+    if (skippedObsoleteOsea) *skippedObsoleteOsea = false;
     while (rows.row()) {
         checkStop(stop);
+        if (!rows.integer(3)) {
+            if (skippedObsoleteOsea) *skippedObsoleteOsea = true;
+            continue;
+        }
         result.push_back({static_cast<ChartProvider>(rows.integer(0)), rows.text(1), rows.text(2)});
     }
     return result;
