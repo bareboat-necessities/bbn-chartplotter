@@ -22,7 +22,7 @@ jobs:
   build-and-test:
     name: Trixie ${{ matrix.architecture }}
     runs-on: ${{ matrix.runner }}
-    container: debian:trixie
+    container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 20
     strategy:
       fail-fast: false

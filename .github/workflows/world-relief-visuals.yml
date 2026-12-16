@@ -34,7 +34,7 @@ concurrency:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    container: debian:trixie
+    container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 25
     defaults:
       run:
