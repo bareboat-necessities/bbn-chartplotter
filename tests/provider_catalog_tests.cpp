@@ -428,6 +428,17 @@ void testRegionalDiscovery() {
            "A settled Callao view must discover Peru without loading foreign catalogues");
     expect(discover({13.65, 53.83, 13.73, 53.88}) == std::vector{ChartProvider::elwis, ChartProvider::openseamap},
            "A settled Anklam view must discover ELWIS and European community tiles");
+    const auto germany = discover({0, 47, 21, 55.5}, 1);
+    const auto usa = discover({-125, 23, -66, 51}, 1);
+    expect(germany == std::vector{ChartProvider::elwis, ChartProvider::openseamap} &&
+           usa == std::vector{ChartProvider::usace} && discover({-80.1, 40.3, -79.8, 40.6}) == usa,
+           "Country views must discover inland downloads before zooming to a river");
+    ChartSources automatic;
+    automatic.automaticRegionalProviders = true;
+    expect(noaaCatalogueForView(automatic, usa) && !noaaCatalogueForView(automatic, germany),
+           "USACE must keep a cold NOAA catalogue eligible without fetching NOAA in Germany");
+    automatic.enableNoaa = false;
+    expect(!noaaCatalogueForView(automatic, usa), "Inland discovery must respect the NOAA switch");
     expect(discover({-32, 27, 74, 83}, 1) == std::vector{ChartProvider::openseamap} &&
                discover({-8, 43, 5, 55}, 2) == std::vector{ChartProvider::openseamap},
            "Overview and General must discover the European scale catalog");

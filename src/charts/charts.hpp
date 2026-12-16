@@ -150,11 +150,16 @@ private:
 
 // Keep the compiler and atlas for successive loads with the same cache and portrayal settings.
 [[nodiscard]] std::vector<ChartProvider> requestedProviderCatalogues(const ChartSources& sources);
-[[nodiscard]] bool noaaCatalogueForView(const ChartSources& sources, bool regional);
+[[nodiscard]] bool noaaCatalogueForView(const ChartSources& sources, std::span<const ChartProvider> regional);
 // Refresh selected origins independently, retaining their last good catalogues and the other providers.
 std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSources& sources,
     std::span<const ChartProvider> providers, std::stop_token stop);
 std::filesystem::path remoteChartArchive(const ChartSources& sources, const std::string& id);
+
+// A bounded background batch, already ranked and deduplicated by archive.
+// No chart compiler, portrayal resources or mesh preparation are required.
+void prefetchChartPackages(const ChartSources&, const std::vector<std::string>& cells,
+                           std::stop_token, CellCancellation*);
 
 // Download each publisher package that meets the radius into the normal cache.
 // No feature ingestion, dataset activation, or portrayal runs. With offline

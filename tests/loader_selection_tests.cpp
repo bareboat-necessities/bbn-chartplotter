@@ -155,6 +155,73 @@ void rasterPrediction() {
     expect(!neighborRasterPage(view, {}, cell), "Do not sample a distant sheet");
 }
 
+void inlandDownloads() {
+    namespace fs = std::filesystem;
+    auto path = (fs::temp_directory_path() / "bbn-inland-XXXXXX").string();
+    expect(mkdtemp(path.data()), "Cannot create inland cache");
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code ignored; fs::remove_all(path, ignored); }
+    } cleanup{path};
+    ChartSources sources;
+    sources.cacheDirectory = path;
+    sources.providers.assign(automaticChartProviders.begin(), automaticChartProviders.end());
+    sources.prefetchNm = 1; // In-view packages are independent of the off-screen radius.
+    auto catalogue = std::make_shared<ProviderCatalogue>();
+    sources.providerCatalogue = catalogue;
+    const auto add = [&](ChartProvider provider, std::string name, std::string package, Bounds coverage) {
+        ProviderCell cell;
+        cell.provider = provider;
+        cell.cell = name;
+        cell.packageId = package;
+        cell.packageUrl = "https://example.invalid/" + package + ".zip";
+        cell.coverage = {coverage};
+        catalogue->emplace(cell.id(), cell);
+        return cell.id();
+    };
+    const auto near = add(ChartProvider::elwis, "NEAR", "WW1", {9.8, 51, 10.2, 51.3});
+    const auto far = add(ChartProvider::elwis, "FAR", "WW1", {13.3, 52.4, 13.5, 52.6});
+    const auto lahn = add(ChartProvider::elwis, "LAHN", "WW28", {7.60, 50.30, 7.65, 50.32});
+    const auto local = add(ChartProvider::elwis, "LOCAL", "WW2", {9, 50, 10, 51});
+    catalogue->at(local).packageUrl.clear();
+    const auto us = add(ChartProvider::usace, "U37AG001", "U37AG001", {-80.02, 40.44, -79.51, 40.83});
+    const Point size{1280, 800};
+    const auto germany = noaaViewport({mercator(10, 51.1), 2000}, size);
+    const auto states = noaaViewport({mercator(-88, 39), 2200}, size);
+    using Ids = std::vector<std::string>;
+    expect(germany.maxUsageBand == 1 && states.maxUsageBand == 1 &&
+           inlandViewportDownloads(sources, germany, {}, {}) == Ids{near, lahn} &&
+           inlandViewportDownloads(sources, states, {}, {}) == Ids{us},
+           "Overview must queue in-view ZIPs once by nearest member without a river under the camera");
+    std::vector<ChartInventoryCell> cells;
+    appendViewportCells(cells, *catalogue, path, germany);
+    expect(cells.empty(), "An overview must not wait for every waterway cell to be prepared");
+    expect(inlandViewportDownloads(sources, germany, Ids{far}, {{lahn, {}}}).empty(),
+           "Do not repeat a visible package or a recently failed download");
+    auto hidden = germany;
+    auto quilt = std::make_shared<ChartQuilt>();
+    quilt->hidden.insert(near);
+    hidden.quilt = quilt;
+    expect(inlandViewportDownloads(sources, hidden, {}, {}) == Ids{lahn, far},
+           "A hidden member must not promote or suppress another member of the same package");
+    const auto file = providerPackagePath(path, catalogue->at(lahn));
+    fs::create_directories(file.parent_path());
+    std::ofstream(file) << "cached";
+    expect(inlandViewportDownloads(sources, germany, {}, {}) == Ids{near}, "A cached ZIP was scheduled again");
+    const auto europe = noaaViewport({mercator(10, 51), 8000}, size);
+    expect(inlandViewportDownloads(sources, europe, {}, {}).empty(),
+           "Zooming out of Germany must not keep old waterway requests");
+    sources.offline = true;
+    expect(inlandViewportDownloads(sources, germany, {}, {}).empty(), "Offline inland download");
+    sources.offline = false;
+    sources.prefetchNm = 0;
+    expect(inlandViewportDownloads(sources, states, {}, {}).empty(), "Disabled inland read-ahead");
+    sources.prefetchNm = 200;
+    sources.providers = {ChartProvider::openseamap};
+    expect(inlandViewportDownloads(sources, germany, {}, {}).empty() &&
+           inlandViewportDownloads(sources, states, {}, {}).empty(), "Disabled inland layers leaked queued work");
+}
+
 void peruDownloads() {
     namespace fs = std::filesystem;
     auto path = (fs::temp_directory_path() / "bbn-peru-XXXXXX").string();
@@ -328,6 +395,7 @@ int main() {
         pageAndPortrayal();
         visibleAndPinned();
         rasterPrediction();
+        inlandDownloads();
         peruDownloads();
         predictedTransfers();
         sourcesAndMotion();

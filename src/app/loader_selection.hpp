@@ -47,6 +47,9 @@ struct ResidencyView {
 
 NoaaMotion updateMotion(NoaaMotion motion, const std::optional<NoaaViewport>& previousView,
                         const NoaaViewport& viewport);
+// One representative per in-view waterway package, including at Overview.
+std::vector<std::string> inlandViewportDownloads(const ChartSources&, const ChartViewport&,
+                                                 std::span<const std::string> visible, const RetryTimes&);
 // Cache in-view Peru packages omitted at this scale before nearby predictions.
 std::vector<std::string> peruViewportDownloads(const ChartSources&, const ChartViewport&,
                                                std::span<const std::string> visible, const RetryTimes&);

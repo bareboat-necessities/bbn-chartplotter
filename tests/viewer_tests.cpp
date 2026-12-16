@@ -147,7 +147,7 @@ void providerLayers() {
     for (const auto provider : activeChartProviders) {
         expect(providerForLayer(providerLayerId(provider)) == provider && !providerLabel(provider).empty(),
                "Every chart provider should have a distinct, named Layers row");
-        expect(defaults.charts.contains(provider) == (provider != ChartProvider::usace),
+        expect(defaults.charts.contains(provider),
                "Initial Layers rows must match automatic providers plus NOAA");
     }
     expect(!providerForLayer(nauticalLayerId) && !providerForLayer(noaaTilesLayerId) && !defaults.noaaTiles,

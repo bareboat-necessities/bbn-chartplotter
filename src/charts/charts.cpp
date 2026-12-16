@@ -2170,9 +2170,12 @@ std::vector<ChartProvider> requestedProviderCatalogues(const ChartSources& sourc
     return providers;
 }
 
-bool noaaCatalogueForView(const ChartSources& sources, bool regional) {
+bool noaaCatalogueForView(const ChartSources& sources, std::span<const ChartProvider> regional) {
     if (!sources.enableNoaa) return false;
-    if (!sources.offline && (!sources.automaticRegionalProviders || !regional)) return true;
+    // Inland US and marine NOAA coverage overlap. A USACE discovery hit
+    // must not suppress a cold NOAA catalogue, including on initial load.
+    if (!sources.offline && (!sources.automaticRegionalProviders || regional.empty() ||
+        std::ranges::find(regional, ChartProvider::usace) != regional.end())) return true;
     std::error_code ignored;
     return fs::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
 }
@@ -2226,6 +2229,20 @@ std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSourc
 fs::path remoteChartArchive(const ChartSources& sources, const std::string& id) {
     if (const auto* provider = remoteProviderCell(sources, id)) return provider->sourcePath(sources.cacheDirectory);
     return remoteArchive(sources, id);
+}
+
+void prefetchChartPackages(const ChartSources& sources, const std::vector<std::string>& cells,
+                           std::stop_token stop, CellCancellation* cancellation) {
+    if (sources.offline || !sources.prefetchNm || cells.empty() || stop.stop_requested()) return;
+    RemoteDownloads downloads(sources, cells, cells.size(), nullptr, Priority::nearbyChart, stop, cancellation);
+    std::exception_ptr failure;
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        auto result = downloads.takeNext(stop);
+        if (!result) return;
+        // Allow the other transfer to finish even if one package failed.
+        if (!failure) failure = result->second.error;
+    }
+    if (failure && !stop.stop_requested()) std::rethrow_exception(failure);
 }
 
 void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude, ChartArea bounds, double radiusNm,
@@ -2937,7 +2954,7 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
         attempt([&] {
             auto viewport = sources.areaView.value_or(ChartViewport{*sources.area, 6});
             viewport.area = *sources.area;
-            const bool includeNoaa = noaaCatalogueForView(sources, !requestedProviders.empty());
+            const bool includeNoaa = noaaCatalogueForView(sources, requestedProviders);
             std::vector<ChartInventoryCell> advertised;
             appendViewportCells(advertised, *sources.providerCatalogue, sources.cacheDirectory, viewport);
             ChartViewSelection selection;
