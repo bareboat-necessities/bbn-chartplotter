@@ -592,8 +592,8 @@ struct ViewerState {
                 updateActiveCharts(/*centerOnly=*/true);
             }
         }
-        if (followViewport && (initialReady || moved)) {
-            loader.requestViewport(chartViewport(view, logical));
+        if (followViewport && (initialReady || moved) && loader.requestViewport(chartViewport(view, logical))) {
+            if (auto update = loader.take()) applyLoadUpdate(*update);
         }
         return {view, logical, worldOverview, reliefActive, reliefSoon, planarRelief, detailedReliefActive};
     }

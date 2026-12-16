@@ -60,7 +60,8 @@ public:
     ~BackgroundLoader() = default;
     void cancel() { worker_.request_stop(); }
 
-    void requestViewport(NoaaViewport viewport, std::optional<ChartProviderSelection> providers = {});
+    // True when an overlapping vector selection can be applied before drawing.
+    bool requestViewport(NoaaViewport viewport, std::optional<ChartProviderSelection> providers = {});
     void requestSafety(SafetyConfiguration configuration, NoaaViewport viewport);
     void protectDisplayedCharts(std::span<const ActiveChart> charts);
     std::optional<LoadUpdate> take();

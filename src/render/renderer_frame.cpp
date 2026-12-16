@@ -262,10 +262,16 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
             if (const auto& page = chart.meshPage) {
                 const auto& r = page->region;
                 const auto center = nearestWorldCopy(r.center(), chart.bounds.center().x + draw.shift);
-                transform.pageCenter = {static_cast<float>(center.x - view.center.x),
-                                        static_cast<float>(center.y - view.center.y)};
-                transform.pageScale = {static_cast<float>(2 / (r.east - r.west)),
-                                       static_cast<float>(2 / (r.north - r.south))};
+                // A complete page needs no per-vertex Mercator clip
+                // transform. Keep clipping partial and wrapped pages against
+                // the copy being drawn, including screen-space offsets.
+                const auto dx = center.x - view.center.x, dy = center.y - view.center.y;
+                if (oriented || std::abs(dx) + (width * 0.5 + 1) * view.metersPerPixel > (r.east - r.west) * 0.5 ||
+                    std::abs(dy) + (height * 0.5 + 1) * view.metersPerPixel > (r.north - r.south) * 0.5) {
+                    transform.pageCenter = {static_cast<float>(dx), static_cast<float>(dy)};
+                    transform.pageScale = {static_cast<float>(2 / (r.east - r.west)),
+                                           static_cast<float>(2 / (r.north - r.south))};
+                }
             }
         }
         vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);

@@ -595,15 +595,17 @@ std::optional<Chart> cachedChart(const fs::path& file, const ResourceManager* re
         return std::nullopt;
     }
     try {
-        const auto read = [&](std::optional<Bounds> region) {
+        const auto read = [&](std::optional<Bounds> region, std::size_t margin = 0) {
             return readCache(file, resources, stop, {.region = region, .residentLimit = request.residentLimit,
-                .metadataOnly = request.metadataOnly, .verifyFrames = request.verifyFrames, .preparation = preparation});
+                .metadataOnly = request.metadataOnly, .verifyFrames = request.verifyFrames, .preparation = preparation,
+                .panMarginBytes = margin});
         };
         auto chart = [&] {
             if (request.metadataOnly || !request.viewport) return read(std::nullopt);
             const auto& view = *request.viewport;
             try {
-                return read(view.preferred);
+                return read(view.preferred, request.vectorReadAhead ?
+                    std::min<std::size_t>(request.residentLimit / 32, 8 * 1024 * 1024) : 0);
             } catch (const ResourcePressure&) {
                 checkStop(stop);
                 if (view.required == view.preferred) throw;
@@ -937,11 +939,13 @@ public:
     }
 
     Chart compileToCache(const fs::path& path, const ChartRecordSource& dataset, const fs::path& workspace,
-                         const fs::path& mesh, const fs::path& areaPath, bool indexedRecords, std::stop_token stop) const {
+                         const fs::path& mesh, const fs::path& areaPath, bool indexedRecords, std::stop_token stop,
+                         bool preview = false) const {
         checkStop(stop);
         const bool safetyProfile = indexedRecords && (portrayal_.safety_depth || portrayal_.safety_contour ||
             portrayal_.shallow_contour || portrayal_.deep_contour || portrayal_.two_shades);
-        std::osyncstream(std::cerr) << (safetyProfile ? "Preparing safety portrayal for " : "Preprocessing ")
+        std::osyncstream(std::cerr) << (preview ? "Preparing OSEA viewport preview for " :
+                                        safetyProfile ? "Preparing safety portrayal for " : "Preprocessing ")
                                     << path.filename().string() << '\n';
         const auto& catalogue = vectorPortrayal_->catalogue;
         if (!catalogue && dataset.metadata.standard == EncStandard::s101) {
@@ -1426,6 +1430,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     const InventoryGenerationKey lifecycle{"installed", identity, key};
     const auto needsPublication = !installed || installed->cell.fingerprint != key ||
                                   installed->generationManifest.empty();
+    if (request.preparedOnly && needsPublication) return {};
     const auto meshRoot = compiler.cacheDirectory() / "meshes";
     const auto baseName = member.empty() ? input.filename() : fs::path(member).filename();
     const auto meshes = compiler.meshesFor(baseName, stop);
@@ -1456,6 +1461,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         const ChartIndex index{compiler, origin.string(), featureMember, key};
         const auto version = index.meshVersion();
         const auto needsIndex = !version;
+        if (request.preparedOnly && needsIndex) return {};
         // A crash can leave the old meshes in place after the index commits.
         // Only open variants in the directory for the committed record order.
         // A competing writer can win staging, so obtain its order after commit.
@@ -1496,6 +1502,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 }
             }
         }
+        if (request.preparedOnly && !cached) return {};
         if (warmOnly && !needsIndex && !needsPublication && cached) return std::nullopt;
         ResourceReservation work;
         bool overlapIndex = false;
@@ -1854,7 +1861,7 @@ std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCom
         auto records = spoolOseaDataset(tile, workspace, stop,
             OseaWindow{{sw.longitude, sw.latitude, ne.longitude, ne.latitude}, queryScale}, &largestGeometry);
         const auto compile = [&] {
-            compiler.compileToCache(tile, records, workspace, mesh, workspace / "areas.sqlite", false, stop);
+            compiler.compileToCache(tile, records, workspace, mesh, workspace / "areas.sqlite", false, stop, true);
         };
 #ifdef BBN_HAS_FEATURE_DATABASE
         const auto writerBytes = oseaWriterBytes(compiler, decoderBytes, largestGeometry);
@@ -1890,7 +1897,12 @@ std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCom
         chart->meshPage = ChartMeshPage{region};
     }
     work.reset();
-    if (!chart) chart = compiler.read(mesh, stop, request);
+    if (!chart) {
+        // The temporary spatial query contains exactly the preview area.
+        auto preview = request;
+        preview.vectorReadAhead = false;
+        chart = compiler.read(mesh, stop, preview);
+    }
     if (!chart) return {};
     if (!chart->meshPage) chart->meshPage = ChartMeshPage{region, true};
     chart->meshPage->previewScale = std::max(1u, queryScale);
@@ -2759,6 +2771,26 @@ void ChartLoader::prefetchRemote(const ChartSources& sources, const std::vector<
         [&](std::size_t, PreparationResult result) {
             if (result.chart && !stop.stop_requested()) onChart(std::move(*result.chart));
         }, cancellation);
+}
+
+std::optional<Chart> ChartLoader::readPreparedPage(const ChartSources& sources, const std::string& id,
+                                                    ChartMeshRequest request, std::stop_token stop) {
+    if (!impl_->compiler || !impl_->compiler->vectorReady() || !request.viewport || stop.stop_requested()) return {};
+    const auto& compiler = *impl_->compiler;
+    request.preparedOnly = true;
+    request.metadataOnly = false;
+    return impl_->pool.submit(Priority::nearbyChart, [&]() -> std::optional<Chart> {
+        if (stop.stop_requested()) return {};
+        const auto head = compiler.inventory().active("installed", id, false);
+        if (!head || head->generationManifest.empty()) return {};
+        if (head->cell.provider == ChartProvider::openseamap) {
+            const auto* cell = remoteProviderCell(sources, id);
+            if (!cell || head->providerFingerprint != cell->version()) return {};
+        } else if (head->cell.provider != ChartProvider::noaa) {
+            return {};
+        }
+        return loadPublished(compiler, *head, stop, request);
+    }).get();
 }
 
 void ChartLoader::warmRasterTiles(std::span<const std::string> cells, ChartMeshRequest request,
