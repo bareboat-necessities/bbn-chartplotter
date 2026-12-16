@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "app/layer_menu.hpp"
+#include "ui/layer_menu.hpp"
 #include "render/renderer.hpp"
 
 #include <SDL.h>

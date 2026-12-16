@@ -3,10 +3,10 @@
 */
 
 #include "app/viewer.hpp"
-#include "app/viewer_interaction.hpp"
-#include "app/selection_inspector.hpp"
-#include "app/touch_crosshair.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "ui/selection_inspector.hpp"
+#include "ui/touch_crosshair.hpp"
+#include "ui/viewer_interaction.hpp"
 #include "util/png_snapshot.hpp"
 
 #include <algorithm>

@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "app/selection_inspector.hpp"
+#include "ui/selection_inspector.hpp"
 #include "core/raster.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE

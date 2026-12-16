@@ -6,8 +6,14 @@
 
 #include "app/background_loader.hpp"
 #include "app/viewer_options.hpp"
+#include "ui/viewer_layers.hpp"
 
 namespace chart::app {
+
+inline ProviderLayers initialProviderLayers(const Options& options) {
+    if (options.basemapOnly) return {};
+    return {options.sources.selectedProviders(), options.portrayal == Portrayal::noaa};
+}
 
 enum class SafetyField { contour, depth };
 const char* safetyLabel(SafetyField field);
@@ -30,8 +36,8 @@ struct TitleContext {
 
 // Owned by the main thread. These values persist across presentation frames.
 struct ViewerStatus {
-    ChartDisplay display;
-    ProviderLayers providers, initialProviders;
+    ViewerLayers layers;
+    ProviderLayers initialProviders;
     ChartPalette palette{ChartPalette::day};
     std::optional<ChartPalette> pendingPalette;
     SafetyConfiguration requestedSafety;

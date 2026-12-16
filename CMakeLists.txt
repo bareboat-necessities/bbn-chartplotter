@@ -177,6 +177,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     target_include_directories(chart-feature-store PUBLIC src)
     target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads chart-sqlite PkgConfig::CHART_DATA)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
+    target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
     add_executable(chart-query src/app/chart_query.cpp)
     target_link_libraries(chart-query PRIVATE chart-feature-store chart-data)
@@ -197,6 +198,16 @@ target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
 target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL
     PRIVATE PkgConfig::CHART_DATA PkgConfig::SCREEN_TEXT)
 
+add_library(chart-ui STATIC
+    src/ui/chart_piano.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp
+    src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
+target_link_libraries(chart-ui PUBLIC chart-renderer)
+if(TARGET chart-feature-store)
+    # SelectionInspector's public header depends on the same feature configuration in every consumer.
+    target_link_libraries(chart-ui PUBLIC chart-feature-store)
+    target_compile_definitions(chart-ui PUBLIC BBN_HAS_FEATURE_DATABASE)
+endif()
+
 add_executable(terrain-admission-benchmark EXCLUDE_FROM_ALL tools/benchmark_terrain_admission.cpp)
 target_link_libraries(terrain-admission-benchmark PRIVATE chart-renderer)
 
@@ -204,13 +215,8 @@ set(LOADER_SOURCES src/app/background_loader.cpp src/app/loader_selection.cpp)
 set(VIEWER_MODEL_SOURCES src/app/viewer_startup.cpp src/app/viewer_status.cpp)
 add_executable(chartplotter src/app/main.cpp src/app/viewer.cpp src/app/viewer_overlay_demo.cpp
     ${VIEWER_MODEL_SOURCES} ${LOADER_SOURCES} src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
-    src/app/chart_piano.cpp src/app/layer_menu.cpp src/app/palette_loader.cpp src/app/selection_inspector.cpp src/app/touch_crosshair.cpp)
-target_link_libraries(chartplotter PRIVATE chart-renderer PkgConfig::CHART_DATA)
-if(TARGET chart-feature-store)
-    target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp)
-    target_link_libraries(chartplotter PRIVATE chart-feature-store)
-    target_compile_definitions(chartplotter PRIVATE BBN_HAS_FEATURE_DATABASE)
-endif()
+    src/app/palette_loader.cpp)
+target_link_libraries(chartplotter PRIVATE chart-ui PkgConfig::CHART_DATA)
 
 # Vector PDF export of portrayed charts: paper layout, chart furniture and tables.
 add_library(chart-pdf-export STATIC
@@ -447,21 +453,16 @@ if(BUILD_TESTING)
     target_link_libraries(screen-overlay-tests PRIVATE chart-renderer)
     add_test(NAME screen-overlay-tests COMMAND screen-overlay-tests)
     set_tests_properties(screen-overlay-tests PROPERTIES TIMEOUT 5)
-    add_executable(touch-crosshair-tests tests/touch_crosshair_tests.cpp
-        src/app/touch_crosshair.cpp src/app/selection_inspector.cpp)
-    target_link_libraries(touch-crosshair-tests PRIVATE chart-renderer)
-    if(TARGET chart-feature-store)
-        target_link_libraries(touch-crosshair-tests PRIVATE chart-feature-store)
-        target_compile_definitions(touch-crosshair-tests PRIVATE BBN_HAS_FEATURE_DATABASE)
-    endif()
+    add_executable(touch-crosshair-tests tests/touch_crosshair_tests.cpp)
+    target_link_libraries(touch-crosshair-tests PRIVATE chart-ui)
     add_test(NAME touch-crosshair-tests COMMAND touch-crosshair-tests)
     set_tests_properties(touch-crosshair-tests PROPERTIES TIMEOUT 5)
-    add_executable(chart-piano-tests tests/chart_piano_tests.cpp src/app/chart_piano.cpp)
-    target_link_libraries(chart-piano-tests PRIVATE chart-renderer)
+    add_executable(chart-piano-tests tests/chart_piano_tests.cpp)
+    target_link_libraries(chart-piano-tests PRIVATE chart-ui)
     add_test(NAME chart-piano-tests COMMAND chart-piano-tests)
     set_tests_properties(chart-piano-tests PROPERTIES TIMEOUT 10)
-    add_executable(layer-menu-tests tests/layer_menu_tests.cpp src/app/layer_menu.cpp)
-    target_link_libraries(layer-menu-tests PRIVATE chart-renderer)
+    add_executable(layer-menu-tests tests/layer_menu_tests.cpp)
+    target_link_libraries(layer-menu-tests PRIVATE chart-ui)
     add_test(NAME layer-menu-tests COMMAND layer-menu-tests)
     set_tests_properties(layer-menu-tests PROPERTIES TIMEOUT 10)
     add_executable(scheduler-tests tests/scheduler_tests.cpp)

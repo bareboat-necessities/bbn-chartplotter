@@ -1,0 +1,64 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#pragma once
+
+#include "ui/chart_piano.hpp"
+#include "ui/selection_inspector.hpp"
+#include "ui/touch_crosshair.hpp"
+#include "ui/viewer_interaction.hpp"
+#include "ui/viewer_layers.hpp"
+
+#include <optional>
+#include <tuple>
+
+namespace chart::app {
+
+struct UiFrame {
+    Point logical;
+    ChartPalette palette;
+    bool batchMode{};
+    bool worldOverview{};
+    bool official{};
+    bool osmBasemap{};
+};
+
+// Main-thread controls share one screen-space layer. Only the piano's geographic
+// coverage preview and the selected feature highlight belong to the map.
+class ViewerUi {
+public:
+    ViewerUi(Renderer& renderer, SelectionInspector& inspector, bool touchCrosshair,
+             ViewerLayers& layers, LayerMenuOptions options);
+
+    // The viewer supplies the active chart stack and consumes the resulting quilt.
+    [[nodiscard]] ChartPiano& piano() { return piano_; }
+    [[nodiscard]] bool menuOpen() const { return layerMenu_.open(); }
+    [[nodiscard]] bool waiting() const { return crosshair_.waiting(); }
+    [[nodiscard]] const std::string& inspection() const { return inspector_.label(); }
+
+    enum class Action { none, redraw, providersChanged, quiltChanged };
+    [[nodiscard]] Action handle(const SDL_Event& event, Point size, Interaction& interaction);
+    void handlePick(Interaction::Action action, Point position);
+    [[nodiscard]] bool updateInspection();
+    void invalidate(bool moved);
+    void draw(const UiFrame& frame, const ActivePlan& plan);
+    [[nodiscard]] bool presented();
+    void reportVisibility(const VisibilityReport& report, Point center) const;
+
+private:
+    Action applyLayers(Interaction& interaction);
+    void resetInspection();
+    void updateAttribution(bool visible, const UiFrame& frame, bool community);
+
+    Renderer& renderer_;
+    SelectionInspector& inspector_;
+    ViewerLayers& layers_;
+    const LayerMenuOptions options_;
+    TouchCrosshair crosshair_;
+    LayerMenu layerMenu_;
+    ChartPiano piano_;
+    std::optional<std::tuple<Point, double, bool, ChartPalette>> attributionLayout_;
+};
+
+} // namespace chart::app

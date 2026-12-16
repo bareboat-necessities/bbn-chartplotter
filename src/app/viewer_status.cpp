@@ -54,6 +54,8 @@ bool ViewerStatus::customSafety() const {
 }
 
 std::string ViewerStatus::title(const TitleContext& context) const {
+    const auto& display = layers.display;
+    const auto& providers = layers.providers;
     const auto& view = context.view;
     const auto& plan = context.plan;
     const bool worldOverview = context.worldOverview;

@@ -2,8 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "app/touch_crosshair.hpp"
-#include "app/selection_inspector.hpp"
+#include "ui/touch_crosshair.hpp"
+#include "ui/selection_inspector.hpp"
 #include "render/renderer.hpp"
 #include "render/screen_overlay.hpp"
 

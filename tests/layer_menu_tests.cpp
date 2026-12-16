@@ -2,11 +2,14 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "app/layer_menu.hpp"
 #include "render/renderer.hpp"
+#include "ui/layer_menu.hpp"
+#include "ui/viewer_layers.hpp"
+#include "ui/viewer_ui.hpp"
 
 #include <SDL.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <memory>
@@ -121,6 +124,53 @@ void testNumericStaging() {
            "Apply did not return numeric and visibility changes by their stable IDs");
 }
 
+void testViewerLayers() {
+    using namespace chart;
+    using namespace chart::app;
+    ViewerLayers layers;
+    layers.providers.charts.set(ChartProvider::peru, true);
+    const LayerMenuOptions options{.initialProviders = layers.providers, .localInputs = true};
+    LayerMenuModel menu;
+    menu.setEntries(layers.entries(options));
+    const auto row = [&](std::string_view label) {
+        const auto entries = menu.entries();
+        const auto it = std::ranges::find(entries, label, &LayerMenuEntry::label);
+        expect(it != entries.end(), "Missing viewer layer");
+        return static_cast<std::size_t>(it - entries.begin());
+    };
+    const auto peru = row("Peru raster");
+    const auto local = row("Local ENC files");
+    expect(menu.entries()[peru].notifyWhenHidden && !menu.entries()[local].notifyWhenHidden,
+           "Disabled opt-in providers should not trigger hidden-layer warnings");
+
+    menu.open();
+    menu.toggle(peru);
+    menu.toggle(local);
+    menu.toggle(row("NOAA online tiles"));
+    menu.toggle(row("Standard nautical chart"));
+    const auto depth = row("Seabed exaggeration");
+    expect(menu.adjust(depth, 1), "Could not adjust the seabed setting");
+    const auto adjusted = menu.number(depth);
+    expect(layers.providers == options.initialProviders && layers.display.shows(ChartLayer::relief),
+           "A draft edit changed the applied chart layers");
+
+    layers.apply(menu.apply(), View{});
+    expect(!layers.providers.charts.contains(ChartProvider::peru) &&
+           layers.providers.charts.contains(ChartProvider::local) && layers.providers.noaaTiles,
+           "Apply mixed provider switches or the independent online tile switch");
+    expect(layers.reliefStyle.mode == ReliefPresentation::standard && !layers.display.shows(ChartLayer::relief) &&
+           layers.reliefStyle.depthExaggeration == adjusted, "The applied terrain controls disagree with the view");
+    menu.setEntries(layers.entries(options));
+    expect(!menu.visible(peru) && menu.visible(local) && menu.number(depth) == adjusted &&
+           !menu.visible(row("3D relief")), "Refreshing the picker lost applied changes");
+
+    const auto limited = layers.entries({.initialProviders = {}, .basemapOnly = true, .reliefEnabled = false});
+    expect(std::ranges::none_of(limited, [](const LayerMenuEntry& entry) {
+        return providerForLayer(entry.id) || entry.id == noaaTilesLayerId || entry.id >= terrainModeStart ||
+               entry.id == static_cast<std::uint64_t>(ChartLayer::relief);
+    }), "Unavailable providers or terrain settings appeared in the basemap-only picker");
+}
+
 struct Video {
     Video() {
         if (SDL_Init(SDL_INIT_VIDEO) != 0) throw std::runtime_error(SDL_GetError());
@@ -148,6 +198,67 @@ void presentMenu(chart::LayerMenu& menu, chart::Renderer& renderer) {
         SDL_Delay(10);
     }
     throw std::runtime_error("Could not present the layer panel");
+}
+
+void testViewerUiPresentation() {
+    using namespace chart;
+    using namespace chart::app;
+    const Video video;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("Viewer UI test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         800, 480, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    Renderer renderer(window.get(), {.samples = 1});
+    SelectionInspector inspector(5, {});
+    ViewerLayers layers;
+    ViewerUi ui(renderer, inspector, false, layers, {});
+    const Bounds bounds{-10000, -10000, 10000, 10000};
+    Interaction interaction(window.get(), bounds, true, false, {}, 0, 0, false, {});
+    const UiFrame frame{.logical = windowSize(window.get()), .palette = ChartPalette::day};
+    const ActivePlan plan;
+    ui.piano().setStack({{"US5PORT1", 10000, 5, bounds}, {"peru:112", 100000, 3, bounds}}, plan);
+    const auto present = [&] {
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            SDL_PumpEvents();
+            ui.draw(frame, plan);
+            if (renderer.draw(interaction.view())) {
+                if (ui.presented()) continue;
+                return renderer.visibilityReport();
+            }
+            SDL_Delay(10);
+        }
+        throw std::runtime_error("Viewer controls did not settle");
+    };
+    const auto press = [&](SDL_Keycode code, Uint16 modifiers = KMOD_NONE) {
+        expect(ui.handle(key(code, modifiers), frame.logical, interaction) == ViewerUi::Action::redraw,
+               "Viewer shortcut escaped to the chart");
+    };
+
+    const auto initial = present();
+    expect(initial.uiElements && ui.piano().height(), "The chart piano did not appear");
+    for (const auto code : {SDLK_RIGHT, SDLK_PLUS}) {
+        expect(interaction.handle(key(code)) == Interaction::Action::navigate, "Could not pan or zoom");
+        expect(present().uiGeneration == initial.uiGeneration && ui.piano().height(),
+               "Navigation rebuilt or removed the piano while awaiting the next stack");
+    }
+    press(SDLK_l, KMOD_SHIFT);
+    present();
+    expect(ui.menuOpen() && !ui.piano().height(), "The layer picker did not cover the piano");
+    press(SDLK_b, KMOD_CTRL);
+    press(SDLK_ESCAPE);
+    present();
+    expect(!ui.menuOpen() && ui.piano().height(), "The modal picker leaked Ctrl+B to the piano");
+    press(SDLK_c);
+    present();
+    press(SDLK_RETURN);
+    present();
+    expect(!ui.piano().height(), "The piano overlapped object details");
+    press(SDLK_ESCAPE);
+    present();
+    expect(ui.piano().height(), "Closing object details did not restore the piano");
+    press(SDLK_b, KMOD_CTRL);
+    present();
+    expect(!ui.piano().height(), "Ctrl+B did not hide the piano");
 }
 
 void testPagingThroughRuntimeLayers() {
@@ -236,7 +347,8 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--visual") {
             testPagingThroughRuntimeLayers();
             testNumericPointerAndKeyboard();
-            std::cout << "Layer menu paging, numeric pointer and keyboard input, and Apply passed\n";
+            testViewerUiPresentation();
+            std::cout << "Layer menu paging, numeric controls, Apply and viewer UI presentation passed\n";
             return 0;
         }
         expect(argc == 1, "Usage: layer-menu-tests [--visual]");
@@ -244,6 +356,7 @@ int main(int argc, char** argv) {
         testChangingRegistration();
         testCancelAndShowAll();
         testNumericStaging();
+        testViewerLayers();
         std::cout << "Layer menu registration, staged visibility and numeric controls passed\n";
         return 0;
     } catch (const std::exception& error) {
