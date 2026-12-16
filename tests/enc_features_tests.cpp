@@ -878,6 +878,26 @@ void testExplicitPreparationChecksDownloadAlias(const std::filesystem::path& bas
         return installed->cell.fingerprint;
     };
     const auto original = installedFingerprint();
+    {
+        chart::ChartMeshRequest request;
+        const chart::Bounds world{-chart::worldWidth, -chart::worldWidth, chart::worldWidth, chart::worldWidth};
+        request.viewport = chart::ChartPageRequest{world, world, 1};
+        const auto hit = loader.readPreparedPage(sources, cell, request, {});
+        require(hit && !hit->tiles.empty() && loader.isCurrentGeneration(*hit),
+                "Zoom prediction did not reuse the active prepared NOAA mesh");
+        std::stop_source stopped;
+        stopped.request_stop();
+        require(!loader.readPreparedPage(sources, cell, request, stopped.get_token()),
+                "A cancelled prediction delivered geometry");
+        auto mesh = scratch.path / inventory.active("installed", cell, false)->generationManifest;
+        mesh.replace_extension(".mesh");
+        require(fs::remove(mesh), "Cannot remove the scratch portrayal");
+        require(!loader.readPreparedPage(sources, cell, request, {}) && !fs::exists(mesh) &&
+                installedFingerprint() == original,
+                "A speculative cache miss must not rebuild or republish the chart");
+        prepare(false);
+        require(fs::is_regular_file(mesh), "Normal preparation should still repair a missing mesh");
+    }
     fs::remove(archive);
     cacheNoaaFixture(base, directory, cell, "Revised supporting text");
     prepare(false);

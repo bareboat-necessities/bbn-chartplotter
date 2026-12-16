@@ -5,6 +5,7 @@
 #include "app/loader_selection.hpp"
 #include "charts/inland_overview.hpp"
 #include "core/navigation.hpp"
+#include "downloader/osea_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 
 #include <algorithm>
@@ -22,6 +23,62 @@ using namespace chart::loader_detail;
 
 void expect(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
+}
+
+void vectorTransitions() {
+    constexpr auto budget = 96U * 1024 * 1024;
+    OseaSlice slice{};
+    slice.length = 4'508'251;
+    slice.featureCount = 16'631;
+    expect(canWarmOsea(slice, budget), "A small adjacent Baltic tile should be prepared");
+    expect(!canWarmOsea(slice, budget / 4), "Respect a smaller temporary memory budget");
+    slice.featureCount = 119'724;
+    expect(!canWarmOsea(slice, budget), "Dense speculative imports must include the feature index");
+    slice.length = 23'093'976;
+    slice.featureCount = 4'083;
+    expect(!canWarmOsea(slice, budget), "Count the full shared slice even for a sparse band");
+    expect(navigationVector("US5NYCDG") && navigationVector("openseamap:b2_20_60") &&
+           !navigationVector("file:US5NYCDG") && !navigationVector("peru:1"),
+           "Only downloaded NOAA and community cells should enable vector tracking");
+    Chart empty;
+    empty.inventoryId = "openseamap:neighbour";
+    Chart surface;
+    surface.inventoryId = "openseamap:centre";
+    surface.tiles.emplace_back();
+    std::vector<Chart> queued(8);
+    for (auto& item : queued) item.inventoryId = empty.inventoryId;
+    expect(!canQueueChart(queued, empty) && canQueueChart(queued, surface),
+           "Empty light queries must be bounded separately from surface pages");
+    queued.emplace_back().tiles.emplace_back();
+    expect(canQueueChart(queued, surface), "A second geometry page should still fit");
+    queued.emplace_back().tiles.emplace_back();
+    expect(!canQueueChart(queued, surface), "A suspended viewer must still backpressure geometry");
+
+    auto catalogue = std::make_shared<ProviderCatalogue>();
+    ChartSources sources;
+    sources.providerCatalogue = catalogue;
+    auto& cell = (*catalogue)[surface.inventoryId];
+    cell.usage = 2;
+    expect(!usesOseaPreview(sources, surface.inventoryId), "General coverage is scale independent");
+    cell.usage = 5;
+    expect(usesOseaPreview(sources, surface.inventoryId), "A harbour preview may depend on zoom");
+
+    const auto viewport = [](double scale) {
+        auto view = noaaViewport(View{{0, 0}, scale * 0.00028}, {960, 600});
+        view.quilt = std::make_shared<ChartQuilt>();
+        return view;
+    };
+    const auto harbour = viewport(9750);
+    const auto away = vectorZoomViews(harbour, -1);
+    expect(away.size() == 1 && away.front().maxUsageBand == 5 && away.front().quilt == harbour.quilt &&
+           away.front().meshViewport->required.contains(harbour.meshViewport->required),
+           "Two zoom steps out must choose the neighbouring band with the same quilt");
+    auto overview = viewport(2200000);
+    const auto closer = vectorZoomViews(overview, 1);
+    expect(closer.size() == 1 && closer.front().maxUsageBand == 2,
+           "The Baltic overview must predict general coverage on the first zoom");
+    overview.logicalSize.reset();
+    expect(vectorZoomViews(overview, 1).empty(), "A noninteractive view must not speculate");
 }
 
 void rasterMotion() {
@@ -407,6 +464,7 @@ void sourcesAndMotion() {
 
 int main() {
     try {
+        vectorTransitions();
         rasterMotion();
         pageAndPortrayal();
         visibleAndPinned();

@@ -45,6 +45,8 @@ struct ChartMeshRequest {
     RasterScaling rasterScaling{RasterScaling::detail};
     RasterPass rasterPass{RasterPass::display};
     OseaPass oseaPass{OseaPass::display};
+    bool vectorReadAhead{}; // Allow a bounded extra margin on published pages.
+    bool preparedOnly{}; // A speculative miss must never start ingestion or portrayal.
 };
 
 struct ChartSources {
@@ -189,6 +191,9 @@ public:
                       CellCancellation* cancellation = nullptr);
     void prefetchLocal(const ChartSources& sources, const std::vector<const ChartInventoryCell*>& cells,
                        const std::function<void(Chart)>& onChart, std::stop_token stop);
+    // Read only an active NOAA or OSEA generation with an existing portrayal.
+    std::optional<Chart> readPreparedPage(const ChartSources& sources, const std::string& id,
+                                          ChartMeshRequest request, std::stop_token stop);
     // Decode installed bitmap tiles into the viewer's own cache. Never
     // activate a new generation, transfer data or replace a displayed page.
     void warmRasterTiles(std::span<const std::string> cells, ChartMeshRequest request, std::stop_token stop);

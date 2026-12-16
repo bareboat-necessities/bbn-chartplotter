@@ -3,6 +3,7 @@
 */
 
 #include "downloader/chart_provider.hpp"
+#include "downloader/provider_viewport.hpp"
 #include "cache/source_fingerprint.hpp"
 #include "charts/inventory_store.hpp"
 #include "charts/osea_product.hpp"
@@ -22,6 +23,7 @@
 #include "cache/cache_lock.hpp"
 
 #include <algorithm>
+#include <ranges>
 #include <iostream>
 #include <stdexcept>
 #include <unordered_set>
@@ -234,9 +236,9 @@ bool usesInlandOverview(const ChartViewport& viewport) {
     return viewport.maxUsageBand <= 1 || area.north - area.south > 5 || width > 12;
 }
 
-void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderCatalogue& catalogue,
-                         const fs::path& cache, const ChartViewport& viewport,
-                         ChartProviderSelection providers) {
+static void appendCandidates(std::vector<ChartInventoryCell>& cells, const auto& candidates,
+                             const fs::path& cache, const ChartViewport& viewport,
+                             ChartProviderSelection providers) {
     const auto& area = viewport.area;
     Bounds view{area.west, area.south, area.east, area.north};
     if (view.east < view.west) view.east += 360;
@@ -246,7 +248,7 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
     // visible sheets to the camera and read-ahead to the configured radius.
     const double width = view.east - view.west, height = view.north - view.south;
     const Bounds vicinity{view.west - width, view.south - height, view.east + width, view.north + height};
-    for (const auto& [id, cell] : catalogue) {
+    for (const auto& cell : candidates) {
         if (!providers.contains(cell.provider)) continue;
         // A 200 NM prefetch circle can contain thousands of quarter-degree
         // tiles. Limit community work to the view and symbols reaching it.
@@ -273,6 +275,40 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
             item.symbolReachOnly = true;
         }
     }
+}
+
+void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderCatalogue& catalogue,
+                         const fs::path& cache, const ChartViewport& viewport,
+                         ChartProviderSelection providers) {
+    appendCandidates(cells, std::views::values(catalogue), cache, viewport, providers);
+}
+
+void ProviderViewportIndex::append(std::vector<ChartInventoryCell>& cells,
+                                   const std::shared_ptr<const ProviderCatalogue>& catalogue,
+                                   const fs::path& cache, const ChartViewport& viewport,
+                                   ChartProviderSelection providers) {
+    if (!catalogue) return;
+    const auto band = viewport.maxUsageBand;
+    if (!band || band > bands_.size()) return appendViewportCells(cells, *catalogue, cache, viewport, providers);
+    if (indexed_.lock() != catalogue) {
+        indexed_.reset();
+        for (auto& bucket : bands_) bucket.clear();
+        for (const auto& [id, cell] : *catalogue) {
+            for (unsigned i = 0; i < bands_.size(); ++i) {
+                // Shared Harbor slices may also supply Berthing. Official
+                // and raster sheets keep their normal cross-band selection.
+                if (cell.provider != ChartProvider::openseamap ||
+                    (cell.osea && osea::selects(cell.usage, cell.osea->viewMask, i + 1))) {
+                    bands_[i].push_back(&cell);
+                }
+            }
+        }
+        indexed_ = catalogue;
+    }
+    const auto candidates = bands_[band - 1] | std::views::transform([](const auto* cell) -> const auto& {
+        return *cell;
+    });
+    appendCandidates(cells, candidates, cache, viewport, providers);
 }
 
 std::string ProviderCell::id() const {

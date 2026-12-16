@@ -300,9 +300,25 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         wantedTerrain_.empty() || visibleTerrain_.empty() || view.relief.opacity < 1.0F ||
         !view.relief.showLand || !view.relief.showWater;
 
+    // The symbol margin admits neighbouring lights and text. Plain fills
+    // and narrow strokes need only their own overhang. Check unannotated
+    // edge batches only, retaining the full margin for world-sized marks.
+    const ViewFootprint ink(view, {screen.east - screen.west, screen.north - screen.south}, 8);
+    const auto narrow = [](const TileVertices& vertices) {
+        if (vertices.format() == VertexFormat::glyph) return false;
+        if (vertices.format() != VertexFormat::general) return true;
+        // Negative scales cap offsets at the reference size. Leave two
+        // pixels for antialiasing and projected-coordinate rounding.
+        return std::ranges::all_of(vertices.expanded(), [](const Vertex& vertex) {
+            return vertex.offsetScale <= 0 && std::abs(vertex.offsetX) + std::abs(vertex.offsetY) <= 6;
+        });
+    };
+
     // Areas and lines stay in chart paint order. Only annotated ranges are
     // reordered for collision arbitration, then emitted in their original order.
     forEachVisibleTile(active_, footprint, [&](std::size_t chartIndex, const Tile& tile, double shift) {
+        if (!relief && !probe && !view.tilt && tile.layoutRanges.empty() &&
+            !ink.intersects(tile.bounds, shift) && narrow(tile.vertices)) return;
         const auto makeDraw = [&](std::uint32_t first, std::uint32_t count) {
             return VisibleTile{&tile, shift, first, count, {}, {}, chartIndex};
         };

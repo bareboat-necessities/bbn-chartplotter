@@ -35,6 +35,9 @@ struct ChartCacheRead {
     bool verifyFrames{};
     // Transfer an existing temporary reservation from the same resource manager.
     ResourceReservation* preparation{};
+    // Extra decoded bytes permitted outside region. If the full margin
+    // does not fit, discard it before decompressing any of its frames.
+    std::size_t panMarginBytes{};
 };
 
 // Validate the directory and read only the selected tile frames.

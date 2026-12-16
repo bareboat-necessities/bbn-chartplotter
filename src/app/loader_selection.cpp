@@ -5,6 +5,7 @@
 #include "app/loader_selection.hpp"
 #include "charts/chart_plan.hpp"
 #include "core/raster.hpp"
+#include "downloader/osea_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 
 #include <algorithm>
@@ -17,6 +18,59 @@ namespace chart::loader_detail {
 bool overlapsWrapped(Bounds area, Bounds other, double period) {
     const auto shift = std::round((area.center().x - other.center().x) / period) * period;
     return area.intersects({other.west + shift, other.south, other.east + shift, other.north});
+}
+
+bool navigationVector(std::string_view id) {
+    // NOAA IDs are unqualified. A local file with the same name has a prefix.
+    return id.find(':') == id.npos || isCommunityChart(id);
+}
+
+bool canWarmOsea(const OseaSlice& slice, std::size_t budget) {
+    // The streaming decoder reserves one frame. An optional whole-cell
+    // build stages a feature index and a mesh as well. Estimate 1 KiB per
+    // record plus the loader's 6x geometry allowance for the entire slice,
+    // including shared bands. Never apply this estimate to visible loads.
+    const auto geometry = 6ULL * slice.length;
+    return geometry <= budget && slice.featureCount <= (budget - geometry) / 1024;
+}
+
+bool canQueueChart(std::span<const Chart> pending, const Chart& chart) {
+    // Neighbours selected for the range of their lights often return no
+    // geometry. Deliver their coverage too, without blocking the centre page.
+    const auto empty = [](const Chart& item) {
+        return item.tiles.empty() && !item.rasterPage && isCommunityChart(item.id());
+    };
+    const auto light = static_cast<std::size_t>(std::ranges::count_if(pending, empty));
+    return empty(chart) ? light < 8 : pending.size() - light < 2;
+}
+
+bool usesOseaPreview(const ChartSources& sources, const std::string& id) {
+    if (!sources.providerCatalogue) return false;
+    const auto cell = sources.providerCatalogue->find(id);
+    return cell != sources.providerCatalogue->end() && cell->second.usage >= 4;
+}
+
+std::vector<NoaaViewport> vectorZoomViews(const NoaaViewport& view, int direction) {
+    std::vector<NoaaViewport> result;
+    if (!view.view || !view.logicalSize || view.view->tilt != 0) return result;
+    // Look across at most one band boundary in either direction. Use the
+    // same hysteresis and quilt as the next real camera request.
+    const auto predict = [&](int sign) {
+        for (int steps : {1, 2}) {
+            auto camera = *view.view;
+            camera.metersPerPixel *= std::exp2(-0.5 * sign * steps);
+            const auto band = chartBandForViewScale(displayedScale(camera), view.maxUsageBand);
+            if (band == view.maxUsageBand) continue;
+            auto next = noaaViewport(camera, *view.logicalSize);
+            next.maxUsageBand = band;
+            next.quilt = view.quilt;
+            result.push_back(std::move(next));
+            break;
+        }
+    };
+    predict(direction < 0 ? -1 : 1);
+    predict(direction < 0 ? 1 : -1);
+    return result;
 }
 
 bool needsOseaRefinement(const Chart& chart) {
