@@ -5,6 +5,7 @@
 #pragma once
 
 #include "charts/chart_inventory.hpp"
+#include "charts/inventory_values.hpp"
 #include "charts/geographic_coverage.hpp"
 #include "enc/feature_model.hpp"
 
@@ -54,18 +55,18 @@ struct InventoryRevision {
     std::string identity;
     ChartInventoryCell cell;
     std::vector<CoveragePolygon> polygons;
-    std::string producer;
+    InventoryProducer producer;
     std::string issueDate;
     std::string updateDate;
     std::string qualitySummary;
     std::string statusDetail;
     std::string providerFingerprint;
-    std::string standard;
-    std::string horizontalCrs;
+    InventoryProduct standard;
+    InventoryValue<HorizontalCrs> horizontalCrs;
     std::string soundingDatum;
     std::string elevationDatum;
-    std::string soundingUnits;
-    std::string elevationUnits;
+    InventoryValue<MeasurementUnit> soundingUnits;
+    InventoryValue<MeasurementUnit> elevationUnits;
     std::uint64_t sourceBytes{};
     InventoryStatus status{InventoryStatus::advertised};
     CoverageQuality quality{CoverageQuality::extent};

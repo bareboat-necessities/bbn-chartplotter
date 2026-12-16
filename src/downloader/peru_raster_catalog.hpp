@@ -10,7 +10,7 @@ namespace chart {
 
 inline constexpr auto peruRasterCatalogueUrl = "https://www.dhn.mil.pe/portal/cartas-raster";
 inline constexpr auto peruRasterTermsUrl = peruRasterCatalogueUrl;
-inline constexpr auto peruRasterProducer = "Dirección de Hidrografía y Navegación (DIHIDRONAV)";
+inline constexpr auto peruRasterProducer = spelling(ChartProducer::peru);
 inline constexpr std::uint64_t peruRasterCatalogueBytes = 512ULL << 10;
 
 [[nodiscard]] bool peruRasterCoverageIntersects(Bounds view);

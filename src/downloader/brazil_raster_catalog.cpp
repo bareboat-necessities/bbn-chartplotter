@@ -176,7 +176,7 @@ std::optional<ProviderCell> readRow(const xmlNode* row) {
     cell.cell = chartId(number);
     cell.packageId = cell.cell;
     cell.title = std::move(title);
-    cell.producer = brazilRasterProducer;
+    cell.producer = ChartProducer::brazil;
     cell.issueDate = fileDate(date);
     if (notice != "-") cell.update = std::move(notice);
     cell.packageUrl = std::move(url);
@@ -213,7 +213,7 @@ void addBrazilRasterSnapshotCoverage(ProviderCatalogue& catalogue) {
             cell.provider = ChartProvider::brasil;
             cell.cell = first->cell;
             cell.packageId = cell.cell;
-            cell.producer = brazilRasterProducer;
+            cell.producer = ChartProducer::brazil;
             cell.snapshotOnly = true;
         }
         if (cell.coverage.empty()) {

@@ -5,6 +5,7 @@
 #include "charts/chart_viewport.hpp"
 
 #include <osea/reader.hpp>
+#include <osea/identity.hpp>
 #include <ogr_geometry.h>
 
 
@@ -183,7 +184,7 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
     metadata.cell = path.stem().string();
     metadata.standard = EncStandard::s101;
     metadata.horizontalCrs = "EPSG:4326";
-    metadata.producer = "© OpenStreetMap contributors";
+    metadata.producer = osea::producerName;
     auto tile = osea::tileIdentity(path.filename().string());
     tile.file = path;
     metadata.usageBand = tile.band;

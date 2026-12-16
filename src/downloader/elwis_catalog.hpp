@@ -10,7 +10,7 @@ namespace chart {
 
 inline constexpr auto elwisCatalogueUrl = "https://www.elwis.de/DE/dynamisch/IENC/enc-dateien/ienc_feed.xml";
 inline constexpr auto elwisTermsUrl = "https://www.elwis.de/DE/Service/Inland-ENC-der-WSV/GeoNutzV/GeoNutzV-node.html";
-inline constexpr auto elwisProducer = "Wasserstraßen- und Schifffahrtsverwaltung des Bundes";
+inline constexpr auto elwisProducer = spelling(ChartProducer::elwis);
 inline constexpr std::uint64_t elwisCatalogueBytes = 2ULL << 20;
 
 [[nodiscard]] bool elwisCoverageIntersects(Bounds view);

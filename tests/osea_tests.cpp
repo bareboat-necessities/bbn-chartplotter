@@ -184,8 +184,25 @@ void run(const fs::path& cache) {
     const auto cells = readOseaCatalogue(index, {});
     require(cells.size() == 1 && cells.front().id() == "openseamap:b6_0_500000000", "Tile identity lost");
     const auto& cell = cells.front();
-    require(cell.packageUrl == packUrl && oseaCatalogUrl == base + "tiles-europe-catalog-v2/catalog.json",
+    require(cell.downloadUrl() == packUrl && oseaCatalogUrl == base + "tiles-europe-catalog-v2/catalog.json",
             "The catalog and regional download locations were confused");
+    require(cell.version() == digest(data) && cell.archiveId() == digest(pack) &&
+            cell.downloadBytes() == pack.size(), "Confused tile and archive identity");
+    auto split = catalog;
+    const auto half = data.size() / 2;
+    if (half >= 64) {
+        auto& tiles = split["tiles"];
+        tiles[0]["length"] = half;
+        auto other = entry;
+        other["id"] = "b6_2500000_500000000.osea";
+        other["display"] = {.25, 50, .5, 50.25};
+        other["offset"] = half;
+        other["length"] = data.size() - half;
+        tiles.push_back(other);
+        std::ofstream(index) << split;
+        const auto pair = readOseaCatalogue(index, {});
+        require(pair.size() == 2 && pair.front().osea->pack == pair.back().osea->pack, "Duplicate pack metadata");
+    }
     auto west = catalog;
     west["tiles"][0]["id"] = "b6_-2500000_500000000.osea";
     west["tiles"][0]["display"] = {-.25, 50, 0, 50.25};
@@ -194,7 +211,7 @@ void run(const fs::path& cache) {
     const auto westUrl = base + "tiles-europe-v2-n45-w15/" + name;
     west["assets"][name]["url"] = westUrl;
     std::ofstream(index) << west;
-    require(readOseaCatalogue(index, {}).front().packageUrl == westUrl, "Wrong release west of Greenwich");
+    require(readOseaCatalogue(index, {}).front().downloadUrl() == westUrl, "Wrong release west of Greenwich");
     for (const auto& url : {base + "tiles-europe-v2/" + name, base + "tiles-europe-catalog-v2/" + name,
                             packUrl + "?alt",
                             base + "tiles-europe-v2-n45-e0/../" + name, base + "tiles-europe-v2-n45-e0/other.pack"}) {

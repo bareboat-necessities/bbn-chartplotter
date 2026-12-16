@@ -7,6 +7,7 @@
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
+#include "downloader/chart_provider.hpp"
 #include "cache/freshness.hpp"
 #include "noaa/noaa_catalog.hpp"
 
@@ -97,6 +98,68 @@ void testCachedCoverage(const std::filesystem::path& cache) {
                edge.front().back().latitude == 2, "A close view clips the visible edge without drawing the crop box");
     fs::remove(zip);
     expect(cachedChartCoverage(cache, {}).empty(), "An inventory entry without cached source files must not be drawn");
+}
+
+void testInventoryValues(const std::filesystem::path& root) {
+    const auto roundTrip = []<typename Id>(Id) {
+        const auto names = spellings(Id{});
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            const auto code = static_cast<Id>(i);
+            const InventoryValue<Id> known(code);
+            expect(known.text() == names[i] && known.empty() == (i == 0), "Lost enum spelling");
+            InventoryValue<Id> decoded;
+            decoded = known.text();
+            expect(decoded.code() == code, "Duplicate or unreachable inventory enum");
+        }
+    };
+    roundTrip(ChartProducer{});
+    roundTrip(InventoryStandard{});
+    roundTrip(HorizontalCrs{});
+    roundTrip(MeasurementUnit{});
+    InventoryProducer producer;
+    InventoryProduct product;
+    producer = "© OpenStreetMap contributors";
+    product = chartProvider(ChartProvider::openseamap).product;
+    expect(producer == osea::Producer::OpenStreetMap && product == osea::Product::EuropeanCharts,
+           "OSM cache value lost its upstream type");
+    producer = "";
+    product = "";
+    expect(producer == ChartProducer::empty && product == InventoryStandard::empty,
+           "Empty values must not become provider codes");
+
+    InventoryRevision local;
+    local.identity = local.cell.cell = "LOCAL";
+    local.cell.fingerprint = "local";
+    local.cell.provider = ChartProvider::local;
+    local.cell.coverage = {{0, 0, 1, 1}};
+    {
+        NameScope scope;
+        local.producer = std::string("Hydrografía / 海図 / خرائط");
+        local.standard = "S-101 extension";
+        local.horizontalCrs = "EPSG:3006";
+        local.soundingUnits = "m";
+        local.elevationUnits = "local unit";
+    }
+    const auto path = root / "inventory-values.sqlite";
+    {
+        InventoryStore store(path);
+        expect(store.activate("installed", local, {}), "Local publication failed");
+        auto official = local;
+        official.identity = official.cell.cell = "OFFICIAL";
+        official.cell.fingerprint = "other";
+        official.producer = ChartProducer::bsh;
+        official.standard = InventoryStandard::s57;
+        official.horizontalCrs = HorizontalCrs::epsg4326;
+        official.elevationUnits = "";
+        expect(store.activate("installed", official, {}), "Known producer publication failed");
+    }
+    const auto rows = InventoryStore(path).candidates("installed", {0, 0, 1, 1});
+    expect(rows.size() == 2 && !rows[0].producer.code() && rows[0].producer == local.producer &&
+           rows[0].standard == "S-101 extension" && rows[0].horizontalCrs == "EPSG:3006" &&
+           rows[0].soundingUnits == MeasurementUnit::metres && rows[0].elevationUnits == "local unit" &&
+           rows[1].producer == ChartProducer::bsh && rows[1].standard == InventoryStandard::s57 &&
+           rows[1].horizontalCrs == HorizontalCrs::epsg4326 && rows[1].elevationUnits.empty(),
+           "A cached enum or local spelling changed across statement reset or close");
 }
 
 void testGeneration(const std::filesystem::path& root) {
@@ -501,6 +564,7 @@ int main() {
     try {
         testCoverage();
         testCachedCoverage(std::filesystem::path(directory) / "coverage");
+        testInventoryValues(directory);
         testGeneration(directory);
         testMixedViewport(std::filesystem::path(directory) / "mixed");
         testOfflineManifest(std::filesystem::path(directory) / "offline");

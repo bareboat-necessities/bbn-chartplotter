@@ -28,22 +28,24 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr ProviderDescriptor noaa{ChartProvider::noaa, "noaa", "marine-s57", "NOAA ENC", "NOAA",
+constexpr ProviderDescriptor noaa{ChartProvider::noaa, "noaa", spelling(InventoryStandard::marine), "NOAA ENC",
+    spelling(ChartProducer::noaa),
     "https://nauticalcharts.noaa.gov/charts/noaa-enc.html", "", ProductProfile::marineS57,
     DeliveryProtection::none, 128ULL << 20, maxEncArchiveBytes, 4, nullptr};
-constexpr ProviderDescriptor usace{ChartProvider::usace, "usace", "ienc-2.4", "USACE Inland ENC", "USACE",
+constexpr ProviderDescriptor usace{ChartProvider::usace, "usace", spelling(InventoryStandard::inland), "USACE Inland ENC",
+    spelling(ChartProducer::usace),
     "https://ienccloud.us/ienc_s57.html",
     usaceCatalogueUrl, ProductProfile::inlandEnc24, DeliveryProtection::none, maxUsaceCatalogueBytes, 128ULL << 20, 2, readUsaceCatalogue};
 
-constexpr ProviderDescriptor elwis{ChartProvider::elwis, "elwis", "ienc-2.4", "ELWIS Inland ENC",
+constexpr ProviderDescriptor elwis{ChartProvider::elwis, "elwis", spelling(InventoryStandard::inland), "ELWIS Inland ENC",
     elwisProducer, elwisTermsUrl, elwisCatalogueUrl, ProductProfile::inlandEnc24, DeliveryProtection::none,
     elwisCatalogueBytes, 128ULL << 20, 2, readElwisCatalogue, "catalog-v1.xml", ".zip", elwisCoverageIntersects};
 
-constexpr ProviderDescriptor brasil{ChartProvider::brasil, "brasil", "bsb-kap", "Brazil DHN/CHM raster",
+constexpr ProviderDescriptor brasil{ChartProvider::brasil, "brasil", spelling(InventoryStandard::bsb), "Brazil DHN/CHM raster",
     brazilRasterProducer, brazilRasterCatalogueUrl, brazilRasterCatalogueUrl,
     ProductProfile::rasterBsb, DeliveryProtection::none, brazilRasterCatalogueBytes, 128ULL << 20, 2,
     readBrazilRasterCatalogue, "catalog-v1.html", ".zip", brazilRasterCoverageIntersects};
-constexpr ProviderDescriptor peru{ChartProvider::peru, "peru", "bsb-kap", "Peru DIHIDRONAV raster",
+constexpr ProviderDescriptor peru{ChartProvider::peru, "peru", spelling(InventoryStandard::bsb), "Peru DIHIDRONAV raster",
     peruRasterProducer, peruRasterTermsUrl, peruRasterCatalogueUrl, ProductProfile::rasterBsb,
     DeliveryProtection::none, peruRasterCatalogueBytes, 128ULL << 20, 2,
     readPeruRasterCatalogue, "catalog-v1.html", ".rar", peruRasterCoverageIntersects};
@@ -54,8 +56,8 @@ bool oseaRegion(Bounds view) {
     return providerCoverageIntersects({-32, 27, 74, 83}, view);
 }
 
-constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", "osea-v2",
-    "OpenSeaMap community tiles (evaluation only)", "© OpenStreetMap contributors",
+constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", spelling(osea::Product::EuropeanCharts),
+    "OpenSeaMap community tiles (evaluation only)", spelling(osea::Producer::OpenStreetMap),
     "https://www.openstreetmap.org/copyright", oseaCatalogUrl, ProductProfile::osea, DeliveryProtection::none,
     32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v2.json", ".pack", oseaRegion};
 
@@ -88,7 +90,7 @@ std::shared_ptr<const ProviderCatalogue> readCatalogue(const ProviderDescriptor&
     auto result = std::make_shared<ProviderCatalogue>();
     for (auto& cell : provider.readCatalogue(path, stop)) {
         if (stop.stop_requested()) throw std::runtime_error("Chart catalogue read canceled");
-        if (cell.provider != provider.provider || !safeIdentifier(cell.cell) || !safeIdentifier(cell.packageId)) {
+        if (cell.provider != provider.provider || !safeIdentifier(cell.cell) || !safeIdentifier(cell.archiveId())) {
             throw std::runtime_error("Invalid cell or package identity in " + std::string(provider.title));
         }
         auto id = cell.id();
@@ -112,12 +114,12 @@ void publishCatalogue(const ProviderDescriptor& provider, const fs::path& path, 
             InventoryRevision revision;
             revision.identity = id;
             revision.cell = cell.inventoryCell(cache);
-            revision.cell.fingerprint = fingerprintSources({}, stop, id + '\n' + cell.packageVersion);
+            revision.providerFingerprint = cell.version();
+            revision.cell.fingerprint = fingerprintSources({}, stop, id + '\n' + revision.providerFingerprint);
             revision.producer = cell.producer;
             revision.issueDate = cell.issueDate;
-            revision.providerFingerprint = cell.packageVersion;
             revision.standard = provider.product;
-            revision.sourceBytes = cell.packageBytes;
+            revision.sourceBytes = cell.downloadBytes();
             revisions.push_back(std::move(revision));
         }
         return revisions;
@@ -223,9 +225,9 @@ ChartInventoryCell ProviderCell::inventoryCell(const fs::path& cache) const {
 }
 
 fs::path providerPackagePath(const fs::path& cache, const ProviderCell& cell) {
-    if (!safeIdentifier(cell.packageId)) throw std::invalid_argument("Invalid chart package ID");
+    if (!safeIdentifier(cell.archiveId())) throw std::invalid_argument("Invalid chart package ID");
     const auto& provider = chartProvider(cell.provider);
-    return cache / "providers" / provider.id / "packages" / (cell.packageId + std::string(provider.archiveExtension));
+    return cache / "providers" / provider.id / "packages" / (cell.archiveId() + std::string(provider.archiveExtension));
 }
 
 fs::path providerCataloguePath(const fs::path& cache, ChartProvider provider) {
@@ -304,7 +306,7 @@ static std::shared_ptr<ProviderCatalogue> openInstalledProviderCatalogue(ChartPr
         cell.provider = provider;
         cell.cell = std::move(revision.cell.cell);
         cell.packageId = brazil ? cell.cell : revision.cell.source.stem().string();
-        if (!safeIdentifier(cell.cell) || !safeIdentifier(cell.packageId)) continue;
+        if (!safeIdentifier(cell.cell) || !safeIdentifier(cell.archiveId())) continue;
         cell.edition = std::move(revision.cell.edition);
         cell.update = std::move(revision.cell.update);
         cell.issueDate = std::move(revision.issueDate);
@@ -410,11 +412,11 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
             for (const auto& [id, cell] : *metadata) {
                 checkCacheDiscoveryStop(stop);
                 if (cell.provider != provider) continue;
-                const auto package = packages.find(cell.packageId);
+                const auto package = packages.find(cell.archiveId());
                 if (package == packages.end()) continue;
                 result.archives.emplace(id, package->second);
                 catalogue->try_emplace(id, cell);
-                describedPackages.insert(cell.packageId);
+                describedPackages.insert(cell.archiveId());
             }
         }
         // Only the catalog identifies live slices. A retained pack may

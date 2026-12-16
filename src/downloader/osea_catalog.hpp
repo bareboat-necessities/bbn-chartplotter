@@ -10,9 +10,15 @@ namespace chart {
 inline constexpr std::string_view oseaCatalogUrl =
     "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v2/catalog.json";
 
+struct OseaPack {
+    std::string id, url;
+    std::uint64_t bytes;
+};
+
 struct OseaSlice {
     std::uint64_t offset{}, length{};
-    std::string sha256;
+    std::array<std::uint8_t, 32> digest;
+    std::shared_ptr<const OseaPack> pack;
     Bounds display;
 };
 
