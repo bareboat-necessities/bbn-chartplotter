@@ -25,7 +25,7 @@ namespace resource_detail { struct State; }
 
 // Current chart and safety overlay work takes priority over background coverage.
 enum class Priority : unsigned char {
-    criticalOverlay, visibleChart, coarseTerrain, visibleBasemap, basemapUpgrade,
+    criticalOverlay, firstVisibleChart, visibleChart, coarseTerrain, visibleBasemap, basemapUpgrade,
     shownRelief, visibleRelief, nearbyBasemap, nearbyChart
 };
 inline constexpr std::size_t priorityCount = static_cast<std::size_t>(Priority::nearbyChart) + 1;

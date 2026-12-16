@@ -4,6 +4,7 @@
 
 #include "app/cached_coverage_overlay.hpp"
 #include "downloader/chart_provider.hpp"
+#include "downloader/peru_raster_catalog.hpp"
 #include "render/renderer.hpp"
 
 #include <SDL.h>
@@ -96,6 +97,32 @@ bool CachedCoverageOverlay::update(Renderer& renderer, View view, Point size, bo
     const auto result = renderer.applyOverlayBatch(std::move(batch));
     if (!result.rejected.empty()) return false;
     visible_ = true;
+    return true;
+}
+
+bool CachedCoverageOverlay::updatePeruHints(Renderer& renderer, View view, Point size, bool enabled) {
+    constexpr auto id = outlineId - 1;
+    const bool show = enabled && !usesWorldOverview(view, size) && displayedScale(view) > 200'000 &&
+                      peruRasterCoverageIntersects(geographicBounds(view, size, 0));
+    if (show == peruHints_) return false;
+    OverlayBatch batch;
+    if (show) {
+        // The same 37 panel boxes can stay on the GPU throughout a pan.
+        CoveragePaths paths;
+        for (const auto& sheet : peruRasterSheets()) {
+            for (const auto& b : sheet.coverage) {
+                paths.push_back({{b.west, b.south}, {b.east, b.south}, {b.east, b.north},
+                                 {b.west, b.north}, {b.west, b.south}});
+            }
+        }
+        batch.upsert.push_back({id, OverlayPaths{std::move(paths)},
+            {.stroke = color(30, 157, 168), .lineWidthPixels = 1.6, .sizePixels = 1, .opacity = 0.85},
+            {.pickable = false, .zOrder = -1}});
+    } else {
+        batch.remove.push_back(id);
+    }
+    if (!renderer.applyOverlayBatch(std::move(batch)).rejected.empty()) return false;
+    peruHints_ = show;
     return true;
 }
 

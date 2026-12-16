@@ -56,6 +56,8 @@ struct Record {
     std::string status;
     unsigned compilationScale{};
     unsigned localBand{}; // On NOAA records the band is in the cell name.
+    bool raster{};
+    bool symbolReachOnly{};
 
     [[nodiscard]] unsigned band() const {
         return localBand ? localBand : static_cast<unsigned>(cell[2] - '0');
@@ -504,21 +506,6 @@ double coverageScreenDistance(const View& view, Bounds coverage) {
     return screenDistance(view, {southwest.x, southwest.y, northeast.x, northeast.y});
 }
 
-// Cells nearest the middle of the screen first; equally near cells keep their order.
-void sortByScreenDistance(std::vector<std::string>& cells, const View& view, const std::vector<Record>& records,
-                          std::stop_token stop) {
-    // Owned keys: sorting moves the strings, so views into `cells` would change underneath the map.
-    std::map<std::string, double, std::less<>> distances;
-    for (const auto& cell : cells) distances.try_emplace(cell, std::numeric_limits<double>::infinity());
-    for (const auto& record : records) {
-        checkStop(stop);
-        if (const auto found = distances.find(record.cell); found != distances.end()) {
-            found->second = std::min(found->second, coverageScreenDistance(view, record.coverage));
-        }
-    }
-    std::ranges::stable_sort(cells, {}, [&](const std::string& cell) { return distances.at(cell); });
-}
-
 Bounds areaBounds(const NoaaArea& area) {
     if (!validArea(area)) {
         throw std::invalid_argument("Invalid NOAA chart area");
@@ -690,17 +677,53 @@ std::vector<Record> coverageRecords(std::span<const ChartInventoryCell> cells, s
         const auto id = cell.id();
         for (auto coverage : cell.coverage) {
             if (coverage.east < coverage.west) coverage.east += 360;
-            if (coverage.valid()) records.push_back({id, coverage, {}, {}, {}, {}, cell.compilationScale, band});
+            if (coverage.valid()) records.push_back({id, coverage, {}, {}, {}, {}, cell.compilationScale, band,
+                                                     isRasterProvider(cell.provider), cell.symbolReachOnly});
         }
     }
     return records;
 }
 
+// Keep the radius test spherical. Schedule *within* that circle in expanding
+// half-screen rings so a fast pan cannot send work past a nearer strip of
+// coverage. Use the closest edge, including for sheets crossing the date line.
+struct NearbyRank {
+    double ring{};
+    unsigned bandGap{};
+    double distance{};
+    double bearing{};
+    auto operator<=>(const NearbyRank&) const = default;
+};
+
+NearbyRank nearbyRank(const ChartViewport& viewport, Point center, const Record& record,
+                      double distance, ChartMotion motion) {
+    const auto& box = record.coverage;
+    const auto& area = viewport.area;
+    const double width = area.east - area.west + (area.east < area.west ? 360 : 0);
+    const double dx = std::remainder(box.center().x - center.x, 360.0);
+    const double x = std::copysign(std::max(0.0, std::abs(dx) - (box.east - box.west) * 0.5), dx);
+    const double y = std::clamp(center.y, box.south, box.north) - center.y;
+    const auto radius = std::max(std::abs(x) / std::max(1e-9, width * 0.5),
+                                 std::abs(y) / std::max(1e-9, (area.north - area.south) * 0.5));
+    const auto ring = std::max(0.0, std::ceil(radius) - 1);
+    const double east = x * std::cos(center.y * radians);
+    const auto heading = std::hypot(motion.east, motion.north);
+    const double bearing = std::atan2(east, y);
+    if (heading > 0 && distance > 0) {
+        const double alignment = std::cos(bearing - std::atan2(motion.east, motion.north));
+        distance *= 1.0 - 0.5 * alignment;
+    }
+    // A multiplicative bonus alone cannot distinguish two scales covering
+    // the centre (both distances are zero). Predict exactly one band ahead.
+    const int predicted = std::clamp(int(viewport.maxUsageBand) + motion.zoom, 1, 6);
+    const auto gap = static_cast<unsigned>(std::abs(int(record.band()) - predicted));
+    return {ring, gap, distance, bearing};
+}
+
 NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Record>> sources,
                                const std::vector<std::string>& visible, const fs::path& downloadDir,
                                bool offline, std::stop_token stop, double prefetchNm,
-                               unsigned band = 0, NoaaMotion motion = {}, const std::optional<View>& view = {}) {
-    const double heading = std::hypot(motion.east, motion.north);
+                               const ChartViewport* viewport = nullptr, NoaaMotion motion = {}) {
     const std::set<std::string_view> visibleIds(visible.begin(), visible.end());
     const double centerLatitude = center.y * radians;
     const double sine = std::sin(centerLatitude);
@@ -708,27 +731,28 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
     const double angularRadius = prefetchNm * metresPerNauticalMile / meanEarthRadius;
     const double halfRadiusSine = std::sin(angularRadius * 0.5);
     const double limit = halfRadiusSine * halfRadiusSine;
-    struct Candidate {
-        double haversineDistance;
-        double rank;
-        bool local;
-    };
-    std::map<std::string_view, Candidate> distances;
-    std::map<std::string_view, double> onScreenDistances;
+    // Visible work is independent of read-ahead. Prefer surface coverage
+    // before symbol spill, then coarse bands and the centre of each band.
+    using VisibleRank = std::tuple<bool, unsigned, unsigned, double>;
+    std::map<std::string_view, VisibleRank> onScreen;
+    std::map<std::string_view, NearbyRank> nearby;
     for (const auto& record : sources | std::views::join) {
         checkStop(stop);
         if (record.polygon.exclusion || withdrawn(record.status)) continue;
         const auto& bounds = record.coverage;
-        const bool onScreen = visibleIds.contains(record.cell);
-        if (onScreen && view) {
-            const auto distance = coverageScreenDistance(*view, bounds);
-            const auto [entry, inserted] = onScreenDistances.try_emplace(record.cell, distance);
-            if (!inserted) entry->second = std::min(entry->second, distance);
-        }
-        if (!onScreen && (prefetchNm == 0 ||
-            std::max(bounds.south - center.y, center.y - bounds.north) * radians > angularRadius)) {
+        if (visibleIds.contains(record.cell)) {
+            const auto scale = record.raster ? std::numeric_limits<unsigned>::max() - record.compilationScale : 0U;
+            const double distance = viewport && viewport->view ? coverageScreenDistance(*viewport->view, bounds)
+                : std::hypot(std::max(0.0, std::abs(std::remainder(bounds.center().x - center.x, 360.0)) -
+                                          (bounds.east - bounds.west) * 0.5) * cosine,
+                             std::clamp(center.y, bounds.south, bounds.north) - center.y);
+            const VisibleRank rank{record.symbolReachOnly, record.band(), scale, distance};
+            const auto [entry, inserted] = onScreen.try_emplace(record.cell, rank);
+            if (!inserted) entry->second = std::min(entry->second, rank);
             continue;
         }
+        if (prefetchNm == 0 ||
+            std::max(bounds.south - center.y, center.y - bounds.north) * radians > angularRadius) continue;
         // The nearest longitude is on the nearest world copy of the rectangle.
         // For that longitude, maximize the spherical dot product over latitude.
         const double delta = std::abs(std::remainder(bounds.center().x - center.x, 360.0));
@@ -747,47 +771,31 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
             return halfLatitudeSine * halfLatitudeSine + cosine * std::cos(latitude) * longitudeHaversine;
         };
         const double distance = std::min({1.0, haversine(closest), haversine(south), haversine(north)});
-        if (onScreen || distance <= limit) {
-            // Rank by distance, scaled down for cells ahead of the motion and
-            // in the band being zoomed toward, and up for cells behind.
-            double rank = 2 * std::asin(std::sqrt(distance));
-            if (heading > 0) {
-                const double east = std::remainder(bounds.center().x - center.x, 360.0) * cosine;
-                const double north = bounds.center().y - center.y;
-                if (const double length = std::hypot(east, north); length > 0) {
-                    rank *= 1.0 - 0.5 * (east * motion.east + north * motion.north) / (length * heading);
-                }
-            }
-            const auto cellBand = record.band();
-            if ((motion.zoom > 0 && cellBand > band) || (motion.zoom < 0 && cellBand < band)) rank *= 0.6;
-            const Candidate candidate{distance, rank, record.localBand != 0};
-            const auto [entry, inserted] = distances.try_emplace(record.cell, candidate);
-            if (!inserted && distance < entry->second.haversineDistance) {
-                entry->second = candidate;
-            }
-        }
+        if (distance > limit) continue;
+        // Explicit radius downloads retain their exact nearest-first ordering.
+        const auto rank = viewport ? nearbyRank(*viewport, center, record, 2 * std::asin(std::sqrt(distance)), motion)
+                                   : NearbyRank{0, 0, distance};
+        const auto [entry, inserted] = nearby.try_emplace(record.cell, rank);
+        if (!inserted) entry->second = std::min(entry->second, rank);
     }
 
-    // Cells on screen come first, from the middle of the screen outward. Those
-    // beyond the visible limit are then prefetched ahead of cells off screen.
-    std::vector<std::tuple<bool, double, double, std::string_view>> ordered;
-    ordered.reserve(distances.size());
-    for (const auto& [cell, candidate] : distances) {
-        const auto onScreen = onScreenDistances.find(cell);
-        ordered.emplace_back(!visibleIds.contains(cell),
-                             onScreen != onScreenDistances.end() ? onScreen->second : candidate.rank,
-                             candidate.haversineDistance, cell);
-    }
-    std::ranges::sort(ordered);
     NoaaViewSelection selection;
-    for (const auto& [offScreen, rank, haversineDistance, cell] : ordered) {
-        checkStop(stop);
-        if (visibleIds.contains(cell)) {
-            selection.visible.emplace_back(cell);
-        } else if (prefetchNm != 0 && haversineDistance <= limit &&
-                   (distances.at(cell).local || !offline || fs::is_regular_file(downloadDir / (std::string(cell) + ".zip")))) {
-            selection.nearby.emplace_back(cell);
+    const auto collect = [&](const auto& ranks, std::vector<std::string>& ids) {
+        ids.reserve(ranks.size());
+        for (const auto& [id, rank] : ranks) {
+            checkStop(stop);
+            ids.emplace_back(id);
         }
+        // The maps supply the deterministic ID tie-break.
+        std::ranges::stable_sort(ids, {}, [&](const auto& id) { return ranks.at(id); });
+    };
+    collect(onScreen, selection.visible);
+    collect(nearby, selection.nearby);
+    if (offline) {
+        std::erase_if(selection.nearby, [&](const auto& id) {
+            checkStop(stop);
+            return id.find(':') == id.npos && !fs::is_regular_file(downloadDir / (id + ".zip"));
+        });
     }
     return selection;
 }
@@ -848,12 +856,7 @@ NoaaViewport noaaViewport(View view, Point logicalSize) {
 
 std::vector<std::string> noaaCellsForViewport(const NoaaViewport& viewport, const fs::path& cacheDir,
                                              bool refresh, bool offline, std::stop_token stop) {
-    const auto bounds = areaBounds(viewport.area);
-    const auto downloads = cacheDir / "noaa";
-    const auto catalog = openCatalog(downloads, refresh, offline, stop);
-    auto cells = visibleCells(viewport, bounds, catalog.get(), {}, downloads, offline, {}, stop).charts;
-    if (viewport.view) sortByScreenDistance(cells, *viewport.view, catalog->records, stop);
-    return cells;
+    return noaaCellsForViewportAndNearby(viewport, cacheDir, refresh, offline, stop, 0).visible;
 }
 
 NoaaViewSelection noaaCellsForViewportAndNearby(const NoaaViewport& viewport, const fs::path& cacheDir,
@@ -885,7 +888,7 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
     }
     const auto center = viewport.center ? Point{viewport.center->first, viewport.center->second} : bounds.center();
     auto selection = nearestCells(center, sources, visible.charts, downloads, offline, stop, prefetchNm,
-                                  viewport.maxUsageBand, motion, viewport.view);
+                                  &viewport, motion);
     // Prefetch skips charts that failed recently, as loading does.
     std::erase_if(selection.nearby, [&](const std::string& cell) {
         return isCommunityChart(cell) || std::ranges::find(unavailable, cell) != unavailable.end();
@@ -894,6 +897,15 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
     selection.unavailable = std::move(visible.unavailable);
     selection.truncated = visible.truncated;
     return selection;
+}
+
+std::vector<std::string> rankChartReadAhead(const ChartViewport& viewport,
+    std::span<const ChartInventoryCell> cells, unsigned radiusNm, ChartMotion motion, std::stop_token stop) {
+    const auto center = viewport.center ? Point{viewport.center->first, viewport.center->second}
+                                        : areaBounds(viewport.area).center();
+    const auto records = coverageRecords(cells, stop);
+    const std::array sources{std::span<const Record>{records}};
+    return nearestCells(center, sources, {}, {}, false, stop, radiusNm, &viewport, motion).nearby;
 }
 
 std::vector<std::string> chartCellsWithinRadius(Point longitudeLatitude, double radiusNm,

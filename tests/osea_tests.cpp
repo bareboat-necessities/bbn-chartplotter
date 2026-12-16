@@ -109,6 +109,53 @@ std::string tile(const std::string& name = "B42") {
     return header + frames;
 }
 
+void testPrediction(const fs::path& cache, const ProviderCell& sample) {
+    const ChartViewport view{{0.1, 50.1, 0.2, 50.2}, 5, std::pair{0.15, 50.15}};
+    ProviderCatalogue catalogue;
+    const auto add = [&](std::string id, unsigned band, std::uint64_t size) {
+        auto cell = sample;
+        cell.cell = id;
+        cell.usage = band;
+        cell.compilationScale = osea::bands[band - 1].scale;
+        cell.coverage = {{0., 50., .25, 50.25}};
+        auto slice = std::make_shared<OseaSlice>(*cell.osea);
+        slice->pack = std::make_shared<OseaPack>(id, "fixture", size);
+        cell.osea = std::move(slice);
+        catalogue.emplace(cell.id(), cell);
+        return cell.id();
+    };
+    const auto general = add("general", 2, 16000);
+    const auto approach = add("approach", 4, 50000);
+    const auto detail = add("berth", 6, 50000);
+    add("more", 6, 50000);
+    add("oversize", 6, 40U << 20);
+    require(oseaPreview(catalogue, view, {}) == general, "Cold start missed the small General pack");
+    const auto predict = [&](int zoom, bool online, unsigned radius) {
+        return oseaReadAhead(catalogue, cache, view, radius, {}, {.zoom = zoom}, online);
+    };
+    require(predict(1, true, 50) == std::vector{detail} && predict(-1, true, 50) == std::vector{approach},
+            "Follow the zoom direction with at most one additional cold pack");
+    require(predict(1, false, 50).empty() && predict(0, true, 50).empty() && predict(1, true, 0).empty(),
+            "Offline, idle and zero-radius views must not start speculative transfers");
+
+    ChartActivation activation;
+    ChartViewSelection request;
+    request.visible = {detail};
+    request.preview = general;
+    activation.setDesired(desiredCharts(1, view, request));
+    Chart coarse, fine;
+    coarse.inventoryId = general;
+    fine.inventoryId = detail;
+    activation.addResident(coarse);
+    activation.update();
+    require(activation.plan().charts == std::vector<ActiveChart>{{&coarse, ChartRole::fallback}} &&
+            activation.plan().pending == std::vector{detail}, "An overview cannot complete the detailed view");
+    activation.addResident(fine);
+    activation.update();
+    require(activation.plan().complete() && activation.plan().charts.size() == 1 &&
+            activation.plan().charts.front().chart == &fine, "The preview must retire when detail is ready");
+}
+
 void selection(const fs::path& cache, const ProviderCell& cell) {
     const ChartViewport viewport{{-.08, 50.1, -.02, 50.2}, 6};
     ProviderCatalogue catalogue{{cell.id(), cell}};
@@ -290,6 +337,7 @@ void run(const fs::path& cache) {
     require(count == 11 && aroundCount == 1 && sectorCount == 2 &&
             info.cell == cell.cell && info.usageBand == 6 && info.compilationScale == 5000 && info.depthUnits.empty(), "Unexpected light, surface or depth metadata");
     selection(cache, cell);
+    testPrediction(cache, cell);
     ProviderCatalogue neighbours;
     const ChartViewport view{{-.18, 50.1, -.15, 50.12}, 6};
     for (int i = 0; i < 6; ++i) {

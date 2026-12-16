@@ -24,6 +24,8 @@ public:
                           std::uint32_t wakeEvent);
     bool update(Renderer& renderer, View view, Point size, bool enabled,
                 ChartProviderSelection providers);
+    // Separate from the cached inventory. These are published KAP extents.
+    bool updatePeruHints(Renderer& renderer, View view, Point size, bool enabled);
     [[nodiscard]] bool ready() const { return ready_; }
 
 private:
@@ -38,6 +40,7 @@ private:
     bool active_{};
     bool ready_{true};
     bool visible_{};
+    bool peruHints_{};
     std::size_t revision_{};
     std::optional<Bounds> footprint_;
     std::optional<CoveragePaths> pending_;

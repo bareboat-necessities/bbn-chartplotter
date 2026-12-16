@@ -520,7 +520,9 @@ private:
                     }
                 }
             } catch (const std::exception& failure) {
-                const bool cancelled = cellToken.stop_requested();
+                // Local memory contention must not start a publisher retry
+                // cooldown for an otherwise valid package.
+                const bool cancelled = cellToken.stop_requested() || memoryLimited(std::current_exception());
                 if (startedTransfer) {
                     std::error_code error;
                     const auto availability = fs::is_regular_file(saved, error) ? SourceAvailability::local :
@@ -2324,7 +2326,11 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                 return true;
             }
         }
-        batch.post(index, priority, [&, sourceIndex, download = std::move(*source)]() mutable {
+        // Transfers finish out of order. Give the lead coverage mesh the
+        // next free worker without blocking ready detail on a slow transfer.
+        const auto workPriority = priority == Priority::visibleChart && sourceIndex == 0 && sources.meshRequest.viewport
+            ? Priority::firstVisibleChart : priority;
+        batch.post(index, workPriority, [&, sourceIndex, download = std::move(*source)]() mutable {
             checkStop(stop);
             const auto& cell = cells[sourceIndex];
             const auto saved = remoteArchive(sources, cell);

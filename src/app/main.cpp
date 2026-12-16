@@ -1470,7 +1470,11 @@ int main(int argc, char** argv) {
         constexpr std::size_t mebibyte = 1024 * 1024;
         const auto decoded = chart::decodedChartBudget(options.chartCacheMiB);
         // OpenCPN's XZ archives need a 64 MiB dictionary plus decoder memory.
-        const auto minimumTemporary = (options.basemapInstall ? 80 : 32) * mebibyte;
+        // The Peru RAR reader reserves up to 128 MiB. Allow one decoder
+        // plus its metadata when using automatic budgets on small boards.
+        const bool peru = !options.managedCpuMiB && !options.basemapOnly &&
+            std::ranges::find(options.sources.providers, chart::ChartProvider::peru) != options.sources.providers.end();
+        const auto minimumTemporary = (options.basemapInstall ? 80 : peru ? 144 : 32) * mebibyte;
         // Allow two dictionaries and one buffered 192 MiB stream on larger
         // hosts. Keep explicit limits and the smaller default on low RAM.
         const bool parallelArchives = options.basemapInstall &&

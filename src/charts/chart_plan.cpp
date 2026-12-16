@@ -428,7 +428,7 @@ DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewpo
                           {}, selection.unavailable, selection.truncated,
                           viewport.meshViewport ? std::optional{viewport.meshViewport->required} : std::nullopt,
                           viewport.meshViewport ? viewport.meshViewport->rasterRequired : std::nullopt,
-                          viewport.view, {}, viewport.meshViewport ? viewport.meshViewport->metresPerPixel : 0};
+                          viewport.view, {}, viewport.meshViewport ? viewport.meshViewport->metresPerPixel : 0, selection.preview};
     std::ranges::copy_if(selection.visible, std::back_inserter(desired.rasterCells), rasterIdentity);
     for (const auto& cell : pinned) {
         if (std::ranges::find(desired.charts, cell) == desired.charts.end()) desired.charts.push_back(cell);
@@ -553,6 +553,18 @@ bool ChartActivation::update(ChartProviderSelection providers) {
                 continue;
             }
             (loadFailed ? next.missing : next.pending).push_back(cell);
+        }
+        // A cold start may have no previous surface. Never let a preview
+        // satisfy a detail request or obscure a chart from the selected band.
+        if (!desired.preview.empty() && !next.pending.empty() && providers.includesCell(desired.preview)) {
+            for (const auto* chart : residents_) {
+                if (chart->id() == desired.preview && chart->portrayalRevision == portrayalRevision_ &&
+                    (!desired.meshViewport || chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport))) {
+                    next.charts.push_back({chart, ChartRole::fallback});
+                    wanted.insert(desired.preview);
+                    break;
+                }
+            }
         }
         // Keep what was shown beneath the new charts until they cover the view,
         // or while some coverage cannot be shown at all.

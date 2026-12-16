@@ -158,9 +158,9 @@ bool providerCoverageIntersects(Bounds footprint, Bounds view) {
     return false;
 }
 
-// Brazilian RNCs include ocean and continental charts. Apply the same
-// world-view cutoff at discovery and when reusing an already open catalogue.
-static bool allowBrazilRasters(const ChartViewport& viewport, Bounds view) {
+// Sparse Peruvian sheets also need to be discoverable at regional zooms.
+// The coverage selector rejects sub-pixel gaps at the actual display scale.
+static bool allowRasters(const ChartViewport& viewport, Bounds view) {
     if (viewport.view && viewport.logicalSize) return !usesWorldOverview(*viewport.view, *viewport.logicalSize);
     return view.east - view.west < 180.0;
 }
@@ -176,8 +176,8 @@ std::vector<ChartProvider> chartProvidersForView(std::span<const ChartProvider> 
     std::vector<ChartProvider> result;
     for (const auto provider : enabled) {
         const auto& descriptor = chartProvider(provider);
-        if (provider == ChartProvider::brasil) {
-            if (!allowBrazilRasters(viewport, view)) continue;
+        if (isRasterProvider(provider)) {
+            if (!allowRasters(viewport, view)) continue;
         } else if (broad && (provider != ChartProvider::openseamap || viewport.maxUsageBand > 2)) {
             continue;
         }
@@ -194,7 +194,11 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
     const auto& area = viewport.area;
     Bounds view{area.west, area.south, area.east, area.north};
     if (view.east < view.west) view.east += 360;
-    const bool allowBrazil = allowBrazilRasters(viewport, view);
+    const bool rasters = allowRasters(viewport, view);
+    // Admit the next screen of Brazilian metadata. Selection still clips
+    // visible sheets to the camera and read-ahead to the configured radius.
+    const double width = view.east - view.west, height = view.north - view.south;
+    const Bounds vicinity{view.west - width, view.south - height, view.east + width, view.north + height};
     for (const auto& [id, cell] : catalogue) {
         if (!providers.contains(cell.provider)) continue;
         // A 200 NM prefetch circle can contain thousands of quarter-degree
@@ -203,9 +207,12 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
             if (!cell.osea || cell.usage != viewport.maxUsageBand || view.east - view.west >= 300.0) continue;
             if (!providerCoverageIntersects(cell.coverage.front(), view) &&
                 !providerCoverageIntersects(cell.osea->display, view)) continue;
-        } else if (cell.provider == ChartProvider::brasil) {
-            if (!allowBrazil || std::ranges::none_of(cell.coverage, [&](Bounds box) {
-                return providerCoverageIntersects(box, view);
+        } else if (isRasterProvider(cell.provider)) {
+            if (!rasters) continue;
+            // Peru has just thirteen verified packages. Keep the rest in
+            // the radius search even when only one is visible.
+            if (cell.provider == ChartProvider::brasil && std::ranges::none_of(cell.coverage, [&](Bounds box) {
+                return providerCoverageIntersects(box, vicinity);
             })) continue;
         } else if (viewport.maxUsageBand <= 1 || view.north - view.south > 20.0) {
             continue;
@@ -375,10 +382,23 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
     const bool peru = provider == ChartProvider::peru;
     const bool installedFallback = chartProvider(provider).profile == ProductProfile::inlandEnc24;
     if (!installedFallback && !peru) {
-        return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
+        // OSEA selection and withdrawal are driven by the validated, versioned
+        // JSON catalog. Mirroring every European tile into SQLite before the
+        // first pack request adds no lookup capability. Installed generations
+        // still go through the normal inventory transaction.
+        return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources,
+                                           provider != ChartProvider::openseamap);
     }
     auto installed = peru || offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
     if (peru) {
+        // The web table adds names only. A clean online view can go straight
+        // to the verified URLs. Respect an existing or explicitly refreshed
+        // listing, including any packages withdrawn from it.
+        if (!offline && policy.manualSince == RefreshTime{} && policy.maxAge.count() == 0 &&
+            !fs::is_regular_file(providerCataloguePath(cache, provider))) {
+            for (const auto& cell : peruRasterSheets()) installed->insert_or_assign(cell.id(), cell);
+            return installed;
+        }
         for (auto& cell : cachedPeruRasterPackages(cache, stop)) {
             auto id = cell.id();
             installed->try_emplace(std::move(id), std::move(cell));

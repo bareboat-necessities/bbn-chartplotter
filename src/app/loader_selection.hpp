@@ -44,6 +44,8 @@ struct ResidencyView {
 
 NoaaMotion updateMotion(NoaaMotion motion, const std::optional<NoaaViewport>& previousView,
                         const NoaaViewport& viewport);
+// A small original-tile page at the predicted pan edge or next zoom step.
+std::optional<ChartPageRequest> predictedRasterPage(const ChartViewport&, ChartMotion, const ProviderCell&);
 bool installedOnly(const ChartSources& sources, const std::string& id);
 bool snapshotOnly(const ChartSources& sources, const std::string& id);
 bool unknownRegionalCell(const ChartSources& sources, const std::string& id);

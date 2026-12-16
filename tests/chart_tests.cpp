@@ -529,6 +529,39 @@ void testNoaaPrefetch(const fs::path& root) {
         "Offline selection included cells without cached ZIPs");
 }
 
+void testInteractiveRanking(const fs::path& root) {
+    using namespace chart;
+    fs::create_directories(root / "noaa");
+    std::ofstream(root / "noaa" / "catalog-v1.txt") << "NOAA-ENC-COVERAGE-1 7\n"
+        "US2COAST 0.65 -1 1 1\n"
+        "US4FOCUS -0.1 -0.1 0.1 0.1\n"
+        "US4WESTA -1.3 -0.2 -1.1 0.2\n"
+        "US4EASTA 1.2 -0.2 1.3 0.2\n"
+        "US4EASTB 2.1 -0.2 2.3 0.2\n"
+        "US5FOCUS -0.05 -0.05 0.05 0.05\n"
+        "US6FOCUS -0.05 -0.05 0.05 0.05\n";
+    const ChartViewport view{{-1, -1, 1, 1}, 4, std::pair{0., 0.}, View{mercator(0, 0), 220}};
+    const auto pan = noaaCellsForViewportAndNearby(view, root, false, false, {}, 200, {.east = 1});
+    expect(pan.visible == std::vector<std::string>{"US2COAST", "US4FOCUS"} &&
+           noaaCellsForViewport(view, root, false, false) == pan.visible,
+           "A central detailed chart must not displace visible coarse coverage on startup or pan");
+    expect(pan.nearby == std::vector<std::string>{"US5FOCUS", "US6FOCUS", "US4EASTA", "US4WESTA", "US4EASTB"},
+           "Favor the leading pan edge within the nearest ring, then expand outward");
+    const auto cells = [](unsigned band) {
+        ChartInventoryCell cell;
+        cell.cell = std::to_string(band);
+        cell.provider = ChartProvider::elwis;
+        cell.coverage = {{-0.1, -0.1, 0.1, 0.1}};
+        cell.compilationScale = band == 3 ? 350000 : band == 4 ? 90000 : 22000;
+        return cell;
+    };
+    const std::array adjacent{cells(3), cells(4), cells(5)};
+    expect(rankChartReadAhead(view, adjacent, 50, {.zoom = 1}, {}).front() == "elwis:5" &&
+           rankChartReadAhead(view, adjacent, 50, {.zoom = -1}, {}).front() == "elwis:3" &&
+           rankChartReadAhead(view, adjacent, 0, {}, {}).empty(),
+           "Zero-distance zoom predictions must distinguish scales and honor disabled prefetch");
+}
+
 void testTinyDownloadRadius(const fs::path& root) {
     fs::create_directories(root / "noaa");
     std::ofstream(root / "noaa" / "catalog-v1.txt") << "NOAA-ENC-COVERAGE-1 3\n"
@@ -1924,6 +1957,7 @@ int main(int argc, char** argv) {
         testNoaaArea(fs::path(temp));
         testLocalViewportInventory(fs::path(temp) / "local");
         testNoaaPrefetch(fs::path(temp) / "prefetch");
+        testInteractiveRanking(fs::path(temp) / "interactive-rank");
         testTinyDownloadRadius(fs::path(temp) / "tiny-download-radius");
         testOfflineCoverage(fs::path(temp) / "offline");
         testCachePruning(fs::path(temp) / "pruning");

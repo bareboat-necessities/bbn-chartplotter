@@ -66,9 +66,47 @@ NoaaMotion updateMotion(NoaaMotion motion, const std::optional<NoaaViewport>& pr
             motion.east = 0.6 * east + 0.4 * motion.east;
             motion.north = 0.6 * north + 0.4 * motion.north;
         }
-        motion.zoom = span < previousSpan * 0.9 ? 1 : span > previousSpan * 1.1 ? -1 : 0;
+        // Rotation and tilt change the geographic footprint without zooming.
+        const auto scale = viewport.view ? viewport.view->metersPerPixel : span;
+        const auto oldScale = previousView->view ? previousView->view->metersPerPixel : previousSpan;
+        motion.zoom = scale < oldScale * 0.97 ? 1 : scale > oldScale * 1.03 ? -1 : 0;
     }
     return motion;
+}
+
+std::optional<ChartPageRequest> predictedRasterPage(const ChartViewport& viewport, ChartMotion motion,
+                                                    const ProviderCell& cell) {
+    if (!viewport.meshViewport || !isRasterProvider(cell.provider)) return {};
+    const auto& page = *viewport.meshViewport;
+    const auto view = page.rasterRequired.value_or(page.required);
+    if (!view.valid() || !(page.metresPerPixel > 0)) return {};
+    const double pixel = page.metresPerPixel * std::exp2(-0.25 * motion.zoom);
+    const double halfWidth = (view.east - view.west) * 0.5;
+    const double halfHeight = (view.north - view.south) * 0.5;
+    Point focus = view.center();
+    // For a pan prepare just across the leading edge. For a wheel step
+    // start near the centre, where the user is most likely to zoom.
+    const double norm = std::max(std::abs(motion.east), std::abs(motion.north));
+    if (motion.zoom == 0 && norm > 0) {
+        focus.x += (halfWidth + 96 * pixel) * motion.east / norm;
+        focus.y += (halfHeight + 96 * pixel) * motion.north / norm;
+    }
+    Point nearest{};
+    double best = std::numeric_limits<double>::infinity();
+    for (const auto& box : cell.coverage) {
+        const auto sw = mercator(box.west, box.south);
+        const auto ne = mercator(box.east, box.north);
+        const Point point{std::clamp(focus.x, sw.x, ne.x), std::clamp(focus.y, sw.y, ne.y)};
+        const auto distance = std::hypot(point.x - focus.x, point.y - focus.y);
+        if (distance < best) {
+            best = distance;
+            nearest = point;
+        }
+    }
+    if (best > std::hypot(halfWidth, halfHeight)) return {};
+    const auto d = 96 * pixel;
+    const Bounds patch{nearest.x - d, nearest.y - d, nearest.x + d, nearest.y + d};
+    return ChartPageRequest{patch, patch, pixel, patch};
 }
 
 bool installedOnly(const ChartSources& sources, const std::string& id) {
