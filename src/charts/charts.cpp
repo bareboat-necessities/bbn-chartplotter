@@ -290,8 +290,15 @@ public:
         next_ = localCount_;
         limit_ = std::min(localCount_ + ahead, cells.size());
         // Keep one worker available to replace a corrupt local archive.
-        const auto count = std::min<std::size_t>(std::max(1u, sources.downloadJobs),
-                                                std::max<std::size_t>(1, cells.size() - localCount_));
+        auto count = std::min<std::size_t>(std::max(1u, sources.downloadJobs),
+                                           std::max<std::size_t>(1, cells.size() - localCount_));
+        // All OSEA packs share an origin. Dispatch the ranked queue directly
+        // into its available slots. Extra workers racing for the origin lock
+        // can otherwise download every light-only neighbour before the centre.
+        if (preparation_ && priority == Priority::visibleChart && sources.meshRequest.viewport &&
+            std::ranges::all_of(cells, isCommunityChart)) {
+            count = std::min<std::size_t>(count, chartProvider(ChartProvider::openseamap).perOrigin);
+        }
         workers_.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
             workers_.emplace_back([this](std::stop_token stop) { download(stop); });
