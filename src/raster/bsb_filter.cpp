@@ -10,7 +10,6 @@
 #include <array>
 #include <cmath>
 #include <stdexcept>
-#include <utility>
 
 namespace chart::bsb {
 namespace {
@@ -302,6 +301,22 @@ double originalWeight(const Patch& patch, Point center, Pixel& original) {
     return 0.75 * (1 - ramp(0.16, 0.32, r));
 }
 
+// At overzoom most texels fall entirely within a flat fill. All four
+// corners and the anchored source center must agree. Skewed footprints,
+// coverage boundaries and larger spans still use the full area integral.
+bool solid(const Patch& patch, const Footprint& cell, Pixel& color) {
+    if (cell.nw.y != cell.ne.y || cell.sw.y != cell.se.y ||
+        cell.nw.x != cell.sw.x || cell.ne.x != cell.se.x) return false;
+    const int x = int(std::floor(3 * cell.nw.x)), y = int(std::floor(3 * cell.nw.y));
+    const int u = int(std::floor(3 * cell.se.x)), v = int(std::floor(3 * cell.se.y));
+    if (x < patch.x || y < patch.y || u >= patch.x + patch.width || v >= patch.y + patch.height ||
+        u < x || v < y || u > x + 1 || v > y + 1) return false;
+    color = patch.at(x, y);
+    if (color[3] != 255 || color != patch.at(u, v) || color != patch.at(x, v) || color != patch.at(u, y)) return false;
+    const auto p = cell.interpolate(0.5, 0.5);
+    return color == patch.at(int(p.x) * 3 + 1, int(p.y) * 3 + 1);
+}
+
 bool canChange(const Pixel* center, int pitch) {
     unsigned mask = 0;
     for (int y = -1; y <= 1; ++y) {
@@ -363,11 +378,18 @@ void smoothBlock(Source source, int x, int y, Pixel* block, int pitch) {
         if (tip) {
             propose(1, 1, inside(1, -1) && inside(-1, 1) ? 14 : 7);
         } else if (flat && steep) {
-            propose(1, 1, 12);
+            // Two straight edges meeting at a square corner (e.g. a
+            // capital L) have no evidence of a continuing slope.
+            const bool square = inside(-1, -1) && inside(-2, 0) && inside(0, -2) &&
+                !inside(-2, 1) && !inside(1, -2);
+            propose(1, 1, square ? 3 : 12);
+        } else if ((flat && !inside(1, -1)) || (steep && !inside(-1, 1))) {
+            // The stroke ends here. Keep the corners of its cap.
+            propose(1, 1, 5);
         } else {
             propose(1, 1, 16);
-            propose(0, 1, flat ? (longRun ? 13 : 10) : 2);
-            propose(1, 0, steep ? (longRun ? 13 : 10) : 2);
+            propose(0, 1, flat ? (longRun ? 14 : 11) : 2);
+            propose(1, 0, steep ? (longRun ? 14 : 11) : 2);
             if (flat) propose(-1, 1, longRun ? 7 : 3);
             if (steep) propose(1, -1, longRun ? 7 : 3);
         }
@@ -385,31 +407,46 @@ void smoothBlock(Source source, int x, int y, Pixel* block, int pitch) {
     }
 }
 
-// Soften only stair steps in the reconstructed grid. Keep straight
-// interiors, source centers, cutouts and the tested binary mask intact.
-// One saved row prevents feedback from already filtered neighbors.
+// A 5x5 tent softens the remaining stair steps on the 3x grid. Restore
+// contrast around the local midpoint without inventing channel extrema.
+// Read the saved rows so the result does not depend on traversal direction.
 bool softenSteps(std::span<Pixel> pixels, int pitch, int height, std::stop_token stop) {
-    std::vector<Pixel> previous(pixels.begin(), pixels.begin() + pitch);
-    for (int y = 1; y < height - 1; ++y) {
+    if (height < 5 || pitch < 5) return true;
+    std::vector<Pixel> rows(5 * pitch);
+    std::copy_n(pixels.data(), 4 * pitch, rows.data());
+    constexpr std::array weights{1, 2, 3, 2, 1};
+    for (int y = 2; y + 2 < height; ++y) {
         if (stop.stop_requested()) return false;
-        auto* row = pixels.data() + y * pitch;
-        Pixel left = *row;
-        for (int x = 1; x + 1 < pitch; ++x) {
-            auto& p = row[x];
-            const auto center = p;
-            const auto above = std::exchange(previous[x], center);
-            const auto west = std::exchange(left, center);
+        std::copy_n(&pixels[(y + 2) * pitch], pitch, &rows[((y + 2) % 5) * pitch]);
+        std::array<const Pixel*, 5> taps{};
+        for (int j = 0; j < 5; ++j) taps[j] = &rows[((y + j - 2) % 5) * pitch];
+        for (int x = 2; x + 2 < pitch; ++x) {
             if (x % 3 == 1 && y % 3 == 1) continue;
-            const auto east = row[x + 1];
-            if (west == center && east == center) continue;
-            const auto below = row[x + pitch];
-            if (above == center && below == center) continue;
-            if ((center[3] & west[3] & east[3] & above[3] & below[3]) != 255) continue;
+            const auto center = taps[2][x];
+            if (taps[1][x] == center && taps[3][x] == center &&
+                taps[2][x - 1] == center && taps[2][x + 1] == center) continue;
+            Pixel lo = center, hi = center;
+            std::array<int, 3> sum{};
+            for (int j = 0; j < 5; ++j) {
+                for (int i = 0; i < 5; ++i) {
+                    const auto p = taps[j][x + i - 2];
+                    const int weight = weights[i] * weights[j];
+                    for (int c = 0; c < 3; ++c) {
+                        lo[c] = std::min(lo[c], p[c]);
+                        hi[c] = std::max(hi[c], p[c]);
+                        sum[c] += weight * p[c];
+                    }
+                    lo[3] &= p[3];
+                }
+            }
+            if (lo[3] != 255) continue;
             Pixel q = center;
             for (int c = 0; c < 3; ++c) {
-                q[c] = (8 * center[c] + above[c] + below[c] + west[c] + east[c] + 6) / 12;
+                // Twice the tent average minus the midpoint, rounded once.
+                const auto value = (4 * sum[c] - 81 * (lo[c] + hi[c]) + 81) / 162;
+                q[c] = std::clamp(value, int(lo[c]), int(hi[c]));
             }
-            if (dark(q) == dark(center)) p = q;
+            if (dark(q) == dark(center)) pixels[y * pitch + x] = q;
         }
     }
     return true;
@@ -418,7 +455,7 @@ bool softenSteps(std::span<Pixel> pixels, int pitch, int height, std::stop_token
 bool enlarge(Patch& patch, ResourceReservation& work, std::stop_token stop) {
     const auto count = 9 * patch.indices.size();
     const int pitch = patch.width * 3;
-    if (count > (1U << 20) || !work.tryGrow((count + pitch) * sizeof(Pixel))) {
+    if (count > (1U << 20) || !work.tryGrow((count + 5 * pitch) * sizeof(Pixel))) {
         throw ResourcePressure("BSB enlargement exceeds available memory");
     }
     patch.enlarged.resize(count);
@@ -527,8 +564,12 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
             }
             auto& sum = sums[x + 1];
             if (magnify && !guideOnly && !part && area < 0.8 * 0.8) {
-                const auto blend = 1 - ramp(0.50, 0.80, std::sqrt(area));
                 Pixel original{};
+                if (area <= 0.25 && solid(expanded, cell, original)) {
+                    sum.add(original, area);
+                    return;
+                }
+                const auto blend = 1 - ramp(0.50, 0.80, std::sqrt(area));
                 const auto keep = blend * originalWeight(expanded, cell.interpolate(0.5, 0.5), original);
                 if (keep > 0) sum.add(original, keep * area);
                 if (keep == 1) return;
