@@ -7,10 +7,10 @@
 namespace chart {
 namespace {
 
-std::optional<std::uint32_t> overlayVertexStart(const Frame& frame, const OverlayDraw& draw) {
-    if (frame.packedOverlays) {
-        const auto start = frame.packedOverlayOffsets.find(draw.id);
-        if (start == frame.packedOverlayOffsets.end()) return {};
+std::optional<std::uint32_t> overlayVertexStart(const OverlayFrame& frame, const OverlayDraw& draw) {
+    if (frame.packed) {
+        const auto start = frame.packedOffsets.find(draw.id);
+        if (start == frame.packedOffsets.end()) return {};
         return start->second;
     }
     return draw.firstVertex;
@@ -202,20 +202,48 @@ OverlayBatchResult Renderer::Impl::applyOverlayBatch(OverlayBatch batch) {
             throw std::invalid_argument("Overlay image exceeds the Vulkan device image size");
         }
     }
-    auto report = overlays_.apply(std::move(batch));
+    auto report = overlays_.scene.apply(std::move(batch));
     overlayView_.reset();
-    retireUnusedOverlayTextures();
+    retireUnusedOverlayTextures(overlays_);
     geometryActivity_.overlayUpdateMilliseconds += millis(Clock::now() - started);
     return report;
 }
 
-void Renderer::Impl::retireUnusedOverlayTextures() {
-    for (auto it = overlayTextures_.begin(); it != overlayTextures_.end();) {
-        if (!it->second->overlaySource.expired() && overlays_.containsImage(it->first)) {
+OverlayBatchResult Renderer::Impl::applyUiBatch(OverlayBatch batch) {
+    if (batch.upsert.empty() && batch.remove.empty()) return {};
+    for (const auto& item : batch.upsert) {
+        if (item.policy.pickable || item.policy.safetyCritical || item.policy.collision != OverlayCollision::ignore ||
+            (!std::holds_alternative<OverlayScreenPath>(item.geometry) &&
+             !std::holds_alternative<OverlayAnnotation>(item.geometry))) {
+            throw std::invalid_argument("UI layer requires non-pickable screen geometry without chart reservations");
+        }
+    }
+    auto report = ui_.scene.apply(std::move(batch));
+    uiDirty_ = true;
+    retireUnusedOverlayTextures(ui_);
+    return report;
+}
+
+void Renderer::Impl::projectUi(Point logical, Point drawable) {
+    if (!uiDirty_ && !ui_.scene.projectionPending() &&
+        (!ui_.generation || (uiSize_ == logical && uiDrawable_ == drawable))) return;
+    // No chart camera, coverage, terrain revision or chart layout participates.
+    const View screen{};
+    ui_.scene.project(ChartCoordinates(screen, logical, drawable), screen, logical, {}, 0);
+    retireUnusedOverlayTextures(ui_);
+    uiDirty_ = false;
+    uiSize_ = logical;
+    uiDrawable_ = drawable;
+    ++ui_.generation;
+}
+
+void Renderer::Impl::retireUnusedOverlayTextures(OverlayLayer& layer) {
+    for (auto it = layer.textures.begin(); it != layer.textures.end();) {
+        if (!it->second->overlaySource.expired() && layer.scene.containsImage(it->first)) {
             ++it;
         } else {
             retiredTextures_.push_back(std::move(it->second));
-            it = overlayTextures_.erase(it);
+            it = layer.textures.erase(it);
         }
     }
 }
@@ -224,7 +252,7 @@ bool Renderer::Impl::updateOverlayTerrain(View view) {
     const terrain_trace::Scope preparation("terrain_overlay_surface");
     std::vector<OverlayTerrainPatch> next;
     if (!visibleTerrain_.empty() && !shadesChart(view) && view.tilt > 0.0 && view.relief.opacity > 0.0F &&
-        (view.relief.showLand || view.relief.showWater) && overlays_.hasTerrainOverlays()) {
+        (view.relief.showLand || view.relief.showWater) && overlays_.scene.hasTerrainOverlays()) {
         next.reserve(visibleTerrain_.size());
         for (const auto& draw : visibleTerrain_) {
             auto tile = draw.geometry->source.lock();
@@ -248,7 +276,7 @@ bool Renderer::Impl::updateOverlayTerrain(View view) {
 void Renderer::Impl::projectOverlays(View view, int width, int height, Point drawable) {
     const Point logical{static_cast<double>(width), static_cast<double>(height)};
     if (overlayView_ == view && overlaySize_ == logical && overlayDrawable_ == drawable &&
-        !overlays_.projectionPending()) return;
+        !overlays_.scene.projectionPending()) return;
     const terrain_trace::Scope projectionScope("overlay_projection");
     const auto started = Clock::now();
     const ChartCoordinates coordinates(view, logical, drawable);
@@ -276,20 +304,18 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
             return pixel;
         };
     }
-    overlays_.project(coordinates, view, logical, {}, overlayTerrainRevision_, terrain);
+    overlays_.scene.project(coordinates, view, logical, {}, overlayTerrainRevision_, terrain);
     // DPI-only changes can replace generated UI masks without an overlay batch.
     // Retire the superseded textures through the normal in-flight frame fence.
-    retireUnusedOverlayTextures();
+    retireUnusedOverlayTextures(overlays_);
     geometryActivity_.overlayProjectionMilliseconds += millis(Clock::now() - started);
-    geometryActivity_.overlayRebuiltMeshes = overlays_.rebuiltMeshes();
-    geometryActivity_.overlayRebuiltVertices = overlays_.rebuiltVertices();
     overlayView_ = view;
     overlaySize_ = logical;
     overlayDrawable_ = drawable;
-    ++overlayGeneration_;
+    ++overlays_.generation;
 
     overlayObstacles_.clear();
-    for (const auto box : overlays_.reservations()) {
+    for (const auto box : overlays_.scene.reservations()) {
         overlayObstacles_.push_back({box.west - width * 0.5, height * 0.5 - box.north,
                                      box.east - width * 0.5, height * 0.5 - box.south});
     }
@@ -301,36 +327,43 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
     }
 }
 
-void Renderer::Impl::prepareOverlays(Frame& frame) {
-    limitedOverlays_.assign(overlays_.resourceLimited().begin(), overlays_.resourceLimited().end());
-    const auto draws = overlays_.draws();
+void Renderer::Impl::prepareOverlays(OverlayLayer& layer, OverlayFrame& frame) {
+    // A fully admitted generation can be recorded again from this frame's
+    // buffer. Failed admissions still retry independently for each frame.
+    if (frame.complete && frame.generation == layer.generation) {
+        layer.limited.clear();
+        return;
+    }
+    frame.complete = false;
+    layer.limited.assign(layer.scene.resourceLimited().begin(), layer.scene.resourceLimited().end());
+    const auto draws = layer.scene.draws();
     if (draws.empty()) {
-        if (overlays_.vertexCapacity() == 0) {
-            frame.overlayVertices.reset();
-            frame.overlayMeshRevisions.clear();
-            frame.packedOverlayOffsets.clear();
+        if (layer.scene.vertexCapacity() == 0) {
+            frame.vertices.reset();
+            frame.meshRevisions.clear();
+            frame.packedOffsets.clear();
         }
         return;
     }
-    const auto bytes = static_cast<VkDeviceSize>(overlays_.vertexCapacity()) * sizeof(Vertex);
+    const auto bytes = static_cast<VkDeviceSize>(layer.scene.vertexCapacity()) * sizeof(Vertex);
     const auto allocate = [&](VkDeviceSize capacity, Priority priority = Priority::visibleChart) {
         for (;;) {
             try {
-                createBuffer(frame.overlayVertices, capacity, BufferPurpose::overlay, priority);
-                frame.overlayMeshRevisions.clear();
+                createBuffer(frame.vertices, capacity, BufferPurpose::overlay, priority);
+                frame.meshRevisions.clear();
                 return true;
             } catch (const GpuBudgetExceeded&) {
                 if (priority != Priority::criticalOverlay || !reclaimBasemapGeometry()) return false;
             }
         }
     };
-    if (frame.overlayVertices.capacity < bytes) {
+    if (frame.vertices.capacity < bytes) {
         constexpr VkDeviceSize chunk = 64 * 1024;
         allocate(((bytes - 1) / chunk + 1) * chunk);
     }
-    const auto wasPacked = std::exchange(frame.packedOverlays, frame.overlayVertices.capacity < bytes);
-    if (wasPacked || frame.packedOverlays) frame.overlayMeshRevisions.clear();
-    if (frame.packedOverlays) {
+    const auto wasPacked = std::exchange(frame.packed, frame.vertices.capacity < bytes);
+    if (wasPacked || frame.packed) frame.meshRevisions.clear();
+    if (frame.packed) {
         // Under pressure, use the space available in this frame for essential
         // overlays first. Keep the independent paint order when recording.
         VkDeviceSize criticalBytes{}, visibleBytes{};
@@ -338,25 +371,25 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
             visibleBytes += draw.vertices.size_bytes();
             if (draw.safetyCritical) criticalBytes += draw.vertices.size_bytes();
         }
-        const auto previous = frame.overlayVertices.capacity;
+        const auto previous = frame.vertices.capacity;
         if (previous < visibleBytes && !allocate(visibleBytes)) {
             // The frame fence has completed. Its old allocation is safe to
             // release, and must not block admission for the replacement.
-            frame.overlayVertices.reset();
+            frame.vertices.reset();
             if (!allocate(visibleBytes) &&
                 !(criticalBytes && allocate(std::max(criticalBytes, previous), Priority::criticalOverlay)) &&
                 !(criticalBytes && allocate(criticalBytes, Priority::criticalOverlay)) && previous) {
                 allocate(previous, Priority::criticalOverlay);
             }
         }
-        frame.packedOverlayOffsets.clear();
+        frame.packedOffsets.clear();
         std::uint32_t used{};
         for (const bool critical : {true, false}) {
             for (const auto& draw : draws) {
                 if (draw.safetyCritical != critical) continue;
                 if ((static_cast<VkDeviceSize>(used) + draw.vertexCount) * sizeof(Vertex) >
-                    frame.overlayVertices.capacity) continue;
-                frame.packedOverlayOffsets.emplace(draw.id, used);
+                    frame.vertices.capacity) continue;
+                frame.packedOffsets.emplace(draw.id, used);
                 used += draw.vertexCount;
             }
         }
@@ -368,25 +401,25 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
         const auto& draw = *it;
         const auto start = overlayVertexStart(frame, draw);
         if (!start) {
-            limitedOverlays_.push_back(draw.id);
+            layer.limited.push_back(draw.id);
             continue;
         }
         const auto offset = static_cast<VkDeviceSize>(*start) * sizeof(Vertex);
-        auto& revision = frame.overlayMeshRevisions[*start];
+        auto& revision = frame.meshRevisions[*start];
         if (revision != draw.meshRevision) {
-            std::memcpy(static_cast<std::byte*>(frame.overlayVertices.mapped) + offset,
+            std::memcpy(static_cast<std::byte*>(frame.vertices.mapped) + offset,
                         draw.vertices.data(), draw.vertices.size_bytes());
             written += draw.vertices.size_bytes();
             revision = draw.meshRevision;
         }
-        if (!draw.image || overlayTextures_.contains(draw.image.get())) continue;
+        if (!draw.image || layer.textures.contains(draw.image.get())) continue;
         const auto& image = *draw.image;
         for (unsigned attempt = 0;; ++attempt) {
             try {
                 const auto priority = draw.safetyCritical ? Priority::criticalOverlay : Priority::visibleChart;
                 auto texture = createTexture({image.width, image.height}, image.rgba, &unusedPalette, priority);
                 texture->overlaySource = draw.image;
-                overlayTextures_.emplace(draw.image.get(), std::move(texture));
+                layer.textures.emplace(draw.image.get(), std::move(texture));
                 break;
             } catch (const GpuBudgetExceeded&) {
                 // A DPI replacement may fit by itself but not alongside the
@@ -399,7 +432,7 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
                 }
                 if (attempt == 1 && waitForRetiredTextures()) continue;
                 if (draw.safetyCritical && reclaimBasemapGeometry()) continue;
-                limitedOverlays_.push_back(draw.id);
+                layer.limited.push_back(draw.id);
                 break;
             }
         }
@@ -408,31 +441,33 @@ void Renderer::Impl::prepareOverlays(Frame& frame) {
         ++geometryActivity_.overlayUploads;
         geometryActivity_.overlayVertexUploadBytes += written;
     }
-    frame.overlayGeneration = overlayGeneration_;
+    frame.generation = layer.generation;
+    frame.complete = layer.limited.empty();
 }
 
-void Renderer::Impl::uploadOverlayImages(const Frame& frame) {
-    if (frame.overlayGeneration != overlayGeneration_) return;
-    for (const auto& draw : overlays_.draws()) {
+void Renderer::Impl::uploadOverlayImages(VkCommandBuffer commands, const OverlayLayer& layer,
+                                         const OverlayFrame& frame) {
+    if (frame.generation != layer.generation) return;
+    for (const auto& draw : layer.scene.draws()) {
         if (!draw.image || !overlayVertexStart(frame, draw)) continue;
-        const auto found = overlayTextures_.find(draw.image.get());
-        if (found == overlayTextures_.end()) continue;
+        const auto found = layer.textures.find(draw.image.get());
+        if (found == layer.textures.end()) continue;
         auto& texture = *found->second;
         if (texture.uploadSerial == 0) {
-            uploadTexture(frame.commands, texture);
+            uploadTexture(commands, texture);
             geometryActivity_.overlayImageUploadBytes += draw.image->rgba.size();
         }
         texture.lastUse = serial_;
     }
 }
 
-std::size_t Renderer::Impl::recordOverlays(const Frame& frame, int width, int height) const {
-    const auto objects = overlays_.draws();
-    if (objects.empty() || !frame.overlayVertices.buffer || frame.overlayGeneration != overlayGeneration_) return 0;
-    const auto commands = frame.commands;
+std::size_t Renderer::Impl::recordOverlays(VkCommandBuffer commands, const OverlayLayer& layer,
+                                           const OverlayFrame& frame, int width, int height) const {
+    const auto objects = layer.scene.draws();
+    if (objects.empty() || !frame.vertices.buffer || frame.generation != layer.generation) return 0;
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_[VertexFormat::general]);
     constexpr VkDeviceSize offset{};
-    vkCmdBindVertexBuffers(commands, 0, 1, &frame.overlayVertices.buffer, &offset);
+    vkCmdBindVertexBuffers(commands, 0, 1, &frame.vertices.buffer, &offset);
     // Geometry is projected to SDL pixels by ChartCoordinates. The flag
     // tells the shader that these colors are literal rather than ENC tokens.
     constexpr unsigned literalColors = 2;
@@ -447,8 +482,8 @@ std::size_t Renderer::Impl::recordOverlays(const Frame& frame, int width, int he
         if (!start) continue;
         const auto* texture = symbolTexture_.get();
         if (object.image) {
-            const auto found = overlayTextures_.find(object.image.get());
-            if (found == overlayTextures_.end()) continue;
+            const auto found = layer.textures.find(object.image.get());
+            if (found == layer.textures.end()) continue;
             texture = found->second.get();
         }
         if (texture != bound) {

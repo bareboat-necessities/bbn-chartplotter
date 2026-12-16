@@ -257,7 +257,7 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | `Home` | Return to the starting view, including its orientation |
 | `Ctrl+B` | Hide or show the chart piano without changing the selected charts |
 | `Shift+L` | Open the Layers panel |
-| `F9` | Report visibility decisions and inspect hidden annotations near the pointer |
+| `F9` | Report chart visibility and UI layer status, including while a panel is open |
 | `F11` | Toggle fullscreen |
 | `Esc` | Dismiss the Layers panel or exit the viewer |
 
@@ -287,6 +287,12 @@ The bottom bar shows charts covering the **center of the view**, including sheet
 If a selected chart temporarily fails to load, its key reads **Unavailable**. The viewer keeps your choice and shows available coverage until the chart returns. You can select another chart or tap **Reset** at any time.
 
 The bar starts enabled in the interactive viewer. It follows provider switches and offline availability. The NOAA online image is a composite controlled in **Layers** and covers the piano's individual charts while displayed. Snapshots and batch renders omit the controls.
+
+### Viewer UI layer
+
+The piano, Layers panel, center cursor, object details and attribution share one screen layer above the map. Panning and zooming keep the last piano row visible while the viewer checks coverage. Keys for the previous center cannot select a chart. When the lookup finishes, the viewer updates the row or removes it if there are no charts. Coverage previews and selected object highlights follow the chart.
+
+Press **F9** to inspect the layer in the terminal. The UI generation changes when the viewer lays out controls, resizes the window or changes display density. Camera motion alone should leave it unchanged. The report includes the number of UI elements, resource limits, rejected updates, panel states and whether the piano is waiting for current coverage.
 
 ### Center-crosshair touch controls
 

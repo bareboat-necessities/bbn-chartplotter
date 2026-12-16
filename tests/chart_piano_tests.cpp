@@ -57,11 +57,11 @@ void controls() {
     const auto render = [&] {
         auto batch = piano.draw();
         expect(batch.has_value(), "Piano did not redraw");
-        expect(scene.apply(*batch).rejected.empty(), "Invalid overlay");
+        expect(scene.apply(batch->ui).rejected.empty(), "Invalid overlay");
         scene.project(ChartCoordinates({}, size, {1200,720}), {}, size, {}, 0);
         scene.present();
         piano.presented(scene.resourceLimited());
-        return std::move(*batch);
+        return std::move(batch->ui);
     };
     auto batch = render();
     expect(!piano.draw(), "Stationary keys should reuse their overlays");
@@ -155,6 +155,56 @@ void controls() {
     expect(render().upsert.empty(), "A suppressed piano remained on screen");
 }
 
+void movingView() {
+    const Point size{800, 480};
+    const Point moved{700, 200};
+    ChartPiano piano;
+    Chart cell;
+    cell.name = "US5PORT1";
+    ActivePlan plan;
+    plan.charts.push_back({&cell});
+    std::vector<ChartStackEntry> keys{{cell.id(), 10000, 5, {-1, -1, 1, 1}}};
+    piano.setStack(keys, plan);
+    piano.layout(size, 0, ChartPalette::day, true);
+    const auto first = piano.draw();
+    const auto key = position(first->ui, cell.id());
+    piano.presented({});
+
+    // The previous row stays painted when the camera outruns the loader.
+    expect(!piano.current(moved) && piano.handle(finger(SDL_FINGERDOWN, key, size, 10), moved).consumed,
+           "An outdated piano press reached the chart");
+    piano.layout(size, 0, ChartPalette::day, true);
+    expect(!piano.draw() && piano.height() == 56, "A pan removed the last complete row");
+    keys.front().bounds.west = -.7;
+    ActivePlan loading;
+    loading.pending.push_back(cell.id());
+    piano.setStack(keys, loading, moved);
+    piano.handle(finger(SDL_FINGERUP, key, size, 100), moved);
+    expect(piano.current(moved) && !piano.draw() && piano.quilt()->reference.empty(),
+           "New coverage changed button artwork or accepted an outdated press");
+
+    piano.setStack(keys, plan, moved);
+    expect(!piano.draw(), "Page replacement flashed the active chart indicator");
+    piano.handle(finger(SDL_FINGERDOWN, key, size, 200), moved);
+    const auto press = piano.draw();
+    expect(press && press->coverage.upsert.size() == 1 &&
+           std::get<OverlayPolygon>(press->coverage.upsert.front().geometry).rings.front().front().longitude == -.7,
+           "Coverage preview did not use the latest clipped footprint");
+    for (const auto& item : press->ui.upsert) {
+        expect(std::holds_alternative<OverlayAnnotation>(item.geometry) ||
+               std::holds_alternative<OverlayScreenPath>(item.geometry), "World geometry leaked into UI");
+    }
+    piano.presented({});
+    piano.cancel();
+    const auto cancel = piano.draw();
+    expect(cancel && cancel->coverage.remove.size() == 1, "Piano left a stale coverage highlight");
+    piano.setStack({}, {}, moved);
+    piano.layout(size, 0, ChartPalette::day, true);
+    const auto empty = piano.draw();
+    expect(empty && empty->ui.upsert.empty() && !empty->ui.remove.empty() && !piano.height(),
+           "A confirmed empty stack left stale keys visible");
+}
+
 void gestures() {
     const Point size{320, 240};
     ChartPiano piano;
@@ -162,7 +212,7 @@ void gestures() {
     for (int i = 0; i < 12; ++i) many.push_back({"cell" + std::to_string(i), unsigned(1000 + i), 5, {-1,-1,1,1}});
     piano.setStack(many, {});
     piano.layout(size, 0, ChartPalette::day, true);
-    const auto p = position(*piano.draw(), "cell0");
+    const auto p = position(piano.draw()->ui, "cell0");
     const auto send = [&](Uint32 type, Point pos, int id = 1) {
         return piano.handle(finger(type, pos, size, 5, id));
     };
@@ -174,7 +224,7 @@ void gestures() {
     send(SDL_FINGERMOTION, {p.x - 65, p.y});
     send(SDL_FINGERUP, {p.x - 65, p.y});
     auto batch = piano.draw();
-    expect(label(*batch, "cell1") && !label(*batch, "cell0") && piano.quilt()->reference.empty(),
+    expect(label(batch->ui, "cell1") && !label(batch->ui, "cell0") && piano.quilt()->reference.empty(),
            "Swipe activated a key instead of advancing the page");
     piano.presented({});
     send(SDL_FINGERDOWN, p);
@@ -195,7 +245,7 @@ void gestures() {
     expect(piano.quilt()->reference.empty(), "A drag out and back activated a key");
     piano.layout({160,160}, 0, ChartPalette::day, true);
     batch = piano.draw();
-    for (const auto& item : batch->upsert) {
+    for (const auto& item : batch->ui.upsert) {
         if (auto* path = std::get_if<OverlayScreenPath>(&item.geometry)) {
             for (const auto point : path->points) {
                 expect(point.x >= 0 && point.x <= 160 && point.y >= 0 && point.y <= 160,
@@ -210,6 +260,7 @@ void gestures() {
 int main() {
     try {
         controls();
+        movingView();
         gestures();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

@@ -525,8 +525,8 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
     for (const auto id : previous) {
         if (id >= firstId + overlays_.size()) batch.remove.push_back(id);
     }
-    if (!renderer.applyOverlayBatch(std::move(batch)).rejected.empty()) {
-        renderer.applyOverlayBatch({{}, std::move(overlays_)});
+    if (!renderer.applyUiBatch(std::move(batch)).rejected.empty()) {
+        renderer.applyUiBatch({{}, std::move(overlays_)});
         overlays_.clear();
         if (open()) {
             close();
@@ -537,7 +537,7 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
 
 void LayerMenu::presented(Renderer& renderer) {
     if (overlays_.empty()) return;
-    const auto unavailable = renderer.unavailableOverlays();
+    const auto unavailable = renderer.unavailableUi();
     ready_ = std::ranges::none_of(overlays_, [&](OverlayId id) {
         return std::ranges::find(unavailable, id) != unavailable.end();
     });

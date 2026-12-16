@@ -227,7 +227,7 @@ struct ViewerState {
     void updateAttribution(bool visible, Point logical, bool community) {
         if (!visible) {
             if (attributionLayout) {
-                renderer.applyOverlayBatch({{}, {attributionId}});
+                renderer.applyUiBatch({{}, {attributionId}});
                 attributionLayout.reset();
                 dirty = true;
             }
@@ -239,7 +239,7 @@ struct ViewerState {
         if (attributionLayout == layout) return;
         const auto ink = community && status.palette == chart::ChartPalette::day
             ? chart::color(28, 45, 56) : chart::color(246, 249, 252);
-        auto result = renderer.applyOverlayBatch({{{attributionId,
+        auto result = renderer.applyUiBatch({{{attributionId,
             chart::OverlayAnnotation{position, community && logical.x >= 520 ?
                                      "© OpenStreetMap contributors · ODbL · OpenSeaMap · Depths unknown" :
                                      community ? "© OpenStreetMap · ODbL · Depths unknown" :
@@ -354,9 +354,18 @@ struct ViewerState {
     }
 
     void handle(const SDL_Event& event) {
+        // Keep diagnostics reachable while a modal panel owns key input.
+        const auto size = windowSize(window.get());
+        if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_F9 && !event.key.repeat) {
+            int x{}, y{};
+            SDL_GetMouseState(&x, &y);
+            renderer.inspectVisibility({x - size.x * 0.5, size.y * 0.5 - y});
+            inspectingVisibility = true;
+            dirty = true;
+            return;
+        }
         const auto menuWasOpen = layerMenu.open();
         if (!menuWasOpen && handleSafetyInput(event)) return;
-        const auto size = windowSize(window.get());
         layerMenu.setViewport(size);
         if (layerMenu.handle(event)) {
             interaction.cancelGesture();
@@ -440,7 +449,8 @@ struct ViewerState {
         // even if its next finger lands on a piano key.
         const bool joinMap = interaction.navigating() && (event.type == SDL_FINGERDOWN ||
             event.type == SDL_MOUSEBUTTONDOWN);
-        const auto input = joinMap ? ChartPiano::Input{} : piano.handle(event);
+        const auto input = joinMap ? ChartPiano::Input{} :
+            piano.handle(event, interaction.view().center);
         if (input.consumed) {
             interaction.cancelGesture();
             if (previousQuilt != piano.quilt()) {
@@ -456,14 +466,6 @@ struct ViewerState {
         crosshair.setViewport(size);
         if (crosshair.handle(event, renderer, inspector)) {
             interaction.cancelGesture();
-            dirty = true;
-            return;
-        }
-        if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_F9 && !event.key.repeat) {
-            int x{}, y{};
-            SDL_GetMouseState(&x, &y);
-            renderer.inspectVisibility({x - size.x * 0.5, size.y * 0.5 - y});
-            inspectingVisibility = true;
             dirty = true;
             return;
         }
@@ -575,7 +577,9 @@ struct ViewerState {
         }
         const bool refreshPlan = !centerOnly || previous != piano.quilt();
         if (refreshPlan) activeChartsChanged |= activation.update(status.providers.charts, *piano.quilt());
-        piano.setStack(std::move(stack), activation.plan());
+        // A superseded loader result may supply useful geometry, but must
+        // never replace or clear the last displayed row of keys.
+        if (!stackCenter || stackCenter == center) piano.setStack(std::move(stack), activation.plan(), center);
         if (!refreshPlan) return;
         // The renderer ignores an unchanged list, and a list it lost to
         // removeChart is restored here even if the plan looks the same.
@@ -879,11 +883,15 @@ struct ViewerState {
         if (!dirty) return false;
         piano.layout(camera.logical, crosshair.enabled() ? 96 : 0, status.palette,
             !startup.batchMode && !camera.worldOverview && !status.official && status.display.showsNautical() &&
-            !layerMenu.open() && !crosshair.detailsOpen() && (!stackCenter || *stackCenter == camera.view.center));
+            !layerMenu.open() && !crosshair.detailsOpen());
         if (auto batch = piano.draw()) {
-            if (!renderer.applyOverlayBatch(std::move(*batch)).rejected.empty()) {
+            renderer.applyOverlayBatch(std::move(batch->coverage));
+            if (!renderer.applyUiBatch(std::move(batch->ui)).rejected.empty()) {
                 piano.layout(camera.logical, 0, status.palette, false);
-                if (auto remove = piano.draw()) renderer.applyOverlayBatch(std::move(*remove));
+                if (auto remove = piano.draw()) {
+                    renderer.applyOverlayBatch(std::move(remove->coverage));
+                    renderer.applyUiBatch(std::move(remove->ui));
+                }
             }
         }
         const bool community = status.display.showsNautical() && std::ranges::any_of(activation.plan().charts,
@@ -939,6 +947,12 @@ struct ViewerState {
                   << " GPU raster pages, " << report.retainedRasterDraws << " retained raster draws, "
                   << report.resourceLimitedRelief
                   << " GPU terrain tiles, " << report.resourceLimitedOverlays << " GPU overlays\n";
+        std::clog << "UI layer | generation " << report.uiGeneration << " | elements " << report.uiElements
+                  << " | limited " << report.resourceLimitedUi << " | rejected " << report.rejectedUiUpdates
+                  << " | piano " << (!piano.enabled() ? "off" : !piano.height() ? "hidden" :
+                      piano.current(interaction.view().center) ? "current" : "updating")
+                  << " | layers panel " << (layerMenu.open() ? "open" : "closed")
+                  << " | object details " << (crosshair.detailsOpen() ? "open" : "closed") << '\n';
         for (const auto& cell : plan.resourceLimited) {
             const auto reason = coverageLimits.find(cell);
             std::clog << "  " << cell << ' '
@@ -1049,7 +1063,7 @@ struct ViewerState {
                                                                           renderer.supersededBasemapPages());
             const bool cursorChanged = crosshair.presented(renderer, inspector);
             layerMenu.presented(renderer);
-            piano.presented(renderer.unavailableOverlays());
+            piano.presented(renderer.unavailableUi());
             const auto report = renderer.visibilityReport();
             status.normalizedRegionalResident = terrain && camera.detailedReliefActive && terrain->confirmPresentation(
                 [&](chart::TerrainTileId id, const chart::HeightTile* source) {

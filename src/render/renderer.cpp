@@ -44,7 +44,8 @@ Renderer::Impl::~Impl() {
         pendingRaster_.reset();
         activeRaster_.reset();
         chartRasterTextures_.clear();
-        overlayTextures_.clear();
+        overlays_.textures.clear();
+        ui_.textures.clear();
         retiredTextures_.clear();
         terrain_.clear();
         terrainDescriptors_.reset();
@@ -56,7 +57,8 @@ Renderer::Impl::~Impl() {
         snapshotBuffer_.reset();
         for (auto& frame : frames_) {
             frame.staging.reset();
-            frame.overlayVertices.reset();
+            frame.overlays.vertices.reset();
+            frame.ui.vertices.reset();
             vkDestroyFence(device_, frame.ready, nullptr);
             vkDestroySemaphore(device_, frame.imageAvailable, nullptr);
         }
@@ -259,6 +261,12 @@ OverlayBatchResult Renderer::applyOverlayBatch(OverlayBatch batch) {
     return impl_->applyOverlayBatch(std::move(batch));
 }
 
+OverlayBatchResult Renderer::applyUiBatch(OverlayBatch batch) {
+    return impl_->applyUiBatch(std::move(batch));
+}
+
+std::span<const OverlayId> Renderer::unavailableUi() const { return impl_->unavailableUi(); }
+
 std::vector<OverlayHit> Renderer::pickOverlays(Point logicalPixels, double tolerance) const {
     return impl_->pickOverlays(logicalPixels, tolerance);
 }
@@ -290,7 +298,8 @@ RenderResourceCounts Renderer::Impl::resourceCounts() const {
         count(*texture);
     }
     for (const auto& [key, texture] : chartRasterTextures_) count(texture);
-    for (const auto& [key, texture] : overlayTextures_) count(texture);
+    for (const auto& [key, texture] : overlays_.textures) count(texture);
+    for (const auto& [key, texture] : ui_.textures) count(texture);
     for (const auto& texture : retiredTextures_) count(texture);
     for (const auto& [key, geometry] : terrain_) {
         count(geometry.texture);

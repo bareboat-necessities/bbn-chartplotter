@@ -366,6 +366,7 @@ struct PresentedView {
     std::vector<VisibleTile> tiles;
     std::size_t reliefAreaCount{};
     std::vector<OverlayId> limitedOverlays;
+    std::vector<OverlayId> limitedUi;
 };
 
 struct ScreenAnnotation {
@@ -405,17 +406,33 @@ struct Upload {
     VkBufferCopy copy{};
 };
 
+// Each layer owns its ID space, meshes, textures and admission results.
+// Only the frame fence and render pass are shared between layers.
+struct OverlayLayer {
+    explicit OverlayLayer(const std::shared_ptr<ResourceManager>& resources) : scene(resources) {}
+    OverlayScene scene;
+    std::unordered_map<const OverlayImage*, std::unique_ptr<Texture>> textures;
+    std::vector<OverlayId> limited;
+    std::uint64_t generation{};
+};
+
+struct OverlayFrame {
+    Buffer vertices;
+    std::unordered_map<std::uint32_t, std::uint64_t> meshRevisions;
+    std::unordered_map<OverlayId, std::uint32_t> packedOffsets;
+    bool packed{};
+    bool complete{};
+    std::uint64_t generation{};
+};
+
 struct Frame {
     VkCommandBuffer commands{};
     VkSemaphore imageAvailable{};
     VkFence ready{};
     Buffer staging;
-    Buffer overlayVertices;
     // Each mapped buffer is written only after its frame fence has completed.
-    std::unordered_map<std::uint32_t, std::uint64_t> overlayMeshRevisions;
-    std::unordered_map<OverlayId, std::uint32_t> packedOverlayOffsets;
-    bool packedOverlays{};
-    std::uint64_t overlayGeneration{};
+    OverlayFrame overlays;
+    OverlayFrame ui;
     std::uint64_t serial{};
     std::vector<TerrainTileId> profiledTerrainUploads;
     terrain_trace::TimePoint terrainSubmitted{};
@@ -638,7 +655,8 @@ using namespace render_detail;
 
 class Renderer::Impl {
 public:
-    Impl(SDL_Window* window, RendererOptions options) : window_(window), options_(options), overlays_(options.resources) {}
+    Impl(SDL_Window* window, RendererOptions options)
+        : window_(window), options_(options), overlays_(options.resources), ui_(options.resources) {}
     ~Impl();
 
     void initialize();
@@ -662,8 +680,10 @@ public:
     void setRaster(const Raster& raster);
     void clearRaster();
     OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
+    OverlayBatchResult applyUiBatch(OverlayBatch batch);
+    [[nodiscard]] std::span<const OverlayId> unavailableUi() const { return presentedView_.limitedUi; }
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point point, double tolerance) const {
-        auto hits = overlays_.pickPresented(point, tolerance);
+        auto hits = overlays_.scene.pickPresented(point, tolerance);
         const auto& limited = presentedView_.limitedOverlays;
         if (!limited.empty()) {
             std::erase_if(hits, [&](const OverlayHit& hit) {
@@ -758,9 +778,10 @@ private:
     void prepareBasemap(Frame& frame, View view, int width, int height);
     void projectOverlays(View view, int width, int height, Point drawable);
     bool updateOverlayTerrain(View view);
-    void retireUnusedOverlayTextures();
-    void prepareOverlays(Frame& frame);
-    void uploadOverlayImages(const Frame& frame);
+    void retireUnusedOverlayTextures(OverlayLayer& layer);
+    void projectUi(Point logical, Point drawable);
+    void prepareOverlays(OverlayLayer& layer, OverlayFrame& frame);
+    void uploadOverlayImages(VkCommandBuffer commands, const OverlayLayer& layer, const OverlayFrame& frame);
     ResidentTile uploadTile(const Tile& tile, Frame& frame, bool basemap = false);
     Page* recyclePage(VkDeviceSize size, bool atLimit, bool basemap);
     bool reclaimBasemapGeometry();
@@ -804,7 +825,8 @@ private:
                              bool protectDepth = false) const;
     std::size_t recordBackground(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                                   std::span<const VisibleTile> coastline, bool reliefFill) const;
-    std::size_t recordOverlays(const Frame& frame, int width, int height) const;
+    std::size_t recordOverlays(VkCommandBuffer commands, const OverlayLayer& layer, const OverlayFrame& frame,
+                               int width, int height) const;
     std::size_t recordChart(const Frame& frame, std::uint32_t image, View view,
                             int width, int height);
     void readGpuTime(std::size_t frame);
@@ -939,16 +961,16 @@ private:
     std::unordered_set<std::uint64_t> recentlyVisible_, visibleHistory_;
     std::vector<Bounds> chartLayoutObstacles_;
     std::vector<Bounds> overlayObstacles_;
-    OverlayScene overlays_;
+    OverlayLayer overlays_;
+    OverlayLayer ui_;
+    Point uiSize_, uiDrawable_;
+    bool uiDirty_{};
     std::vector<OverlayTerrainPatch> overlayTerrain_;
     std::optional<View> overlayView_;
     Point overlaySize_;
     Point overlayDrawable_;
     std::uint64_t overlayTerrainRevision_{};
-    std::uint64_t overlayGeneration_{};
     GeometryActivity geometryActivity_;
-    std::vector<OverlayId> limitedOverlays_;
-    std::unordered_map<const OverlayImage*, std::unique_ptr<Texture>> overlayTextures_;
     VisibilityReport visibilityReport_;
     std::optional<Point> visibilityProbe_;
     std::vector<VisibilityFinding> visibilityFindings_;

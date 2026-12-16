@@ -55,7 +55,9 @@ bool ChartPiano::releaseReference() {
     return true;
 }
 
-void ChartPiano::setStack(std::vector<ChartStackEntry> stack, const ActivePlan& plan) {
+void ChartPiano::setStack(std::vector<ChartStackEntry> stack, const ActivePlan& plan, Point center) {
+    if (!current(center)) cancel();
+    center_ = center;
     // Fine to coarse like the OpenCPN chart bar. Keep equal-scale cells
     // individually accessible and independent of download order.
     std::ranges::sort(stack, {}, [](const ChartStackEntry& key) {
@@ -66,6 +68,20 @@ void ChartPiano::setStack(std::vector<ChartStackEntry> stack, const ActivePlan& 
         const auto& id = item.chart->id();
         if (item.chart->rasterPage && !top.empty() && !rasterIdentity(top)) continue;
         if (std::ranges::find(stack, id, &ChartStackEntry::id) != stack.end()) top = id;
+    }
+    // A page replacement can briefly have no active chart. Keep the current
+    // indication only while that same chart is still being loaded.
+    if (top.empty() && !top_.empty() && std::ranges::find(plan.pending, top_) != plan.pending.end() &&
+        std::ranges::find(stack, top_, &ChartStackEntry::id) != stack.end()) top = top_;
+    // Clipped coverage changes on every pan. Retain fresh preview geometry
+    // without invalidating unchanged buttons, text or touch targets.
+    const bool sameKeys = std::ranges::equal(keys_, stack, [](const auto& a, const auto& b) {
+        return a.id == b.id && a.scale == b.scale && a.band == b.band &&
+               a.name == b.name && a.available == b.available;
+    });
+    if (sameKeys && top == top_ && hover_.empty() && menu_.empty()) {
+        keys_ = std::move(stack);
+        return;
     }
     if (keys_ == stack && top == top_) return;
     keys_ = std::move(stack);
@@ -151,7 +167,7 @@ ChartPiano::Input ChartPiano::activate(const Target& target, bool details) {
     return {true};
 }
 
-ChartPiano::Input ChartPiano::handle(const SDL_Event& event) {
+ChartPiano::Input ChartPiano::handle(const SDL_Event& event, Point center) {
     if (event.type == SDL_KEYDOWN) {
         const auto mod = event.key.keysym.mod;
         if (event.key.keysym.sym == SDLK_b && (mod & KMOD_CTRL) && !(mod & (KMOD_ALT | KMOD_GUI | KMOD_SHIFT))) {
@@ -207,10 +223,15 @@ ChartPiano::Input ChartPiano::handle(const SDL_Event& event) {
         SDL_GetMouseState(&x, &y);
 #endif
         if (hit({double(x), double(y)}).action == Action::none && menu_.empty()) return {};
-        if (event.wheel.y) page((event.wheel.y < 0) != (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED));
+        if (current(center) && event.wheel.y) page((event.wheel.y < 0) != (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED));
         return {true};
     } else return {};
 
+    if (!current(center)) {
+        const bool captured = press_.has_value();
+        cancel();
+        return {captured || (down && strip_.contains({p.x, p.y, p.x, p.y}))};
+    }
     const auto target = hit(p);
     if (press_) {
         if (down) {
@@ -253,16 +274,36 @@ ChartPiano::Input ChartPiano::handle(const SDL_Event& event) {
     return {true};
 }
 
-std::optional<OverlayBatch> ChartPiano::draw() {
+std::optional<ChartPiano::Drawing> ChartPiano::draw() {
     if (!std::exchange(redraw_, false)) return {};
     ready_ = false;
     buttons_.clear();
-    OverlayBatch batch;
+    Drawing drawing;
+    auto& batch = drawing.ui;
+    // The footprint follows the map, independent of button admission and
+    // layout. Its stable ID lives in the geographic overlay namespace.
+    const auto* previewKey = visible_ ? find(menu_.empty() ? hover_ : menu_) : nullptr;
+    if (previewKey) {
+        const bool night = palette_ == ChartPalette::night;
+        const OverlayStyle style{night ? color(184, 89, 64) : color(255, 204, 86),
+                                 color(255, 178, 52, night ? 12 : 32), 2};
+        const auto add = [&](OverlayGeometry geometry) {
+            drawing.coverage.upsert.push_back({firstOverlay, std::move(geometry), style,
+                                               {.pickable = false, .zOrder = 88}});
+        };
+        const auto& b = previewKey->bounds;
+        if (!previewKey->polygon.empty()) add(OverlayHighlight{previewKey->polygon});
+        else if (b.valid() && b.east - b.west < 180 && b.east > b.west && b.north > b.south) {
+            add(OverlayPolygon{{{{b.west, b.south}, {b.east, b.south}, {b.east, b.north}, {b.west, b.north}}}});
+        }
+    }
+    if (previewVisible_ && drawing.coverage.upsert.empty()) drawing.coverage.remove.push_back(firstOverlay);
+    previewVisible_ = !drawing.coverage.upsert.empty();
     auto previous = std::move(overlays_);
     overlays_.clear();
     if (!visible_) {
         batch.remove = std::move(previous);
-        return batch;
+        return drawing;
     }
 
     const bool day = palette_ == ChartPalette::day;
@@ -338,14 +379,7 @@ std::optional<OverlayBatch> ChartPiano::draw() {
     }
     if (arrow) control({x + 2, y, x + arrow - 2, y + 48}, {Action::next}, "▶", first_ + count < keys_.size());
 
-    if (const auto* key = find(preview)) {
-        const auto& b = key->bounds;
-        const OverlayStyle coverage{rim, color(255, 178, 52, night ? 12 : 32), 2};
-        if (!key->polygon.empty()) add(OverlayHighlight{key->polygon}, coverage, 88);
-        else if (b.valid() && b.east - b.west < 180 && b.east > b.west && b.north > b.south) {
-            add(OverlayPolygon{{{{b.west, b.south}, {b.east, b.south}, {b.east, b.north}, {b.west, b.north}}}},
-                coverage, 88);
-        }
+    if (const auto* key = previewKey) {
         const double width = std::min(400., size_.x - 8);
         const double start = std::clamp(anchor - width * .5, 4., size_.x - width - 4);
         const double top = y - (menu_.empty() ? 60 : 96);
@@ -370,7 +404,7 @@ std::optional<OverlayBatch> ChartPiano::draw() {
         }
     }
     for (auto id : previous) if (id >= firstOverlay + overlays_.size()) batch.remove.push_back(id);
-    return batch;
+    return drawing;
 }
 
 void ChartPiano::presented(std::span<const OverlayId> unavailable) {

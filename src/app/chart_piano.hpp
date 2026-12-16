@@ -25,12 +25,19 @@ public:
     [[nodiscard]] double height() const { return visible_ ? 56 : 0; }
     // A manual zoom or departure from this cell resumes automatic selection.
     bool releaseReference();
-    void setStack(std::vector<ChartStackEntry> stack, const ActivePlan& plan);
+    void setStack(std::vector<ChartStackEntry> stack, const ActivePlan& plan, Point center = {});
+    [[nodiscard]] bool current(Point center) const { return center == center_; }
     void layout(Point size, double bottomInset, ChartPalette palette, bool allow);
     void cancel();
-    Input handle(const SDL_Event& event);
+    // Keep the last keys painted during a lookup, but never select a chart
+    // from the previous camera center.
+    Input handle(const SDL_Event& event, Point center = {});
 
-    std::optional<OverlayBatch> draw();
+    struct Drawing {
+        OverlayBatch ui;
+        OverlayBatch coverage;
+    };
+    std::optional<Drawing> draw();
     void presented(std::span<const OverlayId> unavailable);
 
 private:
@@ -64,12 +71,13 @@ private:
     std::optional<Press> press_;
     std::vector<Button> buttons_;
     std::vector<OverlayId> overlays_;
+    Point center_{}; // Camera that supplied the displayed keys.
     Point size_{};
     Bounds strip_{};
     double bottom_{};
     std::size_t first_{}, capacity_{1};
     ChartPalette palette_{ChartPalette::day};
-    bool enabled_{true}, visible_{}, redraw_{}, ready_{};
+    bool enabled_{true}, visible_{}, redraw_{}, ready_{}, previewVisible_{};
 };
 
 } // namespace chart
