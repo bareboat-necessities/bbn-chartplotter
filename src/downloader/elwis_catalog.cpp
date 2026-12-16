@@ -121,14 +121,14 @@ struct Entry {
     bool open{};
 };
 
-std::string_view producerName(std::uint16_t agency) {
+ChartProducer producerFor(std::uint16_t agency) {
     // IHO S-62 producer codes verified against the base-cell DSID_AGEN.
     switch (agency) {
-        case 180: return "Bundesamt für Seeschifffahrt und Hydrographie";
-        case 40865: return "Hamburg Port Authority";
-        case 7984: return elwisProducer;
+        case 180: return ChartProducer::bsh;
+        case 40865: return ChartProducer::hamburg;
+        case 7984: return ChartProducer::elwis;
     }
-    return "Unknown chart producer";
+    return ChartProducer::unknown;
 }
 
 ElwisPackage finishEntry(const Entry& entry) {
@@ -220,7 +220,7 @@ std::vector<ProviderCell> readElwisCatalogue(const std::filesystem::path& path, 
             cell.provider = ChartProvider::elwis;
             cell.cell = seed.cell;
             cell.title = package.title;
-            cell.producer = producerName(seed.producerCode);
+            cell.producer = producerFor(seed.producerCode);
             cell.packageId = package.id;
             cell.packageVersion = package.version;
             cell.packageUrl = package.url;

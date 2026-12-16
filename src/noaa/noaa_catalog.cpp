@@ -431,8 +431,8 @@ std::vector<InventoryRevision> inventoryRecords(const std::vector<Record>& recor
         auto& cell = revision.cell;
         if (inserted) {
             revision.identity = record.cell;
-            revision.producer = "NOAA";
-            revision.standard = "S-57";
+            revision.producer = ChartProducer::noaa;
+            revision.standard = InventoryStandard::s57;
             revision.issueDate = record.issueDate;
             revision.statusDetail = record.status;
             revision.providerFingerprint = fingerprint;

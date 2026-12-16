@@ -9,7 +9,7 @@
 namespace chart {
 
 inline constexpr auto brazilRasterCatalogueUrl = "https://www.marinha.mil.br/chm/dados-do-segnav/cartas-raster";
-inline constexpr auto brazilRasterProducer = "Diretoria de Hidrografia e Navegação (DHN) / Centro de Hidrografia da Marinha (CHM)";
+inline constexpr auto brazilRasterProducer = spelling(ChartProducer::brazil);
 inline constexpr std::uint64_t brazilRasterCatalogueBytes = 2ULL << 20;
 
 [[nodiscard]] bool brazilRasterCoverageIntersects(Bounds view);

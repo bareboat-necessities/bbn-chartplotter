@@ -129,7 +129,7 @@ ProviderCell makeCell(const Fields& fields) {
     ProviderCell cell;
     cell.cell = value(name);
     if (!validCell(cell.cell)) invalid("invalid cell identifier");
-    cell.producer = "U.S. Army Corps of Engineers";
+    cell.producer = ChartProducer::armyCorps;
     cell.title = value(river);
     const auto start = value(from);
     const auto end = value(to);

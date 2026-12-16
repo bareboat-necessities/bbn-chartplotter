@@ -758,11 +758,11 @@ RasterInstallResult installRasterGeneration(const ProviderCell& cell, const fs::
     revision.identity = identity;
     revision.cell = cell.inventoryCell(cache);
     revision.cell.fingerprint = fingerprint;
-    revision.producer = cell.producer.empty() ? std::string(chartProvider(cell.provider).producer) : cell.producer;
+    revision.producer = cell.producer.empty() ? chartProvider(cell.provider).producer : cell.producer.text();
     revision.issueDate = cell.issueDate;
     revision.providerFingerprint = cell.packageVersion;
-    revision.standard = "BSB/KAP";
-    revision.horizontalCrs = "EPSG:4326";
+    revision.standard = InventoryStandard::bsbKap;
+    revision.horizontalCrs = HorizontalCrs::epsg4326;
     revision.sourceBytes = sourceBytes;
     revision.quality = CoverageQuality::cellPolygon;
     revision.status = InventoryStatus::prepared;
@@ -917,7 +917,7 @@ void validateRasterPackage(const fs::path& package, std::stop_token stop, const 
 std::optional<Chart> loadPublishedRaster(const InventoryRevision& revision, const fs::path& cache,
     const ChartMeshRequest& request, bool warmOnly, std::uint64_t portrayalRevision,
     const ResourceManager* resources, std::stop_token stop, RasterTileCache* tileCache) {
-    if (revision.standard != "BSB/KAP") throw std::invalid_argument("Expected a BSB/KAP generation");
+    if (revision.standard != InventoryStandard::bsbKap) throw std::invalid_argument("Expected a BSB/KAP generation");
     auto generation = std::make_shared<DatasetGeneration>(cache,
         DatasetVersionRef{revision.cell.source.string(), revision.cell.member, revision.cell.fingerprint}, fs::path{}, stop);
     if (revision.generationManifest != (generation->bundle() / manifestName).lexically_relative(cache)) {
@@ -947,7 +947,7 @@ std::optional<Chart> loadRasterGeneration(const ProviderCell& cell, const fs::pa
 }
 
 bool isImportedBrazilRaster(const InventoryRevision& revision) {
-    return revision.cell.provider == ChartProvider::brasil && revision.standard == "BSB/KAP" &&
+    return revision.cell.provider == ChartProvider::brasil && revision.standard == InventoryStandard::bsbKap &&
         revision.providerFingerprint.starts_with(importedVersionPrefix);
 }
 

@@ -96,7 +96,7 @@ ProviderCell makePeruRasterCell(std::string_view number) {
     ProviderCell cell;
     cell.cell = number;
     cell.provider = ChartProvider::peru;
-    cell.producer = peruRasterProducer;
+    cell.producer = ChartProducer::peru;
     cell.packageId = cell.cell;
     cell.packageUrl = std::string(downloadPrefix) + cell.cell + ".rar";
     cell.packageVersion = cell.packageUrl;
