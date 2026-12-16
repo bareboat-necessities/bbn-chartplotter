@@ -184,7 +184,11 @@ Check coverage, completeness, datums and units in the results. A query can miss 
 
 ## Basemap
 
-The viewer includes [Natural Earth land polygons](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_110m_land.geojson). Install the optional OpenStreetMap coastline separately from marine charts. Start with High and add Full for views at 1:10,000 and closer. The installer reuses completed levels. Check free space for downloads, extracted data and prepared files before adding Full.
+The online viewer automatically downloads and prepares the worldwide OpenStreetMap coastline in order from Crude through Low, Medium, High and Full. Chart downloads take priority. You can keep navigating on the bundled [Natural Earth coastline](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_110m_land.geojson) or an earlier level. Each completed level becomes available immediately, even if the view stays still. BBN chooses a level for the current scale and uses Full at about 1:10,000 and closer.
+
+The initial transfer can take hundreds of MB and the installed sources and meshes need several GB outside the chart cache quota. BBN reuses completed levels and resumes interrupted transfers when the server supports it. On a metered connection, use `--no-basemap-auto-download` to keep cached basemaps while other charts stay online. `--offline`, snapshots and fixed-frame runs skip the automatic installation.
+
+Use these commands to prepare a specific level in advance, check installed levels or refresh the sources manually.
 
 ```sh
 chartplotter --install-basemap high

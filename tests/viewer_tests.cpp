@@ -39,8 +39,23 @@ struct Cache {
 void startup() {
     Cache cache;
     Options options;
+    expect(options.autoInstallBasemap(), "Online viewers should install OSM basemaps by default");
+    options.basemapAutoDownload = false;
+    expect(!options.autoInstallBasemap() && options.basemapEnabled,
+           "Disabling background installation must leave cached OSM enabled");
+    options.basemapAutoDownload = true;
+    options.basemapEnabled = false;
+    expect(!options.autoInstallBasemap(), "Bundled coastline mode must not install OSM");
+    options.basemapEnabled = true;
+    options.snapshot = "snapshot.png";
+    expect(!options.autoInstallBasemap(), "Snapshots must not start a worldwide download");
+    options.snapshot.clear();
+    options.frames = 1;
+    expect(!options.autoInstallBasemap(), "Batch frames must not start a worldwide download");
+    options.frames = 0;
     options.sources.cacheDirectory = cache.path;
     options.sources.offline = true;
+    expect(!options.autoInstallBasemap(), "Offline viewers must not install basemaps");
     options.sources.enableNoaa = true;
     options.sources.providers.clear();
     const Point size{800, 600};
@@ -135,6 +150,7 @@ void startup() {
     options.sources.cacheDirectory = cache.path;
     options.sources.providers = {ChartProvider::elwis};
     options.basemapOnly = true;
+    expect(options.autoInstallBasemap(), "The interactive basemap-only viewer should also upgrade");
     const auto basemap = resolve();
     expect(!basemap.sources.enableNoaa && basemap.sources.providers.empty() && !basemap.followViewport &&
            !basemap.nativeSession && !basemap.expectInitialCharts, "Basemap only should disable chart providers");

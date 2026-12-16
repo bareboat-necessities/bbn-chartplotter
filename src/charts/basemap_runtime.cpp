@@ -8,23 +8,30 @@
 #include "charts/cache.hpp"
 #include "charts/chart_plan.hpp"
 #include "core/navigation.hpp"
+#include "downloader/http_fetch.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <future>
+#include <iostream>
 #include <map>
 #include <mutex>
 #include <ranges>
 #include <set>
 #include <sstream>
 #include <stop_token>
+#include <syncstream>
+#include <thread>
 #include <tuple>
 #include <utility>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace chart {
 namespace {
@@ -101,6 +108,119 @@ private:
     std::mutex mutex_;
     std::function<void()> callback_;
     bool queued_{};
+};
+
+// The producer waits on network I/O and on the shared geometry workers. It
+// must never occupy one of those workers (including on a single-worker Pi).
+class BackgroundInstall {
+public:
+    BackgroundInstall(WorkerPool& workers, const std::filesystem::path& cache, const ResourceManager& resources,
+                      const std::shared_ptr<Wakeup>& wake)
+        : workers_(workers), cache_(cache), resources_(resources), wake_(wake),
+          worker_([this](std::stop_token stop) { run(stop); }) {}
+
+    void setIdle(bool idle) {
+        const std::lock_guard lock(mutex_);
+        if (idle_ == idle) return;
+        idle_ = idle;
+        if (idle) changed_.notify_one();
+        else transfer_.request_stop();
+    }
+
+    bool takePublication() { return published_.exchange(false); }
+
+private:
+    bool waitForIdle(std::stop_token stop) {
+        std::unique_lock lock(mutex_);
+        return changed_.wait(lock, stop, [&] { return idle_; }) && !stop.stop_requested();
+    }
+
+    std::optional<BasemapSource> install(BasemapResolution level, std::stop_token stop) {
+        const auto installed = installedBasemapSources(cache_);
+        const auto existing = std::ranges::find(installed, level, &BasemapSource::resolution);
+        if (existing != installed.end()) return *existing;
+        // Interrupt transfers when a new viewport needs the network. Do not
+        // discard ongoing extraction or triangulation on every camera change.
+        std::stop_source attempt;
+        std::stop_callback cancel(stop, [&] { attempt.request_stop(); });
+        const auto progress = [&](const BasemapSourceProgress& update) {
+            const std::lock_guard lock(mutex_);
+            if (update.phase == BasemapSourcePhase::downloading || update.phase == BasemapSourcePhase::catalogue) {
+                transfer_ = attempt;
+                if (!idle_) transfer_.request_stop();
+            } else {
+                transfer_ = std::stop_source(std::nostopstate);
+            }
+        };
+        try {
+            const auto sources = installBasemapSources(cache_, level, false, false, attempt.get_token(),
+                                                       &resources_, progress, {.downloadJobs = 1});
+            const auto source = std::ranges::find(sources, level, &BasemapSource::resolution);
+            if (source == sources.end()) throw std::runtime_error("Missing installed basemap source");
+            return *source;
+        } catch (const std::exception&) {
+            // Cancellation can race the final HTTP callback, leaving a
+            // complete archive for the next attempt instead of a partial one.
+            if (attempt.stop_requested()) return {};
+            throw;
+        }
+    }
+
+    void run(std::stop_token stop) {
+        // This dedicated thread handles extraction, GDAL reads and SQLite
+        // writes. Use the same optional memory limits as chart prefetch.
+        scheduler_detail::runningPriority = Priority::nearbyChart;
+        const auto niceness = ::nice(10);
+        (void)niceness; // Best effort, scheduler and memory limits still apply.
+        for (const auto level : levels) {
+            auto delay = 2s;
+            const auto report = [&](const std::exception& error) {
+                if (!stop.stop_requested()) {
+                    std::osyncstream(std::clog) << "Background basemap " << basemapResolutionName(level)
+                                               << " deferred: " << error.what() << '\n';
+                }
+            };
+            while (waitForIdle(stop)) {
+                try {
+                    // The installer releases operation.lock before preparation
+                    // retakes it to verify and publish the new generation.
+                    const auto source = install(level, stop);
+                    if (!source) continue;
+                    if (!waitForIdle(stop)) return;
+                    const auto stats = prepareBasemap(cache_, *source, workers_, resources_, stop);
+                    if (!stats.reused) {
+                        published_ = true;
+                        if (wake_) wake_->signal();
+                        std::osyncstream(std::clog) << "Background basemap " << basemapResolutionName(level)
+                                                   << " ready\n";
+                    }
+                    break;
+                } catch (const ResourcePressure& error) {
+                    report(error);
+                } catch (const RetryableDownloadError& error) {
+                    report(error);
+                } catch (const std::exception& error) {
+                    report(error);
+                    return;
+                }
+                std::unique_lock lock(mutex_);
+                changed_.wait_for(lock, stop, delay, [] { return false; });
+                delay = std::min(300s, delay * 2);
+            }
+            if (stop.stop_requested()) return;
+        }
+    }
+
+    WorkerPool& workers_;
+    const std::filesystem::path& cache_;
+    const ResourceManager& resources_;
+    const std::shared_ptr<Wakeup> wake_;
+    std::atomic<bool> published_{};
+    std::mutex mutex_;
+    std::condition_variable_any changed_;
+    bool idle_{true};
+    std::stop_source transfer_{std::nostopstate};
+    std::jthread worker_;
 };
 
 template <typename Result>
@@ -192,6 +312,7 @@ public:
           wake_(enabled && wake ? std::make_shared<Wakeup>(std::move(wake)) : nullptr) {}
 
     ~Impl() {
+        install_.reset();
         if (wake_) wake_->close();
         if (discovery_.future.valid()) workers_.cancelQueued(discovery_.id);
         for (auto& batch : pending_) {
@@ -201,6 +322,11 @@ public:
     }
 
     bool update(View view, Point logical, double metresPerDrawablePixel);
+    void updateInstallation(bool chartsIdle) {
+        if (!enabled_ || !resources_) return;
+        if (install_) install_->setIdle(chartsIdle);
+        else if (chartsIdle) install_.emplace(workers_, cachePath_, *resources_, wake_);
+    }
     bool confirmPresentation(bool complete, std::span<const Chart* const> replaced);
     bool degradeForGpu(std::span<const Chart* const> presented);
     [[nodiscard]] bool settled() const { return !enabled_ || (inventoryScanned_ && renderSet_.targetComplete); }
@@ -263,6 +389,7 @@ private:
     const std::size_t cpuLimit_;
     const unsigned readers_;
     const std::shared_ptr<Wakeup> wake_;
+    std::optional<BackgroundInstall> install_;
     Scheduled<Discovery> discovery_;
     std::optional<InventoryStamp> stamp_;
     Clock::time_point nextDiscovery_{};
@@ -331,6 +458,8 @@ bool BasemapRuntime::Impl::discover() {
         inventoryScanned_ = true;
         nextDiscovery_ = Clock::now() + inventoryInterval;
     }
+    // A publication racing an older inventory probe must survive that probe.
+    if (!discovery_.future.valid() && install_ && install_->takePublication()) nextDiscovery_ = {};
     if (!discovery_.future.valid() && Clock::now() >= nextDiscovery_) {
         discovery_ = trySubmit(workers_, inventoryScanned_ ? Priority::nearbyBasemap : Priority::visibleBasemap, wake_,
             [cache = cachePath_, previous = stamp_, resources = resources_, active = store_] {
@@ -723,6 +852,7 @@ BasemapRuntime::~BasemapRuntime() = default;
 bool BasemapRuntime::update(View view, Point logical, double metresPerDrawablePixel) {
     return impl_->update(view, logical, metresPerDrawablePixel);
 }
+void BasemapRuntime::updateInstallation(bool chartsIdle) { impl_->updateInstallation(chartsIdle); }
 const BasemapRenderSet& BasemapRuntime::renderSet() const { return impl_->renderSet(); }
 bool BasemapRuntime::usingOsm() const { return !renderSet().pages.empty(); }
 bool BasemapRuntime::settled() const { return impl_->settled(); }

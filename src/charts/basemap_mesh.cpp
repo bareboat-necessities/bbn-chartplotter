@@ -36,6 +36,7 @@
 #include <span>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <unordered_set>
 
 namespace chart {
@@ -1073,7 +1074,7 @@ private:
             diskAllowance_ -= writing;
             return;
         }
-        constexpr auto minimumFree = 16U << 20;
+        const auto minimumFree = currentJobPriority() == Priority::nearbyChart ? backgroundBasemapFreeBytes : 16U << 20;
         constexpr auto recheckAfter = 8U << 20;
         const auto available = fs::space(parent_).available;
         if (available < minimumFree + writing) throw ResourcePressure("Insufficient basemap preparation disk space");
@@ -1165,22 +1166,47 @@ private:
             output_.flush(stats_);
             reservation = resources_.tryReserve(ResourceKind::preparation, estimate);
         }
+        // A chart may temporarily need the working memory in the middle of
+        // Full. Wait for a release before throwing away the staged database.
+        if (!reservation && currentJobPriority() == Priority::nearbyChart) {
+            const auto deadline = Clock::now() + std::chrono::seconds(30);
+            while (!stop_.stop_requested() && Clock::now() < deadline) {
+                const auto sequence = resources_.snapshot().releaseSequence;
+                reservation = resources_.tryReserve(ResourceKind::preparation, estimate);
+                if (reservation || !resources_.waitForRelease(sequence, stop_, deadline - Clock::now())) break;
+            }
+        }
         if (!reservation) throw ResourcePressure("Basemap geometry preparation working memory");
         stats_.peakWorkingBytes = std::max(stats_.peakWorkingBytes, resources_.snapshot().temporaryBytes);
         auto batch = std::exchange(source_, {});
         rawBytes_ = 0;
-        pending_.push_back(pool_.submit(Priority::visibleChart,
-            [grid = grid_, stop = cancel_.get_token(), stopExternal = stop_, source = std::move(batch),
-             charge = std::move(*reservation)]() mutable {
-                std::stop_source combined;
-                const auto cancel = [&combined] { combined.request_stop(); };
-                std::stop_callback first(stop, cancel);
-                std::stop_callback second(stopExternal, cancel);
-                auto result = MeshBuilder(grid, combined.get_token(), std::move(charge)).build(source);
-                std::vector<GeometryPart>().swap(source);
-                result.releaseWorkspace();
-                return result;
-            }));
+        auto build = [grid = grid_, stop = cancel_.get_token(), stopExternal = stop_, source = std::move(batch),
+                      charge = std::move(*reservation)]() mutable {
+            std::stop_source combined;
+            const auto cancel = [&combined] { combined.request_stop(); };
+            std::stop_callback first(stop, cancel);
+            std::stop_callback second(stopExternal, cancel);
+            auto result = MeshBuilder(grid, combined.get_token(), std::move(charge)).build(source);
+            std::vector<GeometryPart>().swap(source);
+            result.releaseWorkspace();
+            return result;
+        };
+        if (currentJobPriority() != Priority::nearbyChart) {
+            pending_.push_back(pool_.submit(Priority::visibleChart, std::move(build)));
+            return;
+        }
+        // The viewer admits a single batch at the lowest priority. Do not
+        // wait for unrelated chart work on shutdown if it is still queued.
+        auto task = std::make_shared<std::packaged_task<GeometryBatch()>>(std::move(build));
+        auto result = task->get_future();
+        std::optional<Scheduler::JobId> id;
+        while (!(id = pool_.tryPostTracked(Priority::nearbyChart, [task] { (*task)(); }))) {
+            checkStop(stop_);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        task.reset();
+        const std::stop_callback cancel(stop_, [&] { pool_.cancelQueued(*id); });
+        output_.append(result.get(), stats_);
     }
 
     void consume() {

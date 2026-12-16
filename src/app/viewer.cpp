@@ -952,6 +952,10 @@ struct ViewerState {
 
             const auto camera = updateView();
             updateNoaa(camera);
+            if (options.autoInstallBasemap()) {
+                basemap.updateInstallation(!status.rasterPending &&
+                    transferMayRun(Activity::background, loader.activity()));
+            }
             if (terrain) {
                 updateTerrain(camera);
                 if (dirty && camera.reliefActive && !status.draftAvailable && renderer.prepareDrawable()) {

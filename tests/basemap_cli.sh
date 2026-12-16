@@ -5,7 +5,15 @@ plotter=$1
 fixture=$2
 mode=${3:-headless}
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+viewer=
+cleanup() {
+    if [[ -n $viewer ]]; then
+        kill "$viewer" 2>/dev/null || true
+        wait "$viewer" 2>/dev/null || true
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
 cache=$work/cache
 export HTTPS_PROXY=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 ALL_PROXY=http://127.0.0.1:1
 export NO_PROXY= no_proxy=
@@ -67,4 +75,33 @@ if [[ "$mode" == visual ]]; then
         echo "Could not compare the Vulkan snapshots (cmp status $comparison)" >&2
         exit 1
     fi
+
+    # Simulate a restart after source installation but before preparation.
+    # The network proxy stays blocked. F9 reports the actual presented pages
+    # without moving the camera or triggering a reload.
+    for level in low medium high full; do
+        for file in "$work"/shapefiles/basemap_crude_10x10.*; do
+            cp "$file" "$work/shapefiles/basemap_$level.${file##*.}"
+        done
+    done
+    "$plotter" --offline --import-basemap "$work/shapefiles" --cache-dir "$cache" --prepare-jobs 1
+    rm -f "$cache"/basemap/prepared/*/mesh.sqlite
+    "$plotter" --basemap-only --no-relief --cache-dir "$cache" --prepare-jobs 1 --profile \
+        --view=0.098,0.098,0.102,0.102 --size 640x400 > "$work/live.log" 2>&1 &
+    viewer=$!
+    window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
+    xdotool windowfocus --sync "$window"
+    deadline=$((SECONDS + 15))
+    until grep -Eq 'Basemap runtime \| resolution full .*presented pages [1-9]' "$work/live.log"; do
+        if ((SECONDS >= deadline)) || ! kill -0 "$viewer" 2>/dev/null; then
+            cat "$work/live.log" >&2
+            exit 1
+        fi
+        xdotool key F9
+        sleep 0.2
+    done
+    xdotool key Escape
+    wait "$viewer"
+    viewer=
+    cat "$work/live.log"
 fi

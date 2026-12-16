@@ -269,7 +269,8 @@ def run_suite(args, work):
     view = [*empty, *offline, "--basemap-only", "--view=-10,-8,10,8",
             "--size", "320x200", "--frames", "2", "--profile"]
     render = cli(
-        "native options and Vulkan frame", *view, "--snapshot", picture, "--portrayal", "native", "--palette", "dusk",
+        "native options and Vulkan frame", *view, "--no-basemap-auto-download", "--snapshot", picture,
+        "--portrayal", "native", "--palette", "dusk",
         "--safety-depth", "12", "--safety-contour", "12", "--shallow-contour", "4", "--deep-contour", "40",
         "--depth-shades", "4", "--shallow-pattern", "on", "--contour-labels", "off",
         "--symbols", "simplified", "--boundaries", "plain", "--data-quality", "on",
