@@ -46,6 +46,9 @@ struct ResidencyView {
 
 NoaaMotion updateMotion(NoaaMotion motion, const std::optional<NoaaViewport>& previousView,
                         const NoaaViewport& viewport);
+// Cache in-view Peru packages omitted at this scale before nearby predictions.
+std::vector<std::string> peruViewportDownloads(const ChartSources&, const ChartViewport&,
+                                               std::span<const std::string> visible, const RetryTimes&);
 // A small original-tile page at the predicted pan edge or next zoom step.
 std::optional<ChartPageRequest> neighborRasterPage(const ChartViewport&, ChartMotion, const ProviderCell&);
 

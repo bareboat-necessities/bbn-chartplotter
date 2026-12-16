@@ -3,8 +3,14 @@
 */
 
 #include "app/loader_selection.hpp"
+#include "core/navigation.hpp"
+#include "downloader/peru_raster_catalog.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -125,6 +131,64 @@ void rasterPrediction() {
     expect(!neighborRasterPage(view, {}, cell), "Do not sample a distant sheet");
 }
 
+void peruDownloads() {
+    namespace fs = std::filesystem;
+    auto path = (fs::temp_directory_path() / "bbn-peru-XXXXXX").string();
+    expect(mkdtemp(path.data()), "Cannot create Peru cache");
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code ignored; fs::remove_all(path, ignored); }
+    } cleanup{path};
+    ChartSources sources;
+    sources.cacheDirectory = path;
+    sources.providers = {ChartProvider::peru};
+    sources.providerCatalogue = openProviderCatalogue(ChartProvider::peru, path, {}, false, {});
+
+    const Point size{1280, 800};
+    Navigation camera;
+    const auto sw = mercator(-82, -19), ne = mercator(-68, 1);
+    camera.fit({sw.x, sw.y, ne.x, ne.y}, size, 1.0);
+    const auto country = noaaViewport(camera.view(), size);
+    std::vector<ChartInventoryCell> cells;
+    appendViewportCells(cells, *sources.providerCatalogue, path, country);
+    const auto plan = chartCellsForViewportAndNearby(country, cells, path, false, false, false, {}, sources.prefetchNm);
+    const auto downloads = peruViewportDownloads(sources, country, plan.visible, {});
+    expect(plan.visible.size() == 4 && downloads.size() == 9,
+           "A national view needs four display sheets and nine additional packages");
+    for (const auto& sheet : peruRasterSheets()) {
+        expect(std::ranges::count(plan.visible, sheet.id()) + std::ranges::count(downloads, sheet.id()) == 1,
+               "Every Peru package must be scheduled exactly once across display and background work");
+    }
+    sources.prefetchNm = 1;
+    expect(peruViewportDownloads(sources, country, plan.visible, {}) == downloads,
+           "A short nearby radius must not clip the visible coastline");
+    const auto wide = noaaViewport({mercator(-75, -9), 19000}, {480, 320});
+    const auto small = chartCellsForViewportAndNearby(wide, cells, path, false, false, false, {}, sources.prefetchNm);
+    const auto all = peruViewportDownloads(sources, wide, small.visible, {});
+    expect(small.visible.empty() && small.nearby.empty() && all.size() == 13 &&
+           std::ranges::count(all, "peru:4101") == 1 && all.front() == "peru:126",
+           "Queue all packages coarse first, even when no sheet is large enough to draw");
+    const auto gap = noaaViewport({mercator(-72.4, -4.43), 10}, size);
+    expect(peruViewportDownloads(sources, gap, {}, {}).empty(), "Do not fetch 4101 between its river panels");
+
+    const auto lima = noaaViewport({mercator(-77.14, -12.04), 120}, size);
+    const auto callao = providerPackagePath(path, sources.providerCatalogue->at("peru:2235"));
+    fs::create_directories(callao.parent_path());
+    std::ofstream(callao) << "already cached";
+    expect(peruViewportDownloads(sources, lima, {}, {{"peru:2239", {}}}) == std::vector<std::string>{"peru:2231"},
+           "Skip cached, deferred and out-of-view sheets");
+    const auto world = noaaViewport({mercator(-74, -9), worldWidth / size.x}, size);
+    expect(peruViewportDownloads(sources, world, {}, {}).empty(), "World overview must stay on the basemap");
+    sources.offline = true;
+    expect(peruViewportDownloads(sources, country, {}, {}).empty(), "Do not download offline");
+    sources.offline = false;
+    sources.prefetchNm = 0;
+    expect(peruViewportDownloads(sources, country, {}, {}).empty(), "Respect disabled read-ahead");
+    sources.prefetchNm = 200;
+    sources.providers.clear();
+    expect(peruViewportDownloads(sources, country, {}, {}).empty(), "A disabled layer retains no download work");
+}
+
 void predictedTransfers() {
     auto catalogue = std::make_shared<ProviderCatalogue>();
     const std::string first = "openseamap:first", next = "openseamap:next", peru = "peru:2231";
@@ -199,6 +263,7 @@ int main() {
         pageAndPortrayal();
         visibleAndPinned();
         rasterPrediction();
+        peruDownloads();
         predictedTransfers();
         sourcesAndMotion();
     } catch (const std::exception& error) {
