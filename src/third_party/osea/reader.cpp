@@ -193,8 +193,10 @@ Stats readFrames(const Tile &t, const Query &q, const Visitor &visit, Limits lim
             "decompression budget exceeded");
     auto bytes = inflate(in, ctx.get(), offset, core, decoded, cancel);
     std::vector<Feature> features(n);
-    auto remaining =
-        decodePublic(bytes, features, kind, scale, cancel, limits, t.band == 4);
+    // Verification checks the mask but keeps every original vertex for
+    // featureBounds, including vertices hidden by the Approach projection.
+    auto remaining = decodePublic(bytes, features, kind, scale, cancel, limits,
+                                  !verifySlice && t.band == 4);
     if (q.inspection) {
       auto extra = inflate(in, ctx.get(), uint64_t(offset) + core,
                            length - core, raw - decoded, cancel);

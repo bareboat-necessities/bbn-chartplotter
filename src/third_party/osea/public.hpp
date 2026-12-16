@@ -249,8 +249,9 @@ void applyApproach(std::span<const uint8_t> mask, std::vector<Feature> &rows,
             ++n;
           }
         }
-        require(n >= (path.kind >= Path::exterior ? 4u : 2u),
-                "collapsed shoreline");
+        const size_t minimum = path.kind == Path::point ? 1 :
+                               path.kind == Path::line ? 2 : 4;
+        require(n >= minimum, "collapsed shoreline");
         if (apply)
           v.resize(n);
       }

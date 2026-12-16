@@ -69,7 +69,9 @@ bool withdrawn(std::string_view status) {
 }
 
 unsigned localBand(const ChartInventoryCell& cell) {
-    if (cell.provider != ChartProvider::local) {
+    // A Harbor-only OSEA cell can fill a Berthing read-ahead slot while
+    // retaining its own chart identity and compilation scale.
+    if (cell.provider != ChartProvider::local && cell.provider != ChartProvider::openseamap) {
         return cell.compilationScale ? chartBandForScale(cell.compilationScale) : 6;
     }
     return cell.usageBand >= 1 && cell.usageBand <= 6 ? cell.usageBand : chartBandForScale(cell.compilationScale);

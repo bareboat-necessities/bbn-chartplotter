@@ -5,15 +5,32 @@ set -euo pipefail
 for file in tiles/include/osea/{reader,identity,vocabulary}.hpp tiles/src/{public.hpp,frames.hpp,reader.cpp} tiles/LICENSE; do
     cmp "$file" "src/third_party/osea/${file##*/}"
 done
-if [[ $1 == check-pin ]]; then exit 0; fi
-[[ $1 == verify ]]
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
+check_grid() (
+    # Use the pinned, independent geographic inventory. The live catalog
+    # cannot establish completeness by reporting its own row count.
+    cd tiles
+    export OSEA_CONFIG=config
+    source tools/release.sh
+    frozen_coverage > "$work/frozen.json"
+    check_bands "$work/frozen.json" "$1"
+    jq -e '.progress.complete == true and .progress.pending == [] and
+           any(.tiles[]; (.features | length) == 3)' "$1" >/dev/null
+)
+if [[ $1 == check-pin ]]; then
+    (cd tiles && source tools/release.sh && frozen_coverage) |
+        jq -e '.sourceCellCount == 9343 and (.sourceRegions | length) == .sourceCellCount' >/dev/null
+    exit 0
+fi
+if [[ $1 == check-grid ]]; then check_grid "$(realpath "$2")"; exit 0; fi
+[[ $1 == verify ]]
 mkdir report
 base=https://github.com/bareboat-necessities/osm-chart-tiles/releases/download
 source tiles/tools/sources.sh
 index=$work/catalog.json
 fetch "$base/tiles-europe-catalog-v4/catalog.json" "$index" "" 33554432
+check_grid "$index"
 cmake -S tiles -B native -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DOSEA_GENERATOR=OFF
 cmake --build native --parallel 4 --target osea-inspect
 cmake -S . -B checker -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF

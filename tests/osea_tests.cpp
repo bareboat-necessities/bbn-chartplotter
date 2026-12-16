@@ -51,7 +51,8 @@ std::string digest(const std::string& data) {
 
 // An island in unsurveyed water, a real shoreline, a buoy and grouped lights.
 // Construct the actual on-disk format so this test needs no network or Python codecs.
-std::string tile(const std::string& name = "B42", bool mixed = false) {
+std::string tile(const std::string& name = "B42", bool mixed = false,
+                 unsigned views = osea::detailViews | osea::bandBit(6)) {
     const auto empty = Json::array();
     const auto fields = Json::object();
     const Json shore = {2, 500000, 500500000, 500000, 0, 0, 500000, -500000, 0, 0, -500000};
@@ -86,7 +87,7 @@ std::string tile(const std::string& name = "B42", bool mixed = false) {
     };
     const auto bounds = [&] { for (auto n : {0, 500000000, 2500000, 502500000}) put(n); };
     put(4, 2);
-    put(56, 2);
+    put(views, 2);
     bounds();
     put(2);
     for (unsigned i = 0; i < 2; ++i) {
@@ -143,7 +144,7 @@ std::string tile(const std::string& name = "B42", bool mixed = false) {
         };
         auto frame = compress(raw), extra = compress(info);
         put(thematic, 1);
-        put(thematic ? 32 : 56, 1);
+        put(osea::blockViews(views, thematic ? 7999 : 0), 1);
         put(rows.size(), 2);
         put(thematic ? 7999 : 0);
         bounds();
@@ -186,6 +187,26 @@ void testPrediction(const fs::path& cache, const ProviderCell& sample) {
             "Follow the zoom direction with at most one additional cold pack");
     require(predict(1, false, 50).empty() && predict(0, true, 50).empty() && predict(1, true, 0).empty(),
             "Offline, idle and zero-radius views must not start speculative transfers");
+
+    // Both neighbours are in the same screen ring. The nearer Harbor-only
+    // chart is the finest available view and should win the one cold slot.
+    catalogue.clear();
+    const auto neighbor = [&](std::string id, unsigned band, Bounds box, unsigned mask) {
+        const auto key = add(id, band, 50000);
+        auto& cell = catalogue.at(key);
+        cell.coverage = {box};
+        auto slice = std::make_shared<OseaSlice>(*cell.osea);
+        slice->viewMask = mask;
+        slice->display = box;
+        cell.osea = std::move(slice);
+        return key;
+    };
+    const auto near = neighbor("b5_2500000_500000000", 5, {.25, 50., .5, 50.25}, osea::detailViews);
+    neighbor("b6_2500000_502500000", 6, {.25, 50.25, .5, 50.5}, osea::detailViews | osea::bandBit(6));
+    const ChartViewport close{{0., 50.01, .24, 50.23}, 6, std::pair{.12, 50.12}};
+    const auto next = oseaReadAhead(catalogue, cache, close, 50, {}, {.east = 1}, true);
+    require(next.cells == std::vector{near} && next.downloadPack == catalogue.at(near).archiveId() &&
+            catalogue.at(near).compilationScale == 22000, "Read-ahead skipped the nearest Harbor-only pack");
 
     ChartActivation activation;
     ChartViewSelection request;
@@ -319,6 +340,29 @@ void run(const fs::path& cache) {
     appendViewportCells(visible, remote, cache, {{.1, 50.1, .2, 50.2}, 6});
     require(visible.size() == 1 && visible.front().usageBand == 5, "Missing non-port waterfront at close zoom");
     rejects([&] { extractOseaTile(path, remote.begin()->second, output, {}); });
+    {
+        const auto payload = tile("B42", false, osea::detailViews);
+        const auto hash = digest(payload), file = hash + ".pack";
+        auto& row = sparse["tiles"][0];
+        row["pack"] = file;
+        row["sha256"] = hash;
+        row["length"] = payload.size();
+        sparse["assets"] = {{file, {{"sha256", hash}, {"bytes", payload.size()}, {"band", 4},
+                                    {"url", base + "tiles-europe-v4-n45-e0/" + file}}}};
+        std::ofstream(index) << sparse;
+        std::ofstream(cache / file, std::ios::binary) << payload;
+        remote.clear();
+        for (auto& view : readOseaCatalogue(index, {})) remote.emplace(view.id(), view);
+        const auto& harbor = remote.at(visible.front().id());
+        const auto local = cache / (harbor.cell + ".osea");
+        validateOseaPack(cache / file, harbor, {});
+        extractOseaTile(cache / file, harbor, local, {});
+        bool buoy = false;
+        const auto metadata = readOseaRecords(local, [&](const ChartFeature& f) {
+            buoy |= f.sourceType == "osea:LateralBuoy" && f.scaleMinimum == 7999;
+        }, {});
+        require(metadata.usageBand == 5 && buoy, "Harbor-only view lost its close-zoom features");
+    }
     require(cell.downloadUrl() == packUrl && oseaCatalogUrl == base + "tiles-europe-catalog-v4/catalog.json",
             "The catalog and regional download locations were confused");
     require(cell.version() == digest(data) && cell.archiveId() == digest(pack) &&
