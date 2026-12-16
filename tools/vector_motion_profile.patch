@@ -1,0 +1,68 @@
+--- a/src/app/viewer.cpp
++++ b/src/app/viewer.cpp
+@@ -24,4 +24,5 @@
+ #include <cmath>
+ #include <cstdlib>
++#include <cstdio>
+ #include <fstream>
+ #include <functional>
+@@ -100,4 +101,6 @@
+     bool planStale = false;
+     std::optional<std::uint64_t> reportedGeneration{};
++    std::optional<chart::View> selectedCamera{};
++    const char* replayKeys = std::getenv("BBN_VECTOR_REPLAY");
+     bool activeChartsChanged = false;
+     std::map<std::string, std::string, std::less<>> coverageLimits{};
+@@ -466,4 +469,5 @@
+             const auto camera = update.desired->camera;
+             if (activation.setDesired(std::move(*update.desired))) {
++                selectedCamera = camera;
+                 if (camera) stackCenter = camera->center;
+                 planStale = true;
+@@ -855,4 +859,46 @@
+             const bool cursorChanged = ui.presented();
+             const auto report = renderer.visibilityReport();
++            if (options.rendering.profile) {
++                const auto time = std::chrono::duration<double, std::milli>(
++                    std::chrono::steady_clock::now().time_since_epoch()).count();
++                const auto full = [](const auto& item) {
++                    return item.role == chart::ChartRole::preferred && !item.chart->tiles.empty();
++                };
++                const auto preview = [](const auto& item) {
++                    return item.chart->meshPage && item.chart->meshPage->previewScale;
++                };
++                const bool complete = selectedCamera == camera.view && plan.complete() && !report.resourceLimitedTiles &&
++                    std::ranges::any_of(plan.charts, full) && std::ranges::none_of(plan.charts, preview);
++                std::fprintf(stderr, "VectorFrame %.3f %.6f %.6f %.9f %u %d\n", time, camera.view.center.x,
++                    camera.view.center.y, camera.view.metersPerPixel, plan.targetBand, int(complete));
++            }
++            if (replayKeys && *replayKeys && selectedCamera == camera.view && plan.complete() && !plan.charts.empty()) {
++                // Send inputs at fixed times independent of the render rate.
++                const auto next = [](Uint32, void* data) -> Uint32 {
++                    auto* key = static_cast<char*>(data);
++                    SDL_Event event{};
++                    if (!*key) {
++                        event.type = SDL_QUIT;
++                        SDL_PushEvent(&event);
++                        return 0;
++                    }
++                    event.type = SDL_KEYDOWN;
++                    event.key.state = SDL_PRESSED;
++                    event.key.keysym.sym = *key == '+' ? SDLK_PLUS : *key == '-' ? SDLK_MINUS :
++                        *key == 'R' ? SDLK_RIGHT : SDLK_LEFT;
++                    const auto time = std::chrono::duration<double, std::milli>(
++                        std::chrono::steady_clock::now().time_since_epoch()).count();
++                    std::fprintf(stderr, "VectorKey %.3f %c\n", time, *key);
++                    SDL_PushEvent(&event);
++                    return 0;
++                };
++                Uint32 delay = 1200;
++                for (auto* key = replayKeys; ; ++key) {
++                    SDL_AddTimer(delay, next, const_cast<char*>(key));
++                    if (!*key) break;
++                    delay += *key != key[1] ? 1200 : *key == 'R' || *key == 'L' ? 90 : 130;
++                }
++                replayKeys = nullptr;
++            }
+             const bool wasRegional = status.normalizedRegionalResident;
+             status.normalizedRegionalResident = terrain && camera.detailedReliefActive && terrain->confirmPresentation(

@@ -151,7 +151,7 @@ bool BackgroundLoader::requestViewport(NoaaViewport viewport, std::optional<Char
     // place of the stale plan. Never wait for chart data or a transfer.
     if (!tracking) return false;
     const auto before = generation_;
-    return changed_.wait_for(lock, std::chrono::milliseconds(5), [&] { return generation_ != before; });
+    return changed_.wait_for(lock, std::chrono::milliseconds(10), [&] { return generation_ != before; });
 }
 
 void BackgroundLoader::requestSafety(SafetyConfiguration configuration, NoaaViewport viewport) {
@@ -699,7 +699,7 @@ struct BackgroundLoader::CachedMeshSweep {
         if (result.revision != sources.portrayalRevision || !providers.selection.includesCell(result.job.cell)) return;
         if (!result.failure) {
             if (result.finished) preparedMeshSources.insert_or_assign(result.job.cell, std::move(result.job.source));
-            else cachedMeshJobs.push_front(std::move(result.job));
+            else if (!isCommunityChart(result.job.cell)) cachedMeshJobs.push_front(std::move(result.job));
             return;
         }
         try {
@@ -709,7 +709,7 @@ struct BackgroundLoader::CachedMeshSweep {
         } catch (const std::exception& error) {
             std::osyncstream(std::cerr) << "Cached ENC " << result.job.cell << ": " << error.what() << '\n';
         }
-        if (!result.finished) {
+        if (!result.finished && !isCommunityChart(result.job.cell)) {
             cachedMeshJobs.clear();
             nextMeshScan = Clock::now() + cachedMeshRescanDelay;
         }
@@ -734,7 +734,13 @@ struct BackgroundLoader::CachedMeshSweep {
                 result.finished = true;
             };
             try {
-                if (local) {
+                if (isCommunityChart(result.job.cell)) {
+                    // Keep the normal optional decoder ceiling, even on the
+                    // independent worker. A very large pack can stay on disk.
+                    cached.offline = true;
+                    cached.refresh = cached.refreshCachedCells = false;
+                    warmer.warmRemote(cached, {result.job.cell}, [&](const auto&) { result.finished = true; }, workStop);
+                } else if (local) {
                     const std::array<const ChartInventoryCell*, 1> input{&*local};
                     warmer.warmCached(cached, input, {}, done, workStop);
                 } else {
@@ -901,18 +907,20 @@ struct BackgroundLoader::Session {
         }
     }
 
-    void finish(std::string error) {
+    void markFinished(LoadUpdate& update, std::string error) {
         residency.trimPending = true;
-        owner.publish([&](LoadUpdate& update) {
-            residency.syncResidency();
-            if (owner.followViewport_) {
-                update.memory = ChartMemoryStatus{residency.cache.bytes(), residency.cache.budget(),
-                                                  residency.resourceLimited.size()};
-            }
-            update.progress.reset();
-            update.error = std::move(error);
-            update.finished = true;
-        });
+        residency.syncResidency();
+        if (owner.followViewport_) {
+            update.memory = ChartMemoryStatus{residency.cache.bytes(), residency.cache.budget(),
+                                              residency.resourceLimited.size()};
+        }
+        update.progress.reset();
+        update.error = std::move(error);
+        update.finished = true;
+    }
+
+    void finish(std::string error) {
+        owner.publish([&](LoadUpdate& update) { markFinished(update, std::move(error)); });
     }
 
     bool startup() {
@@ -1244,6 +1252,15 @@ struct BackgroundLoader::Session {
                 warmBatch(background, {id}, token, WarmMode::archive);
             }
             if (token.stop_requested()) return;
+            if (cell.osea && sources.resources) {
+                // The streaming decoder accounts for one frame. A speculative
+                // whole-tile import also stages an index and mesh. Allow 1 KiB
+                // per record plus the loader's 6x geometry allowance. Leave
+                // larger packs on disk for explicit preparation or visible use.
+                const auto budget = ResourceSnapshot::optionalCapacity(sources.resources->snapshot().budget.temporaryBytes);
+                const auto geometry = 6ULL * cell.osea->length;
+                if (geometry > budget || cell.osea->featureCount > (budget - geometry) / 1024) return;
+            }
             const auto source = cachedMeshSource(providerPackagePath(sources.cacheDirectory, cell));
             if (!source) return;
             const auto prior = sweep.preparedMeshSources.find(id);
@@ -1284,12 +1301,11 @@ struct BackgroundLoader::Session {
             nearbyAt = std::max(now, owner.viewport_->requested + optionalPreparationSettle);
         }
         if (!nearbyToWarm.empty() && owner.viewport_ && isCommunityChart(nearbyToWarm.front().id)) {
-            // Only one optional mesh may run. On single-worker machines it
-            // also shares the foreground lane and must wait for a stable view.
+            // Let the camera settle before starting an optional import.
+            // Predicted transfers and prepared-page reads can run earlier.
             if (owner.warmingCachedMesh_) nearbyAt = Clock::time_point::max();
             else if (sources.offline || sources.providerCatalogue->at(nearbyToWarm.front().id).archiveId() != predictedPack) {
-                const auto settle = preparation.size() == 1 ? optionalPreparationSettle : networkSettle;
-                nearbyAt = std::max(nearbyAt, owner.viewport_->requested + settle);
+                nearbyAt = std::max(nearbyAt, owner.viewport_->requested + optionalPreparationSettle);
             }
         }
         const auto trimAt = sources.resources && residency.trimPending ? residency.nextTrim : Clock::time_point::max();
@@ -1511,7 +1527,7 @@ struct BackgroundLoader::Session {
     }
 
     void finishViewport(std::unique_lock<std::mutex>& lock, const ViewRequest& view, std::stop_token token,
-                        std::optional<NoaaViewSelection>& selection, std::string& error, InlandReadAhead& inland) {
+                        std::optional<NoaaViewSelection>& selection, std::string& error, InlandReadAhead& inland, bool finished) {
         if (!token.stop_requested()) {
             std::vector<std::string> nearby;
             std::vector<std::string> downloads;
@@ -1554,13 +1570,13 @@ struct BackgroundLoader::Session {
             if (owner.viewportPending_) {
                 if (inland.worker.joinable()) owner.viewportStop_.request_stop();
                 lock.unlock();
-                finish(std::move(error));
+                if (!finished) finish(std::move(error));
                 lock.lock();
                 return;
             }
             owner.activity_ = backgroundWork ? Activity::background : Activity::idle;
             lock.unlock();
-            finish(std::move(error));
+            if (!finished) finish(std::move(error));
             if (vectorReadAhead) {
                 try {
                     warmVectorPages(view.viewport, token);
@@ -1749,7 +1765,11 @@ struct BackgroundLoader::Session {
         if (stop.stop_requested()) return;
         owner.viewportPending_ = false;
         owner.loadingViewport_ = view.viewport;
-        residency.syncResidency();
+        // On a resident hit the selection is already final. Publish it and
+        // completion atomically so the SDL thread draws this view only once.
+        const bool finished = selection && needed.empty();
+        if (finished) markFinished(*owner.updates_, std::move(error));
+        else residency.syncResidency();
         lock.unlock();
         InlandReadAhead inland;
         if (canPrefetch() && !token.stop_requested()) {
@@ -1761,12 +1781,12 @@ struct BackgroundLoader::Session {
                 --sources.downloadJobs;
             }
         }
-        loadVisible(view, token, selection, needed, error);
+        if (!finished) loadVisible(view, token, selection, needed, error);
         if (inland.worker.joinable()) {
             inland.worker.request_stop();
             ++sources.downloadJobs;
         }
-        finishViewport(lock, view, token, selection, error, inland);
+        finishViewport(lock, view, token, selection, error, inland, finished);
         previousView = view.viewport;
     }
 
