@@ -66,10 +66,14 @@ against the [official DHN/CHM WMS](https://idem.marinha.mil.br/geoserver/carta_n
 Peru compares Puerto del Callao (2235) and Bahía Ancón (2231) against
 independent GDAL renders of the [official DIHIDRONAV KAP files](https://www.dhn.mil.pe/portal/cartas-raster).
 
+The script needs `chart-query` beside `chartplotter`. If you disabled the feature database, reconfigure with `cmake -S . -B build -DBBN_FEATURE_DATABASE=ON` and rebuild both with `cmake --build build --target chartplotter chart-query`. Each run needs an empty private output directory, even when you change providers. You can reuse the cache.
+
 ```sh
 sudo apt install curl gdal-bin libarchive-tools python3-pil xvfb
+output=$(mktemp -d "$HOME/bbn-raster-comparisons.XXXXXXXX")
+echo "$output"
 xvfb-run -a python3 tools/compare_raster_portrayal.py build/chartplotter \
-  "$HOME/bbn-raster-comparisons" --cache-dir "$HOME/.cache/bbn-raster-comparisons"
+  "$output" --cache-dir "$HOME/.cache/bbn-raster-comparisons"
 ```
 
 Use `--provider brasil` or `--provider peru` to run one source. The
@@ -79,9 +83,13 @@ writes comparison images to a private directory for local review.
 
 ### Chart 1 acceptance plots
 
+Use a new, empty output directory for each run.
+
 ```sh
 sudo apt install curl poppler-utils python3-gdal python3-pil
-python3 tools/render_chart1.py build/chart-pdf chart1-review
+output=$(mktemp -d "$HOME/chart1-review.XXXXXXXX")
+echo "$output"
+python3 tools/render_chart1.py build/chart-pdf "$output"
 ```
 
 The script pins the 2022 corrected exchange set. It renders the 14 numbered plots at 1:60,000 for the overview and 1:14,000 for the details. It also exports a supplementary 1:5,000 buoyage-direction plot, the full composite, the three palettes of the colour test diagram, and the paper and ENC additions built from the fixtures in `tests/pdf`. Each case has a scalable PDF, a 120 DPI PNG, source settings and a log, and `downloads/` holds the release files.
@@ -112,7 +120,7 @@ Use includes relative to `src`, such as `#include "enc/catalogue.hpp"`.
 
 The loader reads a base cell and its updates into a feature model. Each installed revision keeps the source, feature index and prepared chart together. The inventory activates a replacement after validation. Existing handles retain their selected revision while the viewer switches to newer data.
 
-The portrayal catalogue supplies the rules for areas, contours, symbols and soundings. Safety settings can change the geometry and require a separate prepared chart. The viewer loads the parts in view, lays out labels and symbols across cells and uploads visible geometry. The chart piano, Layers, attribution, center cursor and details panel share a screen layer. **F9** reports its state and whether the piano is waiting for current coverage.
+The portrayal catalogue supplies the rules for areas, contours, symbols and soundings. Safety settings can change the geometry and require a separate prepared chart. The viewer loads the parts in view, lays out labels and symbols across cells and uploads visible geometry. The chart piano, Layers, attribution, center cursor and details panel share a screen layer. **F9** reports `piano current` when the visible piano's stored center matches the view center. Charts can still be loading.
 
 `FeatureInspector` reads the selected source record, spatial metadata, associations and supporting text from the displayed revision. `FeatureStore::metadata()` reads a header and fingerprint. Use `record()` and `resolveLinks()` with a dataset version to follow associations, `subset()` for a WGS 84 extent, or `dataset()` for an entire normalized cell. `queryNavigation` and `queryNavigationAsync` report chart evidence, coverage and completeness. See [spatial metadata](chart-spatial-metadata.md), [feature storage](feature-storage.md) and [terrain architecture](terrain-architecture.md).
 

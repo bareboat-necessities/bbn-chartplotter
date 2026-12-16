@@ -183,7 +183,7 @@ Use `--refresh` online to check for updates. On a Raspberry Pi with limited memo
 | Check chart visibility | `F9` prints chart status and effective contours in the terminal. |
 | Manage the window | `F11` toggles fullscreen. `Esc` closes the panel or viewer. |
 
-If a chart lacks the requested safety contour, BBN uses the next deeper contour it contains. If neither exists, it reports the contour as unavailable. [Depth shading, symbols and display settings](docs/user-guide.md#chart-portrayal)
+Turn off **NOAA online tiles** in Layers to use **D**, **F7** and **F8**. If a chart lacks the requested safety contour, BBN uses the next deeper contour it contains. If neither exists, it reports the contour as unavailable. [Depth shading, symbols and display settings](docs/user-guide.md#chart-portrayal)
 
 ### Chart piano
 

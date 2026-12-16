@@ -36,21 +36,25 @@ Compare CPU update and projection times, frame time, rebuilt meshes and vertices
 ## Basemap installation
 
 ```sh
-chartplotter --install-basemap all --profile
-chartplotter --basemap-status
+cache=$(mktemp -d "$HOME/bbn-basemap.XXXXXXXX")
+echo "$cache"
+chartplotter --cache-dir "$cache" --install-basemap all --profile
+chartplotter --cache-dir "$cache" --basemap-status
 ```
 
-Use a fresh `--cache-dir DIR` for a full install. Repeat with the same directory to measure reuse. Capture the edition, download times, number of decoders, extraction time, preparation time and final storage. To isolate concurrency, vary `--download-jobs` and `--prepare-jobs` separately. The installer follows the [upstream catalogue](https://raw.githubusercontent.com/chartcatalogs/catalogs/master/OSMSHP_Catalog.xml).
+The first line creates an empty cache. Repeat only the two `chartplotter` commands to measure reuse. Capture the edition, download times, number of decoders, extraction time, preparation time and final storage. To isolate concurrency, vary `--download-jobs` and `--prepare-jobs` separately. The installer follows the [upstream catalogue](https://raw.githubusercontent.com/chartcatalogs/catalogs/master/OSMSHP_Catalog.xml).
 
 The following sizes are for the [2024.4 shapefiles](https://github.com/chartcatalogs/shapefiles/releases/tag/2024.4). They exclude prepared databases, temporary files and any edition retained during an update. Display thresholds follow the [OpenCPN scale table](https://opencpn-manuals.github.io/main/api-docs/shapefile__basemap_8cpp_source.html#l00193).
 
-| Resolution | Display scale denominator | Archive bytes | Extracted source bytes |
+| Resolution | Initial scale denominator D | Archive bytes | Extracted source bytes |
 | --- | ---: | ---: | ---: |
-| Crude | Above 15,000,000 | 1,832,160 | 6,173,810 |
-| Low | Above 1,000,000 through 15,000,000 | 4,533,544 | 19,055,695 |
-| Medium | Above 300,000 through 1,000,000 | 13,364,844 | 43,919,994 |
-| High | Above 10,000 through 300,000 | 137,179,220 | 356,166,261 |
-| Full | At most 10,000 | 633,899,372 | 1,892,749,267 |
+| Crude | D > 15,000,000 | 1,832,160 | 6,173,810 |
+| Low | 1,000,000 < D ≤ 15,000,000 | 4,533,544 | 19,055,695 |
+| Medium | 300,000 < D ≤ 1,000,000 | 13,364,844 | 43,919,994 |
+| High | 10,000 < D ≤ 300,000 | 137,179,220 | 356,166,261 |
+| Full | D ≤ 10,000 | 633,899,372 | 1,892,749,267 |
+
+At 1:1,000,000 the viewer starts at Medium. During zoom it uses 15% hysteresis to avoid switching back and forth. Zooming in from Low selects Medium at 1:850,000. Zooming out from Medium returns to Low only when D exceeds 1,150,000. Use the same starting view and zoom direction for comparisons.
 
 Crude through High total about 157 MB compressed. Full adds about 634 MB compressed and 1.89 GB extracted. See the [archive extraction benchmark](basemap-visual-validation.md#archive-extraction-benchmark) for the test procedure.
 
