@@ -23,7 +23,7 @@ import time
 
 WIDTH, HEIGHT, TILT = 640, 400, 65
 TILE_PIXELS = 460
-LIGHT = 246
+LIGHT = 315
 PROBE_LIGHT = (LIGHT + 180) % 360
 BUNDLED_GRID = Path(__file__).resolve().parents[1] / "assets" / "gebco-2026-coarse.nc"
 ETOPO = "https://oceanwatch.pifsc.noaa.gov/erddap/griddap/ETOPO_2022_v1_15s.nc?z"
