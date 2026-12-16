@@ -1,0 +1,327 @@
+# BBN Chartplotter user guide
+
+[Installation, controls and chart gallery](../README.md) · [Chart sources](#choose-a-chart) · [Offline use](#prepare-for-offline-use) · [Display](#chart-portrayal) · [Search](#search-chart-objects) · [Basemap](#basemap) · [Relief](#relief) · [Resource limits](#resource-limits) · [Export](#snapshots-and-pdfs)
+
+## Choose a chart
+
+Use `--area` to select overlapping charts and fit them to a box. Use `--view` for a frame without the usual margin. Both take **west, south, east, north** in decimal degrees. If the window has a different aspect ratio, the viewer expands the frame to fit. Add `--size 1280x800`, `--rotation 30` or `--tilt 65` to set window size, clockwise rotation and tilt from overhead (0–80°).
+
+```sh
+chartplotter --list-chart-providers
+chartplotter --area=-74.04,40.68,-73.99,40.71
+chartplotter --chart-provider noaa --chart-provider usace --area=-79.965,40.455,-79.928,40.483
+chartplotter --cell US4NY1AQ --cell US5NYCBG --cell US5NYCDG
+```
+
+The viewer starts with the visible area. Broader charts can appear first while finer detail loads. At world scale the basemap takes over. Start without a location or file to restore the last saved NOAA view, including rotation and tilt. Use **Home** to return to the starting view during a session.
+
+Press **Shift+L** to switch individual providers, including **Local ENC files** when present. **Show all** followed by **Apply** also enables USACE and NOAA online tiles and can start downloads. **Nautical charts** hides the whole group without losing the individual selections. The basemap and 3D relief have separate switches. The **Layers hidden** notice indicates a filter on a layer enabled at startup.
+
+### Local charts and updates
+
+Open an exchange-set ZIP, a single cell or a directory. Keep `.001`, `.002` and subsequent updates alongside the base `.000` file. Keep supporting `.TXT` files there too. For NOAA downloads, see the [individual cells](https://charts.noaa.gov/ENCs/ENCsIndv.shtml), [regional ZIP files](https://charts.noaa.gov/ENCs/ENCs.shtml) and [ENC User Agreement](https://charts.noaa.gov/ENCs/ENC_Agreement.shtml).
+
+```sh
+chartplotter /path/to/NOAA-charts.zip
+chartplotter /path/to/US5BOSCD.000
+chartplotter /path/to/ENC_ROOT
+```
+
+Debian 13 supports S-57. To open an unencrypted S-101 cell with `chartplotter FILE.000`, use a GDAL build with the [S101 vector driver](https://gdal.org/en/latest/drivers/vector/s101.html) and prepare the native portrayal catalogue.
+
+For NOAA ENC Viewer imagery, switch on **NOAA online tiles** or use `--portrayal noaa`. Zooming requests an image at the new scale. Reopen the same extent and window size to reuse a cached image. The composite covers the charts selected in the piano. Turn it off to see individual charts.
+
+```sh
+chartplotter --cell US5BOSCD --portrayal noaa --size 1280x800 --prepare-only
+chartplotter --cell US5BOSCD --portrayal noaa --size 1280x800 --offline
+```
+
+### Raster sheets
+
+Use `--chart-cell` with the matching provider to request a sheet. To prepare a particular view, specify the same size, position and filter you plan to use in the viewer. Repeat the command without `--prepare-only` and add `--offline` to check it.
+
+```sh
+chartplotter --chart-provider brasil --chart-cell brasil:1501 --prepare-only \
+  --view=-43.21,-22.94,-43.10,-22.87 --size 1280x800
+chartplotter --chart-provider peru --chart-cell peru:2235 --prepare-only \
+  --view=-77.175,-12.062,-77.137,-12.038 --size 1280x800
+```
+
+For Brasil, `--download-brazil-raster-snapshot` installs the entire [OpenCPN Brasil RNC bundle](https://github.com/chartcatalogs/br_rnc_archive/releases/tag/2025-11-13). A radius download that includes Brasil also caches the whole archive. In the viewer, a server that declines partial requests can trigger a full download. A local import scans subdirectories and keeps newer installed sheets. Check each chart's own edition and notices.
+
+```sh
+chartplotter --download-brazil-raster-snapshot
+chartplotter --offline --import-brazil-raster /path/to/OpenCPN/RNC/BRASIL
+```
+
+For Perú, zoom from national coverage to a port or river. Teal outlines help locate small panels in the online overview. Use `--refresh` to check the publisher listing. Coverage and editions vary by sheet.
+
+```sh
+chartplotter --chart-provider peru --view=-82,-19,-68,1
+chartplotter --chart-provider peru --view=-77.6,-12.3,-76.8,-11.5
+chartplotter --chart-provider peru --chart-cell peru:4151 --view=-73.27,-3.78,-73.18,-3.71
+```
+
+For both countries, `--raster-scaling detail` is the default. Use `smooth` for plain area averaging when zooming out or `original` to disable filtering. **O** compares original and filtered marks. Printed depths are part of the image. Object searches and depth queries need vector data. See [raster scaling](raster-scaling.md) and [provider coverage and reuse terms](chart-provider-access.md#brazil-and-peru-raster-charts).
+
+## Prepare for offline use
+
+For the [New York example](../README.md#prepare-an-area-for-offline-use), `--download-radius` takes longitude, latitude and nautical miles, up to 500 NM. It downloads packages that intersect the area and available terrain data. Use `--no-relief` for charts alone, or repeat `--chart-provider` to limit sources. The radius command can include USACE even though the viewer disables that layer by default.
+
+For one chart, `--prepare-only` runs without a display. Use `--refresh` while online to check for a new edition. For periodic checks as you encounter charts, set `--cell-max-age HOURS` and `--catalogue-max-age HOURS`. Zero disables the corresponding age check. A failed update leaves the previous installed edition available.
+
+```sh
+chartplotter --prepare-catalogue
+chartplotter --cell US5BOSCD --refresh --prepare-only
+chartplotter --cell US5BOSCD --offline
+```
+
+The default cache is `$XDG_CACHE_HOME/chartplotter` or `~/.cache/chartplotter`. Keep the same `--cache-dir DIR`, `--feature-db FILE` and portrayal settings during preparation and viewing. Use `--catalogue /path/to/Signed101_PC_2.1.0.zip` to prepare a local copy of the IHO portrayal catalogue.
+
+`--prepare-cached` prepares cached vector charts, including inland ENCs, and installed basemaps. Use [view-specific preparation](#raster-sheets) for raster charts. Keep source files, updates and the catalogue. To rebuild a feature index, run `chartplotter --offline --prepare-cached` with the original paths and prepare any unregistered local files again. Repeat for each custom index before using `--prune-cache`. See [rebuild instructions](feature-storage.md#format-and-rebuild).
+
+### Check installed charts
+
+```sh
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/chartplotter"
+chart-query "$cache/chart-inventory.sqlite" inventory installed
+chart-query "$cache/chart-inventory.sqlite" inventory installed US5BOSCD
+```
+
+Omit `installed` to include catalogue entries. The results show source availability, freshness, preparation, activation and any reported failures.
+
+### Cache European OpenSeaMap tiles
+
+**For evaluation only. Depths are unknown. Do not use OSEA for navigation.** Cache the Helsinki packs and the portrayal catalogue online, then test the view offline. Use the same provider in each chart command.
+
+```sh
+chartplotter --prepare-catalogue
+chartplotter --chart-provider openseamap --no-relief --download-radius=24.96,60.15,4
+chartplotter --chart-provider openseamap --offline --prepare-cached --prepare-jobs 4
+chartplotter --chart-provider openseamap --offline --view=24.935,60.134,24.995,60.154
+```
+
+Use `--chart-cell openseamap:b6_247500000_600000000` with `--chart-provider openseamap` to select a specific Helsinki tile. See [European coverage, zoom bands and cache checks](openseamap.md).
+
+## Chart portrayal
+
+**P** cycles palettes. **D** selects standard, overview or full detail for native charts. Overview hides more optional detail. Full still respects scale limits encoded in the chart and portrayal catalogue. Press **F9** for visibility counts and reasons near the pointer. [Scale-dependent portrayal](scale-dependent-portrayal.md)
+
+| Setting | Effect |
+| --- | --- |
+| `--palette day\|dusk\|night` | Select the initial IHO palette. Press `P` to change it while the chart is open. |
+| `--symbols traditional\|simplified` | Select buoy and beacon artwork. Traditional is the default. |
+| `--label-scale PERCENT` | Bring chart text in at closer zoom levels. Defaults to 100. Use 50 for half the normal scale denominator or 0 to hide chart text. |
+| `--declutter standard\|overview\|full` | Set the vector chart visibility mode. Press `D` to cycle modes while the chart is open. |
+| `--symbol-density PERCENT` | Adjust the scale at which optional symbols become eligible. Range 25–200, default 100. |
+| `--sounding-density PERCENT` | Adjust the selection density of original vector soundings. Range 25–200, default 100. |
+| `--soundings on\|off` | Show depth soundings. Defaults to on. |
+| `--sounding-units meters\|feet\|fathoms` | Set the units for vector chart depth labels. Press `U` to cycle units while the chart is open. Safety thresholds remain in metres. |
+| `--layer NAME` | Use `relief` for terrain alone, `nautical` for charts alone, `all` for every layer, or select an individual layer listed by `chartplotter --help`. |
+| `--boundaries symbolized\|plain` | Select the area boundary style. |
+| `--safety-depth M` and `--safety-contour M` | Set the sounding and contour thresholds. |
+| `--shallow-contour M`, `--deep-contour M` and `--depth-shades 2\|4` | Set the depth shading. |
+| `--shallow-pattern on\|off`, `--contour-labels on\|off` and `--data-quality on\|off` | Select chart overlays. |
+| `--shallow-water-dangers on\|off` | Use isolated-danger symbols for hazards in shallow water. |
+| `--date-range YYYY-MM-DD,YYYY-MM-DD` | Show date-dependent features active in the inclusive range. |
+
+**F7** edits the safety contour and **F8** edits the safety depth in the native viewer. Enter metres and press **Enter** to apply or **Esc** to cancel. The [status bar](#status-bar) shows preparation progress and failures. Expand it to compare requested and effective values. If a change fails, the previous settings stay active. Re-enter the value to retry.
+
+Each cell uses the requested safety contour or its next deeper encoded contour. If neither exists, the viewer reports the contour as unavailable and applies the requested threshold to depth areas. The safety depth controls sounding emphasis separately. Changing display units leaves both thresholds in metres. See [IHO S-52 §3.2.2](https://iho.int/uploads/user/pubs/standards/s-52/S-52%20Edition%206.1.1%20-%20June%202015.pdf#page=40) and [IHO S-98 §11.6.1](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf#page=29).
+
+### Status bar
+
+The bottom row shows the display scale, coordinates at the center of the view, active chart and ground resolution. Icons mark rotation, tilt, depth units, background work and coverage warnings. On narrow screens, warnings and progress take priority.
+
+Tap the row or press **F10** to see the full report. Repeat to advance through longer reports and close the last page. Press **Esc** to collapse the report at any time.
+
+**Ctrl+S** hides or restores the row for this session. The [chart piano](../README.md#chart-piano) moves down when you hide the row. **F7** and **F8** still show the editor and any input errors. Snapshots and batch renders omit the status bar.
+
+### Overlapping charts and objects
+
+The [chart piano](../README.md#chart-piano) shows charts at the center, including sheets underneath the top chart. Hold or hover over a key to preview its footprint. A gold border marks the choice or preview. When a key reads **Unavailable**, BBN keeps your choice while showing available coverage. Zooming manually, pressing **Home** or leaving the chosen chart returns to automatic selection and preserves individual exclusions.
+
+Tap or click a vector object to highlight it and see its attributes, edition and updates. Press **A** or tap **More** for additional records. Start with `--touch-crosshair` or press **C** to inspect with a fixed center target. Pan the object under the target and press **Enter** or tap **Inspect**. Use **Next** or **Tab** to cycle objects. Adjust the selection radius with `--pick-tolerance` in logical pixels.
+
+The details panel also displays supporting text from the selected ENC, including national-language notes. Use **Back** and **More** to read longer notes. Missing, ambiguous or truncated text is flagged. A sounding may have several matching source coordinates. In that case the viewer retains the plotted depth and reports the ambiguity.
+
+## Search chart objects
+
+The default search index is `features.sqlite` in the cache. Use `--feature-db` to make a separate index. Search works independently of the viewer, even for objects hidden at the current scale.
+
+```sh
+chartplotter --cell US5BOSCD --prepare-only --feature-db boston.sqlite
+chart-query boston.sqlite search 'Boston Harbor'
+chart-query boston.sqlite nearby -71.04 42.35 10 AnchorageArea
+chart-query boston.sqlite point -71.04 42.35
+chart-query boston.sqlite nearest -71.04 42.35 1 --type WRECKS
+chart-query boston.sqlite polyline -71.05,42.35 -71.02,42.36
+chart-query boston.sqlite polygon -71.06,42.34 -71.02,42.34 -71.02,42.37 -71.06,42.37
+chart-query boston.sqlite corridor 0.1 -71.05,42.35 -71.02,42.36 --shallow-metres 4 --all-pages
+```
+
+Enter longitude first. The nearby and nearest radii are in nautical miles. A corridor width applies on **each side** of the route. Filters accept S-101 feature classes and S-57 acronyms. Use `--all-pages` to continue through bounded results.
+
+To include supporting text in a geographic query, add `--text`. If the database is outside the cache, specify the chart cache separately.
+
+```sh
+chart-query boston.sqlite point -71.04 42.35 --text --cache-dir "${XDG_CACHE_HOME:-$HOME/.cache}/chartplotter"
+```
+
+Check coverage, completeness, datums and units in the results. A query can miss data because of chart coverage or processing limits. **An empty match list gives no assurance of navigability.**
+
+## Basemap
+
+The viewer includes [Natural Earth land polygons](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_110m_land.geojson). Install the optional OpenStreetMap coastline separately from marine charts. Start with High and add Full for views at 1:10,000 and closer. The installer reuses completed levels. Check free space for downloads, extracted data and prepared files before adding Full.
+
+```sh
+chartplotter --install-basemap high
+chartplotter --basemap-status
+chartplotter --install-basemap all
+chartplotter --install-basemap all --refresh
+```
+
+To reuse OpenCPN shapefiles, keep the `.shx`, `.dbf` and WGS 84 `.prj` companions beside each `.shp` file. BBN recognizes `basemap_crude_10x10.shp`, `basemap_low.shp`, `basemap_medium.shp`, `basemap_high.shp` and `basemap_full.shp`. Reserve `--wrap-basemap-antimeridian` for custom rings that intentionally cross 180° by the shorter longitude path.
+
+```sh
+chartplotter --offline --import-basemap /path/to/basemap_shp
+chartplotter --offline --prepare-basemap --prepare-jobs 8
+chartplotter --offline --basemap-only --view=-74.19,40.52,-73.83,40.84
+```
+
+Use `--no-basemap` to return to the bundled coastline. Inland coverage varies. The basemap can omit lagoons or small islands. Treat all basemap water as unknown depth. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
+
+## Relief
+
+Use **Shift+L** to adjust land and seabed exaggeration, lighting, opacity and detail. In automatic mode, tilting above 60° shows terrain under chart overlays. `--relief-mode shaded` gives a planar view, `--relief-mode 3d` keeps opaque chart colors and `--relief-mode exploration` exposes the surface beneath the symbols. Use `--relief-nautical off` to hide nautical overlays.
+
+`--no-relief-auto-download` allows chart downloads while keeping regional terrain offline. `--no-relief` disables terrain and caps tilt at the configured threshold. Use `--offline` to stop all downloads.
+
+### Install relief data
+
+The bundled [GEBCO grid](../assets/GEBCO-NOTICE.md) supports world views. Medium has roughly 7.4 km spacing at the equator. The full grid has 15 arc-second spacing and requires a 7.47 GB download. Choose the resolution you need. Repeat the download to resume it.
+
+```sh
+chartplotter --download-relief-world --relief-resolution medium
+chartplotter --download-relief-world --relief-resolution full
+chartplotter --relief-cache-status
+```
+
+For a smaller area, list [regional providers](world-relief-providers.md) and inspect their coverage first. Bounding boxes can cross the antimeridian when west exceeds east. Both `--download-relief-radius` and `--relief-radius` take longitude, latitude and nautical miles.
+
+```sh
+chartplotter --list-relief-providers
+chartplotter --relief-provider-info gebco
+chartplotter --download-relief-bbox=-74.1,40.5,-73.9,40.7 --relief-providers gebco
+chartplotter --offline --prepare-cached-relief --prepare-jobs 8
+chartplotter --offline --prepare-relief --view=-74.1,40.5,-73.9,40.7
+chartplotter --relief-cache-status
+chartplotter --relief-cache-verify
+```
+
+Use `--offline --prepare-relief` without a view to prepare cached terrain in bulk. `--relief-cache-prune` with `--disk-cache-mib` trims prepared terrain while keeping source downloads. Elevations and colors are visual aids. [Charted depth and terrain datums](relief-datum-boundaries.md)
+
+### World and island views
+
+These commands recreate the [terrain gallery](../README.md#terrain-examples). The Andes, Puerto Rico and Hawaiʻi images use the finer global grids. The bundled grid shows less detail at these scales.
+
+```sh
+# World overview
+chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+  --view=-179,-67,179,67 --tilt 50
+
+# North Atlantic
+chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+  --view=-78,0,-7,49 --tilt 65
+
+# Andes and the Peru–Chile Trench
+chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+  --view=-90,-36,-55,-10 --tilt 65
+
+# Puerto Rico and the Virgin Islands
+chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+  --view=-69,16,-62,21 --tilt 65
+
+# Island of Hawaiʻi
+chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+  --view=-156.4,18.8,-154.45,20.3 --tilt 65
+```
+
+[Himalayas and western Pacific](terrain-large-area-previews.jpg) · [Hawaiʻi with regional ETOPO data](world-relief-hawaii.png)
+
+### Harbor and river views
+
+To recreate the [harbor gallery](../README.md#harbor-and-river-charts), use this New York command and replace its last line with another location from the table. Allow downloads on the first run. Use `--layer all` to restore chart overlays or `--layer nautical` for charts alone.
+
+```sh
+chartplotter --portrayal native --size 1200x800 --prefetch-nm 0 \
+  --layer relief \
+  --relief-providers noaa-crm --relief-lod-error 1 \
+  --area=-74.07,40.55,-73.99,40.62 --rotation 340 --tilt 76
+```
+
+| Location | Camera options |
+| --- | --- |
+| Boston Harbor | `--area=-71.03,42.30,-70.94,42.36 --rotation 300 --tilt 76` |
+| Bar Harbor | `--area=-68.24,44.36,-68.16,44.42 --rotation 0 --tilt 72` |
+| Hudson Highlands | `--area=-74.02,41.36,-73.92,41.44 --rotation 0 --tilt 72` |
+| Port of Albany | `--area=-73.789,42.603,-73.72,42.67 --rotation 0 --tilt 72` |
+
+An inland river can sit above sea level. Its visible outline depends on chart coverage and terrain resolution. The color does not indicate a measured depth. These views use the [NOAA Coastal Relief Model](https://doi.org/10.25921/5ZN5-KN44) over the [GEBCO 2026 grid](../assets/GEBCO-NOTICE.md).
+
+## Resource limits
+
+On Raspberry Pi, CPU and GPU share physical memory. If a relief tile is waiting for CPU memory, the viewer keeps coarser terrain and retries. Try `--prefetch-nm 0 --prepare-jobs 2` to limit concurrent work. Keep the cache to avoid repeating downloads. **F9** reports current resource usage and chart visibility.
+
+| Option | Effect |
+| --- | --- |
+| `--msaa 1\|2\|4` | Limit multisampling. Automatic mode uses up to four samples for charts and one for steep relief. |
+| `--gpu-cache-mib MIB` | Set the GPU geometry cache target. The default is 128 MiB. |
+| `--chart-cache-mib MIB` | Budget memory for decoded charts. The default is one eighth of physical memory, limited to 64–1,024 MiB. |
+| `--prepare-memory-mib MIB` | Limit memory for concurrent preparation. Small budgets can defer work on dense charts. |
+| `--managed-cpu-mib MIB` | Set the total managed CPU memory budget for charts and preparation. |
+| `--gpu-memory-mib MIB` | Set the total managed Vulkan memory budget. |
+| `--disk-cache-mib MIB` | Set a quota for disposable chart meshes and raster tiles. The default is 2,048 MiB. Downloads and installed data can use additional space. |
+| `--present fifo\|mailbox` | Show frames in order (default) or the newest available frame at each refresh on supported displays. |
+| `--download-jobs COUNT` | Download 1–8 chart packages in parallel. The default is 4. |
+| `--prepare-jobs COUNT` | Use 1–64 preparation workers for headless jobs, or reduce concurrency in the viewer. Available memory can limit simultaneous jobs. |
+| `--prefetch-nm RADIUS` | Set the nearby download radius in nautical miles. The default is 200. Use 0 to disable read-ahead. |
+
+## Snapshots and PDFs
+
+`--snapshot` saves a PNG of the fitted chart once loading finishes and exits. Use an explicit `--size` and `--view` to return to the same frame. To capture a simulated vessel, traffic, route and range rings, use `--overlay-demo`.
+
+```sh
+chartplotter --cell US1GLBCF --portrayal native --size 1600x1000 --snapshot US1GLBCF.png
+chartplotter --overlay-demo --rotation 32 --tilt 72 --frames 6 --snapshot demo.png
+```
+
+Use `xvfb-run -a` for viewer snapshots without a desktop. `chart-pdf` runs without a display. It exports one S-57 chart with vector symbols and text, or the full IHO ECDIS Chart 1 when you omit the source.
+
+```sh
+chart-pdf --pdf chart-1.pdf
+chart-pdf --list-panels
+chart-pdf --panel AA5C1HIO --pdf depths-and-currents.pdf
+chart-pdf --cell US5BOSCD --pdf-layout paper --pdf boston-paper.pdf
+chart-pdf --pdf-layout furniture-reference --pdf compass-and-datums.pdf
+chart-pdf --offline --enc /path/to/US5NYCBG.zip --pdf-layout paper --pdf new-york.pdf
+```
+
+For offline export, prepare the portrayal catalogue and use a local `.000` or single-cell ZIP with `--enc`. For a remote chart, run `chart-pdf --cell US5BOSCD --prepare-only` while online before using `--offline`. The viewer and exporter share the portrayal catalogue. The exporter keeps its own downloaded chart sources. Use `--url` for a single-cell HTTPS ZIP.
+
+Use `--pdf-scale N` for a 1:N plot. The paper layout adds a grid, scale, compass rose, datum notes and depth conversions. **Use `--pdf-layout paper` with `--pdf-tables`, `--pdf-tide-stations` or `--pdf-magnetic-point`.** When a chart supplies several magnetic observations, `--pdf-magnetic-point LAT,LON` selects the nearest one. This option takes **latitude first**.
+
+Add `--pdf-tables` to include charted tidal streams, services and caution notes. To supply extra tide station levels, use `--pdf-tide-stations stations.csv` with a UTF-8 header of `station,latitude,longitude,datum,units,mhhw,mhw,mlw`. Use signed coordinates, `m` or `ft` units and blank fields for missing heights. The release examples use illustrative station data.
+
+### Download reference plots
+
+| Download | Contents |
+| --- | --- |
+| [S-57 Chart 1 composite](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/s57-chart-1.pdf) | All 14 cells on one sheet. |
+| [ECDIS Chart 1 plot booklet](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/ecdis-chart-1.pdf) | The 14 numbered reference plots, the buoyage-directions detail, and the Day, Dusk, and Night colour tests. |
+| [Compass rose and datum examples](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/chart-no-1-furniture.pdf) | A NOAA B70/H20 reference sheet and a paper-layout chart using encoded S-57 data. |
+| [Paper chart additions](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/chart-no-1-paper-additions.pdf) | Geographic border and scale, magnetic variation lines, tide tables, marina services and caution notes. |
+| [ENC portrayal additions](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/chart-no-1-enc-additions.pdf) | Depth and seabed quality, grouped sector lights, fog and virtual AIS aids, and IALA A/B lateral marks. |
+| [Individual PDF plots and manifest](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/chart-1-pdfs.zip) | Individual ECDIS plots, the composite and both additions booklets, plus source metadata and plot settings. |
+
+[Return to the chart gallery](../README.md#charts-and-examples)
