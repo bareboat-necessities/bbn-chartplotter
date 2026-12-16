@@ -7,6 +7,7 @@
 #include "charts/dataset_generation.hpp"
 #include "core/raster.hpp"
 #include "downloader/osea_catalog.hpp"
+#include "downloader/peru_raster_catalog.hpp"
 #include "charts/cache_pruning.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
@@ -539,6 +540,7 @@ struct ProviderInventory {
     ChartInventory inventory;
     loader_detail::LocalCells localById;
     std::map<ChartProvider, Clock::time_point> providerPoll;
+    std::optional<std::vector<Bounds>> peruHints;
     ChartProviderSelection selection;
 
     explicit ProviderInventory(ChartSources& inputs) : sources(inputs), selection(inputs.selectedProviders()) {}
@@ -562,6 +564,9 @@ struct ProviderInventory {
         auto catalogues = loadProviderCatalogues(sources, providers, token);
         if (token.stop_requested()) return;
         sources.providerCatalogue = std::move(catalogues);
+        if (!sources.offline && std::ranges::find(providers, ChartProvider::peru) != providers.end()) {
+            peruHints = peruRasterHints(*sources.providerCatalogue);
+        }
         for (const auto provider : providers) providerPoll[provider] = now + std::chrono::minutes(1);
     }
 
@@ -1582,6 +1587,9 @@ struct BackgroundLoader::Session {
             trackingRaster = std::ranges::any_of(selection->visible, raster) ||
                 std::ranges::any_of(owner.pinned_, raster);
             owner.stageDesired(view.viewport, *selection);
+            if (providers.peruHints) {
+                owner.stage([&](LoadUpdate& update) { update.peruHints = std::exchange(providers.peruHints, {}); });
+            }
         }
         if (waitForNetwork && owner.changed_.wait_until(lock, stop, view.requested + networkSettle, [&] {
                 return *owner.viewport_ != view || owner.safety_.revision != attemptedSafety;

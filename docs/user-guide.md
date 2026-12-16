@@ -54,12 +54,22 @@ chartplotter --download-brazil-raster-snapshot
 chartplotter --offline --import-brazil-raster /path/to/OpenCPN/RNC/BRASIL
 ```
 
-For Perú, zoom from national coverage to a port or river. Teal outlines help locate small panels in the online overview. Use `--refresh` to check the publisher listing. Coverage and editions vary by sheet.
+For Perú, zoom from the country view into a port or river. Teal outlines show approximate coverage. A country view can download all 104 sheets. To limit transfers, start with a close view and `--prefetch-nm 0`. Use `--refresh` to check both publisher listings. Neither listing establishes chart currency.
+
+The Amazon uses IDs `peru:4101-01` through `peru:4101-25`. An existing national Amazon bundle remains available as `peru:4101` in place of the individual sheets. Ucayali IDs run from `peru:5301-01` at Atalaya to `peru:5301-67`. **SEHINAV river rasters are for reference only and do not replace official paper charts.**
 
 ```sh
 chartplotter --chart-provider peru --view=-82,-19,-68,1
 chartplotter --chart-provider peru --view=-77.6,-12.3,-76.8,-11.5
 chartplotter --chart-provider peru --chart-cell peru:4151 --view=-73.27,-3.78,-73.18,-3.71
+```
+
+To save Pucallpa's overlapping Ucayali sheets 23 and 24, then prepare and open them without a connection, use the same cache for all three commands. The separate harbor plan 5371 is unavailable.
+
+```sh
+chartplotter --chart-provider peru --no-relief --download-radius=-74.50,-8.41,1
+chartplotter --chart-provider peru --offline --prepare-only --view=-74.51,-8.42,-74.49,-8.40
+chartplotter --chart-provider peru --offline --view=-74.51,-8.42,-74.49,-8.40
 ```
 
 For both countries, `--raster-scaling detail` is the default. Use `smooth` for plain area averaging when zooming out or `original` to disable filtering. **O** compares original and filtered marks. Printed depths are part of the image. Object searches and depth queries need vector data. See [raster scaling](raster-scaling.md) and [provider coverage and reuse terms](chart-provider-access.md#brazil-and-peru-raster-charts).

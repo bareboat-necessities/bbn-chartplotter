@@ -8,6 +8,7 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "downloader/enc_archive.hpp"
+#include "downloader/peru_raster_catalog.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "raster/brazil_chart_import.hpp"
 #include "raster/bsb_chart.hpp"
@@ -622,7 +623,10 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
     page->revision = revision.cell.update;
     page->publicationDate = revision.issueDate;
     page->notice = commonPanelValue(sheet, &Panel::notice);
-    page->terms = chartProvider(revision.cell.provider).terms;
+    const bool peru = revision.cell.provider == ChartProvider::peru;
+    const bool river = peru && (revision.cell.cell == "4101" || revision.cell.cell.starts_with("4101-") ||
+                                revision.cell.cell.starts_with("5301-"));
+    page->terms = river ? sehinavTermsUrl : chartProvider(revision.cell.provider).terms;
     if (request.metadataOnly && request.rasterPass != RasterPass::prepare) return chart;
     page->requestedMetresPerPixel = rasterTargetScale(chart.bounds, request);
     const auto required = request.viewport ? request.viewport->rasterRequired.value_or(request.viewport->required)
@@ -683,8 +687,15 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
     // On overzoom, keep at least two prepared samples per source pixel and
     // let the GPU enlarge those stable tiles for successive zoom levels.
     const auto target = std::max(page->requestedMetresPerPixel, page->minimumProjectedMetresPerPixel);
-    const auto layout = chooseLayout(visible, chart.bounds, request.viewport ? std::optional{required} : std::nullopt,
-                                     pageBudget, target);
+    // At country scale a river sheet spans just a few pixels. Keep the
+    // entire cutline at two samples per display pixel instead of retaining
+    // one or more mostly transparent 258x258 tiles per sheet. Normal zoom
+    // levels and explicit tile preparation still use the shared tile grid.
+    const auto span = std::max(chart.bounds.east - chart.bounds.west, chart.bounds.north - chart.bounds.south);
+    const bool compact = peru && panels.size() == 1 && request.viewport && span <= target * 64 &&
+        (request.rasterPass == RasterPass::display || request.rasterPass == RasterPass::preview);
+    const auto layout = compact ? std::nullopt : chooseLayout(visible, chart.bounds,
+        request.viewport ? std::optional{required} : std::nullopt, pageBudget, target);
     if (layout) {
         const auto& grid = layout->grid;
         const auto checkWork = [&] {
@@ -769,14 +780,16 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
 
     // Different viewport world copies can show opposite ends of a sheet. Put
     // their sampled bounds into one copy so the renderer can repeat the image.
-    auto bounds = visible.front();
-    if (visible.size() > 1) {
+    auto bounds = compact ? aligned(chart.bounds, required.center().x) : visible.front();
+    if (!compact && visible.size() > 1) {
         Bounds sheetWindow;
         for (const auto part : visible) sheetWindow.merge(aligned(part, chart.bounds.center().x));
         bounds = aligned(sheetWindow, required.center().x);
     }
     chart.meshPage = ChartMeshPage{bounds, true};
-    if (auto image = prepareSmallPage(*tileCache, generation->bundle() / "source", bounds, pageBudget, target, panels, stop)) {
+    const auto resolution = compact ? target / 2 : target;
+    if (auto image = prepareSmallPage(*tileCache, generation->bundle() / "source", bounds, pageBudget,
+                                      resolution, panels, stop)) {
         page->raster = std::move(image->raster);
         page->metresPerPixel = std::max((bounds.east - bounds.west) / page->raster.width,
                                         (bounds.north - bounds.south) / page->raster.height);

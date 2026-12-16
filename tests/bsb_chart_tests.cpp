@@ -12,6 +12,7 @@
 #include "raster/raster_generation.hpp"
 #include "raster/raster_tile_cache.hpp"
 #include "charts/chart_plan.hpp"
+#include "downloader/peru_raster_catalog.hpp"
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
@@ -610,6 +611,62 @@ void writePackage(const fs::path& package, std::initializer_list<std::pair<const
     require(archive_write_close(writer.get()) == ARCHIVE_OK, "Cannot close fixture archive");
 }
 
+void testPeruPanelIdentities() {
+    using namespace chart;
+    const Scratch scratch;
+    const auto cache = scratch.path / "cache";
+    fs::create_directories(cache / "providers/peru/packages");
+    const auto catalogue = openProviderCatalogue(ChartProvider::peru, cache, {}, false, {});
+    const auto region = projected(179, -1, 181, 1);
+    const ChartMeshRequest overview{ChartPageRequest{region, region, 8'000}, 64 * 1024};
+    const auto panel = scratch.path / "fixture.KAP";
+    const auto extra = scratch.path / "thumbnail";
+    std::ofstream(extra) << "ignored";
+    struct Collision { const char *number, *first, *second; };
+    constexpr Collision collisions[]{
+        {"101", "peru:4101-01", "peru:4101-08"}, {"301", "peru:4101-03", "peru:4101-11"},
+        {"2101", "peru:4101-21", "peru:4101-22"}, {"2301", "peru:4101-23", "peru:5301-23"},
+        {"2401", "peru:4101-24", "peru:5301-24"},
+    };
+    for (const auto& [number, first, second] : collisions) {
+        const auto member = std::string(number) + ".KAP";
+        writePanel(panel, "WGS 84", "Shared name", 179, {.number = number});
+        for (const auto id : {first, second}) {
+            auto cell = catalogue->at(id);
+            cell.coverage = {{179, -1, 181, 1}}; // Synthetic fixture crosses the date line.
+            const auto path = providerPackagePath(cache, cell);
+            writePackage(path, {{member.c_str(), panel}, {"scanned.tif", extra}, {"thumb.png", extra}});
+            InventoryStore store(cache / "chart-inventory.sqlite");
+            const auto digest = encSourcesFingerprint({path}, {}, {}, cache);
+            const auto chart = loadRasterGeneration(cell, path, digest, cache, store, {}, overview, false, 1,
+                                                    nullptr, {});
+            require(chart && chart->id() == id && chart->rasterPage && chart->rasterPage->hasPixels() &&
+                    chart->rasterPage->tiles.empty() && residentBytes(*chart) <= overview.residentLimit &&
+                    chart->rasterPage->publicationDate == "01/05/2022" && chart->rasterPage->terms == sehinavTermsUrl,
+                    "The small river overview must retain chart pixels, identity and raw KAP edition date");
+            const auto source = chart->generation->bundle() / "source";
+            require(fs::is_regular_file(source / member) && !fs::exists(source / "scanned.tif") &&
+                    !fs::exists(source / "thumb.png"), "Extract only chart members");
+            fs::remove(path);
+        }
+    }
+    const auto reopened = openProviderCatalogue(ChartProvider::peru, cache, {}, true, {});
+    require(reopened->size() == 10, "Offline inventory merged colliding KAPs");
+    InventoryStore store(cache / "chart-inventory.sqlite");
+    for (const auto& [number, first, second] : collisions) {
+        const auto a = store.active("installed", first);
+        const auto b = store.active("installed", second);
+        require(a && b && a->generationManifest != b->generationManifest &&
+                reopened->at(first).installedOnly() && reopened->at(second).installedOnly(),
+                "Identical KAP names and NU must not share a generation");
+        for (const auto* active : {&*a, &*b}) {
+            const auto chart = loadPublishedRaster(*active, cache, overview, false, 2, nullptr, {});
+            require(chart && chart->id() == active->identity && chart->rasterPage->hasPixels(),
+                    "Reopen both colliding panels after dropping the download aliases");
+        }
+    }
+}
+
 void testRasterGeneration() {
     using namespace chart;
     const Scratch scratch;
@@ -1097,6 +1154,7 @@ int main(int argc, char** argv) try {
     testBsbReaderReuse();
     testRasterTileDiskCache();
     testRasterGeneration();
+    testPeruPanelIdentities();
     testBrazilRasterImport();
     testCachedBrazilArchive();
     testBrazilSnapshotBlocks();

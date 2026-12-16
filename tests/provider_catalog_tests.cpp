@@ -283,15 +283,14 @@ void testPeru(const fs::path& path) {
     const auto complete = std::string(start) + ancon + row("4101", origin) + row("5371", origin) + std::string(finish);
     write(path, complete);
     const auto charts = readPeruRasterCatalogue(path);
-    expect(charts.size() == 2 && charts.back().cell == "4101" && charts.back().coverage.size() == 25 &&
-               charts.back().compilationScale == 75'000, "Read all verified panel footprints for a Peru package");
+    expect(charts.size() == 1, "The national table must not offer a duplicate 4101 bundle or unverified 5371");
     const auto& chart = charts.front();
     expect(chart.provider == ChartProvider::peru && chart.cell == "2231" && chart.packageId == chart.cell &&
                chart.title == "Test & Ancón" && chart.packageVersion == chart.packageUrl &&
                chart.issueDate.empty() && chart.edition.empty() && chart.update.empty(),
            "Preserve DIHIDRONAV package identity with unknown freshness");
     expect(chart.compilationScale == 15'000 &&
-               chart.coverage == std::vector<Bounds>{{-77.2933333, -11.8066667, -77.16, -11.7066666}},
+               chart.coverage == std::vector<Bounds>{{-77.29333330, -11.80666670, -77.16, -11.70666669}},
            "Select Bahía Ancón from its decoded KAP footprint");
     rejects(path, std::string(start) + ancon, "Reject a truncated Peru catalogue", readPeruRasterCatalogue);
     rejects(path, std::string(start) + ancon + ancon + std::string(finish),
@@ -303,19 +302,97 @@ void testPeru(const fs::path& path) {
     const auto package = providerPackagePath(cache, chart);
     fs::create_directories(package.parent_path() / "1124.rar");
     write(package, "cached package");
-    write(providerPackagePath(cache, charts.back()), "cached package with multiple panels");
+    write(package.parent_path() / "4101.rar", "retained national bundle");
+    write(package.parent_path() / "4101-08.rar", "a standalone panel already present too");
     write(package.parent_path() / "5371.rar", "package without verified coverage");
     const auto cached = cachedPeruRasterPackages(cache);
-    expect(cached.size() == 2 && cached[0].id() == chart.id() && cached[0].packageUrl == chart.packageUrl &&
-               cached[0].coverage == chart.coverage && cached[1].id() == charts.back().id() &&
-               cached[1].coverage == charts.back().coverage,
-           "Discover only known, regular Peru packages and keep their panel footprints without a catalogue");
+    expect(cached.size() == 2 && cached.front().id() == chart.id() && cached.back().id() == "peru:4101" &&
+           cached.back().coverage.size() == 25 && cached.back().downloadUrl().empty(),
+           "Keep the local bundle once and skip unknown packages and directories");
+    for (const bool offline : {false, true}) {
+        for (const auto open : {openProviderCatalogue, openProviderDownloadCatalogue}) {
+            const auto combined = open(ChartProvider::peru, cache, {}, offline, {}, nullptr);
+            expect(combined->contains("peru:4101") && !combined->contains("peru:5371") &&
+                   !combined->contains("peru:4101-08") && !combined->contains("peru:4101-01") &&
+                   combined->at("peru:4101").packageSource == PackageSource::cachedArchive,
+                   "Do not transfer, select or draw a second Amazon copy when the bundle exists");
+        }
+    }
+
+    const auto national = providerCataloguePath(cache, ChartProvider::peru);
+    const auto rivers = national.parent_path() / sehinavCatalogueFile;
+    fs::remove(package.parent_path() / "4101.rar");
+    write(national, complete);
+    const auto link = [](std::string_view relative) {
+        return "<a href=\"archivos/raster/" + std::string(relative) + ".rar\">Descargar</a>";
+    };
+    const std::string riverList = "<html><body>" + link("amazonas/lamina_1") + link("amazonas/lamina_9") +
+        link("amazonas/lamina_10") + link("amazonas/lamina_25") + link("ucayali/lamina_1") +
+        link("ucayali/lamina_9") + link("ucayali/lamina_10") + link("ucayali/lamina_67") + "</body></html>";
+    write(path, riverList);
+    const auto listed = readSehinavCatalogue(path);
+    constexpr std::array ids{"4101-01", "4101-09", "4101-10", "4101-25", "5301-01", "5301-09", "5301-10", "5301-67"};
+    constexpr std::array suffix{"amazonas/lamina_1", "amazonas/lamina_9", "amazonas/lamina_10", "amazonas/lamina_25",
+                                "ucayali/lamina_01", "ucayali/lamina_09", "ucayali/lamina_10", "ucayali/lamina_67"};
+    expect(listed.size() == ids.size(), "Both river series must parse");
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const auto& panel = listed[i];
+        expect(panel.id() == std::string("peru:") + ids[i] && panel.inventoryCell(cache).id() == panel.id() &&
+               providerPackagePath(cache, panel).filename() == std::string(ids[i]) + ".rar" &&
+               panel.downloadUrl() == std::string(origin) + "/sehinav/archivos/raster/" + suffix[i] + ".rar" &&
+               panel.compilationScale == (i < 4 ? 75'000 : 50'000) && panel.issueDate.empty(),
+               "Use the series and two-digit sheet ID, and only pad the Ucayali URL");
+    }
+    for (const auto bad : {"amazonas/lamina_01", "ucayali/lamina_00", "ucayali/lamina_68", "ucayali/../lamina_1"}) {
+        rejects(path, "<html>" + link(bad) + "</html>", "Invalid SEHINAV path accepted", readSehinavCatalogue);
+    }
+    rejects(path, R"(<html><a href="https://example.org/sehinav/archivos/raster/ucayali/lamina_1.rar"></a></html>)",
+            "Reject off-origin river links", readSehinavCatalogue);
+    rejects(path, "<html>" + link("ucayali/lamina_1") + link("ucayali/lamina_01") + "</html>",
+            "Reject duplicate river IDs after normalization", readSehinavCatalogue);
+    rejects(path, riverList.substr(0, riverList.size() - 7), "Reject truncated river pages", readSehinavCatalogue);
+
+    // Both paths share a per-source refresh cache. No live publisher access.
+    for (const auto open : {openProviderCatalogue, openProviderDownloadCatalogue}) {
+        fs::remove(rivers);
+        write(national, complete);
+        const auto old = open(ChartProvider::peru, cache, {}, false, {}, nullptr);
+        expect(old->size() == 93 && old->contains("peru:5301-67") && !old->contains("peru:111"),
+               "A saved national page must not withdraw the other publisher's sheets");
+        write(rivers, riverList);
+        const auto refreshed = open(ChartProvider::peru, cache, {}, false, {}, nullptr);
+        expect(peruRasterHints(*refreshed).size() == 10 && refreshed->size() == 10 &&
+               refreshed->contains("peru:5301-01") &&
+               !refreshed->contains("peru:5301-02") && refreshed->at("peru:4101-08").downloadUrl().empty(),
+               "A valid new list controls downloads, keeping withdrawn archives local only");
+        // A failed conditional refresh retains the last valid withdrawal.
+        const auto now = refreshNow();
+        writeRefreshStatus(national, {now, now, {}});
+        writeRefreshStatus(rivers, {now, now, "simulated publisher outage"});
+        const auto stale = open(ChartProvider::peru, cache, {.manualSince = now}, false, {}, nullptr);
+        expect(stale->size() == 10 && !stale->contains("peru:5301-02"),
+               "An outage cannot resurrect a sheet removed from the last good listing");
+        write(national, "unavailable");
+        const auto riverOnly = open(ChartProvider::peru, cache, {}, false, {}, nullptr);
+        expect(riverOnly->contains("peru:111") && !riverOnly->contains("peru:5301-02") &&
+               riverOnly->contains("peru:5301-67"), "National read failure must preserve the validated river list");
+        write(national, complete);
+        write(rivers, "unavailable");
+        const auto coastOnly = open(ChartProvider::peru, cache, {}, false, {}, nullptr);
+        expect(coastOnly->size() == 93 && !coastOnly->contains("peru:111") && coastOnly->contains("peru:5301-02"),
+               "River read failure must preserve the validated national list");
+    }
+    fs::remove(national);
+    fs::remove(rivers);
+    const auto offline = openProviderCatalogue(ChartProvider::peru, cache, {}, true, {});
+    expect(offline->size() == 2 && offline->contains("peru:4101-08") && offline->contains("peru:2231"),
+           "A cold offline restart discovers just the cached packages without either HTML page");
 }
 
 void testColdPeru(const fs::path& cache) {
     const auto catalogue = openProviderCatalogue(ChartProvider::peru, cache, {}, false, {});
-    expect(catalogue->size() == 13 && !catalogue->contains("peru:5371") &&
-           catalogue->at("peru:4101").coverage.size() == 25 &&
+    expect(catalogue->size() == 104 && !catalogue->contains("peru:5371") && !catalogue->contains("peru:4101") &&
+           catalogue->at("peru:4101-01").coverage.size() == 1 && catalogue->at("peru:5301-67").coverage.size() == 1 &&
            !fs::exists(providerCataloguePath(cache, ChartProvider::peru)),
            "Use only verified KAP packages on first view without waiting for a web table");
     const auto select = [&](double scale, bool offline) {

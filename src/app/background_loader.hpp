@@ -44,6 +44,7 @@ struct LoadUpdate {
     std::optional<SafetyPreparationStatus> safety;
     std::optional<LoadProgress> progress;
     std::optional<Bounds> inventoryBounds;
+    std::optional<std::vector<Bounds>> peruHints;
     std::map<std::string, RefreshStatus, std::less<>> refresh;
     std::string error;
     // A loading attempt ended. Its coverage can still be incomplete.
