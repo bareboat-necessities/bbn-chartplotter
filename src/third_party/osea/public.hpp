@@ -43,14 +43,20 @@ struct PublicCursor : Cursor {
     ++pos;
     return true;
   }
-  std::string symbol(const auto &table) {
+  template <auto &entries, class Id = decltype(entries[0].id)>
+  std::string symbol(const auto &table, Id *code = nullptr) {
     if (take(0x82)) {
       require(!number(), "invalid literal escape");
-      return local();
+      auto name = local();
+      if (code)
+        *code = vocabulary::lookup<entries>(name);
+      return name;
     }
     auto i = number();
     require(i && i < table.size() && !table[i].empty(),
             "unknown vocabulary code");
+    if (code)
+      *code = static_cast<Id>(i);
     return copy(table[i]);
   }
   std::string reason() {
@@ -132,23 +138,26 @@ void decodePublic(const Bytes &bytes, std::vector<Feature> &features,
     poll(cancel);
     require(c.array() == 11, "bad public row");
     f.id = c.copy(c.text());
-    f.type = c.symbol(classById);
+    f.type = c.symbol<classNames>(classById, &f.classCode);
     f.attributes = Json::object();
     if (kind)
       f.attributes["scaleMinimum"] = scale;
     for (auto n = c.pairs(); n; --n) {
-      auto key = c.symbol(attributeById);
+      auto key = c.symbol<attributeNames>(attributeById);
       require(f.attributes.emplace(std::move(key), c.value()).second,
               "duplicate attribute");
     }
     f.source = Json::object();
     for (auto n = c.pairs(); n; --n) {
-      auto key = c.symbol(sourceById);
+      auto key = c.symbol<sourceNames>(sourceById);
       require(f.source.emplace(std::move(key), c.local()).second,
               "duplicate source key");
     }
-    for (auto n = c.pairs(); n; --n)
-      f.associations.push_back({c.symbol(associationById), c.copy(c.text())});
+    for (auto n = c.pairs(); n; --n) {
+      auto &link = f.associations.emplace_back();
+      link.type = c.symbol<associationNames>(associationById, &link.code);
+      link.target = c.copy(c.text());
+    }
     f.provenance = c.value();
     if (!c.take(0xf6)) {
       require(c.array() == 2, "bad anchor");

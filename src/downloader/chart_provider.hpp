@@ -5,6 +5,7 @@
 #pragma once
 
 #include "charts/chart_inventory.hpp"
+#include "charts/inventory_values.hpp"
 #include "charts/chart_viewport.hpp"
 #include "cache/freshness.hpp"
 
@@ -21,7 +22,8 @@ enum class DeliveryProtection { none, s63 };
 struct OseaSlice;
 
 struct ProviderCell {
-    std::string cell, edition, update, issueDate, title, producer;
+    std::string cell, edition, update, issueDate, title;
+    InventoryProducer producer;
     std::string packageId, packageUrl, packageVersion;
     std::uint64_t packageBytes{};
     std::vector<Bounds> coverage;

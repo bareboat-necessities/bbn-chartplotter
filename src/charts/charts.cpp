@@ -1084,7 +1084,7 @@ InventoryRevision preparedRevision(ChartProvider provider, std::string identity,
     revision.identity = std::move(identity);
     revision.status = InventoryStatus::prepared;
     revision.producer = metadata.producer;
-    revision.standard = metadata.standard == EncStandard::s57 ? "S-57" : "S-101";
+    revision.standard = metadata.standard == EncStandard::s57 ? InventoryStandard::s57 : InventoryStandard::s101;
     revision.horizontalCrs = metadata.horizontalCrs;
     revision.soundingDatum = metadata.depthDatum;
     revision.elevationDatum = metadata.elevationDatum;
@@ -1834,7 +1834,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
         auto result = prepareGeneration(compiler, cell.provider, cell.id(), saved, saved, member, index, key,
                                         installed, stop, sources.meshRequest, warmOnly, false, &available);
         observeCurrent();
-        if (!warmOnly) std::osyncstream(std::clog) << cell.id() << " | " << cell.producer
+        if (!warmOnly) std::osyncstream(std::clog) << cell.id() << " | " << cell.producer.text()
             << " | edition " << (available.edition.empty() ? "see chart record" : available.edition)
             << " update " << (available.update.empty() ? "see chart record" : available.update) << '\n';
         return result;

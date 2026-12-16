@@ -1,4 +1,6 @@
 #pragma once
+#include "identity.hpp"
+#include "vocabulary.hpp"
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -22,6 +24,7 @@ struct Path {
 };
 struct Association {
   std::string type, target;
+  vocabulary::Association code{vocabulary::Association::Literal};
   bool operator==(const Association &) const = default;
 };
 struct Feature {
@@ -31,6 +34,7 @@ struct Feature {
   std::vector<Path> geometry, realEdges;
   std::optional<Point> anchor;
   bool ownsSymbol{};
+  vocabulary::Class classCode{vocabulary::Class::Literal};
   bool operator==(const Feature &) const = default;
 };
 struct Limits {

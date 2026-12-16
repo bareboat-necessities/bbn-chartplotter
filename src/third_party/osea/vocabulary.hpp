@@ -2,6 +2,8 @@
 #include <array>
 #include <cstdint>
 #include <string_view>
+#include <stdexcept>
+#include <unordered_map>
 
 namespace osea::vocabulary {
 // Permanent, domain-specific wire numbers. Add new entries without changing
@@ -711,4 +713,27 @@ inline constexpr Entry<Reason> reasonNames[]{
   {Reason::KWaterfront_primary_base_8_neighbours_0_rank_0, "waterfront primary base 8 neighbours 0 rank 0"},
 };
 inline constexpr auto reasonById = dictionary(reasonNames);
+
+// The producer and literal escapes in the reader use the same reverse map.
+// Numeric references go directly through the checked tables above.
+template <auto &entries> auto lookup(std::string_view text) {
+  using Id = decltype(entries[0].id);
+  static const auto codes = [] {
+    std::unordered_map<std::string_view, Id> result;
+    result.reserve(std::size(entries));
+    for (auto [id, spelling] : entries)
+      if (!result.emplace(spelling, id).second)
+        throw std::logic_error("duplicate OSEA spelling");
+    return result;
+  }();
+  const auto it = codes.find(text);
+  return it == codes.end() ? Id::Literal : it->second;
+}
+
+constexpr std::string_view spelling(Attribute id) {
+  return attributeById.at(static_cast<std::uint16_t>(id));
+}
+constexpr std::string_view spelling(Source id) {
+  return sourceById.at(static_cast<std::uint16_t>(id));
+}
 } // namespace osea::vocabulary

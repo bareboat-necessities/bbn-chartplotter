@@ -29,22 +29,24 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr ProviderDescriptor noaa{ChartProvider::noaa, "noaa", "marine-s57", "NOAA ENC", "NOAA",
+constexpr ProviderDescriptor noaa{ChartProvider::noaa, "noaa", spelling(InventoryStandard::marine), "NOAA ENC",
+    spelling(ChartProducer::noaa),
     "https://nauticalcharts.noaa.gov/charts/noaa-enc.html", "", ProductProfile::marineS57,
     DeliveryProtection::none, 128ULL << 20, maxEncArchiveBytes, 4, nullptr};
-constexpr ProviderDescriptor usace{ChartProvider::usace, "usace", "ienc-2.4", "USACE Inland ENC", "USACE",
+constexpr ProviderDescriptor usace{ChartProvider::usace, "usace", spelling(InventoryStandard::inland), "USACE Inland ENC",
+    spelling(ChartProducer::usace),
     "https://ienccloud.us/ienc_s57.html",
     usaceCatalogueUrl, ProductProfile::inlandEnc24, DeliveryProtection::none, maxUsaceCatalogueBytes, 128ULL << 20, 2, readUsaceCatalogue};
 
-constexpr ProviderDescriptor elwis{ChartProvider::elwis, "elwis", "ienc-2.4", "ELWIS Inland ENC",
+constexpr ProviderDescriptor elwis{ChartProvider::elwis, "elwis", spelling(InventoryStandard::inland), "ELWIS Inland ENC",
     elwisProducer, elwisTermsUrl, elwisCatalogueUrl, ProductProfile::inlandEnc24, DeliveryProtection::none,
     elwisCatalogueBytes, 128ULL << 20, 2, readElwisCatalogue, "catalog-v1.xml", ".zip", elwisCoverageIntersects};
 
-constexpr ProviderDescriptor brasil{ChartProvider::brasil, "brasil", "bsb-kap", "Brazil DHN/CHM raster",
+constexpr ProviderDescriptor brasil{ChartProvider::brasil, "brasil", spelling(InventoryStandard::bsb), "Brazil DHN/CHM raster",
     brazilRasterProducer, brazilRasterCatalogueUrl, brazilRasterCatalogueUrl,
     ProductProfile::rasterBsb, DeliveryProtection::none, brazilRasterCatalogueBytes, 128ULL << 20, 2,
     readBrazilRasterCatalogue, "catalog-v1.html", ".zip", brazilRasterCoverageIntersects};
-constexpr ProviderDescriptor peru{ChartProvider::peru, "peru", "bsb-kap", "Peru DIHIDRONAV raster",
+constexpr ProviderDescriptor peru{ChartProvider::peru, "peru", spelling(InventoryStandard::bsb), "Peru DIHIDRONAV raster",
     peruRasterProducer, peruRasterTermsUrl, peruRasterCatalogueUrl, ProductProfile::rasterBsb,
     DeliveryProtection::none, peruRasterCatalogueBytes, 128ULL << 20, 2,
     readPeruRasterCatalogue, "catalog-v1.html", ".rar", peruRasterCoverageIntersects};
@@ -56,7 +58,7 @@ bool oseaRegion(Bounds view) {
 }
 
 constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", oseaProduct,
-    "OpenSeaMap community tiles (evaluation only)", "© OpenStreetMap contributors",
+    "OpenSeaMap community tiles (evaluation only)", spelling(osea::Producer::OpenStreetMap),
     "https://www.openstreetmap.org/copyright", oseaCatalogUrl, ProductProfile::osea, DeliveryProtection::none,
     32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v3.json", ".pack", oseaRegion};
 
