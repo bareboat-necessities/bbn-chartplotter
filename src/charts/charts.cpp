@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "charts/charts.hpp"
 #include "charts/supporting_text.hpp"
 #include "charts/cache.hpp"
@@ -44,7 +45,6 @@
 #include <cpl_vsi.h>
 
 #include <fcntl.h>
-#include <sys/file.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -96,7 +96,7 @@ class TemporaryDirectory {
 public:
     explicit TemporaryDirectory(const fs::path& parent) {
         auto pattern = (parent / ".staging-XXXXXX").string();
-        if (::mkdtemp(pattern.data()) == nullptr) {
+        if (chart::platform::mkdtemp(pattern.data()) == nullptr) {
             throw std::system_error(errno, std::generic_category(), "Create staging directory");
         }
         path_ = std::move(pattern);
@@ -726,7 +726,7 @@ std::size_t driverPreparationBytes(const fs::path& base, const std::vector<unsig
     std::uint64_t bytes = 0;
     const auto account = [&](const fs::path& path) {
         VSIStatBufL info{};
-        if (VSIStatL(path.c_str(), &info) == 0 && info.st_size > 0) {
+        if (VSIStatL(chart::platform::narrow(path).c_str(), &info) == 0 && info.st_size > 0) {
             bytes += std::min(maximumSourceBytes - bytes, static_cast<std::uint64_t>(info.st_size));
         }
     };
@@ -1282,7 +1282,7 @@ std::optional<unsigned> updateNumber(std::string_view text) {
 }
 
 std::vector<unsigned> updateFiles(const fs::path& base) {
-    const std::unique_ptr<char*, decltype(&CSLDestroy)> names(VSIReadDir(base.parent_path().c_str()), CSLDestroy);
+    const std::unique_ptr<char*, decltype(&CSLDestroy)> names(VSIReadDir(chart::platform::narrow(base.parent_path()).c_str()), CSLDestroy);
     if (!names) throw std::runtime_error("Cannot list the ENC update sequence for " + base.string());
     std::vector<unsigned> updates;
     for (auto cursor = names.get(); *cursor; ++cursor) {
@@ -1358,7 +1358,7 @@ fs::path reissuedDriverPath(const fs::path& base, const std::vector<unsigned>& u
     using VsiFile = std::unique_ptr<VSILFILE, decltype(&VSIFCloseL)>;
     const auto target = directory / base.filename();
     const auto copy = [&](const fs::path& source, const fs::path& destination) {
-        const VsiFile input(VSIFOpenL(source.c_str(), "rb"), VSIFCloseL);
+        const VsiFile input(VSIFOpenL(chart::platform::narrow(source).c_str(), "rb"), VSIFCloseL);
         std::ofstream output(destination, std::ios::binary);
         if (!input || !output) throw std::runtime_error("Cannot open reissued ENC input " + source.string());
         std::array<char, 64 * 1024> buffer{};
@@ -2132,7 +2132,7 @@ void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, W
     PreparationBatch batch(pool);
     batch.run(paths.size(), stop, [&](std::size_t index) {
         batch.post(index, Priority::visibleChart, [&, index] {
-            return PreparationResult{.chart = loadLocalGeneration(compiler, origin, paths[index].native(),
+            return PreparationResult{.chart = loadLocalGeneration(compiler, origin, paths[index].generic_string(),
                                                                    index, key, stop, request)};
         });
         return true;
@@ -2145,7 +2145,7 @@ void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, W
     if (!complete || stop.stop_requested()) return;
     std::unordered_set<std::string_view> members;
     members.reserve(paths.size());
-    for (const auto& path : paths) members.insert(path.native());
+    for (const auto& path : paths) members.insert(path.generic_string());
     const CacheLock archiveLock(localArchiveLock(localLockDirectory(compiler), origin, stop), stop);
     if (fingerprintSources({origin}, stop, {}, compiler.cacheDirectory()) != key ||
         !compiler.inventory().reconcileLocalArchive(origin, key, members, stop)) {
@@ -2390,6 +2390,10 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
 }
 
 fs::path defaultCacheDirectory() {
+#ifdef _WIN32
+    if (const char* local = std::getenv("LOCALAPPDATA"); local && *local)
+        return fs::path(local) / "bbn-chartplotter" / "cache";
+#endif
     const char* xdg = std::getenv("XDG_CACHE_HOME");
     if (xdg && fs::path(xdg).is_absolute()) {
         return fs::path(xdg) / "chartplotter";

@@ -1,6 +1,7 @@
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
 */
+#include "platform/files.hpp"
 #include "downloader/osea_catalog.hpp"
 #include "noaa/noaa_catalog.hpp"
 
@@ -84,7 +85,7 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
     packs.reserve(assets.size());
     for (auto& tile : catalogue.tiles) {
         checkStop(stop);
-        auto& descriptor = packs[tile.file.native()];
+        auto& descriptor = packs[tile.file.generic_string()];
         if (!descriptor) {
             const auto& asset = assets.at(tile.file.filename().string());
             descriptor = std::make_shared<const OseaPack>(tile.file.stem().string(),

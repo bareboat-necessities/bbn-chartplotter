@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 
 #include "downloader/downloads.hpp"
@@ -112,9 +113,9 @@ std::mutex verifiedSnapshotMutex;
 std::optional<SnapshotIdentity> verifiedSnapshot;
 
 std::optional<SnapshotIdentity> snapshotIdentity(const fs::path& path) {
-    struct stat info {};
-    if (::lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) ||
-        info.st_size != static_cast<off_t>(snapshotBytes)) return {};
+    chart::platform::FileInfo info {};
+    if (chart::platform::lstat(path, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size != static_cast<chart::platform::Offset>(snapshotBytes)) return {};
     return SnapshotIdentity{info.st_dev, info.st_ino, static_cast<std::uint64_t>(info.st_mtim.tv_sec),
         static_cast<std::uint64_t>(info.st_mtim.tv_nsec), static_cast<std::uint64_t>(info.st_ctim.tv_sec),
         static_cast<std::uint64_t>(info.st_ctim.tv_nsec)};

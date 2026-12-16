@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "charts/basemap_runtime.hpp"
 
 #include "charts/basemap_mesh.hpp"
@@ -58,9 +59,9 @@ bool intersects(const ViewFootprint& footprint, Bounds bounds) {
 }
 
 struct FileStamp {
-    ino_t inode{};
-    dev_t device{};
-    off_t bytes{};
+    chart::platform::Inode inode{};
+    chart::platform::Device device{};
+    chart::platform::Offset bytes{};
     decltype(timespec::tv_sec) seconds{};
     decltype(timespec::tv_nsec) nanoseconds{};
     bool operator==(const FileStamp&) const = default;
@@ -71,8 +72,8 @@ using InventoryStamp = std::array<FileStamp, levels.size()>;
 InventoryStamp stamp(const std::filesystem::path& cache) {
     InventoryStamp result{};
     for (const auto level : levels) {
-        struct stat info{};
-        if (::stat(preparedBasemapPath(cache, level).c_str(), &info) == 0) {
+        chart::platform::FileInfo info{};
+        if (chart::platform::stat(preparedBasemapPath(cache, level).c_str(), &info) == 0) {
             result[resolutionIndex(level)] = {info.st_ino, info.st_dev, info.st_size,
                                               info.st_mtim.tv_sec, info.st_mtim.tv_nsec};
         }

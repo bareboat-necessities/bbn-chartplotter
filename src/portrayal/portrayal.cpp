@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "portrayal/portrayal.hpp"
 #include "downloader/downloads.hpp"
 #include "portrayal/chart1_instructions.hpp"
@@ -528,8 +529,8 @@ struct FileIdentity {
 };
 
 std::optional<FileIdentity> identity(const std::filesystem::path& path) {
-    struct stat status {};
-    if (stat(path.c_str(), &status) != 0) {
+    chart::platform::FileInfo status {};
+    if (chart::platform::stat(path, &status) != 0) {
         return std::nullopt;
     }
     return FileIdentity{static_cast<std::uint64_t>(status.st_dev), static_cast<std::uint64_t>(status.st_ino),

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "terrain/world_elevation_raster.hpp"
 
 #include "downloader/http_fetch.hpp"
@@ -89,9 +90,9 @@ bool matchesAxis(const std::array<double, 2>& coordinates, double first, double 
     return std::abs(coordinates[0] - first) <= tolerance && std::abs(coordinates[1] - last) <= tolerance;
 }
 
-bool preadAll(int fd, std::span<std::byte> output, off_t offset, const std::stop_token& stop) {
+bool preadAll(int fd, std::span<std::byte> output, chart::platform::Offset offset, const std::stop_token& stop) {
     do {
-        const auto count = ::pread(fd, output.data(), output.size(), offset);
+        const auto count = chart::platform::pread(fd, output.data(), output.size(), offset);
         if (count > 0) {
             output = output.subspan(static_cast<std::size_t>(count));
             if (output.empty()) return true;
@@ -109,16 +110,16 @@ bool preadAll(int fd, std::span<std::byte> output, off_t offset, const std::stop
 
 struct WorldElevationRaster::NativeRows {
 #ifdef BBN_TERRAIN_HDF5
-    ~NativeRows() { if (fd >= 0) ::close(fd); }
+    ~NativeRows() { if (fd >= 0) chart::platform::close(fd); }
     NativeRows() = default;
     NativeRows(const NativeRows&) = delete;
     NativeRows& operator=(const NativeRows&) = delete;
 
     static std::shared_ptr<NativeRows> pin(const fs::path& path) {
         auto result = std::make_shared<NativeRows>();
-        result->fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-        struct stat status{};
-        if (result->fd < 0 || ::fstat(result->fd, &status) != 0 || !S_ISREG(status.st_mode) ||
+        result->fd = chart::platform::open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        chart::platform::FileInfo status{};
+        if (result->fd < 0 || chart::platform::fstat(result->fd, &status) != 0 || !S_ISREG(status.st_mode) ||
             status.st_size < nativePayloadBytes) return {};
         result->fileSize = static_cast<hsize_t>(status.st_size);
         return result;
@@ -165,7 +166,7 @@ struct WorldElevationRaster::NativeRows {
             if (!lon || !lat || !matchesAxis(*lon, west + 0.5 * dx, west + (nativeColumns - 0.5) * dx, dx)) return false;
             const bool reversed = matchesAxis(*lat, bottom, top, dy);
             if (!reversed && !matchesAxis(*lat, top, bottom, dy)) return false;
-            offset = static_cast<off_t>(dataOffset);
+            offset = static_cast<chart::platform::Offset>(dataOffset);
             southFirst = reversed;
             swapBytes = littleEndian != (std::endian::native == std::endian::little);
             return true;
@@ -189,10 +190,10 @@ struct WorldElevationRaster::NativeRows {
         constexpr int probeInterval = 8;
         constexpr auto coldRead = std::chrono::microseconds(70);
         const bool narrowWindow = randomAdvice && bytes.size() <= 4096;
-        const auto sampleBytes = static_cast<off_t>(sizeof(std::int16_t));
+        const auto sampleBytes = static_cast<chart::platform::Offset>(sizeof(std::int16_t));
         const auto stride = (southFirst ? -columns : columns) * sampleBytes;
         const auto fileRow = southFirst ? rows - 1 - y : y;
-        const auto first = offset + (static_cast<off_t>(fileRow) * columns + x) * sampleBytes;
+        const auto first = offset + (static_cast<chart::platform::Offset>(fileRow) * columns + x) * sampleBytes;
         const auto rowPosition = [first, stride](int line) { return first + line * stride; };
         int nextProbe = narrowWindow ? 0 : height;
         for (int line = 0; line < height; ++line) {
@@ -210,7 +211,7 @@ struct WorldElevationRaster::NativeRows {
                 nextProbe = line + count;
                 for (int ahead = 1; ahead < count; ++ahead) {
                     if (stop.stop_requested()) return false;
-                    (void)::posix_fadvise(fd, rowPosition(line + ahead), static_cast<off_t>(bytes.size()),
+                    (void)::posix_fadvise(fd, rowPosition(line + ahead), static_cast<chart::platform::Offset>(bytes.size()),
                                          POSIX_FADV_WILLNEED);
                 }
             }
@@ -225,7 +226,7 @@ struct WorldElevationRaster::NativeRows {
 
     int fd{-1};
     hsize_t fileSize{};
-    off_t offset{};
+    chart::platform::Offset offset{};
     bool southFirst{}, swapBytes{}, randomAdvice{};
 #endif
 };
@@ -233,8 +234,8 @@ struct WorldElevationRaster::NativeRows {
 WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
     constexpr unsigned flags = GDAL_OF_RASTER | GDAL_OF_READONLY;
 #ifdef BBN_TERRAIN_HDF5
-    struct stat status{};
-    if (::stat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode)) {
+    chart::platform::FileInfo status{};
+    if (chart::platform::stat(path, &status) != 0 || !S_ISREG(status.st_mode)) {
         throw std::runtime_error("World relief grid is unavailable");
     }
 #else
@@ -248,7 +249,7 @@ WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
     const terrain_trace::Scope opening("world_raster_open_and_metadata");
     const char* tiffDriver[] = {"GTiff", nullptr};
     const char* netcdfDriver[] = {"netCDF", nullptr};
-    const bool tiff = GDALIdentifyDriverEx(path.c_str(), flags, tiffDriver, nullptr) != nullptr;
+    const bool tiff = GDALIdentifyDriverEx(chart::platform::narrow(path).c_str(), flags, tiffDriver, nullptr) != nullptr;
     const auto open = [&](const std::string& filename) {
         std::string name = filename;
         if (!tiff) {
@@ -258,7 +259,7 @@ WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
             source << "NETCDF:" << std::quoted(filename);
             name = source.str();
         }
-        data.reset(static_cast<GDALDataset*>(GDALOpenEx(name.c_str(), flags, tiff ? tiffDriver : netcdfDriver,
+        data.reset(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(name).c_str(), flags, tiff ? tiffDriver : netcdfDriver,
                      nullptr, nullptr)));
     };
 #ifdef BBN_TERRAIN_HDF5
@@ -275,7 +276,7 @@ WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
     }
 #endif
     if (!data) open(path.string());
-    if (data && !tiff) data->SetDescription(path.c_str());
+    if (data && !tiff) data->SetDescription(chart::platform::narrow(path).c_str());
     if (!data || data->GetRasterCount() != 1 || data->GetGeoTransform(projection.data()) != CE_None) {
         throw std::runtime_error("Expected a single-band geographic GeoTIFF or NetCDF world relief grid");
     }

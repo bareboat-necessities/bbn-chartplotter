@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "enc/enc.hpp"
 #include "charts/chart_viewport.hpp"
 #include "enc/enc_codes.hpp"
@@ -2291,7 +2292,7 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
         "UPDATES=APPLY", "SPLIT_MULTIPOINT=ON", "ADD_SOUNDG_DEPTH=ON", "RECODE_BY_DSSI=ON", "LNAM_REFS=ON", nullptr,
     };
     std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
-        static_cast<GDALDataset*>(GDALOpenEx(baseCell.c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
+        static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(baseCell).c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
                                             drivers, options, nullptr)), GDALClose);
     if (!dataset) {
         throw std::runtime_error("Cannot open S-57 base cell " + baseCell.string() + ": " + CPLGetLastErrorMsg());

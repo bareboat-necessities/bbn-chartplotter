@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include <sys/file.h>
+#include "platform/files.hpp"
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -26,13 +26,13 @@ public:
     explicit CacheLock(const std::filesystem::path& file, std::stop_token stop, int operation = LOCK_EX) {
         for (;;) {
             if (stop.stop_requested()) throw std::runtime_error("Chart cache lock canceled");
-            descriptor_ = ::open(file.c_str(), O_RDONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0600);
+            descriptor_ = chart::platform::open(file, O_RDONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0600);
             if (descriptor_ < 0) {
                 throw std::system_error(errno, std::generic_category(), "Open chart cache lock");
             }
             try {
-                struct stat held {};
-                if (::fstat(descriptor_, &held) != 0) {
+                chart::platform::FileInfo held {};
+                if (chart::platform::fstat(descriptor_, &held) != 0) {
                     throw std::system_error(errno, std::generic_category(), "Inspect chart cache lock");
                 }
                 if (!S_ISREG(held.st_mode)) {
@@ -42,7 +42,7 @@ public:
                 const int mode = operation | (stop.stop_possible() ? LOCK_NB : 0);
                 // Retry quickly at first: most holders finish a cache read within a few milliseconds.
                 auto delay = std::chrono::microseconds(500);
-                while (::flock(descriptor_, mode) != 0) {
+                while (chart::platform::flock(descriptor_, mode) != 0) {
                     const int error = errno;
                     if (stop.stop_requested()) throw std::runtime_error("Chart cache lock canceled");
                     if (error == EWOULDBLOCK && (operation & LOCK_NB) == 0) {
@@ -52,19 +52,19 @@ public:
                         throw std::system_error(error, std::generic_category(), "Lock chart cache");
                     }
                 }
-                struct stat current {};
-                if (::stat(file.c_str(), &current) == 0 &&
+                chart::platform::FileInfo current {};
+                if (chart::platform::stat(file, &current) == 0 &&
                     held.st_dev == current.st_dev && held.st_ino == current.st_ino) {
                     return;
                 }
             } catch (...) {
-                ::close(descriptor_);
+                chart::platform::close(descriptor_);
                 throw;
             }
-            ::close(descriptor_);
+            chart::platform::close(descriptor_);
         }
     }
-    ~CacheLock() { ::close(descriptor_); }
+    ~CacheLock() { chart::platform::close(descriptor_); }
     CacheLock(const CacheLock&) = delete;
     CacheLock& operator=(const CacheLock&) = delete;
 

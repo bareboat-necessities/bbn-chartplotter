@@ -30,7 +30,11 @@ pkg_check_modules(CATALOGUE REQUIRED IMPORTED_TARGET librsvg-2.0 lua5.4 fribidi>
 pkg_check_modules(SCREEN_TEXT REQUIRED IMPORTED_TARGET pangocairo)
 pkg_check_modules(PDF REQUIRED IMPORTED_TARGET cairo-pdf)
 pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
-pkg_check_modules(TERRAIN_HDF5 QUIET IMPORTED_TARGET hdf5-serial)
+# The native HDF5 fast path pins a Linux file via /proc/self/fd.
+# Other platforms use the existing GDAL window reader.
+if(NOT WIN32)
+    pkg_check_modules(TERRAIN_HDF5 QUIET IMPORTED_TARGET hdf5-serial)
+endif()
 
 option(BBN_FEATURE_DATABASE "Build the SQLite chart feature database when SQLite3 is available" ON)
 option(BBN_CLI_SMOKE_TESTS "Enable the chartplotter CLI smoke test with Python and Xvfb" OFF)
@@ -39,6 +43,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 add_compile_options(-Wall -Wextra -Wpedantic)
+if(WIN32)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN SDL_MAIN_HANDLED _WIN32_WINNT=0x0A00)
+    add_compile_options(-Wa,-mbig-obj)
+endif()
 
 set(BBN_SANITIZER "none" CACHE STRING "Runtime instrumentation: none, address-undefined, or thread")
 set_property(CACHE BBN_SANITIZER PROPERTY STRINGS none address-undefined thread)
@@ -101,6 +109,11 @@ set(TERRAIN_SOURCES
     src/terrain/terrain_canvas.cpp src/terrain/terrain_engine.cpp src/terrain/terrain_source.cpp
     src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp
     src/terrain/regional_terrain_store.cpp src/terrain/terrain_trace.cpp)
+
+add_library(chart-platform STATIC src/platform/files.cpp)
+target_include_directories(chart-platform PUBLIC src)
+target_link_libraries(chart-platform PUBLIC Threads::Threads)
+link_libraries(chart-platform)
 
 add_library(chart-serde INTERFACE)
 target_include_directories(chart-serde INTERFACE src)
@@ -255,7 +268,11 @@ install(FILES assets/GEBCO-NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES src/third_party/osea/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.osea)
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)
 
-set(CPACK_GENERATOR DEB)
+if(WIN32)
+    set(CPACK_GENERATOR ZIP)
+else()
+    set(CPACK_GENERATOR DEB)
+endif()
 set(CPACK_PACKAGE_CONTACT "Bareboat Necessities <mgrouch@users.noreply.github.com>")
 set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
@@ -266,7 +283,12 @@ set(CPACK_DEBIAN_PACKAGE_DEPENDS "ca-certificates, fonts-dejavu-core, fonts-noto
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
+add_executable(platform-tests EXCLUDE_FROM_ALL tests/platform_tests.cpp)
+target_link_libraries(platform-tests PRIVATE chart-cache)
+
 if(BUILD_TESTING)
+    set_property(TARGET platform-tests PROPERTY EXCLUDE_FROM_ALL FALSE)
+    add_test(NAME platform-tests COMMAND platform-tests)
     add_executable(serde-tests tests/serde_tests.cpp)
     target_link_libraries(serde-tests PRIVATE chart-serde)
     add_test(NAME serde-tests COMMAND serde-tests)

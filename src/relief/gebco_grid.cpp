@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "relief/gebco_grid.hpp"
 
 #include "relief/raster_sidecars.hpp"
@@ -41,7 +42,7 @@ std::string subsetUrl(Bounds geographic, unsigned stride, std::string_view produ
 
 Dataset openGrid(const fs::path& path) {
     constexpr std::array<const char*, 2> drivers{"netCDF", nullptr};
-    return {static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
+    return {static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(path).c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
                  drivers.data(), nullptr, nullptr)), &GDALClose};
 }
 
@@ -118,8 +119,8 @@ fs::path gebcoTypeIdentifierPath(const fs::path& elevation) {
 }
 
 std::string gebcoTypeIdentifierIdentity(const fs::path& identifiers) {
-    struct stat info{};
-    if (::lstat(identifiers.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 4 ||
+    chart::platform::FileInfo info{};
+    if (chart::platform::lstat(identifiers, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 4 ||
         info.st_size > (8U << 20)) return {};
     return relief_detail::fileIdentity(info) + relief_detail::rasterSidecarIdentity(identifiers, true);
 }

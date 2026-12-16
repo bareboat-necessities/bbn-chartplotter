@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "charts/basemap_mesh.hpp"
 
 #include "charts/cache.hpp"
@@ -89,7 +90,7 @@ std::string immutableSqliteUri(const fs::path& file) {
     constexpr char hex[] = "0123456789ABCDEF";
     auto uri = std::string("file:");
     const auto absolute = fs::absolute(file);
-    for (const unsigned char ch : absolute.native()) {
+    for (const unsigned char ch : absolute.generic_string()) {
         if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
             ch == '/' || ch == '-' || ch == '_' || ch == '.' || ch == '~') {
             uri.push_back(static_cast<char>(ch));
@@ -105,7 +106,7 @@ std::string immutableSqliteUri(const fs::path& file) {
 class Database {
 public:
     Database(const fs::path& file, int flags)
-        : db_(sqlite::open((flags & SQLITE_OPEN_URI ? immutableSqliteUri(file) : file.native()).c_str(),
+        : db_(sqlite::open((flags & SQLITE_OPEN_URI ? immutableSqliteUri(file) : file.generic_string()).c_str(),
                            flags, "Open basemap mesh database")) {}
     sqlite3* get() const { return db_.get(); }
     void exec(const char* sql) const { sqlite::execute(get(), sql); }
@@ -759,14 +760,14 @@ sqlite3_int64 frameChecksum(sqlite3_int64 id, std::int64_t ordinal, std::size_t 
 }
 
 void synchronize(const fs::path& path, int flags) {
-    const auto descriptor = ::open(path.c_str(), flags | O_RDONLY | O_CLOEXEC);
+    const auto descriptor = chart::platform::open(path, flags | O_RDONLY | O_CLOEXEC);
     if (descriptor < 0) throw std::system_error(errno, std::generic_category(), "Open basemap mesh for sync");
     int result;
     do {
-        result = ::fsync(descriptor);
+        result = chart::platform::fsync(descriptor);
     } while (result != 0 && errno == EINTR);
     const auto error = errno;
-    ::close(descriptor);
+    chart::platform::close(descriptor);
     if (result != 0) throw std::system_error(error, std::generic_category(), "Sync basemap mesh publication");
 }
 
@@ -838,7 +839,7 @@ public:
         stats.pages = static_cast<std::size_t>(count.number(0));
         Query meta(db_, "INSERT INTO metadata VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,"
                         "?11,?12,?13,?14,'EPSG:4326',?15,?16,?17,?18)");
-        const std::string generation = source.fingerprint + "-" + std::to_string(::getpid()) + "-" +
+        const std::string generation = source.fingerprint + "-" + std::to_string(chart::platform::getpid()) + "-" +
             std::to_string(Clock::now().time_since_epoch().count());
         meta.bind(1, static_cast<sqlite3_int64>(source.resolution));
         meta.bind(2, source.version);
@@ -1248,7 +1249,7 @@ void generate(const fs::path& staged, const BasemapSource& source, Grid grid, st
     registerGdalDrivers();
     using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
     const char* drivers[] = {"ESRI Shapefile", nullptr};
-    Dataset dataset(static_cast<GDALDataset*>(GDALOpenEx(source.shapefile.c_str(),
+    Dataset dataset(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(source.shapefile).c_str(),
         GDAL_OF_READONLY | GDAL_OF_VECTOR, drivers, nullptr, nullptr)), GDALClose);
     auto* layer = dataset && dataset->GetLayerCount() == 1 ? dataset->GetLayer(0) : nullptr;
     if (!layer) throw std::runtime_error("Cannot open basemap shapefile: " + source.shapefile.string());
@@ -1304,9 +1305,9 @@ void generate(const fs::path& staged, const BasemapSource& source, Grid grid, st
 }
 
 struct MeshFileStamp {
-    dev_t device;
-    ino_t inode;
-    off_t bytes;
+    chart::platform::Device device;
+    chart::platform::Inode inode;
+    chart::platform::Offset bytes;
     decltype(timespec::tv_sec) seconds;
     decltype(timespec::tv_nsec) nanoseconds;
 
@@ -1314,8 +1315,8 @@ struct MeshFileStamp {
 };
 
 std::optional<MeshFileStamp> meshFileStamp(const fs::path& path) {
-    struct stat info{};
-    if (::stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) return {};
+    chart::platform::FileInfo info{};
+    if (chart::platform::stat(path, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) return {};
     return MeshFileStamp{info.st_dev, info.st_ino, info.st_size, info.st_mtim.tv_sec, info.st_mtim.tv_nsec};
 }
 
@@ -1366,8 +1367,8 @@ public:
 
     [[noreturn]] void corrupt(const char* message) const {
         const auto marker = damageMarker();
-        const auto descriptor = ::open(marker.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-        if (descriptor >= 0) ::close(descriptor);
+        const auto descriptor = chart::platform::open(marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        if (descriptor >= 0) chart::platform::close(descriptor);
         throw std::runtime_error(message);
     }
 

@@ -2,11 +2,14 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "downloader/enc_archive.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>
+#ifndef _WIN32
 #include <langinfo.h>
+#endif
 #include <locale.h>
 
 #include <algorithm>
@@ -248,6 +251,24 @@ Entry safeEntry(struct archive_entry* entry) {
     return {*path, static_cast<std::uint64_t>(size), false};
 }
 
+#ifdef _WIN32
+class ArchiveFilenameLocale {
+public:
+    ArchiveFilenameLocale() : previousMode_(_configthreadlocale(_ENABLE_PER_THREAD_LOCALE)) {
+        if (const char* name = std::setlocale(LC_CTYPE, nullptr)) previous_ = name;
+        std::setlocale(LC_CTYPE, ".UTF-8");
+    }
+    ~ArchiveFilenameLocale() {
+        if (!previous_.empty()) std::setlocale(LC_CTYPE, previous_.c_str());
+        _configthreadlocale(previousMode_);
+    }
+    ArchiveFilenameLocale(const ArchiveFilenameLocale&) = delete;
+    ArchiveFilenameLocale& operator=(const ArchiveFilenameLocale&) = delete;
+private:
+    int previousMode_;
+    std::string previous_;
+};
+#else
 class ArchiveFilenameLocale {
 public:
     ArchiveFilenameLocale() {
@@ -278,6 +299,7 @@ private:
     locale_t utf8_{};
     locale_t previous_{};
 };
+#endif
 
 template<class Visit>
 void visitEntries(const fs::path& package, std::stop_token stop, ResourceReservation& reservation,
@@ -294,12 +316,14 @@ void visitEntries(const fs::path& package, std::stop_token stop, ResourceReserva
         const auto status = archive_read_next_header(input.reader.get(), &entry);
         if (status == ARCHIVE_EOF) break;
         if (status != ARCHIVE_OK) {
+#ifndef _WIN32
             const auto* reason = archive_error_string(input.reader.get());
             if (reason && std::string_view(reason).starts_with("Pathname cannot be converted") &&
                 std::string_view(nl_langinfo(CODESET)) != "UTF-8") {
                 throw std::runtime_error(std::string(reason) +
                     " Restore the C.UTF-8 locale from Debian's libc-bin package to read chart archive filenames.");
             }
+#endif
             throw archiveError(input.reader.get(), "Cannot read chart archive entries");
         }
         if (++count > maxChartArchiveEntries) throw std::runtime_error("Chart archive contains too many entries");
@@ -330,7 +354,7 @@ ChartArchiveManifest readManifest(const fs::path& package, std::stop_token stop,
             throw std::runtime_error("Chart archive exceeds the expanded limit of " + std::to_string(limit) + " bytes");
         }
         result.expandedBytes += entry.size;
-        const auto& path = entry.path.native();
+        const auto& path = entry.path.generic_string();
         const auto bytes = 2 * (sizeof(Entry) + sizeof(ChartArchiveFile)) +
                            2 * path.size() + 128 * (1 + std::ranges::count(path, '/'));
         if (bytes > maxArchiveMetadataBytes - manifestBytes) {

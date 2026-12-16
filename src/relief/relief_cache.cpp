@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "relief/relief_cache.hpp"
 
 #include "relief/gebco_grid.hpp"
@@ -56,7 +57,7 @@ bool publishedTilePath(const fs::path& relative, std::string_view row) {
     };
     const auto zoom = index(relative.begin()->native());
     if (zoom < 1 || zoom > 18) return false;
-    const auto x = index(relative.parent_path().filename().native());
+    const auto x = index(relative.parent_path().filename().generic_string());
     const auto y = index(row);
     const auto side = 1 << zoom;
     return x >= 0 && x < side && y >= 0 && y < side;
@@ -85,7 +86,7 @@ ReliefCacheStatus reliefCacheStatus(const fs::path& cache, bool verify) {
             const bool identifiers = provider.id == ReliefProvider::gebco && path.extension() == ".nc" &&
                 row.extension() == ".tid";
             if (identifiers) row.replace_extension();
-            if (!publishedTilePath(path.lexically_relative(directory), row.native())) return;
+            if (!publishedTilePath(path.lexically_relative(directory), row.generic_string())) return;
             if (identifiers) {
                 row += ".nc";
                 if (verify && !validGebcoTypeIdentifiers(path.parent_path() / row, path)) invalid(path);

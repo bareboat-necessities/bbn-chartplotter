@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "charts/chart_plan.hpp"
 #include "core/coordinates.hpp"
 #include "core/raster_sampling.hpp"
@@ -291,7 +292,7 @@ bool paintsBelow(const ActiveChart& left, const ActiveChart& right) {
     if (isCommunityChart(a.id()) != isCommunityChart(b.id())) return isCommunityChart(a.id());
     if (left.role != right.role) return left.role < right.role;
     const auto source = [](const Chart& chart) {
-        return std::tuple{std::string_view(chart.name), std::string_view(chart.encSource.path.native()),
+        return std::tuple{std::string_view(chart.name), std::basic_string_view(chart.encSource.path.native()),
                           chart.encSource.archiveIndex.value_or(std::numeric_limits<std::size_t>::max()),
                           std::string_view(chart.encSource.fingerprint)};
     };
@@ -738,7 +739,7 @@ bool chartMeshCovers(Bounds chartBounds, const std::optional<ChartMeshPage>& pag
 
 std::size_t residentBytes(const Chart& chart) {
     std::size_t bytes = sizeof(Chart) + chart.tiles.capacity() * sizeof(Tile) + chart.name.capacity() +
-        chart.encSource.path.native().capacity() + chart.encSource.fingerprint.capacity() + chart.inventoryId.capacity();
+        chart.encSource.path.native().capacity() * sizeof(std::filesystem::path::value_type) + chart.encSource.fingerprint.capacity() + chart.inventoryId.capacity();
     if (chart.rasterPage) {
         const auto& page = *chart.rasterPage;
         for (const auto* tiles : {&page.tiles, &page.filteredTiles}) {

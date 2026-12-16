@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "enc/osea.hpp"
 #include "enc/feature_model_codec.hpp"
@@ -389,7 +390,7 @@ int latestUpdate(const std::filesystem::path& path) {
         extension << '.' << std::setfill('0') << std::setw(3) << next;
         candidate.replace_extension(extension.str());
         VSIStatBufL stat{};
-        if (VSIStatL(candidate.c_str(), &stat) != 0 || !VSI_ISREG(stat.st_mode)) break;
+        if (VSIStatL(chart::platform::narrow(candidate).c_str(), &stat) != 0 || !VSI_ISREG(stat.st_mode)) break;
         update = next;
     }
     return update;
@@ -811,7 +812,7 @@ std::vector<FeatureAttribute> nativeLegacyFields(const ChartFeature& feature, in
 
 bool isS101Cell(const std::filesystem::path& path) {
     std::array<char, 24> leader{};
-    const std::unique_ptr<VSILFILE, decltype(&VSIFCloseL)> input(VSIFOpenL(path.c_str(), "rb"), VSIFCloseL);
+    const std::unique_ptr<VSILFILE, decltype(&VSIFCloseL)> input(VSIFOpenL(chart::platform::narrow(path).c_str(), "rb"), VSIFCloseL);
     if (input && VSIFReadL(leader.data(), 1, leader.size(), input.get()) == leader.size() && leader[6] == 'L') {
         // The ISO 8211 DDR identifies the dialect through the DSID structure,
         // so renaming an unencrypted S-101 cell does not change detection.
@@ -840,7 +841,7 @@ GdalChart openChartDataset(const std::filesystem::path& path, EncStandard standa
         "RETURN_PRIMITIVES=ON", "LNAM_REFS=ON", "PRESERVE_EMPTY_NUMBERS=ON", "LIST_AS_STRING=ON", nullptr};
     const char* const s101Options[]{"UPDATES=APPLY", nullptr};
     const auto* options = standard == EncStandard::s101 ? s101Options : s57Options;
-    GdalChart dataset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
+    GdalChart dataset(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(path).c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
                                                         drivers, options, nullptr)), GDALClose);
     if (!dataset) {
         throw std::runtime_error(std::string("Cannot open ") + name + " cell " + path.string() +

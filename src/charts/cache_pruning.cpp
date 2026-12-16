@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
@@ -15,7 +16,6 @@
 #endif
 
 #include <fcntl.h>
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -49,8 +49,8 @@ std::int64_t dayNumber(Clock::time_point time) {
 }
 
 std::optional<Clock::time_point> modified(const fs::path& path) {
-    struct stat info {};
-    if (::lstat(path.c_str(), &info) != 0) return std::nullopt;
+    chart::platform::FileInfo info {};
+    if (chart::platform::lstat(path, &info) != 0) return std::nullopt;
     return Clock::time_point(std::chrono::duration_cast<Clock::duration>(
         std::chrono::seconds(info.st_mtim.tv_sec) + std::chrono::nanoseconds(info.st_mtim.tv_nsec)));
 }
@@ -148,7 +148,7 @@ public:
             const auto descriptor = openDatasetGenerationLease(bundle, true);
             if (descriptor < 0) continue;
             try {
-                if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0) {
+                if (chart::platform::flock(descriptor, LOCK_EX | LOCK_NB) == 0) {
                     // With no staging or read lease, interrupted temporary
                     // files can be removed even inside an active bundle.
                     leftovers(bundle);
@@ -167,10 +167,10 @@ public:
                     }
                 }
             } catch (...) {
-                ::close(descriptor);
+                chart::platform::close(descriptor);
                 throw;
             }
-            ::close(descriptor);
+            chart::platform::close(descriptor);
         }
     }
 
@@ -264,12 +264,12 @@ private:
         if (error) return false;
         if (databases.empty()) return true;
 #ifdef BBN_HAS_FEATURE_DATABASE
-        const auto descriptor = ::open((inventory.string() + ".read.lock").c_str(),
+        const auto descriptor = chart::platform::open((inventory.string() + ".read.lock"),
                                        O_CREAT | O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (descriptor < 0) return false;
         bool collected = false;
         try {
-            if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0) {
+            if (chart::platform::flock(descriptor, LOCK_EX | LOCK_NB) == 0) {
                 collected = true;
                 for (const auto& entry : databases) {
                     if (!FeatureStore(databasePath(entry), FeatureStore::Mode::maintenance,
@@ -282,7 +282,7 @@ private:
             // A busy/moved database can be collected on the next pass.
             collected = false;
         }
-        ::close(descriptor);
+        chart::platform::close(descriptor);
         return collected;
 #else
         static_cast<void>(inventory);
@@ -334,13 +334,13 @@ private:
         target.replace_extension();
         std::error_code error;
         if (fs::exists(fs::symlink_status(target, error))) return;
-        const int descriptor = ::open(lock.c_str(), O_RDONLY | O_CLOEXEC);
+        const int descriptor = chart::platform::open(lock, O_RDONLY | O_CLOEXEC);
         if (descriptor < 0) return;
-        if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0 && !fs::exists(fs::symlink_status(target, error)) &&
+        if (chart::platform::flock(descriptor, LOCK_EX | LOCK_NB) == 0 && !fs::exists(fs::symlink_status(target, error)) &&
             ::unlink(lock.c_str()) == 0) {
             ++result_.entries;
         }
-        ::close(descriptor);
+        chart::platform::close(descriptor);
     }
 
     Clock::time_point now_;
@@ -409,18 +409,18 @@ ChartCacheQuota trimPreparedCharts(const fs::path& cacheDirectory, std::uintmax_
     std::ranges::sort(entries, {}, [](const Candidate& entry) { return std::tie(entry.time, entry.path); });
     for (const auto& entry : entries) {
         if (result.retainedBytes <= limit || stop.stop_requested()) break;
-        const int descriptor = ::open(entry.lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0666);
+        const int descriptor = chart::platform::open(entry.lock, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0666);
         if (descriptor < 0) continue;
-        struct stat held{}, current{};
-        if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0 && ::fstat(descriptor, &held) == 0 &&
-            ::lstat(entry.lock.c_str(), &current) == 0 && held.st_ino == current.st_ino &&
+        chart::platform::FileInfo held{}, current{};
+        if (chart::platform::flock(descriptor, LOCK_EX | LOCK_NB) == 0 && chart::platform::fstat(descriptor, &held) == 0 &&
+            chart::platform::lstat(entry.lock, &current) == 0 && held.st_ino == current.st_ino &&
             held.st_dev == current.st_dev && modified(entry.path) == entry.time && !stop.stop_requested() &&
             fs::remove(entry.path, error)) {
             result.retainedBytes -= entry.bytes;
             ++result.removed.entries;
             result.removed.bytes += entry.bytes;
         }
-        ::close(descriptor);
+        chart::platform::close(descriptor);
     }
     result.overBudget = result.retainedBytes > limit;
     return result;
@@ -438,12 +438,12 @@ struct ChartCacheBytes {
 
 ChartCacheBytes chartCacheBytes(const fs::path& cacheDirectory, std::stop_token stop) {
     ChartCacheBytes usage;
-    std::set<std::pair<dev_t, ino_t>> linked;
+    std::set<std::pair<chart::platform::Device, chart::platform::Inode>> linked;
     std::error_code error;
     for (fs::recursive_directory_iterator it(cacheDirectory, fs::directory_options::skip_permission_denied, error), end;
          !error && it != end && !stop.stop_requested(); it.increment(error)) {
-        struct stat info{};
-        if (::lstat(it->path().c_str(), &info) != 0 || !S_ISREG(info.st_mode)) continue;
+        chart::platform::FileInfo info{};
+        if (chart::platform::lstat(it->path(), &info) != 0 || !S_ISREG(info.st_mode)) continue;
         const auto bytes = static_cast<std::uintmax_t>(info.st_size);
         if (info.st_nlink <= 1 || linked.emplace(info.st_dev, info.st_ino).second) usage.total += bytes;
         // The eviction routines account for each disposable path. The total

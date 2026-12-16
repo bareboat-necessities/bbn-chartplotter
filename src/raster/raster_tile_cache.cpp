@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "raster/raster_tile_cache.hpp"
 
 #include "cache/source_fingerprint.hpp"
@@ -11,7 +12,6 @@
 #include "util/zstd_codec.hpp"
 
 #include <fcntl.h>
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zstd.h>
@@ -131,19 +131,19 @@ public:
     explicit ShardLock(const fs::path& shard, std::stop_token stop = {}) {
         if (stop.stop_requested()) return;
         const auto path = shard / ".writer.lock";
-        const int opened = ::open(path.c_str(), O_CREAT | O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+        const int opened = chart::platform::open(path, O_CREAT | O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
         if (opened < 0) return;
-        struct stat held {}, current {};
-        if (::flock(opened, LOCK_EX | LOCK_NB) == 0 && ::fstat(opened, &held) == 0 && S_ISREG(held.st_mode) &&
-            ::lstat(path.c_str(), &current) == 0 && held.st_dev == current.st_dev && held.st_ino == current.st_ino &&
+        chart::platform::FileInfo held {}, current {};
+        if (chart::platform::flock(opened, LOCK_EX | LOCK_NB) == 0 && chart::platform::fstat(opened, &held) == 0 && S_ISREG(held.st_mode) &&
+            chart::platform::lstat(path, &current) == 0 && held.st_dev == current.st_dev && held.st_ino == current.st_ino &&
             !stop.stop_requested()) {
             descriptor = opened;
         } else {
-            ::close(opened);
+            chart::platform::close(opened);
         }
     }
 
-    ~ShardLock() { if (descriptor >= 0) ::close(descriptor); }
+    ~ShardLock() { if (descriptor >= 0) chart::platform::close(descriptor); }
     ShardLock(const ShardLock&) = delete;
     ShardLock& operator=(const ShardLock&) = delete;
     explicit operator bool() const { return descriptor >= 0; }

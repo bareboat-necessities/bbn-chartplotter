@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "pdf/pdf_tide_tables.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -190,7 +191,7 @@ void read_stream_panels(const std::filesystem::path& path, PdfTideTables& tables
     const char* const drivers[]{"S57", nullptr};
     const char* const options[]{"UPDATES=APPLY", "RECODE_BY_DSSI=ON", nullptr};
     const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
-        static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_VECTOR, drivers, options, nullptr)), &GDALClose);
+        static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(path).c_str(), GDAL_OF_VECTOR, drivers, options, nullptr)), &GDALClose);
     if (!dataset) throw std::runtime_error("Cannot read tidal stream panels from " + path.string());
     auto* layer = dataset->GetLayerByName("TS_PAD");
     if (!layer) return;

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "charts/inventory_store.hpp"
 #include "charts/navigation_queries.hpp"
 #include "charts/supporting_text.hpp"
@@ -330,6 +331,7 @@ int navigation(const chart::FeatureStore& store, std::string_view command, int a
 } // namespace
 
 int main(int argc, char* argv[]) {
+    chart::platform::initializeRuntime();
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << usage;
         return 0;

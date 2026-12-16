@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "relief/ibcao_relief.hpp"
 
 #include "relief/ibcao_range.hpp"
@@ -93,7 +94,7 @@ bool readWindow(const std::string& path, Window grid, Window crop, const OGRSpat
                 GDALDataType dataType, void* data, const std::filesystem::path& destination, std::stop_token stop) {
     if (stop.stop_requested()) return false;
     const char* drivers[]{"GTiff", nullptr};
-    const Dataset source(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
+    const Dataset source(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(path).c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
                          &GDALClose);
     const auto* srs = source ? source->GetSpatialRef() : nullptr;
     std::array<double, 6> affine{};
@@ -131,7 +132,7 @@ void writeCrop(const std::filesystem::path& path, Window crop, const OGRSpatialR
     auto* tiff = GetGDALDriverManager()->GetDriverByName("GTiff");
     CPLStringList options;
     options.SetNameValue("COMPRESS", "DEFLATE");
-    Dataset output(tiff ? tiff->Create(path.c_str(), crop.width, crop.height, 1, GDT_Float32, options.List()) : nullptr,
+    Dataset output(tiff ? tiff->Create(chart::platform::narrow(path).c_str(), crop.width, crop.height, 1, GDT_Float32, options.List()) : nullptr,
                    &GDALClose);
     if (!output) throw std::runtime_error("Cannot create the IBCAO relief crop");
     auto transform = crop.transform();

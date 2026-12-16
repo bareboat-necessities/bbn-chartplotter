@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "charts/chart_inventory.hpp"
 #include "downloader/chart_provider.hpp"
 #include "charts/charts.hpp"
@@ -149,7 +150,7 @@ std::optional<std::size_t> stockS57Cost(const fs::path& base, std::size_t budget
         auto sequence = std::to_string(update);
         path.replace_extension("." + std::string(3 - sequence.size(), '0') + sequence);
         VSIStatBufL info;
-        if (VSIStatL(path.c_str(), &info) != 0 || !VSI_ISREG(info.st_mode)) {
+        if (VSIStatL(chart::platform::narrow(path).c_str(), &info) != 0 || !VSI_ISREG(info.st_mode)) {
             if (!update) return {};
             break;
         }

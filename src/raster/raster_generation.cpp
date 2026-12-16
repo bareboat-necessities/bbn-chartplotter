@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "raster/raster_generation.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
@@ -83,7 +84,7 @@ class StagingDirectory {
 public:
     explicit StagingDirectory(const fs::path& parent, std::string_view prefix = ".raster-staging-") {
         auto pattern = (parent / (std::string(prefix) + "XXXXXX")).string();
-        if (!::mkdtemp(pattern.data())) {
+        if (!chart::platform::mkdtemp(pattern.data())) {
             throw std::system_error(errno, std::generic_category(), "Create raster staging directory");
         }
         path = std::move(pattern);
@@ -642,7 +643,7 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
     std::ranges::sort(panels, [](const Panel* a, const Panel* b) {
         const auto rank = [](const Panel& p) {
             const auto scale = p.scale ? p.scale : std::numeric_limits<unsigned>::max();
-            return std::tuple{scale, std::string_view(p.number), std::string_view(p.member.native())};
+            return std::tuple{scale, std::string_view(p.number), std::basic_string_view(p.member.native())};
         };
         return rank(*a) > rank(*b); // Composite finer publisher panels over smaller-scale panels.
     });
@@ -1066,7 +1067,7 @@ BrazilRasterImportSummary importBrazilRasterSnapshot(const fs::path& cache, std:
     const CacheLock importLock(directory / ".snapshot-import.lock", stop);
     for (const auto& entry : fs::directory_iterator(directory)) {
         checkStop(stop);
-        if (entry.path().filename().native().starts_with(stagingPrefix) &&
+        if (entry.path().filename().generic_string().starts_with(stagingPrefix) &&
             fs::is_directory(entry.symlink_status())) {
             fs::remove_all(entry.path());
         }

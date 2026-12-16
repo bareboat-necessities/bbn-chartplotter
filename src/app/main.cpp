@@ -27,7 +27,10 @@
 #include "terrain/terrain_canvas.hpp"
 #include "terrain/terrain_store.hpp"
 #include "ui/viewer_layers.hpp"
-#include <unistd.h>
+#include "platform/files.hpp"
+#ifdef _WIN32
+#include <SDL.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -1432,6 +1435,10 @@ void pruneDaily(const std::filesystem::path& cacheDirectory) {
 
 int main(int argc, char** argv) {
     try {
+        chart::platform::initializeRuntime();
+#ifdef _WIN32
+        SDL_SetMainReady();
+#endif
         auto options = parse(argc, argv);
         if (options.help) {
             std::cout << usage;

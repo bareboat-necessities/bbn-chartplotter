@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "downloader/enc_sources.hpp"
 
 #include "downloader/enc_archive.hpp"
@@ -32,7 +33,7 @@ public:
     explicit TemporaryDirectory(const fs::path& parent) {
         fs::create_directories(parent);
         auto pattern = (parent / ".enc-XXXXXX").string();
-        if (mkdtemp(pattern.data()) == nullptr) {
+        if (chart::platform::mkdtemp(pattern.data()) == nullptr) {
             throw std::system_error(errno, std::generic_category(), "create ENC staging directory");
         }
         path_ = pattern;

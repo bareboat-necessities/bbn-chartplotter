@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "enc/catalogue.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/catalogue_mark_spool.hpp"
@@ -52,7 +53,7 @@ PortrayalAtlas openAtlas(const std::filesystem::path& directory, const std::file
     }
     checkStop(stop);
     auto temporary = (directory / ".catalogue-XXXXXX").string();
-    if (!mkdtemp(temporary.data())) throw std::runtime_error("Cannot create IHO catalogue staging directory");
+    if (!chart::platform::mkdtemp(temporary.data())) throw std::runtime_error("Cannot create IHO catalogue staging directory");
     const auto cleanup = [](const std::string* path) {
         std::error_code error;
         std::filesystem::remove_all(*path, error);

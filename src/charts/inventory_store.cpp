@@ -2,12 +2,12 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "charts/inventory_store.hpp"
 #include "charts/osea_product.hpp"
 #include "charts/dataset_generation.hpp"
 
 #include "sqlite/sqlite.hpp"
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -98,32 +98,11 @@ bool allowed(const LifecycleState& before, const LifecycleState& after) {
     }, after);
 }
 
-std::string processStamp(std::string_view pid) {
-    static const std::string boot = [] {
-        std::ifstream in("/proc/sys/kernel/random/boot_id");
-        std::string value;
-        in >> value;
-        return value;
-    }();
-    if (pid.empty() || pid.find_first_not_of("0123456789") != std::string_view::npos) return {};
-    std::ifstream input("/proc/" + std::string(pid) + "/stat");
-    std::string line;
-    if (!std::getline(input, line)) return {};
-    const auto close = line.rfind(')');
-    if (close == std::string::npos) return {};
-    std::istringstream fields(line.substr(close + 1));
-    std::string field;
-    for (int number = 3; number <= 22; ++number) {
-        if (!(fields >> field) || (number == 3 && (field == "Z" || field == "X"))) return {};
-    }
-    return std::string(pid) + ':' + field + ':' + boot;
-}
-
 const std::string& ownStamp() {
-    thread_local pid_t previousPid{};
+    thread_local int previousPid{};
     thread_local std::string stamp;
-    const auto pid = ::getpid();
-    if (std::exchange(previousPid, pid) != pid) stamp = processStamp(std::to_string(pid));
+    const auto pid = chart::platform::getpid();
+    if (std::exchange(previousPid, pid) != pid) stamp = chart::platform::processStamp(std::to_string(pid));
     return stamp;
 }
 
@@ -136,7 +115,7 @@ bool transient(const LifecycleState& state) {
 void recover(InventoryObservation& observation, const std::string& owner) {
     const auto delimiter = owner.find(':');
     if (delimiter == std::string::npos || !transient(observation.state) || owner == ownStamp() ||
-        processStamp(std::string_view(owner).substr(0, delimiter)) == owner) return;
+        chart::platform::processStamp(std::string_view(owner).substr(0, delimiter)) == owner) return;
     auto& state = observation.state;
     if (std::holds_alternative<SourceAvailability>(state)) state = SourceAvailability::failed;
     if (std::holds_alternative<IngestionState>(state)) state = IngestionState::cancelled;
@@ -390,7 +369,7 @@ std::string_view lifecycleStateName(const LifecycleState& state) {
 struct InventoryStore::Impl {
     explicit Impl(const std::filesystem::path& path) : cacheDirectory(path.parent_path()) {
         if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path());
-        database = sqlite::open(path.c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "Open chart inventory");
+        database = sqlite::open(chart::platform::narrow(path).c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "Open chart inventory");
         auto* handle = database.get();
         sqlite3_busy_timeout(handle, 5000);
         execute(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-2048");
@@ -825,8 +804,8 @@ void InventoryStore::recordRelief(const DatasetVersionRef& version, const Invent
 namespace {
 
 std::int64_t cachedAccessTime(const std::filesystem::path& path) {
-    struct stat file{};
-    return ::stat(path.c_str(), &file) == 0 ? file.st_atim.tv_sec : 0;
+    chart::platform::FileInfo file{};
+    return chart::platform::stat(path, &file) == 0 ? file.st_atim.tv_sec : 0;
 }
 
 bool newerAdvertisedVersion(std::string_view edition, std::string_view update, const ChartInventoryCell& installed) {
@@ -851,8 +830,8 @@ bool unleased(const std::filesystem::path& cache, std::string_view fingerprint) 
     if (!datasetGenerationFingerprint(fingerprint)) return false;
     const int descriptor = openDatasetGenerationLease(cache / generationDirectory / fingerprint);
     if (descriptor < 0) return false;
-    const bool free = ::flock(descriptor, LOCK_EX | LOCK_NB) == 0;
-    ::close(descriptor);
+    const bool free = chart::platform::flock(descriptor, LOCK_EX | LOCK_NB) == 0;
+    chart::platform::close(descriptor);
     return free;
 }
 

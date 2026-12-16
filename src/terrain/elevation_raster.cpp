@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "terrain/elevation_raster.hpp"
 #include "util/gdal_cancellation.hpp"
 #include "util/gdal_registration.hpp"
@@ -49,7 +50,7 @@ Dataset openRaster(const std::filesystem::path& path) {
     }
     chart::registerGdalDrivers();
     constexpr std::array<const char*, 3> drivers{"GTiff", "SRTMHGT", nullptr};
-    Dataset raster(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_RASTER, drivers.data(),
+    Dataset raster(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(path).c_str(), GDAL_OF_RASTER, drivers.data(),
                                                         nullptr, nullptr)), &GDALClose);
     if (!raster) {
         throw std::runtime_error("Cannot open elevation raster " + path.string());

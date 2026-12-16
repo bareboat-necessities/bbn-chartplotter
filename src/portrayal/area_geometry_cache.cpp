@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "portrayal/area_geometry_cache.hpp"
 
 #include "enc/portrayal_sqlite.hpp"
@@ -76,7 +77,7 @@ std::int64_t checksum(const AreaGeometryCache::Digest& digest, EncOrigin origin,
 
 Database open(const std::filesystem::path& file) {
     sqlite3* raw{};
-    const auto status = sqlite3_open_v2(file.c_str(), &raw,
+    const auto status = sqlite3_open_v2(chart::platform::narrow(file).c_str(), &raw,
         SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_NOFOLLOW, nullptr);
     Database db(raw, sqlite3_close);
     if (!db) throw std::bad_alloc();

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "terrain/terrain.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -706,7 +707,7 @@ bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetre
     auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
     if (!driver) throw std::runtime_error("GeoTIFF driver for ENC relief is unavailable");
     const char* options[]{"COMPRESS=DEFLATE", "PREDICTOR=3", nullptr};
-    Dataset raster(driver->Create(path.c_str(), grid.width, grid.height, 1, GDT_Float32, options), &GDALClose);
+    Dataset raster(driver->Create(chart::platform::narrow(path).c_str(), grid.width, grid.height, 1, GDT_Float32, options), &GDALClose);
     OGRSpatialReference reference;
     reference.importFromEPSG(3857);
     double transform[]{grid.x0 - step * 0.5, step, 0, -grid.z0 + step * 0.5, 0, -step};

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "pdf/chart_furniture_data.hpp"
 #include "portrayal/enc.hpp"
 #include "util/gdal_registration.hpp"
@@ -243,7 +244,7 @@ ChartFurnitureData read_chart_furniture_data(const std::filesystem::path& base_c
     const char* const drivers[]{"S57", nullptr};
     const char* const options[]{"UPDATES=APPLY", "RECODE_BY_DSSI=ON", "PRESERVE_EMPTY_NUMBERS=ON", nullptr};
     const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
-        static_cast<GDALDataset*>(GDALOpenEx(base_cell.c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
+        static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(base_cell).c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
                                              drivers, options, nullptr)),
         &GDALClose);
     if (!dataset) {

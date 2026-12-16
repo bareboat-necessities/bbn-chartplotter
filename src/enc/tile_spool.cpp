@@ -2,12 +2,12 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "enc/tile_spool.hpp"
 #include "cache/cache_file.hpp"
 
 #include <fcntl.h>
 #include "sqlite/sqlite.hpp"
-#include <sys/uio.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -38,7 +38,7 @@ void check(int actual, int expected, sqlite3* database) {
 }
 
 Database open(const std::filesystem::path& path) {
-    return sqlite::open(path.c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_PRIVATECACHE, "Open ENC tile staging");
+    return sqlite::open(chart::platform::narrow(path).c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_PRIVATECACHE, "Open ENC tile staging");
 }
 
 Statement prepare(sqlite3* database, const std::string& sql) {
@@ -68,14 +68,14 @@ void copyBytes(sqlite3_stmt* statement, int column, std::span<T> values) {
 }
 
 template <typename T>
-iovec payloadBytes(std::span<T> values) {
+chart::platform::IoVec payloadBytes(std::span<T> values) {
     static_assert(std::is_trivially_copyable_v<T>);
-    // writev uses the same iovec type as preadv but only reads these buffers.
+    // writev uses the same chart::platform::IoVec type as preadv but only reads these buffers.
     return {const_cast<std::remove_const_t<T>*>(values.data()), values.size_bytes()};
 }
 
 template <typename T>
-iovec resizePayload(std::vector<T>& values, sqlite3_int64 count, std::size_t& remaining) {
+chart::platform::IoVec resizePayload(std::vector<T>& values, sqlite3_int64 count, std::size_t& remaining) {
     if (count < 0 || static_cast<std::uint64_t>(count) > remaining / sizeof(T)) {
         throw std::runtime_error("Invalid staged ENC tile payload size");
     }
@@ -86,7 +86,7 @@ iovec resizePayload(std::vector<T>& values, sqlite3_int64 count, std::size_t& re
 }
 
 template <typename Transfer>
-void transferPayload(std::span<iovec> buffers, const Transfer& transfer) {
+void transferPayload(std::span<chart::platform::IoVec> buffers, const Transfer& transfer) {
     while (!buffers.empty()) {
         const auto count = transfer(buffers.data(), static_cast<int>(buffers.size()));
         if (count < 0 && errno == EINTR) continue;
@@ -110,28 +110,28 @@ void transferPayload(std::span<iovec> buffers, const Transfer& transfer) {
 class TilePayload {
 public:
     explicit TilePayload(const std::filesystem::path& path)
-        : staging_(path), file_(::open(staging_.path().c_str(), O_RDWR | O_CLOEXEC)) {
+        : staging_(path), file_(chart::platform::open(staging_.path(), O_RDWR | O_CLOEXEC)) {
         if (file_ < 0) throw std::system_error(errno, std::generic_category(), "Open staged ENC tile payload");
     }
-    ~TilePayload() { ::close(file_); }
+    ~TilePayload() { chart::platform::close(file_); }
     TilePayload(const TilePayload&) = delete;
     TilePayload& operator=(const TilePayload&) = delete;
 
-    off_t append(const Tile& tile) {
+    chart::platform::Offset append(const Tile& tile) {
         std::array buffers{payloadBytes(std::span(tile.vertices.expanded())), payloadBytes(std::span(tile.reliefRanges)),
                            payloadBytes(std::span(tile.layoutRanges)), payloadBytes(std::span(tile.featureRanges)),
                            payloadBytes(std::span(tile.visibilityControllers))};
         std::size_t bytes{};
-        const auto available = static_cast<std::uint64_t>(std::numeric_limits<off_t>::max() - size_);
+        const auto available = static_cast<std::uint64_t>(std::numeric_limits<chart::platform::Offset>::max() - size_);
         for (const auto& buffer : buffers) {
             if (buffer.iov_len > available - bytes || buffer.iov_len > std::numeric_limits<std::size_t>::max() - bytes) {
                 throw std::runtime_error("Staged ENC tile payload exceeds the file size limit");
             }
             bytes += buffer.iov_len;
         }
-        transferPayload(buffers, [&](const iovec* parts, int count) { return ::writev(file_, parts, count); });
+        transferPayload(buffers, [&](const chart::platform::IoVec* parts, int count) { return chart::platform::writev(file_, parts, count); });
         const auto offset = size_;
-        size_ += static_cast<off_t>(bytes);
+        size_ += static_cast<chart::platform::Offset>(bytes);
         largestChunk_ = std::max(largestChunk_, bytes);
         return offset;
     }
@@ -148,9 +148,9 @@ public:
         if (tile.vertices.empty() || tile.vertices.size() % 3 != 0) {
             throw std::runtime_error("Invalid staged ENC triangle count");
         }
-        auto position = static_cast<off_t>(offset);
-        transferPayload(buffers, [&](const iovec* parts, int count) {
-            const auto read = ::preadv(file_, parts, count, position);
+        auto position = static_cast<chart::platform::Offset>(offset);
+        transferPayload(buffers, [&](const chart::platform::IoVec* parts, int count) {
+            const auto read = chart::platform::preadv(file_, parts, count, position);
             if (read > 0) position += read;
             return read;
         });
@@ -159,7 +159,7 @@ public:
 private:
     StagedFile staging_;
     int file_;
-    off_t size_{};
+    chart::platform::Offset size_{};
     std::size_t largestChunk_{};
 };
 
