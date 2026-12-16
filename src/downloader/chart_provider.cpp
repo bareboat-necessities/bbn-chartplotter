@@ -56,8 +56,8 @@ bool oseaRegion(Bounds view) {
     return providerCoverageIntersects({-32, 27, 74, 83}, view);
 }
 
-constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", spelling(InventoryStandard::osea),
-    "OpenSeaMap community tiles (evaluation only)", spelling(ChartProducer::openStreetMap),
+constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", spelling(osea::Product::EuropeanCharts),
+    "OpenSeaMap community tiles (evaluation only)", spelling(osea::Producer::OpenStreetMap),
     "https://www.openstreetmap.org/copyright", oseaCatalogUrl, ProductProfile::osea, DeliveryProtection::none,
     32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v2.json", ".pack", oseaRegion};
 

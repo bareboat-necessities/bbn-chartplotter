@@ -23,7 +23,7 @@ struct OseaSlice;
 
 struct ProviderCell {
     std::string cell, edition, update, issueDate, title;
-    InventoryValue<ChartProducer> producer;
+    InventoryProducer producer;
     std::string packageId, packageUrl, packageVersion;
     std::uint64_t packageBytes{};
     std::vector<Bounds> coverage;

@@ -88,7 +88,7 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
         }
         ProviderCell cell;
         cell.provider = ChartProvider::openseamap;
-        cell.producer = ChartProducer::openStreetMap;
+        cell.producer = osea::Producer::OpenStreetMap;
         cell.cell = fs::path(tile.id).stem().string();
         cell.coverage.push_back(bounds(tile.bounds));
         cell.usage = tile.band;

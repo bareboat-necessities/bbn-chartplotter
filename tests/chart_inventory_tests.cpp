@@ -7,6 +7,7 @@
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
+#include "downloader/chart_provider.hpp"
 #include "cache/freshness.hpp"
 #include "noaa/noaa_catalog.hpp"
 
@@ -115,6 +116,16 @@ void testInventoryValues(const std::filesystem::path& root) {
     roundTrip(InventoryStandard{});
     roundTrip(HorizontalCrs{});
     roundTrip(MeasurementUnit{});
+    InventoryProducer producer;
+    InventoryProduct product;
+    producer = "© OpenStreetMap contributors";
+    product = chartProvider(ChartProvider::openseamap).product;
+    expect(producer == osea::Producer::OpenStreetMap && product == osea::Product::EuropeanCharts,
+           "OSM cache value lost its upstream type");
+    producer = "";
+    product = "";
+    expect(producer == ChartProducer::empty && product == InventoryStandard::empty,
+           "Empty values must not become provider codes");
 
     InventoryRevision local;
     local.identity = local.cell.cell = "LOCAL";

@@ -55,13 +55,13 @@ struct InventoryRevision {
     std::string identity;
     ChartInventoryCell cell;
     std::vector<CoveragePolygon> polygons;
-    InventoryValue<ChartProducer> producer;
+    InventoryProducer producer;
     std::string issueDate;
     std::string updateDate;
     std::string qualitySummary;
     std::string statusDetail;
     std::string providerFingerprint;
-    InventoryValue<InventoryStandard> standard;
+    InventoryProduct standard;
     InventoryValue<HorizontalCrs> horizontalCrs;
     std::string soundingDatum;
     std::string elevationDatum;
