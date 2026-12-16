@@ -101,8 +101,11 @@ captions. Canal and river axes use a fine dotted line. Raw OSM tags,
 identifiers and associations remain available for inspection. Some extension
 records have no native portrayal.
 
-The expanded coastal tiles include roads and ordinary building footprints
-within 200 m of water. Local streets use thin grey lines so waterfront
+The publisher looks for roads and ordinary buildings within 200 m of water.
+It can omit small buildings and unnamed minor roads, and favors the first
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/0e9dd389f9be7103a5565078208261bcfd4c7cb3/docs/model.md#dense-waterfronts)
+protect landmarks, marine structures, linked features and road references.
+Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
 entrances, spot elevations and named islands use their own scale limits.
 Small solid triangles mark community spot heights. The renderer favors higher peaks during collisions and suppresses captions with their hidden markers. Heights below 200 m first appear at 1:30,000, heights from 200 m at 1:65,000 and heights from 1,000 m at 1:120,000, subject to tighter source limits. Official chart elevation symbols are unchanged.

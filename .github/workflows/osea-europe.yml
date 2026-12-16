@@ -4,7 +4,11 @@ on:
   pull_request:
     paths:
       - .github/workflows/osea-europe.yml
+      - docs/feature-storage/osea-v4/**
+      - tools/storage/osea-cells.txt
+      - tools/storage/pack.py
       - tools/storage/osea_europe.sh
+      - src/downloader/osea_catalog.hpp
       - src/third_party/osea/**
       - tools/storage/osea_verify.cpp
 permissions:
@@ -26,7 +30,7 @@ jobs:
         run: |
           apt-get -o Acquire::Retries=3 update -qq
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl git glslang-tools jq ninja-build pkg-config xz-utils \
+            build-essential ca-certificates cmake curl git glslang-tools jq ninja-build pkg-config python3 xz-utils \
             libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev \
             libhdf5-dev liblua5.4-dev libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev \
             libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev \
@@ -42,6 +46,11 @@ jobs:
           persist-credentials: false
       - name: Match the upstream reader, vocabulary and license
         run: bash tools/storage/osea_europe.sh check-pin
+      - name: Check pinned benchmark cells and available views
+        run: python3 tools/storage/pack.py --check-catalog docs/feature-storage/osea-v4/slices.json
+      - name: Check live catalog availability and European coverage
+        if: github.event_name == 'pull_request'
+        run: bash tools/storage/osea_europe.sh check-live
       - name: Verify the live catalog and all six views with both readers
         if: github.event_name == 'workflow_dispatch'
         run: bash tools/storage/osea_europe.sh verify

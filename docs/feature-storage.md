@@ -136,7 +136,37 @@ The following isolated experiments were recorded earlier in this PR at `24ea4e7`
 * [Zstandard level 1](feature-storage/compression.jsonl) tested thresholds of 128, 512 and 4096 bytes. A disjoint eighth of rows trained the optional 16 KiB dictionary. At 128 bytes the remaining 14,312,865 bytes became 13,351,081 without a dictionary or 10,612,361 with it. The latter took 74.4 ms to encode and 31.0 ms to sequentially decode and verify 34,524 frames. Shuffled decode p95 was 2.17 µs. Encoder and decoder workspace reached 390,365 and 386,287 bytes. At 512 bytes the dictionary saved 843,221 bytes overall. These are payload measurements before SQLite packing. A dictionary adds format and per-worker costs for a further 3.53 MiB in the best case. The default uses the compact codec alone, pending Pi CPU measurements.
 * [Other stores](feature-storage/other.json) used 736 KiB for inventory and 8.24 MiB for area geometry, unchanged. Area chunks held 6,288,841 position bytes and only 23,744 digest bytes. The offline terrain fixture had 20 normalized tiles in 60 KiB and three regional sources in 16 KiB. Repetition of generation, source, version and datum cost 1,593 bytes in the tile rows. At the 8,192-entry certificate cap the separate synthetic fixture occupied 1.29 MiB including 144 KiB of generation strings. The encoded generation also validates tile identity. These small fixtures cannot characterize worldwide caches. No terrain format was changed. Temporary geometry, mark, coverage and label databases remain disposable. The normalized spool shares the compact codec.
 
-## Evidence and reproduction
+## Reproduce the OSEA 4 workload
+
+The [pinned European slices](feature-storage/osea-v4/slices.json) come from [this public catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v4/6239432b3d8f009ed47881ff0836a1fac6c04f743c866075bc15a5ce12ac58a8.catalog.json). The workload requests 54 views across bands 1–6 (18, 10, 7, 7, 10 and 2), including Mallorca and Gibraltar. They occupy 48 physical slices. Harbor and Berthing use the same bytes as Approach in each detail cell. The packer checks the length and SHA-256 of each slice and repacks only those slices for offline use.
+
+Use a Release build of the current checkout. Start in the repository root with an empty working directory for inputs and results. The commands use Bash, curl, jq, Python 3 and the [pinned file hashes](feature-storage/osea-v4/inputs.sha256). If you retained the original packs or matching extracted `.osea` files, set `SLICES` to that directory and skip the pack downloads.
+
+```bash
+set -euo pipefail
+pins=$PWD/docs/feature-storage/osea-v4
+work=$(mktemp -d)
+INPUTS=$work/inputs
+SLICES=$work/slices
+mkdir "$INPUTS" "$SLICES"
+python3 tools/storage/pack.py --check-catalog "$pins/slices.json"
+curl --fail --location --retry 3 'https://registry.iho.int/cmm/downLoad.do?idx=1138' \
+  -o "$INPUTS/Signed101_PC_2.1.0.zip"
+jq -r '.assets | to_entries[] | [.key,.value.sha256,.value.url] | @tsv' "$pins/slices.json" |
+  while read -r name digest url; do
+    curl --fail --location --retry 3 "$url" -o "$SLICES/$name"
+    (cd "$SLICES" && echo "$digest  $name" | sha256sum -c -)
+  done
+python3 tools/storage/pack.py "$pins/slices.json" "$SLICES" "$INPUTS"
+(cd "$INPUTS" && sha256sum -c "$pins/inputs.sha256")
+python3 tools/storage/prepare.py build/chartplotter "$INPUTS" "$work/results" osea
+```
+
+In the pinned run on Debian amd64, 54 chart identities used 48 unique source files on a filesystem with hard links. The selected pack contents occupied 27,601,728 bytes. BBN stored 121,885 records, 108 meshes and 54 manifests. The historical database measurements use different inputs.
+
+The last command measures cold preparation, warm reopening and a change to the safety settings. It checks chart identities, SQLite integrity, mesh paths and manifest references. The run produces `$work/results/osea.json`. The repacked catalog refers to local test inputs only. Map data © OpenStreetMap contributors, ODbL 1.0, OpenSeaMap and OpenCPN OSMSHP.
+
+## Historical storage measurements and reproduction
 
 Debian 13 amd64 VM, Xeon Platinum 8573C, GCC 14.2, Release `-O3 -DNDEBUG`, SQLite 3.46.1, GDAL 3.10.3, Zstandard 1.5.7. Both builds used one preparation worker, offline native rendering with relief off and the signed IHO 2.1.0 catalogue. Cold means fresh application databases with retained input files. The kernel cache remained enabled. Linux process accounting measures output blocks. Physical SD-card writes were unavailable. WAL and live generation staging peaks were sampled every 10 ms, including open unlinked staging files when visible in procfs. They are lower bounds and exclude unrelated temporary files. No physical Raspberry Pi was available.
 
@@ -155,16 +185,22 @@ An exploratory Boston mesh mismatch led to a reproducible heap-use-after-free in
 
 [Forced interruption tests](feature-storage/recovery.json) used eight workers and fresh private OSea caches. After the WAL crossed 128 KiB, 2 MiB or 10 MiB, the test stopped its own preparation process with SIGKILL and checked the database, foreign keys and FTS index. The three interrupted stores had 3, 15 and 45 committed cells. Every restart recovered all 54 cells and 146,222 records with matching model and query digests.
 
+### Original schema 6 and 7 comparisons
+
+Run the following historical comparisons in the matching historical checkout. The [current OSEA 4 workload](#reproduce-the-osea-4-workload) uses a different catalog, feature selection and checksum list.
+
 Use a separate directory for each build and an empty output path. Input files are identified by [SHA-256](feature-storage/inputs.sha256). Public releases change. Supply the retained editions for a byte-identical comparison.
 
 * Put the signed catalogue ZIP at the root of the input directory. Put extracted [NOAA](https://charts.noaa.gov/ENCs/ENCsIndv.shtml) US3NY1AE, US4NY1AQ, US5BOSCD, US5NYCBG and US5NYCDG with updates in `noaa/`.
 * Put [USACE U37AG001](https://ienccloud.us/ienc/products/files/u37/ienc_s57/U37AG001.zip) with updates and [ELWIS Weser 1W7WE220](https://www.elwis.de/DE/dynamisch/IENC/File:WW52_2026-09-02_210_367:%20Weser) in `inland/`. The initial DE5NOBRM candidate exceeded the baseline Chart 1 pattern repetition limit and was excluded from both builds.
 * [OSea source slice manifest](feature-storage/slices.json) lists the original offsets, checksums and regional pack URLs. The 54 cells span bands 1–6 with counts 24/4/7/7/10/2 including Mallorca and Gibraltar. Repack locally from retained .osea generation sources or the original .pack files. When several generations have the same filename, the packer checks each candidate against the pinned length and SHA-256. The subset catalogue is only for these offline trials. © OpenStreetMap contributors, ODbL 1.0, OpenSeaMap, OpenCPN OSMSHP.
 
-From the candidate checkout with the normal Debian build dependencies, set INPUTS and SLICES to absolute paths. Use `a72c01f` for the schema 7 comparison, before subsequent changes to OSea normalization and portrayal. Use `1378d7c` for the original schema 6 study. Reserve several GiB of temporary space. Place `../paired` on tmpfs for the schema 7 timings or on a block-backed filesystem to measure output blocks. The `runs` and `medians` fields in the generated report correspond to those in the timing files.
+With normal Debian build dependencies, set INPUTS and SLICES to absolute paths. The commands below start in the current checkout and switch to `a72c01f` for the schema 7 comparison, before subsequent changes to OSea normalization and portrayal. Substitute `1378d7c` for the original schema 6 study. Reserve several GiB of temporary space. Place `../paired` on tmpfs for the schema 7 timings or on a block-backed filesystem to measure output blocks. The `runs` and `medians` fields in the generated report correspond to those in the timing files.
 
 ```sh
 set -eu
+git worktree add --detach ../storage-study a72c01f
+cd ../storage-study
 git worktree add --detach ../storage-base 472914d90b651616432e0c8dc5b06430c9680b84
 # Keep portrayal identical on both sides while using main's original storage.
 git diff 472914d90b651616432e0c8dc5b06430c9680b84 1378d7cb9e278973f19f9d7d36379b949a284afb -- src/portrayal/enc.cpp | git -C ../storage-base apply -

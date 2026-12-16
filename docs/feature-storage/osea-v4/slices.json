@@ -1,0 +1,1020 @@
+{
+  "assets": {
+    "0043100f5f79093bb3efc130a2f94cc03d7b32cedeb8f2904164852612a90d40.pack": {
+      "band": 1,
+      "bytes": 820807,
+      "sha256": "0043100f5f79093bb3efc130a2f94cc03d7b32cedeb8f2904164852612a90d40",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n60-e15/0043100f5f79093bb3efc130a2f94cc03d7b32cedeb8f2904164852612a90d40.pack"
+    },
+    "0c4d895981e7cf31b44a4cd307c63e7b4ec7f14370cafb38be8375ea5a14ba6d.pack": {
+      "band": 1,
+      "bytes": 1003049,
+      "sha256": "0c4d895981e7cf31b44a4cd307c63e7b4ec7f14370cafb38be8375ea5a14ba6d",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n30-e15/0c4d895981e7cf31b44a4cd307c63e7b4ec7f14370cafb38be8375ea5a14ba6d.pack"
+    },
+    "0d224bd34e2be6922539ed93883dff6a2e4de38e446e5e2acdc4e38c7b085ab6.pack": {
+      "band": 2,
+      "bytes": 8848664,
+      "sha256": "0d224bd34e2be6922539ed93883dff6a2e4de38e446e5e2acdc4e38c7b085ab6",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n45-e0/0d224bd34e2be6922539ed93883dff6a2e4de38e446e5e2acdc4e38c7b085ab6.pack"
+    },
+    "2129dc18e8ee42ce3120521d93245c0ca3332309235bcd88eecf0cf0ba879097.pack": {
+      "band": 1,
+      "bytes": 486900,
+      "sha256": "2129dc18e8ee42ce3120521d93245c0ca3332309235bcd88eecf0cf0ba879097",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n60-e45/2129dc18e8ee42ce3120521d93245c0ca3332309235bcd88eecf0cf0ba879097.pack"
+    },
+    "265667ec9c1ad7c05f67e4aea60a9174a1f6cb952e1d3b01d13ce9fbd8a93197.pack": {
+      "band": 2,
+      "bytes": 2732879,
+      "sha256": "265667ec9c1ad7c05f67e4aea60a9174a1f6cb952e1d3b01d13ce9fbd8a93197",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n30-e0/265667ec9c1ad7c05f67e4aea60a9174a1f6cb952e1d3b01d13ce9fbd8a93197.pack"
+    },
+    "299e7a55a5870fc3746bb8be3ce6671c46475437078fcf26003c51cc3d36d7bd.pack": {
+      "band": 2,
+      "bytes": 2768264,
+      "sha256": "299e7a55a5870fc3746bb8be3ce6671c46475437078fcf26003c51cc3d36d7bd",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n30-w15/299e7a55a5870fc3746bb8be3ce6671c46475437078fcf26003c51cc3d36d7bd.pack"
+    },
+    "29bbda5d2397c491cab56e14ce01465d396c2cc6338e5c9199ab066f1c75fd68.pack": {
+      "band": 1,
+      "bytes": 779468,
+      "sha256": "29bbda5d2397c491cab56e14ce01465d396c2cc6338e5c9199ab066f1c75fd68",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n30-w15/29bbda5d2397c491cab56e14ce01465d396c2cc6338e5c9199ab066f1c75fd68.pack"
+    },
+    "382251a2d462d971e8ab2f4d9c42113da599717fe9194786ba5202bb041a3b85.pack": {
+      "band": 1,
+      "bytes": 131159,
+      "sha256": "382251a2d462d971e8ab2f4d9c42113da599717fe9194786ba5202bb041a3b85",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n60-w30/382251a2d462d971e8ab2f4d9c42113da599717fe9194786ba5202bb041a3b85.pack"
+    },
+    "3d07ba76f6326a4cecaa89e004daed151d85a1347c9964c176b20f2afbea2421.pack": {
+      "band": 4,
+      "bytes": 29375112,
+      "sha256": "3d07ba76f6326a4cecaa89e004daed151d85a1347c9964c176b20f2afbea2421",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n30-e0/3d07ba76f6326a4cecaa89e004daed151d85a1347c9964c176b20f2afbea2421.pack"
+    },
+    "4b42c422340cacc97826e79a3dd8d4be70b558c64fab321984ae8ec8fdeefbe2.pack": {
+      "band": 3,
+      "bytes": 18528626,
+      "sha256": "4b42c422340cacc97826e79a3dd8d4be70b558c64fab321984ae8ec8fdeefbe2",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n30-e0/4b42c422340cacc97826e79a3dd8d4be70b558c64fab321984ae8ec8fdeefbe2.pack"
+    },
+    "5033074c880ce1d46c9a82a184e4fa3d322599af7663a63dbe75355c7c57930f.pack": {
+      "band": 1,
+      "bytes": 46515,
+      "sha256": "5033074c880ce1d46c9a82a184e4fa3d322599af7663a63dbe75355c7c57930f",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n30-e45/5033074c880ce1d46c9a82a184e4fa3d322599af7663a63dbe75355c7c57930f.pack"
+    },
+    "54d9f8c70289efa24649e5d6d5ff69376b301bdce8f4076ec56279fb8e0a71a2.pack": {
+      "band": 4,
+      "bytes": 33484999,
+      "sha256": "54d9f8c70289efa24649e5d6d5ff69376b301bdce8f4076ec56279fb8e0a71a2",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n30-w15/54d9f8c70289efa24649e5d6d5ff69376b301bdce8f4076ec56279fb8e0a71a2.pack"
+    },
+    "7e8ea3a3747c921f2c2acc7fbf758f9eb35dad7f82473c0c6f4528e7ed38537a.pack": {
+      "band": 1,
+      "bytes": 1333418,
+      "sha256": "7e8ea3a3747c921f2c2acc7fbf758f9eb35dad7f82473c0c6f4528e7ed38537a",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n45-w15/7e8ea3a3747c921f2c2acc7fbf758f9eb35dad7f82473c0c6f4528e7ed38537a.pack"
+    },
+    "a4f35dd0aaf340a9dcef8f3cd0184035afdf9aa611f7b16569c2e09876d771e5.pack": {
+      "band": 1,
+      "bytes": 16526,
+      "sha256": "a4f35dd0aaf340a9dcef8f3cd0184035afdf9aa611f7b16569c2e09876d771e5",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n30-w30/a4f35dd0aaf340a9dcef8f3cd0184035afdf9aa611f7b16569c2e09876d771e5.pack"
+    },
+    "ad2326a52fb9cc232b24d543741ffa5b3441413ac39938b9dfb38fa74d136fbf.pack": {
+      "band": 1,
+      "bytes": 2477345,
+      "sha256": "ad2326a52fb9cc232b24d543741ffa5b3441413ac39938b9dfb38fa74d136fbf",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n45-e15/ad2326a52fb9cc232b24d543741ffa5b3441413ac39938b9dfb38fa74d136fbf.pack"
+    },
+    "b40326a0ae18839fb8617256fe39ff5a47e1a0ea6e45bf6a998e74dc9d0cf968.pack": {
+      "band": 1,
+      "bytes": 837777,
+      "sha256": "b40326a0ae18839fb8617256fe39ff5a47e1a0ea6e45bf6a998e74dc9d0cf968",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n30-e0/b40326a0ae18839fb8617256fe39ff5a47e1a0ea6e45bf6a998e74dc9d0cf968.pack"
+    },
+    "ba2917f2e7195b4c2ecc21c5514fe9383cd796f7f1c509813c8cac56481f066b.pack": {
+      "band": 1,
+      "bytes": 534624,
+      "sha256": "ba2917f2e7195b4c2ecc21c5514fe9383cd796f7f1c509813c8cac56481f066b",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n30-e30/ba2917f2e7195b4c2ecc21c5514fe9383cd796f7f1c509813c8cac56481f066b.pack"
+    },
+    "bd97505eae5757c883e13abed894b0ee9cfc5f47af790a7bd67b4d55e65a23d1.pack": {
+      "band": 1,
+      "bytes": 30686,
+      "sha256": "bd97505eae5757c883e13abed894b0ee9cfc5f47af790a7bd67b4d55e65a23d1",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n60-w15/bd97505eae5757c883e13abed894b0ee9cfc5f47af790a7bd67b4d55e65a23d1.pack"
+    },
+    "cdf48738bd11252d44fbdad70c9577f64a8f2c03263e2bde19defbd2256152a9.pack": {
+      "band": 1,
+      "bytes": 207,
+      "sha256": "cdf48738bd11252d44fbdad70c9577f64a8f2c03263e2bde19defbd2256152a9",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n45-w30/cdf48738bd11252d44fbdad70c9577f64a8f2c03263e2bde19defbd2256152a9.pack"
+    },
+    "d21324d19457f2a953b4b99304de8aefbc749612bad03993263943178d1c10b6.pack": {
+      "band": 3,
+      "bytes": 15029512,
+      "sha256": "d21324d19457f2a953b4b99304de8aefbc749612bad03993263943178d1c10b6",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n30-w15/d21324d19457f2a953b4b99304de8aefbc749612bad03993263943178d1c10b6.pack"
+    },
+    "d7402213c63dcc3bf036089c9c583c1329875db7e8f4a0ce647364fe89988d4b.pack": {
+      "band": 1,
+      "bytes": 795644,
+      "sha256": "d7402213c63dcc3bf036089c9c583c1329875db7e8f4a0ce647364fe89988d4b",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n60-e30/d7402213c63dcc3bf036089c9c583c1329875db7e8f4a0ce647364fe89988d4b.pack"
+    },
+    "dd27dc2bae56bc232e1abcb362c8f6b60f3094d18d2b3843829d77d1ff053bd8.pack": {
+      "band": 1,
+      "bytes": 511065,
+      "sha256": "dd27dc2bae56bc232e1abcb362c8f6b60f3094d18d2b3843829d77d1ff053bd8",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n45-e45/dd27dc2bae56bc232e1abcb362c8f6b60f3094d18d2b3843829d77d1ff053bd8.pack"
+    },
+    "dd3aefa6764a8f8793f7396267728fd223e3a948578815bdc27e43d894e358ff.pack": {
+      "band": 1,
+      "bytes": 2432963,
+      "sha256": "dd3aefa6764a8f8793f7396267728fd223e3a948578815bdc27e43d894e358ff",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n45-e0/dd3aefa6764a8f8793f7396267728fd223e3a948578815bdc27e43d894e358ff.pack"
+    },
+    "e5fa7fb62024c162e2ca798c8495cbf8a4cae5fddb51691b7cc2311f2a894904.pack": {
+      "band": 1,
+      "bytes": 1544647,
+      "sha256": "e5fa7fb62024c162e2ca798c8495cbf8a4cae5fddb51691b7cc2311f2a894904",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n45-e30/e5fa7fb62024c162e2ca798c8495cbf8a4cae5fddb51691b7cc2311f2a894904.pack"
+    },
+    "e77c81c2dd8759b4ef86c85597aa47d8992040f582d3303dc00c38fec0cc6735.pack": {
+      "band": 2,
+      "bytes": 5061228,
+      "sha256": "e77c81c2dd8759b4ef86c85597aa47d8992040f582d3303dc00c38fec0cc6735",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n45-w15/e77c81c2dd8759b4ef86c85597aa47d8992040f582d3303dc00c38fec0cc6735.pack"
+    },
+    "f07573461c807e0be6c43e1676487544fdc209498703eaee745d779171c1f178.pack": {
+      "band": 1,
+      "bytes": 245184,
+      "sha256": "f07573461c807e0be6c43e1676487544fdc209498703eaee745d779171c1f178",
+      "url": "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-v4-n60-e0/f07573461c807e0be6c43e1676487544fdc209498703eaee745d779171c1f178.pack"
+    }
+  },
+  "attribution": "© OpenStreetMap contributors, ODbL 1.0 https://www.openstreetmap.org/copyright • OpenSeaMap • OpenCPN OSMSHP • Natural Earth",
+  "bands": [
+    {
+      "above": 2000000,
+      "band": 1,
+      "compilationScale": 5000000,
+      "grid": 15.0,
+      "name": "Overview",
+      "surface": 0
+    },
+    {
+      "above": 700000,
+      "band": 2,
+      "compilationScale": 1000000,
+      "grid": 5.0,
+      "name": "General",
+      "surface": 1
+    },
+    {
+      "above": 200000,
+      "band": 3,
+      "compilationScale": 350000,
+      "grid": 1.25,
+      "name": "Coastal",
+      "surface": 2
+    },
+    {
+      "above": 65000,
+      "band": 4,
+      "compilationScale": 90000,
+      "grid": 0.25,
+      "name": "Approach",
+      "surface": 3
+    },
+    {
+      "above": 15000,
+      "band": 5,
+      "compilationScale": 22000,
+      "grid": 0.25,
+      "name": "Harbor",
+      "surface": 4
+    },
+    {
+      "above": 0,
+      "band": 6,
+      "compilationScale": 5000,
+      "grid": 0.25,
+      "name": "Berthing",
+      "surface": 4
+    }
+  ],
+  "format": 4,
+  "generation": "46808f7cc1746cc1ab22b0183bfeaf9402bb6651268705439f848c7c10021e34",
+  "schema": 4,
+  "tiles": [
+    {
+      "display": [
+        -30.0,
+        30.0,
+        -15.0,
+        45.0
+      ],
+      "features": [
+        27
+      ],
+      "id": "b1_-300000000_300000000.osea",
+      "length": 16526,
+      "offset": 0,
+      "pack": "a4f35dd0aaf340a9dcef8f3cd0184035afdf9aa611f7b16569c2e09876d771e5.pack",
+      "sha256": "a4f35dd0aaf340a9dcef8f3cd0184035afdf9aa611f7b16569c2e09876d771e5"
+    },
+    {
+      "display": [
+        -30.0,
+        45.0,
+        -15.0,
+        60.0
+      ],
+      "features": [
+        0
+      ],
+      "id": "b1_-300000000_450000000.osea",
+      "length": 207,
+      "offset": 0,
+      "pack": "cdf48738bd11252d44fbdad70c9577f64a8f2c03263e2bde19defbd2256152a9.pack",
+      "sha256": "cdf48738bd11252d44fbdad70c9577f64a8f2c03263e2bde19defbd2256152a9"
+    },
+    {
+      "display": [
+        -30.0,
+        60.0,
+        -15.0,
+        75.0
+      ],
+      "features": [
+        145
+      ],
+      "id": "b1_-300000000_600000000.osea",
+      "length": 131159,
+      "offset": 0,
+      "pack": "382251a2d462d971e8ab2f4d9c42113da599717fe9194786ba5202bb041a3b85.pack",
+      "sha256": "382251a2d462d971e8ab2f4d9c42113da599717fe9194786ba5202bb041a3b85"
+    },
+    {
+      "display": [
+        -15.0,
+        30.0,
+        0.0,
+        45.0
+      ],
+      "features": [
+        750
+      ],
+      "id": "b1_-150000000_300000000.osea",
+      "length": 779468,
+      "offset": 0,
+      "pack": "29bbda5d2397c491cab56e14ce01465d396c2cc6338e5c9199ab066f1c75fd68.pack",
+      "sha256": "29bbda5d2397c491cab56e14ce01465d396c2cc6338e5c9199ab066f1c75fd68"
+    },
+    {
+      "display": [
+        -15.0,
+        45.0,
+        0.0,
+        60.0
+      ],
+      "features": [
+        718
+      ],
+      "id": "b1_-150000000_450000000.osea",
+      "length": 1333418,
+      "offset": 0,
+      "pack": "7e8ea3a3747c921f2c2acc7fbf758f9eb35dad7f82473c0c6f4528e7ed38537a.pack",
+      "sha256": "7e8ea3a3747c921f2c2acc7fbf758f9eb35dad7f82473c0c6f4528e7ed38537a"
+    },
+    {
+      "display": [
+        -15.0,
+        60.0,
+        0.0,
+        75.0
+      ],
+      "features": [
+        34
+      ],
+      "id": "b1_-150000000_600000000.osea",
+      "length": 30686,
+      "offset": 0,
+      "pack": "bd97505eae5757c883e13abed894b0ee9cfc5f47af790a7bd67b4d55e65a23d1.pack",
+      "sha256": "bd97505eae5757c883e13abed894b0ee9cfc5f47af790a7bd67b4d55e65a23d1"
+    },
+    {
+      "display": [
+        0.0,
+        30.0,
+        15.0,
+        45.0
+      ],
+      "features": [
+        669
+      ],
+      "id": "b1_0_300000000.osea",
+      "length": 837777,
+      "offset": 0,
+      "pack": "b40326a0ae18839fb8617256fe39ff5a47e1a0ea6e45bf6a998e74dc9d0cf968.pack",
+      "sha256": "b40326a0ae18839fb8617256fe39ff5a47e1a0ea6e45bf6a998e74dc9d0cf968"
+    },
+    {
+      "display": [
+        0.0,
+        45.0,
+        15.0,
+        60.0
+      ],
+      "features": [
+        1866
+      ],
+      "id": "b1_0_450000000.osea",
+      "length": 2432963,
+      "offset": 0,
+      "pack": "dd3aefa6764a8f8793f7396267728fd223e3a948578815bdc27e43d894e358ff.pack",
+      "sha256": "dd3aefa6764a8f8793f7396267728fd223e3a948578815bdc27e43d894e358ff"
+    },
+    {
+      "display": [
+        0.0,
+        60.0,
+        15.0,
+        75.0
+      ],
+      "features": [
+        298
+      ],
+      "id": "b1_0_600000000.osea",
+      "length": 245184,
+      "offset": 0,
+      "pack": "f07573461c807e0be6c43e1676487544fdc209498703eaee745d779171c1f178.pack",
+      "sha256": "f07573461c807e0be6c43e1676487544fdc209498703eaee745d779171c1f178"
+    },
+    {
+      "display": [
+        15.0,
+        30.0,
+        30.0,
+        45.0
+      ],
+      "features": [
+        794
+      ],
+      "id": "b1_150000000_300000000.osea",
+      "length": 1003049,
+      "offset": 0,
+      "pack": "0c4d895981e7cf31b44a4cd307c63e7b4ec7f14370cafb38be8375ea5a14ba6d.pack",
+      "sha256": "0c4d895981e7cf31b44a4cd307c63e7b4ec7f14370cafb38be8375ea5a14ba6d"
+    },
+    {
+      "display": [
+        15.0,
+        45.0,
+        30.0,
+        60.0
+      ],
+      "features": [
+        1617
+      ],
+      "id": "b1_150000000_450000000.osea",
+      "length": 2477345,
+      "offset": 0,
+      "pack": "ad2326a52fb9cc232b24d543741ffa5b3441413ac39938b9dfb38fa74d136fbf.pack",
+      "sha256": "ad2326a52fb9cc232b24d543741ffa5b3441413ac39938b9dfb38fa74d136fbf"
+    },
+    {
+      "display": [
+        15.0,
+        60.0,
+        30.0,
+        75.0
+      ],
+      "features": [
+        807
+      ],
+      "id": "b1_150000000_600000000.osea",
+      "length": 820807,
+      "offset": 0,
+      "pack": "0043100f5f79093bb3efc130a2f94cc03d7b32cedeb8f2904164852612a90d40.pack",
+      "sha256": "0043100f5f79093bb3efc130a2f94cc03d7b32cedeb8f2904164852612a90d40"
+    },
+    {
+      "display": [
+        30.0,
+        30.0,
+        45.0,
+        45.0
+      ],
+      "features": [
+        303
+      ],
+      "id": "b1_300000000_300000000.osea",
+      "length": 534624,
+      "offset": 0,
+      "pack": "ba2917f2e7195b4c2ecc21c5514fe9383cd796f7f1c509813c8cac56481f066b.pack",
+      "sha256": "ba2917f2e7195b4c2ecc21c5514fe9383cd796f7f1c509813c8cac56481f066b"
+    },
+    {
+      "display": [
+        30.0,
+        45.0,
+        45.0,
+        60.0
+      ],
+      "features": [
+        1464
+      ],
+      "id": "b1_300000000_450000000.osea",
+      "length": 1544647,
+      "offset": 0,
+      "pack": "e5fa7fb62024c162e2ca798c8495cbf8a4cae5fddb51691b7cc2311f2a894904.pack",
+      "sha256": "e5fa7fb62024c162e2ca798c8495cbf8a4cae5fddb51691b7cc2311f2a894904"
+    },
+    {
+      "display": [
+        30.0,
+        60.0,
+        45.0,
+        75.0
+      ],
+      "features": [
+        971
+      ],
+      "id": "b1_300000000_600000000.osea",
+      "length": 795644,
+      "offset": 0,
+      "pack": "d7402213c63dcc3bf036089c9c583c1329875db7e8f4a0ce647364fe89988d4b.pack",
+      "sha256": "d7402213c63dcc3bf036089c9c583c1329875db7e8f4a0ce647364fe89988d4b"
+    },
+    {
+      "display": [
+        45.0,
+        30.0,
+        60.0,
+        45.0
+      ],
+      "features": [
+        47
+      ],
+      "id": "b1_450000000_300000000.osea",
+      "length": 46515,
+      "offset": 0,
+      "pack": "5033074c880ce1d46c9a82a184e4fa3d322599af7663a63dbe75355c7c57930f.pack",
+      "sha256": "5033074c880ce1d46c9a82a184e4fa3d322599af7663a63dbe75355c7c57930f"
+    },
+    {
+      "display": [
+        45.0,
+        45.0,
+        60.0,
+        60.0
+      ],
+      "features": [
+        629
+      ],
+      "id": "b1_450000000_450000000.osea",
+      "length": 511065,
+      "offset": 0,
+      "pack": "dd27dc2bae56bc232e1abcb362c8f6b60f3094d18d2b3843829d77d1ff053bd8.pack",
+      "sha256": "dd27dc2bae56bc232e1abcb362c8f6b60f3094d18d2b3843829d77d1ff053bd8"
+    },
+    {
+      "display": [
+        45.0,
+        60.0,
+        60.0,
+        75.0
+      ],
+      "features": [
+        763
+      ],
+      "id": "b1_450000000_600000000.osea",
+      "length": 486900,
+      "offset": 0,
+      "pack": "2129dc18e8ee42ce3120521d93245c0ca3332309235bcd88eecf0cf0ba879097.pack",
+      "sha256": "2129dc18e8ee42ce3120521d93245c0ca3332309235bcd88eecf0cf0ba879097"
+    },
+    {
+      "display": [
+        -5.346192856255265,
+        35.0,
+        0.32059331615621195,
+        40.059749933333336
+      ],
+      "features": [
+        750
+      ],
+      "id": "b2_-50000000_350000000.osea",
+      "length": 377457,
+      "offset": 1205973,
+      "pack": "299e7a55a5870fc3746bb8be3ce6671c46475437078fcf26003c51cc3d36d7bd.pack",
+      "sha256": "6ad0348b26e55b46818a31e620ddaabd3d437d4452ee43cf25b828020e1210b7"
+    },
+    {
+      "display": [
+        -5.092292595797297,
+        40.0,
+        0.0,
+        45.01266066666667
+      ],
+      "features": [
+        1303
+      ],
+      "id": "b2_-50000000_400000000.osea",
+      "length": 1184834,
+      "offset": 1583430,
+      "pack": "299e7a55a5870fc3746bb8be3ce6671c46475437078fcf26003c51cc3d36d7bd.pack",
+      "sha256": "0a39a81fcb519b0790d088720db9b358c02eddf5659c6c1e4f5a854fa342d60e"
+    },
+    {
+      "display": [
+        -5.589875763247399,
+        44.7920398,
+        0.2197316776622641,
+        50.17976843333334
+      ],
+      "features": [
+        1396
+      ],
+      "id": "b2_-50000000_450000000.osea",
+      "length": 1425004,
+      "offset": 1162769,
+      "pack": "e77c81c2dd8759b4ef86c85597aa47d8992040f582d3303dc00c38fec0cc6735.pack",
+      "sha256": "4f7e6df0b460aa8c273e785957a3f670c4e1dc3e0dc5822409be4cc00ee30ee8"
+    },
+    {
+      "display": [
+        -0.3587880993619136,
+        35.0,
+        5.0,
+        40.3113679
+      ],
+      "features": [
+        103
+      ],
+      "id": "b2_0_350000000.osea",
+      "length": 43345,
+      "offset": 550,
+      "pack": "265667ec9c1ad7c05f67e4aea60a9174a1f6cb952e1d3b01d13ce9fbd8a93197.pack",
+      "sha256": "3e8c98068b254b875bfc4cde66851b86251fb7c54f76a5e9794ca23f9317bb94"
+    },
+    {
+      "display": [
+        -0.3108125591488949,
+        39.72235323333333,
+        5.514124511071544,
+        45.0
+      ],
+      "features": [
+        1316
+      ],
+      "id": "b2_0_400000000.osea",
+      "length": 1054821,
+      "offset": 43895,
+      "pack": "265667ec9c1ad7c05f67e4aea60a9174a1f6cb952e1d3b01d13ce9fbd8a93197.pack",
+      "sha256": "be86b9d2d5d3cf6c1baebab961f49bb64d4991024d2c9541adb7be7a7cd4c6ff"
+    },
+    {
+      "display": [
+        5.0,
+        35.0,
+        10.278415884981522,
+        40.36348873333333
+      ],
+      "features": [
+        194
+      ],
+      "id": "b2_50000000_350000000.osea",
+      "length": 124983,
+      "offset": 1100246,
+      "pack": "265667ec9c1ad7c05f67e4aea60a9174a1f6cb952e1d3b01d13ce9fbd8a93197.pack",
+      "sha256": "3780bbe62f4067fe264dc0f9b1afc3fa67dc83cd5acc30b889ede86aab87117c"
+    },
+    {
+      "display": [
+        4.594803565764758,
+        39.7850125,
+        10.428866782016094,
+        45.0
+      ],
+      "features": [
+        954
+      ],
+      "id": "b2_50000000_400000000.osea",
+      "length": 736576,
+      "offset": 1225229,
+      "pack": "265667ec9c1ad7c05f67e4aea60a9174a1f6cb952e1d3b01d13ce9fbd8a93197.pack",
+      "sha256": "9bf78fd1c794fdd61164c599da3869bc2e406177b686e0ae64a329961c90a947"
+    },
+    {
+      "display": [
+        10.0,
+        35.0,
+        15.331807204113712,
+        40.0
+      ],
+      "features": [
+        280
+      ],
+      "id": "b2_100000000_350000000.osea",
+      "length": 135440,
+      "offset": 1970724,
+      "pack": "265667ec9c1ad7c05f67e4aea60a9174a1f6cb952e1d3b01d13ce9fbd8a93197.pack",
+      "sha256": "6223f4cdf27f33f948d9ee682b46d5482833fb8c86251436f8ea11f52bcc3738"
+    },
+    {
+      "display": [
+        9.642722601114485,
+        40.0,
+        15.336904836466859,
+        45.385370466666664
+      ],
+      "features": [
+        1175
+      ],
+      "id": "b2_100000000_400000000.osea",
+      "length": 626715,
+      "offset": 2106164,
+      "pack": "265667ec9c1ad7c05f67e4aea60a9174a1f6cb952e1d3b01d13ce9fbd8a93197.pack",
+      "sha256": "c07000ac6b8c156f655a77d3b62a0313accd5331ba8b602d8484f42078bfd693"
+    },
+    {
+      "display": [
+        10.0,
+        44.6429939,
+        15.0,
+        50.0
+      ],
+      "features": [
+        1487
+      ],
+      "id": "b2_100000000_450000000.osea",
+      "length": 1085247,
+      "offset": 5684969,
+      "pack": "0d224bd34e2be6922539ed93883dff6a2e4de38e446e5e2acdc4e38c7b085ab6.pack",
+      "sha256": "87847b77026a12681d3b55fa71f10d2bea50336929ee1d63ce0da98bb525c2c0"
+    },
+    {
+      "display": [
+        -7.9602442,
+        36.1115827,
+        -5.7974164,
+        37.620101
+      ],
+      "features": [
+        365
+      ],
+      "id": "b3_-75000000_362500000.osea",
+      "length": 182982,
+      "offset": 5041289,
+      "pack": "d21324d19457f2a953b4b99304de8aefbc749612bad03993263943178d1c10b6.pack",
+      "sha256": "2206600f0c0ec40ab8e1bf0e399c85626106687323f72f295088975a92386516"
+    },
+    {
+      "display": [
+        -6.4895522,
+        35.0,
+        -4.7237617,
+        36.6431489
+      ],
+      "features": [
+        241
+      ],
+      "id": "b3_-62500000_350000000.osea",
+      "length": 115178,
+      "offset": 6923667,
+      "pack": "d21324d19457f2a953b4b99304de8aefbc749612bad03993263943178d1c10b6.pack",
+      "sha256": "9c3e2262893d5637152d9047fffdd62b3822b17fc3ffc6f6fabf9e75826db9e1"
+    },
+    {
+      "display": [
+        -6.5536921,
+        35.9621456,
+        -4.7817754,
+        37.5
+      ],
+      "features": [
+        503
+      ],
+      "id": "b3_-62500000_362500000.osea",
+      "length": 267428,
+      "offset": 7038845,
+      "pack": "d21324d19457f2a953b4b99304de8aefbc749612bad03993263943178d1c10b6.pack",
+      "sha256": "f1f55818789cf4363a95a67b7378139e18067f20d1007ba92da3c343e34e286a"
+    },
+    {
+      "display": [
+        1.1465504,
+        38.6145145,
+        2.7367581,
+        40.0
+      ],
+      "features": [
+        240
+      ],
+      "id": "b3_12500000_387500000.osea",
+      "length": 153549,
+      "offset": 1910634,
+      "pack": "4b42c422340cacc97826e79a3dd8d4be70b558c64fab321984ae8ec8fdeefbe2.pack",
+      "sha256": "e7b9bf9b9bc6902874c2a7043884e447486552cfe6eb7e44b1351ae05ca65444"
+    },
+    {
+      "display": [
+        2.0474767,
+        38.75,
+        3.8241671,
+        40.3113679
+      ],
+      "features": [
+        566
+      ],
+      "id": "b3_25000000_387500000.osea",
+      "length": 373400,
+      "offset": 3085834,
+      "pack": "4b42c422340cacc97826e79a3dd8d4be70b558c64fab321984ae8ec8fdeefbe2.pack",
+      "sha256": "495eb8508611c559d1476eea95bd5ed0248e655fbb51f7fd29a6ef6db48b49f1"
+    },
+    {
+      "display": [
+        3.4113402,
+        38.75,
+        5.0,
+        40.2638561
+      ],
+      "features": [
+        206
+      ],
+      "id": "b3_37500000_387500000.osea",
+      "length": 110526,
+      "offset": 4306888,
+      "pack": "4b42c422340cacc97826e79a3dd8d4be70b558c64fab321984ae8ec8fdeefbe2.pack",
+      "sha256": "15c503534ad5906eb2306fdc2c0fcac02436d1034dedc7f84d2a48ff619612b1"
+    },
+    {
+      "display": [
+        3.4752728,
+        39.7223532,
+        5.0,
+        41.25
+      ],
+      "features": [
+        98
+      ],
+      "id": "b3_37500000_400000000.osea",
+      "length": 43925,
+      "offset": 4417414,
+      "pack": "4b42c422340cacc97826e79a3dd8d4be70b558c64fab321984ae8ec8fdeefbe2.pack",
+      "sha256": "bceb37b7b0c2e3a09b34e4f1451550d2cf3e03ff58f325956879981f4f75dba9"
+    },
+    {
+      "display": [
+        -6.4895522,
+        35.8161341,
+        -5.5806462,
+        36.5496761
+      ],
+      "features": [
+        26,
+        514
+      ],
+      "id": "b4_-62500000_360000000.osea",
+      "length": 47527,
+      "offset": 20027686,
+      "omittedContext": 263,
+      "pack": "54d9f8c70289efa24649e5d6d5ff69376b301bdce8f4076ec56279fb8e0a71a2.pack",
+      "sha256": "b1c7f6fddee3cafe55a4037c9994266d4d208c740ccf0d2940cd14ca29cc4f55"
+    },
+    {
+      "display": [
+        -6.0026871,
+        35.75,
+        -5.7473129,
+        36.002
+      ],
+      "features": [
+        11,
+        11,
+        11
+      ],
+      "id": "b4_-60000000_357500000.osea",
+      "length": 11604,
+      "offset": 22340054,
+      "pack": "54d9f8c70289efa24649e5d6d5ff69376b301bdce8f4076ec56279fb8e0a71a2.pack",
+      "sha256": "450ff6019e7a4d7ed58f4f323556483f8a2993ab44ab0570f7fda926f3ebaf9f"
+    },
+    {
+      "display": [
+        -5.7526871,
+        35.75,
+        -5.4973129,
+        36.002
+      ],
+      "features": [
+        31,
+        32,
+        32
+      ],
+      "id": "b4_-57500000_357500000.osea",
+      "length": 14330,
+      "offset": 24439359,
+      "pack": "54d9f8c70289efa24649e5d6d5ff69376b301bdce8f4076ec56279fb8e0a71a2.pack",
+      "sha256": "df52820fe77b7da7fc92bf3472f47310b54460bf1299354413470d9c7886271f"
+    },
+    {
+      "display": [
+        -6.1452804,
+        35.5677719,
+        -5.0738774,
+        36.4345424
+      ],
+      "features": [
+        187,
+        1193,
+        1489
+      ],
+      "id": "b4_-57500000_360000000.osea",
+      "length": 199557,
+      "offset": 24453689,
+      "omittedContext": 1101,
+      "pack": "54d9f8c70289efa24649e5d6d5ff69376b301bdce8f4076ec56279fb8e0a71a2.pack",
+      "sha256": "be0279b3171f69f59f53c71e5a30e7ea177915ef29e0853358bdc70e9e89ad42"
+    },
+    {
+      "display": [
+        -5.7335032,
+        35.5316935,
+        -4.8282188,
+        36.2650269
+      ],
+      "features": [
+        115,
+        1270,
+        1612
+      ],
+      "id": "b4_-55000000_357500000.osea",
+      "length": 175169,
+      "offset": 26001086,
+      "omittedContext": 1114,
+      "pack": "54d9f8c70289efa24649e5d6d5ff69376b301bdce8f4076ec56279fb8e0a71a2.pack",
+      "sha256": "d34a9fcacce96eabd2f2197acfb2fa3ad0d7b5b82be42ccfa448617f6c62b98f"
+    },
+    {
+      "display": [
+        -5.9620813,
+        35.6431489,
+        -4.7237617,
+        36.6431489
+      ],
+      "features": [
+        519,
+        5690,
+        7644
+      ],
+      "id": "b4_-55000000_360000000.osea",
+      "length": 838957,
+      "offset": 26176255,
+      "omittedContext": 5245,
+      "pack": "54d9f8c70289efa24649e5d6d5ff69376b301bdce8f4076ec56279fb8e0a71a2.pack",
+      "sha256": "2ab22e014188f23b3ce2c249871709b321d5ae05fc8876d4003fd232928effac"
+    },
+    {
+      "display": [
+        2.0474767,
+        39.0908262,
+        2.9972719,
+        39.8241596
+      ],
+      "features": [
+        91,
+        757,
+        911
+      ],
+      "id": "b4_25000000_392500000.osea",
+      "length": 105567,
+      "offset": 9187834,
+      "omittedContext": 101,
+      "pack": "3d07ba76f6326a4cecaa89e004daed151d85a1347c9964c176b20f2afbea2421.pack",
+      "sha256": "694c8b4b15253e8d56d67a18e5762cead6e8ec76cf77f0ae8d841cd417577b7f"
+    },
+    {
+      "display": [
+        2.1481084,
+        39.1819034,
+        3.0991492,
+        39.9152368
+      ],
+      "features": [
+        1332,
+        10634,
+        14021
+      ],
+      "id": "b4_25000000_395000000.osea",
+      "length": 1415646,
+      "offset": 9293401,
+      "omittedContext": 7360,
+      "pack": "3d07ba76f6326a4cecaa89e004daed151d85a1347c9964c176b20f2afbea2421.pack",
+      "sha256": "56da3b57a455ff77665aab0afbb1ff85c9195a2cb120b750db55b3147488dd80"
+    },
+    {
+      "display": [
+        2.2910995,
+        39.4970818,
+        3.0721004,
+        40.0971375
+      ],
+      "features": [
+        178,
+        2865,
+        3730
+      ],
+      "id": "b4_25000000_397500000.osea",
+      "length": 355443,
+      "offset": 10709047,
+      "omittedContext": 3533,
+      "pack": "3d07ba76f6326a4cecaa89e004daed151d85a1347c9964c176b20f2afbea2421.pack",
+      "sha256": "68b4f0b03f9cf82dfae990c685aede252d53c5956742f0289f042058286cd83f"
+    },
+    {
+      "display": [
+        2.7473954,
+        39.748,
+        3.0026074,
+        40.002
+      ],
+      "features": [
+        951,
+        2954,
+        3427
+      ],
+      "id": "b4_27500000_397500000.osea",
+      "length": 353981,
+      "offset": 12586548,
+      "omittedContext": 1585,
+      "pack": "3d07ba76f6326a4cecaa89e004daed151d85a1347c9964c176b20f2afbea2421.pack",
+      "sha256": "fb0542bf76daaffc6b435e4e68a1514d0e0b2552b8f967d20b48ade7b7bc3e8f"
+    },
+    {
+      "display": [
+        2.9973997,
+        39.498,
+        3.3285685,
+        39.823524
+      ],
+      "features": [
+        397,
+        2417,
+        2723
+      ],
+      "id": "b4_30000000_395000000.osea",
+      "length": 265639,
+      "offset": 16550852,
+      "omittedContext": 1847,
+      "pack": "3d07ba76f6326a4cecaa89e004daed151d85a1347c9964c176b20f2afbea2421.pack",
+      "sha256": "256e303d73f0aec49c11a908b38d6dfcc7a1bb907dd60bf76f41025c77b1a890"
+    },
+    {
+      "display": [
+        2.7556527,
+        39.6113679,
+        3.6689213,
+        40.3113679
+      ],
+      "features": [
+        471,
+        8123,
+        10411
+      ],
+      "id": "b4_30000000_397500000.osea",
+      "length": 1049948,
+      "offset": 16816491,
+      "omittedContext": 5316,
+      "pack": "3d07ba76f6326a4cecaa89e004daed151d85a1347c9964c176b20f2afbea2421.pack",
+      "sha256": "6548de7a5b9ac74b25538ee468561d02081bd6d26fcb1e90495c51083f85da71"
+    },
+    {
+      "display": [
+        3.1308285,
+        39.4183095,
+        3.8241671,
+        39.9823225
+      ],
+      "features": [
+        521,
+        5108,
+        6351
+      ],
+      "id": "b4_32500000_395000000.osea",
+      "length": 698966,
+      "offset": 24077924,
+      "omittedContext": 6315,
+      "pack": "3d07ba76f6326a4cecaa89e004daed151d85a1347c9964c176b20f2afbea2421.pack",
+      "sha256": "ecca6910f6d713d00bc92e14ed4acd73aa18c66ff326462b6b5e78febb25a784"
+    }
+  ]
+}

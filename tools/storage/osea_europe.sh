@@ -24,13 +24,18 @@ if [[ $1 == check-pin ]]; then
     exit 0
 fi
 if [[ $1 == check-grid ]]; then check_grid "$(realpath "$2")"; exit 0; fi
-[[ $1 == verify ]]
-mkdir report
-base=https://github.com/bareboat-necessities/osm-chart-tiles/releases/download
+[[ $1 == verify || $1 == check-live ]]
+url=https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v4/catalog.json
+grep -Fq "\"$url\"" src/downloader/osea_catalog.hpp
 source tiles/tools/sources.sh
 index=$work/catalog.json
-fetch "$base/tiles-europe-catalog-v4/catalog.json" "$index" "" 33554432
+fetch "$url" "$index" "" 33554432
 check_grid "$index"
+if [[ $1 == check-live ]]; then
+    echo "Verified European catalog $(hash_file "$index")"
+    exit 0
+fi
+mkdir report
 cmake -S tiles -B native -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DOSEA_GENERATOR=OFF
 cmake --build native --parallel 4 --target osea-inspect
 cmake -S . -B checker -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
