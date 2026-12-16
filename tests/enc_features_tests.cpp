@@ -826,11 +826,15 @@ void testInlandOverviewRefresh() {
     ChartProviderSelection providers{0};
     providers.set(ChartProvider::usace, true);
     ChartQuilt quilt;
+    ResourceManager resources;
     const auto scan = [&](bool force = false) {
-        return overview.refresh(scratch.path, providers, &quilt, force, {}, nullptr).paths;
+        return overview.refresh(scratch.path, providers, &quilt, force, {}, &resources).paths;
     };
     require(scan(true) == CoveragePaths{}, "An empty cache must not draw speculative lines");
     cacheNoaaFixture(base, directory, "U37TEST1");
+    auto busy = resources.tryReserve(ResourceKind::preparation, resources.snapshot().budget.temporaryBytes);
+    require(busy && scan() == CoveragePaths{}, "Defer overview reads while preparation memory is busy");
+    busy.reset();
     const auto paths = scan();
     require(paths && paths->size() == 1 && paths->front().size() == 3 &&
             std::abs(paths->front()[1].latitude - 40.005) < 1e-6,

@@ -85,6 +85,11 @@ CoveragePaths inlandWaterways(GDALDataset& dataset, std::stop_token stop) {
 InlandOverview::Update InlandOverview::refresh(const fs::path& cache, ChartProviderSelection providers,
         const ChartQuilt* quilt, bool force, std::stop_token stop, const ResourceManager* resources) {
     using namespace std::chrono_literals;
+    // The base plus updates of some USACE cells need over 64 MiB. Use
+    // the configured limits and reserve only one cell's estimate at a time.
+    const auto budget = resources ? resources->snapshot().budget : ResourceBudgets{};
+    auto limit = std::min(budget.temporaryBytes, budget.cpuBytes);
+    if (budget.sharedBytes) limit = std::min(limit, budget.sharedBytes);
     const auto publish = std::chrono::steady_clock::now() + 250ms;
     std::set<fs::path> installed;
     bool changed = force;
@@ -119,7 +124,6 @@ InlandOverview::Update InlandOverview::refresh(const fs::path& cache, ChartProvi
                         update.more = true;
                         break;
                     }
-                    constexpr std::size_t limit = 64ULL << 20;
                     const auto cost = stockS57Cost(base, limit, stop);
                     if (!cost) continue;
                     std::optional<ResourceReservation> memory;
