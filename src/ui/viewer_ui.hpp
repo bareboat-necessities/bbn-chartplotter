@@ -6,6 +6,7 @@
 
 #include "ui/chart_piano.hpp"
 #include "ui/selection_inspector.hpp"
+#include "ui/status_bar.hpp"
 #include "ui/touch_crosshair.hpp"
 #include "ui/viewer_interaction.hpp"
 #include "ui/viewer_layers.hpp"
@@ -22,6 +23,7 @@ struct UiFrame {
     bool worldOverview{};
     bool official{};
     bool osmBasemap{};
+    StatusContent status{};
 };
 
 // Main-thread controls share one screen-space layer. Only the piano's geographic
@@ -33,16 +35,21 @@ public:
 
     // The viewer supplies the active chart stack and consumes the resulting quilt.
     [[nodiscard]] ChartPiano& piano() { return piano_; }
+    [[nodiscard]] bool wantsStatus() const { return statusBar_.enabled() || traceStatus_; }
+    [[nodiscard]] double statusHeight() const { return statusBar_.height(); }
     [[nodiscard]] bool menuOpen() const { return layerMenu_.open(); }
     [[nodiscard]] bool waiting() const { return crosshair_.waiting(); }
-    [[nodiscard]] const std::string& inspection() const { return inspector_.label(); }
+    [[nodiscard]] std::string_view inspection() const {
+        // The center cursor already has its own two-line inspection toolbar.
+        return crosshair_.enabled() ? std::string_view{} : std::string_view{inspector_.label()};
+    }
 
     enum class Action { none, redraw, providersChanged, quiltChanged };
     [[nodiscard]] Action handle(const SDL_Event& event, Point size, Interaction& interaction);
     void handlePick(Interaction::Action action, Point position);
     [[nodiscard]] bool updateInspection();
     void invalidate(bool moved);
-    void draw(const UiFrame& frame, const ActivePlan& plan);
+    void draw(UiFrame frame, const ActivePlan& plan);
     [[nodiscard]] bool presented();
     void reportVisibility(const VisibilityReport& report, Point center) const;
 
@@ -58,6 +65,9 @@ private:
     TouchCrosshair crosshair_;
     LayerMenu layerMenu_;
     ChartPiano piano_;
+    StatusBar statusBar_;
+    bool traceStatus_{};
+    std::string lastStatus_;
     std::optional<std::tuple<Point, double, bool, ChartPalette>> attributionLayout_;
 };
 

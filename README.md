@@ -255,6 +255,8 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | Arrow keys | Pan |
 | `+` / `-` | Zoom around the center of the view |
 | `Home` | Return to the starting view, including its orientation |
+| `Ctrl+S` | Hide or show the bottom status bar for this session |
+| `F10` or tap the status bar | Show full status, advance through longer reports, then collapse |
 | `Ctrl+B` | Hide or show the chart piano without changing the selected charts |
 | `Shift+L` | Open the Layers panel |
 | `F9` | Report chart visibility and UI layer status, including while a panel is open |
@@ -275,9 +277,15 @@ Click or tap a displayed ENC object to highlight it immediately. Tab or another 
 
 Use `chartplotter --profile` to report worker queue and processing time for real selections.
 
+### Status bar
+
+The bottom row shows the display scale, chart center, active chart and ground resolution. Icons mark rotation, tilt, depth units, background work and coverage warnings. On smaller screens, warnings and progress take priority. Tap the row or press **F10** to read the full report, including the chart’s published scale when available. Repeat to page through it, or press **Esc** to collapse it.
+
+**Ctrl+S** hides or restores the row without changing the view or chart selection. **F7** and **F8** still show the safety editor while the row is hidden. Snapshots and batch renders omit the status bar.
+
 ### Chart piano
 
-The bottom bar shows charts covering the **center of the view**, including sheets covered by other charts. Pan to the overlap you want to explore. Keys run from the most detailed chart on the left to the broadest overview on the right. Vector charts are green, raster charts are blue, and OpenSeaMap tiles are violet. The top chart has an underline. A gold border marks a manual choice or preview.
+The piano sits above the status bar and shows charts covering the **center of the view**, including sheets covered by other charts. Pan to the overlap you want to explore. Keys run from the most detailed chart on the left to the broadest overview on the right. Vector charts are green, raster charts are blue, and OpenSeaMap tiles are violet. The top chart has an underline. A gold border marks a manual choice or preview.
 
 - **Tap a key** to bring that chart to the front at its published scale, keeping the center fixed. If the scale is unknown the view keeps its zoom. A raster reference uses a raster quilt so vector charts cannot cover the sheet.
 - **Hold a key and release**, or right-click it, to choose **Quilt** (keep adjacent coverage), **Only** (isolate this chart), or **Hide** (let another chart cover it). Touching or hovering over a key previews coverage. The outline uses the catalog bounds when a detailed polygon is unavailable or too complex.
@@ -429,7 +437,7 @@ chartplotter --download-radius=-79.945,40.469,25
 
 The command downloads chart packages whose catalogued coverage meets the radius. It checks NOAA and the regional providers that cover the area, including USACE where applicable, and caches relief rasters from ETOPO and USGS 3DEP where available. Relief resolution follows the scale needed to fit the area. Existing downloads are reused. Use `--refresh` to check for chart updates, `--cache-dir DIR` to choose the cache, `--no-relief` for charts alone, or `--chart-provider` to restrict chart providers. With `--offline`, the command checks the selected files using cached catalogues. After downloading, run `--prepare-cached` for ENC meshes or `--prepare-cached-relief` for terrain.
 
-While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas outside chart coverage show the basemap. The window title reports charts that are still loading, unavailable or beyond the per-view limit.
+While navigating NOAA charts, the viewer loads ENC cells for the current view and zoom first. It picks every chart of the usage band that suits the display scale, or coarser, and adds finer charts only where they are the only coverage. Online and offline views follow the same rule, and a view has no fixed cell limit. A finer chart replaces coarser ones exactly within its ENC coverage, and areas outside chart coverage show the basemap. The status bar reports charts that are still loading, unavailable or beyond the per-view limit.
 
 The viewer starts with the current screen. It requests broader coverage first,
 working outward from the center within a scale band. Charts appear as soon
@@ -445,7 +453,7 @@ Read-ahead uses only local data for Brazil. Use
 `--prefetch-nm 0` to turn off chart read-ahead. Downloaded packages and
 prepared meshes stay on disk for later visits.
 
-The decoded chart cache budgets one eighth of physical memory by default, between 64 MiB and 1 GiB. It gives visible charts priority, followed by nearby charts predicted for the next pan or zoom. Evicted charts reload from disk when you return. The window title reports when the budget limits chart coverage.
+The decoded chart cache budgets one eighth of physical memory by default, between 64 MiB and 1 GiB. It gives visible charts priority, followed by nearby charts predicted for the next pan or zoom. Evicted charts reload from disk when you return. The status bar reports when the budget limits chart coverage.
 
 In online mode, dense OpenSeaMap charts can display the visible area from the downloaded pack while the full chart is being prepared. Zooming in requests finer detail and panning beyond that area requests a new page. Only complete charts enter the installed inventory.
 
@@ -716,7 +724,7 @@ Standard is the default. It prioritizes safety portrayal and reduces optional na
 
 For a local symbology fixture, open the IHO [corrected S-57 ECDIS Chart 1 archive](https://iho.int/en/encwg7-2022-0), or select one cell from it. Chart 1 uses its own default safety settings and traditional symbols. Use `--date-range 2014-08-27,2014-08-27` with the display panel and `--shallow-water-dangers on` with the topmarks panel when checking the IHO examples.
 
-In the native viewer, press **F7** for the safety contour or **F8** for the safety depth. Enter a value in metres and press **Enter** to request it or **Esc** to dismiss the editor. The viewer stages replacement portrayals for the selected charts and activates them together. The title reports the requested settings, active generation, preparation progress or failure, and effective depth and contour values. Press **F9** to print the individual chart values and any preparation failures.
+In the native viewer, press **F7** for the safety contour or **F8** for the safety depth. Enter a value in metres and press **Enter** to request it or **Esc** to dismiss the editor. The viewer stages replacement portrayals for the selected charts and activates them together. The expanded status bar reports the requested settings, active generation, preparation progress or failure, and effective depth and contour values. Press **F9** to print the individual chart values and any preparation failures.
 
 Each cell selects the requested contour or its next deeper encoded contour, following [IHO S-52 §3.2.2](https://iho.int/uploads/user/pubs/standards/s-52/S-52%20Edition%206.1.1%20-%20June%202015.pdf#page=40) and [IHO S-98 §11.6.1](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf#page=29). If neither contour is encoded, the cell reports its contour as unavailable and uses the requested threshold in the existing depth-area rules. Sounding emphasis uses the independently configured safety depth. The generation includes shallow and deep contours, depth shading and patterns, shallow-water dangers, and the other compile-time portrayal inputs. Palette and sounding display units use their immediate viewer controls. Apply layer changes in the Layers panel.
 

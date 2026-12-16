@@ -76,7 +76,7 @@ class LayerMenu {
 public:
     [[nodiscard]] bool open() const { return model_.isOpen(); }
     void setEntries(std::span<const LayerMenuEntry> entries);
-    void setViewport(Point size);
+    void setViewport(Point size, double bottomInset = 0);
     bool handle(const SDL_Event& event);
     [[nodiscard]] std::vector<LayerVisibilityChange> takeChanges();
     void draw(Renderer& renderer, bool showStatus);
@@ -107,6 +107,7 @@ private:
     bool pointer(const SDL_Event& event);
 
     Point size_{1280, 800};
+    double windowHeight_{800};
     LayerMenuModel model_;
     std::vector<LayerVisibilityChange> changes_;
     std::size_t focus_{};

@@ -167,24 +167,32 @@ void providerLayers() {
            "A local ENC must not implicitly enable the NOAA catalogue");
 }
 
-void titles() {
+void viewerStatus() {
     View view{.center = {}, .metersPerPixel = 2};
     ActivePlan plan;
-    TitleContext context{.view = view, .plan = plan, .inspection = {}, .chartsEmpty = true};
+    StatusContext context{.view = view, .plan = plan, .inspection = {}, .chartsEmpty = true};
     ViewerStatus status;
     const auto check = [&](std::string_view suffix) {
-        const auto actual = status.title(context);
-        if (actual != "BBN Chartplotter | 2 m/px" + std::string(suffix)) {
-            throw std::runtime_error("Unexpected title " + actual);
+        const auto actual = status.content(context).describe();
+        if (actual != "Scale 1:7143 | Center 0.00000°N  0.00000°E | 2 m/px" + std::string(suffix)) {
+            throw std::runtime_error("Unexpected status " + actual);
         }
     };
     check(" | Loading charts");
     status.progress = {0, 0, "Preprocessing US5BOSCD.000"};
     check(" | Preprocessing US5BOSCD.000");
     status.progress = {1, 3, "Preparing"};
-    check(" | Loading charts (1/3 complete)");
+    check(" | Loading charts (1/3 complete) · Preparing");
+    expect(status.content(context).progress == 1. / 3, "Progress indicator lost the completion fraction");
     status.finished = true;
     check("");
+    context.activity = Activity::background;
+    check(" | Preparing charts in the background");
+    context.activity = Activity::idle;
+    ChartQuilt quilt{{"US4OTHER"}, "US5BOSCD", true};
+    context.quilt = &quilt;
+    check(" | Single chart US5BOSCD | Hidden charts 1");
+    context.quilt = nullptr;
     plan.pending = {"US5BOSCD"};
     status.error = "failed";
     check(" | Loading charts");
@@ -220,6 +228,8 @@ void titles() {
     status.safetyInput = SafetyField::contour;
     status.safetyText = "12";
     check(" | Safety contour (m) 12_");
+    status.safetyError = "Invalid depth";
+    check(" | Safety contour (m) 12_ | Invalid depth");
 
     status = {};
     status.finished = true;
@@ -246,7 +256,7 @@ int main() {
     try {
         startup();
         providerLayers();
-        titles();
+        viewerStatus();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -25,6 +25,7 @@ enum class CrosshairButton { none, inspect, next, previousPage, nextPage, close 
 struct CrosshairLayout {
     Point size;
     Point center;
+    double bottom;
     Bounds inspect;
     Bounds next;
     Bounds panel;
@@ -34,7 +35,7 @@ struct CrosshairLayout {
     std::size_t columns{};
     std::size_t rows{};
 
-    explicit CrosshairLayout(Point viewport);
+    explicit CrosshairLayout(Point viewport, double bottomInset = 0);
     [[nodiscard]] CrosshairButton hit(Point position, bool detailsOpen) const;
     [[nodiscard]] bool blocks(Point position, bool detailsOpen) const;
 };
@@ -75,7 +76,7 @@ public:
     [[nodiscard]] bool detailsOpen() const { return enabled_ && detailsOpen_; }
     [[nodiscard]] bool controlsReady() const { return enabled_ && controlsReady_; }
     [[nodiscard]] bool waiting() const { return enabled_ && (pending_ || !controlsReady_); }
-    void setViewport(Point size);
+    void setViewport(Point size, double bottomInset = 0);
     void cancelGesture() { pointer_.reset(); deferred_ = CrosshairButton::none; }
     // Called for a new chart view or streamed content. A gesture closes old details.
     void invalidate(Renderer& renderer, SelectionInspector& inspector, bool moved);
@@ -95,6 +96,7 @@ private:
     bool detailsOpen_{};
     bool redraw_{true};
     Point size_{1280, 800};
+    double bottomInset_{};
     std::chrono::steady_clock::time_point readyAt_{};
     CrosshairPointer pointer_;
     CrosshairButton deferred_{CrosshairButton::none};

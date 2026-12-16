@@ -5,6 +5,7 @@
 #include "ui/viewer_ui.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <utility>
@@ -14,6 +15,7 @@ namespace chart::app {
 ViewerUi::ViewerUi(Renderer& renderer, SelectionInspector& inspector, bool touchCrosshair,
                    ViewerLayers& layers, LayerMenuOptions options)
     : renderer_(renderer), inspector_(inspector), layers_(layers), options_(options), crosshair_(touchCrosshair) {
+    traceStatus_ = std::getenv("BBN_STATUS_TRACE") != nullptr;
     layerMenu_.setEntries(layers_.entries(options_));
 }
 
@@ -37,8 +39,15 @@ ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
 }
 
 ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interaction& interaction) {
+    const bool joinMap = interaction.navigating() &&
+        (event.type == SDL_FINGERDOWN || event.type == SDL_MOUSEBUTTONDOWN);
+    if (!joinMap && statusBar_.handle(event)) {
+        piano_.cancel();
+        crosshair_.cancelGesture();
+        return Action::redraw;
+    }
     const bool menuWasOpen = layerMenu_.open();
-    layerMenu_.setViewport(size);
+    layerMenu_.setViewport(size, statusHeight());
     if (layerMenu_.handle(event)) {
         interaction.cancelGesture();
         if (!menuWasOpen && layerMenu_.open()) {
@@ -50,8 +59,6 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
 
     // A pinch or drag that started on the map remains a map gesture,
     // even if its next finger lands on a piano key.
-    const bool joinMap = interaction.navigating() &&
-        (event.type == SDL_FINGERDOWN || event.type == SDL_MOUSEBUTTONDOWN);
     if (!joinMap) {
         const auto previous = piano_.quilt();
         const auto input = piano_.handle(event, interaction.view().center);
@@ -63,7 +70,7 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
             return Action::quiltChanged;
         }
     }
-    crosshair_.setViewport(size);
+    crosshair_.setViewport(size, statusHeight());
     if (!crosshair_.handle(event, renderer_, inspector_)) return Action::none;
     interaction.cancelGesture();
     return Action::redraw;
@@ -113,7 +120,7 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
         }
         return;
     }
-    const Point position{8, logical.y - (crosshair_.enabled() ? 109 : 14) - piano_.height()};
+    const Point position{8, logical.y - statusHeight() - (crosshair_.enabled() ? 109 : 14) - piano_.height()};
     const auto maxWidth = logical.x - 16;
     const auto layout = std::tuple{position, maxWidth, community, frame.palette};
     if (attributionLayout_ == layout) return;
@@ -130,8 +137,13 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
     if (result.rejected.empty()) attributionLayout_ = layout;
 }
 
-void ViewerUi::draw(const UiFrame& frame, const ActivePlan& plan) {
-    piano_.layout(frame.logical, crosshair_.enabled() ? 96 : 0, frame.palette,
+void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
+    if (auto batch = statusBar_.draw(frame.logical, frame.palette, frame.batchMode ? StatusContent{} : std::move(frame.status))) {
+        if (!renderer_.applyUiBatch(std::move(*batch)).rejected.empty()) {
+            renderer_.applyUiBatch(statusBar_.reject());
+        }
+    }
+    piano_.layout(frame.logical, statusHeight() + (crosshair_.enabled() ? 96 : 0), frame.palette,
         !frame.batchMode && !frame.worldOverview && !frame.official && layers_.display.showsNautical() &&
         !layerMenu_.open() && !crosshair_.detailsOpen());
     if (auto batch = piano_.draw()) {
@@ -148,9 +160,9 @@ void ViewerUi::draw(const UiFrame& frame, const ActivePlan& plan) {
         [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
                       frame, community);
-    crosshair_.setViewport(frame.logical);
+    crosshair_.setViewport(frame.logical, statusHeight());
     crosshair_.draw(renderer_, inspector_);
-    layerMenu_.setViewport(frame.logical);
+    layerMenu_.setViewport(frame.logical, statusHeight());
     layerMenu_.draw(renderer_, !frame.batchMode);
 }
 
@@ -158,16 +170,28 @@ bool ViewerUi::presented() {
     const bool changed = crosshair_.presented(renderer_, inspector_);
     layerMenu_.presented(renderer_);
     piano_.presented(renderer_.unavailableUi());
+    statusBar_.presented(renderer_.unavailableUi());
+    if (traceStatus_) {
+        auto next = statusBar_.content().describe();
+        if (!statusHeight()) next = "Hidden";
+        else if (statusBar_.expanded()) next = "Expanded | " + next;
+        if (lastStatus_ != next) {
+            lastStatus_ = std::move(next);
+            std::clog << "Viewer status | " + lastStatus_ << std::endl;
+        }
+    }
     return changed;
 }
 
 void ViewerUi::reportVisibility(const VisibilityReport& report, Point center) const {
     std::clog << "UI layer | generation " << report.uiGeneration << " | elements " << report.uiElements
               << " | limited " << report.resourceLimitedUi << " | rejected " << report.rejectedUiUpdates
+              << " | status bar " << (!statusHeight() ? "off" : statusBar_.expanded() ? "expanded" : "on")
               << " | piano " << (!piano_.enabled() ? "off" : !piano_.height() ? "hidden" :
                   piano_.current(center) ? "current" : "updating")
               << " | layers panel " << (layerMenu_.open() ? "open" : "closed")
               << " | object details " << (crosshair_.detailsOpen() ? "open" : "closed") << '\n';
+    std::clog << "Chart status | " << statusBar_.content().describe() << '\n';
 }
 
 } // namespace chart::app

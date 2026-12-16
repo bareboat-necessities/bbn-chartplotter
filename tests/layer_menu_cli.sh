@@ -2,14 +2,16 @@
 set -euo pipefail
 
 plotter=$(realpath "${1:?usage: layer_menu_cli.sh PLOTTER}")
+export BBN_STATUS_TRACE=1
 work=$(mktemp -d)
+log="$work/plotter.log"
 plotter_pid=
 window=
 cleanup() {
     local status=$?
     if (( status != 0 )); then
         [[ -z "$window" ]] || xdotool getwindowname "$window" >&2 || true
-        cat "$work/plotter.log" >&2
+        cat "$log" >&2
     fi
     if [[ -n "$plotter_pid" ]]; then
         kill "$plotter_pid" 2>/dev/null || true
@@ -19,14 +21,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
-title_contains() {
-    local title
-    title=$(xdotool getwindowname "$window") && [[ "$title" == *"$1"* ]]
+read_status() {
+    grep '^Viewer status | ' "$log" | tail -1
 }
 
-title_equals() {
-    local title
-    title=$(xdotool getwindowname "$window") && [[ "$title" == "$1" ]]
+status_contains() {
+    [[ $(read_status) == *"$1"* ]]
+}
+
+status_equals() {
+    [[ $(read_status) == "$1" ]]
+}
+
+settled_view() {
+    [[ $(read_status) == *' m/px' ]]
 }
 
 wait_for() {
@@ -42,9 +50,7 @@ wait_for() {
 }
 
 wait_for_menu() {
-    wait_for 'the layer menu' title_contains ' | Layers menu'
-    # The window title changes just before Vulkan presents the controls.
-    sleep 0.15
+    wait_for 'the layer menu' status_contains ' | Layers menu'
 }
 
 open_menu() {
@@ -57,12 +63,21 @@ open_menu() {
 plotter_pid=$!
 window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
 xdotool windowfocus --sync "$window"
-wait_for 'the starting view' title_contains ' m/px'
-normal_title=$(xdotool getwindowname "$window")
+wait_for 'the starting view' settled_view
+normal_status=$(read_status)
+[[ $(xdotool getwindowname "$window") == 'BBN Chartplotter' ]]
+xdotool key ctrl+s
+wait_for 'hidden status bar' status_equals 'Viewer status | Hidden'
+xdotool key ctrl+s
+wait_for 'the same camera after Ctrl+S' status_equals "$normal_status"
+xdotool mousemove --window "$window" 660 583 click 1
+wait_for 'expanded status' status_contains ' | Expanded | '
+xdotool key Escape
+wait_for 'the collapsed status bar' status_equals "$normal_status"
 
 open_menu
 xdotool key --delay 150 space Escape
-wait_for 'the unchanged view after cancel' title_equals "$normal_title"
+wait_for 'the unchanged view after cancel' status_equals "$normal_status"
 
 open_menu
 # At 800x600 the first page has twelve rows and a pager. The chart and
@@ -70,16 +85,16 @@ open_menu
 xdotool mousemove --window "$window" 622 144 click 1
 sleep 0.15
 xdotool mousemove --window "$window" 734 533 click 1
-wait_for 'the applied layer filter' title_contains ' | Layers relief, contours,'
-filtered_title=$(xdotool getwindowname "$window")
+wait_for 'the applied layer filter' status_contains ' | Layers relief, contours,'
+filtered_status=$(read_status)
 
 # Rotation acknowledges that the viewer processed the previous key even when
 # the layer state did not change. Test each former shortcut independently.
 for key in {0..6} shift+{1..6}; do
     xdotool key "$key" e
-    wait_for "the same layer filter after $key" title_equals "$filtered_title | Rotation 15° | Tilt 0°"
+    wait_for "the same layer filter after $key" status_equals "$filtered_status | Rotation 15° | Tilt 0°"
     xdotool key q
-    wait_for 'the original orientation' title_equals "$filtered_title"
+    wait_for 'the original orientation' status_equals "$filtered_status"
 done
 
 # The on-screen indicator reopens filtering while touch crosshair remains active.
@@ -87,19 +102,19 @@ xdotool mousemove --window "$window" 699 22 click 1
 wait_for_menu
 # The footer focus order is Show all, Cancel, Apply.
 xdotool key --delay 150 End shift+Tab shift+Tab Return End Return
-wait_for 'all layers restored' title_equals "$normal_title"
+wait_for 'all layers restored' status_equals "$normal_status"
 
 # Each top-level switch is independent. The first operation hides nautical
 # content, the next hides terrain, then only the chart comes back.
 open_menu
 xdotool key --delay 100 Home space End Return
-wait_for 'terrain without nautical charts' title_contains ' | Layers relief, coastline,'
+wait_for 'terrain without nautical charts' status_contains ' | Layers relief, coastline,'
 open_menu
 xdotool key --delay 100 Home Down space End Return
-wait_for 'both layers hidden' title_contains ' | Layers coastline,'
+wait_for 'both layers hidden' status_contains ' | Layers coastline,'
 open_menu
 xdotool key --delay 100 Home space End Return
-wait_for 'nautical charts without terrain' title_contains ' | Layers areas, contours,'
+wait_for 'nautical charts without terrain' status_contains ' | Layers areas, contours,'
 
 close_plotter() {
     xdotool key Escape
@@ -118,36 +133,37 @@ close_plotter
 
 # Start with only NOAA ENC selected. A cached chart is not required to edit
 # any of the provider rows, including the separate NOAA imagery switch.
+log="$work/noaa.log"
 "$plotter" --offline --chart-provider noaa --view=-74.03,40.68,-73.99,40.72 \
-    --size 800x600 --cache-dir "$work/cache" >> "$work/plotter.log" 2>&1 &
+    --size 800x600 --cache-dir "$work/cache" > "$work/noaa.log" 2>&1 &
 plotter_pid=$!
 window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
 xdotool windowfocus --sync "$window"
-wait_for 'the NOAA-only view' title_contains ' m/px'
+wait_for 'the NOAA-only view' status_contains ' m/px'
 open_menu
 # First two rows are the nautical and relief switches. Toggle NOAA ENC off
 # and USACE on, then enable the online overlay without enabling NOAA ENC.
 xdotool key --delay 120 Home Down Down space Down space End Return
-wait_for 'inland alone' title_contains ' | Providers usace'
+wait_for 'inland alone' status_contains ' | Providers usace'
 open_menu
 xdotool mousemove --window "$window" 622 360 click 1
 sleep 0.15
 xdotool mousemove --window "$window" 734 533 click 1
-wait_for 'inland and NOAA tiles' title_contains ' | Providers usace, noaa-tiles'
+wait_for 'inland and NOAA tiles' status_contains ' | Providers usace, noaa-tiles'
 open_menu
 xdotool key --delay 120 Home space End Return
-wait_for 'the master switch preserving provider selections' title_contains ' | Layers relief, coastline,'
-title_contains ' | Providers usace, noaa-tiles'
+wait_for 'the master switch preserving provider selections' status_contains ' | Layers relief, coastline,'
+status_contains ' | Providers usace, noaa-tiles'
 open_menu
 xdotool key --delay 120 End shift+Tab shift+Tab Return End Return
-wait_for 'all chart providers' title_contains ' | Providers noaa, usace, elwis, brasil, peru, openseamap, noaa-tiles'
+wait_for 'all chart providers' status_contains ' | Providers noaa, usace, elwis, brasil, peru, openseamap, noaa-tiles'
 open_menu
 # Brazil and Peru are consecutive but independent rows.
 xdotool key --delay 120 Home Down Down Down Down Down space End Return
-wait_for 'Peru without Brazil' title_contains ' | Providers noaa, usace, elwis, peru, openseamap, noaa-tiles'
+wait_for 'Peru without Brazil' status_contains ' | Providers noaa, usace, elwis, peru, openseamap, noaa-tiles'
 close_plotter
 
-if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work/plotter.log"; then
+if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work/"*.log; then
     exit 1
 fi
 printf '%s\n' 'Layer menu mouse controls, keyboard cancel and restore, independent providers, chart and terrain switches, and removed number shortcuts passed.'

@@ -199,7 +199,7 @@ target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::
     PRIVATE PkgConfig::CHART_DATA PkgConfig::SCREEN_TEXT)
 
 add_library(chart-ui STATIC
-    src/ui/chart_piano.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp
+    src/ui/chart_piano.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
     src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
 target_link_libraries(chart-ui PUBLIC chart-renderer)
 if(TARGET chart-feature-store)
@@ -457,6 +457,10 @@ if(BUILD_TESTING)
     target_link_libraries(touch-crosshair-tests PRIVATE chart-ui)
     add_test(NAME touch-crosshair-tests COMMAND touch-crosshair-tests)
     set_tests_properties(touch-crosshair-tests PROPERTIES TIMEOUT 5)
+    add_executable(status-bar-tests tests/status_bar_tests.cpp)
+    target_link_libraries(status-bar-tests PRIVATE chart-ui)
+    add_test(NAME status-bar-tests COMMAND status-bar-tests)
+    set_tests_properties(status-bar-tests PROPERTIES TIMEOUT 10)
     add_executable(chart-piano-tests tests/chart_piano_tests.cpp)
     target_link_libraries(chart-piano-tests PRIVATE chart-ui)
     add_test(NAME chart-piano-tests COMMAND chart-piano-tests)

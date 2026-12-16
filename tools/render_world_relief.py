@@ -326,7 +326,9 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resou
     with log_path.open("w", encoding="utf-8") as log:
         print(shlex.join(map(str, command)), file=log, flush=True)
         started = time.monotonic()
-        environment = dict(os.environ, BBN_TERRAIN_TRACE=str(trace_path)) if trace_path else None
+        environment = dict(os.environ, BBN_STATUS_TRACE="1")
+        if trace_path:
+            environment["BBN_TERRAIN_TRACE"] = str(trace_path)
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=environment)
 
         def trace():
@@ -349,12 +351,13 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resou
                 nonlocal captured
 
                 def at_expected_view():
-                    title = xdotool("getwindowname", window).strip().split(" | ")
-                    active = "Worldwide draft relief" in title or "Shaded relief" in title
-                    return f"Tilt {tilt}°" in title and active == relief
+                    latest = trace().rpartition("Viewer status | ")[2]
+                    fields = latest.partition("\n")[0].split(" | ")
+                    active = "Worldwide draft relief" in fields or "Shaded relief" in fields
+                    return f"Tilt {tilt}°" in fields and active == relief
 
                 wait_for(at_expected_view, f"{phase} at {tilt}°")
-                # The title acknowledges the processed camera. F9's report
+                # The status trace confirms a presented camera. F9's report
                 # follows a successful draw before we queue more input.
                 marker = "\nNative visibility at "
                 previous_frames = trace().count(marker)

@@ -6,6 +6,7 @@
 
 #include "app/background_loader.hpp"
 #include "app/viewer_options.hpp"
+#include "ui/status_content.hpp"
 #include "ui/viewer_layers.hpp"
 
 namespace chart::app {
@@ -20,7 +21,7 @@ const char* safetyLabel(SafetyField field);
 std::string_view paletteLabel(chart::ChartPalette palette);
 
 // Sampled on the main thread. Formatting never calls the loader, SDL or the renderer.
-struct TitleContext {
+struct StatusContext {
     const View& view;
     const ActivePlan& plan;
     std::string_view inspection;
@@ -31,7 +32,9 @@ struct TitleContext {
     bool reliefEnabled{};
     bool offline{};
     bool profile{};
-    bool updatingCoverage{};
+    Activity activity{};
+    const ChartStackEntry* centerChart{};
+    const ChartQuilt* quilt{};
 };
 
 // Owned by the main thread. These values persist across presentation frames.
@@ -59,7 +62,7 @@ struct ViewerStatus {
     std::string error;
 
     [[nodiscard]] bool customSafety() const;
-    [[nodiscard]] std::string title(const TitleContext& context) const;
+    [[nodiscard]] StatusContent content(const StatusContext& context) const;
 };
 
 } // namespace chart::app
