@@ -1058,8 +1058,10 @@ struct BackgroundLoader::Session {
             }
         }
         lock.lock();
-        if (owner.pendingProviders_ && token.stop_requested()) {
-            // Retry an interrupted safety edit against the newly visible providers.
+        if (token.stop_requested() && !stop.stop_requested() && owner.safety_.revision == requested.revision) {
+            // An interrupted, still-current edit has no terminal result. Retry
+            // it with the latest providers, quilt and camera after the loop
+            // applies any pending provider changes.
             attemptedSafety = sources.portrayalRevision;
         }
         if (!token.stop_requested() && owner.safety_.revision == requested.revision) {

@@ -42,6 +42,7 @@ struct ChartStackEntry {
     Bounds bounds;
     std::vector<std::uint8_t> polygon{};
     std::string name{};
+    bool available{true}; // Keep a failed manual choice until it recovers or leaves the center.
 
     bool operator==(const ChartStackEntry&) const = default;
 };

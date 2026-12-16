@@ -127,6 +127,7 @@ struct DesiredCharts {
     double rasterSelectionScale{};
     std::string preview{};
     std::vector<ChartStackEntry> stack{};
+    std::shared_ptr<const ChartQuilt> quilt{};
 };
 
 [[nodiscard]] DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewport,

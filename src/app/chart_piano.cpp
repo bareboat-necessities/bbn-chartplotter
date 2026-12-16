@@ -70,7 +70,7 @@ void ChartPiano::setStack(std::vector<ChartStackEntry> stack, const ActivePlan& 
     if (keys_ == stack && top == top_) return;
     keys_ = std::move(stack);
     top_ = std::move(top);
-    if (!find(menu_)) menu_.clear();
+    if (const auto* key = find(menu_); !key || !key->available) menu_.clear();
     if (!find(hover_)) hover_.clear();
     if (first_ >= keys_.size()) first_ = 0;
     redraw_ = true;
@@ -126,6 +126,7 @@ ChartPiano::Input ChartPiano::activate(const Target& target, bool details) {
         quilt_ = std::make_shared<ChartQuilt>();
         first_ = 0;
     } else if (const auto* key = find(target.id)) {
+        if (!key->available) return {true};
         if (details && target.action == Action::key) {
             menu_ = target.id;
             ready_ = false;
@@ -318,8 +319,9 @@ std::optional<OverlayBatch> ChartPiano::draw() {
             isCommunityChart(key.id) ? color(203, 173, 255) : color(117, 226, 165);
         const auto dark = rasterIdentity(key.id) ? color(22, 77, 120) :
             isCommunityChart(key.id) ? color(84, 55, 125) : color(20, 92, 67);
-        const auto fill = hidden ? base : top && day ? bright : dark;
-        const auto foreground = top && !hidden && day ? color(9, 32, 43) : ink;
+        const bool dim = hidden || !key.available;
+        const auto fill = dim ? base : top && day ? bright : dark;
+        const auto foreground = top && !dim && day ? color(9, 32, 43) : ink;
         const auto border = selected || focused ? rim : top ? ink : bright;
         const Bounds b{x + 2, y, x + stride - 2, y + 48};
         buttons_.push_back({b, {Action::key, key.id}});
@@ -327,7 +329,7 @@ std::optional<OverlayBatch> ChartPiano::draw() {
         if (focused) anchor = cx;
         add(box(b, quilt_->single ? 0 : 6), {border, fill, selected || focused ? 3. : 1.}, 96);
         text({cx, y + 15}, chartName(key), stride - 16, 14, foreground);
-        text({cx, y + 34}, hidden ? "Hidden" : scaleText(key), stride - 16, 13, foreground);
+        text({cx, y + 34}, !key.available ? "Unavailable" : hidden ? "Hidden" : scaleText(key), stride - 16, 13, foreground);
         if (hidden) {
             const auto red = color(235, 79, 74);
             add(OverlayScreenPath{{{b.east - 16, y}, {b.east, y}, {b.east, y + 16}}, true}, {red, red, 1}, 97);
@@ -352,7 +354,9 @@ std::optional<OverlayBatch> ChartPiano::draw() {
         const auto type = rasterIdentity(key->id) ? "Raster" : isCommunityChart(key->id) ? "OSEA" : "Vector";
         add(box({start, top, start + width, y - 7}, 6), {edge, base, 1}, 95);
         text({mid, top + 16}, chartName(*key) + "  ·  " + type + "  ·  " + scaleText(*key), width - 16, 15, ink);
-        if (menu_.empty()) {
+        if (!key->available) {
+            text({mid, top + 36}, "Unavailable  ·  Pick another chart or Reset", width - 14, 13, ink);
+        } else if (menu_.empty()) {
             const auto state = hidden ? "Hidden" : key->id == top_ ? "In view" : "Available";
             text({mid, top + 36}, std::string(state) + "  ·  Hold or right-click for options", width - 14, 13, ink);
         } else {

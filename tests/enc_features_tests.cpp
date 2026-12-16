@@ -643,7 +643,7 @@ void testViewportSafety(chart::ChartSources sources, const std::filesystem::path
             }
             require(status.effective.revision == revision && status.prepared == 2 && update.charts.size() == 2 &&
                     update.retiredCells.size() == 2 && update.desired && view.meshViewport &&
-                    update.desired->meshViewport == view.meshViewport->required &&
+                    update.desired->meshViewport == view.meshViewport->required && update.desired->quilt == view.quilt &&
                     std::ranges::all_of(update.charts, [&](const auto& chart) {
                         return chart.portrayalRevision == revision && resident.contains(chart.id()) &&
                                chart.safetyPortrayal == chart::CellSafetyPortrayal{7, contour, 10};
@@ -668,29 +668,34 @@ void testViewportSafety(chart::ChartSources sources, const std::filesystem::path
     receive(3, 8, "warm");
     if (benchmark) std::cout << "safety pending_updates=" << frameChecks << '\n';
     if (!benchmark) {
-        std::promise<void> entered, release;
-        auto gate = release.get_future();
-        auto blocked = workers.submit(chart::Priority::visibleChart, [&] {
-            entered.set_value();
-            gate.wait();
-        });
-        entered.get_future().wait();
-        try {
-            request(4, 6);
-            await([](const chart::LoadUpdate& update) {
-                return update.safety && update.safety->requested.revision == 4 &&
-                       update.safety->state == chart::SafetyPreparationState::pending;
+        const auto interrupt = [&](std::uint64_t revision, double contour, const auto& change) {
+            std::promise<void> entered, release;
+            auto gate = release.get_future();
+            auto blocked = workers.submit(chart::Priority::visibleChart, [&] {
+                entered.set_value();
+                gate.wait();
             });
+            entered.get_future().wait();
+            try {
+                request(revision, contour);
+                await([&](const chart::LoadUpdate& update) {
+                    return update.safety && update.safety->requested.revision == revision &&
+                           update.safety->state == chart::SafetyPreparationState::pending;
+                });
+                change();
+            } catch (...) {
+                release.set_value();
+                blocked.get();
+                throw;
+            }
+            release.set_value();
+            blocked.get();
+        };
+        interrupt(4, 6, [&] {
             loader.requestViewport(chart::noaaViewport({bounds.center(), 12}, {800, 600}));
             view = chart::noaaViewport({bounds.center(), 10, 30, 20}, {800, 600});
             request(5, 7);
-        } catch (...) {
-            release.set_value();
-            blocked.get();
-            throw;
-        }
-        release.set_value();
-        blocked.get();
+        });
         receive(5, 7, "superseding");
 
         chart::SafetyConfiguration invalid{6, sources.portrayal};
@@ -709,6 +714,13 @@ void testViewportSafety(chart::ChartSources sources, const std::filesystem::path
         });
         request(7, 8);
         receive(7, 8, "recovery after failure");
+        interrupt(8, 7.5, [&] {
+            auto choice = std::make_shared<chart::ChartQuilt>();
+            choice->reference = *resident.begin();
+            view.quilt = std::move(choice);
+            loader.requestViewport(view);
+        });
+        receive(8, 7.5, "piano change without a superseding safety revision");
     }
 }
 

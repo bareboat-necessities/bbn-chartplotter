@@ -197,13 +197,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
         std::ranges::none_of(frame.tiles, [&](const VisibleTile& fill) { return fillAt(fill, projected); })) {
         for (const auto& draw : frame.chartRasters | std::views::reverse) {
             const auto& raster = draw.tile ? draw.tile->raster : draw.chart->rasterPage->raster;
-            const auto bounds = draw.bounds;
-            const auto point = nearestWorldCopy(projected, bounds.center().x);
-            if (point.x < bounds.west || point.x > bounds.east || point.y < bounds.south || point.y > bounds.north) continue;
-            const auto uv = rasterCoordinates(raster.bounds, point);
-            const auto alpha = sampledAlpha({raster.width, raster.height}, uv.x, uv.y,
-                [&](std::size_t index) { return raster.rgba[4 * index + 3]; });
-            if (alpha <= 0) continue;
+            if (!rasterCovers(raster, draw.bounds, projected)) continue;
             result.rasterChart = draw.chart;
             break;
         }

@@ -121,6 +121,17 @@ void controls() {
     batch = render();
     expect(piano.quilt()->single && piano.quilt()->reference == "peru:112", "Single chart action failed");
 
+    auto interrupted = stack;
+    interrupted[1].available = false;
+    piano.setStack(interrupted, {});
+    batch = render();
+    expect(label(batch, "Unavailable") && tap(sheet) == 0 && piano.quilt()->single,
+           "An interrupted sheet lost its manual choice or accepted a new selection");
+    piano.setStack(stack, {});
+    batch = render();
+    expect(!label(batch, "Unavailable") && piano.quilt()->single && piano.quilt()->reference == "peru:112",
+           "An available sheet did not recover its selection");
+
     SDL_Event key{};
     key.type = SDL_KEYDOWN;
     key.key.keysym.sym = SDLK_b;

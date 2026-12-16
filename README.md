@@ -284,6 +284,8 @@ The bottom bar shows charts covering the **center of the view**, including sheet
 - **Tap a red-cornered key** to restore a hidden chart. **Reset** clears all manual choices. Zooming manually, pressing Home or moving beyond the reference returns to automatic chart selection while keeping individual exclusions.
 - **Swipe the keys** or use the page arrows to reach more charts. **Ctrl+B** toggles the bar during the session.
 
+If a selected chart temporarily fails to load, its key reads **Unavailable**. The viewer keeps your choice and shows available coverage until the chart returns. You can select another chart or tap **Reset** at any time.
+
 The bar starts enabled in the interactive viewer. It follows provider switches and offline availability. The NOAA online image is a composite controlled in **Layers** and covers the piano's individual charts while displayed. Snapshots and batch renders omit the controls.
 
 ### Center-crosshair touch controls

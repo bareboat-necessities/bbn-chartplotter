@@ -4,7 +4,7 @@
 
 #include "charts/chart_plan.hpp"
 #include "core/coordinates.hpp"
-#include "core/raster.hpp"
+#include "core/raster_sampling.hpp"
 #include "downloader/chart_provider.hpp"
 
 #include <geos_c.h>
@@ -367,7 +367,8 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         }
         // Build the piano before the gap pass can discard a covered sheet.
         // Test the same clipped geometry, including CATCOV exclusions and holes.
-        if (request.quilt && request.center && candidate.usable && !candidate.symbolReachOnly) {
+        if (request.quilt && request.center && !candidate.symbolReachOnly &&
+            (candidate.usable || candidate.id == request.quilt->reference)) {
             const auto center = *request.center;
             const auto box = std::ranges::find_if(candidate.footprints, [&](Bounds area) {
                 return area.contains({center.x, center.y, center.x, center.y});
@@ -376,9 +377,11 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
                 (!exact || exact->covers(exactFootprints.at(&candidate).get(), center))) {
                 ChartStackEntry key{candidate.id, candidate.compilationScale, candidate.band, *box};
                 key.name = candidate.name;
+                key.available = candidate.usable;
                 if (!candidate.polygons.empty()) key.polygon = exact->preview(exactFootprints.at(&candidate).get());
                 result.stack.push_back(std::move(key));
-                if (candidate.id == request.quilt->reference && !request.quilt->hidden.contains(candidate.id)) {
+                if (candidate.usable && candidate.id == request.quilt->reference &&
+                    !request.quilt->hidden.contains(candidate.id)) {
                     reference = &candidate;
                 }
             }
@@ -476,6 +479,7 @@ DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewpo
                           viewport.meshViewport ? viewport.meshViewport->rasterRequired : std::nullopt,
                           viewport.view, {}, viewport.meshViewport ? viewport.meshViewport->metresPerPixel : 0,
                           viewport.rasterSelectionScale, selection.preview};
+    desired.quilt = viewport.quilt;
     std::ranges::copy_if(selection.visible, std::back_inserter(desired.rasterCells), rasterIdentity);
     for (const auto& cell : pinned) {
         if (std::ranges::find(desired.charts, cell) == desired.charts.end()) desired.charts.push_back(cell);
@@ -642,22 +646,27 @@ bool ChartActivation::update(ChartProviderSelection providers, const ChartQuilt&
         }
     }
     std::ranges::sort(next.charts, paintsBelow);
-    // Keep the automatic quilt until the requested source is ready. KAP
-    // textures paint beneath all vector geometry, so a raster reference
-    // switches to a raster quilt. Never change the provider switches.
+    // A tap can zoom out. Keep the previous selection until the loader has
+    // planned the new viewport, so a small resident page cannot flash over
+    // its underlay. Reset and exclusions always take effect immediately.
+    const auto& choice = !quilt.reference.empty() && desired_ && desired_->quilt &&
+                         desired_->quilt->reference != quilt.reference ? *desired_->quilt : quilt;
     const auto waiting = [&](const auto& cells) {
-        return std::ranges::find(cells, quilt.reference) != cells.end();
+        return std::ranges::find(cells, choice.reference) != cells.end();
     };
-    if (!quilt.reference.empty() && !waiting(next.pending) && !waiting(next.missing) && !waiting(next.resourceLimited)) {
+    if (!choice.reference.empty() && !waiting(next.pending) &&
+        !waiting(next.missing) && !waiting(next.resourceLimited)) {
         const auto selected = std::ranges::find_if(next.charts, [&](const ActiveChart& item) {
-            return item.chart->id() == quilt.reference && item.role != ChartRole::fallback &&
+            return item.chart->id() == choice.reference && item.role != ChartRole::fallback &&
                    (!item.chart->rasterPage || item.chart->rasterPage->hasPixels());
         });
         if (selected != next.charts.end()) {
             selected->role = ChartRole::preferred;
             std::rotate(selected, std::next(selected), next.charts.end());
-            if (quilt.single) next.charts.erase(next.charts.begin(), std::prev(next.charts.end()));
+            if (choice.single) next.charts.erase(next.charts.begin(), std::prev(next.charts.end()));
             else if (next.charts.back().chart->rasterPage) {
+                // KAP textures paint beneath all vector geometry. Switch to
+                // a raster quilt without changing any provider switches.
                 std::erase_if(next.charts, [](const auto& item) { return !item.chart->rasterPage; });
             }
         }
@@ -679,7 +688,13 @@ std::vector<ChartStackEntry> ChartActivation::centerStack(Point center, ChartPro
             continue;
         }
         if (desired_ && std::ranges::find(desired_->pinned, id) == desired_->pinned.end()) continue;
-        if (!providers.includesCell(id) || !coverageContains(*chart, center)) continue;
+        if (!providers.includesCell(id)) continue;
+        if (const auto& page = chart->rasterPage) {
+            if (!rasterCovers(page->raster, page->raster.bounds, center) &&
+                !std::ranges::any_of(page->tiles, [&](const auto& tile) {
+                    return tile && rasterCovers(tile->raster, tile->bounds, center);
+                })) continue;
+        } else if (!coverageContains(*chart, center)) continue;
         const auto& b = chart->bounds;
         const Bounds geographic{b.west / metersPerDegree, toGeographic({0, b.south}).latitude,
                                 b.east / metersPerDegree, toGeographic({0, b.north}).latitude};
