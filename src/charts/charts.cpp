@@ -2730,6 +2730,13 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
     if (stop.stop_requested()) {
         return;
     }
+    // All preparation workers have returned. Drain the writer once, outside
+    // the generation and inventory locks, before the headless loader exits.
+    if (sources.meshRequest.rasterPass == RasterPass::prepare && impl_->compiler &&
+        !impl_->compiler->rasterCache().flushWrites()) {
+        throw std::runtime_error("Raster preparation incomplete. Could not save all requested tiles to " +
+                                 (sources.cacheDirectory / rasterTileCacheDirectory).string());
+    }
     progress(completed, total);
     if (failures != 0) {
         std::string message = std::to_string(failures) + " chart source(s) could not be prepared";

@@ -575,7 +575,7 @@ std::optional<BsbWindow> prepareSmallPage(RasterTileCache& cache, const fs::path
 }
 
 std::shared_ptr<const ChartRasterTile> prepareTile(RasterTileCache& cache, const RasterTileKey& key,
-    const TileGrid& grid, std::span<const Panel* const> panels, std::stop_token stop) {
+    const TileGrid& grid, std::span<const Panel* const> panels, RasterPass pass, std::stop_token stop) {
     const Bounds tile{grid.edge(key.x), grid.edge(key.y), grid.edge(key.x + 1),
                       key.y + 1 == grid.across ? 0.5 * worldWidth : grid.edge(key.y + 1)};
     const auto size = tileSize(grid, key.y);
@@ -583,15 +583,17 @@ std::shared_ptr<const ChartRasterTile> prepareTile(RasterTileCache& cache, const
     const Bounds padded{tile.west - pixel * size.horizontalGuard, tile.south - pixel * size.bottomGuard,
                         tile.east + pixel * size.horizontalGuard, tile.north + pixel * size.topGuard};
     if (std::ranges::none_of(panels, [&](const Panel* panel) { return overlapsPanel(padded, *panel); })) return {};
-    if (auto ready = cache.lookup(key, tile, padded, size.width(), size.height(), stop)) return ready;
+    const bool preparing = pass == RasterPass::prepare;
+    if (auto ready = cache.lookup(key, tile, padded, size.width(), size.height(), stop, preparing)) return ready;
 
+    if (pass == RasterPass::preview && key.scaling != RasterScaling::original) return {};
     checkStop(stop);
     auto image = readRasterWindow(cache, key.generation / "source", padded, size.width(), size.height(), panels, stop, key.scaling);
     if (!image) return {};
     auto ready = std::make_shared<ChartRasterTile>(ChartRasterTile{
         std::move(image->raster), tile, std::make_shared<ResourceReservation>(std::move(image->memory)),
         key.scaling != RasterScaling::original});
-    return cache.remember(key, std::move(ready));
+    return cache.remember(key, std::move(ready), preparing ? std::optional{stop} : std::nullopt);
 }
 
 std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generation, const InventoryRevision& revision,
@@ -616,7 +618,7 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
     page->publicationDate = revision.issueDate;
     page->notice = commonPanelValue(sheet, &Panel::notice);
     page->terms = chartProvider(revision.cell.provider).terms;
-    if (request.metadataOnly) return chart;
+    if (request.metadataOnly && request.rasterPass != RasterPass::prepare) return chart;
     page->requestedMetresPerPixel = rasterTargetScale(chart.bounds, request);
     const auto required = request.viewport ? request.viewport->rasterRequired.value_or(request.viewport->required)
                                            : chart.bounds;
@@ -686,7 +688,9 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
         for (const auto& [x, y] : layout->tiles) {
             checkStop(stop);
             const RasterTileKey key{generation->bundle(), grid.level, x, y};
-            if (auto tile = prepareTile(*tileCache, key, grid, panels, stop)) page->tiles.push_back(std::move(tile));
+            if (auto tile = prepareTile(*tileCache, key, grid, panels, request.rasterPass, stop)) {
+                page->tiles.push_back(std::move(tile));
+            }
         }
         // Never force a coarser level to fit a filter. The original set
         // doubles as a fallback under pressure and for extreme reductions.
@@ -699,7 +703,9 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
                 for (const auto& [x, y] : layout->tiles) {
                     checkStop(stop);
                     const RasterTileKey key{generation->bundle(), grid.level, x, y, request.rasterScaling};
-                    if (auto tile = prepareTile(*tileCache, key, grid, panels, stop)) filtered.push_back(std::move(tile));
+                    if (auto tile = prepareTile(*tileCache, key, grid, panels, request.rasterPass, stop)) {
+                        filtered.push_back(std::move(tile));
+                    }
                 }
                 if (filtered.size() == page->tiles.size()) page->filteredTiles = std::move(filtered);
             } catch (const ResourcePressure&) {

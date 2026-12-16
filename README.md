@@ -126,16 +126,20 @@ cache. The following command opens a cached Guanabara chart.
 chartplotter --offline --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
 ```
 
-Brazil and Peru use **xBRZ** by default for enlarged KAP lettering, contours
-and symbols. Zoomed-out views use fractional area averaging with detail
-weighting. Smoothing can separate a digit from a touching contour or join
-nearby marks. Press **O** to check the original at the same position and
-scale. Press it again to return. To use the original rendering throughout
-the session, add **`--raster-scaling original`**.
+Add `--prepare-only` to a Brazil or Peru chart command with `--view` and
+`--size` to cache that view before opening a window. A Brazil folder or
+snapshot import can also take `--view` and `--size` directly. Both original
+and filtered tiles persist under the raster cache limit. Other views and
+zoom levels fill on demand.
 
-`--raster-scaling smooth` and `--raster-scaling detail` use directional
-smoothing on enlargement. For reduction, `smooth` uses area averaging
-and `detail` uses the same detail weighting as `xbrz`.
+Brazil and Peru use BBN’s **detail** filter by default. It smooths
+enlarged lettering, symbols and contours along the direction of the
+printed strokes. When zooming out, it weights fine detail during area
+averaging. Use `--raster-scaling smooth` for plain area averaging on
+reduction, or `--raster-scaling original` to disable filtering.
+
+Filtering can change small marks. Press **O** to check the original at
+the same position and scale. Press it again to return.
 See [raster scaling and measurements](docs/raster-scaling.md).
 
 The renderer draws georeferenced raster tiles beneath vector chart coverage.
@@ -869,7 +873,3 @@ BBN Chartplotter is free software. You may redistribute it and modify it under t
 This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY, including the implied warranties of MERCHANTABILITY and FITNESS FOR A PARTICULAR PURPOSE. See the [GNU General Public License](COPYING) for details.
 
 The Debian package installs the full license at `/usr/share/doc/bbn-chartplotter/COPYING`. Third-party software and data retain their own licenses and notices.
-
-The [xBRZ engine](src/third_party/xbrz/NOTICE.md) uses GPL version 3.
-The combined executable is distributed under GPL version 3. Its package
-includes `COPYING.xbrz` and `xbrz-NOTICE.md` alongside the BBN license.
