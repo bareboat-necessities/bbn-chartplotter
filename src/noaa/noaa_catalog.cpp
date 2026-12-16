@@ -611,11 +611,13 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         orientedFootprint.emplace(*viewport.view, *viewport.logicalSize, chartSymbolMarginPixels);
     }
     const auto add = [&](std::string id, unsigned band, bool available, std::span<const Bounds> coverage,
-                         const std::vector<CoveragePolygon>& polygons, bool symbolReachOnly = false) {
+                         const std::vector<CoveragePolygon>& polygons, bool symbolReachOnly = false,
+                         std::uint32_t compilationScale = 0) {
         checkStop(stop);
         CoverageCandidate candidate;
         candidate.id = std::move(id);
         candidate.symbolReachOnly = symbolReachOnly;
+        candidate.compilationScale = compilationScale;
         candidate.band = band;
         candidate.distance = std::numeric_limits<double>::infinity();
         for (const auto box : coverage) {
@@ -672,9 +674,12 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
             !cell.symbolReachOnly && (sameVersion || (offline && hasManifest)) ? active : nullptr;
         add(id, localBand(prepared ? prepared->cell : cell), localCell || !offline || hasManifest ||
             fs::is_regular_file(cell.source), prepared ? prepared->cell.coverage : cell.coverage,
-            prepared ? prepared->polygons : noPolygons, cell.symbolReachOnly);
+            prepared ? prepared->polygons : noPolygons, cell.symbolReachOnly,
+            prepared ? prepared->cell.compilationScale : cell.compilationScale);
     }
-    return selectCoverage({bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)}, ordered, stop);
+    CoverageRequest request{bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)};
+    if (rasterOnly && viewport.view) request.rasterDisplayScale = displayedScale(*viewport.view);
+    return selectCoverage(request, ordered, stop);
 }
 
 std::vector<Record> coverageRecords(std::span<const ChartInventoryCell> cells, std::stop_token stop) {

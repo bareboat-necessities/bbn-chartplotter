@@ -82,15 +82,23 @@ cache behaviour and limitations](docs/openseamap.md).
 
 ## Brazil and Peru raster charts
 
-Zoom into charted waters to load DHN/CHM or DIHIDRONAV charts automatically.
-The plotter matches the viewport against chart footprints, so Brazilian sheets
-can also load along other Latin American coasts. At chart scale it tries the
-publisher's ZIP or RAR packages. If a visible Brazil sheet is missing and the
-publisher package is unavailable, the plotter can download the OpenCPN Brazil
-snapshot and install the needed sheet. It reuses the downloaded snapshot for
-subsequent sheets. Overview zooms leave regional packages unrequested.
-`--offline` opens installed charts and can use cached packages or the cached
-Brazil snapshot. `--chart-cell` requests a chart by its publisher number.
+BBN chooses raster sheets from their printed scales and footprints. In
+Brazil you can see the national and coastal charts before zooming into
+a port. At a display scale of 1:50,000, for example, Santos chart 1712
+(1:15,000) appears over the adjoining coastal coverage. The plotter
+prefers sheets down to one fifth of their printed size and fills gaps
+from other available sheets. World overview stays on the basemap.
+
+The Brazil provider uses installed charts first. For missing sheets it
+uses the [OpenCPN Brasil RNC snapshot](https://github.com/chartcatalogs/br_rnc_archive/releases/tag/2025-11-13).
+The first request downloads one 236 MiB archive and checks its SHA-256.
+Later views reuse it and extract only the sheets they need. A
+`--download-radius` request that includes Brazil can cache this same
+archive. `--refresh` keeps the pinned edition. Import newer BSB/KAP
+files from a local folder to update individual charts.
+
+`--offline` opens installed charts, cached individual packages and sheets
+from the cached Brazil archive. `--chart-cell` selects a specific sheet.
 Peru's free BSB catalog covers parts of the northern coast and the Lima area.
 Cached Peru packages and installed sheets remain available without the publisher's catalog.
 
@@ -98,6 +106,8 @@ At either end of the zoom range, faint outlines show the coverage of cached
 NOAA ENC, USACE Inland ENC, ELWIS Inland ENC, Brazil and Peru charts.
 
 ```sh
+chartplotter --chart-provider brasil --view=-58,-35,-24,6
+chartplotter --chart-provider brasil --view=-46.44,-23.98,-46.23,-23.85
 chartplotter --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
 chartplotter --chart-provider peru --area=-77.173,-12.064,-77.123,-12.035
 chartplotter --chart-provider peru --offline --chart-cell peru:2235 --view=-77.173,-12.064,-77.123,-12.035
@@ -111,13 +121,11 @@ chartplotter --download-brazil-raster-snapshot
 chartplotter --import-brazil-raster "/path/to/OpenCPN/RNC/BRASIL"
 ```
 
-The download uses the November 13, 2025 BSB/KAP snapshot offered by OpenCPN's
-**Brasil RNC Nautical Charts** catalog (236 MiB). The folder import works offline
-and reads an existing folder of extracted BSB/KAP charts recursively. Both
-commands print each sheet's edition date and notice when present. An older
-import leaves a newer installed sheet in place. The snapshot's date describes
-the bundle, and more recent individual sheets are available from the
-[CHM raster catalog](https://www.marinha.mil.br/chm/dados-do-segnav/cartas-raster).
+The snapshot command installs the entire November 13, 2025 bundle.
+The folder import works offline and reads extracted BSB/KAP charts
+recursively. Both commands print each sheet's edition date and notice
+when present. An older import leaves a newer installed sheet in place.
+The bundle date does not establish that a sheet is up to date.
 
 Use the same `--cache-dir DIR` when installing and viewing if you use a custom
 cache. The following command opens a cached Guanabara chart.

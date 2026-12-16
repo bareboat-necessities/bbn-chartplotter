@@ -5,6 +5,7 @@
 #include "downloader/chart_provider.hpp"
 #include "cache/source_fingerprint.hpp"
 #include "charts/inventory_store.hpp"
+#include "core/navigation.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
@@ -13,7 +14,6 @@
 #include "downloader/osea_catalog.hpp"
 #include "downloader/usace_catalog.hpp"
 #include "noaa/noaa_cell.hpp"
-#include "raster/brazil_chart_import.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "cache/cache_file.hpp"
@@ -42,9 +42,8 @@ constexpr ProviderDescriptor elwis{ChartProvider::elwis, "elwis", spelling(Inven
     elwisCatalogueBytes, 128ULL << 20, 2, readElwisCatalogue, "catalog-v1.xml", ".zip", elwisCoverageIntersects};
 
 constexpr ProviderDescriptor brasil{ChartProvider::brasil, "brasil", spelling(InventoryStandard::bsb), "Brazil DHN/CHM raster",
-    brazilRasterProducer, brazilRasterCatalogueUrl, brazilRasterCatalogueUrl,
-    ProductProfile::rasterBsb, DeliveryProtection::none, brazilRasterCatalogueBytes, 128ULL << 20, 2,
-    readBrazilRasterCatalogue, "catalog-v1.html", ".zip", brazilRasterCoverageIntersects};
+    brazilRasterProducer, "https://github.com/chartcatalogs/br_rnc_archive/releases/tag/2025-11-13", "",
+    ProductProfile::rasterBsb, DeliveryProtection::none, 0, 0, 1, nullptr, "", ".zip", brazilRasterCoverageIntersects};
 constexpr ProviderDescriptor peru{ChartProvider::peru, "peru", spelling(InventoryStandard::bsb), "Peru DIHIDRONAV raster",
     peruRasterProducer, peruRasterTermsUrl, peruRasterCatalogueUrl, ProductProfile::rasterBsb,
     DeliveryProtection::none, peruRasterCatalogueBytes, 128ULL << 20, 2,
@@ -159,6 +158,13 @@ bool providerCoverageIntersects(Bounds footprint, Bounds view) {
     return false;
 }
 
+// Brazilian RNCs include ocean and continental charts. Apply the same
+// world-view cutoff at discovery and when reusing an already open catalogue.
+static bool allowBrazilRasters(const ChartViewport& viewport, Bounds view) {
+    if (viewport.view && viewport.logicalSize) return !usesWorldOverview(*viewport.view, *viewport.logicalSize);
+    return view.east - view.west < 180.0;
+}
+
 std::vector<ChartProvider> chartProvidersForView(std::span<const ChartProvider> enabled,
                                                 const ChartViewport& viewport) {
     const auto& area = viewport.area;
@@ -170,8 +176,12 @@ std::vector<ChartProvider> chartProvidersForView(std::span<const ChartProvider> 
     std::vector<ChartProvider> result;
     for (const auto provider : enabled) {
         const auto& descriptor = chartProvider(provider);
-        if (broad && (provider != ChartProvider::openseamap || viewport.maxUsageBand > 2)) continue;
-        if (descriptor.readCatalogue && (!descriptor.overlapsCoverageHint || descriptor.overlapsCoverageHint(view))) {
+        if (provider == ChartProvider::brasil) {
+            if (!allowBrazilRasters(viewport, view)) continue;
+        } else if (broad && (provider != ChartProvider::openseamap || viewport.maxUsageBand > 2)) {
+            continue;
+        }
+        if (descriptor.hasCatalogue() && (!descriptor.overlapsCoverageHint || descriptor.overlapsCoverageHint(view))) {
             result.push_back(provider);
         }
     }
@@ -184,6 +194,7 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
     const auto& area = viewport.area;
     Bounds view{area.west, area.south, area.east, area.north};
     if (view.east < view.west) view.east += 360;
+    const bool allowBrazil = allowBrazilRasters(viewport, view);
     for (const auto& [id, cell] : catalogue) {
         if (!providers.contains(cell.provider)) continue;
         // A 200 NM prefetch circle can contain thousands of quarter-degree
@@ -192,6 +203,10 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
             if (!cell.osea || cell.usage != viewport.maxUsageBand || view.east - view.west >= 300.0) continue;
             if (!providerCoverageIntersects(cell.coverage.front(), view) &&
                 !providerCoverageIntersects(cell.osea->display, view)) continue;
+        } else if (cell.provider == ChartProvider::brasil) {
+            if (!allowBrazil || std::ranges::none_of(cell.coverage, [&](Bounds box) {
+                return providerCoverageIntersects(box, view);
+            })) continue;
         } else if (viewport.maxUsageBand <= 1 || view.north - view.south > 20.0) {
             continue;
         }
@@ -207,14 +222,17 @@ std::string ProviderCell::id() const {
     return std::string(chartProvider(provider).id) + ':' + cell;
 }
 
+fs::path ProviderCell::sourcePath(const fs::path& cache) const {
+    auto path = providerPackagePath(cache, *this);
+    std::error_code ignored;
+    if (snapshotOnly && !fs::is_regular_file(path, ignored)) return brazilRasterSnapshotPath(cache);
+    return path;
+}
+
 ChartInventoryCell ProviderCell::inventoryCell(const fs::path& cache) const {
     ChartInventoryCell result;
     result.provider = provider;
-    result.source = providerPackagePath(cache, *this);
-    if (snapshotOnly) {
-        std::error_code ignored;
-        if (!fs::is_regular_file(result.source, ignored)) result.source = brazilRasterSnapshotPath(cache);
-    }
+    result.source = sourcePath(cache);
     result.cell = cell;
     result.edition = edition;
     result.update = update;
@@ -231,6 +249,7 @@ fs::path providerPackagePath(const fs::path& cache, const ProviderCell& cell) {
 }
 
 fs::path providerCataloguePath(const fs::path& cache, ChartProvider provider) {
+    if (provider == ChartProvider::brasil) return brazilRasterSnapshotPath(cache);
     const auto& product = chartProvider(provider);
     return cache / "providers" / product.id / product.catalogueFile;
 }
@@ -299,7 +318,7 @@ static std::shared_ptr<ProviderCatalogue> openInstalledProviderCatalogue(ChartPr
     for (auto& revision : inventory.candidates("installed", {-180, -90, 180, 90}, provider,
                                                 InventoryCoverage::bounds)) {
         if (stop.stop_requested()) throw std::runtime_error("Provider inventory read canceled");
-        if ((brazil && !isImportedBrazilRaster(revision)) || revision.status == InventoryStatus::withdrawn ||
+        if (revision.status == InventoryStatus::withdrawn ||
             revision.generationManifest.empty() || revision.generationManifest.is_absolute() ||
             !fs::is_regular_file(cache / revision.generationManifest)) continue;
         ProviderCell cell;
@@ -326,19 +345,41 @@ std::shared_ptr<ProviderCatalogue> openInstalledBrazilRasterCatalogue(const fs::
 
 std::shared_ptr<const ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
+    if (provider == ChartProvider::brasil) {
+        checkCacheDiscoveryStop(stop);
+        auto catalogue = std::make_shared<ProviderCatalogue>();
+        addBrazilRasterSnapshotCoverage(*catalogue);
+        return catalogue;
+    }
     return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, false);
 }
 
 std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
-    const bool brazil = provider == ChartProvider::brasil;
+    if (provider == ChartProvider::brasil) {
+        checkCacheDiscoveryStop(stop);
+        auto installed = openInstalledBrazilRasterCatalogue(cache, stop);
+        // Installed editions always win, even on manual refresh. The index
+        // is compiled from the very same KAPs as the pinned OpenCPN archive.
+        if (!offline || hasCachedBrazilRasterSnapshot(cache)) {
+            addBrazilRasterSnapshotCoverage(*installed);
+        } else {
+            const auto packages = cachedPackages(cache / "providers/brasil/packages", ".zip", stop);
+            if (!packages.empty()) {
+                addBrazilRasterSnapshotCoverage(*installed);
+                std::erase_if(*installed, [&](const auto& row) {
+                    return row.second.snapshotOnly && !packages.contains(row.second.cell);
+                });
+            }
+        }
+        return installed;
+    }
     const bool peru = provider == ChartProvider::peru;
     const bool installedFallback = chartProvider(provider).profile == ProductProfile::inlandEnc24;
-    const bool includeSnapshot = brazil && (!offline || hasCachedBrazilRasterSnapshot(cache));
-    if (!brazil && !installedFallback && !peru) {
+    if (!installedFallback && !peru) {
         return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
     }
-    auto installed = brazil || peru || offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
+    auto installed = peru || offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
     if (peru) {
         for (auto& cell : cachedPeruRasterPackages(cache, stop)) {
             auto id = cell.id();
@@ -347,30 +388,12 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
     }
     try {
         const auto remote = openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
-        if ((!installed || installed->empty()) && !includeSnapshot) return remote;
-        if (!brazil || (!offline && policy.manualSince != RefreshTime{})) {
-            // Prefer publisher metadata over the installed fallback. Imported
-            // Brazil sheets keep priority unless there is a manual refresh.
-            for (const auto& [id, cell] : *remote) installed->insert_or_assign(id, cell);
-        } else {
-            installed->insert(remote->begin(), remote->end());
-        }
+        if (!installed || installed->empty()) return remote;
+        for (const auto& [id, cell] : *remote) installed->insert_or_assign(id, cell);
     } catch (const std::exception&) {
         if (stop.stop_requested()) throw;
         if (!installed) installed = openInstalledProviderCatalogue(provider, cache, stop);
-        if (installed->empty() && !includeSnapshot) throw;
-    }
-    if (includeSnapshot) {
-        if (offline) {
-            // A cached bundle supplies sheets whose individual publisher packages are missing.
-            std::erase_if(*installed, [&](const auto& row) {
-                const auto& cell = row.second;
-                std::error_code ignored;
-                return !cell.installedOnly() && brazilRasterSnapshotHasSheet(cell.cell) &&
-                    !fs::is_regular_file(providerPackagePath(cache, cell), ignored);
-            });
-        }
-        addBrazilRasterSnapshotCoverage(*installed);
+        if (installed->empty()) throw;
     }
     return installed;
 }

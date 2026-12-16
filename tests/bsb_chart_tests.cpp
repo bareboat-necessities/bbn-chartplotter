@@ -941,8 +941,12 @@ void testBrazilRasterImport() {
         "The normal offline viewer needed the imported source folder or a publisher catalog to open the chart");
 
     charts.clear();
-    sources.providerCatalogue = openInstalledBrazilRasterCatalogue(cache);
     sources.offline = false;
+    sources.catalogueRefresh.manualSince = refreshNow();
+    sources.providerCatalogue = openProviderCatalogue(ChartProvider::brasil, cache, sources.catalogueRefresh, false, {});
+    require(sources.providerCatalogue->at("brasil:1501").installedOnly() &&
+            sources.providerCatalogue->at("brasil:1712").snapshotOnly,
+        "Manual refresh lost the local edition or hid other Brazil sheets available in the snapshot");
     streamCharts(sources, [&](Chart chart) { charts.push_back(std::move(chart)); });
     require(charts.size() == 1 && charts.front().rasterPage && !charts.front().rasterPage->tiles.empty(),
         "Normal online loading could not use an installed-only raster without downloading it");

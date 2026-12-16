@@ -4,6 +4,8 @@
 
 #include "downloader/usace_catalog.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
+#include "raster/brazil_chart_inputs.hpp"
+#include "core/navigation.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
@@ -142,62 +144,110 @@ void testUsace(const fs::path& path) {
     rejects(path, std::string(maxUsaceCatalogueBytes + 1, ' '), "Catalog size limits must apply before parsing");
 }
 
-void testBrazil(const fs::path& path) {
-    const auto row = [](std::string_view number, std::string_view href) {
-        const auto link = href.empty() ? std::string("Em Elaboração") :
-            "<span><a href=\"" + std::string(href) + "\">sheet.zip</a></span><span>(2.5 MB)</span>";
-        return R"(<tr><td class="views-field views-field-field-numero-raster">)" + std::string(number) +
-            R"(</td><td class="views-field views-field-title">Baía &amp; porto</td>
-            <td class="views-field views-field-field-carta-raster">)" + link + R"(</td>
-            <td class="views-field views-field-field-data-do-arquivo">29/02/2024</td>
-            <td class="views-field views-field-field-aviso">2024-12-13</td>
-            <td class="views-field views-field-field-geotiff-raster">
-            <a href="/geotiff/academic.zip">Academic GeoTIFF</a></td></tr>)";
-    };
-    constexpr auto start = "<html><body><table>";
-    constexpr auto finish = "</table></body></html>";
-    const auto rio = row("1501", "/chm/sites/www.marinha.mil.br.chm/files/raster/1501_3.zip");
-    const auto overview = row("19001 (INT.20)", "https://assets.marinha.mil.br/chm/sites/www.marinha.mil.br.chm/files/raster/19001.zip");
-    const auto unavailable = row("1506", "");
-    const auto unknownExtent = row("999999", "/chm/sites/www.marinha.mil.br.chm/files/raster/999999.zip");
-    write(path, start + rio + overview + unavailable + unknownExtent + finish);
-    const auto charts = readBrazilRasterCatalogue(path);
-    expect(charts.size() == 3 && charts[1].cell == "19001" && charts[2].coverage.empty(),
-           "Keep downloadable Brazil chart IDs and omit unavailable charts and unknown footprints");
-    const auto& chart = charts.front();
-    expect(chart.provider == ChartProvider::brasil && chart.cell == "1501" && chart.packageId == chart.cell &&
-               chart.title == "Baía & porto" && chart.producer == brazilRasterProducer &&
-               chart.packageUrl == "https://www.marinha.mil.br/chm/sites/www.marinha.mil.br.chm/files/raster/1501_3.zip",
-           "Read only the CHM BSB/KAP link and preserve the chart identity and producer");
-    expect(chart.edition.empty() && chart.issueDate == "2024-02-29" && chart.update == "2024-12-13" &&
-               chart.packageVersion == "1501_3.zip|2024-02-29|2024-12-13" && chart.packageBytes == 2'621'440,
-           "Preserve CHM archive dates, notices and package metadata");
-    expect(chart.compilationScale == 50'000 &&
-               chart.coverage == std::vector<Bounds>{{-43.3183338, -23.0917029, -43.0000652, -22.6667141}},
-           "Join the chart identity to the official WMS scale and coverage");
-
-    rejects(path, start + rio, "Truncated CHM HTML cannot replace a complete catalogue", readBrazilRasterCatalogue);
-    rejects(path, start + rio + rio + finish, "Duplicate CHM chart IDs invalidate the snapshot", readBrazilRasterCatalogue);
-    rejects(path, start + rio + "</table><a rel=\"next\" href=\"?page=2\">Next</a></body></html>",
-            "A paginated CHM response cannot silently replace a complete catalogue", readBrazilRasterCatalogue);
-    rejects(path, start + row("1501", "https://www.marinha.mil.br.example/chm/sites/www.marinha.mil.br.chm/files/raster/1501.zip") +
-               finish, "Brazil packages must stay on the official CHM origin", readBrazilRasterCatalogue);
-    rejects(path, start + row("1501", "/chm/sites/www.marinha.mil.br.chm/files/raster/%2e%2e%2f1501.zip") + finish,
-            "Reject encoded separators in CHM archive paths", readBrazilRasterCatalogue);
-
-    ProviderCatalogue combined;
-    combined.emplace(chart.id(), chart);
-    addBrazilRasterSnapshotCoverage(combined);
-    const auto& rioChart = combined.at("brasil:1501");
-    expect(!rioChart.snapshotOnly && rioChart.packageUrl == chart.packageUrl && rioChart.coverage == chart.coverage,
-           "A publisher package with coverage remains preferred to the snapshot");
-    const auto& rioDeLaPlata = combined.at("brasil:30");
+void testBrazil(const fs::path& cache) {
+    constexpr auto provider = ChartProvider::brasil;
+    const auto stale = cache / "providers/brasil/catalog-v1.html";
+    fs::create_directories(stale.parent_path());
+    write(stale, "stale publisher catalogue");
+    noteRefresh(stale, "obsolete publisher error");
+    const RefreshPolicy refresh{.manualSince = refreshNow()};
+    const auto catalogue = openProviderCatalogue(provider, cache, refresh, false, {});
+    const auto download = openProviderDownloadCatalogue(provider, cache, refresh, false, {});
+    const auto bundle = brazilRasterSnapshotPath(cache);
+    expect(chartProvider(provider).catalogUrl.empty() && !chartProvider(provider).readCatalogue &&
+               providerCataloguePath(cache, provider) == bundle && !fs::exists(bundle) &&
+               !fs::exists(stale.string() + ".lock") && readRefreshStatus(bundle).failure.empty(),
+           "Manual refresh must not fetch a publisher catalogue or download the bundle during discovery");
+    expect(download->size() == catalogue->size() && std::ranges::all_of(*download, [&](const auto& row) {
+               const auto& cell = row.second;
+               return cell.snapshotOnly && !cell.installedOnly() && cell.downloadUrl().empty() &&
+                   cell.sourcePath(cache) == bundle && brazilRasterSnapshotSheetBytes(cell.cell) != 0 &&
+                   catalogue->at(row.first).snapshotOnly;
+           }), "Both discovery paths must use only sheets in the indexed OpenCPN archive");
+    CellCancellation transfer({"brasil:1711", "brasil:1712"}, catalogue);
+    transfer.setPackageTransferring("brasil:1711", true);
+    transfer.setPackageTransferring("brasil:1712", true);
+    transfer.keepOnly({"brasil:1501"});
+    transfer.setPackageTransferring("brasil:1711", false);
+    expect(transfer.cancelled("brasil:1711") && transfer.packageTransferring("brasil:1501"),
+           "Panning between Brazil sheets should keep an active archive transfer");
+    transfer.keepOnly({});
+    expect(transfer.transferToken("brasil:1712").stop_requested(), "Cancel the archive after leaving Brazil coverage");
+    const auto& rio = catalogue->at("brasil:1501");
+    expect(rio.compilationScale == 50'000 && rio.producer == brazilRasterProducer &&
+               rio.coverage.size() == 1 && providerCoverageIntersects(rio.coverage.front(), {-43.2, -22.9, -43.1, -22.8}),
+           "Read Brazil scale and coverage directly from the KAP index");
     const Bounds montevideo{-56.28, -34.97, -56.18, -34.85};
-    expect(rioDeLaPlata.snapshotOnly && !rioDeLaPlata.installedOnly() &&
-               brazilRasterSnapshotHasSheet("30") && !brazilRasterSnapshotHasSheet("999999") &&
-               std::ranges::any_of(rioDeLaPlata.coverage, [&](Bounds box) {
-                   return providerCoverageIntersects(box, montevideo);
-               }), "Select snapshot sheets by footprint across national borders");
+    expect(std::ranges::any_of(catalogue->at("brasil:30").coverage, [&](Bounds box) {
+               return providerCoverageIntersects(box, montevideo);
+           }), "Select snapshot sheets by footprint across national borders");
+    expect(openProviderCatalogue(provider, cache, {}, true, {})->empty(),
+           "The built-in index and stale HTML alone do not supply offline chart pixels");
+
+    ChartSources sources;
+    sources.cacheDirectory = cache;
+    sources.providers = {provider};
+    sources.enableNoaa = false;
+    sources.offline = true;
+    std::vector<LoadProgress> updates;
+    bool missing = false;
+    try {
+        downloadChartsForRadius(sources, {-46.33, -23.92}, {-46.43, -24, -46.23, -23.82}, 5,
+            [&](LoadProgress update) { updates.push_back(std::move(update)); });
+    } catch (const std::runtime_error&) {
+        missing = true;
+    }
+    expect(missing && updates.size() == 1 && updates.front().label.ends_with(": archive not cached") &&
+               !fs::exists(cache / "chart-inventory.sqlite"),
+           "An offline radius spanning multiple Brazil sheets must report one missing bundle without ingest");
+    fs::create_directories(bundle.parent_path());
+    write(bundle, "truncated archive");
+    updates.clear();
+    bool corrupt = false;
+    try {
+        downloadChartsForRadius(sources, {-46.33, -23.92}, {-46.43, -24, -46.23, -23.82}, 5,
+            [&](LoadProgress update) { updates.push_back(std::move(update)); });
+    } catch (const std::runtime_error&) {
+        corrupt = true;
+    }
+    expect(corrupt && updates.size() == 1 && updates.front().label.ends_with("SHA-256"),
+           "A damaged archive cannot satisfy an offline radius check");
+    const auto archive = providerPackagePath(cache, rio);
+    fs::create_directories(archive.parent_path());
+    write(archive, "retained individual package");
+    const auto offline = openProviderCatalogue(provider, cache, {}, true, {});
+    expect(offline->size() == 1 && offline->at(rio.id()).sourcePath(cache) == archive,
+           "Discover cached individual archives without a remote catalogue");
+}
+
+void testRasterScales(const fs::path& cache) {
+    ProviderCatalogue catalogue;
+    addBrazilRasterSnapshotCoverage(catalogue);
+    const auto select = [&](double lon, double lat, double denominator) {
+        const auto center = mercator(lon, lat);
+        const auto view = noaaViewport({center, denominator * metresPerDisplayPixel / projectedToGroundScale(center.y)},
+                                       {1280, 800});
+        std::vector<ChartInventoryCell> cells;
+        appendViewportCells(cells, catalogue, cache, view);
+        return chartCellsForViewportAndNearby(view, cells, cache, false, false, false, {}, 0).visible;
+    };
+    const auto contains = [](const auto& ids, std::string_view id) {
+        return std::ranges::find(ids, id) != ids.end();
+    };
+    const auto overview = select(-43.16, -22.88, 15'000'000);
+    expect(contains(overview, "brasil:1") && !contains(overview, "brasil:1501") &&
+               select(-43.16, -22.88, 80'000'000).empty(),
+           "An open Brazil catalogue must supply national coverage and stay quiet at world scale");
+    const auto coastal = select(-46.337, -23.92, 2'500'000);
+    expect(contains(coastal, "brasil:21070") && !contains(coastal, "brasil:1712"),
+           "Show continental coverage before the ENC general band without pulling in port plans");
+    expect(contains(select(-43.16, -22.88, 220'000), "brasil:1501"),
+           "The entire Guanabara sheet must be viewable at regional scale");
+    const auto santos = select(-46.337, -23.92, 50'000);
+    expect(contains(santos, "brasil:1712") && contains(santos, "brasil:1711") && !contains(santos, "brasil:1"),
+           "Show the whole Santos harbour plan over its coastal neighbour without redundant ocean sheets");
+    expect(select(-46.337, -23.92, 25'000) == std::vector<std::string>{"brasil:1712"},
+           "A single harbour sheet covers the close viewport");
 }
 
 void testPeru(const fs::path& path) {
@@ -247,6 +297,8 @@ void testRegionalDiscovery() {
     const auto discover = [](ChartArea area, unsigned band = 5) {
         return chartProvidersForView(automaticChartProviders, ChartViewport{area, band});
     };
+    expect(discover({-60, -38, -24, 9}, 1) == std::vector{ChartProvider::brasil},
+           "Brazilian overview sheets must be discoverable in a national view");
     expect(discover({-46.37, -23.99, -46.28, -23.89}) == std::vector{ChartProvider::brasil},
            "A settled Santos view must discover Brazil without loading foreign catalogues");
     expect(discover({-56.28, -34.97, -56.18, -34.85}) == std::vector{ChartProvider::brasil} &&
@@ -555,7 +607,8 @@ int main() {
     }
     try {
         testUsace(fs::path(temp) / "usace.xml");
-        testBrazil(fs::path(temp) / "brazil.html");
+        testBrazil(fs::path(temp) / "brazil");
+        testRasterScales(fs::path(temp) / "scales");
         testPeru(fs::path(temp) / "peru.html");
         testRegionalDiscovery();
         testDownloadRadiusCachedPackages(fs::path(temp) / "download-radius");

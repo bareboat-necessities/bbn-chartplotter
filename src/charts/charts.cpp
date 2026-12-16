@@ -9,7 +9,6 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "core/raster.hpp"
-#include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
 #include "downloader/osea_catalog.hpp"
@@ -23,6 +22,7 @@
 #include "noaa/noaa_cell.hpp"
 #include "portrayal/area_geometry_cache.hpp"
 #include "raster/brazil_chart_import.hpp"
+#include "raster/brazil_chart_inputs.hpp"
 #include "raster/raster_generation.hpp"
 #include "raster/raster_tile_cache.hpp"
 #include "scheduler/job_window.hpp"
@@ -351,16 +351,6 @@ private:
         const std::string& cell;
     };
 
-    bool canUseBrazilSnapshot(const ProviderCell* provider) const {
-        return preparation_ && priority_ == Priority::visibleChart && provider &&
-            provider->provider == ChartProvider::brasil && brazilRasterSnapshotHasSheet(provider->cell);
-    }
-
-    void useBrazilSnapshot(const ProviderCell& provider, const std::string& cell, std::stop_token stop) const {
-        const PackageTransfer transferring(skip_, cell);
-        installBrazilRasterSnapshotSheet(sources_.cacheDirectory, provider.cell, resources_.get(), stop, false);
-    }
-
     void download(std::stop_token stop) {
         const std::stop_callback cancel(stop, [this] { cancellation_.request_stop(); });
         const auto token = cancellation_.get_token();
@@ -404,8 +394,16 @@ private:
             const auto cellToken = either.get_token();
             if (provider && provider->snapshotOnly) {
                 try {
-                    if (!fs::is_regular_file(saved) && canUseBrazilSnapshot(provider)) {
-                        useBrazilSnapshot(*provider, cell, cellToken);
+                    if (!fs::is_regular_file(saved)) {
+                        const PackageTransfer transferring(skip_, cell);
+                        if (!preparation_) {
+                            const bool cached = hasCachedBrazilRasterSnapshot(sources_.cacheDirectory);
+                            (void)downloadBrazilRasterSnapshot(sources_.cacheDirectory, cellToken, resources_.get());
+                            result.downloadedAlias = !cached;
+                        } else if (priority_ == Priority::visibleChart) {
+                            installBrazilRasterSnapshotSheet(sources_.cacheDirectory, provider->cell,
+                                                             resources_.get(), cellToken, false);
+                        }
                     }
                 } catch (...) {
                     result.error = std::current_exception();
@@ -542,21 +540,6 @@ private:
                 }
             }
             sourceLock.reset();
-            // The snapshot installer takes the raster cell lock. Release the
-            // publisher package lock first, as preparation takes them in the opposite order.
-            if (result.error && !cellToken.stop_requested() && canUseBrazilSnapshot(provider) &&
-                !memoryLimited(result.error)) {
-                std::error_code ignored;
-                if (!fs::is_regular_file(saved, ignored)) {
-                    try {
-                        useBrazilSnapshot(*provider, cell, cellToken);
-                        result.error = {};
-                        result.refreshFailure = readRefreshStatus(saved).failure;
-                    } catch (...) {
-                        result.error = std::current_exception();
-                    }
-                }
-            }
             completed(index, std::move(result));
         }
     }
@@ -1998,6 +1981,7 @@ std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSourc
 }
 
 fs::path remoteChartArchive(const ChartSources& sources, const std::string& id) {
+    if (const auto* provider = remoteProviderCell(sources, id)) return provider->sourcePath(sources.cacheDirectory);
     return remoteArchive(sources, id);
 }
 
@@ -2014,7 +1998,7 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
     std::vector<ChartProvider> providers;
     for (const auto provider : sources.providers) {
         const auto& descriptor = chartProvider(provider);
-        if (!descriptor.readCatalogue) continue;
+        if (!descriptor.hasCatalogue()) continue;
         if (!sources.automaticRegionalProviders || !descriptor.overlapsCoverageHint ||
             descriptor.overlapsCoverageHint(area)) {
             providers.push_back(provider);
@@ -2031,7 +2015,8 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
             if (stop.stop_requested()) return;
             const auto& descriptor = chartProvider(provider);
             try {
-                if (sources.offline && !fs::is_regular_file(providerCataloguePath(sources.cacheDirectory, provider))) {
+                if (sources.offline && descriptor.readCatalogue &&
+                    !fs::is_regular_file(providerCataloguePath(sources.cacheDirectory, provider))) {
                     if (sources.automaticRegionalProviders) continue;
                     throw std::runtime_error("catalogue is not cached");
                 }
@@ -2077,28 +2062,35 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
         progress(0, 0, "NOAA catalogue: " + std::string(failure.what()));
         cells = select(false, false);
     }
+    const auto snapshot = brazilRasterSnapshotPath(sources.cacheDirectory);
+    const auto label = [&](const std::string& id) {
+        return remoteChartArchive(sources, id) == snapshot
+            ? "brasil: OpenCPN RNC " + std::string(brazilRasterSnapshotDate) : id;
+    };
     std::set<fs::path> packages;
-    std::erase_if(cells, [&](const auto& id) { return !packages.insert(remoteArchive(sources, id)).second; });
+    std::erase_if(cells, [&](const auto& id) { return !packages.insert(remoteChartArchive(sources, id)).second; });
 
     if (cells.empty()) {
         progress(0, 0, "No chart packages selected within the radius");
     } else if (sources.offline) {
         for (std::size_t index = 0; index < cells.size() && !stop.stop_requested(); ++index) {
             const auto& cell = cells[index];
-            const bool present = fs::is_regular_file(remoteArchive(sources, cell));
+            const auto path = remoteChartArchive(sources, cell);
+            const bool present = fs::is_regular_file(path);
             const auto* provider = remoteProviderCell(sources, cell);
-            if (present && provider && provider->osea) {
+            if (present && provider && (provider->osea || path == snapshot)) {
                 try {
-                    validateOseaPack(remoteArchive(sources, cell), *provider, stop);
+                    if (provider->osea) validateOseaPack(path, *provider, stop);
+                    else verifyBrazilRasterSnapshot(path, stop);
                 } catch (const std::exception& failure) {
                     if (stop.stop_requested()) return;
                     ++failures;
-                    progress(index + 1, cells.size(), cell + ": " + failure.what());
+                    progress(index + 1, cells.size(), label(cell) + ": " + failure.what());
                     continue;
                 }
             }
             failures += !present;
-            progress(index + 1, cells.size(), cell + (present ? ": cached" : ": archive not cached"));
+            progress(index + 1, cells.size(), label(cell) + (present ? ": cached" : ": archive not cached"));
         }
     } else if (!stop.stop_requested()) {
         RemoteDownloads downloads(sources, cells, cells.size(), nullptr, Priority::visibleChart, stop);
@@ -2110,10 +2102,10 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
             try {
                 if (download.error) std::rethrow_exception(download.error);
                 if (!download.refreshFailure.empty()) throw std::runtime_error(download.refreshFailure);
-                progress(completed + 1, cells.size(), cell + (download.downloadedAlias ? ": downloaded" : ": cached"));
+                progress(completed + 1, cells.size(), label(cell) + (download.downloadedAlias ? ": downloaded" : ": cached"));
             } catch (const std::exception& failure) {
                 ++failures;
-                progress(completed + 1, cells.size(), cell + ": " + failure.what());
+                progress(completed + 1, cells.size(), label(cell) + ": " + failure.what());
             }
         }
     }
@@ -2147,6 +2139,8 @@ std::optional<CellCancellation::Package> CellCancellation::package(const std::st
     if (!catalogue_) return std::nullopt;
     const auto found = catalogue_->find(cell);
     if (found == catalogue_->end()) return std::nullopt;
+    // The individual sheets share a single transfer across pans and zooms.
+    if (found->second.snapshotOnly) return Package{found->second.provider, brazilRasterSnapshotUrl};
     return Package{found->second.provider, found->second.archiveId()};
 }
 
@@ -2198,7 +2192,9 @@ void CellCancellation::setPackageTransferring(const std::string& cell, bool acti
     if (!id) return;
     const std::lock_guard lock(transferMutex_);
     const auto found = packages_.find(*id);
-    if (found != packages_.end()) found->second.active = active;
+    if (found == packages_.end()) return;
+    if (active) ++found->second.active;
+    else if (found->second.active) --found->second.active;
 }
 
 std::size_t CellCancellation::rank(const std::string& cell) const {
@@ -2407,8 +2403,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
             return false;
         }
         if (sources.refreshStatus && (!result.refreshFailure.empty() || result.error)) {
-            const auto saved = remoteArchive(sources, cell);
-            const auto status = readRefreshStatus(saved);
+            const auto status = readRefreshStatus(remoteChartArchive(sources, cell));
             if (!status.failure.empty()) sources.refreshStatus(cell, status);
             else if (!result.refreshFailure.empty()) {
                 auto failure = status;

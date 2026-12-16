@@ -40,6 +40,7 @@ struct ProviderCell {
     [[nodiscard]] std::uint64_t downloadBytes() const;
     [[nodiscard]] std::string version() const;
     [[nodiscard]] bool installedOnly() const { return downloadUrl().empty() && !snapshotOnly; }
+    [[nodiscard]] std::filesystem::path sourcePath(const std::filesystem::path& cache) const;
     [[nodiscard]] ChartInventoryCell inventoryCell(const std::filesystem::path& cache) const;
 };
 
@@ -54,6 +55,8 @@ struct ProviderDescriptor {
     std::string_view catalogueFile{"catalog-v1.xml"};
     std::string_view archiveExtension{".zip"};
     bool (*overlapsCoverageHint)(Bounds){};
+
+    [[nodiscard]] bool hasCatalogue() const { return readCatalogue || provider == ChartProvider::brasil; }
 };
 
 using ProviderCatalogue = std::unordered_map<std::string, ProviderCell>;

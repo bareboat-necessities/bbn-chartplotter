@@ -130,7 +130,7 @@ private:
     };
     struct Transfer {
         std::stop_source stop;
-        bool active{};
+        std::size_t active{};
     };
     using Package = std::pair<ChartProvider, std::string_view>;
     [[nodiscard]] std::optional<Package> package(const std::string& cell) const;
