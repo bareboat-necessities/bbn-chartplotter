@@ -12,6 +12,7 @@
 #include "charts/world_coastline.hpp"
 #include "core/coordinates.hpp"
 #include "core/navigation.hpp"
+#include "core/raster_sampling.hpp"
 #include "portrayal/palette.hpp"
 #include "terrain/height_tile.hpp"
 #include "terrain/terrain_lod.hpp"
@@ -165,27 +166,6 @@ inline ResourceReservation reserveGpu(const RendererOptions& options, ResourceKi
     auto reservation = options.resources->tryReserve(kind, static_cast<std::size_t>(bytes), priority);
     if (!reservation) throw GpuBudgetExceeded{};
     return std::move(*reservation);
-}
-
-// Match the atlas and raster samplers: linear filtering and a single clamped mip level.
-template<class ReadAlpha>
-inline double sampledAlpha(VkExtent2D extent, double u, double v, ReadAlpha readAlpha) {
-    const auto position = [](double coordinate, std::uint32_t size) {
-        return std::clamp(coordinate * size - 0.5, 0.0, static_cast<double>(size - 1));
-    };
-    const double x = position(u, extent.width), y = position(v, extent.height);
-    const auto x0 = static_cast<std::size_t>(x), y0 = static_cast<std::size_t>(y);
-    const auto x1 = std::min<std::size_t>(x0 + 1, extent.width - 1);
-    const auto y1 = std::min<std::size_t>(y0 + 1, extent.height - 1);
-    const auto row = [&](std::size_t i) {
-        return std::lerp(readAlpha(i * extent.width + x0), readAlpha(i * extent.width + x1), x - x0);
-    };
-    return std::lerp(row(y0), row(y1), y - y0);
-}
-
-inline Point rasterCoordinates(Bounds bounds, Point point) {
-    return {(point.x - bounds.west) / (bounds.east - bounds.west),
-            (bounds.north - point.y) / (bounds.north - bounds.south)};
 }
 
 struct PickAlpha {

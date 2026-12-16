@@ -643,7 +643,7 @@ void testViewportSafety(chart::ChartSources sources, const std::filesystem::path
             }
             require(status.effective.revision == revision && status.prepared == 2 && update.charts.size() == 2 &&
                     update.retiredCells.size() == 2 && update.desired && view.meshViewport &&
-                    update.desired->meshViewport == view.meshViewport->required &&
+                    update.desired->meshViewport == view.meshViewport->required && update.desired->quilt == view.quilt &&
                     std::ranges::all_of(update.charts, [&](const auto& chart) {
                         return chart.portrayalRevision == revision && resident.contains(chart.id()) &&
                                chart.safetyPortrayal == chart::CellSafetyPortrayal{7, contour, 10};
@@ -668,29 +668,34 @@ void testViewportSafety(chart::ChartSources sources, const std::filesystem::path
     receive(3, 8, "warm");
     if (benchmark) std::cout << "safety pending_updates=" << frameChecks << '\n';
     if (!benchmark) {
-        std::promise<void> entered, release;
-        auto gate = release.get_future();
-        auto blocked = workers.submit(chart::Priority::visibleChart, [&] {
-            entered.set_value();
-            gate.wait();
-        });
-        entered.get_future().wait();
-        try {
-            request(4, 6);
-            await([](const chart::LoadUpdate& update) {
-                return update.safety && update.safety->requested.revision == 4 &&
-                       update.safety->state == chart::SafetyPreparationState::pending;
+        const auto interrupt = [&](std::uint64_t revision, double contour, const auto& change) {
+            std::promise<void> entered, release;
+            auto gate = release.get_future();
+            auto blocked = workers.submit(chart::Priority::visibleChart, [&] {
+                entered.set_value();
+                gate.wait();
             });
+            entered.get_future().wait();
+            try {
+                request(revision, contour);
+                await([&](const chart::LoadUpdate& update) {
+                    return update.safety && update.safety->requested.revision == revision &&
+                           update.safety->state == chart::SafetyPreparationState::pending;
+                });
+                change();
+            } catch (...) {
+                release.set_value();
+                blocked.get();
+                throw;
+            }
+            release.set_value();
+            blocked.get();
+        };
+        interrupt(4, 6, [&] {
             loader.requestViewport(chart::noaaViewport({bounds.center(), 12}, {800, 600}));
             view = chart::noaaViewport({bounds.center(), 10, 30, 20}, {800, 600});
             request(5, 7);
-        } catch (...) {
-            release.set_value();
-            blocked.get();
-            throw;
-        }
-        release.set_value();
-        blocked.get();
+        });
         receive(5, 7, "superseding");
 
         chart::SafetyConfiguration invalid{6, sources.portrayal};
@@ -709,6 +714,13 @@ void testViewportSafety(chart::ChartSources sources, const std::filesystem::path
         });
         request(7, 8);
         receive(7, 8, "recovery after failure");
+        interrupt(8, 7.5, [&] {
+            auto choice = std::make_shared<chart::ChartQuilt>();
+            choice->reference = *resident.begin();
+            view.quilt = std::move(choice);
+            loader.requestViewport(view);
+        });
+        receive(8, 7.5, "piano change without a superseding safety revision");
     }
 }
 
@@ -1536,6 +1548,68 @@ void testAreaGeometryCacheRejectsIncompatibleSchema() {
     require(incompatible, "An obsolete geometry schema must be recognized as a disposable cache");
 }
 
+void testDisconnectedAreaCuts() {
+    // Like a shoreline with projecting piers, each left half has both a
+    // detached piece and a still-complex mainland. Eleven cuts are enough
+    // to exceed the split limit if unpacking each multipolygon is counted.
+    const ScratchDirectory workspace("disconnected-cuts");
+    const chart::Projection project(0, 0);
+    OGRLinearRing ring, projected;
+    const auto add = [&](double x, double y) {
+        ring.addPoint(project.unwrapped_longitude(x), project.latitude(y));
+        projected.addPoint(x, y);
+    };
+    add(0, 0);
+    add(4096, 0);
+    add(4096, .2);
+    for (double cut = 2048; cut >= 2; cut /= 2) {
+        add(cut * 1.25, .2);
+        add(cut * 1.25, .8);
+        add(cut * .75, .8);
+        add(cut * .75, .6);
+        add(cut * 1.125, .6);
+        add(cut * 1.125, .2);
+    }
+    for (int i = 600; i > 0; --i) add(i / 640., .2 + .05 * (i % 2));
+    add(0, .2);
+    add(0, 0);
+    OGRPolygon polygon;
+    require(polygon.addRing(&ring) == OGRERR_NONE, "Cannot build disconnected cuts fixture");
+    chart::ChartDataset dataset;
+    dataset.metadata.cell = "CUTS";
+    dataset.metadata.compilationScale = 14'000;
+    dataset.metadata.usageBand = 5;
+    auto& land = dataset.features.emplace_back();
+    land.sourceId = "land";
+    land.sourceType = "LNDARE";
+    land.type = "LandArea";
+    land.sourceAttributes = {{"PRIM", std::int64_t{3}}, {"GRUP", std::int64_t{2}}};
+    land.geometry.resize(polygon.WkbSize());
+    require(static_cast<const OGRGeometry&>(polygon).exportToWkb(wkbNDR, land.geometry.data(), wkbVariantIso)
+                == OGRERR_NONE, "Cannot encode disconnected cuts fixture");
+
+    chart::EncCellLayout layout;
+    layout.origin = chart::EncOrigin{0, 0};
+    chart::EncSceneConsumer consumer;
+    consumer.point = [](chart::EncPoint) {};
+    consumer.sounding = [](chart::Sounding) {};
+    double area = 0;
+    consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
+        require(vertices.size() % 3 == 0, "Incomplete land fill");
+        for (std::size_t i = 0; i < vertices.size(); i += 3) {
+            const auto& a = vertices[i];
+            const auto& b = vertices[i + 1];
+            const auto& c = vertices[i + 2];
+            area += std::abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2;
+        }
+    };
+    chart::AreaGeometryCache geometry(workspace.path / "cuts.sqlite", {});
+    chart::read_enc_streamed("CUTS.000", &layout, nullptr, {}, chart::chartRecords(dataset),
+                             workspace.path, consumer, {}, &geometry);
+    require(geometry.writes() == 1 && std::abs(area - projected.get_Area()) <= projected.get_Area() * 1e-6,
+            "Disconnected clips changed the fill or forced a whole-polygon fallback");
+}
+
 void testLargePolygonHoles() {
     const ScratchDirectory workspace("large-polygon-holes");
     constexpr chart::EncOrigin origin{12, 54};
@@ -1682,50 +1756,6 @@ void testLargePolygonHoles() {
             cursor == originalTriangles.size() && geometry.hits() == 1 && geometry.writes() == 0,
             "Changed safety settings did not reuse the prepared triangles");
     geometry.commit();
-}
-
-void testShorelineSubdivisionDepth() {
-    // At each vertical cut the upper arm separates from the shore on the
-    // left. The dense tip needs more than ten cuts to fit in a single part.
-    OGRLinearRing shore;
-    shore.addPoint(0, 0);
-    shore.addPoint(1, 0);
-    shore.addPoint(1, 0.00004);
-    for (double span = 1; span >= 1.0 / 2048; span /= 2) {
-        shore.addPoint(0.77 * span, 0.00004);
-        shore.addPoint(0.77 * span, 0.00008);
-        shore.addPoint(0.46 * span, 0.00008);
-        shore.addPoint(0.46 * span, 0.00006);
-        shore.addPoint(0.74 * span, 0.00006);
-        shore.addPoint(0.74 * span, 0.00004);
-    }
-    for (int i = 600; i >= 0; --i) shore.addPoint(i * 0.0000003, i % 2 ? 0.00003 : 0.00004);
-    shore.closeRings();
-    OGRPolygon polygon;
-    require(polygon.addRing(&shore) == OGRERR_NONE && polygon.IsValid(), "Invalid shoreline fixture");
-    chart::ChartDataset dataset;
-    dataset.metadata.cell = "SHORE";
-    dataset.metadata.compilationScale = 14'000;
-    auto& land = dataset.features.emplace_back();
-    land.sourceType = "LNDARE";
-    land.type = "LandArea";
-    land.bounds = chart::FeatureBounds{0, 0, 1, 0.00008};
-    land.sourceAttributes = {{"PRIM", std::int64_t{3}}, {"GRUP", std::int64_t{2}}};
-    land.geometry.resize(polygon.WkbSize());
-    require(static_cast<const OGRGeometry&>(polygon).exportToWkb(wkbNDR, land.geometry.data(), wkbVariantIso)
-                == OGRERR_NONE, "Cannot encode shoreline fixture");
-
-    const ScratchDirectory workspace("shoreline-subdivision");
-    chart::AreaGeometryCache geometry(workspace.path / "areas.sqlite", {});
-    chart::EncCellLayout layout;
-    layout.origin = chart::EncOrigin{0, 0};
-    chart::EncSceneConsumer consumer;
-    consumer.point = [](chart::EncPoint) {};
-    consumer.sounding = [](chart::Sounding) {};
-    consumer.triangles = [](std::span<const chart::ChartVertex>) {};
-    chart::read_enc_streamed("SHORE.000", &layout, nullptr, {}, chart::chartRecords(dataset),
-                             workspace.path, consumer, {}, &geometry);
-    require(geometry.writes() == 1, "Multipart cuts forced whole-polygon triangulation");
 }
 
 void testSoundingObstacleLookup(const std::filesystem::path& scratch) {
@@ -2090,7 +2120,7 @@ int main(int argc, char** argv) {
         testAreaGeometryCacheRejectsIncompatibleSchema();
         testNonblockingCacheLockReportsContention();
         testLargePolygonHoles();
-        testShorelineSubdivisionDepth();
+        testDisconnectedAreaCuts();
         testColdPreparation(6);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -559,7 +559,13 @@ DatasetMetadata readDatasetRecords(GDALDataset& input, const std::filesystem::pa
     return metadata;
 }
 
+// Private to one preparation. Keep the WKB out of the reusable attribute
+// buffer so a large surface neither doubles peak storage nor pins that
+// capacity while subsequent small features are being replayed.
 class NormalizedSpool {
+    struct Lengths {
+        std::uint32_t fields, geometry;
+    };
 public:
     explicit NormalizedSpool(const std::filesystem::path& workspace) : file_(workspace / "records") {}
 
@@ -573,11 +579,12 @@ public:
         using namespace feature_model_codec;
         ModelWriter writer;
         auto metadata = read([&](const ChartFeature& record) {
-            writer.clear();
+            if (record.geometry.size() > maxDecodedBytes) invalidModel();
+            writer.clear(maxDecodedBytes - record.geometry.size());
             writer.byte(static_cast<std::uint8_t>(record.kind));
-            writer.string(record.sourceId);
             writer.name(record.sourceType);
             writer.name(record.type);
+            writer.string(record.sourceId);
             writer.name(record.conversion);
             writeFeatureModel(writer, record);
             writer.list(record.links, [&](const FeatureLink& link) {
@@ -587,12 +594,15 @@ public:
                 writer.name(link.association);
                 writer.name(link.role);
             });
-            writer.bytes(record.geometry);
             const auto& payload = writer.data();
-            const auto length = static_cast<std::uint64_t>(payload.size());
+            if (payload.size() > std::numeric_limits<std::uint32_t>::max()) invalidModel();
+            const Lengths length{static_cast<std::uint32_t>(payload.size()),
+                                 static_cast<std::uint32_t>(record.geometry.size())};
             output.write(reinterpret_cast<const char*>(&length), sizeof(length));
             output.write(reinterpret_cast<const char*>(payload.data()), payload.size());
-            largestRecord_ = std::max(largestRecord_, length);
+            if (length.geometry) output.write(reinterpret_cast<const char*>(record.geometry.data()), length.geometry);
+            largest_.fields = std::max(largest_.fields, length.fields);
+            largest_.geometry = std::max(largest_.geometry, length.geometry);
             ++count_;
         });
         output.close();
@@ -600,7 +610,8 @@ public:
     }
 
     template<class Consume>
-    void read(const Consume& consume, std::stop_token stop, std::optional<RecordKind> selected = {}) const {
+    void read(const Consume& consume, std::stop_token stop, std::optional<RecordKind> selected = {},
+              const ChartClassFilter& select = {}, std::stop_token replayStop = {}) const {
         std::array<char, bufferSize> buffer;
         std::ifstream input;
         input.rdbuf()->pubsetbuf(buffer.data(), buffer.size());
@@ -614,40 +625,50 @@ public:
             if (value > static_cast<std::uint8_t>(RecordKind::spatial)) invalidModel();
             return static_cast<RecordKind>(value);
         };
+        const auto skip = [&](std::streamsize bytes) {
+            if (!input.ignore(bytes) || input.gcount() != bytes) {
+                throw std::runtime_error("Truncated normalized ENC record");
+            }
+        };
         for (std::size_t index = 0; index < count_; ++index) {
-            if (stop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
-            std::uint64_t length{};
-            if (!input.read(reinterpret_cast<char*>(&length), sizeof(length)) || !length || length > largestRecord_) {
+            if (stop.stop_requested() || replayStop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
+            Lengths length{};
+            if (!input.read(reinterpret_cast<char*>(&length), sizeof(length)) || !length.fields ||
+                length.fields > largest_.fields || length.geometry > largest_.geometry) {
                 throw std::runtime_error("Invalid normalized ENC record length");
             }
             if (selected) {
                 const auto recordKind = input.peek();
                 if (recordKind < 0 || recordKind > static_cast<int>(RecordKind::spatial)) invalidModel();
                 if (recordKind != static_cast<int>(*selected)) {
-                    const auto bytes = static_cast<std::streamsize>(length);
-                    if (!input.ignore(bytes) || input.gcount() != bytes) {
-                        throw std::runtime_error("Truncated normalized ENC record");
-                    }
+                    skip(static_cast<std::streamsize>(length.fields) + length.geometry);
                     continue;
                 }
             }
-            payload.resize(static_cast<std::size_t>(length));
+            payload.resize(length.fields);
             if (!input.read(reinterpret_cast<char*>(payload.data()), payload.size())) {
                 throw std::runtime_error("Truncated normalized ENC record");
             }
-            ModelReader reader(payload);
+            ModelReader reader(payload, nullptr, maxDecodedBytes - length.geometry);
             ChartFeature record;
             record.kind = kind(reader);
-            record.sourceId = reader.string();
             record.sourceType = reader.name();
             record.type = reader.name();
+            if (select && !select(record.sourceType, record.type)) {
+                if (length.geometry) skip(length.geometry);
+                continue;
+            }
+            record.sourceId = reader.string();
             record.conversion = reader.name();
             readFeatureModel(reader, record);
             record.links = reader.list([&] {
                 return FeatureLink{kind(reader), reader.name(), reader.string(), reader.name(), reader.name()};
             });
-            record.geometry = reader.bytes();
             reader.finish();
+            record.geometry.resize(length.geometry);
+            if (length.geometry && !input.read(reinterpret_cast<char*>(record.geometry.data()), length.geometry)) {
+                throw std::runtime_error("Truncated normalized ENC geometry");
+            }
             consume(record, index + 1);
         }
         if (input.peek() != std::char_traits<char>::eof()) {
@@ -658,7 +679,7 @@ public:
 private:
     static constexpr std::size_t bufferSize = 64 * 1024;
     StagedFile file_;
-    std::uint64_t largestRecord_{};
+    Lengths largest_{};
     std::size_t count_{};
 };
 
@@ -666,8 +687,13 @@ ChartRecordSource spoolSource(DatasetMetadata metadata, std::shared_ptr<const No
                               std::stop_token stop) {
     return {std::move(metadata), [spool, stop](const ChartRecordConsumer& consume) {
         spool->read([&](const ChartFeature& record, std::size_t) { consume(record); }, stop);
-    }, [spool = std::move(spool), stop](RecordKind selected, const IndexedChartRecordConsumer& consume) {
-        spool->read(consume, stop, selected);
+    }, [spool, stop](RecordKind selected, const IndexedChartRecordConsumer& consume, const ChartClassFilter& select) {
+        spool->read(consume, stop, selected, select);
+    }, [spool = std::move(spool), stop](std::span<const std::string_view> types, ChartRecordLinks,
+                                        const IndexedChartRecordConsumer& consume, std::stop_token replayStop) {
+        spool->read(consume, stop, {}, [&](std::string_view source, std::string_view) {
+            return std::ranges::find(types, source) != types.end();
+        }, replayStop);
     }};
 }
 
@@ -717,7 +743,10 @@ void writeField(OGRFeature& row, int index, const AttributeValue& value, OGRFiel
 }
 
 std::vector<FeatureAttribute> nativeLegacyFields(const ChartFeature& feature, int primitive) {
-    std::vector<FeatureAttribute> fields{{"PRIM", static_cast<std::int64_t>(primitive)}, {"LNAM", feature.sourceId}};
+    std::vector<FeatureAttribute> fields;
+    fields.reserve(3 + feature.attributes.size());
+    fields.emplace_back("PRIM", static_cast<std::int64_t>(primitive));
+    fields.emplace_back("LNAM", feature.sourceId);
     if (feature.scaleMinimum > 0) fields.push_back({"SCAMIN", feature.scaleMinimum});
     const auto acronym = portrayalAcronym(feature, EncStandard::s101);
     if (acronym == "M_COVR") fields.push_back({"CATCOV", std::int64_t{1}});
@@ -771,7 +800,7 @@ std::vector<FeatureAttribute> nativeLegacyFields(const ChartFeature& feature, in
                     continue;
                 }
             }
-            fields.push_back({std::string(mapped ? mapped->source : alias->first), field.value()});
+            fields.emplace_back(mapped ? mapped->source : alias->first, field.value());
         }
     }
     return fields;

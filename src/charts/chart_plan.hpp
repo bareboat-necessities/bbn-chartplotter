@@ -46,6 +46,8 @@ inline constexpr std::size_t maxViewportCharts = 512;
 // A finer chart is only added for a gap at least this many screen pixels in area.
 inline constexpr double minimumGapPixels = 64.0;
 
+[[nodiscard]] bool rasterIdentity(std::string_view cell);
+
 // A chart the catalog can supply for a view.
 struct CoverageCandidate {
     std::string id;
@@ -61,6 +63,7 @@ struct CoverageCandidate {
     std::vector<CoveragePolygon> polygons{};
     bool symbolReachOnly{};
     std::uint32_t compilationScale{};
+    std::string name{}; // Short cell name for path-qualified local files.
 };
 
 struct CoverageRequest {
@@ -74,6 +77,8 @@ struct CoverageRequest {
     std::optional<CoveragePolygon> viewportPolygon{};
     // Set only for the independent raster pass of a scaled viewport.
     double rasterDisplayScale{};
+    const ChartQuilt* quilt{};
+    std::optional<Point> center{};
 };
 
 struct CoverageSelection {
@@ -87,6 +92,7 @@ struct CoverageSelection {
     // Charts that would cover a remaining gap but cannot be loaded now.
     std::vector<std::string> unavailable;
     bool truncated{};
+    std::vector<ChartStackEntry> stack{};
 };
 
 // The same rule online and offline; only candidate usability differs.
@@ -120,6 +126,8 @@ struct DesiredCharts {
     double rasterMetresPerPixel{};
     double rasterSelectionScale{};
     std::string preview{};
+    std::vector<ChartStackEntry> stack{};
+    std::shared_ptr<const ChartQuilt> quilt{};
 };
 
 [[nodiscard]] DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewport,
@@ -175,9 +183,11 @@ public:
     void activatePortrayal(std::uint64_t revision) { portrayalRevision_ = revision; }
     // Recomputes the plan. Returns true when the drawn charts or their order changed.
     // Apply visibility even while an older selection or fallback is resident.
-    bool update(ChartProviderSelection providers = {});
+    bool update(ChartProviderSelection providers = {}, const ChartQuilt& quilt = {});
 
     [[nodiscard]] const ActivePlan& plan() const { return plan_; }
+    // Includes explicit inputs even if the offline catalog is missing.
+    [[nodiscard]] std::vector<ChartStackEntry> centerStack(Point center, ChartProviderSelection providers) const;
     [[nodiscard]] bool following() const { return desired_.has_value(); }
 
 private:

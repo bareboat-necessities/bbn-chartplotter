@@ -8,6 +8,10 @@
 
 #include <algorithm>
 #include <array>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
 
 namespace chart {
 
@@ -21,6 +25,28 @@ struct ChartArea {
     bool operator==(const ChartArea&) const = default;
 };
 
+// Interactive choices are keyed by loader identity, independent of resident
+// pages, provider switches and the lifetime of the on-screen controls.
+struct ChartQuilt {
+    std::set<std::string, std::less<>> hidden;
+    std::string reference;
+    bool single{};
+};
+
+// Value snapshot at the chart center, including usable sheets obscured by
+// another chart. Bounds and optional polygon are in the view's longitude copy.
+struct ChartStackEntry {
+    std::string id;
+    std::uint32_t scale{};
+    unsigned band{};
+    Bounds bounds;
+    std::vector<std::uint8_t> polygon{};
+    std::string name{};
+    bool available{true}; // Keep a failed manual choice until it recovers or leaves the center.
+
+    bool operator==(const ChartStackEntry&) const = default;
+};
+
 struct ChartViewport {
     ChartArea area;
     unsigned maxUsageBand;
@@ -32,6 +58,9 @@ struct ChartViewport {
     // Keep raster eligibility stable at printed-scale boundaries while the
     // camera moves. Sampling and projection always use the actual camera.
     double rasterSelectionScale{};
+    // Shared unchanged across camera events. A new snapshot also triggers
+    // selection at a stationary camera. Batch and download requests omit it.
+    std::shared_ptr<const ChartQuilt> quilt{};
 
     bool operator==(const ChartViewport&) const = default;
 };
@@ -48,6 +77,7 @@ struct ChartViewSelection {
     bool truncated{};
     // Optional coarse coverage. Never counts toward completion.
     std::string preview{};
+    std::vector<ChartStackEntry> stack{};
 };
 
 // Recent movement of the view, used to rank nearby cells for prefetch.

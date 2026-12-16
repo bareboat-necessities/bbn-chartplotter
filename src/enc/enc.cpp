@@ -2429,6 +2429,9 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
         if (std::isfinite(longitude) && std::isfinite(latitude)) {
             (name == "M_COVR" ? coverage : fallback) = Point{longitude, latitude};
         }
+    }, [&](std::string_view source, std::string_view) {
+        return (!coverage && (!fallback || source == "M_COVR")) ||
+               (source == "DEPCNT" && safetyContour > settings.safety_contour);
     });
     if (!coverage && !fallback) throw std::runtime_error("The S-57 cell contains no geographic geometry");
 

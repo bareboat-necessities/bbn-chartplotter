@@ -690,6 +690,132 @@ void testProviderLayers() {
            fallback.missing.empty(), "Hidden sheets or unavailable cells leaked into the fallback plan");
 }
 
+void testChartPiano(const fs::path& root) {
+    using namespace chart;
+    const Bounds bounds{-1, -1, 1, 1};
+    const auto ring = [](double d) {
+        return std::array{Point{-d,-d}, Point{d,-d}, Point{d,d}, Point{-d,d}};
+    };
+    const auto outline = geographicPolygon(ring(1));
+    const auto hole = geographicPolygon(ring(.5), {}, true);
+    const std::array cells{
+        CoverageCandidate{"US3BASE1", 3, {bounds}, 0, true, {outline}},
+        CoverageCandidate{"US4HOLE1", 4, {bounds}, 0, true, {outline, hole}},
+        CoverageCandidate{"US5PORT1", 5, {bounds}, 0, true},
+        CoverageCandidate{"US5MISS1", 5, {bounds}, 0, false},
+        CoverageCandidate{"openseamap:margin", 5, {bounds}, 0, true, {}, true}};
+    ChartQuilt quilt;
+    CoverageRequest request{bounds, 3, 0};
+    request.quilt = &quilt;
+    request.center = Point{0, 0};
+    auto s = selectCoverage(request, cells);
+    expect(s.stack.size() == 2 && s.stack.front().id == "US3BASE1" && !s.stack.front().polygon.empty() &&
+           s.stack.back().id == "US5PORT1" && s.charts == Strings{"US3BASE1"},
+           "Piano needs covered cells but not holes, missing archives or symbol margins");
+    quilt.reference = "US5PORT1";
+    s = selectCoverage(request, cells);
+    expect(s.charts.front() == quilt.reference && s.charts.size() == 2,
+           "A reference outside the automatic band must enter visible work");
+    auto retry = cells;
+    retry[2].usable = false;
+    s = selectCoverage(request, retry);
+    expect(s.charts == Strings{"US3BASE1"} && s.stack.size() == 2 &&
+           s.stack.back().id == quilt.reference && !s.stack.back().available,
+           "A temporarily unavailable reference must retain its key without claiming coverage");
+    s = selectCoverage(request, cells);
+    expect(s.charts.front() == quilt.reference && s.stack.back().available, "Reference did not recover");
+    quilt = {};
+    quilt.hidden.insert("US3BASE1");
+    s = selectCoverage(request, cells);
+    expect(s.stack.size() == 2 && std::ranges::find(s.charts, "US5PORT1") != s.charts.end() &&
+           std::ranges::find(s.charts, "US3BASE1") == s.charts.end() && s.unavailable.empty(),
+           "A hidden chart claimed coverage or disappeared from the piano");
+
+    // A fully covered sheet must remain available across the antimeridian.
+    auto view = noaaViewport(viewAt(-179.99, 0., 5.), {1024, 600});
+    std::array<ChartInventoryCell, 2> sheets{};
+    for (auto& cell : sheets) {
+        cell.provider = ChartProvider::peru;
+        cell.coverage = {{179, -1, 181, 1}};
+        cell.cachedParts = true;
+    }
+    sheets[0].cell = "112";
+    sheets[0].compilationScale = 100000;
+    sheets[1].cell = "1124";
+    sheets[1].compilationScale = 20000;
+    const auto select = [&] {
+        view.quilt = std::make_shared<ChartQuilt>(quilt);
+        return chartCellsForViewportAndNearby(view, sheets, root, false, false, true, {}, 0);
+    };
+    quilt = {};
+    auto selected = select();
+    expect(selected.visible == Strings{"peru:1124"} && selected.stack.size() == 2,
+           "Covered raster sheet missing from a wrapped chart stack");
+    quilt.reference = "peru:112";
+    expect(select().visible == Strings{"peru:112"}, "The elected sheet did not win the raster gap pass");
+    quilt.reference.clear();
+    quilt.hidden.insert("peru:1124");
+    expect(select().visible == Strings{"peru:112"} && select().stack.size() == 2,
+           "Hiding a raster sheet did not expose the next scale");
+
+    ChartActivation activation;
+    auto a = makeChart("US3BASE1", {-1, -1, 1, 1});
+    auto b = makeChart("US5PORT1", {-1, -1, 1, 1});
+    activation.addResident(b);
+    activation.addResident(a);
+    expect(!activation.following() && activation.centerStack(mercator(-75, 40), {}).empty() &&
+           activation.centerStack(a.bounds.center(), {}).size() == 2 &&
+           activation.centerStack(mercator(1.1, 0), {}).empty(),
+           "Resident-only piano must follow the initial fit and subsequent pans without a catalogue");
+    quilt = {};
+    quilt.reference = a.id();
+    activation.update({}, quilt);
+    expect(chartAt(activation.plan().charts, {}) == &a && activation.plan().charts.size() == 2,
+           "Paint and pick order did not follow the reference");
+    quilt.single = true;
+    activation.update({}, quilt);
+    expect(activation.plan().drawOrder() == std::vector<const Chart*>{&a}, "Single chart did not isolate its source");
+    quilt = {};
+    activation.update({}, quilt);
+    expect(chartAt(activation.plan().charts, {}) == &b, "Reset did not restore automatic chart order");
+    auto pending = wanted(1, 5, {-1,-1,1,1}, {"US5WAIT1", a.id()});
+    pending.pinned.push_back(a.id());
+    activation.setDesired(pending);
+    quilt.hidden = {a.id(), b.id()};
+    activation.update({}, quilt);
+    expect(activation.plan().charts.empty() && activation.plan().pending == Strings{"US5WAIT1"} &&
+           activation.centerStack({}, {}).size() == 1, "A hidden pin or fallback leaked into the activation plan");
+    auto raster = makeChart("US5RAST1", {-1, -1, 1, 1});
+    raster.inventoryId = "peru:112";
+    auto page = std::make_shared<ChartRasterPage>();
+    raster.rasterPage = page;
+    activation.addResident(raster);
+    auto mixed = wanted(2, 5, {-1,-1,1,1}, {raster.id(), a.id()});
+    mixed.quilt = std::make_shared<ChartQuilt>();
+    activation.setDesired(mixed);
+    quilt = {};
+    quilt.reference = raster.id();
+    page->raster = {raster.bounds, 1, 1, {0, 0, 0, 255}};
+    activation.update({}, quilt);
+    expect(activation.plan().charts.size() == 2, "A previous viewport's page flashed over the new selection");
+    mixed.generation++;
+    mixed.quilt = std::make_shared<ChartQuilt>(quilt);
+    activation.setDesired(mixed);
+    page->raster = {};
+    activation.update({}, quilt);
+    expect(activation.plan().charts.size() == 2, "A sheet without pixels suppressed vector coverage");
+    page->raster = {raster.bounds, 1, 1, {0, 0, 0, 255}};
+    activation.update({}, quilt);
+    expect(activation.plan().drawOrder() == std::vector<const Chart*>{&raster},
+           "Vector geometry obscured the selected raster quilt");
+    quilt.reference = "peru:1124";
+    activation.update({}, quilt);
+    expect(activation.plan().drawOrder() == std::vector<const Chart*>{&raster},
+           "A switch between raster sheets flashed the underlying vector quilt");
+    activation.update();
+    expect(activation.plan().charts.size() == 2, "Reset waited for the loader to release the reference");
+}
+
 void testRasterPanCoverage() {
     using namespace chart;
     auto old = makeChart("US5RASTA", {-47, -25, -45, -23});
@@ -712,6 +838,16 @@ void testRasterPanCoverage() {
     ChartActivation activation;
     activation.addResident(old);
     activation.addResident(coast);
+    const auto center = tileBounds.center();
+    expect(activation.centerStack(center, {}).size() == 2 &&
+           activation.centerStack({center.x + worldWidth, center.y}, {}).size() == 2 &&
+           activation.centerStack(mercator(-46.8, -24), {}).size() == 1,
+           "Resident raster keys ignored the visible tile or its wrapped world copy");
+    auto transparent = std::make_shared<ChartRasterTile>(*page->tiles.front());
+    transparent->raster.rgba.back() = 0;
+    const auto opaque = std::exchange(page->tiles.front(), transparent);
+    expect(activation.centerStack(center, {}).size() == 1, "Transparent tile pixels claimed a piano key");
+    page->tiles.front() = opaque;
     old.compilationScale = 15'000;
     coast.compilationScale = 300'000;
     auto close = wanted(1, 3, NoaaArea{-46.5, -24.5, -46, -24}, {old.id(), coast.id()});
@@ -742,6 +878,12 @@ void testRasterPanCoverage() {
     activation.update();
     expect(activation.plan().pending == Strings{old.id()} && activation.plan().charts == initial,
            "Panning across a tile boundary changed the raster paint order while the new strip loaded");
+
+    ChartQuilt only;
+    only.reference = old.id();
+    only.single = true;
+    activation.update({}, only);
+    expect(activation.plan().charts == initial, "A partial page removed the underlay before the new strip arrived");
 
     auto replacement = old;
     replacement.meshPage = ChartMeshPage{*panned.rasterViewport, true};
@@ -1125,6 +1267,7 @@ int main() {
         testScaleTransitions();
         testCoveragePolygons();
         testProviderLayers();
+        testChartPiano(root / "piano");
         testRasterPanCoverage();
         testVectorPagePan();
         testManyCells(root / "f");

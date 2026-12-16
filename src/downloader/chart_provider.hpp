@@ -98,11 +98,12 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
                                                              const ChartViewport& viewport);
 [[nodiscard]] std::filesystem::path providerPackagePath(const std::filesystem::path& cache,
                                                         const ProviderCell& cell);
-[[nodiscard]] std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(
+// Each call returns a fresh map. Merge its nodes before sharing the immutable snapshot.
+[[nodiscard]] std::shared_ptr<ProviderCatalogue> openProviderCatalogue(
     ChartProvider provider, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,
     std::stop_token stop, const ResourceManager* resources = nullptr);
 // Keep the publisher catalogue in the normal cache without indexing installed datasets.
-[[nodiscard]] std::shared_ptr<const ProviderCatalogue> openProviderDownloadCatalogue(
+[[nodiscard]] std::shared_ptr<ProviderCatalogue> openProviderDownloadCatalogue(
     ChartProvider provider, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,
     std::stop_token stop, const ResourceManager* resources = nullptr);
 [[nodiscard]] std::shared_ptr<ProviderCatalogue> openInstalledBrazilRasterCatalogue(

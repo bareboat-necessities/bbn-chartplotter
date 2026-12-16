@@ -1,0 +1,218 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "app/chart_piano.hpp"
+#include "render/overlay_scene.hpp"
+
+#include <array>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace chart;
+
+void expect(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+SDL_Event finger(Uint32 type, Point p, Point size, Uint32 time, SDL_FingerID id = 1) {
+    SDL_Event e{};
+    e.type = type;
+    e.tfinger.touchId = 1;
+    e.tfinger.fingerId = id;
+    e.tfinger.timestamp = time;
+    e.tfinger.x = p.x / size.x;
+    e.tfinger.y = p.y / size.y;
+    return e;
+}
+
+const OverlayAnnotation* label(const OverlayBatch& batch, std::string_view name) {
+    for (const auto& item : batch.upsert) {
+        const auto* text = std::get_if<OverlayAnnotation>(&item.geometry);
+        if (text && text->text == name) return text;
+    }
+    return nullptr;
+}
+
+Point position(const OverlayBatch& batch, std::string_view name) {
+    const auto* text = label(batch, name);
+    if (!text) throw std::runtime_error("Missing chart piano label " + std::string(name));
+    return text->position;
+}
+
+void controls() {
+    ChartPiano piano;
+    const Point size{800, 480};
+    const Bounds bounds{-1,-1,1,1};
+    const std::vector<ChartStackEntry> stack{{"US3BASE1", 100000, 3, bounds}, {"peru:112", 100000, 3, bounds},
+        {"US5PORT1", 10000, 5, bounds}, {"openseamap:ABC", 20000, 5, bounds}};
+    Chart active;
+    active.name = "US5PORT1";
+    ActivePlan plan;
+    plan.charts.push_back({&active});
+    piano.setStack(stack, plan);
+    piano.layout(size, 0, ChartPalette::day, true);
+    OverlayScene scene;
+    const auto render = [&] {
+        auto batch = piano.draw();
+        expect(batch.has_value(), "Piano did not redraw");
+        expect(scene.apply(*batch).rejected.empty(), "Invalid overlay");
+        scene.project(ChartCoordinates({}, size, {1200,720}), {}, size, {}, 0);
+        scene.present();
+        piano.presented(scene.resourceLimited());
+        return std::move(*batch);
+    };
+    auto batch = render();
+    expect(!piano.draw(), "Stationary keys should reuse their overlays");
+    const auto port = position(batch, "US5PORT1");
+    const auto base = position(batch, "US3BASE1");
+    const auto sheet = position(batch, "peru:112");
+    expect(port.x < position(batch, "OSEA ABC").x && base.x < sheet.x && port.x < base.x,
+           "Chart keys lost scale order or merged equal scales");
+    const auto keyColor = [&](Point p) {
+        for (const auto& item : batch.upsert) {
+            const auto* path = std::get_if<OverlayScreenPath>(&item.geometry);
+            if (!path || !path->closed) continue;
+            Bounds box;
+            for (auto point : path->points) box.include(point);
+            if (box.center().x != p.x || !box.contains({p.x, p.y, p.x, p.y})) continue;
+            expect(box.east - box.west >= 44 && box.north - box.south >= 44, "Chart touch target too small");
+            const auto fill = item.style.fill;
+            return std::array{fill & 255U, (fill >> 8) & 255U, (fill >> 16) & 255U};
+        }
+        throw std::runtime_error("Missing key background");
+    };
+    const auto [vr, vg, vb] = keyColor(port);
+    const auto [rr, rg, rb] = keyColor(sheet);
+    const auto [cr, cg, cb] = keyColor(position(batch, "OSEA ABC"));
+    expect(vg > vb && vg > vr && rb > rg && rg > rr && cb > cr && cr > cg,
+           "Expected green vector, blue raster and violet OSEA keys");
+    expect(scene.pickPresented(port, 3).empty(), "Piano appeared in geographic object picks");
+    expect(!piano.handle(finger(SDL_FINGERDOWN, {20,20}, size, 1)).consumed, "Map pan was blocked");
+    const auto tap = [&](Point p, Uint32 hold = 10) {
+        expect(piano.handle(finger(SDL_FINGERDOWN, p, size, 100)).consumed, "Key press leaked");
+        auto result = piano.handle(finger(SDL_FINGERUP, p, size, 100 + hold));
+        expect(result.consumed, "Key release leaked");
+        return result.scale;
+    };
+    const auto initial = piano.quilt();
+    expect(tap(base) == 100000 && piano.quilt()->reference == "US3BASE1" && initial->reference.empty(),
+           "Tap did not publish the requested scale and immutable identity");
+    batch = render();
+    expect(tap(port, 550) == 0, "A hold zoomed the map");
+    batch = render();
+    expect(label(batch, "Quilt") && label(batch, "Only") && label(batch, "Hide"), "Missing touch menu");
+    tap(position(batch, "Hide"));
+    batch = render();
+    expect(piano.quilt()->hidden.contains("US5PORT1") && label(batch, "Hidden"), "Hidden key lost");
+    expect(!tap(port) && piano.quilt()->hidden.empty(), "Hidden key cannot be restored");
+    batch = render();
+    SDL_Event mouse{};
+    mouse.button.button = SDL_BUTTON_RIGHT;
+    mouse.button.x = sheet.x;
+    mouse.button.y = sheet.y;
+    mouse.type = SDL_MOUSEBUTTONDOWN;
+    expect(piano.handle(mouse).consumed, "Right press leaked");
+    mouse.type = SDL_MOUSEBUTTONUP;
+    expect(piano.handle(mouse).consumed, "Right release leaked");
+    batch = render();
+    tap(position(batch, "Only"));
+    batch = render();
+    expect(piano.quilt()->single && piano.quilt()->reference == "peru:112", "Single chart action failed");
+
+    auto interrupted = stack;
+    interrupted[1].available = false;
+    piano.setStack(interrupted, {});
+    batch = render();
+    expect(label(batch, "Unavailable") && tap(sheet) == 0 && piano.quilt()->single,
+           "An interrupted sheet lost its manual choice or accepted a new selection");
+    piano.setStack(stack, {});
+    batch = render();
+    expect(!label(batch, "Unavailable") && piano.quilt()->single && piano.quilt()->reference == "peru:112",
+           "An available sheet did not recover its selection");
+
+    SDL_Event key{};
+    key.type = SDL_KEYDOWN;
+    key.key.keysym.sym = SDLK_b;
+    expect(!piano.handle(key).consumed, "Bare B toggled the bar");
+    key.key.keysym.mod = KMOD_CTRL;
+    expect(piano.handle(key).consumed && !piano.enabled(), "Ctrl+B did not hide the bar");
+    key.key.repeat = 1;
+    piano.handle(key);
+    piano.layout(size, 0, ChartPalette::day, true);
+    batch = render();
+    expect(batch.upsert.empty() && !batch.remove.empty() && piano.quilt()->single &&
+           !piano.handle(finger(SDL_FINGERDOWN, sheet, size, 10)).consumed, "Invisible bar changed selection or took touch");
+    key.key.repeat = 0;
+    piano.handle(key);
+    piano.layout(size, 96, ChartPalette::night, true);
+    batch = render();
+    expect(position(batch, "peru:112").y < size.y - 96, "Piano obstructed the center cursor toolbar");
+    tap(position(batch, "Reset"));
+    expect(!piano.quilt()->single && piano.quilt()->reference.empty(), "Reset did not restore automatic mode");
+    piano.layout(size, 0, ChartPalette::day, false);
+    expect(render().upsert.empty(), "A suppressed piano remained on screen");
+}
+
+void gestures() {
+    const Point size{320, 240};
+    ChartPiano piano;
+    std::vector<ChartStackEntry> many;
+    for (int i = 0; i < 12; ++i) many.push_back({"cell" + std::to_string(i), unsigned(1000 + i), 5, {-1,-1,1,1}});
+    piano.setStack(many, {});
+    piano.layout(size, 0, ChartPalette::day, true);
+    const auto p = position(*piano.draw(), "cell0");
+    const auto send = [&](Uint32 type, Point pos, int id = 1) {
+        return piano.handle(finger(type, pos, size, 5, id));
+    };
+    send(SDL_FINGERDOWN, p);
+    send(SDL_FINGERUP, p);
+    expect(piano.quilt()->reference.empty(), "Unpresented control was active");
+    piano.presented({});
+    send(SDL_FINGERDOWN, p);
+    send(SDL_FINGERMOTION, {p.x - 65, p.y});
+    send(SDL_FINGERUP, {p.x - 65, p.y});
+    auto batch = piano.draw();
+    expect(label(*batch, "cell1") && !label(*batch, "cell0") && piano.quilt()->reference.empty(),
+           "Swipe activated a key instead of advancing the page");
+    piano.presented({});
+    send(SDL_FINGERDOWN, p);
+    send(SDL_FINGERDOWN, p, 2);
+    send(SDL_FINGERUP, p);
+    send(SDL_FINGERUP, p, 2);
+    expect(piano.quilt()->reference.empty(), "Multitouch activated a chart");
+    send(SDL_FINGERDOWN, p);
+    many.erase(many.begin());
+    piano.setStack(many, {});
+    batch = piano.draw();
+    piano.presented({});
+    send(SDL_FINGERUP, p);
+    expect(piano.quilt()->reference.empty(), "A streamed replacement stole a tap");
+    send(SDL_FINGERDOWN, p);
+    send(SDL_FINGERMOTION, {p.x, p.y - 60});
+    send(SDL_FINGERUP, p);
+    expect(piano.quilt()->reference.empty(), "A drag out and back activated a key");
+    piano.layout({160,160}, 0, ChartPalette::day, true);
+    batch = piano.draw();
+    for (const auto& item : batch->upsert) {
+        if (auto* path = std::get_if<OverlayScreenPath>(&item.geometry)) {
+            for (const auto point : path->points) {
+                expect(point.x >= 0 && point.x <= 160 && point.y >= 0 && point.y <= 160,
+                       "Control escaped the minimum-size display");
+            }
+        }
+    }
+}
+
+} // namespace
+
+int main() {
+    try {
+        controls();
+        gestures();
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

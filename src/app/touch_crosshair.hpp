@@ -72,6 +72,7 @@ class TouchCrosshair {
 public:
     explicit TouchCrosshair(bool enabled) : enabled_(enabled), pending_(enabled) {}
     [[nodiscard]] bool enabled() const { return enabled_; }
+    [[nodiscard]] bool detailsOpen() const { return enabled_ && detailsOpen_; }
     [[nodiscard]] bool controlsReady() const { return enabled_ && controlsReady_; }
     [[nodiscard]] bool waiting() const { return enabled_ && (pending_ || !controlsReady_); }
     void setViewport(Point size);

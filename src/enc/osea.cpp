@@ -3,11 +3,13 @@
 */
 #include "enc/osea.hpp"
 #include "charts/chart_viewport.hpp"
+#include "serde/binary.hpp"
 
 #include <osea/reader.hpp>
 #include <geos_c.h>
 #include <ogr_geometry.h>
 
+#include <unordered_map>
 
 namespace chart {
 namespace {
@@ -25,41 +27,55 @@ void encode(ChartFeature& record, const OGRGeometry& geometry) {
     }
 }
 
-// A ring following an exterior belongs to that shell, even when the
-// next exterior is an island inside one of its holes.
-bool encodePaths(ChartFeature& record, const std::vector<Path>& paths, const FeatureBounds* window = nullptr) {
-    OGRGeometryCollection parts;
-    OGRPolygon* polygon = nullptr;
+// The OSEA reader has validated path kinds, ring closure and a four-million
+// point limit per frame. Write 2D little-endian ISO WKB straight from those
+// paths instead of holding a second tree of double coordinates in GDAL.
+bool encodePaths(ChartFeature& record, const std::vector<Path>& paths, const FeatureBounds* window) {
+    std::uint32_t parts = 0;
+    std::size_t size = 0;
     for (const auto& path : paths) {
-        const auto add = [&](OGRLineString& curve) {
-            for (const auto& p : path.points) curve.addPoint(p.lonE7 / 1e7, p.latE7 / 1e7);
-        };
-        if (path.kind == Path::point) {
-            const auto p = path.points.front();
-            parts.addGeometryDirectly(new OGRPoint(p.lonE7 / 1e7, p.latE7 / 1e7));
-            polygon = nullptr;
-        } else if (path.kind == Path::line) {
-            auto line = std::make_unique<OGRLineString>();
-            add(*line);
-            parts.addGeometryDirectly(line.release());
-            polygon = nullptr;
-        } else {
-            if (path.kind == Path::exterior) {
-                polygon = new OGRPolygon();
-                parts.addGeometryDirectly(polygon);
-            }
-            if (!polygon) throw std::runtime_error("OpenSeaMap interior ring without an exterior");
-            auto ring = std::make_unique<OGRLinearRing>();
-            add(*ring);
-            polygon->addRingDirectly(ring.release());
+        if (path.kind != Path::hole) {
+            ++parts;
+            size += 5; // byte order and geometry type
+        }
+        if (path.kind == Path::exterior) size += 4; // number of rings
+        if (path.kind != Path::point) size += 4; // number of positions
+        size += path.points.size() * 2 * sizeof(double);
+    }
+    if (!parts) throw std::runtime_error("Empty OpenSeaMap geometry");
+    auto& wkb = record.geometry;
+    wkb.clear();
+    wkb.reserve(size + (parts > 1 ? 9 : 0));
+    const auto header = [&](OGRwkbGeometryType type) {
+        wkb.push_back(wkbNDR);
+        serde::append(wkb, static_cast<std::uint32_t>(type));
+    };
+    if (parts > 1) {
+        header(wkbGeometryCollection);
+        serde::append(wkb, parts);
+    }
+    Bounds box;
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        const auto& path = paths[i];
+        if (path.kind == Path::point) header(wkbPoint);
+        else if (path.kind == Path::line) header(wkbLineString);
+        else if (path.kind == Path::exterior) {
+            header(wkbPolygon);
+            // Interior rings belong to the immediately preceding shell.
+            auto end = i + 1;
+            while (end < paths.size() && paths[end].kind == Path::hole) ++end;
+            serde::append(wkb, static_cast<std::uint32_t>(end - i));
+        }
+        if (path.kind != Path::point) serde::append(wkb, static_cast<std::uint32_t>(path.points.size()));
+        for (const auto& p : path.points) {
+            const Point point{p.lonE7 / 1e7, p.latE7 / 1e7};
+            box.include(point);
+            serde::append(wkb, point.x);
+            serde::append(wkb, point.y);
         }
     }
-    if (parts.IsEmpty()) throw std::runtime_error("Empty OpenSeaMap geometry");
-    const auto& geometry = parts.getNumGeometries() == 1 ? *parts.getGeometryRef(0) : parts;
-    if (!window) {
-        encode(record, geometry);
-        return true;
-    }
+    record.bounds = FeatureBounds{box.west, box.south, box.east, box.north};
+    if (!window) return true;
     // A single land or water surface can span the whole tile, with hundreds
     // of thousands of vertices. Clip the fill and the supplied real edges
     // independently so the page boundary never becomes a coastline.
@@ -68,7 +84,7 @@ bool encodePaths(ChartFeature& record, const std::vector<Path>& paths, const Fea
     if (!ctx) throw std::runtime_error("Cannot initialize OpenSeaMap clipping");
     const auto release = [ctx](GEOSGeometry* shape) { GEOSGeom_destroy_r(ctx, shape); };
     using Shape = std::unique_ptr<GEOSGeometry, decltype(release)>;
-    const Shape input(geometry.exportToGEOS(ctx), release);
+    const Shape input(GEOSGeomFromWKB_buf_r(ctx, wkb.data(), wkb.size()), release);
     if (!input) throw std::runtime_error("Cannot convert OpenSeaMap surface");
     const Shape clipped(GEOSClipByRect_r(ctx, input.get(), window->minX, window->minY, window->maxX, window->maxY), release);
     if (!clipped) throw std::runtime_error("Cannot clip OpenSeaMap surface");
@@ -101,7 +117,14 @@ void attribute(std::vector<FeatureAttribute>& fields, const std::string& name, c
     else fields.emplace_back(name, std::monostate{});
 }
 
-void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const ChartRecordConsumer& consume,
+struct ClassNames {
+    FeatureName source, type;
+    explicit ClassNames(const std::string& name)
+        : source(name.starts_with("osea:") ? name : "osea:" + name), type(name) {}
+};
+using Classes = std::unordered_map<osea::vocabulary::Class, ClassNames>;
+
+void emitFeature(osea::Feature& f, Classes& classes, const osea::Bounds& bounds, const ChartRecordConsumer& consume,
                  const std::optional<OseaWindow>& window) {
     using Class = osea::vocabulary::Class;
     using Association = osea::vocabulary::Association;
@@ -109,16 +132,28 @@ void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const Chart
     using Source = osea::vocabulary::Source;
     using osea::vocabulary::spelling;
     ChartFeature record;
-    record.sourceType = f.type.starts_with("osea:") ? f.type : "osea:" + f.type;
-    record.type = f.type;
-    record.sourceId = f.id;
+    // Only known wire classes share an entry. Literal extension names must
+    // stay distinct, even when many different names occur in a single tile.
+    if (f.classCode == Class::Literal) {
+        record.sourceType = f.type.starts_with("osea:") ? f.type : "osea:" + f.type;
+        record.type = f.type;
+    } else {
+        const auto& names = classes.try_emplace(f.classCode, f.type).first->second;
+        record.sourceType = names.source;
+        record.type = names.type;
+    }
+    record.sourceId = std::move(f.id);
+    record.attributes.reserve(f.attributes.size() + f.ownsSymbol);
+    record.sourceAttributes.reserve(f.source.size() + !f.provenance.empty() +
+                                    !f.visibilityReason.empty() + f.anchor.has_value());
+    record.links.reserve(f.associations.size());
     record.scaleMinimum = f.attributes.value(spelling(Attribute::KScaleMinimum), 0u);
     for (const auto& [key, value] : f.attributes.items()) attribute(record.attributes, key, value);
     for (const auto& [key, value] : f.source.items()) {
         record.sourceAttributes.emplace_back(key, value.get<std::string>());
     }
     if (!f.provenance.empty()) record.sourceAttributes.emplace_back("osea:provenance", f.provenance.dump());
-    if (!f.visibilityReason.empty()) record.sourceAttributes.emplace_back("osea:visibility", f.visibilityReason);
+    if (!f.visibilityReason.empty()) record.sourceAttributes.emplace_back("osea:visibility", std::move(f.visibilityReason));
     for (const auto& link : f.associations) {
         const bool info = link.code == Association::KAdditionalInformation;
         const bool structure = link.code == Association::KStructureEquipment && f.type.starts_with("Light");
@@ -242,7 +277,8 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
         query.bounds = {b.minX, b.minY, b.maxX, b.maxY};
         query.scale = window->scale;
     }
-    osea::read(tile, query, [&](osea::Feature&& row) { emitFeature(row, b, consume, window); }, {}, stop);
+    Classes classes;
+    osea::read(tile, query, [&](osea::Feature&& row) { emitFeature(row, classes, b, consume, window); }, {}, stop);
     return metadata;
 }
 

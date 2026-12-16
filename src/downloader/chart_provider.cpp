@@ -86,10 +86,12 @@ std::map<std::string, fs::path, std::less<>> cachedPackages(const fs::path& dire
     return result;
 }
 
-std::shared_ptr<const ProviderCatalogue> readCatalogue(const ProviderDescriptor& provider, const fs::path& path,
-                                                       std::stop_token stop) {
+std::shared_ptr<ProviderCatalogue> readCatalogue(const ProviderDescriptor& provider, const fs::path& path,
+                                                 std::stop_token stop) {
     auto result = std::make_shared<ProviderCatalogue>();
-    for (auto& cell : provider.readCatalogue(path, stop)) {
+    auto cells = provider.readCatalogue(path, stop);
+    result->reserve(cells.size());
+    for (auto& cell : cells) {
         if (stop.stop_requested()) throw std::runtime_error("Chart catalogue read canceled");
         if (cell.provider != provider.provider || !safeIdentifier(cell.cell) || !safeIdentifier(cell.archiveId())) {
             throw std::runtime_error("Invalid cell or package identity in " + std::string(provider.title));
@@ -265,13 +267,13 @@ fs::path providerCataloguePath(const fs::path& cache, ChartProvider provider) {
     return cache / "providers" / product.id / product.catalogueFile;
 }
 
-static std::shared_ptr<const ProviderCatalogue> openRemoteProviderCatalogue(ChartProvider provider, const fs::path& cache,
+static std::shared_ptr<ProviderCatalogue> openRemoteProviderCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources,
         bool indexCatalogue) {
     const auto& descriptor = chartProvider(provider);
     if (!descriptor.readCatalogue) throw std::invalid_argument("Provider has no shared catalogue adapter");
     const auto path = providerCataloguePath(cache, provider);
-    if (offline && !fs::is_regular_file(path)) return std::make_shared<const ProviderCatalogue>();
+    if (offline && !fs::is_regular_file(path)) return std::make_shared<ProviderCatalogue>();
     fs::create_directories(path.parent_path());
     const CacheLock lock(path.string() + ".lock", stop);
     std::optional<ResourceReservation> memory;
@@ -370,7 +372,7 @@ static void addBrazilRasterSources(ProviderCatalogue& catalogue, const fs::path&
     }
 }
 
-std::shared_ptr<const ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider provider, const fs::path& cache,
+std::shared_ptr<ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     if (provider == ChartProvider::brasil) {
         auto catalogue = std::make_shared<ProviderCatalogue>();
@@ -380,7 +382,7 @@ std::shared_ptr<const ProviderCatalogue> openProviderDownloadCatalogue(ChartProv
     return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, false);
 }
 
-std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider provider, const fs::path& cache,
+std::shared_ptr<ProviderCatalogue> openProviderCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     if (provider == ChartProvider::brasil) {
         checkCacheDiscoveryStop(stop);
@@ -416,7 +418,8 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
     try {
         const auto remote = openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, true);
         if (!installed || installed->empty()) return remote;
-        for (const auto& [id, cell] : *remote) installed->insert_or_assign(id, cell);
+        remote->merge(*installed);
+        return remote;
     } catch (const std::exception&) {
         if (stop.stop_requested()) throw;
         if (!installed) installed = openInstalledProviderCatalogue(provider, cache, stop);
