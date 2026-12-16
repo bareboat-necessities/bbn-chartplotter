@@ -1270,8 +1270,9 @@ struct BackgroundLoader::Session {
         for (int round = 0;; ++round) {
             residency.supersededPages.clear();
             CellCancellation cancelled(needed, sources.providerCatalogue);
-            if (selection && !needed.empty()) {
-                const auto monitor = watchBatch(cancelled, needed);
+            const auto attempt = [&](const std::vector<std::string>& batch) {
+                if (!selection || batch.empty()) return;
+                const auto monitor = watchBatch(cancelled, batch);
                 // A slow or unavailable preview must never delay a complete
                 // detailed view or turn it into a failed request.
                 const auto previewObsolete = [&] {
@@ -1287,7 +1288,8 @@ struct BackgroundLoader::Session {
                 } catch (const std::exception& failure) {
                     if (!previewObsolete()) error = failure.what();
                 }
-            }
+            };
+            attempt(needed);
             if (token.stop_requested()) break;
             if (sources.resources && !retriedResources && !residency.resourceLimited.empty()) {
                 const auto before = sources.resources->snapshot().releaseSequence;
@@ -1295,19 +1297,27 @@ struct BackgroundLoader::Session {
                 // The failed reservation can also have been transient. Other
                 // workers have now released their decoder workspaces even if
                 // this was an empty cache with nothing available to evict.
-                const auto retry = [&](const auto& cell) {
-                    return !residency.view().current(cell, view.viewport) && !cancelled.cancelled(cell) &&
-                        (evicted || (isCommunityChart(cell) && residency.resourceLimited.contains(cell)));
-                };
-                if (std::ranges::any_of(needed, retry)) {
-                    if (evicted) static_cast<void>(sources.resources->waitForRelease(before, token, networkSettle));
-                    std::erase_if(needed, std::not_fn(retry));
-                    if (!needed.empty() && !token.stop_requested()) {
-                        retriedResources = true;
-                        error.clear();
-                        loader_detail::assign(sources, needed, providers.localById);
-                        continue;
+                // Keep the original batch, cancellation state and unrelated
+                // failures for the normal reporting and reselection below.
+                std::vector<std::string> retryCells;
+                bool otherFailure = false;
+                for (const auto& cell : needed) {
+                    if (residency.view().current(cell, view.viewport) || cancelled.cancelled(cell) ||
+                        residency.supersededPages.contains(cell)) continue;
+                    if (residency.resourceLimited.contains(cell) && (evicted || isCommunityChart(cell))) {
+                        retryCells.push_back(cell);
+                    } else if (!selection || cell != selection->preview) {
+                        otherFailure = true;
                     }
+                }
+                if (!retryCells.empty()) {
+                    if (evicted) static_cast<void>(sources.resources->waitForRelease(before, token, networkSettle));
+                    if (token.stop_requested()) break;
+                    retriedResources = true;
+                    if (!otherFailure) error.clear();
+                    loader_detail::assign(sources, retryCells, providers.localById);
+                    attempt(retryCells);
+                    if (token.stop_requested()) break;
                 }
             }
             // Defer repeat failures while the user is moving around the same area.
