@@ -174,6 +174,18 @@ void testPrediction(const fs::path& cache, const ProviderCell& sample) {
     activation.update();
     require(activation.plan().charts == std::vector<ActiveChart>{{&coarse, ChartRole::fallback}} &&
             activation.plan().pending == std::vector{detail}, "An overview cannot complete the detailed view");
+    activation.markFailed(detail, 1);
+    activation.update();
+    require(!activation.plan().complete() && activation.plan().missing == std::vector{detail} &&
+            activation.plan().charts == std::vector<ActiveChart>{{&coarse, ChartRole::fallback}},
+            "Losing the last detail transfer must retain the available preview");
+    activation.setDesired(desiredCharts(2, view, request));
+    activation.markResourceLimited(detail, 2);
+    activation.finishViewport(2);
+    activation.update();
+    require(!activation.plan().complete() && activation.plan().resourceLimited == std::vector{detail} &&
+            activation.plan().charts == std::vector<ActiveChart>{{&coarse, ChartRole::fallback}},
+            "A memory-limited detail request must keep the preview without duplicating it");
     activation.addResident(fine);
     activation.update();
     require(activation.plan().complete() && activation.plan().charts.size() == 1 &&

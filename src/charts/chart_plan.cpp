@@ -558,7 +558,8 @@ bool ChartActivation::update(ChartProviderSelection providers) {
         }
         // A cold start may have no previous surface. Never let a preview
         // satisfy a detail request or obscure a chart from the selected band.
-        if (!desired.preview.empty() && !next.pending.empty() && providers.includesCell(desired.preview)) {
+        const bool incomplete = !next.pending.empty() || !next.missing.empty() || !next.resourceLimited.empty();
+        if (incomplete && !desired.preview.empty() && providers.includesCell(desired.preview)) {
             for (const auto* chart : residents_) {
                 if (chart->id() == desired.preview && chart->portrayalRevision == portrayalRevision_ &&
                     (!desired.meshViewport || chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport))) {
@@ -570,7 +571,7 @@ bool ChartActivation::update(ChartProviderSelection providers) {
         }
         // Keep what was shown beneath the new charts until they cover the view,
         // or while some coverage cannot be shown at all.
-        if (rasterPending || !next.pending.empty() || !next.missing.empty() || !next.resourceLimited.empty()) {
+        if (rasterPending || incomplete) {
             const Bounds view = desired.view ? mercatorArea(*desired.view) : Bounds{};
             for (const auto* chart : previous_) {
                 // Only resident charts are alive: check that before reading one.

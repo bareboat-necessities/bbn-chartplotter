@@ -206,9 +206,7 @@ auto snapshotSheetMembers(std::string_view chartNumber) {
 }
 
 fs::path blockPath(const fs::path& cache, const SnapshotBlock& block) {
-    const auto archive = brazilRasterSnapshotPath(cache);
-    return archive.parent_path() / (archive.filename().string() + ".blocks") /
-           (std::to_string(block.compressedOffset) + ".xz-block");
+    return brazilRasterBlockDirectory(cache) / (std::to_string(block.compressedOffset) + ".xz-block");
 }
 
 bool blockPresent(const fs::path& path, const SnapshotBlock& block) {
@@ -596,6 +594,10 @@ fs::path brazilRasterSnapshotPath(const fs::path& cacheDirectory) {
     return cacheDirectory / "providers" / "brasil" / "snapshots" / "br_rnc-20251113.tar.xz";
 }
 
+fs::path brazilRasterBlockDirectory(const fs::path& cacheDirectory) {
+    return brazilRasterSnapshotPath(cacheDirectory).string() + ".blocks";
+}
+
 bool hasCachedBrazilRasterSnapshot(const fs::path& cacheDirectory) {
     return snapshotIdentity(brazilRasterSnapshotPath(cacheDirectory)).has_value();
 }
@@ -617,15 +619,27 @@ std::uint64_t brazilRasterSnapshotSheetBytes(std::string_view chartNumber) {
     return total;
 }
 
-bool hasCachedBrazilRasterSheet(const fs::path& cache, std::string_view chartNumber) {
+BrazilRasterAvailability::BrazilRasterAvailability(const fs::path& cache)
+    : full_(hasCachedBrazilRasterSnapshot(cache)) {
+    static_assert(std::size(snapshotBlocks) <= 32);
+    std::error_code error;
+    if (full_ || !fs::is_directory(brazilRasterBlockDirectory(cache), error)) return;
+    for (std::size_t i = 0; i < std::size(snapshotBlocks); ++i) {
+        const auto& block = snapshotBlocks[i];
+        if (blockPresent(blockPath(cache, block), block)) blocks_ |= 1U << i;
+    }
+}
+
+bool BrazilRasterAvailability::contains(std::string_view chartNumber) const {
     const auto members = snapshotSheetMembers(chartNumber);
-    if (members.empty()) return false;
-    if (hasCachedBrazilRasterSnapshot(cache)) return true;
-    for (const auto& block : snapshotBlocks) {
-        const bool required = std::ranges::any_of(members, [&](const auto& member) {
+    if (members.empty() || !any()) return false;
+    if (full_) return true;
+    for (std::size_t i = 0; i < std::size(snapshotBlocks); ++i) {
+        if (blocks_ & (1U << i)) continue;
+        const auto& block = snapshotBlocks[i];
+        if (std::ranges::any_of(members, [&](const auto& member) {
             return member.offset < block.offset + block.size && member.offset + member.size > block.offset;
-        });
-        if (required && !blockPresent(blockPath(cache, block), block)) return false;
+        })) return false;
     }
     return true;
 }

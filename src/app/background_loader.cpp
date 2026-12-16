@@ -1249,7 +1249,11 @@ struct BackgroundLoader::Session {
             // A new view, or enough attempts: what remains uncovered is reported.
             if (pending || round == maxReselections) break;
             try {
-                selection = providers.select(view.viewport, false, token, motion, unavailable());
+                auto replacement = providers.select(view.viewport, false, token, motion, unavailable());
+                // Reselection may overtake the UI's first frame of the
+                // preview. Keep the fallback eligible for this same camera.
+                if (selection) replacement.preview = std::move(selection->preview);
+                selection = std::move(replacement);
             } catch (const std::exception& failure) {
                 if (!token.stop_requested()) error = failure.what();
                 break;
@@ -1360,13 +1364,16 @@ struct BackgroundLoader::Session {
                     // Offscreen predictions are warmed on disk in bounded
                     // batches so they cannot evict pages the skipper revisits.
                     std::size_t rasterCount{};
+                    std::optional<BrazilRasterAvailability> brazil;
                     std::erase_if(nearby, [&](const auto& cell) {
                         if (providers.localById.contains(cell) || residency.cache.contains(cell) ||
                             warmed.contains(cell)) return true;
                         if (!isRasterCell(sources, cell)) return false;
                         if (rasterCount >= 2) return true;
-                        if (loader_detail::snapshotOnly(sources, cell) &&
-                            !hasCachedBrazilRasterSheet(sources.cacheDirectory, sources.providerCatalogue->at(cell).cell)) return true;
+                        if (loader_detail::snapshotOnly(sources, cell)) {
+                            if (!brazil) brazil.emplace(sources.cacheDirectory);
+                            if (!brazil->contains(sources.providerCatalogue->at(cell).cell)) return true;
+                        }
                         ++rasterCount;
                         return false;
                     });

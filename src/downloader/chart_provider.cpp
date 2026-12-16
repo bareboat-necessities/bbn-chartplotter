@@ -241,6 +241,7 @@ ChartInventoryCell ProviderCell::inventoryCell(const fs::path& cache) const {
     ChartInventoryCell result;
     result.provider = provider;
     result.source = sourcePath(cache);
+    result.cachedParts = packageSource == PackageSource::brazilBlocks;
     result.cell = cell;
     result.edition = edition;
     result.update = update;
@@ -359,7 +360,12 @@ static void addBrazilRasterSources(ProviderCatalogue& catalogue, const fs::path&
     for (const auto& [number, path] : cachedPackages(cache / "providers/brasil/packages", ".zip", stop)) {
         addCachedBrazilRasterPackage(catalogue, number);
     }
-    if (includeSnapshot) addBrazilRasterSnapshotCoverage(catalogue);
+    if (includeSnapshot) {
+        addBrazilRasterSnapshotCoverage(catalogue);
+    } else {
+        const BrazilRasterAvailability local(cache);
+        if (local.any()) addBrazilRasterSnapshotCoverage(catalogue, &local);
+    }
 }
 
 std::shared_ptr<const ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider provider, const fs::path& cache,
@@ -377,7 +383,7 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
     if (provider == ChartProvider::brasil) {
         checkCacheDiscoveryStop(stop);
         auto installed = openInstalledBrazilRasterCatalogue(cache, stop);
-        addBrazilRasterSources(*installed, cache, !offline || hasCachedBrazilRasterSnapshot(cache), stop);
+        addBrazilRasterSources(*installed, cache, !offline, stop);
         return installed;
     }
     const bool peru = provider == ChartProvider::peru;

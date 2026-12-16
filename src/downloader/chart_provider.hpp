@@ -18,7 +18,7 @@ namespace chart {
 
 enum class ProductProfile { marineS57, inlandEnc24, rasterBsb, osea };
 enum class DeliveryProtection { none, s63 };
-enum class PackageSource { provider, brazilSnapshot, cachedArchive };
+enum class PackageSource { provider, brazilSnapshot, brazilBlocks, cachedArchive };
 
 struct OseaSlice;
 
@@ -43,7 +43,9 @@ struct ProviderCell {
     [[nodiscard]] bool installedOnly() const {
         return packageSource == PackageSource::provider && downloadUrl().empty();
     }
-    [[nodiscard]] bool snapshotOnly() const { return packageSource == PackageSource::brazilSnapshot; }
+    [[nodiscard]] bool snapshotOnly() const {
+        return packageSource == PackageSource::brazilSnapshot || packageSource == PackageSource::brazilBlocks;
+    }
     [[nodiscard]] std::filesystem::path sourcePath(const std::filesystem::path& cache) const;
     [[nodiscard]] ChartInventoryCell inventoryCell(const std::filesystem::path& cache) const;
 };

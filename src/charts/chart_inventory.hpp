@@ -54,6 +54,8 @@ struct ChartInventoryCell {
     std::optional<std::size_t> archiveIndex;
     // Transient viewport hint for symbols whose anchor is in another tile.
     bool symbolReachOnly{};
+    // A split source can be readable without a monolithic package file.
+    bool cachedParts{};
 
     [[nodiscard]] std::string id() const;
 };

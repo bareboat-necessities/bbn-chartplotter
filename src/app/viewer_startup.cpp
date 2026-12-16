@@ -130,7 +130,7 @@ StartupPlan resolveStartup(const Options& options) {
         options.sources.cacheDirectory / "noaa" / "catalog-v1.txt", catalogError)) ||
         std::ranges::any_of(options.sources.providers, [&](const auto provider) {
             if (provider == chart::ChartProvider::brasil) {
-                return chart::hasCachedBrazilRasterSnapshot(startupSources.cacheDirectory) ||
+                return chart::BrazilRasterAvailability(startupSources.cacheDirectory).any() ||
                     std::filesystem::is_directory(startupSources.cacheDirectory / "providers/brasil/packages", catalogError);
             }
             return std::filesystem::is_regular_file(chart::providerCataloguePath(options.sources.cacheDirectory, provider),

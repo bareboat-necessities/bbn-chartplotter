@@ -47,8 +47,9 @@ without claiming the local shoreline.
 
 On an empty screen with parallel downloads enabled, the viewer can fetch a
 small Overview or General pack (up to 1 MiB) covering the center while the
-detailed packs arrive. This preview disappears when the requested tiles
-are ready and never counts toward complete coverage.
+detailed packs arrive. The preview stays visible if detail fails to load or
+exceeds the memory budget. It disappears once the requested tiles are ready
+and never counts toward complete coverage.
 
 After visible work finishes, the viewer can prepare up to four nearby tiles
 within the prefetch radius. A pan favors the next grid step in the direction

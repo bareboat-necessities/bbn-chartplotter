@@ -93,7 +93,8 @@ The Brazil provider uses installed charts first. For missing sheets it
 uses the [OpenCPN Brasil RNC snapshot](https://github.com/chartcatalogs/br_rnc_archive/releases/tag/2025-11-13).
 The viewer requests only the compressed blocks needed by the visible sheets
 and checks each block and extracted file against its pinned SHA-256. Nearby
-sheets reuse blocks. For example, three Santos sheets share two blocks
+sheets reuse blocks. Even if installation is interrupted, the offline viewer
+can recover any sheet whose blocks are all on disk. For example, three Santos sheets share two blocks
 totaling about 21 MiB. If the server declines byte ranges, the viewer
 downloads and verifies the complete 236 MiB archive. A
 `--download-radius` request that includes Brazil still caches the complete

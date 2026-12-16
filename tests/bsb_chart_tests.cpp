@@ -1023,20 +1023,22 @@ void testBrazilSnapshotBlocks() {
     const Scratch scratch;
     const auto& cache = scratch.path;
     const auto archive = brazilRasterSnapshotPath(cache);
-    const fs::path directory = archive.string() + ".blocks";
+    const auto directory = brazilRasterBlockDirectory(cache);
     fs::create_directories(directory);
     // Santos 1711 crosses a block boundary. Both adjoining sheets are
     // entirely inside the second block. Presence is only a scheduling hint.
     const auto second = directory / "57226820.xz-block";
     std::ofstream(second).put('x');
     fs::resize_file(second, 10'416'724);
-    require(!hasCachedBrazilRasterSheet(cache, "1711") && hasCachedBrazilRasterSheet(cache, "1712") &&
-            hasCachedBrazilRasterSheet(cache, "1713") && !hasCachedBrazilRasterSnapshot(cache),
+    const auto partial = openProviderCatalogue(ChartProvider::brasil, cache, {}, true, {});
+    require(!partial->contains("brasil:1711") && partial->contains("brasil:1712") &&
+            partial->contains("brasil:1713") && !hasCachedBrazilRasterSnapshot(cache),
             "Brazil block availability must follow the exact sheet members");
     const auto first = directory / "45989368.xz-block";
     std::ofstream(first).put('x');
     fs::resize_file(first, 11'237'452);
-    require(hasCachedBrazilRasterSheet(cache, "1711") && !hasCachedBrazilRasterSheet(cache, "unknown"),
+    const auto complete = openProviderCatalogue(ChartProvider::brasil, cache, {}, true, {});
+    require(complete->at("brasil:1711").inventoryCell(cache).cachedParts && !complete->contains("brasil:unknown"),
             "Brazil block discovery did not require every part of a real sheet");
     try {
         (void)extractBrazilRasterSnapshotSheet(cache, cache / "sheet", "1711", nullptr, {}, true);

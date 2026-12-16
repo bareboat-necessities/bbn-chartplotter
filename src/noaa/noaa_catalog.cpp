@@ -659,7 +659,7 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
             : active && (cell.edition.empty() || (active->cell.edition == cell.edition && active->cell.update == cell.update));
         const auto* prepared = active && active->quality == CoverageQuality::cellPolygon &&
             !cell.symbolReachOnly && (sameVersion || (offline && hasManifest)) ? active : nullptr;
-        add(id, localBand(prepared ? prepared->cell : cell), localCell || !offline || hasManifest ||
+        add(id, localBand(prepared ? prepared->cell : cell), localCell || !offline || hasManifest || cell.cachedParts ||
             fs::is_regular_file(cell.source), prepared ? prepared->cell.coverage : cell.coverage,
             prepared ? prepared->polygons : noPolygons, cell.symbolReachOnly,
             prepared ? prepared->cell.compilationScale : cell.compilationScale);
