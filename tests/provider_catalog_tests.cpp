@@ -160,9 +160,9 @@ void testBrazil(const fs::path& cache) {
            "Manual refresh must not fetch a publisher catalogue or download the bundle during discovery");
     expect(download->size() == catalogue->size() && std::ranges::all_of(*download, [&](const auto& row) {
                const auto& cell = row.second;
-               return cell.snapshotOnly && !cell.installedOnly() && cell.downloadUrl().empty() &&
+               return cell.snapshotOnly() && !cell.installedOnly() && cell.downloadUrl().empty() &&
                    cell.sourcePath(cache) == bundle && brazilRasterSnapshotSheetBytes(cell.cell) != 0 &&
-                   catalogue->at(row.first).snapshotOnly;
+                   catalogue->at(row.first).snapshotOnly();
            }), "Both discovery paths must use only sheets in the indexed OpenCPN archive");
     CellCancellation transfer({"brasil:1711", "brasil:1712"}, catalogue);
     transfer.setPackageTransferring("brasil:1711", true);
@@ -215,9 +215,25 @@ void testBrazil(const fs::path& cache) {
     const auto archive = providerPackagePath(cache, rio);
     fs::create_directories(archive.parent_path());
     write(archive, "retained individual package");
+    write(archive.parent_path() / "1011.zip", "cached sheet outside pinned archive");
     const auto offline = openProviderCatalogue(provider, cache, {}, true, {});
-    expect(offline->size() == 1 && offline->at(rio.id()).sourcePath(cache) == archive,
+    const auto online = openProviderCatalogue(provider, cache, refresh, false, {});
+    const auto radius = openProviderDownloadCatalogue(provider, cache, refresh, false, {});
+    expect(offline->size() == 2 && offline->at(rio.id()).sourcePath(cache) == archive,
            "Discover cached individual archives without a remote catalogue");
+    for (const auto& index : {offline, online, radius}) {
+        const auto& retained = index->at("brasil:1011");
+        expect(!index->contains("brasil:202") && retained.packageSource == PackageSource::cachedArchive &&
+                   retained.downloadUrl().empty() && retained.compilationScale == 25'000 &&
+                   retained.coverage.size() == 1 && retained.sourcePath(cache) == archive.parent_path() / "1011.zip",
+               "Keep coverage for cached sheets outside the snapshot without offering missing publisher archives");
+    }
+    const ChartViewport view{{-36.95, -10.88, -36.88, -10.83}, 5};
+    std::vector<ChartInventoryCell> cells;
+    appendViewportCells(cells, *offline, cache, view);
+    const auto selected = chartCellsForViewportAndNearby(view, cells, cache, false, false, true, {}, 0);
+    expect(selected.visible == std::vector<std::string>{"brasil:1011"},
+           "Select a local publisher-only ZIP by geographic coverage before its first installation");
 }
 
 void testRasterScales(const fs::path& cache) {

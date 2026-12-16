@@ -18,6 +18,7 @@ namespace chart {
 
 enum class ProductProfile { marineS57, inlandEnc24, rasterBsb, osea };
 enum class DeliveryProtection { none, s63 };
+enum class PackageSource { provider, brazilSnapshot, cachedArchive };
 
 struct OseaSlice;
 
@@ -29,7 +30,7 @@ struct ProviderCell {
     std::vector<Bounds> coverage;
     std::uint32_t compilationScale{}, usage{};
     ChartProvider provider{ChartProvider::usace};
-    bool snapshotOnly{};
+    PackageSource packageSource{PackageSource::provider};
     std::shared_ptr<const OseaSlice> osea{};
 
     [[nodiscard]] std::string id() const;
@@ -39,7 +40,10 @@ struct ProviderCell {
     [[nodiscard]] const std::string& downloadUrl() const;
     [[nodiscard]] std::uint64_t downloadBytes() const;
     [[nodiscard]] std::string version() const;
-    [[nodiscard]] bool installedOnly() const { return downloadUrl().empty() && !snapshotOnly; }
+    [[nodiscard]] bool installedOnly() const {
+        return packageSource == PackageSource::provider && downloadUrl().empty();
+    }
+    [[nodiscard]] bool snapshotOnly() const { return packageSource == PackageSource::brazilSnapshot; }
     [[nodiscard]] std::filesystem::path sourcePath(const std::filesystem::path& cache) const;
     [[nodiscard]] ChartInventoryCell inventoryCell(const std::filesystem::path& cache) const;
 };

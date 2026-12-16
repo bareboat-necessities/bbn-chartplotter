@@ -374,8 +374,9 @@ private:
             DownloadResult result;
             const auto& cell = this->cell(index);
             const auto* provider = remoteProviderCell(sources_, cell);
-            if ((skip_ && skip_->cancelled(cell)) || (provider && provider->installedOnly())) {
-                // No transfer is needed for a cancelled request or an imported raster.
+            if ((skip_ && skip_->cancelled(cell)) ||
+                (provider && (provider->installedOnly() || provider->packageSource == PackageSource::cachedArchive))) {
+                // No transfer is needed for installed charts or retained local archives.
                 completed(index, std::move(result));
                 continue;
             }
@@ -392,7 +393,7 @@ private:
             const std::stop_callback transferStop(skip_ ? skip_->transferToken(cell) : std::stop_token{},
                                                  [&either] { either.request_stop(); });
             const auto cellToken = either.get_token();
-            if (provider && provider->snapshotOnly) {
+            if (provider && provider->snapshotOnly()) {
                 try {
                     if (!fs::is_regular_file(saved)) {
                         const PackageTransfer transferring(skip_, cell);
@@ -1728,7 +1729,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
                                       std::string& refreshFailure, bool useCachedArchive = false) {
     const auto saved = providerPackagePath(compiler.cacheDirectory(), cell);
     fs::create_directories(saved.parent_path());
-    if (cell.snapshotOnly && sources.offline && !warmOnly && !fs::is_regular_file(saved)) {
+    if (cell.snapshotOnly() && sources.offline && !warmOnly && !fs::is_regular_file(saved)) {
         installBrazilRasterSnapshotSheet(compiler.cacheDirectory(), cell.cell, compiler.resources(), stop, true);
     }
     const CacheLock cellLock(saved.parent_path() / (cell.id() + ".cell.lock"), stop);
@@ -1737,7 +1738,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
         throw std::runtime_error("No installed chart for " + cell.id());
     }
     std::error_code archiveError;
-    const bool localGenerationOnly = (cell.snapshotOnly || (!sources.refresh && !sources.refreshCachedCells)) &&
+    const bool localGenerationOnly = (cell.snapshotOnly() || (!sources.refresh && !sources.refreshCachedCells)) &&
         !fs::is_regular_file(saved, archiveError);
     if (!useCachedArchive && installed && !installed->generationManifest.empty() &&
         (cell.installedOnly() || (sources.offline && !cell.osea) || !refreshFailure.empty() || localGenerationOnly)) {
@@ -2140,7 +2141,7 @@ std::optional<CellCancellation::Package> CellCancellation::package(const std::st
     const auto found = catalogue_->find(cell);
     if (found == catalogue_->end()) return std::nullopt;
     // The individual sheets share a single transfer across pans and zooms.
-    if (found->second.snapshotOnly) return Package{found->second.provider, brazilRasterSnapshotUrl};
+    if (found->second.snapshotOnly()) return Package{found->second.provider, brazilRasterSnapshotUrl};
     return Package{found->second.provider, found->second.archiveId()};
 }
 

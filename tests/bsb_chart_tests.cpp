@@ -945,11 +945,36 @@ void testBrazilRasterImport() {
     sources.catalogueRefresh.manualSince = refreshNow();
     sources.providerCatalogue = openProviderCatalogue(ChartProvider::brasil, cache, sources.catalogueRefresh, false, {});
     require(sources.providerCatalogue->at("brasil:1501").installedOnly() &&
-            sources.providerCatalogue->at("brasil:1712").snapshotOnly,
+            sources.providerCatalogue->at("brasil:1712").snapshotOnly(),
         "Manual refresh lost the local edition or hid other Brazil sheets available in the snapshot");
     streamCharts(sources, [&](Chart chart) { charts.push_back(std::move(chart)); });
     require(charts.size() == 1 && charts.front().rasterPage && !charts.front().rasterPage->tiles.empty(),
         "Normal online loading could not use an installed-only raster without downloading it");
+}
+
+void testCachedBrazilArchive() {
+    using namespace chart;
+    const Scratch scratch;
+    const auto panel = scratch.path / "fixture.KAP";
+    writePanel(panel);
+    const auto cache = scratch.path / "cache";
+    const auto packages = cache / "providers/brasil/packages";
+    fs::create_directories(packages);
+    writePackage(packages / "999999.zip", {{"local.KAP", panel}});
+    ChartSources sources;
+    sources.enableNoaa = false;
+    sources.providers = {ChartProvider::brasil};
+    sources.cacheDirectory = cache;
+    sources.remoteCells = {"brasil:999999"};
+    sources.refresh = true;
+    sources.meshRequest.metadataOnly = true;
+    bool loaded = false;
+    streamCharts(sources, [&](Chart chart) { loaded = chart.id() == "brasil:999999" && chart.rasterPage; });
+    require(loaded && !fs::exists(brazilRasterSnapshotPath(cache)),
+            "Manual refresh must open an unmapped local ZIP by ID without downloading anything");
+    const auto installed = openProviderCatalogue(ChartProvider::brasil, cache, {}, true, {});
+    const auto& cell = installed->at("brasil:999999");
+    require(cell.installedOnly() && !cell.coverage.empty(), "Published KAP coverage must override the archive hint");
 }
 
 void testBrazilSnapshotInput() {
@@ -1000,6 +1025,7 @@ int main(int argc, char** argv) try {
     testRasterTileDiskCache();
     testRasterGeneration();
     testBrazilRasterImport();
+    testCachedBrazilArchive();
     testBrazilSnapshotInput();
     return 0;
 } catch (const std::exception& error) {

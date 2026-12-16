@@ -225,7 +225,7 @@ std::string ProviderCell::id() const {
 fs::path ProviderCell::sourcePath(const fs::path& cache) const {
     auto path = providerPackagePath(cache, *this);
     std::error_code ignored;
-    if (snapshotOnly && !fs::is_regular_file(path, ignored)) return brazilRasterSnapshotPath(cache);
+    if (snapshotOnly() && !fs::is_regular_file(path, ignored)) return brazilRasterSnapshotPath(cache);
     return path;
 }
 
@@ -343,12 +343,22 @@ std::shared_ptr<ProviderCatalogue> openInstalledBrazilRasterCatalogue(const fs::
     return openInstalledProviderCatalogue(ChartProvider::brasil, cache, stop);
 }
 
+static void addBrazilRasterSources(ProviderCatalogue& catalogue, const fs::path& cache, bool includeSnapshot,
+                                   std::stop_token stop) {
+    checkCacheDiscoveryStop(stop);
+    // Keep installed generations first, then individual packages already on
+    // disk. Never advertise a publisher-only chart that would need a transfer.
+    for (const auto& [number, path] : cachedPackages(cache / "providers/brasil/packages", ".zip", stop)) {
+        addCachedBrazilRasterPackage(catalogue, number);
+    }
+    if (includeSnapshot) addBrazilRasterSnapshotCoverage(catalogue);
+}
+
 std::shared_ptr<const ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     if (provider == ChartProvider::brasil) {
-        checkCacheDiscoveryStop(stop);
         auto catalogue = std::make_shared<ProviderCatalogue>();
-        addBrazilRasterSnapshotCoverage(*catalogue);
+        addBrazilRasterSources(*catalogue, cache, true, stop);
         return catalogue;
     }
     return openRemoteProviderCatalogue(provider, cache, policy, offline, stop, resources, false);
@@ -359,19 +369,7 @@ std::shared_ptr<const ProviderCatalogue> openProviderCatalogue(ChartProvider pro
     if (provider == ChartProvider::brasil) {
         checkCacheDiscoveryStop(stop);
         auto installed = openInstalledBrazilRasterCatalogue(cache, stop);
-        // Installed editions always win, even on manual refresh. The index
-        // is compiled from the very same KAPs as the pinned OpenCPN archive.
-        if (!offline || hasCachedBrazilRasterSnapshot(cache)) {
-            addBrazilRasterSnapshotCoverage(*installed);
-        } else {
-            const auto packages = cachedPackages(cache / "providers/brasil/packages", ".zip", stop);
-            if (!packages.empty()) {
-                addBrazilRasterSnapshotCoverage(*installed);
-                std::erase_if(*installed, [&](const auto& row) {
-                    return row.second.snapshotOnly && !packages.contains(row.second.cell);
-                });
-            }
-        }
+        addBrazilRasterSources(*installed, cache, !offline || hasCachedBrazilRasterSnapshot(cache), stop);
         return installed;
     }
     const bool peru = provider == ChartProvider::peru;

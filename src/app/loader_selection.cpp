@@ -80,7 +80,7 @@ bool installedOnly(const ChartSources& sources, const std::string& id) {
 bool snapshotOnly(const ChartSources& sources, const std::string& id) {
     if (!sources.providerCatalogue) return false;
     const auto found = sources.providerCatalogue->find(id);
-    return found != sources.providerCatalogue->end() && found->second.snapshotOnly;
+    return found != sources.providerCatalogue->end() && found->second.snapshotOnly();
 }
 
 bool unknownRegionalCell(const ChartSources& sources, const std::string& id) {
