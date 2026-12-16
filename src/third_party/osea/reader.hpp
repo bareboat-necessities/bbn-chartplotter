@@ -1,4 +1,6 @@
 #pragma once
+#include "identity.hpp"
+#include "vocabulary.hpp"
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -13,13 +15,17 @@ using Json = nlohmann::json;
 using Bounds = std::array<double, 4>; // west, south, east, north
 struct Point {
   int32_t lonE7, latE7;
+  bool operator==(const Point &) const = default;
 };
 struct Path {
   enum Kind { point, line, exterior, hole } kind;
   std::vector<Point> points;
+  bool operator==(const Path &) const = default;
 };
 struct Association {
   std::string type, target;
+  vocabulary::Association code{vocabulary::Association::Literal};
+  bool operator==(const Association &) const = default;
 };
 struct Feature {
   std::string id, type, visibilityReason;
@@ -28,6 +34,8 @@ struct Feature {
   std::vector<Path> geometry, realEdges;
   std::optional<Point> anchor;
   bool ownsSymbol{};
+  vocabulary::Class classCode{vocabulary::Class::Literal};
+  bool operator==(const Feature &) const = default;
 };
 struct Limits {
   // totalBytes counts the selected frames cumulatively. Only one frame
@@ -36,6 +44,7 @@ struct Limits {
            surfaceBytes = 16ull << 20, totalBytes = 192ull << 20,
            catalogBytes = 32ull << 20;
   unsigned maxBlocks = 16384, windowLog = 23;
+  uint64_t metadataBytes = 32ull << 20; // per-frame expanded strings and values
 };
 struct Tile {
   std::filesystem::path file;
@@ -43,6 +52,7 @@ struct Tile {
   std::string sha256, id;
   Bounds bounds{}, display{};
   unsigned band{};
+  std::optional<uint64_t> featureCount;
 };
 struct Query {
   Bounds bounds{-180, -90, 180, 90};

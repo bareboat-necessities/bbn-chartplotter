@@ -106,6 +106,15 @@ void startup() {
            cold.sources.area == cold.sources.areaView->area && cold.sources.noaaCells.empty(),
            "An online US viewport must start catalogue selection on the first frame");
 
+    options.sources.cacheDirectory = cache.path;
+    options.sources.offline = true;
+    options.frames = 1;
+    options.basemapEnabled = false;
+    const auto offlineView = resolve();
+    expect(offlineView.batchMode && offlineView.sources.noaaCells.empty() && offlineView.sources.areaView &&
+           offlineView.sources.area == offlineView.sources.areaView->area,
+           "A cached NOAA snapshot should select the fitted viewport instead of the default startup cell");
+
     options = Options{};
     options.sources.cacheDirectory = cache.path;
     options.sources.providers = {ChartProvider::openseamap};
