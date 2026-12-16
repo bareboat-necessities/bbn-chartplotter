@@ -198,6 +198,12 @@ std::vector<ChartInventoryCell> withRemoteInventory(const ChartSources& sources,
     std::vector<ChartInventoryCell> result;
     if (providers.contains(ChartProvider::local)) result.assign(local.begin(), local.end());
     if (!sources.providerCatalogue) return result;
+    // Only the viewer can substitute overview lines for high-resolution
+    // country views. Keep the original area selector for headless preparation.
+    if (usesInlandOverview(viewport)) {
+        providers.set(ChartProvider::elwis, false);
+        providers.set(ChartProvider::usace, false);
+    }
     if (index) index->append(result, sources.providerCatalogue, sources.cacheDirectory, viewport, providers);
     else appendViewportCells(result, *sources.providerCatalogue, sources.cacheDirectory, viewport, providers);
     return result;

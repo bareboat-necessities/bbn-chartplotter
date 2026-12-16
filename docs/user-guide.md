@@ -17,7 +17,7 @@ The viewer starts with the visible area. Broader charts can appear first while f
 
 Press **Shift+L** to switch individual providers, including **Local ENC files** when present. **Show all** followed by **Apply** also enables NOAA online tiles and can start downloads. **Nautical charts** hides the whole group without losing the individual selections. The basemap and 3D relief have separate switches. The **Layers hidden** notice indicates a filter on a layer enabled at startup.
 
-**German inland (ELWIS)** and **US inland (USACE)** start enabled. The online viewer queues overlapping waterway packages from a country or regional view, starting near the center. A country view can fetch the whole inland catalog. ELWIS groups several charts in one ZIP. The overview can cache those ZIPs while you still see OpenSeaMap. Zoom closer to see the inland charts over the community map. Use `--prefetch-nm 0` to skip read-ahead, or turn off an inland layer to exclude it.
+**German inland (ELWIS)** and **US inland (USACE)** start enabled. The online viewer queues overlapping waterway packages from a country or regional view, starting near the center. A country view can fetch the whole inland catalog. ELWIS groups several charts in one ZIP. At country scale, blue lines trace the charted waterways over the map as packages arrive, even while the camera stays still. The overview uses generalized waterway axes, tracks or banks from cached charts. It also works offline. Zoom closer for detailed inland charts. The blue lines show where charts are available and do not indicate depth or a safe route. Use `--prefetch-nm 0` to skip read-ahead, or turn off an inland layer to exclude it.
 
 ### Local charts and updates
 

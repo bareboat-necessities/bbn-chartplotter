@@ -565,7 +565,7 @@ struct ViewerState {
             dirty = true;
         }
         dirty |= cacheCoverage.update(renderer, view, logical, !options.basemapOnly && !status.layers.display.inspecting(),
-                                      status.layers.providers.charts);
+                                      status.layers.providers.charts, ui.piano().quilt());
         dirty |= cacheCoverage.updatePeruHints(renderer, view, logical,
             !options.sources.offline && !options.basemapOnly && !startup.batchMode &&
             status.layers.display.showsNautical() && !status.layers.display.inspecting() &&

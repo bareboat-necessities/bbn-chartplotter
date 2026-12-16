@@ -6,6 +6,7 @@
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/inland_overview.hpp"
 #include "charts/supporting_text.hpp"
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/coverage_spool.hpp"
@@ -139,6 +140,9 @@ void testInlandProfile(const std::filesystem::path& workspace) {
     require(route->SetGeometry(&span) == OGRERR_NONE && axis.CreateFeature(route.get()) == OGRERR_NONE,
             "Cannot create inland waterway axis");
 
+    require(chart::inlandWaterways(*fixture) == chart::CoveragePaths{{{-80, 40}, {-80, 40.01}}},
+            "The overview must follow the waterway axis and omit the bridge and marks");
+    axis.ResetReading();
     auto dataset = chart::readChartDataset(*fixture, "INLAND.000", chart::EncStandard::s57, {});
     require(chart::inlandEncProfileVersion(dataset.metadata) == "2.4" && dataset.metadata.usageBand == 7 &&
                 dataset.metadata.compilationScale == 45'000,
@@ -795,6 +799,55 @@ void cacheNoaaFixture(const std::filesystem::path& base, const std::filesystem::
             CPLCloseFileInZip(archive) == CE_None;
     }
     require(CPLCloseZip(archive) == CE_None && written, "Cannot write the NOAA ZIP fixture");
+}
+
+void testInlandOverviewRefresh() {
+    namespace fs = std::filesystem;
+    using namespace chart;
+    const ScratchDirectory scratch("inland-overview");
+    const auto directory = scratch.path / "providers/usace/packages";
+    fs::create_directories(directory);
+    const auto base = scratch.path / "U37TEST1.000";
+    auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
+    require(driver != nullptr, "GDAL S-57 driver unavailable");
+    {
+        const Dataset dataset(driver->Create(base.c_str(), 0, 0, 0, GDT_Unknown, nullptr), &GDALClose);
+        require(dataset != nullptr, "Cannot create USACE overview fixture");
+        writeS57Node(*dataset, 1, OGRPoint(-80, 40));
+        writeS57Node(*dataset, 2, OGRPoint(-79.98, 40));
+        OGRLineString edge;
+        edge.addPoint(-79.99, 40.005);
+        writeS57Edge(*dataset, 1, 1, 2, edge);
+        writeS57Feature(*dataset, "RECTRC", nullptr,
+            {{"RCID", 1}, {"PRIM", 2}, {"GRUP", 2}, {"OBJL", 109}, {"RVER", 1},
+             {"FIDN", 1}, {"FIDS", 1}, {"AGEN", 540}}, 1);
+    }
+    InlandOverview overview;
+    ChartProviderSelection providers{0};
+    providers.set(ChartProvider::usace, true);
+    ChartQuilt quilt;
+    ResourceManager resources;
+    const auto scan = [&](bool force = false) {
+        return overview.refresh(scratch.path, providers, &quilt, force, {}, &resources).paths;
+    };
+    require(scan(true) == CoveragePaths{}, "An empty cache must not draw speculative lines");
+    cacheNoaaFixture(base, directory, "U37TEST1");
+    auto busy = resources.tryReserve(ResourceKind::preparation, resources.snapshot().budget.temporaryBytes);
+    const auto blocked = overview.refresh(scratch.path, providers, &quilt, false, {}, &resources);
+    require(busy && blocked.paths == CoveragePaths{} && blocked.deferred && !blocked.more,
+            "Retry a blocked overview later without spinning or declaring it ready");
+    busy.reset();
+    const auto paths = scan();
+    require(paths && paths->size() == 1 && paths->front().size() == 3 &&
+            std::abs(paths->front()[1].latitude - 40.005) < 1e-6,
+            "A stationary camera should see the bend from a newly arrived USACE package");
+    require(!scan(), "Unchanged archives should not trigger another upload");
+    quilt.hidden.insert("usace:U37TEST1");
+    require(scan(true) == CoveragePaths{}, "Hidden charts should not contribute to the overview");
+    quilt.hidden.clear();
+    require(scan(true) == paths, "Showing a chart should restore its lines");
+    fs::remove(directory / "U37TEST1.zip");
+    require(scan() == CoveragePaths{}, "Removing a package should retire the old lines");
 }
 
 void testExplicitPreparationChecksDownloadAlias(const std::filesystem::path& base, chart::WorkerPool& workers) {
@@ -2187,6 +2240,7 @@ int main(int argc, char** argv) {
             const ScratchDirectory scratch("inland-portrayal");
             testInlandProfile(scratch.path);
         }
+        testInlandOverviewRefresh();
         testInlandLineScale();
         testAnchorBerthName(ScratchDirectory("berth-name").path);
         testCommunityPlaceName(ScratchDirectory("osea-geography").path);

@@ -230,6 +230,12 @@ std::vector<ChartProvider> chartProvidersForView(std::span<const ChartProvider> 
     return result;
 }
 
+bool usesInlandOverview(const ChartViewport& viewport) {
+    const auto& area = viewport.area;
+    const auto width = area.east - area.west + (area.east < area.west ? 360 : 0);
+    return viewport.maxUsageBand <= 1 || area.north - area.south > 5 || width > 12;
+}
+
 static void appendCandidates(std::vector<ChartInventoryCell>& cells, const auto& candidates,
                              const fs::path& cache, const ChartViewport& viewport,
                              ChartProviderSelection providers) {
@@ -532,6 +538,12 @@ std::shared_ptr<ProviderCatalogue> openProviderCatalogue(ChartProvider provider,
     return installed;
 }
 
+std::map<std::string, fs::path, std::less<>> cachedProviderPackages(
+        const fs::path& cache, ChartProvider provider, std::stop_token stop) {
+    const auto& descriptor = chartProvider(provider);
+    return cachedPackages(cache / "providers" / descriptor.id / "packages", descriptor.archiveExtension, stop);
+}
+
 CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoaa,
         std::span<const ChartProvider> providers, std::shared_ptr<const ProviderCatalogue> current,
         std::stop_token stop, const ResourceManager* resources) {
@@ -554,7 +566,7 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
         checkCacheDiscoveryStop(stop);
         if (provider == ChartProvider::noaa || provider == ChartProvider::local || isRasterProvider(provider)) continue;
         const auto& descriptor = chartProvider(provider);
-        auto packages = cachedPackages(cache / "providers" / descriptor.id / "packages", descriptor.archiveExtension, stop);
+        auto packages = cachedProviderPackages(cache, provider, stop);
         if (packages.empty()) continue;
         auto metadata = current;
         if (!metadata || std::ranges::none_of(*metadata, [&](const auto& entry) { return entry.second.provider == provider; })) {

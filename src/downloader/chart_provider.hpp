@@ -88,6 +88,12 @@ inline constexpr std::array automaticChartProviders{ChartProvider::usace, ChartP
     return id.starts_with("openseamap:");
 }
 
+// Use a generalized waterway network instead of a country full of river meshes.
+// A large display can fit an entire country even in the General band.
+[[nodiscard]] bool usesInlandOverview(const ChartViewport& viewport);
+[[nodiscard]] std::map<std::string, std::filesystem::path, std::less<>> cachedProviderPackages(
+    const std::filesystem::path& cache, ChartProvider provider, std::stop_token stop);
+
 void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderCatalogue& catalogue,
                          const std::filesystem::path& cache, const ChartViewport& viewport,
                          ChartProviderSelection providers = {});

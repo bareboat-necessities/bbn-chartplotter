@@ -76,6 +76,11 @@ struct ChartInventory {
     [[nodiscard]] Bounds projectedBounds() const;
 };
 
+// Estimated GDAL working set for one S-57 base and all its contiguous
+// updates. No value means that a whole-cell read would exceed the budget.
+std::optional<std::size_t> stockS57Cost(const std::filesystem::path& base, std::size_t budget,
+                                        std::stop_token stop);
+
 std::vector<std::filesystem::path> listLocalChartInputs(const std::filesystem::path& input,
                                                         std::stop_token stop = {});
 

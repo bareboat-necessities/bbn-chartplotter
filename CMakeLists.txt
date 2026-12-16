@@ -145,7 +145,7 @@ add_library(chart-data STATIC
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
     src/enc/catalogue.cpp src/enc/catalogue_mark_spool.cpp src/enc/enc.cpp src/enc/enc_signals.cpp
     src/enc/enc_text.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
-    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/cached_coverage.cpp
+    src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/cached_coverage.cpp src/charts/inland_overview.cpp
     src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
