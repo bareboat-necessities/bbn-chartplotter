@@ -128,6 +128,14 @@ off prefetch increased median time to requested resolution from 28 to
 panning was smaller. With prediction enabled 86/93 pans reached filtered
 detail before the next input, compared with 81/93 with it disabled.
 
+In three more paired runs with online mode enabled and the same Callao
+sheet installed, median zoom-in time to the requested resolution fell
+from 661 to 55 ms and full filtering took 155 ms. Filtered pages arrived
+before the next pan on 75/93 inputs versus 21/93. Both builds used the
+test environment's trusted certificate bundle. The replay begins after
+the initial page is ready, so these measurements exclude startup and
+initial network refresh time.
+
 The main gain was time to detail. During Callao pans the first frame
 at the new camera took a median 8.9 ms before and 9.2 ms after. During
 rapid inward zoom it took 8.9 ms before and 13.1 ms after, with p95
@@ -182,6 +190,7 @@ replay_raster_motion() {
 }
 replay_raster_motion --mode step
 replay_raster_motion --mode step --no-prefetch
+replay_raster_motion --mode step --online
 replay_raster_motion --mode burst
 replay_raster_motion --mode pan
 replay_raster_motion --town santos --mode pan --cold
@@ -192,8 +201,10 @@ uses eight steps in and eight out at 95 ms intervals. Pan moves 72 pixels
 per key press with a 55 ms interval in Callao and 65 ms in Santos.
 Each JSON line records the first presentation of the requested camera,
 the first fully covered target level, and the first complete filtered
-page. A null means the next event arrived first. Pool the first six
-step samples per trial for inward zoom. The coverage check sums tile
+page. A null means the next event arrived first. For the last event the
+latency arrays run through final presentation. The `level_hits` and
+`ready` counts keep the same pan or burst deadline on that last event.
+Pool the first six step samples per trial for inward zoom. The coverage check sums tile
 interiors on these unrotated single-sheet cameras and assumes the
 requested level samples 0.83–1.0001 display pixels per texel.
 

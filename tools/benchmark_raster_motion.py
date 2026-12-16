@@ -36,6 +36,10 @@ class Frame:
     def ready(self):
         return self.sharp() and self.tiles == self.refined
 
+    def matches(self, scale, center):
+        return abs(self.scale - scale) < 0.0001 and (
+            center is None or math.hypot(self.x - center[0], self.y - center[1]) < 0.01)
+
 
 def now():
     return time.monotonic_ns() / 1e6
@@ -47,14 +51,14 @@ def frames(log):
             yield Frame(*map(float, line.split()[1:]))
 
 
-def wait_for_page(process, log, scale, after=0):
+def wait_for_page(process, log, scale, after=0, center=None):
     deadline = now() + 15000
     while process.poll() is None and now() < deadline:
         samples = list(frames(log))
         if samples:
             last = samples[-1]
-            if last.at > after and abs(last.scale - scale) < 0.0001 and last.ready():
-                return
+            if last.at > after and last.matches(scale, center) and last.ready():
+                return last
         time.sleep(0.008)
     raise RuntimeError("No complete page. Check the profile patch and installed sheets.\n" +
                        log.read_text(errors="replace")[-1000:])
@@ -79,7 +83,8 @@ class Input:
         self.x.XFlush(self.display)
 
 
-def replay(binary, seed, town, mode, keys, cold, settle, no_prefetch):
+def replay(binary, args, keys):
+    town, mode = args.town, args.mode
     provider, cell, lon, lat = {"callao": ("peru", "2235", -77.15, -12.048),
                                 "santos": ("brasil", "1712", -46.34, -23.918)}[town]
     if mode == "pan":
@@ -94,24 +99,27 @@ def replay(binary, seed, town, mode, keys, cold, settle, no_prefetch):
     with tempfile.TemporaryDirectory() as tmp:
         cache = Path(tmp) / "cache"
         log = Path(tmp) / "viewer.log"
-        shutil.copytree(seed, cache, ignore=shutil.ignore_patterns("raster-tiles"))
-        if cold:
+        shutil.copytree(args.cache_dir, cache, ignore=shutil.ignore_patterns("raster-tiles"))
+        if args.cold:
             for path in cache.rglob("*"):
                 if path.is_file():
                     with path.open("rb") as f:
                         os.fsync(f.fileno())
                         os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-        command = [binary, "--offline", "--cache-dir", cache, "--chart-provider", provider,
+        command = [binary, "--cache-dir", cache, "--chart-provider", provider,
                    "--chart-cell", f"{provider}:{cell}", "--view", box, "--size", "960x600",
                    "--no-relief", "--msaa", "1", "--prepare-jobs", "4", "--profile"]
-        if no_prefetch:
+        if not args.online:
+            command.append("--offline")
+        if args.no_prefetch:
             command.extend(["--prefetch-nm", "0"])
         with log.open("w") as out:
             process = subprocess.Popen(command, stdout=out, stderr=out)
         events = []
         started = False
         try:
-            wait_for_page(process, log, scale)
+            initial = wait_for_page(process, log, scale)
+            x, y = initial.x, initial.y
             started = True
             keys.xt.XTestFakeMotionEvent(keys.display, 0, 480, 300, 0)
             keys.x.XFlush(keys.display)
@@ -120,14 +128,18 @@ def replay(binary, seed, town, mode, keys, cold, settle, no_prefetch):
             for action in actions:
                 position += int(action == "+") - int(action == "-")
                 target = scale * 2 ** (-position / 4)
+                x += 72 * scale * ((action == "Right") - (action == "Left"))
+                y += 72 * scale * ((action == "Up") - (action == "Down"))
+                center = (x, y) if mode == "pan" else None
                 start = now()
                 keys.send(action)
-                events.append((start, action, target))
+                events.append((start, target, center))
                 if not delay:
                     wait_for_page(process, log, target, start)
                 time.sleep((delay or 75) / 1000)
-            wait_for_page(process, log, scale)
-            time.sleep(settle)
+            wait_for_page(process, log, target, start, center)
+            finished = now()
+            time.sleep(args.settle)
             io = dict(s.split(": ") for s in Path(f"/proc/{process.pid}/io").read_text().splitlines())
         finally:
             if process.poll() is None:
@@ -144,20 +156,23 @@ def replay(binary, seed, town, mode, keys, cold, settle, no_prefetch):
             raise RuntimeError(f"Viewer exited with {process.returncode}")
         samples = list(frames(log))
 
-    x, y = samples[0].x, samples[0].y
     first, sharp, ready = [], [], []
-    for i, (start, action, target) in enumerate(events):
-        x += 72 * scale * ((action == "Right") - (action == "Left"))
-        y += 72 * scale * ((action == "Up") - (action == "Down"))
-        end = events[i + 1][0] if i + 1 < len(events) else start + (delay or 15000)
-        matching = [f for f in samples if start <= f.at < end and abs(f.scale - target) < 0.0001
-                    and (mode != "pan" or math.hypot(f.x - x, f.y - y) < 0.01)]
+    level_hits = filtered_hits = 0
+    for i, (start, target, center) in enumerate(events):
+        last = i + 1 == len(events)
+        end = finished if last else events[i + 1][0]
+        matching = [f for f in samples if start <= f.at < end and f.matches(target, center)]
+        # Record the actual final latency even when it misses the cadence.
+        # Keep the same deadline for every sample in the hit counts.
+        deadline = start + delay if last and delay else end
+        level_hits += any(f.at < deadline and f.sharp() for f in matching)
+        filtered_hits += any(f.at < deadline and f.ready() for f in matching)
         first.append(round(matching[0].at - start, 2) if matching else None)
         sharp.append(next((round(f.at - start, 2) for f in matching if f.sharp()), None))
         ready.append(next((round(f.at - start, 2) for f in matching if f.ready()), None))
-    result = dict(viewer=binary, town=town, mode=mode, prefetch=not no_prefetch,
+    result = dict(viewer=binary, town=town, mode=mode, prefetch=not args.no_prefetch, online=args.online,
                   events=len(events), uploads=int(samples[-1].uploads),
-                  first_ms=first, level_ms=sharp, filtered_ms=ready, ready=sum(t is not None for t in ready))
+                  first_ms=first, level_ms=sharp, filtered_ms=ready, level_hits=level_hits, ready=filtered_hits)
     if mode == "step" and None not in ready:
         result.update(level_in_ms=median(sharp[:6]), filtered_in_ms=median(ready[:6]), back_ms=median(ready[6:]))
     result.update({k: int(io[k]) for k in ("read_bytes", "write_bytes", "rchar")})
@@ -172,13 +187,14 @@ def main():
     parser.add_argument("--mode", choices=("pan", "step", "burst"), default="step")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--cold", action="store_true", help="evict only the copied files from the OS cache")
+    parser.add_argument("--online", action="store_true", help="allow chart refresh and background downloads")
     parser.add_argument("--no-prefetch", action="store_true", help="pass --prefetch-nm 0 to the viewer")
     parser.add_argument("--settle", type=float, default=0.15, help="extra idle seconds before measuring I/O")
     args = parser.parse_args()
     keys = Input()
     for i in range(args.repeat):
         for viewer in (reversed(args.viewers) if i % 2 else args.viewers):
-            replay(viewer, args.cache_dir, args.town, args.mode, keys, args.cold, args.settle, args.no_prefetch)
+            replay(viewer, args, keys)
 
 
 if __name__ == "__main__":
