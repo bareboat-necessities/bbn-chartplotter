@@ -197,11 +197,11 @@ void titles() {
 
     plan = {};
     status.error.clear();
-    status.providers.noaaTiles = true;
+    status.layers.providers.noaaTiles = true;
     check(" | Providers noaa-tiles");
-    status.providers.charts.set(ChartProvider::brasil, true);
+    status.layers.providers.charts.set(ChartProvider::brasil, true);
     check(" | Providers brasil, noaa-tiles");
-    status.providers = {};
+    status.layers.providers = {};
     status.rasterPending = true;
     check(" | Loading NOAA portrayal");
     context.offline = true;
@@ -223,7 +223,7 @@ void titles() {
 
     status = {};
     status.finished = true;
-    status.display.layers = layerBit(ChartLayer::coastline) | layerBit(ChartLayer::relief);
+    status.layers.display.layers = layerBit(ChartLayer::coastline) | layerBit(ChartLayer::relief);
     context.menuOpen = true;
     context.inspection = "Inspecting";
     view.rotation = 45;

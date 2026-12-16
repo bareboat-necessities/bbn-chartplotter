@@ -1,0 +1,173 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "ui/viewer_ui.hpp"
+
+#include <algorithm>
+#include <iostream>
+#include <limits>
+#include <utility>
+
+namespace chart::app {
+
+ViewerUi::ViewerUi(Renderer& renderer, SelectionInspector& inspector, bool touchCrosshair,
+                   ViewerLayers& layers, LayerMenuOptions options)
+    : renderer_(renderer), inspector_(inspector), layers_(layers), options_(options), crosshair_(touchCrosshair) {
+    layerMenu_.setEntries(layers_.entries(options_));
+}
+
+ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
+    const auto changes = layerMenu_.takeChanges();
+    if (changes.empty()) return Action::redraw;
+    const auto previous = layers_;
+    layers_.apply(changes, interaction.view());
+    if (layers_ == previous) return Action::redraw;
+
+    layerMenu_.setEntries(layers_.entries(options_));
+    renderer_.setChartDisplay(layers_.display);
+    if (layers_.reliefStyle != previous.reliefStyle) interaction.setReliefStyle(layers_.reliefStyle);
+    const bool providersChanged = layers_.providers.charts != previous.providers.charts;
+    if (providersChanged && !piano_.quilt()->reference.empty() &&
+        !layers_.providers.charts.includesCell(piano_.quilt()->reference)) {
+        piano_.releaseReference();
+    }
+    resetInspection();
+    return providersChanged ? Action::providersChanged : Action::redraw;
+}
+
+ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interaction& interaction) {
+    const bool menuWasOpen = layerMenu_.open();
+    layerMenu_.setViewport(size);
+    if (layerMenu_.handle(event)) {
+        interaction.cancelGesture();
+        if (!menuWasOpen && layerMenu_.open()) {
+            crosshair_.cancelGesture();
+            piano_.cancel();
+        }
+        return applyLayers(interaction);
+    }
+
+    // A pinch or drag that started on the map remains a map gesture,
+    // even if its next finger lands on a piano key.
+    const bool joinMap = interaction.navigating() &&
+        (event.type == SDL_FINGERDOWN || event.type == SDL_MOUSEBUTTONDOWN);
+    if (!joinMap) {
+        const auto previous = piano_.quilt();
+        const auto input = piano_.handle(event, interaction.view().center);
+        if (input.consumed) {
+            interaction.cancelGesture();
+            if (previous == piano_.quilt()) return Action::redraw;
+            interaction.useChartScale(input.scale);
+            resetInspection();
+            return Action::quiltChanged;
+        }
+    }
+    crosshair_.setViewport(size);
+    if (!crosshair_.handle(event, renderer_, inspector_)) return Action::none;
+    interaction.cancelGesture();
+    return Action::redraw;
+}
+
+void ViewerUi::handlePick(Interaction::Action action, Point position) {
+    switch (action) {
+    case Interaction::Action::pick:
+        if (!crosshair_.enabled()) inspector_.select(renderer_, position);
+        break;
+    case Interaction::Action::nextPick:
+        if (!crosshair_.enabled()) inspector_.next(renderer_);
+        break;
+    case Interaction::Action::clearPick:
+        resetInspection();
+        break;
+    case Interaction::Action::associations:
+        if (inspector_.moreAssociations()) crosshair_.refreshInspection();
+        break;
+    default:
+        break;
+    }
+}
+
+bool ViewerUi::updateInspection() {
+    if (!inspector_.update(renderer_)) return false;
+    crosshair_.refreshInspection();
+    return true;
+}
+
+void ViewerUi::invalidate(bool moved) {
+    crosshair_.invalidate(renderer_, inspector_, moved);
+}
+
+void ViewerUi::resetInspection() {
+    if (crosshair_.enabled()) invalidate(true);
+    else inspector_.clear(renderer_);
+}
+
+void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool community) {
+    constexpr auto attributionId = std::numeric_limits<OverlayId>::max();
+    const auto logical = frame.logical;
+    if (!visible) {
+        if (attributionLayout_) {
+            renderer_.applyUiBatch({{}, {attributionId}});
+            attributionLayout_.reset();
+        }
+        return;
+    }
+    const Point position{8, logical.y - (crosshair_.enabled() ? 109 : 14) - piano_.height()};
+    const auto maxWidth = logical.x - 16;
+    const auto layout = std::tuple{position, maxWidth, community, frame.palette};
+    if (attributionLayout_ == layout) return;
+    const auto ink = community && frame.palette == chart::ChartPalette::day
+        ? chart::color(28, 45, 56) : chart::color(246, 249, 252);
+    auto result = renderer_.applyUiBatch({{{attributionId,
+        chart::OverlayAnnotation{position, community && logical.x >= 520 ?
+                                 "© OpenStreetMap contributors · ODbL · OpenSeaMap · Depths unknown" :
+                                 community ? "© OpenStreetMap · ODbL · Depths unknown" :
+                                 logical.x >= 240 ? "© OpenStreetMap contributors · ODbL" :
+                                 "© OpenStreetMap · ODbL", true, maxWidth},
+        {ink, chart::color(8, 18, 24, 232), 1, 11},
+        {.pickable = false, .zOrder = 89}}}, {}});
+    if (result.rejected.empty()) attributionLayout_ = layout;
+}
+
+void ViewerUi::draw(const UiFrame& frame, const ActivePlan& plan) {
+    piano_.layout(frame.logical, crosshair_.enabled() ? 96 : 0, frame.palette,
+        !frame.batchMode && !frame.worldOverview && !frame.official && layers_.display.showsNautical() &&
+        !layerMenu_.open() && !crosshair_.detailsOpen());
+    if (auto batch = piano_.draw()) {
+        renderer_.applyOverlayBatch(std::move(batch->coverage));
+        if (!renderer_.applyUiBatch(std::move(batch->ui)).rejected.empty()) {
+            piano_.layout(frame.logical, 0, frame.palette, false);
+            if (auto remove = piano_.draw()) {
+                renderer_.applyOverlayBatch(std::move(remove->coverage));
+                renderer_.applyUiBatch(std::move(remove->ui));
+            }
+        }
+    }
+    const bool community = layers_.display.showsNautical() && std::ranges::any_of(plan.charts,
+        [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
+    updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
+                      frame, community);
+    crosshair_.setViewport(frame.logical);
+    crosshair_.draw(renderer_, inspector_);
+    layerMenu_.setViewport(frame.logical);
+    layerMenu_.draw(renderer_, !frame.batchMode);
+}
+
+bool ViewerUi::presented() {
+    const bool changed = crosshair_.presented(renderer_, inspector_);
+    layerMenu_.presented(renderer_);
+    piano_.presented(renderer_.unavailableUi());
+    return changed;
+}
+
+void ViewerUi::reportVisibility(const VisibilityReport& report, Point center) const {
+    std::clog << "UI layer | generation " << report.uiGeneration << " | elements " << report.uiElements
+              << " | limited " << report.resourceLimitedUi << " | rejected " << report.rejectedUiUpdates
+              << " | piano " << (!piano_.enabled() ? "off" : !piano_.height() ? "hidden" :
+                  piano_.current(center) ? "current" : "updating")
+              << " | layers panel " << (layerMenu_.open() ? "open" : "closed")
+              << " | object details " << (crosshair_.detailsOpen() ? "open" : "closed") << '\n';
+}
+
+} // namespace chart::app

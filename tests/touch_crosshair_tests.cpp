@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "app/touch_crosshair.hpp"
+#include "ui/touch_crosshair.hpp"
 #include "render/overlay_scene.hpp"
 
 #include <SDL.h>

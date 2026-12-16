@@ -1,0 +1,128 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "ui/viewer_layers.hpp"
+#include "core/navigation.hpp"
+
+#include <algorithm>
+#include <string>
+
+namespace chart::app {
+namespace {
+
+struct TerrainSettingOption {
+    float chart::ReliefStyle::*value;
+    std::string_view label;
+    float minimum;
+    float maximum;
+    float step;
+    unsigned precision;
+    std::string_view unit;
+};
+
+inline constexpr std::array terrainSettings{
+    TerrainSettingOption{&chart::ReliefStyle::landExaggeration, "Land exaggeration", 0.1F, 50, 0.5F, 1, "×"},
+    TerrainSettingOption{&chart::ReliefStyle::depthExaggeration, "Seabed exaggeration", 0.1F, 50, 1, 1, "×"},
+    TerrainSettingOption{&chart::ReliefStyle::shadeStrength, "Shading strength", 0, 2, 0.1F, 1, ""},
+    TerrainSettingOption{&chart::ReliefStyle::lightAzimuth, "Light azimuth", 0, 360, 15, 0, "°"},
+    TerrainSettingOption{&chart::ReliefStyle::lightElevation, "Light elevation", 0, 90, 5, 0, "°"},
+    TerrainSettingOption{&chart::ReliefStyle::opacity, "Terrain opacity", 0, 1, 0.1F, 1, ""},
+    TerrainSettingOption{&chart::ReliefStyle::lodErrorPixels, "Terrain grid spacing", 1, 24, 1, 0, " px"},
+};
+
+} // namespace
+
+std::vector<LayerMenuEntry> ViewerLayers::entries(const LayerMenuOptions& options) const {
+    std::vector<chart::LayerMenuEntry> entries;
+    entries.reserve(4 + activeChartProviders.size() + builtInLayers.size() + terrainModes.size() +
+                    terrainLayers.size() + terrainSettings.size());
+    entries.push_back({nauticalLayerId, "Nautical charts", display.showsNautical(), true});
+    for (const auto& entry : builtInLayers) {
+        // Group the provider switches below the two master switches.
+        if (entry.layer == ChartLayer::areas && !options.basemapOnly) {
+            const auto addProvider = [&](ChartProvider provider) {
+                entries.push_back({.id = providerLayerId(provider), .label = std::string(providerLabel(provider)),
+                    .visible = providers.charts.contains(provider),
+                    .notifyWhenHidden = options.initialProviders.charts.contains(provider)});
+            };
+            for (const auto provider : activeChartProviders) addProvider(provider);
+            if (options.localInputs) addProvider(ChartProvider::local);
+            entries.push_back({.id = noaaTilesLayerId, .label = "NOAA online tiles",
+                .visible = providers.noaaTiles, .notifyWhenHidden = options.initialProviders.noaaTiles});
+        }
+        if (entry.layer == chart::ChartLayer::relief && !options.reliefEnabled) continue;
+        const chart::ChartDisplay withoutLayer{.layers = chart::allChartLayers & ~chart::layerBit(entry.layer)};
+        entries.push_back({entry.id(), std::string(entry.label), (display.layers & chart::layerBit(entry.layer)) != 0,
+                           withoutLayer.inspecting()});
+    }
+    if (options.reliefEnabled) {
+        for (std::size_t i = 0; i < terrainModes.size(); ++i) {
+            const auto& mode = terrainModes[i];
+            entries.push_back({terrainModeStart + i, std::string(mode.label),
+                               reliefStyle.mode == mode.mode, false, terrainModeStart});
+        }
+        for (std::size_t i = 0; i < terrainLayers.size(); ++i) {
+            const auto& layer = terrainLayers[i];
+            entries.push_back({terrainLayerStart + i, std::string(layer.label), reliefStyle.*(layer.enabled)});
+        }
+        for (std::size_t i = 0; i < terrainSettings.size(); ++i) {
+            const auto& setting = terrainSettings[i];
+            entries.push_back({.id = terrainSettingStart + i, .label = std::string(setting.label),
+                .number = chart::LayerMenuNumber{reliefStyle.*(setting.value), setting.minimum, setting.maximum,
+                                                setting.step, setting.precision, std::string(setting.unit)}});
+        }
+    }
+    return entries;
+}
+
+void ViewerLayers::apply(std::span<const LayerVisibilityChange> changes, const View& view) {
+    for (const auto& change : changes) {
+        if (change.id == noaaTilesLayerId) {
+            providers.noaaTiles = change.visible;
+            continue;
+        }
+        if (const auto provider = providerForLayer(change.id)) {
+            providers.charts.set(*provider, change.visible);
+            continue;
+        }
+        if (change.id == nauticalLayerId) {
+            display.nautical = change.visible;
+            if (change.visible && !(display.layers & chart::nauticalChartLayers)) {
+                display.layers |= chart::nauticalChartLayers;
+            }
+            continue;
+        }
+        if (change.number && change.id >= terrainSettingStart &&
+            change.id < terrainSettingStart + terrainSettings.size()) {
+            reliefStyle.*(terrainSettings[change.id - terrainSettingStart].value) = *change.number;
+            continue;
+        }
+        if (change.id >= terrainLayerStart && change.id < terrainSettingStart) {
+            reliefStyle.*(terrainLayers[change.id - terrainLayerStart].enabled) = change.visible;
+            continue;
+        }
+        if (change.id >= terrainModeStart && change.id < terrainLayerStart) {
+            if (change.visible) {
+                reliefStyle.mode = terrainModes[change.id - terrainModeStart].mode;
+                if (reliefStyle.mode == chart::ReliefPresentation::standard) {
+                    display.layers &= ~chart::layerBit(chart::ChartLayer::relief);
+                } else {
+                    display.layers |= chart::layerBit(chart::ChartLayer::relief);
+                }
+            }
+            continue;
+        }
+        const auto layer = std::ranges::find(builtInLayers, change.id, &BuiltInLayer::id);
+        if (layer == builtInLayers.end()) continue;
+        const auto bit = chart::layerBit(layer->layer);
+        if (change.visible && layer->layer == chart::ChartLayer::relief &&
+            !chart::usesRelief(view)) {
+            reliefStyle.mode = chart::ReliefPresentation::exploration;
+        }
+        if (change.visible) display.layers |= bit;
+        else display.layers &= ~bit;
+    }
+}
+
+} // namespace chart::app

@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "app/chart_piano.hpp"
+#include "ui/chart_piano.hpp"
 #include "downloader/chart_provider.hpp"
 
 #include <algorithm>

@@ -903,6 +903,7 @@ For side-by-side review, pass `--reference-dir DIR` with reference PNGs named `p
 | Directory | Contents |
 | --- | --- |
 | `src/app` | The `chartplotter` executable: command line, SDL window and event loop, and the background chart and NOAA image loaders. |
+| `src/ui` | Touch and keyboard input, chart piano, Layers picker, crosshair, object details, attribution and the on-screen UI layer. |
 | `src/core` | Shared chart, tile, view and raster types, Web Mercator helpers and view navigation. |
 | `src/cache` | Bounded file reads, atomic writes, file locks, source fingerprints and refresh timing. Each module owns its cache layout and eviction policy. |
 | `src/charts` | Chart loading, selection and residency, the prepared mesh cache, coastline and optional SQLite feature store. |

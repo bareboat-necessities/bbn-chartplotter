@@ -26,6 +26,7 @@
 #include "scheduler/resource_manager.hpp"
 #include "terrain/terrain_canvas.hpp"
 #include "terrain/terrain_store.hpp"
+#include "ui/viewer_layers.hpp"
 #include <unistd.h>
 
 #include <algorithm>
