@@ -283,6 +283,10 @@ set(CPACK_DEBIAN_PACKAGE_DEPENDS "ca-certificates, fonts-dejavu-core, fonts-noto
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
 
+if(WIN32)
+    add_executable(windows-bundle-tests EXCLUDE_FROM_ALL tests/windows_bundle_tests.cpp)
+    target_link_libraries(windows-bundle-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+endif()
 add_executable(platform-tests EXCLUDE_FROM_ALL tests/platform_tests.cpp)
 target_link_libraries(platform-tests PRIVATE chart-cache)
 

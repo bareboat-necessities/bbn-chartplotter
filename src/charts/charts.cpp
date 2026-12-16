@@ -2145,7 +2145,13 @@ void streamLocalArchive(const fs::path& source, const ChartCompiler& compiler, W
     if (!complete || stop.stop_requested()) return;
     std::unordered_set<std::string_view> members;
     members.reserve(paths.size());
-    for (const auto& path : paths) members.insert(path.generic_string());
+#ifdef _WIN32
+    std::vector<std::string> memberNames;
+    memberNames.reserve(paths.size());
+    for (const auto& path : paths) members.insert(memberNames.emplace_back(path.generic_string()));
+#else
+    for (const auto& path : paths) members.insert(path.native());
+#endif
     const CacheLock archiveLock(localArchiveLock(localLockDirectory(compiler), origin, stop), stop);
     if (fingerprintSources({origin}, stop, {}, compiler.cacheDirectory()) != key ||
         !compiler.inventory().reconcileLocalArchive(origin, key, members, stop)) {

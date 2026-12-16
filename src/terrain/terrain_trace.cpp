@@ -40,7 +40,7 @@ public:
         try {
             write();
         } catch (...) {
-            std::fprintf(stderr, "Could not write terrain trace to %s\n", path_.string().c_str());
+            std::fprintf(stderr, "Could not write terrain trace to %s\n", path_.c_str());
         }
     }
 

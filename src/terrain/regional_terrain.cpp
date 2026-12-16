@@ -446,7 +446,7 @@ private:
 
 std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster) noexcept {
     if (!raster.footprint.empty() || raster.identity.empty()) return {};
-    const auto path = chart::platform::utf8(raster.path);
+    const auto& path = chart::platform::narrow(raster.path);
     const bool tiff = path.ends_with(".tif") || path.ends_with(".tiff");
     if (raster.landOnly && raster.kind == ReliefRasterKind::landDem && tiff && raster.datum.id == "EGM2008") {
         for (const auto provider : {ReliefProvider::copernicus30, ReliefProvider::copernicus90}) {
@@ -779,11 +779,11 @@ RegionalReliefInputs RegionalTerrainInventory::sources(TerrainTileId id) const {
         return std::tuple{std::max(a.zoom - id.zoom, 0), -a.zoom, a} <
                std::tuple{std::max(b.zoom - id.zoom, 0), -b.zoom, b};
     });
-    std::set<std::string_view> paths;
+    std::set<std::basic_string_view<fs::path::value_type>> paths;
     for (const auto domain : domains) {
         const auto& entry = impl_->levels[domain.zoom].at(domain);
         for (const auto& source : entry) {
-            if (!paths.insert(source.path().generic_string()).second) continue;
+            if (!paths.insert(source.path().native()).second) continue;
             result.rasters.push_back(source);
             if (result.rasters.size() == maxCandidates) return result;
         }

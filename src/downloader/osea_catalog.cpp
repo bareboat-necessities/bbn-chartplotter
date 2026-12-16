@@ -81,11 +81,11 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
     cells.reserve(catalogue.tiles.size());
     // The verified paths live for this conversion. Hash a borrowed view
     // and only split the filename for the first slice of each pack.
-    std::unordered_map<std::string_view, std::shared_ptr<const OseaPack>> packs;
+    std::unordered_map<std::basic_string_view<fs::path::value_type>, std::shared_ptr<const OseaPack>> packs;
     packs.reserve(assets.size());
     for (auto& tile : catalogue.tiles) {
         checkStop(stop);
-        auto& descriptor = packs[tile.file.generic_string()];
+        auto& descriptor = packs[tile.file.native()];
         if (!descriptor) {
             const auto& asset = assets.at(tile.file.filename().string());
             descriptor = std::make_shared<const OseaPack>(tile.file.stem().string(),

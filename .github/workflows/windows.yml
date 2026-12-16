@@ -35,7 +35,7 @@ jobs:
           set -euxo pipefail
           test "$(gcc -dumpmachine)" = x86_64-w64-mingw32
           cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-          cmake --build build-win --parallel 4 --target chartplotter chart-pdf chart-query platform-tests
+          cmake --build build-win --parallel 4 --target chartplotter chart-pdf chart-query platform-tests windows-bundle-tests
           build-win/platform-tests.exe
           for shader in build-win/shaders/*.spv; do
             spirv-val --target-env vulkan1.0 "$shader"
@@ -58,6 +58,7 @@ jobs:
           Expand-Archive -LiteralPath $archive.FullName -DestinationPath $test
           $root = Join-Path $test 'bbn-chartplotter'
           $bin = Join-Path $root 'bin'
+          Copy-Item build-win/windows-bundle-tests.exe $bin
           # Prevent installed build dependencies from making the smoke test pass.
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           foreach ($name in @('GDAL_DATA','GDAL_DRIVER_PATH','PROJ_DATA','PROJ_LIB','CURL_CA_BUNDLE','SSL_CERT_FILE','FONTCONFIG_FILE','FONTCONFIG_PATH')) {
@@ -68,6 +69,8 @@ jobs:
             & "$bin/$name.exe" --help
             if ($LASTEXITCODE -ne 0) { throw "$name --help failed ($LASTEXITCODE)" }
           }
+          & "$bin/windows-bundle-tests.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Bundled GDAL/PROJ and elevation data failed" }
           & "$bin/chartplotter.exe" --offline --list-chart-providers
           if ($LASTEXITCODE -ne 0) { throw "Provider discovery failed" }
           & "$bin/chart-pdf.exe" --offline --pdf-layout furniture-reference --pdf "$test/furniture.pdf"
