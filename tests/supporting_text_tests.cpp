@@ -15,9 +15,11 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <clocale>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -69,6 +71,34 @@ void zip(const fs::path& path, Entries entries) {
                 "Cannot write ZIP fixture entry");
     }
     require(archive_write_close(writer.get()) == ARCHIVE_OK, "Cannot finish ZIP fixture");
+}
+
+void rarReaderContention() {
+    using namespace std::chrono_literals;
+    const Scratch scratch;
+    const auto package = scratch.path / "empty.rar";
+    // Empty RAR with a main header and end marker. No publisher data required.
+    constexpr unsigned char rar[] = {
+        0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00,
+        0xcf, 0x90, 0x73, 0x00, 0x00, 0x0d, 0x00, 0, 0, 0, 0, 0, 0,
+        0xc4, 0x3d, 0x7b, 0x00, 0x40, 0x07, 0x00
+    };
+    std::ofstream(package, std::ios::binary).write(reinterpret_cast<const char*>(rar), sizeof(rar));
+    const chart::ResourceManager resources;
+    auto occupied = resources.tryReserve(chart::ResourceKind::decompression, 128ULL << 20);
+    require(occupied.has_value(), "Cannot reserve first RAR decoder");
+    auto reader = std::async(std::launch::async, [&] {
+        return chart::readChartArchiveManifest(package, {}, 1024, &resources);
+    });
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    while (!resources.snapshot().pending && reader.wait_for(1ms) != std::future_status::ready &&
+           std::chrono::steady_clock::now() < deadline) {}
+    const bool waiting = resources.snapshot().pending != 0;
+    occupied.reset();
+    require(waiting && reader.get().files.empty(), "Concurrent RAR reader did not wait for dictionary memory");
+    const auto after = resources.snapshot();
+    require(!after.temporaryBytes && after.peakTemporaryBytes <= after.budget.temporaryBytes,
+            "RAR reader exceeded or retained its temporary memory budget");
 }
 
 void archiveManifest() {
@@ -362,6 +392,7 @@ extern "C" locale_t __wrap_newlocale(int categories, const char* name, locale_t 
 int main(int argc, char** argv) {
     try {
         archiveManifest();
+        rarReaderContention();
         archiveText();
         invalidAndMissing();
         encodingAndLimits();

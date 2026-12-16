@@ -193,15 +193,17 @@ void selectStartupCharts(StartupPlan& plan, const Options& options, View camera,
         const auto visibleProviders = plan.requestedView && canUseCatalogue
             ? chart::chartProvidersForView(startupSources.providers, *startupView)
             : std::vector<chart::ChartProvider>{};
+        const bool interactiveNoaa = plan.followViewport && startupSources.enableNoaa && !startupSources.offline &&
+                                     !chart::usesWorldOverview(camera, logicalSize);
         if (plan.requestedView && canUseCatalogue &&
-            ((localTerrain && startupSources.enableNoaa && plan.cachedCatalog) ||
+            (interactiveNoaa || (localTerrain && startupSources.enableNoaa && plan.cachedCatalog) ||
              !visibleProviders.empty())) {
             // A fitted rectangle can be narrower than the display. Include
             // adjacent scale-band sheets reaching the actual screen edges.
             const bool community = std::ranges::find(visibleProviders, chart::ChartProvider::openseamap) !=
                                    visibleProviders.end();
             const bool raster = std::ranges::any_of(visibleProviders, chart::isRasterProvider);
-            startupSources.area = localTerrain || community || raster ? startupView->area : *plan.requestedView;
+            startupSources.area = interactiveNoaa || localTerrain || community || raster ? startupView->area : *plan.requestedView;
         } else if (startupSources.enableNoaa && (!plan.requestedView || options.portrayal == Portrayal::noaa ||
                                                  (plan.batchMode && !plan.optionalNauticalCoverage))) {
             auto cell = defaultCell(startupSources, plan.resume);

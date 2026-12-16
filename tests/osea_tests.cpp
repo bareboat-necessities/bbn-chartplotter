@@ -131,7 +131,7 @@ void testPrediction(const fs::path& cache, const ProviderCell& sample) {
     add("oversize", 6, 40U << 20);
     require(oseaPreview(catalogue, view, {}) == general, "Cold start missed the small General pack");
     const auto predict = [&](int zoom, bool online, unsigned radius) {
-        return oseaReadAhead(catalogue, cache, view, radius, {}, {.zoom = zoom}, online);
+        return oseaReadAhead(catalogue, cache, view, radius, {}, {.zoom = zoom}, online).cells;
     };
     require(predict(1, true, 50) == std::vector{detail} && predict(-1, true, 50) == std::vector{approach},
             "Follow the zoom direction with at most one additional cold pack");
@@ -345,15 +345,19 @@ void run(const fs::path& cache) {
         neighbour.cell = std::to_string(i) + "_test";
         neighbours.emplace(neighbour.id(), neighbour);
     }
-    require(oseaReadAhead(neighbours, cache, view, 200, {}).empty(), "Prefetch requested a new pack");
+    require(oseaReadAhead(neighbours, cache, view, 200, {}).cells.empty(), "Prefetch requested a new pack");
+    const auto forward = oseaReadAhead(neighbours, cache, view, 200, {}, {.east = 1}, true);
+    require(forward.downloadPack == cell.archiveId() && forward.cells.size() == 4 &&
+            oseaReadAhead(neighbours, cache, view, 200, {}, {.east = -1}, true).cells.empty(),
+            "Do not start a new transfer behind a moving viewport");
     const auto saved = providerPackagePath(cache, cell);
     fs::create_directories(saved.parent_path());
     fs::copy_file(path, saved);
-    require(oseaReadAhead(neighbours, cache, view, 200, {}).size() == 4, "Unbounded or missing read-ahead");
+    require(oseaReadAhead(neighbours, cache, view, 200, {}).cells.size() == 4, "Unbounded or missing read-ahead");
     for (auto radius : {0, 1}) {
-        require(oseaReadAhead(neighbours, cache, view, radius, {}).empty(), "Ignored prefetch radius");
+        require(oseaReadAhead(neighbours, cache, view, radius, {}).cells.empty(), "Ignored prefetch radius");
     }
-    require(oseaReadAhead(neighbours, cache, {{-2, 50.1, -1.8, 50.2}, 6}, 200, {}).empty(),
+    require(oseaReadAhead(neighbours, cache, {{-2, 50.1, -1.8, 50.2}, 6}, 200, {}).cells.empty(),
             "Unrelated harbour entered the idle queue");
     std::stop_source cancelled;
     cancelled.request_stop();

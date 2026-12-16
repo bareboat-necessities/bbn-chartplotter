@@ -132,7 +132,7 @@ void BackgroundLoader::requestViewport(NoaaViewport viewport, std::optional<Char
     if (providers) pendingProviders_ = providers;
     // A distant jump cannot use the previous visible batch. For a nearby
     // pan or zoom, the watcher checks which cells and mesh pages still serve it.
-    if (providers || activity_ == Activity::background || selectingViewport_ ||
+    if (providers || activity_ == Activity::background || starting_ ||
         (loadingViewport_ && !overlapsViewport(loadingViewport_->area, viewport.area))) {
         viewportStop_.request_stop();
     }
@@ -731,6 +731,7 @@ struct BackgroundLoader::Session {
     loader_detail::RetryTimes retryAfter;
     std::unordered_set<std::string> warmed;
     std::deque<std::string> nearbyToWarm;
+    std::string predictedPack;
     bool preferCachedMeshes = true;
     std::optional<NoaaViewport> previousView;
     NoaaMotion motion;
@@ -834,6 +835,7 @@ struct BackgroundLoader::Session {
                 owner.viewportPending_ = true;
             }
             sources.area.reset();
+            owner.starting_ = false;
             return true;
         }
         std::string initialError;
@@ -866,7 +868,7 @@ struct BackgroundLoader::Session {
         {
             const std::lock_guard lock(owner.mutex_);
             owner.activity_ = Activity::idle;
-            owner.selectingViewport_ = false;
+            owner.starting_ = false;
             // An explicit cell that did not load is reported now; later views
             // neither wait for it nor retry it.
             if (!startupToken.stop_requested()) {
@@ -1072,9 +1074,16 @@ struct BackgroundLoader::Session {
             }
             return;
         }
+        // Keep previously cached packs local-only even if they disappear
+        // between planning and dispatch. Only one pack may use the network.
+        const auto localOnly = [&](const auto& id) {
+            return sources.offline || (isCommunityChart(id) &&
+                sources.providerCatalogue->at(id).archiveId() != predictedPack);
+        };
+        background.offline = localOnly(first);
         std::vector<std::string> batch;
         while (!nearbyToWarm.empty() && batch.size() < std::max(1U, sources.downloadJobs) &&
-               !isRasterCell(sources, nearbyToWarm.front())) {
+               !isRasterCell(sources, nearbyToWarm.front()) && localOnly(nearbyToWarm.front()) == background.offline) {
             batch.push_back(std::move(nearbyToWarm.front()));
             nearbyToWarm.pop_front();
         }
@@ -1285,8 +1294,10 @@ struct BackgroundLoader::Session {
                         residency.admit(std::move(chart), token);
                     }, token);
                     if (communityReadAhead && sources.providerCatalogue) {
-                        for (auto& id : oseaReadAhead(*sources.providerCatalogue, sources.cacheDirectory,
-                                                      view.viewport, sources.prefetchNm, token, motion, !sources.offline)) {
+                        auto plan = oseaReadAhead(*sources.providerCatalogue, sources.cacheDirectory,
+                                                  view.viewport, sources.prefetchNm, token, motion, !sources.offline);
+                        predictedPack = std::move(plan.downloadPack);
+                        for (auto& id : plan.cells) {
                             if (!retryAfter.contains(id)) nearby.push_back(std::move(id));
                         }
                     }
@@ -1341,7 +1352,9 @@ struct BackgroundLoader::Session {
         owner.activity_ = Activity::visible;
         nearbyToWarm.clear();
         preferCachedMeshes = false;
-        owner.selectingViewport_ = true;
+        // Overlapping pans can reuse the catalogue currently in flight.
+        // Reselect the latest view as soon as that shared work finishes.
+        owner.loadingViewport_ = view.viewport;
         owner.viewportStop_ = std::stop_source{};
         const std::stop_callback cancel(stop, [source = owner.viewportStop_]() mutable { source.request_stop(); });
         const auto token = owner.viewportStop_.get_token();
@@ -1364,7 +1377,10 @@ struct BackgroundLoader::Session {
             // the first cold detailed pack, never ahead of cached or official work.
             if (!sources.offline && sources.prefetchNm && sources.downloadJobs > 1 && sources.providerCatalogue &&
                 !needed.empty() && needed.size() == selection->visible.size() &&
-                std::ranges::all_of(needed, isCommunityChart) && residency.residentCharts.empty()) {
+                std::ranges::all_of(needed, isCommunityChart) &&
+                std::ranges::none_of(residency.residentCharts, [&](const auto& item) {
+                    return residency.view().pinnedOnScreen(item.first, view.viewport);
+                })) {
                 std::error_code ec;
                 if (!std::filesystem::is_regular_file(remoteChartArchive(sources, needed.front()), ec)) {
                     auto preview = oseaPreview(*sources.providerCatalogue, view.viewport, token);
@@ -1390,7 +1406,7 @@ struct BackgroundLoader::Session {
         });
 
         lock.lock();
-        owner.selectingViewport_ = false;
+        owner.loadingViewport_.reset();
         // A request that arrived during selection replaces this one.
         if (*owner.viewport_ != view || owner.safety_.revision != attemptedSafety || token.stop_requested()) return;
         // Activation follows the selection now, even if nothing has to load:

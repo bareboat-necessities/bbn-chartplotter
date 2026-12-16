@@ -6,7 +6,9 @@
 
 #include <osea/reader.hpp>
 #include <openssl/evp.h>
+#include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <fstream>
 
 namespace chart {
@@ -114,9 +116,9 @@ std::string oseaPreview(const ProviderCatalogue& catalogue, const ChartViewport&
     return best ? best->id() : std::string{};
 }
 
-std::vector<std::string> oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& cache,
-                                      const ChartViewport& viewport, unsigned prefetchNm, std::stop_token stop,
-                                      ChartMotion motion, bool online) {
+OseaReadAhead oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& cache,
+                            const ChartViewport& viewport, unsigned prefetchNm, std::stop_token stop,
+                            ChartMotion motion, bool online) {
     const auto band = viewport.maxUsageBand;
     if (!prefetchNm || !band || band > 6) return {};
     const auto& a = viewport.area;
@@ -135,8 +137,8 @@ std::vector<std::string> oseaReadAhead(const ProviderCatalogue& catalogue, const
         candidates.push_back(cell.inventoryCell(cache));
     }
     const auto ids = rankChartReadAhead(viewport, candidates, prefetchNm, motion, stop);
-    std::vector<std::string> result;
-    std::string_view coldPack;
+    OseaReadAhead result;
+    const auto center = viewport.center ? Point{viewport.center->first, viewport.center->second} : view.center();
     for (const auto& id : ids) {
         checkStop(stop);
         const auto& cell = catalogue.at(id);
@@ -144,14 +146,17 @@ std::vector<std::string> oseaReadAhead(const ProviderCatalogue& catalogue, const
         if (!fs::is_regular_file(providerPackagePath(cache, cell), error)) {
             // No speculative transfers at rest. Limit a directional prediction
             // to one new pack even when several neighbouring tiles share it.
+            const auto& box = cell.coverage.front();
+            const auto dx = std::clamp(center.x, box.west, box.east) - center.x;
+            const auto dy = std::clamp(center.y, box.south, box.north) - center.y;
             const bool predicted = motion.zoom ? int(cell.usage) == int(band) + motion.zoom :
-                cell.usage == band && std::hypot(motion.east, motion.north) > 0;
+                cell.usage == band && dx * motion.east * std::cos(center.y * std::numbers::pi / 180.0) + dy * motion.north > 0;
             if (!online || !predicted || cell.downloadBytes() > (32U << 20) ||
-                (!coldPack.empty() && coldPack != cell.archiveId())) continue;
-            coldPack = cell.archiveId();
+                (!result.downloadPack.empty() && result.downloadPack != cell.archiveId())) continue;
+            result.downloadPack = cell.archiveId();
         }
-        result.push_back(id);
-        if (result.size() == 4) break;
+        result.cells.push_back(id);
+        if (result.cells.size() == 4) break;
     }
     return result;
 }

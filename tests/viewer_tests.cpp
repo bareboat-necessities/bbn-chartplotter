@@ -97,6 +97,16 @@ void startup() {
            !hasSources(snapshot.sources), "A coastline snapshot should skip chart loading");
 
     options = Options{};
+    options.sources.cacheDirectory = cache.path / "empty";
+    options.sources.providers.clear();
+    options.view = ChartArea{-74.05, 40.68, -73.98, 40.74};
+    auto cold = resolveStartup(options);
+    selectStartupCharts(cold, options, {.center = mercator(-74.01, 40.71), .metersPerPixel = 12}, size, 12);
+    expect(cold.followViewport && !cold.cachedCatalog && cold.sources.areaView &&
+           cold.sources.area == cold.sources.areaView->area && cold.sources.noaaCells.empty(),
+           "An online US viewport must start catalogue selection on the first frame");
+
+    options = Options{};
     options.sources.cacheDirectory = cache.path;
     options.sources.providers = {ChartProvider::openseamap};
     options.sources.enableNoaa = false;

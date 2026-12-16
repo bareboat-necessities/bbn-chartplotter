@@ -26,9 +26,13 @@ std::vector<ProviderCell> readOseaCatalogue(const std::filesystem::path&, std::s
 // One small centre sheet while the first detailed pack is still in flight.
 std::string oseaPreview(const ProviderCatalogue&, const ChartViewport&, std::stop_token);
 // Bound speculation by both tile count and distinct cold packs.
-std::vector<std::string> oseaReadAhead(const ProviderCatalogue&, const std::filesystem::path& cache,
-                                      const ChartViewport&, unsigned prefetchNm, std::stop_token,
-                                      ChartMotion motion = {}, bool online = false);
+struct OseaReadAhead {
+    std::vector<std::string> cells;
+    std::string downloadPack;
+};
+OseaReadAhead oseaReadAhead(const ProviderCatalogue&, const std::filesystem::path& cache,
+                            const ChartViewport&, unsigned prefetchNm, std::stop_token,
+                            ChartMotion motion = {}, bool online = false);
 void validateOseaPack(const std::filesystem::path&, const ProviderCell&, std::stop_token);
 void extractOseaTile(const std::filesystem::path& pack, const ProviderCell& cell,
                      const std::filesystem::path& target, std::stop_token);

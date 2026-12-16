@@ -780,14 +780,18 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
     }
 
     NoaaViewSelection selection;
-    const auto collect = [&](const auto& ranks, std::vector<std::string>& ids) {
-        ids.reserve(ranks.size());
-        for (const auto& [id, rank] : ranks) {
+    const auto collect = [&]<class Rank>(const std::map<std::string_view, Rank>& ranks, std::vector<std::string>& ids) {
+        // Sort compact keys once. Avoid looking up both names in a map on
+        // every comparison, particularly for large offline radius requests.
+        std::vector<std::pair<Rank, std::string_view>> ordered;
+        ordered.reserve(ranks.size());
+        for (const auto& [id, rank] : ranks) ordered.emplace_back(rank, id);
+        std::ranges::sort(ordered);
+        ids.reserve(ordered.size());
+        for (const auto& item : ordered) {
             checkStop(stop);
-            ids.emplace_back(id);
+            ids.emplace_back(item.second);
         }
-        // The maps supply the deterministic ID tie-break.
-        std::ranges::stable_sort(ids, {}, [&](const auto& id) { return ranks.at(id); });
     };
     collect(onScreen, selection.visible);
     collect(nearby, selection.nearby);
