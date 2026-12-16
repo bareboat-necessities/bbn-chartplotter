@@ -5,6 +5,7 @@
 #include "app/chart_piano.hpp"
 #include "render/overlay_scene.hpp"
 
+#include <array>
 #include <iostream>
 #include <stdexcept>
 
@@ -69,6 +70,24 @@ void controls() {
     const auto sheet = position(batch, "peru:112");
     expect(port.x < position(batch, "OSEA ABC").x && base.x < sheet.x && port.x < base.x,
            "Chart keys lost scale order or merged equal scales");
+    const auto keyColor = [&](Point p) {
+        for (const auto& item : batch.upsert) {
+            const auto* path = std::get_if<OverlayScreenPath>(&item.geometry);
+            if (!path || !path->closed) continue;
+            Bounds box;
+            for (auto point : path->points) box.include(point);
+            if (box.center().x != p.x || !box.contains({p.x, p.y, p.x, p.y})) continue;
+            expect(box.east - box.west >= 44 && box.north - box.south >= 44, "Chart touch target too small");
+            const auto fill = item.style.fill;
+            return std::array{fill & 255U, (fill >> 8) & 255U, (fill >> 16) & 255U};
+        }
+        throw std::runtime_error("Missing key background");
+    };
+    const auto [vr, vg, vb] = keyColor(port);
+    const auto [rr, rg, rb] = keyColor(sheet);
+    const auto [cr, cg, cb] = keyColor(position(batch, "OSEA ABC"));
+    expect(vg > vb && vg > vr && rb > rg && rg > rr && cb > cr && cr > cg,
+           "Expected green vector, blue raster and violet OSEA keys");
     expect(scene.pickPresented(port, 3).empty(), "Piano appeared in geographic object picks");
     expect(!piano.handle(finger(SDL_FINGERDOWN, {20,20}, size, 1)).consumed, "Map pan was blocked");
     const auto tap = [&](Point p, Uint32 hold = 10) {

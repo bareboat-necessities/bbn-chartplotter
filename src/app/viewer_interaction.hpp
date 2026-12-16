@@ -153,6 +153,7 @@ public:
         navigation_.setReliefStyle(style);
     }
     Point pickPosition() const { return pickPosition_; }
+    [[nodiscard]] bool navigating() const { return dragButton_ || !fingers_.empty(); }
     void cancelGesture() {
         dragButton_ = 0;
         mouseDown_.reset();

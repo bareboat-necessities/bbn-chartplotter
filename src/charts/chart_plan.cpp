@@ -184,9 +184,9 @@ public:
         std::size_t size{};
         auto* bytes = GEOSGeomToWKB_buf_r(context_.get(), shape, &size);
         if (!bytes) return {};
-        std::vector<std::uint8_t> result(bytes, bytes + size);
-        GEOSFree_r(context_.get(), bytes);
-        return result;
+        const auto release = [&](unsigned char* data) { GEOSFree_r(context_.get(), data); };
+        const std::unique_ptr<unsigned char, decltype(release)> buffer(bytes, release);
+        return {bytes, bytes + size};
     }
 
     double overlap(const GEOSGeometry* shape) const {
@@ -645,9 +645,13 @@ bool ChartActivation::update(ChartProviderSelection providers, const ChartQuilt&
     // Keep the automatic quilt until the requested source is ready. KAP
     // textures paint beneath all vector geometry, so a raster reference
     // switches to a raster quilt. Never change the provider switches.
-    if (!quilt.reference.empty()) {
+    const auto waiting = [&](const auto& cells) {
+        return std::ranges::find(cells, quilt.reference) != cells.end();
+    };
+    if (!quilt.reference.empty() && !waiting(next.pending) && !waiting(next.missing) && !waiting(next.resourceLimited)) {
         const auto selected = std::ranges::find_if(next.charts, [&](const ActiveChart& item) {
-            return item.chart->id() == quilt.reference && item.role != ChartRole::fallback;
+            return item.chart->id() == quilt.reference && item.role != ChartRole::fallback &&
+                   (!item.chart->rasterPage || item.chart->rasterPage->hasPixels());
         });
         if (selected != next.charts.end()) {
             selected->role = ChartRole::preferred;

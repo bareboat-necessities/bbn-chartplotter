@@ -31,10 +31,11 @@ std::string scaleText(const ChartStackEntry& key) {
 
 OverlayScreenPath box(Bounds b, double r = 0) {
     if (!r) return {{{b.west, b.south}, {b.east, b.south}, {b.east, b.north}, {b.west, b.north}}, true};
-    const auto x = b.west, y = b.south, w = b.east, h = b.north;
+    const auto x = b.west, y = b.south, right = b.east, bottom = b.north;
     const auto a = r * .29;
-    return {{{x+r,y}, {w-r,y}, {w-a,y+a}, {w,y+r}, {w,h-r}, {w-a,h-a},
-             {w-r,h}, {x+r,h}, {x+a,h-a}, {x,h-r}, {x,y+r}, {x+a,y+a}}, true};
+    return {{{x + r, y}, {right - r, y}, {right - a, y + a}, {right, y + r},
+             {right, bottom - r}, {right - a, bottom - a}, {right - r, bottom},
+             {x + r, bottom}, {x + a, bottom - a}, {x, bottom - r}, {x, y + r}, {x + a, y + a}}, true};
 }
 
 } // namespace

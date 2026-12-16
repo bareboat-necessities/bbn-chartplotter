@@ -755,6 +755,10 @@ void testChartPiano(const fs::path& root) {
     auto b = makeChart("US5PORT1", {-1, -1, 1, 1});
     activation.addResident(b);
     activation.addResident(a);
+    expect(!activation.following() && activation.centerStack(mercator(-75, 40), {}).empty() &&
+           activation.centerStack(a.bounds.center(), {}).size() == 2 &&
+           activation.centerStack(mercator(1.1, 0), {}).empty(),
+           "Resident-only piano must follow the initial fit and subsequent pans without a catalogue");
     quilt = {};
     quilt.reference = a.id();
     activation.update({}, quilt);
@@ -775,11 +779,15 @@ void testChartPiano(const fs::path& root) {
            activation.centerStack({}, {}).size() == 1, "A hidden pin or fallback leaked into the activation plan");
     auto raster = makeChart("US5RAST1", {-1, -1, 1, 1});
     raster.inventoryId = "peru:112";
-    raster.rasterPage = std::make_shared<ChartRasterPage>();
+    auto page = std::make_shared<ChartRasterPage>();
+    raster.rasterPage = page;
     activation.addResident(raster);
     activation.setDesired(wanted(2, 5, {-1,-1,1,1}, {raster.id(), a.id()}));
     quilt = {};
     quilt.reference = raster.id();
+    activation.update({}, quilt);
+    expect(activation.plan().charts.size() == 2, "A sheet without pixels suppressed vector coverage");
+    page->raster = {raster.bounds, 1, 1, {0, 0, 0, 255}};
     activation.update({}, quilt);
     expect(activation.plan().drawOrder() == std::vector<const Chart*>{&raster},
            "Vector geometry obscured the selected raster quilt");
@@ -837,6 +845,12 @@ void testRasterPanCoverage() {
     activation.update();
     expect(activation.plan().pending == Strings{old.id()} && activation.plan().charts == initial,
            "Panning across a tile boundary changed the raster paint order while the new strip loaded");
+
+    ChartQuilt only;
+    only.reference = old.id();
+    only.single = true;
+    activation.update({}, only);
+    expect(activation.plan().charts == initial, "A partial page removed the underlay before the new strip arrived");
 
     auto replacement = old;
     replacement.meshPage = ChartMeshPage{*panned.rasterViewport, true};

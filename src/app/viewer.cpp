@@ -124,6 +124,7 @@ struct ViewerState {
     chart::SelectionInspector& inspector;
     chart::TouchCrosshair& crosshair;
     chart::LayerMenu& layerMenu;
+    ChartPiano& piano;
     ViewerStatus& status;
     chart::ReliefStyle& reliefStyle;
     chart::BackgroundLoader& loader;
@@ -131,7 +132,6 @@ struct ViewerState {
     std::optional<chart::TerrainCanvas>& terrain;
     std::optional<chart::NoaaViewLoader>& noaa;
 
-    ChartPiano piano{};
     std::optional<Point> stackCenter{};
     bool rasterKeys{true};
     bool running = true;
@@ -436,7 +436,11 @@ struct ViewerState {
         }
         if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) dirty = true;
         const auto previousQuilt = piano.quilt();
-        const auto input = piano.handle(event);
+        // A pinch or drag that started on the map remains a map gesture,
+        // even if its next finger lands on a piano key.
+        const bool joinMap = interaction.navigating() && (event.type == SDL_FINGERDOWN ||
+            event.type == SDL_MOUSEBUTTONDOWN);
+        const auto input = joinMap ? ChartPiano::Input{} : piano.handle(event);
         if (input.consumed) {
             interaction.cancelGesture();
             if (previousQuilt != piano.quilt()) {
@@ -553,10 +557,12 @@ struct ViewerState {
         return {chartGeometryBlocked, rasterUploadBlocked};
     }
 
-    void updateActiveCharts() {
-        // The renderer ignores an unchanged list, and a list it lost to
-        // removeChart is restored here even if the plan looks the same.
+    void updateActiveCharts(bool centerOnly = false) {
         const auto center = interaction.view().center;
+        // With only recovered or explicitly loaded charts, there is no
+        // catalogue selection to publish a new stack after a camera move.
+        if (!activation.following()) stackCenter = center;
+        const auto previous = piano.quilt();
         auto stack = startup.batchMode ? std::vector<ChartStackEntry>{} :
             activation.centerStack(center, status.providers.charts);
         if (!rasterKeys) {
@@ -567,8 +573,12 @@ struct ViewerState {
             std::ranges::find(stack, piano.quilt()->reference, &ChartStackEntry::id) == stack.end()) {
             piano.releaseReference();
         }
-        activeChartsChanged |= activation.update(status.providers.charts, *piano.quilt());
+        const bool refreshPlan = !centerOnly || previous != piano.quilt();
+        if (refreshPlan) activeChartsChanged |= activation.update(status.providers.charts, *piano.quilt());
         piano.setStack(std::move(stack), activation.plan());
+        if (!refreshPlan) return;
+        // The renderer ignores an unchanged list, and a list it lost to
+        // removeChart is restored here even if the plan looks the same.
         loader.protectDisplayedCharts(activation.plan().charts);
         const auto drawOrder = activation.plan().drawOrder();
         renderer.setActiveCharts(drawOrder);
@@ -650,7 +660,6 @@ struct ViewerState {
             }
             status.diskCacheOverBudget = *update.diskCacheOverBudget;
         }
-        if (planStale) updateActiveCharts();
         if ((!initialReady || firstChart) && !startup.saved && !startup.requestedView && !update.charts.empty()) {
             interaction.setHome(chart::combinedBounds(bounds), !moved);
         }
@@ -658,6 +667,7 @@ struct ViewerState {
             discoveredInventory = true;
             if (!startup.requestedView && !startup.saved) interaction.setHome(*update.inventoryBounds, !moved);
         }
+        if (planStale) updateActiveCharts();
         if (update.progress) {
             status.progress = std::move(*update.progress);
             status.finished = false;
@@ -750,7 +760,13 @@ struct ViewerState {
         // A raster reference must not suppress vector charts when the renderer
         // suspends precomposed imagery in 3D or under a feature filter.
         const bool allowRaster = !status.display.inspecting() && (!reliefActive || planarRelief);
-        if (!startup.batchMode && std::exchange(rasterKeys, allowRaster) != allowRaster) updateActiveCharts();
+        if (!startup.batchMode) {
+            if (std::exchange(rasterKeys, allowRaster) != allowRaster) {
+                updateActiveCharts();
+            } else if (!activation.following() && stackCenter != view.center && !charts.empty()) {
+                updateActiveCharts(/*centerOnly=*/true);
+            }
+        }
         if (followViewport && (initialReady || moved)) {
             loader.requestViewport(chartViewport(view, logical));
         }
@@ -1226,6 +1242,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
         }, options.rendering.profile);
     chart::TouchCrosshair crosshair(options.touchCrosshair);
     chart::LayerMenu layerMenu;
+    ChartPiano piano;
     ViewerStatus status;
     status.display = options.display;
     status.providers = status.initialProviders = initialProviderLayers(options);
@@ -1240,6 +1257,9 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     selectStartupCharts(startup, options, camera, logicalSize, metres);
     // Even an empty offline view can enable a different cached provider later.
     const bool interactiveCharts = !startup.batchMode && !options.basemapOnly;
+    // Publish covered keys with the very first selection, even when a
+    // cold start still has many visible cells to fetch.
+    if (interactiveCharts && startup.sources.areaView) startup.sources.areaView->quilt = piano.quilt();
     // Without a catalogue, a recovered offline cell cannot be rediscovered by
     // the next viewport selection. Keep it pinned like an explicit --cell.
     const bool pinStartup = !options.sources.noaaCells.empty() || !options.sources.remoteCells.empty() ||
@@ -1279,7 +1299,7 @@ void show(const Options& options, chart::WorkerPool& preparation) {
     status.safetyStatus = {status.requestedSafety, status.requestedSafety, chart::SafetyPreparationState::active,
                            0, 0, {}, {}, {}};
     ViewerState state{options, preparation, window, frameCaptureDirectory, startup, interaction, charts,
-                      activation, bounds, renderer, basemapEnabled, basemap, inspector, crosshair, layerMenu,
+                      activation, bounds, renderer, basemapEnabled, basemap, inspector, crosshair, layerMenu, piano,
                       status, reliefStyle, loader, cacheCoverage, terrain, noaa};
     state.run();
 }
