@@ -1584,10 +1584,13 @@ public:
           enabledSources_(rasters.providers), avoidDuplicateGlobal_(rasters.providers == defaultReliefProviders()),
           prewarmHeightfields_(rasters.prewarmHeightfields) {
         readsSources_ = cacheOnly_ ? enabledSources_ : readableReliefProviders(enabledSources_);
-        if (prewarmHeightfields_) {
+        if (prewarmHeightfields_ || !viewportOnly_) {
             world_ = std::make_shared<WorldTerrainSource>(cache_, fs::path{}, resources_);
             store_ = std::make_shared<RegionalTerrainStore>(cache_, resources_);
             prewarmInventory_ = std::make_unique<RegionalTerrainInventory>(cache_, readsSources_);
+        }
+        if (!viewportOnly_) {
+            background_ = std::jthread([this](std::stop_token stop) { prepareBackground(stop); });
         }
         for (std::size_t index = 0; index < sources.size(); ++index) {
             if (readsSources_[index]) downloaders_[index] = std::jthread([this, index](std::stop_token stop) { load(index, stop); });
@@ -1657,7 +1660,9 @@ public:
                 const auto found = tiles_.find(id);
                 auto tile = found == tiles_.end() ? std::make_shared<Tile>(id, readsSources_) : found->second;
                 const bool onScreen = std::ranges::binary_search(selection.visible, id);
-                if (!onScreen && tile->visible) stopTransfers(*tile);
+                if (viewportOnly_ && !onScreen && tile->visible) stopTransfers(*tile);
+                deferred_.erase(id);
+                tile->deferred = false;
                 if (onScreen && !tile->visible && !cacheOnly_) {
                     for (std::size_t index = 0; index < tile->parts.size(); ++index) {
                         auto& part = tile->parts[index];
@@ -1668,7 +1673,25 @@ public:
                 tile->visible = onScreen;
                 if (next.emplace(id, tile).second) ordered.push_back(std::move(tile));
             }
-            for (const auto& old : ordered_) if (!next.contains(old->id)) stopDownloads(*old);
+            // Keep running provider requests alive. Store only a tile id for
+            // queued work outside the new viewport, then drain it in small groups.
+            for (const auto& old : ordered_) {
+                if (next.contains(old->id)) continue;
+                if (viewportOnly_) {
+                    stopDownloads(*old);
+                } else if (!finished(*old)) {
+                    if (std::ranges::any_of(old->parts, [](const Part& part) {
+                        return part.phase == Phase::checking || part.phase == Phase::loading;
+                    })) {
+                        old->visible = old->charted = false;
+                        old->deferred = true;
+                        next.emplace(old->id, old);
+                        ordered.push_back(old);
+                    } else {
+                        deferred_.insert(old->id);
+                    }
+                }
+            }
             ids_ = std::move(ids);
             visible_ = std::move(selection.visible);
             tiles_ = std::move(next);
@@ -1683,11 +1706,13 @@ public:
         }
         if (visibleChanged || chartSourcesChanged) requestCoverageProof(view.center.x);
         lastRequest_ = request;
-        for (const auto& tile : ordered_) {
-            if (!mayProbe(*tile)) stopDownloads(*tile);
-            else if (!mayTransfer(*tile)) stopTransfers(*tile);
+        if (viewportOnly_) {
+            for (const auto& tile : ordered_) {
+                if (!mayProbe(*tile)) stopDownloads(*tile);
+                else if (!mayTransfer(*tile)) stopTransfers(*tile);
+            }
+            prioritizeVisibleTransfers();
         }
-        prioritizeVisibleTransfers();
         if (visibleChanged || chartSourcesChanged) normalized_ = 0;
         publish();
         return visibleChanged;
@@ -1709,6 +1734,7 @@ public:
         auto coverage = std::make_shared<RegionalReliefCoverage>();
         coverage->reserve(ordered_.size());
         for (const auto& tile : ordered_) {
+            if (tile->deferred) continue;
             auto entry = inputFor(*tile);
             if (entry.charted || !entry.rasters.empty()) coverage->push_back(std::move(entry));
         }
@@ -1823,6 +1849,7 @@ public:
         const std::lock_guard lock(mutex_);
         if (std::exchange(cancelled_, true)) return;
         prewarmStop_.request_stop();
+        background_.request_stop();
         cancelCoverageProof();
         for (const auto& tile : ordered_) stopDownloads(*tile);
         for (auto& worker : downloaders_) worker.request_stop();
@@ -1830,6 +1857,78 @@ public:
     }
 
 private:
+    // The coordinator owns no CPU slot while waiting. One low priority job
+    // per anchor leaves the pool free to admit foreground work between jobs.
+    // A cancelled queued job must not make shutdown wait for a busy worker.
+    void prepareBackground(std::stop_token stop) {
+        using namespace std::chrono_literals;
+        try {
+            auto cached = cachedReliefTiles(cache_, readsSources_, stop);
+            const std::lock_guard lock(mutex_);
+            toPrepare_.merge(cached);
+        } catch (const std::exception& error) {
+            if (!stop.stop_requested()) std::clog << "Relief cache scan: " << error.what() << '\n';
+        }
+        RawGridChecks checks(true);
+        std::unique_lock lock(mutex_);
+        ReliefTile cursor{};
+        while (changed_.wait(lock, stop, [&] { return !toPrepare_.empty(); }) && !stop.stop_requested()) {
+            // Give other anchors a turn while one is waiting for memory.
+            auto next = toPrepare_.upper_bound(cursor);
+            if (next == toPrepare_.end()) next = toPrepare_.begin();
+            const auto id = cursor = *next;
+            toPrepare_.erase(next);
+            lock.unlock();
+            auto work = std::make_shared<std::packaged_task<bool()>>([&, id] {
+                const TerrainTileId target{id.zoom, id.x, id.y};
+                const terrain_trace::Scope trace("background_relief_prepare", target);
+                RegionalReliefInputs discovered{id, {}, false};
+                for (const auto source : sources) {
+                    if (stop.stop_requested()) return true;
+                    if (!readsSources_[sourceIndex(source)]) continue;
+                    auto raw = cachedRaw(cache_, source, id, checks, stop);
+                    if (!raw.hasElevation()) continue;
+                    auto datum = source == Source::usgs ? cachedUsgsDatum(raw.path) : std::optional<VerticalDatum>{};
+                    if (auto raster = describeReliefRaster(source, std::move(raw), checks, stop, std::move(datum))) {
+                        discovered.rasters.emplace_back(source, std::move(*raster));
+                    }
+                }
+                if (discovered.rasters.empty() || stop.stop_requested()) return true;
+                (void)prewarmInventory_->registerSources(std::span(&discovered, 1));
+                (void)prewarmInventory_->refresh(stop);
+                auto result = prepareInput(*world_, *store_, prewarmInventory_->sources(target), true, stop);
+                if (result.limited) return false;
+                if (!result.pending.pendingGeneration.empty()) {
+                    std::array group{&result.pending};
+                    store_->persistPrepared(group, stop);
+                    result.normalized = result.pending.persisted;
+                }
+                if (result.normalized) terrain_trace::instant("background_relief_ready", target, result.reused);
+                return true;
+            });
+            auto result = work->get_future();
+            auto job = preparation_.tryPostTracked(Priority::nearbyChart, [work] { (*work)(); });
+            work.reset();
+            bool retry = !job;
+            if (job) {
+                const std::stop_callback cancel(stop, [&] { preparation_.cancelQueued(*job); });
+                try {
+                    retry = !result.get();
+                } catch (const ResourcePressure&) {
+                    retry = true;
+                } catch (const std::exception& error) {
+                    if (!stop.stop_requested()) std::clog << "Background relief " << reliefTileLabel(id)
+                                                         << ": " << error.what() << '\n';
+                }
+            }
+            lock.lock();
+            if (retry && !stop.stop_requested()) {
+                toPrepare_.insert(id);
+                changed_.wait_for(lock, stop, 250ms, [] { return false; });
+            }
+        }
+    }
+
     void requestCoverageProof(double viewX) {
         cancelCoverageProof();
         if (visible_.empty() || visibleCoverage_.empty()) return;
@@ -1870,7 +1969,7 @@ private:
         for (const auto id : covered) {
             if (auto found = tiles_.find(id); found != tiles_.end() && !std::exchange(found->second->charted, true)) {
                 terrainInputsDirty_ = true;
-                stopTransfers(*found->second);
+                if (viewportOnly_) stopTransfers(*found->second);
             }
         }
         coverageResult_ = {};
@@ -1923,6 +2022,7 @@ private:
         ReliefTile id;
         bool visible{};
         bool charted{};
+        bool deferred{};
         std::array<Part, reliefProviderCount> parts;
     };
 
@@ -1973,7 +2073,30 @@ private:
         });
     }
 
+    static bool finished(const Tile& tile) {
+        return std::ranges::all_of(tile.parts, [](const Part& part) {
+            return part.phase == Phase::done && !part.retry;
+        });
+    }
+
+    void refillDeferred() {
+        std::erase_if(ordered_, [&](const auto& tile) {
+            if (!tile->deferred || !finished(*tile)) return false;
+            tiles_.erase(tile->id);
+            return true;
+        });
+        while (!deferred_.empty() && ordered_.size() < ids_.size() + maxVisible) {
+            const auto id = *deferred_.begin();
+            deferred_.erase(deferred_.begin());
+            auto tile = std::make_shared<Tile>(id, readsSources_);
+            tile->deferred = true;
+            tiles_.emplace(id, tile);
+            ordered_.push_back(std::move(tile));
+        }
+    }
+
     void publish() {
+        if (!viewportOnly_) refillDeferred();
         const auto limited = std::ranges::count_if(visible_, [&](ReliefTile id) {
             const auto& tile = *tiles_.at(id);
             return !tile.charted && std::ranges::any_of(tile.parts, &Part::resourceLimited);
@@ -1989,10 +2112,14 @@ private:
     }
 
     bool mayTransfer(const Tile& tile) const {
+        // A coverage proof affects portrayal only in the interactive viewer.
+        // Let pending transfers yield to visible chart work without aborting
+        // in-flight HTTP requests every time the camera moves.
+        if (!viewportOnly_) return charts_ != Activity::visible;
         return !tile.charted && transferMayRun(tile.visible ? Activity::visible : Activity::background, charts_);
     }
 
-    bool mayProbe(const Tile& tile) const { return (tile.visible && shown_) || mayTransfer(tile); }
+    bool mayProbe(const Tile& tile) const { return !viewportOnly_ || (tile.visible && shown_) || mayTransfer(tile); }
 
     static void stopDownloads(Tile& tile) {
         for (auto& part : tile.parts) part.stop.request_stop();
@@ -2164,6 +2291,7 @@ private:
                         auto replacement = prior->raster();
                         replacement.gebcoTypes = std::move(types);
                         *prior = {source, std::move(replacement)};
+                        if (!viewportOnly_) toPrepare_.insert(requested);
                         terrainInputsDirty_ = true;
                     }
                 }
@@ -2288,6 +2416,7 @@ private:
                 records.reserve(rasters.size());
                 for (auto& raster : rasters) records.emplace_back(source, std::move(raster));
                 part.rasters = std::move(records);
+                if (!viewportOnly_ && !part.rasters.empty()) toPrepare_.insert(requested);
                 terrainInputsDirty_ = true;
                 terrain_trace::instant("regional_raw_sources_published", TerrainTileId{id.zoom, id.x, id.y},
                                        static_cast<std::int64_t>(part.rasters.size()));
@@ -2346,12 +2475,14 @@ private:
     std::shared_future<std::vector<ReliefTile>> coverageResult_;
     std::optional<ViewRequest> lastRequest_;
     std::vector<ReliefTile> ids_, visible_;
+    std::set<ReliefTile> deferred_, toPrepare_;
     std::map<ReliefTile, std::shared_ptr<Tile>> tiles_;
     std::vector<std::shared_ptr<Tile>> ordered_;
     std::optional<ReliefUpdate> status_, update_;
     std::shared_ptr<const RegionalReliefCoverage> terrainInputs_;
     bool terrainInputsDirty_{};
     std::size_t normalized_{};
+    std::jthread background_;
     std::array<std::jthread, sources.size()> downloaders_;
 };
 

@@ -141,7 +141,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             std::max(std::abs(draw.layoutOffset.x), std::abs(draw.layoutOffset.y)));
         if (!nearProbe.intersects(tile.bounds, draw.shift)) continue;
         const auto origin = Point{tile.origin.x + draw.shift, tile.origin.y};
-        const bool upright = frame.relief && i > frame.reliefAreaCount;
+        const bool upright = frame.relief && i > frame.reliefAreaCount && tile.layer != ChartLayer::contours;
         const auto at = [&](const Vertex& vertex) {
             const auto p = annotationPixel(vertex, origin, frame.camera, basis, upright, draw.glyphScale);
             return Point{p.x + draw.layoutOffset.x, p.y + draw.layoutOffset.y};

@@ -2658,6 +2658,79 @@ void testLakeBedLighting(SDL_Window* window) {
     }
 }
 
+void testTiltedChartPens(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    auto chart = testChart();
+    chart.tiles.clear();
+    Tile line;
+    line.layer = ChartLayer::contours;
+    line.bounds = {-9000, -1, 9000, 1};
+    // A 320 m wide catalogue boundary under extreme overzoom.
+    for (const auto point : triangles(line.bounds)) {
+        line.vertices.push_back({static_cast<float>(point.x), 0, 0, static_cast<float>(point.y),
+                                 labelColor, -1, 0, -160});
+    }
+    chart.tiles.push_back(std::move(line));
+    renderer.addChart(chart);
+    const std::array<const Chart*, 1> active{&chart};
+    renderer.setActiveCharts(active);
+    renderer.setTerrainTiles({uniformHeightTile(-100, TerrainSurface::water)});
+    for (const double rotation : {0., 90.}) {
+        for (const double zoom : {1., 4.}) {
+            const auto image = settledTerrain(renderer, {{}, zoom, rotation, 76});
+            int ink = 0;
+            for (int delta = -20; delta <= 20; ++delta) {
+                ink += pixel(image, width / 2 + (rotation ? delta : 0),
+                             height / 2 + (rotation ? 0 : delta)) == labelColor;
+            }
+            expect(ink == 2, "A rotated chart boundary expanded or vanished under tilt");
+        }
+    }
+}
+
+void testHarborStepLighting(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    const TerrainTileId id{13, 2411, 3084};
+    const auto start = terrainTileSample(id, 16, 16);
+    const auto step = terrainTileSample(id, 17, 16).x - start.x;
+    View view{start, step / 58, 0, 65};
+    view.relief.mode = ReliefPresentation::nautical3d;
+    std::vector<std::shared_ptr<const HeightTile>> tiles;
+    for (auto parent = id; parent.zoom > 0;) {
+        parent = {parent.zoom - 1, parent.x / 2, parent.y / 2};
+        auto tile = uniformHeightTile(-9, TerrainSurface::water);
+        tile->id = parent;
+        tiles.push_back(tile);
+    }
+    // A one-metre change between two level runs is common after rounding
+    // a shallow channel to integer knots. Both endpoints used to go flat.
+    for (int rise : {-1, 1}) {
+        auto bed = uniformHeightTile(-9, TerrainSurface::water);
+        bed->id = id;
+        for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
+            for (int x = 17; x <= HeightTile::intervals + 1; ++x) {
+                bed->elevations[HeightTile::sampleIndex(x, y)] += rise;
+            }
+        }
+        tiles.push_back(bed);
+        renderer.setTerrainTiles(tiles);
+        tiles.pop_back();
+        view.relief.lightAzimuth = 270;
+        const auto west = settledTerrain(renderer, view);
+        view.relief.lightAzimuth = 90;
+        const auto east = settledTerrain(renderer, view);
+        expect(renderer.presentedTerrainTile(id, bed.get()), "Harbor bed never reached the display");
+        const auto pixel = [&](int x, int y) { return (y * width + x) * 4 + 2; };
+        const auto bank = pixel(width / 2 + 24, height / 2);
+        const auto flat = pixel(width / 2 - 75, height / 2);
+        expect(rise * (west.rgba[bank] - east.rgba[bank]) > 5,
+               "A one-metre harbor slope lost directional shading");
+        expect(std::abs(west.rgba[flat] - east.rgba[flat]) <= 2, "A level harbor bed acquired false shading");
+    }
+}
+
 void testCompressedTerrainNormals(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -3374,6 +3447,8 @@ int main(int argc, char** argv) {
                              width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
         if (!window) throw std::runtime_error(SDL_GetError());
         testLakeBedLighting(window.get());
+        testHarborStepLighting(window.get());
+        testTiltedChartPens(window.get());
         testGpuHeightTiles(window.get());
         testCompressedTerrainNormals(window.get());
         testTerrainDistanceMorph(window.get());

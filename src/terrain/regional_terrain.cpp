@@ -870,7 +870,9 @@ bool compatibleVisualDatum(const Candidate& a, const Candidate& b, TerrainSurfac
     return aDatum == "regional:GEBCO:2026_NOMINAL_MSL" || bDatum == "regional:GEBCO:2026_NOMINAL_MSL";
 }
 
-float geometricError(const HeightTile& tile) {
+} // namespace
+
+float terrainGeometricError(const HeightTile& tile) {
     const auto height = [&](int x, int y) { return tile.elevations[HeightTile::sampleIndex(x, y)]; };
     float error{};
     for (int y = 0; y <= HeightTile::intervals; ++y) {
@@ -887,8 +889,6 @@ float geometricError(const HeightTile& tile) {
     }
     return error;
 }
-
-} // namespace
 
 std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world, const RegionalReliefInputs& inputs,
                                                         std::stop_token stop, bool* complete,
@@ -1069,7 +1069,7 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
         return {};
     }
 
-    result->maximumError = geometricError(*result);
+    result->maximumError = terrainGeometricError(*result);
     std::unique_lock<std::mutex> nameLock;
     std::optional<NameScope> scope;
     if (vocabulary) {

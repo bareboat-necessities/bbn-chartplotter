@@ -9,6 +9,7 @@
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/chart_surface.hpp"
+#include "terrain/terrain_canvas.hpp"
 #include "terrain/regional_terrain.hpp"
 #include "terrain/regional_terrain_store.hpp"
 #include "util/gdal_registration.hpp"
@@ -245,6 +246,62 @@ void testVisibleAcquisitionMemoryRetry(const FixtureDirectory& fixture) {
     expect(waitFor(false) && calls == 1, "Memory recovery should not wait for network backoff or another pan");
     const auto inputs = loader.takeTerrainInputs();
     expect(inputs && !inputs->empty() && regionalTerrainRaster(inputs->front()), "The retried raster was lost");
+}
+
+void testBackgroundRelief(const FixtureDirectory& fixture) {
+    using namespace std::chrono_literals;
+    const SourceFixture source;
+    const auto bounds = terrainTileBounds(source.id);
+    const View view{bounds.center(), (bounds.east - bounds.west) / 512.0, 0, 0};
+    constexpr Point size{192, 96};
+    const auto cache = fixture.path / "background";
+    const auto providers = parseReliefProviders("etopo");
+    WorkerPool workers(1);
+    const auto wait = [](auto done) {
+        const auto deadline = std::chrono::steady_clock::now() + 4s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (done()) return true;
+            std::this_thread::sleep_for(10ms);
+        }
+        return false;
+    };
+    const auto prepared = [&] { return normalizedTerrainStatus(cache, false).rows >= 1; };
+    std::atomic<bool> started{}, release{}, aborted{};
+    std::atomic<int> calls{};
+    {
+        ReliefLoader loader(workers, cache, false, false, 0, {}, {
+            .download = [&](std::string_view, const fs::path& path, std::stop_token stop) {
+                ++calls;
+                started = true;
+                while (!release && !stop.stop_requested()) std::this_thread::sleep_for(1ms);
+                if (stop.stop_requested()) {
+                    aborted = true;
+                    return;
+                }
+                (void)rasterFixture(source.id, path, -3100, source);
+            }, .providers = providers});
+        loader.requestViewport(view, size, Activity::idle, true);
+        expect(wait([&] { return started.load(); }), "A flat interactive view never started terrain acquisition");
+        loader.requestViewport(view, size, Activity::idle, false);
+        release = true;
+        expect(wait(prepared) && !aborted && calls == 1,
+               "Leaving the viewport lost a pending terrain transfer or its preparation");
+    }
+    const auto warm = prepareCachedRelief(workers, cache, {}, {}, {}, providers);
+    expect(warm.ready == 1 && warm.reused == 1, "The online background result was not reusable offline");
+
+    // Keep only the raw acquisition. Opening a different area offline must
+    // prewarm this cached tile without enabling any presentation work.
+    fs::remove_all(cache / terrainStoreCacheDirectory);
+    {
+        TerrainCanvas canvas(workers, {.cacheDirectory = cache, .resources = {}, .wake = {},
+                                       .providers = providers, .offline = true});
+        const auto frame = canvas.update(view, size, Activity::idle, false, false, false);
+        expect(frame.surface.tiles.empty() && frame.regionalReady && wait(prepared),
+               "An offline flat view did not prepare its cache independently of drawing");
+    }
+    const auto offline = prepareCachedRelief(workers, cache, {}, {}, {}, providers);
+    expect(offline.reused == 1, "The offline background pass left the regional tile unprepared");
 }
 
 void testOfflineAcquisitionAndPreparation(const FixtureDirectory& fixture) {
@@ -942,6 +999,7 @@ int main() {
         persistentRegionalInventory(fixture);
         sparseRegionalSources(fixture);
         copernicusRefinesLandIndependently(fixture);
+        testBackgroundRelief(fixture);
         testVisibleAcquisitionMemoryRetry(fixture);
         testOfflineAcquisitionAndPreparation(fixture);
         std::cout << "Regional source composition, attribution, and shared terrain sampling passed\n";

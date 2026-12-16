@@ -211,7 +211,11 @@ Use `--no-basemap` to return to the bundled coastline. Inland coverage varies. T
 
 Use **Shift+L** to adjust land and seabed exaggeration, lighting, opacity and detail. In automatic mode, tilting above 60° shows terrain under chart overlays. `--relief-mode shaded` gives a planar view, `--relief-mode 3d` keeps opaque chart colors and `--relief-mode exploration` exposes the surface beneath the symbols. Use `--relief-nautical off` to hide nautical overlays.
 
-`--no-relief-auto-download` allows chart downloads while keeping regional terrain offline. `--no-relief` disables terrain and caps tilt at the configured threshold. Use `--offline` to stop all downloads.
+While the viewer is running, it downloads regional terrain and bathymetry from enabled providers for the current view and prefetch area. The current view takes priority. Requests continue after you pan, lower the tilt or hide the relief layer. Cached regional rasters are prepared on startup and as new files arrive, including during offline use. The basemap level is independent of these downloads.
+
+At close range, active NOAA approach, harbor and berthing cells can refine the coarse worldwide seabed. This requires the local feature index. Detailed coastal grids retain priority. Use chart soundings for depths. The interpolated surface is a visual estimate.
+
+`--no-relief-auto-download` allows chart downloads while keeping regional terrain offline. `--no-relief` disables terrain, background acquisition and preparation and caps tilt at the configured threshold. Use `--offline` to stop all downloads.
 
 ### Install relief data
 

@@ -243,7 +243,7 @@ chartplotter --offline --basemap-only --relief-mode exploration --view=-78,0,-7,
 
 ### Harbor and river charts
 
-Open New York Harbor online to fetch charts and regional relief. Once the channels appear, repeat with `--offline`. The bundled grid alone is too coarse to show harbor channels.
+Open New York Harbor online to fetch charts and regional relief. Downloads continue while you pan or use a flat view. The viewer also prepares cached relief offline. Use `--no-relief` to disable both terrain display and background work.
 
 ```sh
 chartplotter --area=-74.07,40.55,-73.99,40.62 --rotation 340 --tilt 76
@@ -271,7 +271,7 @@ Compare three layers at the **Port of Albany** on the Hudson River.
 
 </details>
 
-Regional terrain comes from the [NOAA Coastal Relief Model](https://doi.org/10.25921/5ZN5-KN44). Check soundings, hazards and contours on the nautical chart. [Terrain and chart datums](docs/relief-datum-boundaries.md)
+The [NOAA Coastal Relief Model](https://doi.org/10.25921/5ZN5-KN44) supplies regional terrain. Where only a coarse global grid is available, eligible NOAA ENC soundings and contours add approximate seabed detail at close zooms. Check soundings, hazards and contours on the nautical chart. [Terrain and chart datums](docs/relief-datum-boundaries.md)
 
 ## Search and export
 

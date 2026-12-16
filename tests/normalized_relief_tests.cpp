@@ -2,7 +2,10 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/dataset_generation.hpp"
 #include "charts/feature_store.hpp"
+#include "terrain/chart_surface.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "charts/inventory_store.hpp"
 #include "terrain/terrain.hpp"
 #include "cache/cache_file.hpp"
@@ -52,6 +55,94 @@ ChartFeature feature(std::string type, std::string id, const char* wkt, std::vec
     feature.geometry.resize(shape->WkbSize());
     require(shape->exportToWkb(wkbNDR, feature.geometry.data(), wkbVariantIso) == OGRERR_NONE, "bad fixture WKB");
     return feature;
+}
+
+void testLiveDepths(const fs::path& root) {
+    const auto database = root / "depths.sqlite";
+    const auto inventoryPath = root / "depth-inventory.sqlite";
+    InventoryStore inventory(inventoryPath);
+    FeatureStore store(database);
+    store.bindInventory(inventoryPath);
+    ChartDataset data;
+    data.metadata.cell = "US5DEPTH";
+    data.metadata.producer = "550";
+    data.metadata.horizontalCrs = "EPSG:4326";
+    data.metadata.depthDatum = "12";
+    data.metadata.depthUnits = "m";
+    data.metadata.usageBand = 5;
+    constexpr auto box = "POLYGON ((-.01 -.01,.01 -.01,.01 .01,-.01 .01,-.01 -.01))";
+    data.features = {
+        feature("M_COVR", "coverage", box, {{"CATCOV", 1.}}),
+        feature("DEPARE", "range", box, {{"DRVAL1", 2.}, {"DRVAL2", 12.}}),
+        feature("SOUNDG", "spots", "MULTIPOINT Z ((0 0 7),(.001 0 9))"),
+        feature("SOUNDG", "discard", "POINT Z (.002 0 4)", {{"QUASOU", std::int64_t{2}}}),
+        feature("DEPCNT", "contour", "LINESTRING (.002 -.00003,.002 .00003)", {{"VALDCO", 11.}}),
+        feature("UNSARE", "unknown", "POLYGON ((0 -.0015,.002 -.0015,.002 -.0005,0 -.0005,0 -.0015))"),
+        feature("LNDARE", "island", "POLYGON ((.0005 0,.0008 0,.0008 -.0004,.0005 -.0004,.0005 0))")
+    };
+    const auto makeCell = [&](char digest) {
+        const DatasetVersionRef version{"US5DEPTH.000", {}, std::string(64, digest)};
+        store.stage(version, data);
+        auto cell = std::make_shared<Chart>();
+        cell->name = data.metadata.cell;
+        cell->atlas = std::make_shared<SymbolAtlas>();
+        cell->bounds = {-1200, -1200, 1200, 1200};
+        cell->generation = std::make_shared<DatasetGeneration>(root, version, database);
+        return ChartSurface::Owner(cell);
+    };
+    const std::array charts{makeCell('a')};
+    const ChartSurface surface(charts);
+    auto base = std::make_shared<HeightTile>();
+    base->id = {16, 32768, 32768};
+    base->elevations.fill(-25);
+    base->classification.fill(TerrainSurface::water);
+    base->provenance.source = "GEBCO";
+    base->contributions.push_back({.source = "GEBCO", .generation = "2026", .datum = "MSL",
+                                   .sampleCount = HeightTile::side * HeightTile::side});
+    constexpr auto index = HeightTile::sampleIndex;
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    require(!surface.apply(base, cancelled.get_token()), "cancelled ENC depth read was published");
+    {
+        constexpr std::size_t mib = 1U << 20;
+        auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 8 * mib, .temporaryBytes = mib});
+        const ChartSurface limited(charts, resources);
+        auto held = resources->tryReserve(ResourceKind::decodedChart, 7 * mib, Priority::visibleChart);
+        require(held.has_value(), "could not occupy the ENC relief budget");
+        bool retry = false;
+        try {
+            (void)limited.apply(base);
+        } catch (const ResourcePressure&) {
+            retry = true;
+        }
+        held.reset();
+        require(retry && limited.apply(base)->elevations[index(0, 0)] == -7,
+                "temporary memory pressure permanently suppressed ENC soundings");
+    }
+    const auto tile = surface.apply(base);
+    require(tile && tile != base && base->elevations[index(0, 0)] == -25 && tile->elevations[index(0, 0)] == -7,
+            "an all-water tile lost its encoded sounding or modified the persistent DEM");
+    require(tile->elevations[index(12, 0)] == -11, "quality screening or contour depth failed");
+    require(tile->elevations[index(6, 6)] == -25 && tile->elevations[index(4, 1)] == -25 &&
+            tile->elevations[index(32, 32)] == -25, "land, unsurveyed or unobserved water acquired an estimate");
+    require(tile->sampleSource(index(0, 0)) == 1 && tile->sampleSource(index(6, 6)) == 0 &&
+            tile->contributions[1].generation == charts.front()->generation->version().fingerprint &&
+            tile->contributions[0].sampleCount + tile->contributions[1].sampleCount == tile->elevations.size() &&
+            tile->maximumError > 0, "missing depth attribution or geometric error");
+    auto west = std::make_shared<HeightTile>(*base);
+    --west->id.x;
+    const auto neighbor = surface.apply(west);
+    for (int y = -1; y <= 33; ++y) for (int x = -1; x <= 1; ++x) {
+        require(neighbor->elevations[index(32 + x, y)] == tile->elevations[index(x, y)],
+                "ENC depth changed across a CDLOD halo");
+    }
+    data.features.push_back(feature("M_SDAT", "local", box, {{"VERDAT", 3.}}));
+    const std::array replaced{makeCell('b')};
+    const ChartSurface replacement(replaced, {}, &surface);
+    require(replacement.differs(surface, base->id) && replacement.apply(base) == base,
+            "depths survived a switch to an incompatible datum");
+    base->contributions.front().source = "NOAA CRM";
+    require(surface.apply(base) == base, "an ENC estimate displaced detailed coastal terrain");
 }
 
 void testOccludedSoundings(const fs::path& path) {
@@ -135,6 +226,7 @@ void testSmallSpatialQuery(const fs::path& database) {
 int main() {
     try {
         Workspace root;
+        testLiveDepths(root.path);
         testOccludedSoundings(root.path / "occluded.tif");
         testRasterScanlines(root.path);
         testSmallSpatialQuery(root.path / "small-spatial.sqlite");

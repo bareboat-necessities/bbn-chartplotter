@@ -96,9 +96,9 @@ SurfaceSample blendSurface(SurfaceSample from, SurfaceSample to, float factor) {
                          mix(from.shoreline, to.shoreline, factor));
 }
 
-float projectedSample(sampler2D tile, ivec2 grid, float fallback, float scale) {
+float elevationAt(sampler2D tile, ivec2 grid, float fallback) {
     float elevationValue = metres(sampleAt(tile, grid));
-    return projectedHeight(elevationValue == -32768.0 ? fallback : elevationValue, scale);
+    return elevationValue == -32768.0 ? fallback : elevationValue;
 }
 
 vec3 normalAt(sampler2D tile, ivec2 grid, SurfaceSample center, float step, float northing) {
@@ -106,10 +106,12 @@ vec3 normalAt(sampler2D tile, ivec2 grid, SurfaceSample center, float step, floa
     // Differentiate actual displaced samples, including different land and
     // seabed stretches, local scale and the nonlinear height limit.
     float scale = mercatorScale(northing);
-    float west = projectedSample(tile, grid + ivec2(-1, 0), z, scale);
-    float east = projectedSample(tile, grid + ivec2(1, 0), z, scale);
-    float north = projectedSample(tile, grid + ivec2(0, -1), z, mercatorScale(northing + step));
-    float south = projectedSample(tile, grid + ivec2(0, 1), z, mercatorScale(northing - step));
+    vec2 left = vec2(elevationAt(tile, grid + ivec2(-1, 0), z), elevationAt(tile, grid + ivec2(0, 1), z));
+    vec2 right = vec2(elevationAt(tile, grid + ivec2(1, 0), z), elevationAt(tile, grid + ivec2(0, -1), z));
+    float west = projectedHeight(left.x, scale);
+    float east = projectedHeight(right.x, scale);
+    float north = projectedHeight(right.y, mercatorScale(northing + step));
+    float south = projectedHeight(left.y, mercatorScale(northing - step));
     // Keep z == 1 until fragment normalization. Gradients then interpolate
     // linearly when a source or parent surface contributes to the height.
     // A steep drop behind a crest must not light the opposite face when
@@ -120,6 +122,10 @@ vec3 normalAt(sampler2D tile, ivec2 grid, SurfaceSample center, float step, floa
     vec2 mean = 0.5 * (a + b);
     vec2 bound = min(abs(a), abs(b));
     vec2 slope = (sign(a) + sign(b)) * min(0.5 * abs(mean), bound);
+    // Integer-metre tiles turn gentle slopes into stair steps. When just
+    // one neighbour differs by one quantum, use the centered derivative.
+    // Keep the limiter at actual extrema and beside larger drops.
+    slope = mix(slope, mean, equal(abs(left - z) + abs(right - z), vec2(1.0)));
     return vec3(slope / step, 1.0);
 }
 

@@ -152,8 +152,7 @@ public:
                     source->recordErrorCertificate(tile, error);
                 },
                 .surfaceDetailZoom = [this](TerrainTileId id) {
-                    // At z15 the water mask has a projected sample every 38 m.
-                    return surface_->intersects(id) ? 15 : 0;
+                    return surface_->detailZoom(id);
                 },
             });
         }
@@ -169,7 +168,8 @@ public:
         charts_.assign(charts.begin(), charts.end());
         if (regional_) regional_->setCharts(charts_);
         if (engine_) {
-            const auto previous = std::exchange(surface_, std::make_shared<const ChartSurface>(charts));
+            const auto previous = std::exchange(surface_,
+                std::make_shared<const ChartSurface>(charts, options_.resources, surface_.get()));
             // Cancel reads of affected tiles before publishing the new mask.
             engine_->invalidateTiles([&](TerrainTileId id) { return surface_->differs(*previous, id); });
             source_->setSurface(surface_);
@@ -181,13 +181,18 @@ public:
         const terrain_trace::Scope trace("terrain_viewport_update");
         TerrainCanvasFrame frame;
         const bool detailEnabled = source_ && regional && (active || approaching);
-        if (detailEnabled && !regional_) {
+        // Interactive acquisition survives a flat view and a hidden relief layer.
+        // Snapshot and headless jobs still request only their displayed inputs.
+        const bool acquire = source_ && !options_.viewportOnly;
+        if ((detailEnabled || acquire) && !regional_) {
             regional_ = std::make_unique<ReliefLoader>(preparation_, options_.cacheDirectory, options_.offline,
                 options_.viewportOnly, options_.prefetchNm, options_.wake,
                 ReliefRasterSource{.providers = options_.providers}, options_.resources);
             regional_->setCharts(charts_);
         }
-        if (regional_ && regional_->requestViewport(view, size, charts, detailEnabled)) regionalReady_ = false;
+        if (regional_ && regional_->requestViewport(view, size, charts, detailEnabled || (acquire && regional))) {
+            regionalReady_ = false;
+        }
         if (engine_) {
             if (regional_) {
                 if (const auto inputs = regional_->takeTerrainInputs()) {
@@ -225,7 +230,7 @@ public:
             return frame;
         }
 
-        if (auto update = regional_->take(); update && detailEnabled) {
+        if (auto update = regional_->take(); update) {
             frame.regionalReadyChanged = update->ready && !regionalReady_;
             regionalReady_ = update->ready;
             limited_ = update->resourceLimited;

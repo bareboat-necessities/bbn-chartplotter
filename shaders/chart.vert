@@ -96,7 +96,17 @@ void main() {
         projected = cameraSpace(projected);
         // Solid strokes and world-sized marks follow the chart. Screen-sized
         // atlas text, soundings and aid symbols stay upright at their anchors.
-        if ((transform.flags & 1u) == 0u && (uv.x < 0.0 || offsetScale > 0.0)) offset = cameraSpace(offset);
+        if ((transform.flags & 1u) == 0u && (uv.x < 0.0 || offsetScale > 0.0)) {
+            if (uv.x < 0.0 && offsetScale < 0.0) {
+                // Transform the pen normal by the inverse transpose. A tilted
+                // map foreshortens the path, but the screen pen stays legible.
+                vec2 normal = cameraSpace(offset);
+                normal.y /= dot(transform.cameraUp, transform.cameraUp);
+                offset = normal * (length(offset) / max(length(normal), 1e-12));
+            } else {
+                offset = cameraSpace(offset);
+            }
+        }
     }
 #ifndef FORMAT_UNIFORM
     vec4 display = (transform.flags & 2u) != 0u ? rgba : displayColor(rgba);

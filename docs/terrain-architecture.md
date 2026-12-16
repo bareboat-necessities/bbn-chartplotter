@@ -178,8 +178,10 @@ exaggeration curves. Each vertex uses its latitude's Web Mercator scale and
 the viewport height compressor. The latitude scaling varies continuously with the
 projected viewport span to contain polar distortion in basin and worldwide views. Shading uses differences of displaced heights
 in the one-knot halos. Each axis uses a monotonized central slope limiter.
-It sets the slope to zero at a local extremum or next to a flat interval and
-caps its magnitude at twice the smaller one-sided slope. A newly resolved
+It sets the slope to zero at a local extremum and caps its magnitude at
+twice the smaller one-sided slope. A flat interval beside a single one-metre
+step uses the centered derivative so integer quantization does not erase
+gentle slopes. A newly resolved
 drop on the far side of a ridge therefore cannot reverse the normal on its
 near slope. This also applies to lake beds above the vertical datum.
 Source transitions interpolate displaced heights and
@@ -333,11 +335,36 @@ GPU budget. A stationary canvas can recover after another canvas releases
 its allocation, even when the waiting canvas has no terrain fence to retire.
 
 The canvas uses active coverage polygons for chart portrayal. Views with partial
-coverage, chart holes and uncovered land retain normalized terrain. A proof of
-full active ENC coverage can defer network acquisition for an obscured crop.
-Cached sources and headless preparation are independent of that proof.
+coverage, chart holes and uncovered land retain normalized terrain. The interactive viewer keeps regional acquisition independent of chart
+coverage and tilt. A provider finishes transfers already underway, then
+serves the current viewport before nearby and earlier requests. The backlog
+holds tile IDs and admits at most one additional viewport of queued work
+at a time. A low-priority worker prepares cached raw anchors and incoming
+acquisitions in the shared normalized store. Offline operation suppresses
+network transfers. A viewport-only snapshot keeps its original boundaries.
 A regional generation refresh affects intersecting tiles. Existing coverage
 remains available through loading, upload and transition.
+
+### NOAA harbor depths
+
+At CDLOD levels 12 and above, workers read active NOAA S-57 approach,
+harbor and berthing generations from the local feature index. Only metre
+observations in cells with a consistent sounding datum of MLLW qualify.
+Water masks normally refine to level 15. These cells allow refinement to
+level 17 (9.6 projected metres per interval) when the camera requires it.
+
+The sampling window includes the halo and the full observation search
+radius. The interpolator uses SOUNDG and DEPCNT inside compatible DEPARE
+and DRGARE ranges. It respects coverage holes, land and unsurveyed areas.
+Without a nearby observation, the underlying depth remains. Where the
+coarse ocean extends underneath charted land the visual shoreline closes
+at sea level. These estimates apply to GEBCO and ETOPO samples only.
+They carry separate approximate attribution and stay out of the persistent
+terrain cache. A new active chart generation invalidates affected tiles.
+
+Catalogue strokes retain a map-space centerline with at most 1.5 logical
+pixels of width. Projection of their perpendiculars keeps the same limit
+under tilt and rotation. Picking and annotation bounds use the same transform.
 
 ### Inland water above sea level
 

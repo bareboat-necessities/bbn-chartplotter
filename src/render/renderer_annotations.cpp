@@ -34,7 +34,8 @@ Bounds annotationBounds(const VisibleTile& draw, View view, ViewBasis basis, boo
     const auto vertices = draw.tile->vertices.range(draw.firstVertex, draw.vertexCount);
     Bounds bounds;
     for (const auto& vertex : vertices) {
-        bounds.include(annotationPixel(vertex, origin, view, basis, uprightOffsets));
+        bounds.include(annotationPixel(vertex, origin, view, basis,
+                                       uprightOffsets && draw.tile->layer != ChartLayer::contours));
     }
     return bounds;
 }

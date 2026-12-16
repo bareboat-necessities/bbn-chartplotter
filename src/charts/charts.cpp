@@ -652,6 +652,9 @@ std::string portrayalKey(const NativePortrayalOptions& portrayal, std::string_vi
     key.imbue(std::locale::classic());
     key.precision(std::numeric_limits<double>::max_digits10);
     key << layoutDigest;
+    // Only catalogue meshes used baked-in widths. Basic safety variants
+    // must keep their original cache keys.
+    if (!layoutDigest.empty()) key << ":bounded-pens";
     const auto append = [&](const auto& value) {
         key << ':';
         if (value) {
