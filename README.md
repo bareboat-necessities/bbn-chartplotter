@@ -104,11 +104,15 @@ files from a local folder to update individual charts.
 `--offline` opens installed charts, cached individual packages and sheets
 from the cached Brazil archive. `--chart-cell` selects a specific sheet.
 
-Peru's free charts cover parts of the northern coast and the Lima area.
-In the online viewer, teal outlines mark known panel footprints at scales
-smaller than 1:200,000. Zoom into a box to inspect the sheet. A fresh cache
-can request a known package directly. Use `--refresh` to check the current
-publisher listing. Cached packages and installed sheets work offline.
+Peru's free charts cover parts of the northern coast, the Lima area and
+inland waterways. In the online viewer, teal outlines mark known panels at
+scales smaller than 1:200,000. Once the current view has loaded, the viewer
+caches the remaining Peru packages whose panels intersect the screen, even
+beyond the nearby radius. A view of the whole country can cache all 13
+verified packages without zooming into each port. The extra archives stay
+compressed until needed. Use `--prefetch-nm 0` to disable read-ahead or
+`--refresh` to check the publisher listing. Cached packages and installed
+sheets work offline.
 
 At either end of the zoom range, faint outlines show the coverage of cached
 NOAA ENC, USACE Inland ENC, ELWIS Inland ENC, Brazil and Peru charts.
@@ -117,6 +121,7 @@ NOAA ENC, USACE Inland ENC, ELWIS Inland ENC, Brazil and Peru charts.
 chartplotter --chart-provider brasil --view=-58,-35,-24,6
 chartplotter --chart-provider brasil --view=-46.44,-23.98,-46.23,-23.85
 chartplotter --chart-provider brasil --chart-cell brasil:1501 --view=-43.21,-22.94,-43.10,-22.87
+chartplotter --chart-provider peru --view=-82,-19,-68,1
 chartplotter --chart-provider peru --view=-77.6,-12.3,-76.8,-11.5
 chartplotter --chart-provider peru --area=-77.173,-12.064,-77.123,-12.035
 chartplotter --chart-provider peru --offline --chart-cell peru:2235 --view=-77.173,-12.064,-77.123,-12.035

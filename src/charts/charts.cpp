@@ -2412,6 +2412,12 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                                              .refreshFailure = "Using the installed ENC after a download failure"};
                 }
                 const auto* provider = remoteProviderCell(sources, cell);
+                // The transfer already validated the RAR. Disk read-ahead
+                // needs only that archive. Extract its KAP panels when a
+                // page is requested, avoiding a second 128 MiB decoder here.
+                if (warmOnly && provider && provider->provider == ChartProvider::peru) {
+                    return PreparationResult{.warmed = true, .refreshFailure = std::move(download.refreshFailure)};
+                }
                 auto chart = provider
                     ? loadProviderCell(sources, compiler, *provider, token, warmOnly, download.refreshFailure)
                     : loadNoaa(sources, compiler, cell, token, download.refreshFailure,

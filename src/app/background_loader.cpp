@@ -765,7 +765,11 @@ struct BackgroundLoader::Session {
     bool awaitingInventory{};
     loader_detail::RetryTimes retryAfter;
     std::unordered_set<std::string> warmed;
-    std::deque<std::string> nearbyToWarm;
+    struct WarmRequest {
+        std::string id;
+        bool archiveOnly{};
+    };
+    std::deque<WarmRequest> nearbyToWarm;
     std::string predictedPack;
     bool preferCachedMeshes = true;
     std::optional<NoaaViewport> previousView;
@@ -1150,14 +1154,15 @@ struct BackgroundLoader::Session {
         auto background = sources;
         background.refreshCachedCells = false;
         background.refresh = false;
-        const auto& first = nearbyToWarm.front();
+        const auto& first = nearbyToWarm.front().id;
         if (isRasterCell(sources, first)) {
             const auto& cell = sources.providerCatalogue->at(first);
-            auto id = std::move(nearbyToWarm.front());
+            auto [id, archiveOnly] = std::move(nearbyToWarm.front());
             nearbyToWarm.pop_front();
             // Never download Brazil blocks or the archive for speculative work.
             background.offline |= cell.snapshotOnly();
-            const auto prediction = loader_detail::neighborRasterPage(*previousView, motion, cell);
+            const auto prediction = archiveOnly ? std::nullopt
+                                                : loader_detail::neighborRasterPage(*previousView, motion, cell);
             if (prediction) {
                 background.meshRequest.viewport = prediction;
                 background.meshRequest.rasterScaling = RasterScaling::original;
@@ -1177,8 +1182,8 @@ struct BackgroundLoader::Session {
         background.offline = localOnly(first);
         std::vector<std::string> batch;
         while (!nearbyToWarm.empty() && batch.size() < std::max(1U, sources.downloadJobs) &&
-               !isRasterCell(sources, nearbyToWarm.front()) && localOnly(nearbyToWarm.front()) == background.offline) {
-            batch.push_back(std::move(nearbyToWarm.front()));
+               !isRasterCell(sources, nearbyToWarm.front().id) && localOnly(nearbyToWarm.front().id) == background.offline) {
+            batch.push_back(std::move(nearbyToWarm.front().id));
             nearbyToWarm.pop_front();
         }
         warmBatch(background, batch, token);
@@ -1338,10 +1343,12 @@ struct BackgroundLoader::Session {
                         std::optional<NoaaViewSelection>& selection, std::string& error) {
         if (!token.stop_requested()) {
             std::vector<std::string> nearby;
+            std::vector<std::string> downloads;
             std::vector<std::string> maintenance;
             if (selection) nearby = std::move(selection->nearby);
             if (canPrefetch()) {
                 if (selection) {
+                    downloads = loader_detail::peruViewportDownloads(sources, view.viewport, selection->visible, retryAfter);
                     for (const auto& cell : selection->visible) {
                         if (residency.view().current(cell, view.viewport) && dueForRefresh(cell)) maintenance.push_back(cell);
                     }
@@ -1367,7 +1374,8 @@ struct BackgroundLoader::Session {
                 for (const auto& id : selection->visible) include(id);
                 for (const auto& id : owner.pinned_) include(id);
             }
-            const bool backgroundWork = !rasterCells.empty() || communityReadAhead || !nearby.empty() || !maintenance.empty();
+            const bool backgroundWork = !downloads.empty() || !rasterCells.empty() || communityReadAhead ||
+                                        !nearby.empty() || !maintenance.empty();
             // Before finish() wakes the main loop, so relief sees that only prefetch remains.
             lock.lock();
             owner.loadingViewport_.reset();
@@ -1426,14 +1434,15 @@ struct BackgroundLoader::Session {
                             if (!retryAfter.contains(id)) nearby.push_back(std::move(id));
                         }
                     }
-                    // Offscreen predictions are warmed on disk in bounded
-                    // batches so they cannot evict pages the skipper revisits.
+                    // In-view packages are cached one at a time, without
+                    // decoding a predicted page or consuming either raster slot.
                     std::size_t rasterCount{};
                     std::optional<BrazilRasterAvailability> brazil;
                     std::erase_if(nearby, [&](const auto& cell) {
                         if (providers.localById.contains(cell) || residency.cache.contains(cell) ||
                             warmed.contains(cell)) return true;
                         if (!isRasterCell(sources, cell)) return false;
+                        if (std::ranges::find(downloads, cell) != downloads.end()) return true;
                         if (rasterCount >= 2) return true;
                         if (loader_detail::snapshotOnly(sources, cell)) {
                             if (!brazil) brazil.emplace(sources.cacheDirectory);
@@ -1443,7 +1452,8 @@ struct BackgroundLoader::Session {
                         return false;
                     });
                     if (canPrefetch()) {
-                        nearbyToWarm.assign(std::make_move_iterator(nearby.begin()), std::make_move_iterator(nearby.end()));
+                        for (auto& id : downloads) nearbyToWarm.push_back({std::move(id), true});
+                        for (auto& id : nearby) nearbyToWarm.push_back({std::move(id)});
                     }
                 } catch (const std::exception& failure) {
                     if (!token.stop_requested()) {

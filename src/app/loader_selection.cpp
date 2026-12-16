@@ -5,9 +5,11 @@
 #include "app/loader_selection.hpp"
 #include "charts/chart_plan.hpp"
 #include "core/raster.hpp"
+#include "downloader/peru_raster_catalog.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace chart::loader_detail {
 
@@ -78,6 +80,44 @@ NoaaMotion updateMotion(NoaaMotion motion, const std::optional<NoaaViewport>& pr
         motion.zoom = scale < oldScale * 0.97 ? 1 : scale > oldScale * 1.03 ? -1 : 0;
     }
     return motion;
+}
+
+std::vector<std::string> peruViewportDownloads(const ChartSources& sources, const ChartViewport& viewport,
+                                               std::span<const std::string> visible, const RetryTimes& retryAfter) {
+    if (sources.offline || !sources.prefetchNm || !sources.providerCatalogue ||
+        !sources.selectedProviders().contains(ChartProvider::peru) || !viewport.view || !viewport.logicalSize ||
+        usesWorldOverview(*viewport.view, *viewport.logicalSize)) return {};
+
+    // A harbour plan may be covered by a coastal sheet or occupy too few
+    // pixels to draw. Test its actual panels independently of those decisions
+    // and of the distance from the centre of a country-wide view.
+    const ViewFootprint footprint(*viewport.view, *viewport.logicalSize);
+    std::vector<std::tuple<int, double, std::string>> ranked;
+    for (const auto& sheet : peruRasterSheets()) {
+        auto id = sheet.id();
+        const auto found = sources.providerCatalogue->find(id);
+        if (found == sources.providerCatalogue->end() || found->second.downloadUrl().empty() ||
+            retryAfter.contains(id) || std::ranges::find(visible, id) != visible.end()) continue;
+        const auto& cell = found->second;
+        double distance = std::numeric_limits<double>::infinity();
+        for (const auto& box : cell.coverage) {
+            const auto sw = mercator(box.west, box.south);
+            const auto ne = mercator(box.east, box.north);
+            const Bounds panel{sw.x, sw.y, ne.x, ne.y};
+            if (std::ranges::any_of(footprint.shifts(panel), [&](double shift) {
+                return footprint.intersects(panel, shift);
+            })) distance = std::min(distance, screenDistance(*viewport.view, panel));
+        }
+        if (!std::isfinite(distance)) continue;
+        std::error_code ignored;
+        if (std::filesystem::is_regular_file(providerPackagePath(sources.cacheDirectory, cell), ignored)) continue;
+        // One entry per archive, including the 25 panels of 4101.
+        ranked.emplace_back(-static_cast<int>(cell.compilationScale), distance, std::move(id));
+    }
+    std::ranges::sort(ranked);
+    std::vector<std::string> result;
+    for (auto& [scale, distance, id] : ranked) result.push_back(std::move(id));
+    return result;
 }
 
 std::optional<ChartPageRequest> neighborRasterPage(const ChartViewport& viewport, ChartMotion motion,
