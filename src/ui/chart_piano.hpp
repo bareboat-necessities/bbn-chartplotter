@@ -27,6 +27,9 @@ public:
     bool releaseReference();
     void setStack(std::vector<ChartStackEntry> stack, const ActivePlan& plan, Point center = {});
     [[nodiscard]] bool current(Point center) const { return center == center_; }
+    [[nodiscard]] const ChartStackEntry* centerChart(Point center) const {
+        return current(center) && !top_.empty() ? find(top_) : nullptr;
+    }
     void layout(Point size, double bottomInset, ChartPalette palette, bool allow);
     void cancel();
     // Keep the last keys painted during a lookup, but never select a chart

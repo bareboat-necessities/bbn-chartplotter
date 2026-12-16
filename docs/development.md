@@ -48,6 +48,8 @@ See [benchmarks](benchmarks.md) for repeatable performance checks and [runtime r
 
 ## Rendering checks
 
+Set `BBN_STATUS_TRACE=1` to log changes to the viewer status after a frame reaches the screen. The navigation, orientation and layer tests use these records to wait for a view. The window title stays **BBN Chartplotter**.
+
 | Compare | Capture settings and references |
 | --- | --- |
 | NOAA ENC | [Native and NOAA ENC Viewer captures](https://github.com/bareboat-necessities/bbn-chartplotter/blob/chart-comparisons/manifest.json) and [US1 overview renders](../.github/workflows/noaa-us1-render.yml) |
@@ -104,7 +106,7 @@ Use includes relative to `src`, such as `#include "enc/catalogue.hpp"`.
 
 | Directory | Responsibility |
 | --- | --- |
-| `src/app`, `src/ui` | Command line, loading, event loop, chart piano, Layers, crosshair and object details |
+| `src/app`, `src/ui` | Command line, loading, event loop, status bar, chart piano, Layers, crosshair and object details |
 | `src/core`, `src/util` | Chart types, view navigation, projection helpers, GDAL setup, hashing and PNG output |
 | `src/downloader`, `src/noaa` | Chart catalogues, package retrieval, NOAA selection and online imagery |
 | `src/cache`, `src/scheduler` | File checks, locking, refresh policies, work scheduling and resource budgets |

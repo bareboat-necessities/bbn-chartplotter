@@ -214,7 +214,8 @@ void testViewerUiPresentation() {
     ViewerUi ui(renderer, inspector, false, layers, {});
     const Bounds bounds{-10000, -10000, 10000, 10000};
     Interaction interaction(window.get(), bounds, true, false, {}, 0, 0, false, {});
-    const UiFrame frame{.logical = windowSize(window.get()), .palette = ChartPalette::day};
+    UiFrame frame{.logical = windowSize(window.get()), .palette = ChartPalette::day};
+    frame.status.fields.push_back({StatusIcon::scale, "1:24000"});
     const ActivePlan plan;
     ui.piano().setStack({{"US5PORT1", 10000, 5, bounds}, {"peru:112", 100000, 3, bounds}}, plan);
     const auto present = [&] {
@@ -241,6 +242,14 @@ void testViewerUiPresentation() {
         expect(present().uiGeneration == initial.uiGeneration && ui.piano().height(),
                "Navigation rebuilt or removed the piano while awaiting the next stack");
     }
+    expect(ui.statusHeight() == 36, "Default status bar was missing");
+    const auto beforeToggle = interaction.view();
+    press(SDLK_s, KMOD_CTRL);
+    const auto hidden = present();
+    expect(hidden.uiElements < initial.uiElements && !ui.statusHeight() && ui.piano().height() &&
+           interaction.view().tilt == beforeToggle.tilt, "Ctrl+S changed the piano or tilted the chart");
+    press(SDLK_s, KMOD_CTRL);
+    expect(present().uiElements == initial.uiElements && ui.statusHeight(), "Bar did not return");
     press(SDLK_l, KMOD_SHIFT);
     present();
     expect(ui.menuOpen() && !ui.piano().height(), "The layer picker did not cover the piano");
@@ -258,7 +267,10 @@ void testViewerUiPresentation() {
     expect(ui.piano().height(), "Closing object details did not restore the piano");
     press(SDLK_b, KMOD_CTRL);
     present();
-    expect(!ui.piano().height(), "Ctrl+B did not hide the piano");
+    expect(!ui.piano().height() && ui.statusHeight(), "Ctrl+B did not hide just the piano");
+    frame.batchMode = true;
+    present();
+    expect(!ui.statusHeight(), "Status appeared on a batch render");
 }
 
 void testPagingThroughRuntimeLayers() {

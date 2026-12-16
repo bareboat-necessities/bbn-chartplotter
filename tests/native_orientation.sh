@@ -3,6 +3,7 @@ set -euo pipefail
 
 plotter=$(realpath "${1:?usage: native_orientation.sh PLOTTER SEED_CACHE}")
 seed=$(realpath "${2:?pass a cache with US5BOSCD.zip and the IHO catalogue}")
+export BBN_STATUS_TRACE=1
 work=$(mktemp -d)
 cache="$work/cache"
 plotter_pid=
@@ -89,6 +90,7 @@ wait_for() {
 
 open_plotter() {
     local name=$1
+    log="$work/$name.log"
     shift
     "$plotter" --offline --size 640x400 --cache-dir "$cache" "$@" > "$work/$name.log" 2>&1 &
     plotter_pid=$!
@@ -97,9 +99,9 @@ open_plotter() {
     xdotool windowfocus --sync "$window"
 }
 
-title_matches() {
-    local title
-    title=$(xdotool getwindowname "$window") && [[ $title =~ $1 ]]
+status_matches() {
+    local status
+    status=$(grep '^Viewer status | ' "$log" | tail -1) && [[ $status =~ $1 ]]
 }
 
 close_plotter() {
@@ -117,21 +119,21 @@ close_plotter() {
 }
 
 open_plotter interactive --area=-71.013,42.329,-70.989,42.343
-wait_for 'a level starting view' title_matches ' m/px$'
+wait_for 'a level starting view' status_matches ' m/px$'
 xdotool key e w
-wait_for 'clockwise rotation and upward tilt' title_matches ' \| Rotation 15° \| Tilt 5°$'
+wait_for 'clockwise rotation and upward tilt' status_matches ' \| Rotation 15° \| Tilt 5°$'
 xdotool key q s
-wait_for 'the reversed keyboard changes' title_matches ' m/px$'
+wait_for 'the reversed keyboard changes' status_matches ' m/px$'
 xdotool key q w
-wait_for 'counterclockwise rotation' title_matches ' \| Rotation -15° \| Tilt 5°$'
+wait_for 'counterclockwise rotation' status_matches ' \| Rotation -15° \| Tilt 5°$'
 xdotool key r
-wait_for 'the level view after reset' title_matches ' m/px$'
+wait_for 'the level view after reset' status_matches ' m/px$'
 xdotool mousemove --sync --window "$window" 280 240 mousedown 3
 xdotool mousemove --sync --window "$window" 364 160 mouseup 3
-wait_for 'the rotated and tilted mouse view' title_matches ' \| Rotation 24° \| Tilt 18°$'
+wait_for 'the rotated and tilted mouse view' status_matches ' \| Rotation 24° \| Tilt 18°$'
 xdotool key --repeat 20 w
-wait_for 'keyboard tilt clamped at 80 degrees' title_matches ' \| Rotation 24° \| Tilt 80°'
-wait_for 'available worldwide terrain' title_matches ' \| Worldwide draft relief'
+wait_for 'keyboard tilt clamped at 80 degrees' status_matches ' \| Rotation 24° \| Tilt 80°'
+wait_for 'available worldwide terrain' status_matches ' \| Worldwide draft relief'
 close_plotter
 if ! awk 'NR == 2 { saved = ($4 >= 23.5 && $4 < 24.5 && $5 == 80) } END { exit !saved }' "$cache/last-noaa-view"; then
     printf '%s\n' 'Chartplotter did not persist the rotated 80-degree view when closing.' >&2
@@ -140,9 +142,9 @@ if ! awk 'NR == 2 { saved = ($4 >= 23.5 && $4 < 24.5 && $5 == 80) } END { exit !
 fi
 
 open_plotter restart
-wait_for 'the saved 80-degree tilt after restart' title_matches ' \| Rotation 24° \| Tilt 80°'
+wait_for 'the saved 80-degree tilt after restart' status_matches ' \| Rotation 24° \| Tilt 80°'
 xdotool key r
-wait_for 'the level view after resetting 80-degree tilt' title_matches ' m/px$'
+wait_for 'the level view after resetting 80-degree tilt' status_matches ' m/px$'
 close_plotter
 
 if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work/"*.log; then

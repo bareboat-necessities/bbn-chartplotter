@@ -103,7 +103,7 @@ struct ViewerState {
     std::map<std::string, std::string, std::less<>> coverageLimits{};
     const int targetFrames = std::max(1, options.frames);
     int presented = 0;
-    std::string title{};
+    Activity chartActivity{Activity::idle};
     std::optional<chart::NoaaSession> lastSaved = startup.saved;
     bool reportedSaveError = false;
     bool discoveredInventory = false;
@@ -660,7 +660,7 @@ struct ViewerState {
         const bool detailChanged = std::exchange(status.reliefReady, frame.regionalReady) != frame.regionalReady;
         dirty |= startup.batchMode && camera.reliefActive && (draftChanged || detailChanged);
         // A denied download can recover without changing any visible
-        // geometry. Refresh the title even if the camera stays still.
+        // geometry. Refresh the status bar even if the camera stays still.
         dirty |= camera.reliefActive && status.reliefLimited != frame.resourceLimited;
         status.reliefLimited = frame.resourceLimited;
         if (camera.reliefActive && status.reliefLimited && options.rendering.profile &&
@@ -700,33 +700,25 @@ struct ViewerState {
         if (!dirty && uploads.rasterUploadBlocked) dirty = renderer.chartRasterUploadMayRetry();
         if (!dirty && basemapEnabled && !renderer.basemapViewReady()) dirty = renderer.basemapUploadMayRetry();
         dirty |= ui.waiting();
+        StatusContent content;
+        if (!startup.batchMode && (ui.wantsStatus() || status.safetyInput || inspectingVisibility)) {
+            // Read-ahead may finish without changing chart geometry.
+            const auto activity = loader.activity();
+            dirty |= std::exchange(chartActivity, activity) != activity;
+            if (dirty) content = status.content({
+                .view = camera.view, .plan = activation.plan(), .inspection = ui.inspection(),
+                .menuOpen = ui.menuOpen(), .chartsEmpty = charts.empty(), .worldOverview = camera.worldOverview,
+                .reliefActive = camera.reliefActive, .reliefEnabled = options.reliefEnabled,
+                .offline = options.sources.offline, .profile = options.rendering.profile,
+                .activity = activity, .centerChart = ui.piano().centerChart(camera.view.center),
+                .quilt = ui.piano().quilt().get(),
+            });
+        }
         if (!dirty) return false;
         ui.draw({.logical = camera.logical, .palette = status.palette, .batchMode = startup.batchMode,
-                 .worldOverview = camera.worldOverview, .official = status.official, .osmBasemap = basemap.usingOsm()},
-                activation.plan());
+                 .worldOverview = camera.worldOverview, .official = status.official, .osmBasemap = basemap.usingOsm(),
+                 .status = std::move(content)}, activation.plan());
         return true;
-    }
-
-    void updateTitle(const FrameView& camera) {
-        const bool checkCoverage = !status.safetyInput && status.customSafety() && status.finished &&
-            status.safetyStatus.state == SafetyPreparationState::active;
-        auto next = status.title({
-            .view = camera.view, .plan = activation.plan(), .inspection = ui.inspection(),
-            .menuOpen = ui.menuOpen(), .chartsEmpty = charts.empty(), .worldOverview = camera.worldOverview,
-            .reliefActive = camera.reliefActive, .reliefEnabled = options.reliefEnabled,
-            .offline = options.sources.offline, .profile = options.rendering.profile,
-            .updatingCoverage = checkCoverage && loader.activity() == chart::Activity::visible,
-        });
-        const auto& quilt = *ui.piano().quilt();
-        if (!quilt.reference.empty()) {
-            next += quilt.single ? " | Single chart " : " | Reference ";
-            next += quilt.reference;
-        }
-        if (!quilt.hidden.empty()) next += " | Hidden charts " + std::to_string(quilt.hidden.size());
-        if (title != next) {
-            title = std::move(next);
-            SDL_SetWindowTitle(window.get(), title.c_str());
-        }
     }
 
     void reportVisibility(const chart::VisibilityReport& report, const ActivePlan& plan,
@@ -861,6 +853,7 @@ struct ViewerState {
                                                                           renderer.supersededBasemapPages());
             const bool cursorChanged = ui.presented();
             const auto report = renderer.visibilityReport();
+            const bool wasRegional = status.normalizedRegionalResident;
             status.normalizedRegionalResident = terrain && camera.detailedReliefActive && terrain->confirmPresentation(
                 [&](chart::TerrainTileId id, const chart::HeightTile* source) {
                     return renderer.presentedTerrainTile(id, source);
@@ -915,6 +908,7 @@ struct ViewerState {
                 reportVisibility(report, plan, chart::groundMetresPerPixel(camera.view), camera.reliefActive);
             }
             dirty = confirmedBatchFrame || basemapTransitioned || basemapDegraded || cursorChanged || limitsChanged ||
+                    (ui.wantsStatus() && wasRegional != status.normalizedRegionalResident) ||
                     (terrainTransitionPending && !report.terrainAwaitingHierarchy) || terrainTransitionChanged;
             if (confirmedBatchFrame && ++presented == targetFrames) {
                 if (capturing) {
@@ -966,7 +960,6 @@ struct ViewerState {
                 }
             }
             if (!prepareDraw(camera, uploads)) continue;
-            updateTitle(camera);
             if (draw(camera)) return;
         }
         shutdown();

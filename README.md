@@ -181,17 +181,18 @@ Use `--refresh` online to check for updates. On a Raspberry Pi with limited memo
 | Adjust the display | `P` cycles day, dusk and night. `D` changes detail. `U` changes sounding units. |
 | Set safety thresholds | `F7` edits the contour. `F8` edits the depth. Enter metres and press `Enter`. |
 | Check chart visibility | `F9` prints chart status and effective contours in the terminal. |
+| [Status bar](docs/user-guide.md#status-bar) | `Ctrl+S` hides or shows the bottom row. Tap it or press `F10` for details. |
 | Manage the window | `F11` toggles fullscreen. `Esc` closes the panel or viewer. |
 
 Turn off **NOAA online tiles** in Layers to use **D**, **F7** and **F8**. If a chart lacks the requested safety contour, BBN uses the next deeper contour it contains. If neither exists, it reports the contour as unavailable. [Depth shading, symbols and display settings](docs/user-guide.md#chart-portrayal)
 
 ### Chart piano
 
-The bottom bar lists charts under the **center of the view**, from the most detailed on the left to the broadest on the right. Green keys are vector charts, blue keys are raster sheets and violet keys are OSEA tiles. The underline identifies the top chart.
+The piano sits above the status bar and lists charts under the **center of the view**, from the most detailed on the left to the broadest on the right. Green keys are vector charts, blue keys are raster sheets and violet keys are OSEA tiles. The underline identifies the top chart.
 
 - Tap a key to bring a chart forward at its published scale. Swipe to see more keys.
 - Hold and release or right-click for **Quilt** (include adjacent charts), **Only** (isolate one) or **Hide**.
-- Tap a red-cornered key to restore a hidden chart. **Reset** returns to automatic selection. **Ctrl+B** hides or shows the bar.
+- Tap a red-cornered key to restore a hidden chart. **Reset** returns to automatic selection. **Ctrl+B** hides or shows the piano independently of the status bar.
 
 ## Basemap and relief
 

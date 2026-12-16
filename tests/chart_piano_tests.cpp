@@ -153,6 +153,15 @@ void controls() {
     expect(!piano.quilt()->single && piano.quilt()->reference.empty(), "Reset did not restore automatic mode");
     piano.layout(size, 0, ChartPalette::day, false);
     expect(render().upsert.empty(), "A suppressed piano remained on screen");
+    const Point small{160, 160};
+    piano.layout(small, 36, ChartPalette::day, true);
+    const auto compact = position(render(), "US5PORT1");
+    expect(compact.y < small.y - 36, "Short window lost the piano above the status bar");
+    piano.handle(finger(SDL_FINGERDOWN, compact, small, 100));
+    piano.handle(finger(SDL_FINGERUP, compact, small, 650));
+    const auto only = position(render(), "Only");
+    expect(only.y >= 24 && only.y + 24 < small.y - 36 - piano.height(),
+           "Compact piano menu escaped the window or covered its keys");
 }
 
 void movingView() {

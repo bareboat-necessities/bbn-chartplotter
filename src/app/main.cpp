@@ -289,6 +289,7 @@ Viewer controls
   Click or tap to inspect. Tab cycles picks, A loads more, Delete clears.
   C toggles the center cursor. Enter inspects at the cursor.
   F7/F8 edit safety contour/depth. P cycles palettes, D decluttering, U units.
+  Ctrl+S toggles the bottom status bar. Tap it or press F10 for details.
   Ctrl+B shows or hides the chart piano. Tap a key to choose a chart.
   Hold or right-click for Quilt, Only and Hide/Show. Reset restores automatic selection.
   Shift+L opens the Layers panel. Toggle individual chart providers,

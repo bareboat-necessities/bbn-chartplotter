@@ -232,8 +232,10 @@ void LayerMenu::setEntries(std::span<const LayerMenuEntry> entries) {
     changeControls();
 }
 
-void LayerMenu::setViewport(Point size) {
-    size = {std::max(24., size.x), std::max(24., size.y)};
+void LayerMenu::setViewport(Point size, double bottomInset) {
+    // SDL touch coordinates are normalized to the entire window.
+    windowHeight_ = size.y;
+    size = {std::max(24., size.x), std::max(24., size.y - bottomInset)};
     if (size == size_) return;
     size_ = size;
     const auto count = model_.entries().size();
@@ -344,7 +346,7 @@ bool LayerMenu::pointer(const SDL_Event& event) {
         if (event.tfinger.touchId == SDL_MOUSE_TOUCHID ||
             !std::isfinite(event.tfinger.x) || !std::isfinite(event.tfinger.y)) return open();
         finger = Finger{event.tfinger.touchId, event.tfinger.fingerId};
-        position = {event.tfinger.x * size_.x, event.tfinger.y * size_.y};
+        position = {event.tfinger.x * size_.x, event.tfinger.y * windowHeight_};
         break;
     default: return false;
     }

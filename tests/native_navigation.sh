@@ -11,6 +11,7 @@ elif [[ $# -gt 2 ]]; then
     exit 1
 fi
 
+export BBN_STATUS_TRACE=1
 work=$(mktemp -d)
 cache="$work/cache"
 log="$work/plotter.log"
@@ -82,11 +83,11 @@ cache_fingerprints() (
     done
 )
 
-read_view_title() {
+read_view_scale() {
     local candidate
-    candidate=$(xdotool getwindowname "$window") || return 1
-    [[ $candidate == 'BBN Chartplotter | '*" m/px" ]] || return 1
-    view_title=$candidate
+    candidate=$(grep '^Viewer status | ' "$log" | tail -1) || return 1
+    [[ $candidate =~ [[:space:]]([0-9.e+-]+)[[:space:]]m/px$ ]] || return 1
+    view_scale=${BASH_REMATCH[1]}
 }
 
 close_plotter() {
@@ -135,8 +136,8 @@ if grep -Fq 'Ready with 3 ENC cell(s)' "$log"; then
     printf '%s\n' 'The eastern cell loaded before the viewport zoomed out.' >&2
     exit 1
 fi
-wait_for 'the settled view before zooming' read_view_title
-before_zoom_title=$view_title
+wait_for 'the settled view before zooming' read_view_scale
+before_zoom_scale=$view_scale
 
 # Widen the view around its western edge so the viewport reaches the next seam.
 xdotool mousemove --window "$window" 32 200 click --repeat 9 --delay 35 5
@@ -144,9 +145,9 @@ wait_for_chart 'Ready with 3 ENC cell(s)'
 cell_prepared US5BOSCF
 test ! -e "$cache/noaa-raster-v1"
 
-zoom_changed() { read_view_title && [[ $view_title != "$before_zoom_title" ]]; }
+zoom_changed() { read_view_scale && [[ $view_scale != "$before_zoom_scale" ]]; }
 wait_for 'the settled zoomed view' zoom_changed
-saved_view_title=$view_title
+saved_view_scale=$view_scale
 close_plotter
 cache_fingerprints > "$work/before-restart"
 
@@ -159,7 +160,7 @@ plotter_pid=$!
 wait_for_chart 'Ready with 3 ENC cell(s)'
 window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
 xdotool windowfocus --sync "$window"
-view_restored() { read_view_title && [[ $view_title == "$saved_view_title" ]]; }
+view_restored() { read_view_scale && [[ $view_scale == "$saved_view_scale" ]]; }
 wait_for 'the previous view scale after restart' view_restored
 # Palettes apply on the GPU, so cycling them must not prepare any chart again.
 for palette in Dusk Night Day; do
@@ -186,9 +187,8 @@ wait_for 'cached ENC cells at startup' grep -Eq 'Ready with [123] ENC cell\(s\)'
 window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
 xdotool windowfocus --sync "$window"
 view_on_cached_chart() {
-    read_view_title || return 1
-    local scale=${view_title#* | }
-    LC_ALL=C awk -v scale="${scale% m/px}" 'BEGIN { exit !(scale > 0 && scale < 100) }'
+    read_view_scale || return 1
+    LC_ALL=C awk -v scale="$view_scale" 'BEGIN { exit !(scale > 0 && scale < 100) }'
 }
 wait_for 'a chart-scale view of the cached harbor' view_on_cached_chart
 close_plotter

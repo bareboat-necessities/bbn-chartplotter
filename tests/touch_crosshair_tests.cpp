@@ -50,6 +50,23 @@ void layoutAndPointers() {
                    "Details paging controls overlap the toolbar target summary");
         }
     }
+    const CrosshairLayout inset({800, 600}, 36);
+    expect(inset.center == Point{400, 300} && inset.inspect.north == 556 &&
+           !inset.blocks({400, 570}, false), "Status inset moved the pick or covered the bar");
+    CrosshairPointer toolbar;
+    toolbar.handle(finger(SDL_FINGERDOWN, 1, inset.inspect.center(), inset.size), inset, false);
+    expect(toolbar.handle(finger(SDL_FINGERUP, 1, inset.inspect.center(), inset.size), inset, false).activated ==
+           CrosshairButton::inspect, "Touch hit regions lost the status inset");
+    const CrosshairLayout small({160, 160}, 58);
+    expect(small.detailsCoverToolbar() && small.previousPage.south >= small.panel.south + 40 &&
+           small.close.north < small.bottom && small.hit(small.close.center(), true) == CrosshairButton::close &&
+           small.hit(small.inspect.center(), true) != CrosshairButton::inspect,
+           "Short window overlapped object details, toolbar or expanded status");
+    TouchCrosshair cursor(true);
+    cursor.setViewport({160, 160}, 108);
+    expect(!cursor.visible() && !cursor.waiting(), "Safety error left an unusable toolbar");
+    cursor.setViewport({160, 160}, 36);
+    expect(cursor.visible() && cursor.waiting(), "Closing the editor did not restore the cursor");
     const CrosshairLayout layout({800, 600});
     CrosshairPointer pointer;
     auto result = pointer.handle(finger(SDL_FINGERDOWN, 7, layout.inspect.center(), layout.size), layout, false);

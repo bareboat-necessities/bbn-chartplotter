@@ -94,7 +94,7 @@ void ChartPiano::setStack(std::vector<ChartStackEntry> stack, const ActivePlan& 
 
 void ChartPiano::layout(Point size, double bottomInset, ChartPalette palette, bool allow) {
     const double bottom = size.y - bottomInset;
-    const bool visible = enabled_ && allow && bottom >= 152 && size.x >= 160 &&
+    const bool visible = enabled_ && allow && bottom >= 116 && size.x >= 160 &&
         (!keys_.empty() || !quilt_->hidden.empty() || !quilt_->reference.empty());
     if (size_ != size || bottom_ != bottom || visible_ != visible) {
         cancel();
@@ -382,12 +382,15 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
     if (const auto* key = previewKey) {
         const double width = std::min(400., size_.x - 8);
         const double start = std::clamp(anchor - width * .5, 4., size_.x - width - 4);
-        const double top = y - (menu_.empty() ? 60 : 96);
+        // The key already carries its name. Drop the duplicate menu heading
+        // before giving up the piano or reducing the touch targets.
+        const bool compactMenu = !menu_.empty() && bottom_ < 152;
+        const double top = y - (menu_.empty() || compactMenu ? 60 : 96);
         const double mid = start + width * .5;
         const bool hidden = quilt_->hidden.contains(key->id);
         const auto type = rasterIdentity(key->id) ? "Raster" : isCommunityChart(key->id) ? "OSEA" : "Vector";
         add(box({start, top, start + width, y - 7}, 6), {edge, base, 1}, 95);
-        text({mid, top + 16}, chartName(*key) + "  ·  " + type + "  ·  " + scaleText(*key), width - 16, 15, ink);
+        if (!compactMenu) text({mid, top + 16}, chartName(*key) + "  ·  " + type + "  ·  " + scaleText(*key), width - 16, 15, ink);
         if (!key->available) {
             text({mid, top + 36}, "Unavailable  ·  Pick another chart or Reset", width - 14, 13, ink);
         } else if (menu_.empty()) {
@@ -396,7 +399,8 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
         } else {
             const auto option = [&](int index, Action action, std::string label) {
                 const auto x = start + width * index / 3;
-                control({x + 2, top + 35, x + width / 3 - 2, top + 83}, {action, key->id}, std::move(label));
+                const auto buttonTop = top + (compactMenu ? 2 : 35);
+                control({x + 2, buttonTop, x + width / 3 - 2, buttonTop + 48}, {action, key->id}, std::move(label));
             };
             option(0, Action::use, "Quilt");
             option(1, Action::single, "Only");

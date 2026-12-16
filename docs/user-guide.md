@@ -125,9 +125,17 @@ Use `--chart-cell openseamap:b6_247500000_600000000` with `--chart-provider open
 | `--shallow-water-dangers on\|off` | Use isolated-danger symbols for hazards in shallow water. |
 | `--date-range YYYY-MM-DD,YYYY-MM-DD` | Show date-dependent features active in the inclusive range. |
 
-**F7** edits the safety contour and **F8** edits the safety depth in the native viewer. Enter metres and press **Enter** to apply or **Esc** to cancel. Watch the title for preparation and failures. If a change fails, the previous settings stay active. Re-enter the value to retry.
+**F7** edits the safety contour and **F8** edits the safety depth in the native viewer. Enter metres and press **Enter** to apply or **Esc** to cancel. The [status bar](#status-bar) shows preparation progress and failures. Expand it to compare requested and effective values. If a change fails, the previous settings stay active. Re-enter the value to retry.
 
 Each cell uses the requested safety contour or its next deeper encoded contour. If neither exists, the viewer reports the contour as unavailable and applies the requested threshold to depth areas. The safety depth controls sounding emphasis separately. Changing display units leaves both thresholds in metres. See [IHO S-52 §3.2.2](https://iho.int/uploads/user/pubs/standards/s-52/S-52%20Edition%206.1.1%20-%20June%202015.pdf#page=40) and [IHO S-98 §11.6.1](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf#page=29).
+
+### Status bar
+
+The bottom row shows the display scale, coordinates at the center of the view, active chart and ground resolution. Icons mark rotation, tilt, depth units, background work and coverage warnings. On narrow screens, warnings and progress take priority.
+
+Tap the row or press **F10** to see the full report. Repeat to advance through longer reports and close the last page. Press **Esc** to collapse the report at any time.
+
+**Ctrl+S** hides or restores the row for this session. The [chart piano](../README.md#chart-piano) moves down when you hide the row. **F7** and **F8** still show the editor and any input errors. Snapshots and batch renders omit the status bar.
 
 ### Overlapping charts and objects
 
