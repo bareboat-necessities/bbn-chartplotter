@@ -833,7 +833,9 @@ void testInlandOverviewRefresh() {
     require(scan(true) == CoveragePaths{}, "An empty cache must not draw speculative lines");
     cacheNoaaFixture(base, directory, "U37TEST1");
     auto busy = resources.tryReserve(ResourceKind::preparation, resources.snapshot().budget.temporaryBytes);
-    require(busy && scan() == CoveragePaths{}, "Defer overview reads while preparation memory is busy");
+    const auto blocked = overview.refresh(scratch.path, providers, &quilt, false, {}, &resources);
+    require(busy && blocked.paths == CoveragePaths{} && blocked.deferred && !blocked.more,
+            "Retry a blocked overview later without spinning or declaring it ready");
     busy.reset();
     const auto paths = scan();
     require(paths && paths->size() == 1 && paths->front().size() == 3 &&

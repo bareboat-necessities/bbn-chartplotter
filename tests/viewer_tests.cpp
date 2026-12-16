@@ -3,6 +3,7 @@
 */
 
 #include "app/viewer.hpp"
+#include "app/cached_coverage_overlay.hpp"
 #include "app/viewer_status.hpp"
 
 #include <cstdlib>
@@ -183,6 +184,23 @@ void providerLayers() {
            "A local ENC must not implicitly enable the NOAA catalogue");
 }
 
+void coveragePublication() {
+    CoveragePublication update;
+    const CoveragePaths lines{{{7, 51}, {7.1, 51.1}}};
+    expect(update.publish(lines, false) && !update.ready(), "Partial coverage was marked ready");
+    expect(update.publish({}, true) && update.paths == lines && !update.ready(),
+           "A final scan with no changes must keep the last unpublished lines");
+    update.paths.reset();
+    update.retry = true;
+    expect(!update.ready(), "Renderer rejection must keep a snapshot waiting");
+    expect(update.publish(lines, true) && !update.ready(), "Retry should wait for renderer admission");
+    update.paths.reset();
+    update.retry = false;
+    expect(update.ready(), "Accepted coverage should allow a snapshot");
+    expect(update.publish({}, false) && !update.ready() && update.publish({}, true) && update.ready(),
+           "Deferred extraction must report completion independently of geometry");
+}
+
 void viewerStatus() {
     View view{.center = {}, .metersPerPixel = 2};
     ActivePlan plan;
@@ -274,6 +292,7 @@ int main() {
     try {
         startup();
         providerLayers();
+        coveragePublication();
         viewerStatus();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

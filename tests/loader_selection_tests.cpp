@@ -262,9 +262,10 @@ void inlandDownloads() {
            "Only show the enabled inland overview for this country");
     const auto largeScreen = noaaViewport({mercator(10, 51.1), 750}, {2560, 2160});
     appendViewportCells(cells, *catalogue, path, largeScreen);
-    expect(largeScreen.maxUsageBand == 2 && cells.empty() &&
+    expect(largeScreen.maxUsageBand == 2 && !cells.empty() &&
            inlandOverviewProviders(largeScreen, {}).contains(ChartProvider::elwis),
-           "A high-resolution country view should also use the waterway network");
+           "High-resolution country views need overview lines in the viewer and cells for headless preparation");
+    cells.clear();
     const auto close = noaaViewport({mercator(7.62, 50.31), 10}, size);
     appendViewportCells(cells, *catalogue, path, close);
     expect(!cells.empty() && inlandOverviewProviders(close, {}).mask == 0,

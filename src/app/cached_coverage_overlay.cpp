@@ -72,6 +72,7 @@ bool CachedCoverageOverlay::update(Renderer& renderer, View view, Point size, bo
     else quilt.reset();
     const bool active = enabled && (overview || detail || providers.mask != 0);
     std::optional<CoveragePaths> paths;
+    const bool wasReady = ready_;
     bool providersChanged{};
     {
         const std::lock_guard lock(mutex_);
@@ -87,27 +88,32 @@ bool CachedCoverageOverlay::update(Renderer& renderer, View view, Point size, bo
             quilt_ = std::move(quilt);
             active_ = active;
             footprint_ = active && detail ? std::optional{geographicBounds(view, displayed, 192)} : std::nullopt;
-            ready_ = !active;
             ++revision_;
-            pending_.reset();
+            pending_ = {};
             changed_.notify_one();
         }
-        paths = std::exchange(pending_, {});
-        if (paths) ready_ = pendingReady_;
+        paths = std::exchange(pending_.paths, {});
+        if (paths && paths->empty()) pending_.retry = false;
+        ready_ = !active || (pending_.ready() && (!paths || paths->empty()));
     }
     if (!active || providersChanged || (paths && paths->empty())) {
-        if (!std::exchange(visible_, false)) return false;
+        if (!std::exchange(visible_, false)) return ready_ != wasReady;
         renderer.applyOverlayBatch({{}, {outlineId}});
         return true;
     }
-    if (!paths) return false;
+    if (!paths) return ready_ != wasReady;
     OverlayBatch batch;
     const auto style = inland
         ? OverlayStyle{.stroke = color(0, 108, 173), .lineWidthPixels = 2.4, .opacity = 0.95}
         : OverlayStyle{.stroke = color(236, 249, 255), .lineWidthPixels = 0.9, .sizePixels = 1, .opacity = 0.66};
     batch.upsert.push_back({outlineId, OverlayPaths{std::move(*paths)}, style, {.pickable = false, .zOrder = -1}});
     const auto result = renderer.applyOverlayBatch(std::move(batch));
-    if (!result.rejected.empty()) return false;
+    {
+        const std::lock_guard lock(mutex_);
+        pending_.retry = !result.rejected.empty();
+        ready_ = pending_.ready();
+        if (pending_.retry) return false;
+    }
     visible_ = true;
     return true;
 }
@@ -157,17 +163,20 @@ void CachedCoverageOverlay::load(std::stop_token stop) {
         const auto quilt = quilt_;
         const std::stop_callback cancel(stop, [source = cancel_] { source.request_stop(); });
         const auto token = cancel_.get_token();
+        const bool refresh = revision != previous || pending_.retry;
         lock.unlock();
         std::optional<CoveragePaths> paths;
         bool more = false;
+        bool deferred = false;
         try {
             if (inland) {
-                auto update = waterways.refresh(cache_, providers, quilt.get(), revision != previous, token, resources_.get());
+                auto update = waterways.refresh(cache_, providers, quilt.get(), refresh, token, resources_.get());
                 paths = std::move(update.paths);
                 more = update.more;
+                deferred = update.deferred;
             } else {
                 auto current = cacheStamp(cache_);
-                if (revision != previous || current != stamp) {
+                if (refresh || current != stamp) {
                     paths = cachedChartCoverage(cache_, footprint, token, resources_.get(), providers);
                     stamp = std::move(current);
                 }
@@ -177,10 +186,9 @@ void CachedCoverageOverlay::load(std::stop_token stop) {
             paths.emplace();
         }
         lock.lock();
-        if (paths && revision_ == revision && !stop.stop_requested()) {
-            if (!more) previous = revision;
-            pendingReady_ = !more;
-            pending_ = std::move(paths);
+        if (revision_ == revision && !stop.stop_requested() &&
+            pending_.publish(std::move(paths), !more && !deferred)) {
+            previous = revision;
             SDL_Event event{};
             event.type = wakeEvent_;
             SDL_PushEvent(&event);

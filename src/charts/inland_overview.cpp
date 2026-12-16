@@ -11,6 +11,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <iostream>
 #include <set>
 
 namespace chart {
@@ -91,6 +92,11 @@ InlandOverview::Update InlandOverview::refresh(const fs::path& cache, ChartProvi
     auto limit = std::min(budget.temporaryBytes, budget.cpuBytes);
     if (budget.sharedBytes) limit = std::min(limit, budget.sharedBytes);
     const auto publish = std::chrono::steady_clock::now() + 250ms;
+    // Bound both the retained network and each publication. The complete
+    // German network currently needs under 1 MiB. Renderer admission is separate.
+    constexpr std::size_t maxGeometryBytes = 4ULL << 20;
+    std::size_t retained = 0;
+    for (const auto& [path, package] : packages_) retained += package.geometryBytes;
     std::set<fs::path> installed;
     bool changed = force;
     bool processed = false;
@@ -108,6 +114,7 @@ InlandOverview::Update InlandOverview::refresh(const fs::path& cache, ChartProvi
             installed.insert(path);
             auto& package = packages_[path];
             if (package.modified != modified || package.bytes != bytes) {
+                retained -= package.geometryBytes;
                 package = {modified, bytes, {}};
                 changed = true;
             }
@@ -139,7 +146,15 @@ InlandOverview::Update InlandOverview::refresh(const fs::path& cache, ChartProvi
                         const auto dataset = openChartDataset(base, EncStandard::s57);
                         auto paths = inlandWaterways(*dataset, stop);
                         if (stop.stop_requested()) return {};
+                        auto storage = paths.capacity() * sizeof(CoveragePaths::value_type);
+                        for (const auto& line : paths) storage += line.capacity() * sizeof(GeoPoint);
+                        if (storage > maxGeometryBytes - retained) {
+                            std::clog << "Inland overview geometry limit reached for " << id << '\n';
+                            continue;
+                        }
                         package.cells.emplace(id, std::move(paths));
+                        package.geometryBytes += storage;
+                        retained += storage;
                         changed = true;
                     } catch (const std::runtime_error&) {
                         // A damaged cell must not hide its siblings in a shared archive.
@@ -147,8 +162,9 @@ InlandOverview::Update InlandOverview::refresh(const fs::path& cache, ChartProvi
                     }
                 }
                 package.complete = !deferred && !update.more;
+                update.deferred |= deferred;
             } catch (const ResourcePressure&) {
-                continue; // Retry on the next scan without holding up draws.
+                update.deferred = true;
             } catch (const std::runtime_error&) {
                 if (stop.stop_requested()) return {};
                 package.complete = true; // Revisit an invalid ZIP only after replacement.
@@ -158,6 +174,11 @@ InlandOverview::Update InlandOverview::refresh(const fs::path& cache, ChartProvi
     if (std::erase_if(packages_, [&](const auto& entry) { return !installed.contains(entry.first); })) changed = true;
     if (changed) {
         auto& paths = update.paths.emplace();
+        std::size_t lines = 0;
+        for (const auto& [path, package] : packages_) {
+            for (const auto& [id, geometry] : package.cells) lines += geometry.size();
+        }
+        paths.reserve(lines);
         for (const auto& [path, package] : packages_) {
             for (const auto& [id, lines] : package.cells) {
                 if (quilt && (quilt->hidden.contains(id) || (quilt->single && id != quilt->reference))) continue;

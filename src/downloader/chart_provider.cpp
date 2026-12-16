@@ -243,7 +243,6 @@ static void appendCandidates(std::vector<ChartInventoryCell>& cells, const auto&
     Bounds view{area.west, area.south, area.east, area.north};
     if (view.east < view.west) view.east += 360;
     const bool rasters = allowRasters(viewport, view);
-    const bool inlandOverview = usesInlandOverview(viewport);
     // Admit the next screen of Brazilian metadata. Selection still clips
     // visible sheets to the camera and read-ahead to the configured radius.
     const double width = view.east - view.west, height = view.north - view.south;
@@ -264,7 +263,7 @@ static void appendCandidates(std::vector<ChartInventoryCell>& cells, const auto&
             if (cell.provider == ChartProvider::brasil && std::ranges::none_of(cell.coverage, [&](Bounds box) {
                 return providerCoverageIntersects(box, vicinity);
             })) continue;
-        } else if (inlandOverview) {
+        } else if (viewport.maxUsageBand <= 1 || view.north - view.south > 20.0) {
             // The overview download queue works directly from package
             // footprints. Do not make every member a foreground chart.
             continue;

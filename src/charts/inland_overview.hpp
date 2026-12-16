@@ -22,7 +22,8 @@ class InlandOverview {
 public:
     struct Update {
         std::optional<CoveragePaths> paths;
-        bool more{};
+        bool more{};     // Continue immediately after a time slice.
+        bool deferred{}; // Retry later when preparation memory is available.
     };
 
     Update refresh(const std::filesystem::path& cache, ChartProviderSelection providers, const ChartQuilt* quilt,
@@ -34,6 +35,7 @@ private:
         std::uintmax_t bytes;
         std::map<std::string, CoveragePaths> cells;
         bool complete{};
+        std::size_t geometryBytes{};
     };
     std::map<std::filesystem::path, Package> packages_;
 };
