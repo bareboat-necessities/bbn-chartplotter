@@ -108,14 +108,12 @@ void Renderer::Impl::addChart(std::shared_ptr<const Chart> chart) {
     presentedGeometryDirty_ |= chartOwners_.try_emplace(reference, std::move(chart)).second;
 }
 
-void Renderer::Impl::setActiveCharts(std::span<const Chart* const> charts,
-                                    std::optional<ChartRasterViewport> rasterViewport) {
+void Renderer::Impl::setActiveCharts(std::span<const Chart* const> charts) {
     std::vector<const ChartTiles*> active;
     active.reserve(charts.size());
     for (const auto* chart : charts) {
         if (const auto found = charts_.find(chart); found != charts_.end()) active.push_back(&found->second);
     }
-    chartRasterViewport_ = rasterViewport;
     if (active == active_) return;
     // The cached tile selection belongs to the previous plan.
     active_ = std::move(active);
@@ -188,7 +186,7 @@ void Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
 void Renderer::Impl::removeChart(const Chart& chart) {
     const auto registered = charts_.find(&chart);
     if (registered == charts_.end()) return;
-    std::erase(active_, &registered->second);
+    if (std::erase(active_, &registered->second)) rememberRasterPage(chart);
     charts_.erase(registered);
 
     // The last draw has already copied any upload spans into a staging buffer.
@@ -237,10 +235,7 @@ void Renderer::addChart(std::shared_ptr<const Chart> chart) { impl_->addChart(st
 
 void Renderer::removeChart(const Chart& chart) { impl_->removeChart(chart); }
 
-void Renderer::setActiveCharts(std::span<const Chart* const> charts,
-                               std::optional<ChartRasterViewport> rasterViewport) {
-    impl_->setActiveCharts(charts, rasterViewport);
-}
+void Renderer::setActiveCharts(std::span<const Chart* const> charts) { impl_->setActiveCharts(charts); }
 
 void Renderer::setBasemap(const BasemapRenderSet& basemap) { impl_->setBasemap(basemap); }
 

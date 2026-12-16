@@ -355,9 +355,21 @@ struct ChartRasterSelection {
     std::vector<RasterTextureKey> inactive;
 };
 
+// A short index into the existing tile and texture caches. Neither CPU
+// bitmaps nor GPU resources are kept alive by the index.
+struct RecentRasterPage {
+    DatasetVersionRef version;
+    std::string id;
+    ChartMeshPage page;
+    double requestedScale;
+    std::vector<std::weak_ptr<const ChartRasterTile>> tiles;
+    bool filtered;
+};
+
 struct PresentedChartRaster {
     std::shared_ptr<const Chart> chart;
-    const ChartRasterTile* tile{}; // Owned by the presented chart's raster page.
+    // A zoom reversal may present tiles borrowed from a previous page.
+    std::shared_ptr<const ChartRasterTile> tile;
     Bounds bounds;
 };
 
@@ -369,7 +381,6 @@ struct PresentedView {
     std::optional<Bounds> raster;
     std::shared_ptr<const PickAlpha> rasterAlpha;
     std::vector<PresentedChartRaster> chartRasters;
-    std::optional<Bounds> chartRasterClip;
     std::shared_ptr<const PickAlpha> atlasAlpha;
     std::vector<std::shared_ptr<const Chart>> charts;
     std::vector<VisibleTile> tiles;
@@ -495,6 +506,9 @@ struct ChartTransform {
     // Tile offset in metres and the world lattice phase at the view centre.
     std::array<float, 2> waterOffset{};
     std::array<float, 2> waterPhase{};
+    // Camera-relative page rectangle. Zero scale disables clipping.
+    std::array<float, 2> pageCenter{};
+    std::array<float, 2> pageScale{};
 };
 
 struct RasterTransform {
@@ -624,7 +638,7 @@ inline std::uint32_t terrainIndexCount(const TerrainDraw& draw) {
 
 enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade };
 
-static_assert(sizeof(ChartTransform) == 88);
+static_assert(sizeof(ChartTransform) == 104);
 static_assert(sizeof(RasterTransform) == 52);
 static_assert(sizeof(TerrainTransform) == 128);
 static_assert(offsetof(TerrainTransform, sunDirection) == 64);
@@ -651,7 +665,7 @@ public:
     void addChart(const Chart& chart);
     void addChart(std::shared_ptr<const Chart> chart);
     void removeChart(const Chart& chart);
-    void setActiveCharts(std::span<const Chart* const> charts, std::optional<ChartRasterViewport> rasterViewport);
+    void setActiveCharts(std::span<const Chart* const> charts);
     void setBasemap(const BasemapRenderSet& basemap);
     void setBasemapPalette(ChartPalette palette);
     void setChartDisplay(ChartDisplay display) {
@@ -756,7 +770,7 @@ private:
     void selectTiles(View view, int width, int height);
     void selectChartAnnotations(const ViewFootprint& footprint, ViewBasis basis, Bounds screen, bool relief,
                                 bool world, bool showLabels);
-    [[nodiscard]] bool coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const;
+    [[nodiscard]] bool coveredByHigherChart(std::size_t chartIndex, Point anchor) const;
     void inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause,
                            double scaleLimit = 0);
     void prepareGeometry(Frame& frame, std::vector<RasterTextureKey>& inactiveRasters);
@@ -785,10 +799,10 @@ private:
     void uploadTexture(VkCommandBuffer commands, Texture& texture,
                        VkPipelineStageFlags sampling = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT) const;
     void uploadRaster(VkCommandBuffer commands);
-    [[nodiscard]] std::optional<Bounds> chartRasterClip(View view) const;
     ChartRasterSelection selectChartRasters(View view, int width, int height);
     RasterTextureCache::iterator retireChartRasterTexture(RasterTextureCache::iterator item);
     bool reclaimRasterTextureBudget(std::vector<RasterTextureKey>& inactive);
+    void rememberRasterPage(const Chart& chart);
     void prepareChartRasters(ChartRasterSelection& selection);
     void uploadChartRasters(VkCommandBuffer commands);
     std::size_t prepareTerrain(View view, int width, int height);
@@ -803,7 +817,7 @@ private:
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> coastline, std::span<const VisibleTile> fills) const;
     std::size_t recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view, ViewBasis basis,
-                             int width, int height, std::optional<Bounds> clip = {}, bool filtered = false) const;
+                             int width, int height, bool filtered = false) const;
     std::size_t recordNative(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> draws, bool uprightOffsets = false,
                              bool reliefFill = false, const Texture* palette = nullptr,
@@ -916,13 +930,13 @@ private:
     std::unique_ptr<Texture> pendingRaster_;
     std::unique_ptr<Texture> activeRaster_;
     RasterTextureCache chartRasterTextures_;
+    std::vector<RecentRasterPage> recentRasterPages_;
     std::vector<ChartRasterDraw> chartRasterDraws_;
     std::optional<std::size_t> blockedChartRasterHeadroom_;
     std::optional<std::size_t> blockedChartGeometryHeadroom_;
     std::optional<std::uint64_t> blockedChartGeometryTerrain_;
     std::optional<std::uint64_t> blockedChartRasterTerrain_;
     ChartGeometryLimit chartGeometryLimit_{};
-    std::optional<ChartRasterViewport> chartRasterViewport_;
     std::vector<std::unique_ptr<Texture>> retiredTextures_;
     std::vector<SwapImage> images_;
     AttachmentImage multisampleColor_;

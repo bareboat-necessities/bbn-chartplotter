@@ -1224,8 +1224,10 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
     std::optional<CacheLock> shared;
     const auto slice = advertised ? advertised->osea.get() : nullptr;
     if (slice && (slice->viewMask & osea::detailViews) == osea::detailViews) {
-        // Release before decoding, indexing or portraying any view.
-        shared.emplace(input.parent_path().parent_path() / (advertised->version() + ".views.lock"), stop);
+        // Bound the number of persistent lock files across catalog refreshes.
+        // Contention only spans source staging, never decoding or portrayal.
+        const auto slot = advertised->version().substr(0, 2);
+        shared.emplace(input.parent_path().parent_path() / (slot + ".views.lock"), stop);
     }
     const TemporaryDirectory temporary(generation.bundle());
     std::vector<fs::path> staged;

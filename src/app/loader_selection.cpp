@@ -37,6 +37,12 @@ bool ResidencyView::pinnedOnScreen(const std::string& cell, const NoaaViewport& 
         overlapsWrapped(view.meshViewport->required, found->second.bounds, worldWidth));
 }
 
+bool ResidencyView::anyOnScreen(const NoaaViewport& view) const {
+    return std::ranges::any_of(residentCharts, [&](const auto& item) {
+        return !view.meshViewport || overlapsWrapped(view.meshViewport->required, item.second.bounds, worldWidth);
+    });
+}
+
 std::vector<std::string> ResidencyView::missing(const NoaaViewSelection& selection, const NoaaViewport& view,
                                                 std::span<const std::string> pinned, const RetryTimes& retryAfter) const {
     std::vector<std::string> cells;

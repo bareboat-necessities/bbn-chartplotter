@@ -40,11 +40,10 @@ Bounds annotationBounds(const VisibleTile& draw, View view, ViewBasis basis, boo
 
 } // namespace
 
-bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor, Bounds viewport) const {
+bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor) const {
     for (auto i = active_.size(); i > chartIndex + 1; --i) {
         const auto& chart = *active_[i - 1]->chart;
         if (chart.rasterPage) continue;
-        if (!chartMeshCovers(chart.bounds, chart.meshPage, viewport)) continue;
         const auto shift = std::round((anchor.x - chart.bounds.center().x) / worldWidth) * worldWidth;
         const Point local{anchor.x - shift, anchor.y};
         if (chart.bounds.west <= local.x && local.x <= chart.bounds.east &&
@@ -229,6 +228,10 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         }
         const auto& corner = tile.vertices[draw.firstVertex];
         const Point anchor{tile.origin.x + draw.shift + corner.x, tile.origin.y + corner.y};
+        // Unloaded anchors must not win label collisions on the page
+        // edge. A sector or line may start outside and cross the page.
+        if (chart.meshPage && kind != LayoutKind::geometry &&
+            !chartPageIntersects(*chart.meshPage, {anchor.x, anchor.y, anchor.x, anchor.y})) return;
         using enum SymbolAtlas::PointDetail;
         auto detail = none;
         if (isPointSymbol(kind) && tile.layer == ChartLayer::symbols && chart.atlas) {
@@ -270,7 +273,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         }
         // Associated geometry inherits coverage at its controlling symbol. The first
         // point of a sector triangle is not necessarily the light's position.
-        if (!feature.dependentGeometry && coveredByHigherChart(chartIndex, anchor, footprint.bounds())) {
+        if (!feature.dependentGeometry && coveredByHigherChart(chartIndex, anchor)) {
             ++visibilityReport_.coveredAnnotations;
             if (probe) inspectAnnotation(chart, range.kind, annotationBounds(draw, view, basis, relief),
                                          VisibilityCause::coverage);
@@ -454,7 +457,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         const Point anchor{controller->anchor.x + entry.shift, controller->anchor.y};
         if (!std::isfinite(anchor.x) || !std::isfinite(anchor.y)) return false;
         if (footprint.intersects({anchor.x, anchor.y, anchor.x, anchor.y}, 0)) return false;
-        if (coveredByHigherChart(entry.chartIndex, anchor, footprint.bounds())) return false;
+        if (coveredByHigherChart(entry.chartIndex, anchor)) return false;
         const auto& chart = *active_[entry.chartIndex]->chart;
         const auto eligible = [&](const VisibilityMetadata& symbol) {
             if (world && groundMpp > 2'000 && !symbol.mandatory &&

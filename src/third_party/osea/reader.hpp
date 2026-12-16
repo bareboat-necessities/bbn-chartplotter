@@ -127,5 +127,7 @@ struct Catalog {
 using Visitor = std::function<void(Feature &&)>;
 Stats read(const Tile &, const Query &, Visitor, Limits = {},
            std::stop_token = {});
+// Verify every block and inspection stream in the physical slice under one
+// byte budget. The optional catalog count still applies to the selected view.
 void verify(const Tile &, Limits = {}, std::stop_token = {});
 } // namespace osea

@@ -59,14 +59,18 @@ void Renderer::Impl::uploadRaster(VkCommandBuffer commands) {
     activeRaster_ = std::move(pendingRaster_);
 }
 
-std::optional<Bounds> Renderer::Impl::chartRasterClip(View view) const {
-    if (!chartRasterViewport_ || !chartRasterViewport_->sameProjection(view)) return {};
-    auto bounds = chartRasterViewport_->bounds;
-    const auto center = bounds.center();
-    const auto shift = nearestWorldCopy(center, view.center.x).x - center.x;
-    bounds.west += shift;
-    bounds.east += shift;
-    return bounds;
+void Renderer::Impl::rememberRasterPage(const Chart& chart) {
+    if (!chart.rasterPage || !chart.meshPage || !chart.generation) return;
+    const auto& page = *chart.rasterPage;
+    if (page.tiles.empty() || page.requestedMetresPerPixel <= 0) return;
+    const bool filtered = !originalRaster_ && !page.filteredTiles.empty();
+    const auto& tiles = filtered ? page.filteredTiles : page.tiles;
+    // Keep only small descriptors for recent single-step reversals. Require
+    // the exact edition and a complete set of uploads again when drawing.
+    constexpr std::size_t maxRecentPages = 8;
+    if (recentRasterPages_.size() == maxRecentPages) recentRasterPages_.erase(recentRasterPages_.begin());
+    recentRasterPages_.push_back({chart.generation->version(), chart.id(), *chart.meshPage,
+        page.requestedMetresPerPixel, {tiles.begin(), tiles.end()}, filtered});
 }
 
 ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, int height) {
@@ -77,11 +81,9 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
         !showsWorldOverview(view, width, height);
     if (showRasters) {
         const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)});
-        const auto clip = chartRasterClip(view);
         const auto inView = [&](Bounds bounds) {
             return std::ranges::any_of(footprint.shifts(bounds), [&](double shift) {
-                return footprint.intersects(bounds, shift) && (!clip || clip->intersects(
-                    {bounds.west + shift, bounds.south, bounds.east + shift, bounds.north}));
+                return footprint.intersects(bounds, shift);
             });
         };
         for (const auto* entry : active_) {
@@ -92,7 +94,6 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
                 const auto bounds = draw.bounds();
                 if (!bounds.valid() || bounds.west == bounds.east || bounds.south == bounds.north ||
                     !draw.raster().bounds.contains(bounds) || !inView(bounds)) return;
-                visible.insert(draw.key());
                 target.push_back(std::move(draw));
             };
             if (page.tiles.empty()) {
@@ -107,7 +108,42 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
                     }
                 }
             }
+            // The loader is asynchronous. On a reversal the correct scale
+            // may already be in Vulkan while the active page still describes
+            // the last camera. Use a whole compatible page for this frame.
+            const auto& chart = *entry->chart;
+            if (chart.generation && chart.meshPage &&
+                (!sameRasterScale(page.requestedMetresPerPixel, view.metersPerPixel,
+                                  page.minimumProjectedMetresPerPixel) ||
+                 !chartMeshCovers(chart.bounds, chart.meshPage, footprint.bounds()))) {
+                for (const auto& prior : recentRasterPages_ | std::views::reverse) {
+                    if (prior.id != chart.id() || prior.version != chart.generation->version() ||
+                        (prior.filtered && originalRaster_) ||
+                        !sameRasterScale(prior.requestedScale, view.metersPerPixel,
+                                         page.minimumProjectedMetresPerPixel) ||
+                        !chartMeshCovers(chart.bounds, prior.page, footprint.bounds())) continue;
+                    std::vector<ChartRasterDraw> ready;
+                    for (const auto& weak : prior.tiles) {
+                        auto tile = weak.lock();
+                        if (!tile) { ready.clear(); break; }
+                        if (!inView(tile->bounds)) continue;
+                        const auto texture = chartRasterTextures_.find(tile.get());
+                        if (texture == chartRasterTextures_.end() || texture->second->rasterSourceExpired() ||
+                            !texture->second->uploadSerial) {
+                            ready.clear();
+                            break;
+                        }
+                        ready.push_back({&chart, std::move(tile)});
+                    }
+                    if (ready.empty()) continue;
+                    sheet.requested = std::move(ready);
+                    sheet.filtered.clear();
+                    break;
+                }
+            }
             if (sheet.requested.empty()) continue;
+            for (const auto& draw : sheet.requested) visible.insert(draw.key());
+            for (const auto& draw : sheet.filtered) visible.insert(draw.key());
 
             // Protect only previously displayed coverage that may be needed if
             // a replacement from the same immutable source cannot be uploaded.
@@ -125,9 +161,7 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
                 for (const auto& prior : presentedView_.chartRasters) {
                     if (prior.chart->id() != entry->chart->id() || !prior.chart->generation ||
                         prior.chart->generation->version() != generation->version() || !inView(prior.bounds)) continue;
-                    ChartRasterDraw draw{prior.chart.get(), prior.tile ?
-                        std::shared_ptr<const ChartRasterTile>{prior.chart, prior.tile} : nullptr,
-                        nullptr, prior.chart, prior.bounds};
+                    ChartRasterDraw draw{prior.chart.get(), prior.tile, nullptr, prior.chart, prior.bounds};
                     const auto key = draw.key();
                     const auto texture = chartRasterTextures_.find(key);
                     if (texture == chartRasterTextures_.end() ||
@@ -324,8 +358,7 @@ void Renderer::Impl::uploadChartRasters(VkCommandBuffer commands) {
 }
 
 std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view,
-                                         ViewBasis basis, int width, int height, std::optional<Bounds> clip,
-                                         bool filtered) const {
+                                         ViewBasis basis, int width, int height, bool filtered) const {
     if (!bounds.valid() || bounds.west == bounds.east || bounds.south == bounds.north) return 0;
     const auto footprint = viewportBounds(view, {static_cast<double>(width), static_cast<double>(height)});
     const double scaleX = 2.0 / (width * view.metersPerPixel);
@@ -337,12 +370,6 @@ std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture
         if (!Bounds{bounds.west + shift, bounds.south, bounds.east + shift, bounds.north}.intersects(footprint)) {
             continue;
         }
-        auto draw = bounds;
-        if (clip) {
-            draw = {std::max(draw.west, clip->west - shift), std::max(draw.south, clip->south),
-                    std::min(draw.east, clip->east - shift), std::min(draw.north, clip->north)};
-            if (draw.west >= draw.east || draw.south >= draw.north) continue;
-        }
         if (draws == 0) {
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterLayout_,
                                     0, 1, &texture.descriptor, 0, nullptr);
@@ -352,10 +379,10 @@ std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture
             return std::array{static_cast<float>(dot(delta, basis.horizontal) * scaleX),
                               static_cast<float>(dot(delta, basis.vertical) * scaleY)};
         };
-        const auto start = rasterCoordinates(texture.bounds, {draw.west, draw.north});
-        const auto end = rasterCoordinates(texture.bounds, {draw.east, draw.south});
-        const RasterTransform transform{{corner(draw.west, draw.north), corner(draw.east, draw.north),
-                                         corner(draw.west, draw.south), corner(draw.east, draw.south)},
+        const auto start = rasterCoordinates(texture.bounds, {bounds.west, bounds.north});
+        const auto end = rasterCoordinates(texture.bounds, {bounds.east, bounds.south});
+        const RasterTransform transform{{corner(bounds.west, bounds.north), corner(bounds.east, bounds.north),
+                                         corner(bounds.west, bounds.south), corner(bounds.east, bounds.south)},
                                         {static_cast<float>(start.x), static_cast<float>(start.y)},
                                         {static_cast<float>(end.x), static_cast<float>(end.y)}, filtered};
         vkCmdPushConstants(commands, rasterLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);

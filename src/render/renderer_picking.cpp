@@ -104,8 +104,10 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
     auto probeView = frame.camera;
     probeView.center = projected;
     std::vector<std::optional<bool>> pointVisible(frame.charts.size());
-    const auto fillAt = [](const VisibleTile& fill, Point point) {
+    const auto fillAt = [&](const VisibleTile& fill, Point point) {
         if (fill.tile->order != coverageTileOrder) return false;
+        const auto& page = frame.charts[*fill.chartIndex]->meshPage;
+        if (page && !chartPageIntersects(*page, {point.x, point.y, point.x, point.y})) return false;
         const auto& tile = *fill.tile;
         const Point local{point.x - tile.origin.x - fill.shift, point.y - tile.origin.y};
         const Point unshifted{point.x - fill.shift, point.y};
@@ -132,6 +134,8 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
         const auto index = *draw.chartIndex;
         const auto& chart = *frame.charts[index];
         if (!chart.generation) continue;
+        if (chart.meshPage && !chartPageIntersects(*chart.meshPage,
+                {projected.x, projected.y, projected.x, projected.y})) continue;
         const auto& tile = *draw.tile;
         const ViewFootprint nearProbe(probeView, {0, 0}, tolerance + chartSymbolMarginPixels +
             std::max(std::abs(draw.layoutOffset.x), std::abs(draw.layoutOffset.y)));
@@ -189,9 +193,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             result.chartFeatures.push_back({chart.generation, ordinal, sounding, best, toGeographic(position)});
         }
     }
-    const Bounds pickPoint{projected.x, projected.y, projected.x, projected.y};
     if (result.chartFeatures.empty() && !frame.chartRasters.empty() &&
-        (!frame.chartRasterClip || frame.chartRasterClip->contains(pickPoint)) &&
         std::ranges::none_of(frame.tiles, [&](const VisibleTile& fill) { return fillAt(fill, projected); })) {
         for (const auto& draw : frame.chartRasters | std::views::reverse) {
             const auto& raster = draw.tile ? draw.tile->raster : draw.chart->rasterPage->raster;

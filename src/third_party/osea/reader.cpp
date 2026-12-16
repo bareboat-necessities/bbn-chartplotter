@@ -130,11 +130,14 @@ std::vector<Tile> Catalog::query(Bounds b, unsigned scale, bool display) const {
       hits.push_back(t);
   return hits;
 }
-Stats read(const Tile &t, const Query &q, Visitor visit, Limits limits,
-           std::stop_token cancel) {
+namespace {
+Stats readFrames(const Tile &t, const Query &q, const Visitor &visit, Limits limits,
+                 std::stop_token cancel, bool verifySlice) {
   poll(cancel);
   require(t.band && t.band <= 6 && valid(q.bounds), "invalid chart query");
   Input in(t, limits);
+  if (verifySlice && !t.sha256.empty())
+    require(sha(in.get(0, in.size)) == t.sha256, "tile digest mismatch");
   auto header = in.get(0, 28);
   auto views = le(header.data() + 6, 2), selected = bandBit(t.band);
   require(le(header.data()) == 0x4145534f && le(header.data() + 4, 2) == 4 &&
@@ -175,11 +178,13 @@ Stats read(const Tile &t, const Query &q, Visitor visit, Limits limits,
                 next + length <= in.size,
             "invalid frame extent");
     next += length;
-    if (!(mask & selected))
+    // Counts describe the requested view. Cache admission must also check
+    // both streams of blocks only used at finer scales.
+    if (!(mask & selected) && !verifySlice)
       continue;
-    if (kind)
+    if (kind && (mask & selected))
       thematic += n;
-    scale = viewScale(t.band, scale, local);
+    scale = (mask & selected) ? viewScale(t.band, scale, local) : local;
     if (!intersects(bounds, q.bounds) ||
         (kind ? !q.features || q.scale > scale : !q.surfaces))
       continue;
@@ -216,11 +221,12 @@ Stats read(const Tile &t, const Query &q, Visitor visit, Limits limits,
           "chart feature count mismatch");
   return stats;
 }
+} // namespace
+Stats read(const Tile &t, const Query &q, Visitor visit, Limits limits,
+           std::stop_token cancel) {
+  return readFrames(t, q, visit, limits, cancel, false);
+}
 void verify(const Tile &t, Limits l, std::stop_token stop) {
-  poll(stop);
-  Input in(t, l);
-  if (!t.sha256.empty())
-    require(sha(in.get(0, in.size)) == t.sha256, "tile digest mismatch");
-  read(t, {}, [](Feature &&) {}, l, stop);
+  readFrames(t, {}, [](Feature &&) {}, l, stop, true);
 }
 } // namespace osea
