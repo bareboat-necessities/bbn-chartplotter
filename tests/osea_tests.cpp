@@ -3,12 +3,14 @@
 */
 
 #include "charts/chart_plan.hpp"
+#include "charts/charts.hpp"
 #include "downloader/osea_catalog.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "portrayal/osea_density.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "scheduler/worker_pool.hpp"
 
 #include "third_party/osea/reader.hpp"
 #include <nlohmann/json.hpp>
@@ -302,7 +304,7 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
     require(inventory.empty(), "World view requested detailed community tiles");
 }
 
-void run(const fs::path& cache) {
+void run(const fs::path& cache, const fs::path& portrayal) {
     constexpr std::size_t mib = 1024 * 1024;
     const auto amsterdam = oseaDecoderReservation(4 * mib + 6 * 40738982);
     require(amsterdam == 128 * mib && oseaDecoderReservation(512 * mib) == amsterdam,
@@ -398,6 +400,36 @@ void run(const fs::path& cache) {
     const auto& cell = cells.back();
     require(cells[0].osea->pack == cell.osea->pack && cells[1].version() == cell.version() &&
             cells[0].usage == 4 && cells[1].usage == 5 && cell.usage == 6, "Unshared detail slice");
+    if (!portrayal.empty()) {
+        // As in the Amsterdam snapshot, three jobs can run but only one
+        // decoder fits. Exercise full cells with no viewport or warm-up.
+        ChartSources sources;
+        sources.cacheDirectory = cache / "cold";
+        sources.catalogue = portrayal;
+        sources.enableNoaa = false;
+        sources.offline = true;
+        sources.providers = {ChartProvider::openseamap};
+        auto catalogue = std::make_shared<ProviderCatalogue>();
+        for (const auto& item : cells) {
+            catalogue->emplace(item.id(), item);
+            sources.remoteCells.push_back(item.id());
+        }
+        sources.providerCatalogue = catalogue;
+        const auto saved = providerPackagePath(sources.cacheDirectory, cell);
+        fs::create_directories(saved.parent_path());
+        fs::copy_file(path, saved);
+        sources.resources = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 7 * mib});
+        WorkerPool workers(3, sources.resources);
+        std::size_t loaded{};
+        streamCharts(sources, [&](Chart chart) {
+            require(!chart.tiles.empty(), "Empty cold OSEA chart");
+            ++loaded;
+        }, {}, {}, &workers);
+        const auto stats = sources.resources->snapshot();
+        require(loaded == cells.size() && stats.peakTemporaryBytes >= 4 * mib &&
+                stats.peakPending == 0 && stats.rejected == 0,
+                "Full-cell OSEA decoders competed for the same workspace");
+    }
     for (const auto& view : cells) {
         const auto local = cache / (view.cell + ".osea");
         extractOseaTile(path, view, local, {});
@@ -678,12 +710,13 @@ void drainageBanks() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 2) return 1;
     auto pattern = (fs::temp_directory_path() / "bbn-osea-XXXXXX").string();
     if (!mkdtemp(pattern.data())) return 1;
     try {
         drainageBanks();
-        run(pattern);
+        run(pattern, argc == 2 ? argv[1] : "");
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         fs::remove_all(pattern);

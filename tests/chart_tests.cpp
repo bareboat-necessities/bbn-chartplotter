@@ -85,12 +85,20 @@ void testScaleVisibilityPolicy() {
         expect(chart::visibilityDecision(official, edge, {}) == VisibilityRejection::compilationScale,
                "Native ENC compilation limits changed");
         passage.attributes.emplace_back("PORTRAYAL_OSEA", "1");
-        for (const auto* component : {"LIGHTS", "LNDMRK", "BUISGL"}) {
+        for (const auto* component : {"LIGHTS", "LNDMRK", "BUISGL", "BCNLAT", "BCNSPP"}) {
             passage.acronym = component;
+            const bool support = passage.acronym != "LIGHTS";
+            if (support) {
+                const auto ordinary = chart::classifyPointVisibility(passage, 3'000'000, 1, false);
+                expect(chart::evaluateVisibility(ordinary, edge, {}).rejected,
+                       "A high source scale alone promoted an unrelated OSEA structure");
+                passage.attributes.emplace_back("PORTRAYAL_LIGHTHOUSE", "1");
+            }
             const auto metadata = chart::classifyPointVisibility(passage, 3'000'000, 1, false);
             expect(!chart::evaluateVisibility(metadata, edge, {}).rejected &&
                    chart::visibilityDecision(metadata, edge + 1, {}, true) == VisibilityRejection::sourceScale,
                    "OSEA lighthouse assembly lost its published SCAMIN");
+            if (support) passage.attributes.pop_back();
         }
         passage.acronym = "LIGHTS";
         passage.attributes.emplace_back("PORTRAYAL_RULE_SCALE", "3000000");

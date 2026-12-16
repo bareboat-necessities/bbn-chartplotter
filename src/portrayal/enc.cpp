@@ -1937,6 +1937,16 @@ private:
             if (current_feature_->sourceType.starts_with("osea:")) {
                 point.attributes.emplace_back("PORTRAYAL_FEATURE_ID", current_feature_->sourceId);
                 point.attributes.emplace_back("PORTRAYAL_OSEA", "1");
+                // A lighthouse can be owned by a lateral or special-purpose
+                // beacon. Check the site tags before promoting its support.
+                if (current_feature_->scaleMinimum >= 5'000'000 &&
+                    (acronym == "LNDMRK" || acronym == "BUISGL" || acronym.starts_with("BCN"))) {
+                    const auto type = field("seamark:type");
+                    if (type == "light_major" || type == "lighthouse" || field("man_made") == "lighthouse" ||
+                        field("building") == "lighthouse" || field("seamark:landmark:category") == "lighthouse") {
+                        point.attributes.emplace_back("PORTRAYAL_LIGHTHOUSE", "1");
+                    }
+                }
                 if ((acronym == "BRIDGE" || acronym == "DAMCON") && number(feature, "PRIM") == 1) {
                     point.s101_type.clear(); // Use the point landmark conversion for these structures.
                 }

@@ -310,6 +310,8 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     add("Fairway", "Maasgeul", OGRPoint(24.98, 60.13));
     add("Fairway", "Maasgeul", axis);
     add("SpecialPurposeGeneralBeacon", "", island);
+    dataset.features.back().sourceAttributes.emplace_back("man_made", std::string("lighthouse"));
+    dataset.features.back().scaleMinimum = 5'000'000;
     add("SpecialPurposeGeneralBuoy", "", axis);
     add("Lake", "Estany", axis);
     dataset.features.back().sourceType = "osea:boundary";
@@ -375,6 +377,9 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
         };
         if (point.acronym == "CRANES" && field("PRIM") == "1") ++cranes;
         if ((point.acronym == "BCNSPP" || point.acronym == "BOYSPP") && field("PRIM") == "1") ++pointEquipment;
+        if (point.acronym == "BCNSPP") {
+            require(field("PORTRAYAL_LIGHTHOUSE") == "1", "Beacon lost its lighthouse site tag");
+        }
         require(point.acronym != "FAIRWY", "A fairway label point reached the surface rule");
         if (point.acronym == "FOGSIG" && field("PRIM") == "1") ++fogSignals;
         if (point.acronym == "LNDMRK" && field("PRIM") == "1") ++turbines;

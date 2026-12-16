@@ -1518,7 +1518,7 @@ float compilationLimit(float compilationScale, SemanticLimit limit, bool inland)
 // limits, without the additional local chart compilation cap.
 bool oseaPassageLight(const EncPoint& point, std::uint32_t sourceScale) {
     return sourceScale >= 5'000'000 && !get(point, "PORTRAYAL_OSEA").empty() &&
-        (point.acronym == "LIGHTS" || point.acronym == "LNDMRK" || point.acronym == "BUISGL");
+        (point.acronym == "LIGHTS" || !get(point, "PORTRAYAL_LIGHTHOUSE").empty());
 }
 
 VisibilityMetadata pointVisibility(const EncPoint& point, float compilationScale, unsigned usageBand, bool inland) {
