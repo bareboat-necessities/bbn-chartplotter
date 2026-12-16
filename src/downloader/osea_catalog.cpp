@@ -8,6 +8,7 @@
 #include <openssl/evp.h>
 #include <cmath>
 #include <fstream>
+#include <utility>
 
 namespace chart {
 namespace fs = std::filesystem;
@@ -93,8 +94,12 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
         cell.coverage.push_back(bounds(tile.bounds));
         cell.usage = tile.band;
         cell.compilationScale = osea::bands.at(tile.band - 1).scale;
-        cell.osea = std::make_shared<OseaSlice>(tile.offset, tile.length, binaryDigest(tile.sha256),
-                                                descriptor, bounds(tile.display));
+        // The public reader bounds both fields within a 128 MiB pack.
+        if (!std::in_range<std::uint32_t>(tile.offset) || !std::in_range<std::uint32_t>(tile.length))
+            throw std::runtime_error("OpenSeaMap slice exceeds pack limits");
+        cell.osea = std::make_shared<OseaSlice>(static_cast<std::uint32_t>(tile.offset),
+            static_cast<std::uint32_t>(tile.length), tile.featureCount.value(), binaryDigest(tile.sha256),
+            descriptor, bounds(tile.display));
         cells.push_back(std::move(cell));
     }
     return cells;
@@ -140,6 +145,15 @@ void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::p
     verifyBytes(in, slice.length, cell.version(), stop, &out);
     out.close();
     if (!out || fs::file_size(target) != slice.length) throw std::runtime_error("Incomplete OpenSeaMap tile");
+
+    // Check the catalog count at the common extraction boundary for chart
+    // preparation and the offline verifier. Only read the frame directory.
+    auto tile = osea::tileIdentity(cell.cell + ".osea");
+    tile.file = target;
+    tile.featureCount = slice.featureCount;
+    osea::Query directory;
+    directory.features = directory.surfaces = false;
+    osea::read(tile, directory, {}, {}, stop);
 }
 
 } // namespace chart

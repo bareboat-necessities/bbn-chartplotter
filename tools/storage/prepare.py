@@ -98,7 +98,7 @@ def run(binary, inputs, directory, group):
     if group == 'osea':
         provider = cache / 'providers/openseamap'
         provider.mkdir(parents=True)
-        shutil.copyfile(inputs / 'europe-catalog-v2.json', provider / 'europe-catalog-v2.json')
+        shutil.copyfile(inputs / 'europe-catalog-v3.json', provider / 'europe-catalog-v3.json')
         (provider / 'packages').symlink_to((inputs / 'packages').resolve(), target_is_directory=True)
         args += ['--chart-provider', 'openseamap']
         for cell in CELLS:

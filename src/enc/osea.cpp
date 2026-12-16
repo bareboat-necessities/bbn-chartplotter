@@ -5,7 +5,6 @@
 #include "charts/chart_viewport.hpp"
 
 #include <osea/reader.hpp>
-#include <osea/identity.hpp>
 #include <ogr_geometry.h>
 
 
@@ -81,11 +80,16 @@ void attribute(std::vector<FeatureAttribute>& fields, const std::string& name, c
 }
 
 void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const ChartRecordConsumer& consume) {
+    using Class = osea::vocabulary::Class;
+    using Association = osea::vocabulary::Association;
+    using Attribute = osea::vocabulary::Attribute;
+    using Source = osea::vocabulary::Source;
+    using osea::vocabulary::spelling;
     ChartFeature record;
     record.sourceType = f.type.starts_with("osea:") ? f.type : "osea:" + f.type;
     record.type = f.type;
     record.sourceId = f.id;
-    record.scaleMinimum = f.attributes.value("scaleMinimum", 0u);
+    record.scaleMinimum = f.attributes.value(spelling(Attribute::KScaleMinimum), 0u);
     for (const auto& [key, value] : f.attributes.items()) attribute(record.attributes, key, value);
     for (const auto& [key, value] : f.source.items()) {
         record.sourceAttributes.emplace_back(key, value.get<std::string>());
@@ -93,16 +97,16 @@ void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const Chart
     if (!f.provenance.empty()) record.sourceAttributes.emplace_back("osea:provenance", f.provenance.dump());
     if (!f.visibilityReason.empty()) record.sourceAttributes.emplace_back("osea:visibility", f.visibilityReason);
     for (const auto& link : f.associations) {
-        const bool info = link.type == "AdditionalInformation";
-        const bool structure = link.type == "StructureEquipment" && f.type.starts_with("Light");
+        const bool info = link.code == Association::KAdditionalInformation;
+        const bool structure = link.code == Association::KStructureEquipment && f.type.starts_with("Light");
         record.links.push_back({info ? RecordKind::information : RecordKind::feature, {}, link.target,
                                 link.type, structure ? "structure" : ""});
     }
     // Keep each component in the tile containing the assembly anchor. The
     // primary component supplies the name, lights retain their own sectors.
     const bool localComponent = f.anchor &&
-        (oseaPointEquipment(f.type) || f.type == "SeabedArea" || f.type == "RestrictedArea" ||
-         f.type == "MooringArea" || f.type == "LandElevation") &&
+        (oseaPointEquipment(f.type) || f.classCode == Class::KSeabedArea || f.classCode == Class::KRestrictedArea ||
+         f.classCode == Class::KMooringArea || f.classCode == Class::KLandElevation) &&
         f.anchor->lonE7 / 1e7 >= bounds[0] && f.anchor->lonE7 / 1e7 < bounds[2] &&
         f.anchor->latE7 / 1e7 >= bounds[1] && f.anchor->latE7 / 1e7 < bounds[3];
     if (f.anchor && (f.ownsSymbol || localComponent)) {
@@ -112,22 +116,23 @@ void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const Chart
         }
     }
     if (f.ownsSymbol) {
-        if (!featureAttribute(record.attributes, "featureName.name") && f.type != "Building") {
-            const auto name = f.source.value("seamark:name", f.source.value("name", ""));
+        if (!featureAttribute(record.attributes, "featureName.name") && f.classCode != Class::KBuilding) {
+            const auto name = f.source.value(spelling(Source::KSeamark_name),
+                                             f.source.value(spelling(Source::KName), ""));
             if (!name.empty()) record.attributes.emplace_back("featureName.name", name);
         }
     }
-    if (f.type == "LateralBuoy" || f.type == "LateralBeacon") {
-        const auto system = f.source.value(f.type == "LateralBuoy" ? "seamark:buoy_lateral:system"
+    if (f.classCode == Class::KLateralBuoy || f.classCode == Class::KLateralBeacon) {
+        const auto system = f.source.value(f.classCode == Class::KLateralBuoy ? "seamark:buoy_lateral:system"
                                                                  : "seamark:beacon_lateral:system", "");
         if (!featureAttribute(record.attributes, "marksNavigationalSystemOf")) {
             record.attributes.emplace_back("marksNavigationalSystemOf", std::int64_t{system == "iala-b" ? 2 : 1});
         }
     }
     encodePaths(record, f.geometry);
-    if (f.type == "LightSectored" && f.attributes.contains("sectorCharacteristics")) {
+    if (f.classCode == Class::KLightSectored && f.attributes.contains(spelling(Attribute::KSectorCharacteristics))) {
         unsigned count = 0;
-        for (const auto& rhythm : f.attributes.at("sectorCharacteristics")) {
+        for (const auto& rhythm : f.attributes.at(spelling(Attribute::KSectorCharacteristics))) {
             if (!rhythm.contains("lightSector")) continue;
             for (const auto& sector : rhythm.at("lightSector")) {
                 auto part = record;
@@ -158,7 +163,7 @@ void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const Chart
         // line record so no implicit polygon outline can draw a grid.
         record.sourceId += "/boundary";
         record.sourceType = "osea:boundary";
-        if (f.type == "LandArea" && record.scaleMinimum == 0) record.type = "Coastline";
+        if (f.classCode == Class::KLandArea && record.scaleMinimum == 0) record.type = "Coastline";
         encodePaths(record, f.realEdges);
         consume(record);
     }

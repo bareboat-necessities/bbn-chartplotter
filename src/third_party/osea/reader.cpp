@@ -1,4 +1,4 @@
-#include "frames.hpp"
+#include "public.hpp"
 
 namespace osea {
 Json bandTable() {
@@ -17,7 +17,7 @@ std::string packUrl(Bounds b, const std::string &pack) {
            std::to_string(std::abs(n));
   };
   return "https://github.com/bareboat-necessities/osm-chart-tiles/releases/"
-         "download/tiles-europe-v2-" +
+         "download/tiles-europe-v3-" +
          origin(b[1], 's', 'n') + "-" + origin(b[0], 'w', 'e') + "/" + pack;
 }
 Tile tileIdentity(const std::string &id) {
@@ -53,7 +53,7 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
     require(depth <= 40, "catalog too deep");
     return true;
   });
-  require(j.at("format") == 2 && j.at("schema") == 2 &&
+  require(j.at("format") == 3 && j.at("schema") == 3 &&
               j.at("bands") == bandTable() && j.at("tiles").is_array() &&
               j.at("assets").is_object(), "unsupported scale catalog");
   Catalog c;
@@ -75,6 +75,8 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
     t.file = path.parent_path() / name;
     t.offset = row.at("offset").get<uint64_t>();
     t.length = row.at("length").get<uint64_t>();
+    require(row.at("features").is_number_unsigned(), "missing feature count");
+    t.featureCount = row.at("features").get<uint64_t>();
     t.sha256 = row.at("sha256");
     t.display = row.at("display").get<Bounds>();
     require(ids.insert(t.id).second && digest(t.sha256) && valid(t.display) &&
@@ -108,7 +110,7 @@ Stats read(const Tile &t, const Query &q, Visitor visit, Limits limits,
            std::stop_token cancel) {
   require(t.band && t.band <= bands.size() &&
               (!q.scale || t.band == bandForScale(q.scale)), "invalid band");
-  return readFrames(2, 1, 0, t, q, visit, limits, cancel);
+  return readFrames(decodePublic, 3, 1, 0, t, q, visit, limits, cancel);
 }
 void verify(const Tile &t, Limits l, std::stop_token stop) {
   poll(stop);

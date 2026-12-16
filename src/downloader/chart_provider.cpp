@@ -5,6 +5,7 @@
 #include "downloader/chart_provider.hpp"
 #include "cache/source_fingerprint.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/osea_product.hpp"
 #include "core/navigation.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/downloads.hpp"
@@ -55,10 +56,10 @@ bool oseaRegion(Bounds view) {
     return providerCoverageIntersects({-32, 27, 74, 83}, view);
 }
 
-constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", spelling(osea::Product::EuropeanCharts),
+constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", oseaProduct,
     "OpenSeaMap community tiles (evaluation only)", spelling(osea::Producer::OpenStreetMap),
     "https://www.openstreetmap.org/copyright", oseaCatalogUrl, ProductProfile::osea, DeliveryProtection::none,
-    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v2.json", ".pack", oseaRegion};
+    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v3.json", ".pack", oseaRegion};
 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(
@@ -401,6 +402,7 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
         std::stop_token stop, const ResourceManager* resources) {
     checkCacheDiscoveryStop(stop);
     CachedEncSources result;
+    bool unmatchedOseaPacks = false;
     auto catalogue = std::make_shared<ProviderCatalogue>();
     if (includeNoaa) {
         for (const auto& [name, path] : cachedPackages(cache / "noaa", ".zip", stop)) {
@@ -442,7 +444,10 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
         }
         // Only the catalog identifies live slices. A retained pack may
         // contain superseded bytes that must never be rediscovered.
-        if (provider == ChartProvider::openseamap) continue;
+        if (provider == ChartProvider::openseamap) {
+            unmatchedOseaPacks = describedPackages.empty();
+            continue;
+        }
         for (const auto& [package, path] : packages) {
             checkCacheDiscoveryStop(stop);
             // USACE packages named by the catalogue contain one cell. A waterway
@@ -468,13 +473,14 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
     }
     std::error_code error;
     const auto database = cache / "chart-inventory.sqlite";
+    bool obsoleteOsea = false;
     if (fs::is_regular_file(database, error)) {
         const auto enabled = [&](ChartProvider provider) {
             if (provider == ChartProvider::local) return true;
             if (provider == ChartProvider::noaa) return includeNoaa;
             return !isRasterProvider(provider) && std::ranges::find(providers, provider) != providers.end();
         };
-        for (auto& installed : InventoryStore(database).installedGenerations(stop)) {
+        for (auto& installed : InventoryStore(database).installedGenerations(stop, &obsoleteOsea)) {
             checkCacheDiscoveryStop(stop);
             if (!enabled(installed.provider) || installed.manifest.is_absolute()) continue;
             const auto manifest = cache / installed.manifest;
@@ -483,6 +489,12 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
                 result.errors.push_back(installed.identity + ": missing generation manifest " + manifest.string());
             }
         }
+    }
+    if ((unmatchedOseaPacks || obsoleteOsea) &&
+        std::ranges::find(providers, ChartProvider::openseamap) != providers.end() &&
+        std::ranges::none_of(result.archives, [](const auto& entry) { return isCommunityChart(entry.first); })) {
+        result.errors.emplace_back("No usable OpenSeaMap v3 charts in this cache. Download the required areas "
+                                   "online with --chart-provider openseamap --download-radius before preparing offline.");
     }
     result.providerCatalogue = std::move(catalogue);
     return result;

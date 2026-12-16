@@ -52,7 +52,7 @@ inline constexpr auto spellings(osea::Producer) {
     return std::array<std::string_view, 2>{"", osea::producerName};
 }
 inline constexpr auto spellings(osea::Product) {
-    return std::array<std::string_view, 2>{"", "osea-v2"};
+    return std::array<std::string_view, 2>{"", osea::productName};
 }
 
 template<class Id>

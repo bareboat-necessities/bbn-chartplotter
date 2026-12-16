@@ -101,7 +101,8 @@ public:
     [[nodiscard]] std::vector<InventoryRevision> candidates(std::string_view collection, Bounds view,
         std::optional<ChartProvider> provider = {},
         InventoryCoverage coverage = InventoryCoverage::polygons) const;
-    [[nodiscard]] std::vector<InstalledChartGeneration> installedGenerations(std::stop_token stop = {}) const;
+    [[nodiscard]] std::vector<InstalledChartGeneration> installedGenerations(
+        std::stop_token stop = {}, bool* skippedObsoleteOsea = nullptr) const;
 
     // Swaps an entire provider catalogue as one transaction. A failed or
     // cancelled import leaves its previously published catalogue active.

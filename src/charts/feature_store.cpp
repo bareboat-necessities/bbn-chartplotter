@@ -3,6 +3,7 @@
 */
 
 #include "charts/feature_store.hpp"
+#include "charts/osea_product.hpp"
 #include "charts/spatial_partition.hpp"
 #include "enc/feature_model_codec.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -289,19 +290,20 @@ void setDatasetView(sqlite3* db, bool attached) {
         execute(db, "CREATE TEMP VIEW visible_dataset AS SELECT * FROM main.dataset");
         return;
     }
-    execute(db, R"sql(
+    const auto view = R"sql(
         CREATE TEMP VIEW visible_dataset AS SELECT d.* FROM main.dataset d
         WHERE EXISTS (
             SELECT 1 FROM generation_inventory.head h JOIN generation_inventory.revision r ON h.active = r.id
             WHERE h.collection = 'installed' AND r.source = d.source AND r.member = d.member
-              AND r.fingerprint = d.fingerprint
+              AND r.fingerprint = d.fingerprint)sql" + currentProductSql() + R"sql(
         ) OR (d.managed <> 1 AND NOT EXISTS (
             SELECT 1 FROM generation_inventory.head h JOIN generation_inventory.revision r ON h.active = r.id
             WHERE h.collection = 'installed' AND r.source = d.source AND r.member = d.member
         ) AND (d.member='' OR NOT EXISTS (
             SELECT 1 FROM generation_inventory.catalogue c WHERE c.collection='local-archive:' || d.source
         )))
-    )sql");
+    )sql";
+    execute(db, view.c_str());
 }
 
 // Take the inventory snapshot first. Every generation referenced by that
