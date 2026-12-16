@@ -171,7 +171,7 @@ bool rasterPackagePending(const ChartSources& sources, const std::string& id) {
     if (sources.offline || !isRasterCell(sources, id)) return false;
     const auto& cell = sources.providerCatalogue->at(id);
     std::error_code ignored;
-    return !cell.installedOnly() && !cell.snapshotOnly && !std::filesystem::is_regular_file(
+    return !cell.downloadUrl().empty() && !std::filesystem::is_regular_file(
         providerPackagePath(sources.cacheDirectory, cell), ignored);
 }
 
@@ -895,8 +895,13 @@ struct BackgroundLoader::Session {
     }
 
     bool dueForRefresh(const std::string& cell) const {
-        if (sources.offline || providers.localById.contains(cell) || loader_detail::installedOnly(sources, cell) ||
-            loader_detail::snapshotOnly(sources, cell)) return false;
+        if (sources.offline || providers.localById.contains(cell)) return false;
+        // Never consult stale publisher status for a local ZIP, installed
+        // edition or snapshot. Only direct downloads have a refresh cycle.
+        if (sources.providerCatalogue) {
+            const auto provider = sources.providerCatalogue->find(cell);
+            if (provider != sources.providerCatalogue->end() && provider->second.downloadUrl().empty()) return false;
+        }
         const auto status = readRefreshStatus(remoteChartArchive(sources, cell));
         const auto now = refreshNow();
         if (status.due(sources.cellRefresh, now)) return true;

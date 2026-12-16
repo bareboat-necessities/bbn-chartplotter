@@ -76,16 +76,16 @@ void visibleAndPinned() {
 void sourcesAndMotion() {
     ChartSources sources;
     auto catalogue = std::make_shared<ProviderCatalogue>();
-    (*catalogue)["usace:one"].snapshotOnly = true;
+    (*catalogue)["brasil:one"].packageSource = PackageSource::brazilSnapshot;
     (*catalogue)["elwis:two"] = {};
     sources.providerCatalogue = catalogue;
     ChartInventoryCell local;
     const LocalCells index{{"elwis:two", &local}};
-    assign(sources, {"usace:one", "elwis:two", "US5TESTA"}, index);
+    assign(sources, {"brasil:one", "elwis:two", "US5TESTA"}, index);
     expect(sources.localCells.size() == 1 && sources.localCells.front() == &local &&
                sources.noaaCells == std::vector<std::string>{"US5TESTA"} &&
-               sources.remoteCells == std::vector<std::string>{"usace:one"}, "Local overrides must win");
-    expect(snapshotOnly(sources, "usace:one") && !installedOnly(sources, "usace:one") &&
+               sources.remoteCells == std::vector<std::string>{"brasil:one"}, "Local overrides must win");
+    expect(snapshotOnly(sources, "brasil:one") && !installedOnly(sources, "brasil:one") &&
                installedOnly(sources, "elwis:two"), "Snapshot and installed packages were confused");
     expect(unknownRegionalCell(sources, "peru:missing") && !unknownRegionalCell(sources, "US5TESTA"),
            "Only unknown qualified IDs need regional catalogue refresh");

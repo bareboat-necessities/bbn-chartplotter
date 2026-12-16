@@ -60,6 +60,7 @@ struct CoverageCandidate {
     // polygons are honored when available. Legacy rectangles are approximate.
     std::vector<CoveragePolygon> polygons{};
     bool symbolReachOnly{};
+    std::uint32_t compilationScale{};
 };
 
 struct CoverageRequest {
@@ -71,6 +72,8 @@ struct CoverageRequest {
     double minimumGapArea{};
     std::size_t maxCharts{maxViewportCharts};
     std::optional<CoveragePolygon> viewportPolygon{};
+    // Set only for the independent raster pass of a scaled viewport.
+    double rasterDisplayScale{};
 };
 
 struct CoverageSelection {
@@ -78,7 +81,8 @@ struct CoverageSelection {
     // usable band in view if all coverage here is finer.
     unsigned targetBand{};
     // Every usable chart of a preferred band, then finer charts only where the
-    // preferred rectangles leave gaps. Coarse bands first.
+    // preferred rectangles leave gaps. Coarse bands first. Raster views
+    // instead request the finest useful sheet in each part of the view.
     std::vector<std::string> charts;
     // Charts that would cover a remaining gap but cannot be loaded now.
     std::vector<std::string> unavailable;

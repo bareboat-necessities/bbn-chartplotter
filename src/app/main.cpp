@@ -948,7 +948,14 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
             // relief style, then remove the terrain margin from the chart plane.
             auto plane = fittedView(initialBounds(requestedView));
             plane.relief.mode = chart::ReliefPresentation::standard;
-            sources.meshRequest.viewport = chart::noaaViewport(plane, size).meshViewport;
+            const auto viewport = chart::noaaViewport(plane, size);
+            sources.meshRequest.viewport = viewport.meshViewport;
+            // Prepare the same automatic sheets as the viewer at this size.
+            // Preserve a separate explicit --area as the source restriction.
+            if (std::ranges::any_of(chart::chartProvidersForView(sources.providers, viewport), chart::isRasterProvider)) {
+                sources.areaView = viewport;
+                if (!hasSources(sources)) sources.area = viewport.area;
+            }
         }
     }
     sources.optionalAreaCoverage = options.prepareRelief && sources.offline && (options.view || sources.area)
