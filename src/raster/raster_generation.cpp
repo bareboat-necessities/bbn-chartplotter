@@ -585,21 +585,21 @@ std::shared_ptr<const ChartRasterTile> prepareTile(RasterTileCache& cache, const
     const Bounds padded{tile.west - pixel * size.horizontalGuard, tile.south - pixel * size.bottomGuard,
                         tile.east + pixel * size.horizontalGuard, tile.north + pixel * size.topGuard};
     if (std::ranges::none_of(panels, [&](const Panel* panel) { return overlapsPanel(padded, *panel); })) return {};
-    const bool preparing = pass == RasterPass::prepare;
-    if (auto ready = cache.lookup(key, tile, padded, size.width(), size.height(), stop, preparing)) return ready;
+    if (auto ready = cache.lookup(key, tile, padded, size.width(), size.height(), stop, pass)) return ready;
 
     if (cacheMiss) {
         *cacheMiss = true;
         return {};
     }
-    if (pass == RasterPass::preview && key.scaling != RasterScaling::original) return {};
+    if ((pass == RasterPass::preview || pass == RasterPass::zoomPreview) &&
+        key.scaling != RasterScaling::original) return {};
     checkStop(stop);
     auto image = readRasterWindow(cache, key.generation / "source", padded, size.width(), size.height(), panels, stop, key.scaling);
     if (!image) return {};
     auto ready = std::make_shared<ChartRasterTile>(ChartRasterTile{
         std::move(image->raster), tile, std::make_shared<ResourceReservation>(std::move(image->memory)),
         key.scaling != RasterScaling::original});
-    return cache.remember(key, std::move(ready), preparing ? std::optional{stop} : std::nullopt);
+    return cache.remember(key, std::move(ready), pass, stop);
 }
 
 std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generation, const InventoryRevision& revision,
@@ -693,7 +693,7 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
     // levels and explicit tile preparation still use the shared tile grid.
     const auto span = std::max(chart.bounds.east - chart.bounds.west, chart.bounds.north - chart.bounds.south);
     const bool compact = peru && panels.size() == 1 && request.viewport && span <= target * 64 &&
-        (request.rasterPass == RasterPass::display || request.rasterPass == RasterPass::preview);
+        request.rasterPass != RasterPass::prepare && request.rasterPass != RasterPass::readAhead;
     const auto layout = compact ? std::nullopt : chooseLayout(visible, chart.bounds,
         request.viewport ? std::optional{required} : std::nullopt, pageBudget, target);
     if (layout) {

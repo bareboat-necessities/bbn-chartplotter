@@ -72,18 +72,141 @@ quilt keeps its previous composition until its replacement is ready.
 A 5% band stabilizes sheet selection near the printed-scale threshold.
 The camera and pixel sampling always use the actual display scale.
 
-With prefetch enabled, installed sheets can warm the next strip along
-each direction of movement or one predicted zoom level. This uses the
-same original and filtered tile cache as the foreground and never fetches
-a package. A new camera request cancels speculative decoding. The viewer
-limits this work to four sheets, skips it under pressure and disables
-it with `--prefetch-nm 0`.
+**Predictive loading is on by default.** After visible work, the viewer
+can decode a 256–512 pixel strip along each direction of travel or the
+next quarter-octave zoom level around the cursor. It warms CPU memory
+for up to four installed sheets. A new camera cancels the prediction.
+Memory pressure suspends it. Use `--prefetch-nm 0` to disable prefetch.
+Predicted tiles use existing disk entries but newly decoded predictions
+stay in RAM until requested. Vulkan uploads happen on demand.
+
+On zoom-in the previous page provides context while the viewer projects
+the requested originals, then refines them. During a pan or reversal,
+recent uploads from the same chart edition can fill uncovered margins.
+The current page stays intact. Finished textures take priority over
+inactive previews unless **O** selects original sampling. Speculative
+extraction of neighboring Brazil snapshot sheets waits for one second
+of camera rest to avoid repeatedly verifying the same archive block.
 
 The decoded tile cache uses up to one quarter of the resident CPU budget,
 capped at 128 MiB and a twelfth of the shared memory budget when present.
 The renderer can retain up to 32 MiB of inactive textures within its GPU
 budget. Higher priority sheets get texture space first. A lower tile can
 skip its upload only when ready opaque tiles completely cover it.
+Each cached KAP reader can retain up to 4 MiB of decoded row slices and
+up to 3 MiB of compressed data for small panels. The idle readers share
+the smaller of 16 MiB or one eighth of the CPU budget. One worker owns
+the GDAL reader. Up to three other preparation workers can filter
+independent strips. Under pressure the reader can retry without these
+buffers and helpers.
+
+## Motion replay
+
+The table compares `26d7cfa` with the revised viewer on Debian 13 amd64,
+AMD EPYC 9V74, Release, Mesa llvmpipe LLVM 19.1.7, four Vulkan software
+threads, four preparation workers, Xvfb and a 960 × 600 window. Each
+trial began offline with installed sheets, an empty projected tile store,
+default prefetch, detail scaling, no relief and 1× MSAA. Three paired
+runs alternated order. Timings include input handling through the return
+from Vulkan presentation. They exclude panel scanout.
+
+| Measurement | Baseline | Revised |
+| --- | ---: | ---: |
+| Callao zoom-in, median to requested resolution | 560 ms | 35 ms |
+| Callao zoom-in, median to complete filtering | 560 ms | 123 ms |
+| Callao zoom-in, p95 to complete filtering | 965 ms | 311 ms |
+| Callao zoom back out, median to complete filtering | 13.7 ms | 10.2 ms |
+| Callao pan, filtered before next input | 33/93 | 81/93 |
+| Santos pan, filtered before next input | 82/93 | 87/93 |
+| Callao rapid zoom, requested resolution before next input | 3/48 | 34/48 |
+| Santos pan, median storage reads charged to viewer | 12.25 MiB | 2.31 MiB |
+| Santos pan, median writes charged to viewer | 1.80 MiB | 1.13 MiB |
+
+In a separate three-pair Callao replay of the revised viewer, switching
+off prefetch increased median time to requested resolution from 28 to
+117 ms and time to filtered detail from 100 to 208 ms. The effect on
+panning was smaller. With prediction enabled 86/93 pans reached filtered
+detail before the next input, compared with 81/93 with it disabled.
+
+In three more paired runs with online mode enabled and the same Callao
+sheet installed, median zoom-in time to the requested resolution fell
+from 661 to 55 ms and full filtering took 155 ms. Filtered pages arrived
+before the next pan on 75/93 inputs versus 21/93. Both builds used the
+test environment's trusted certificate bundle. The replay begins after
+the initial page is ready, so these measurements exclude startup and
+initial network refresh time.
+
+The main gain was time to detail. During Callao pans the first frame
+at the new camera took a median 8.9 ms before and 9.2 ms after. During
+rapid inward zoom it took 8.9 ms before and 13.1 ms after, with p95
+increasing from 16 to 82 ms. The earlier viewer often kept drawing the
+initial level throughout the burst. Showing interim originals increased
+median uploads over six stepped zooms in and back from 137 to 232.
+Median managed peak CPU memory rose from 80 to 89 MiB and Vulkan memory
+from 45 to 57 MiB on that replay. These software Vulkan results need a
+separate measurement on Raspberry Pi.
+
+On stepped zoom frames with uploads, host raster preparation took a
+median 2.9 ms before and 4.2 ms after. This covers texture admission,
+allocation and staging copies. `--profile` reports `raster_prepare_ms`
+averaged over **all** frames and `raster_prepare_max_ms` for the slowest
+one. GPU execution and presentation are timed separately.
+
+The Santos runs used a locally cached Brazilian snapshot block and an
+uninstalled neighbor. On a fresh copy of the seed, per-file cache eviction
+preceded the run. Linux `/proc/PID/io` supplied storage counters through
+150 ms after the last complete page. The median logical archive reads
+during these runs fell from 151 MiB to zero. With 2.5 seconds of additional
+idle time, a separate pair installed the same two neighboring KAP panels
+and read 199 and 38 MiB respectively from the archive. Repeated reads can
+hit the OS page cache. Storage savings during movement include deferred work.
+
+For the bitmap check, 12 adjacent 258 × 258 windows in Callao at 1.30
+projected metres per pixel required 7,780 GDAL row decodes for originals
+and detail together, falling to 781. RGBA hashes matched across 288
+windows at six scales in Callao and Santos. Cold and prepared Vulkan
+snapshots also matched byte for byte at the two interiors and two edges.
+
+### Repeat the motion test
+
+Use a small offline seed with Peru 2235 and Brazil 1712 installed. Keep
+the local Brazil snapshot block for the neighboring-sheet test. Apply
+the optional [frame trace](../tools/raster_motion_profile.patch) to both
+test checkouts before building. The normal viewer does no per-frame
+logging. The [replay](../tools/benchmark_raster_motion.py) sends input
+through XTest, so run it on a private Xvfb display. It copies the seed
+for each trial. Set `TMPDIR` to a disk-backed directory for storage tests.
+
+```sh
+git apply tools/raster_motion_profile.patch
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target chartplotter
+
+export LP_NUM_THREADS=4
+replay_raster_motion() {
+    xvfb-run -a -s '-screen 0 1440x1000x24 -noreset' \
+        python3 tools/benchmark_raster_motion.py "$baseline" build/chartplotter \
+        --cache-dir "$seed" --repeat 3 "$@"
+}
+replay_raster_motion --mode step
+replay_raster_motion --mode step --no-prefetch
+replay_raster_motion --mode step --online
+replay_raster_motion --mode burst
+replay_raster_motion --mode pan
+replay_raster_motion --town santos --mode pan --cold
+```
+
+Stepped zoom waits for each fully filtered view and pauses 75 ms. Burst
+uses eight steps in and eight out at 95 ms intervals. Pan moves 72 pixels
+per key press with a 55 ms interval in Callao and 65 ms in Santos.
+Each JSON line records the first presentation of the requested camera,
+the first fully covered target level, and the first complete filtered
+page. A null means the next event arrived first. For the last event the
+latency arrays run through final presentation. The `level_hits` and
+`ready` counts keep the same pan or burst deadline on that last event.
+Pool the first six step samples per trial for inward zoom. The coverage check sums tile
+interiors on these unrotated single-sheet cameras and assumes the
+requested level samples 0.83–1.0001 display pixels per texel.
 
 ## What changes the pixels
 

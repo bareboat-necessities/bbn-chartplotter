@@ -32,7 +32,9 @@ class ResourceManager;
 
 // The viewer can present originals while missing enhancements are built.
 // Headless preparation waits for space in the bounded disk writer instead.
-enum class RasterPass { display, preview, prepare, readAhead };
+// Zooming in already has an overview. Skip coarse levels and show the
+// requested originals as soon as they are ready for refinement.
+enum class RasterPass { display, preview, zoomPreview, prepare, readAhead };
 enum class OseaPass { display, preview, refine };
 
 struct ChartMeshRequest {

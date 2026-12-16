@@ -16,6 +16,8 @@
 
 namespace chart {
 
+class WorkerPool;
+
 inline constexpr std::uint32_t maxBsbWindowEdge = 4096;
 inline constexpr std::uint64_t maxBsbWindowPixels = 8'388'608;
 
@@ -73,7 +75,7 @@ private:
 // exclusive access to its GDAL dataset, even when workers share this cache.
 class BsbReaderCache {
 public:
-    explicit BsbReaderCache(const ResourceManager* resources = nullptr);
+    explicit BsbReaderCache(const ResourceManager* resources = nullptr, WorkerPool* workers = nullptr);
     ~BsbReaderCache();
     BsbReaderCache(const BsbReaderCache&) = delete;
     BsbReaderCache& operator=(const BsbReaderCache&) = delete;

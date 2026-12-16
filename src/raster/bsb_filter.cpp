@@ -3,6 +3,7 @@
 */
 
 #include "raster/bsb_filter.hpp"
+#include "scheduler/worker_pool.hpp"
 
 #include <gdal_priv.h>
 
@@ -492,42 +493,31 @@ bool enlarge(Patch& patch, ResourceReservation& work, std::stop_token stop) {
     return true;
 }
 
-} // namespace
+// Contrast weighting cannot change a flat, fully covered rectangle.
+// Check every palette index inside it, including narrow isolated marks.
+bool flatFill(const Patch& patch, const Footprint& cell, Pixel& color) {
+    if (cell.nw.y != cell.ne.y || cell.sw.y != cell.se.y ||
+        cell.nw.x != cell.sw.x || cell.ne.x != cell.se.x) return false;
+    const int left = int(std::floor(cell.nw.x)), right = int(std::ceil(cell.se.x));
+    const int top = int(std::floor(cell.nw.y)), bottom = int(std::ceil(cell.se.y));
+    if (left < patch.x || top < patch.y || right > patch.x + patch.width || bottom > patch.y + patch.height ||
+        left >= right || top >= bottom) return false;
+    const auto* row = patch.indices.data() + (top - patch.y) * patch.width + (left - patch.x);
+    const auto index = *row;
+    color = patch.palette[index];
+    if (color[3] != 255) return false;
+    for (int y = top; y < bottom; ++y) {
+        for (int x = 0; x < right - left; ++x) if (row[x] != index) return false;
+        if (y + 1 < bottom) row += patch.width;
+    }
+    return true;
+}
 
-bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const Point> grid,
-                 std::span<const Point> cutline, Raster& output, unsigned first, unsigned rows,
-                 RasterScaling scaling, ResourceReservation& work, std::stop_token stop) {
-    Bounds extent;
-    for (auto p : grid) extent.include(p);
-    const auto limit = [](double value, int end) { return int(std::clamp(value, 0.0, double(end))); };
-    // Two pixels for run direction, up to three neighboring block
-    // dependencies across the four passes and one for the final stencil.
-    constexpr int margin = 6;
-    const int x0 = limit(std::floor(extent.west) - margin, band.GetXSize());
-    const int y0 = limit(std::floor(extent.south) - margin, band.GetYSize());
-    const int x1 = limit(std::ceil(extent.east) + margin, band.GetXSize());
-    const int y1 = limit(std::ceil(extent.north) + margin, band.GetYSize());
-    if (x1 <= x0 || y1 <= y0) return true;
+bool renderStrip(const Patch& source, std::span<const Point> grid, std::span<const Point> cutline,
+                 Raster& output, unsigned first, unsigned rows, RasterScaling scaling,
+                 ResourceReservation& work, std::stop_token stop) {
     const auto stride = output.width + 3;
     const auto pitch = output.width + 2;
-    const auto pixels = std::size_t(x1 - x0) * (y1 - y0);
-    const auto bytes = pixels + band.GetXSize() + pitch * sizeof(Sum) +
-        (cutline.size() + 2) * (sizeof(Edge) + sizeof(double));
-    if (pixels > (4U << 20) || !work.tryGrow(bytes)) {
-        throw ResourcePressure("BSB filter patch exceeds available memory");
-    }
-
-    std::vector<std::uint8_t> indices(pixels);
-    const Patch source{palette, x0, y0, x1 - x0, y1 - y0, indices, {}};
-    std::vector<std::uint8_t> scanline(band.GetXSize());
-    for (int y = y0; y < y1; ++y) {
-        if (stop.stop_requested()) return false;
-        if (band.ReadBlock(0, y, scanline.data()) != CE_None) {
-            throw std::runtime_error("Cannot decode a BSB panel scanline");
-        }
-        std::copy_n(scanline.data() + x0, source.width, indices.data() + (y - y0) * source.width);
-    }
-
     Cutline mask;
     mask.breaks.reserve(cutline.size() + 2);
     mask.crossings.reserve(cutline.size());
@@ -549,8 +539,9 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
         }
     }
     const auto count = detail ? (rows + 2) * pitch : 0;
-    if (!work.tryGrow(count * sizeof(Pixel))) throw ResourcePressure("BSB contrast guide exceeds available memory");
+    if (!work.tryGrow(count * (sizeof(Pixel) + 1))) throw ResourcePressure("BSB contrast guide exceeds available memory");
     std::vector<Pixel> averages(count);
+    std::vector<std::uint8_t> uniform(count);
     // One skewed strip may cross a scale threshold. A neighboring
     // magnified footprint must not change the samples for a reduced one.
     auto expanded = source;
@@ -568,6 +559,14 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
                 }
             }
             auto& sum = sums[x + 1];
+            if (detail && !part && area > 1.0) {
+                const auto i = (y + 1 - first) * pitch + x + 1;
+                if (guideOnly) uniform[i] = flatFill(source, cell, averages[i]);
+                if (uniform[i]) {
+                    sum.add(averages[i], area);
+                    return;
+                }
+            }
             if (magnify && !guideOnly && !part && area < 0.8 * 0.8) {
                 Pixel original{};
                 if (area <= 0.25 && solid(expanded, cell, original)) {
@@ -619,6 +618,138 @@ bool filterStrip(GDALRasterBand& band, const Palette& palette, std::span<const P
         render(y, false);
     }
     return true;
+}
+
+} // namespace
+
+std::size_t Scanlines::enable(unsigned width, unsigned height, std::size_t budget, ResourceReservation& memory) {
+    // Limit even very large panels to 4 MiB. Do not zero-fill unused rows.
+    stride_ = static_cast<int>(std::min(width, 4096U));
+    const auto rowBytes = stride_ + sizeof(Slot);
+    const auto count = std::min<std::size_t>(height, std::min<std::size_t>(budget, 4U << 20) / rowBytes);
+    const auto bytes = count * rowBytes;
+    if (!bytes || !memory.tryGrow(bytes, Priority::nearbyChart)) return 0;
+    slots_.resize(count);
+    pixels_ = std::make_unique_for_overwrite<std::uint8_t[]>(count * stride_);
+    return bytes;
+}
+
+std::span<const std::uint8_t> Scanlines::read(GDALRasterBand& band, int row, int begin, int end,
+                                              std::span<std::uint8_t> scratch) {
+    const auto decode = [&] {
+        if (band.ReadBlock(0, row, scratch.data()) != CE_None) {
+            throw std::runtime_error("Cannot decode a BSB panel scanline");
+        }
+    };
+    if (slots_.empty() || end - begin > stride_) {
+        decode();
+        return scratch.subspan(begin, end - begin);
+    }
+    const auto i = row % slots_.size();
+    auto& slot = slots_[i];
+    auto* pixels = pixels_.get() + i * stride_;
+    if (slot.row != row || begin < slot.start || end > slot.start + stride_) {
+        decode();
+        // Tiles in one band are normally visited west to east. Also keep
+        // columns to the left for the filter margin and short reversals.
+        const int start = std::clamp(begin - (stride_ - (end - begin)) / 4, 0, band.GetXSize() - stride_);
+        std::copy_n(scratch.data() + start, stride_, pixels);
+        slot = {row, start};
+    }
+    return {pixels + (begin - slot.start), static_cast<std::size_t>(end - begin)};
+}
+
+FilterBatch::FilterBatch(WorkerPool* pool) : workers_(pool) {
+    // Read-ahead must leave capacity for a new camera.
+    if (pool && currentJobPriority() <= Priority::visibleChart) {
+        limit_ = std::min<std::size_t>(pool->size() - 1, pending_.size());
+    }
+}
+
+FilterBatch::~FilterBatch() {
+    while (count_) {
+        auto& job = pending_[--count_];
+        if (!workers_->cancelQueued(job.id)) job.result.wait();
+    }
+}
+
+bool FilterBatch::available() {
+    if (!limit_) return false;
+    if (count_ == limit_) {
+        // Keep working on this thread instead of waiting for a helper.
+        if (pending_[0].result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+        auto done = std::move(pending_[0]);
+        if (--count_) pending_[0] = std::move(pending_[count_]);
+        if (!done.result.get()) return false;
+    }
+    return true;
+}
+
+bool FilterBatch::submit(std::packaged_task<bool()> task) {
+    auto& job = pending_[count_];
+    job.task = std::make_shared<std::packaged_task<bool()>>(std::move(task));
+    job.result = job.task->get_future();
+    const auto id = workers_->tryPostTracked(currentJobPriority(), [task = job.task] { (*task)(); });
+    if (!id) {
+        (*job.task)();
+        return job.result.get();
+    }
+    job.id = *id;
+    ++count_;
+    return true;
+}
+
+bool FilterBatch::finish() {
+    while (count_) {
+        auto job = std::move(pending_[--count_]);
+        // A loader is itself a pool job. Never wait for another queued
+        // job when every worker may have a chart of its own.
+        if (workers_->cancelQueued(job.id)) (*job.task)();
+        if (!job.result.get()) return false;
+    }
+    return true;
+}
+
+bool filterStrip(GDALRasterBand& band, const Palette& palette, std::vector<Point> grid,
+                 std::span<const Point> cutline, Raster& output, unsigned first, unsigned rows,
+                 RasterScaling scaling, ResourceReservation work, std::stop_token stop, Scanlines& lines,
+                 FilterBatch& batch) {
+    Bounds extent;
+    for (auto p : grid) extent.include(p);
+    const auto limit = [](double value, int end) { return int(std::clamp(value, 0.0, double(end))); };
+    // Two pixels for run direction, up to three neighboring block
+    // dependencies across the four passes and one for the final stencil.
+    constexpr int margin = 6;
+    const int x0 = limit(std::floor(extent.west) - margin, band.GetXSize());
+    const int y0 = limit(std::floor(extent.south) - margin, band.GetYSize());
+    const int x1 = limit(std::ceil(extent.east) + margin, band.GetXSize());
+    const int y1 = limit(std::ceil(extent.north) + margin, band.GetYSize());
+    if (x1 <= x0 || y1 <= y0) return true;
+    const auto pitch = output.width + 2;
+    const auto pixels = std::size_t(x1 - x0) * (y1 - y0);
+    const auto bytes = pixels + band.GetXSize() + pitch * sizeof(Sum) +
+        (cutline.size() + 2) * (sizeof(Edge) + sizeof(double));
+    if (pixels > (4U << 20) || !work.tryGrow(bytes)) {
+        throw ResourcePressure("BSB filter patch exceeds available memory");
+    }
+
+    std::vector<std::uint8_t> indices(pixels);
+    std::vector<std::uint8_t> scanline(band.GetXSize());
+    for (int y = y0; y < y1; ++y) {
+        if (stop.stop_requested()) return false;
+        const auto pixels = lines.read(band, y, x0, x1, scanline);
+        std::ranges::copy(pixels, indices.data() + (y - y0) * (x1 - x0));
+    }
+
+    auto run = [grid = std::move(grid), indices = std::move(indices), work = std::move(work), &palette,
+                x0, y0, x1, y1, cutline, &output, first, rows, scaling, stop]() mutable {
+        const Patch source{palette, x0, y0, x1 - x0, y1 - y0, indices, {}};
+        return renderStrip(source, grid, cutline, output, first, rows, scaling, work, stop);
+    };
+    if (rows >= 8 && output.width >= 128 && batch.available()) {
+        return batch.submit(std::packaged_task<bool()>(std::move(run)));
+    }
+    return run();
 }
 
 } // namespace chart::bsb

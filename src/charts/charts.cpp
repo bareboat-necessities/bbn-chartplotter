@@ -753,7 +753,7 @@ public:
                   std::shared_ptr<const VectorPortrayal> portrayal)
         : workers_(workers), portrayal_(sources.portrayal), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))),
           resources_(sources.resources), inventory_(cacheDirectory_ / "chart-inventory.sqlite"),
-          rasterCache_(cacheDirectory_, resources_.get()), vectorPortrayal_(std::move(portrayal)) {
+          rasterCache_(cacheDirectory_, resources_.get(), &workers), vectorPortrayal_(std::move(portrayal)) {
         checkStop(stop);
     }
 

@@ -809,7 +809,8 @@ struct BackgroundLoader::Session {
             // one already loaded sheet must not force all its new neighbours
             // to finish filtering before any preview can appear.
             const auto& request = batch.meshRequest;
-            const bool preview = request.rasterScaling != RasterScaling::original && request.viewport &&
+            const bool filtered = request.rasterScaling != RasterScaling::original && request.viewport;
+            const bool overview = filtered &&
                 (batch.remoteCells.empty() || std::ranges::any_of(batch.remoteCells, [&](const auto& id) {
                     if (!isRasterCell(batch, id)) return false;
                     const auto prior = residency.residentCharts.find(id);
@@ -819,7 +820,16 @@ struct BackgroundLoader::Session {
                     const auto center = request.viewport->rasterRequired.value_or(request.viewport->required).center();
                     return resident.page && !chartPageIntersects(*resident.page, {center.x, center.y, center.x, center.y});
                 }));
-            if (preview) batch.meshRequest.rasterPass = RasterPass::preview;
+            const bool zoomIn = filtered && !overview && std::ranges::any_of(batch.remoteCells, [&](const auto& id) {
+                const auto prior = residency.residentCharts.find(id);
+                if (prior == residency.residentCharts.end() || !prior->second.raster) return false;
+                const auto& resident = prior->second;
+                const auto scale = request.viewport->metresPerPixel;
+                return scale < resident.rasterRequestScale &&
+                    !sameRasterScale(resident.rasterRequestScale, scale, resident.rasterSamplingFloor);
+            });
+            const bool preview = overview || zoomIn;
+            if (preview) batch.meshRequest.rasterPass = zoomIn ? RasterPass::zoomPreview : RasterPass::preview;
             if (cells && owner.followViewport_ && !batch.offline && !batch.refresh) {
                 batch.meshRequest.oseaPass = OseaPass::preview;
             }
@@ -1218,7 +1228,15 @@ struct BackgroundLoader::Session {
         if (preparation.size() == 1 && owner.viewport_) {
             meshAt = std::max(meshAt, owner.viewport_->requested + optionalPreparationSettle);
         }
-        const auto nearbyAt = nearbyToWarm.empty() ? Clock::time_point::max() : now;
+        auto nearbyAt = nearbyToWarm.empty() ? Clock::time_point::max() : now;
+        // An uninstalled Brazil neighbour must verify and decompress a
+        // snapshot block from the beginning. A moving camera would cancel
+        // and restart that same read on every pan. Installed tile prediction
+        // has already run and visible sheets never wait here.
+        if (!nearbyToWarm.empty() && owner.viewport_ &&
+            loader_detail::snapshotOnly(sources, nearbyToWarm.front().id)) {
+            nearbyAt = std::max(now, owner.viewport_->requested + optionalPreparationSettle);
+        }
         const auto trimAt = sources.resources && residency.trimPending ? residency.nextTrim : Clock::time_point::max();
         const auto idleWorkAt = std::min({inventoryAt, meshAt, nearbyAt, trimAt});
         const auto interrupted = [&] { return owner.viewportPending_ || sweep.cachedMeshResult.has_value(); };
@@ -1236,7 +1254,7 @@ struct BackgroundLoader::Session {
         lock.unlock();
         auto retried = InventoryRetry::idle;
         const bool runMeshSweep = inventoryAt != idleWorkAt &&
-            (nearbyToWarm.empty() || (preferCachedMeshes && meshAt <= now));
+            (meshAt < nearbyAt || (preferCachedMeshes && meshAt <= now));
         if (inventoryAt == idleWorkAt) {
             retried = retryInventory(token, sweep);
             retryInventoryAt = Clock::now();

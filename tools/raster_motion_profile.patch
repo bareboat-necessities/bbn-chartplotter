@@ -1,0 +1,33 @@
+--- a/src/render/renderer_frame.cpp
++++ b/src/render/renderer_frame.cpp
+@@ -4,4 +4,5 @@
+
+ #include "render/renderer_impl.hpp"
++#include <cstdio>
+
+ namespace chart {
+@@ -630,4 +631,24 @@
+         check(result, "Vulkan chart presentation");
+     }
++    if (options_.profile) {
++        const auto viewport = viewportBounds(view, {double(width), double(height)});
++        double area{};
++        unsigned level{}, refined{};
++        for (const auto& draw : chartRasterDraws_) {
++            const auto box = draw.bounds();
++            area += std::max(0., std::min(viewport.east, box.east) - std::max(viewport.west, box.west)) *
++                    std::max(0., std::min(viewport.north, box.north) - std::max(viewport.south, box.south));
++            if (!draw.tile) continue;
++            const auto& raster = draw.raster();
++            const auto ratio = (raster.bounds.east - raster.bounds.west) / raster.width / view.metersPerPixel;
++            if (ratio >= 0.83 && ratio <= 1.0001) ++level;
++            if (draw.tile->filtered) ++refined;
++        }
++        const double total = (viewport.east - viewport.west) * (viewport.north - viewport.south);
++        std::fprintf(stderr, "RasterFrame %.3f %.5f %.5f %.7f %zu %u %u %.6f %llu\n",
++            std::chrono::duration<double, std::milli>(presentedAt.time_since_epoch()).count(),
++            view.center.x, view.center.y, view.metersPerPixel, chartRasterDraws_.size(), level, refined,
++            area / total, static_cast<unsigned long long>(geometryActivity_.chartRasterUploads));
++    }
+     presentedView_.camera = view;
+     presentedView_.logical = {static_cast<double>(width), static_cast<double>(height)};
