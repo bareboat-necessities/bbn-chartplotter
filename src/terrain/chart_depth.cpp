@@ -50,7 +50,7 @@ struct Observations {
 
     void account(std::size_t extra) {
         constexpr std::size_t limit = 8U << 20;
-        if (extra > limit - bytes) throw ResourcePressure("ENC relief cell exceeds the observation budget");
+        if (extra > limit - bytes) throw std::length_error("ENC relief cell exceeds the observation budget");
         bytes += extra;
         if (reservation.bytes() && bytes > reservation.bytes() &&
             !reservation.tryGrow(std::max<std::size_t>(16384, bytes - reservation.bytes()))) {
@@ -143,45 +143,47 @@ public:
     explicit ChartDepth(std::shared_ptr<ResourceManager> resources) : resources_(std::move(resources)) {}
 
     const Observations* read(const Chart& chart, std::stop_token stop) {
-        // Never read SQLite on the presentation thread. A cancelled first
-        // read leaves the once flag unset so a later tile can retry it.
-        try {
-            std::call_once(once_, [&] {
-                try {
-                    const auto& generation = *chart.generation;
-                    FeatureStore store(generation.featureDatabase(), FeatureStore::Mode::readOnly,
-                                       {.pageCacheKiB = 128, .resources = resources_});
-                    const auto records = store.records(generation.version(), stop, 128);
-                    if (!records) return;
-                    const auto& m = records->metadata;
-                    if (m.standard != EncStandard::s57 || m.producer != "550" || m.depthDatum != "12" ||
-                        m.horizontalCrs != "EPSG:4326" || m.depthUnits != "m" || m.usageBand < 4 || m.usageBand > 6) return;
-                    auto data = std::make_unique<Observations>();
-                    if (resources_) {
-                        auto budget = resources_->tryReserve(ResourceKind::relief, 16384);
-                        if (!budget) return;
-                        data->reservation = std::move(*budget);
-                    }
-                    constexpr std::array<std::string_view, 8> types{
-                        "M_COVR", "M_SDAT", "LNDARE", "UNSARE", "DEPARE", "DRGARE", "DEPCNT", "SOUNDG"};
-                    records->replaySourceTypes(types, ChartRecordLinks::optional, [&](const ChartFeature& f, std::size_t) {
-                        data->add(f, chart.bounds.center().x, stop);
-                    }, stop);
-                    if (stop.stop_requested()) throw std::runtime_error("Cancelled ENC relief read");
-                    std::ranges::sort(data->points, {}, &Observation::x);
-                    terrain_trace::instant("enc_depth_observations", {}, data->points.size());
-                    data_ = std::move(data);
-                } catch (const std::exception&) {
-                    if (stop.stop_requested()) throw;
-                    terrain_trace::instant("enc_depth_unavailable");
-                }
-            });
-        } catch (const std::exception&) {
-            return nullptr;
-        }
+        // A cancelled or memory-limited first read must leave the once flag
+        // unset. TerrainEngine retries it after foreground work releases memory.
+        std::call_once(once_, [&] {
+            try {
+                load(chart, stop);
+            } catch (const ResourcePressure&) {
+                throw;
+            } catch (const std::exception&) {
+                if (stop.stop_requested()) throw;
+                terrain_trace::instant("enc_depth_unavailable");
+            }
+        });
         return data_.get();
     }
 private:
+    void load(const Chart& chart, std::stop_token stop) {
+        const auto& generation = *chart.generation;
+        FeatureStore store(generation.featureDatabase(), FeatureStore::Mode::readOnly,
+                           {.pageCacheKiB = 128, .resources = resources_});
+        const auto records = store.records(generation.version(), stop, 128);
+        if (!records) return;
+        const auto& m = records->metadata;
+        if (m.standard != EncStandard::s57 || m.producer != "550" || m.depthDatum != "12" ||
+            m.horizontalCrs != "EPSG:4326" || m.depthUnits != "m" || m.usageBand < 4 || m.usageBand > 6) return;
+        auto data = std::make_unique<Observations>();
+        if (resources_) {
+            auto budget = resources_->tryReserve(ResourceKind::relief, 16384);
+            if (!budget) throw ResourcePressure("ENC terrain observations");
+            data->reservation = std::move(*budget);
+        }
+        constexpr std::array<std::string_view, 8> types{
+            "M_COVR", "M_SDAT", "LNDARE", "UNSARE", "DEPARE", "DRGARE", "DEPCNT", "SOUNDG"};
+        records->replaySourceTypes(types, ChartRecordLinks::optional, [&](const ChartFeature& f, std::size_t) {
+            data->add(f, chart.bounds.center().x, stop);
+        }, stop);
+        if (stop.stop_requested()) throw std::runtime_error("Cancelled ENC relief read");
+        std::ranges::sort(data->points, {}, &Observation::x);
+        terrain_trace::instant("enc_depth_observations", {}, data->points.size());
+        data_ = std::move(data);
+    }
+
     std::once_flag once_;
     std::shared_ptr<ResourceManager> resources_;
     std::unique_ptr<Observations> data_;
@@ -234,10 +236,10 @@ void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& 
         if (!cell.depth) continue;
         const auto local = localArea(area, cell.bounds);
         if (!cell.bounds.intersects(local)) continue;
-        const auto* data = cell.depth->read(*cell.owner, stop);
         if (stop.stop_requested()) return;
-        if (!data) continue;
         try {
+            const auto* data = cell.depth->read(*cell.owner, stop);
+            if (!data) continue;
             harbor::sampleChartedWater(local, step, data->polygons, data->points,
                 [&](std::size_t i, std::optional<double> depth) {
                     const Point point{local.west + i % HeightTile::side * step, local.north - i / HeightTile::side * step};
@@ -256,9 +258,11 @@ void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& 
                         estimates[i] = {cell.owner.get(), static_cast<std::int16_t>(-std::lround(*depth))};
                     }
                 }, stop);
+        } catch (const ResourcePressure&) {
+            throw;
         } catch (const std::exception&) {
             // Keep the original elevation grid if a mask is unavailable.
-            terrain_trace::instant("enc_depth_unavailable", tile.id);
+            if (!stop.stop_requested()) terrain_trace::instant("enc_depth_unavailable", tile.id);
             return;
         }
     }

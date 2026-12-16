@@ -5,6 +5,7 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/feature_store.hpp"
 #include "terrain/chart_surface.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "charts/inventory_store.hpp"
 #include "terrain/terrain.hpp"
 #include "cache/cache_file.hpp"
@@ -102,6 +103,22 @@ void testLiveDepths(const fs::path& root) {
     std::stop_source cancelled;
     cancelled.request_stop();
     require(!surface.apply(base, cancelled.get_token()), "cancelled ENC depth read was published");
+    {
+        constexpr std::size_t mib = 1U << 20;
+        auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 8 * mib, .temporaryBytes = mib});
+        const ChartSurface limited(charts, resources);
+        auto held = resources->tryReserve(ResourceKind::decodedChart, 7 * mib, Priority::visibleChart);
+        require(held.has_value(), "could not occupy the ENC relief budget");
+        bool retry = false;
+        try {
+            (void)limited.apply(base);
+        } catch (const ResourcePressure&) {
+            retry = true;
+        }
+        held.reset();
+        require(retry && limited.apply(base)->elevations[index(0, 0)] == -7,
+                "temporary memory pressure permanently suppressed ENC soundings");
+    }
     const auto tile = surface.apply(base);
     require(tile && tile != base && base->elevations[index(0, 0)] == -25 && tile->elevations[index(0, 0)] == -7,
             "an all-water tile lost its encoded sounding or modified the persistent DEM");

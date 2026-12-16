@@ -1871,9 +1871,13 @@ private:
         }
         RawGridChecks checks(true);
         std::unique_lock lock(mutex_);
+        ReliefTile cursor{};
         while (changed_.wait(lock, stop, [&] { return !toPrepare_.empty(); }) && !stop.stop_requested()) {
-            const auto id = *toPrepare_.begin();
-            toPrepare_.erase(toPrepare_.begin());
+            // Give other anchors a turn while one is waiting for memory.
+            auto next = toPrepare_.upper_bound(cursor);
+            if (next == toPrepare_.end()) next = toPrepare_.begin();
+            const auto id = cursor = *next;
+            toPrepare_.erase(next);
             lock.unlock();
             auto work = std::make_shared<std::packaged_task<bool()>>([&, id] {
                 const TerrainTileId target{id.zoom, id.x, id.y};
@@ -1910,6 +1914,8 @@ private:
                 const std::stop_callback cancel(stop, [&] { preparation_.cancelQueued(*job); });
                 try {
                     retry = !result.get();
+                } catch (const ResourcePressure&) {
+                    retry = true;
                 } catch (const std::exception& error) {
                     if (!stop.stop_requested()) std::clog << "Background relief " << reliefTileLabel(id)
                                                          << ": " << error.what() << '\n';
