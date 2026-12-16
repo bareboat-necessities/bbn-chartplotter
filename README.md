@@ -197,7 +197,7 @@ The piano sits above the status bar and lists charts under the **center of the v
 
 ## Basemap and relief
 
-The bundled [Natural Earth coastline](https://www.naturalearthdata.com/about/terms-of-use/) works offline. For a more detailed OpenStreetMap coastline, run `chartplotter --install-basemap high`. Add Full later with `chartplotter --install-basemap all`. The basemap is separate from nautical charts. [Import an OpenCPN basemap](docs/user-guide.md#basemap)
+The online viewer downloads and prepares the worldwide OpenStreetMap coastline through **Full** in the background. It starts with the bundled [Natural Earth coastline](https://www.naturalearthdata.com/about/terms-of-use/) or a cached basemap and switches as each level becomes ready. Allow several GB of disk space. Use `--no-basemap-auto-download` to keep using cached levels without downloading more. [Basemap options and OpenCPN imports](docs/user-guide.md#basemap)
 
 <details>
 <summary>Compare BBN and OpenCPN coastlines worldwide and around Helsinki</summary>

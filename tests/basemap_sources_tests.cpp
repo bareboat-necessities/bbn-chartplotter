@@ -4,9 +4,12 @@
 
 #include "charts/basemap_sources.hpp"
 #include "charts/basemap_mesh.hpp"
+#include "charts/basemap_runtime.hpp"
+#include "core/navigation.hpp"
 #include "downloader/downloads.hpp"
 #include "downloader/http_fetch.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "scheduler/worker_pool.hpp"
 #include "cache/cache_lock.hpp"
 
 #include <archive.h>
@@ -23,6 +26,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -30,6 +34,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -246,6 +251,81 @@ void createArchive(const fs::path& package, const fs::path& source, bool unsafe 
             static_cast<la_ssize_t>(bytes.size()), "Cannot write archive fixture data");
     }
     require(archive_write_close(writer.get()) == ARCHIVE_OK, "Cannot finish archive fixture");
+}
+
+void backgroundInstall(const Scratch& scratch) {
+    using namespace std::chrono_literals;
+    using chart::Priority;
+    const auto cache = scratch.directory / "online";
+    constexpr std::array ids{"basemap_c", "basemap_l", "basemap_i", "basemap_h", "basemap_f"};
+    std::string entries;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const auto name = chart::basemapResolutionName(static_cast<BasemapResolution>(i));
+        const auto files = scratch.directory / name;
+        shapefile(files, "basemap_" + std::string(name));
+        createArchive(packagePath(cache, name), files);
+        entries += catalogueEntry(ids[i], packageUrl(version, name), timestamp);
+    }
+    write(cache / "basemap/catalogue.xml", catalogue(entries));
+    const auto resources = std::make_shared<chart::ResourceManager>();
+    chart::WorkerPool workers(1, resources);
+    const chart::View view{chart::mercator(0.1, 0.1), 1.0};
+    const auto waitFor = [](auto ready, std::string_view message) {
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (!ready()) {
+            require(std::chrono::steady_clock::now() < deadline, message);
+            std::this_thread::sleep_for(1ms);
+        }
+    };
+    // Keep the only geometry worker busy. A request must wait behind
+    // visible charts and cancelling it must not join that unrelated job.
+    std::promise<void> release, started;
+    auto occupied = workers.submit(Priority::visibleChart, [&] {
+        started.set_value();
+        release.get_future().wait_for(8s);
+    });
+    started.get_future().wait();
+    const auto queued = [&] {
+        return workers.snapshot().queued[static_cast<std::size_t>(Priority::nearbyChart)];
+    };
+    {
+        chart::BasemapRuntime first(workers, cache, resources);
+        first.updateInstallation(true);
+        waitFor(queued, "Background geometry did not queue at the lowest priority");
+    }
+    require(!queued() && occupied.wait_for(0s) != std::future_status::ready,
+            "Shutting down did not cancel queued basemap work independently");
+    release.set_value();
+    occupied.get();
+    require(chart::installedBasemapSources(cache).size() == 1 && !fs::exists(packagePath(cache, "crude")),
+            "A cancelled preparation should leave just its installed source ready to resume");
+
+    // Hold Low until the stationary viewer has presented Crude. The normal
+    // external inventory poll takes four seconds, longer than each wait.
+    const auto lockPath = chart::basemapPreparationLockPath(cache, BasemapResolution::low);
+    fs::create_directories(lockPath.parent_path());
+    std::optional<chart::CacheLock> holdLow(std::in_place, lockPath, std::stop_token{});
+    chart::BasemapRuntime map(workers, cache, resources);
+    const auto shows = [&](std::string_view resolution) {
+        map.update(view, {400, 300});
+        return map.settled() && map.profileReport().find(resolution) != std::string::npos;
+    };
+    map.updateInstallation(false);
+    waitFor([&] { return shows("resolution natural-earth"); }, "Missing initial bundled coastline");
+    map.updateInstallation(true);
+    waitFor([&] { return shows("resolution crude"); }, "Crude was not published ahead of Low");
+    require(map.usingOsm(), "The stationary viewer failed to switch to OSM");
+    map.confirmPresentation();
+    const auto previous = map.renderSet().pages.front().geometry;
+    holdLow.reset();
+    waitFor([&] { return shows("resolution full"); }, "The stationary viewer failed to upgrade through Full");
+    require(std::ranges::any_of(map.renderSet().pages, [&](const auto& page) {
+        return page.geometry == previous && !page.target;
+    }) && map.confirmPresentation(), "Upgrade discarded visible coverage before presentation");
+    const chart::BasemapMeshStore store(cache);
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        require(store.available(static_cast<BasemapResolution>(i)), "An intermediate mesh was skipped");
+    }
 }
 
 void localImport(const Scratch& scratch) {
@@ -513,6 +593,7 @@ int main() {
         const Scratch scratch;
         parseCatalogue(scratch);
         checkDownloadCheckpointLimit(scratch);
+        backgroundInstall(scratch);
         localImport(scratch);
         recoverDownload(scratch);
         checkConcatenatedStreams(scratch);

@@ -66,6 +66,7 @@ struct Options {
     bool basemapOnly{};
     bool wrapBasemapAntimeridian{};
     bool basemapEnabled{true};
+    bool basemapAutoDownload{true};
     bool prepareRelief{};
     bool reliefEnabled{true};
     bool reliefAutoDownload{true};
@@ -79,6 +80,13 @@ struct Options {
     bool help{};
     bool explicitSize{};
     bool showSoundings{true};
+
+    [[nodiscard]] bool autoInstallBasemap() const {
+        return basemapEnabled && basemapAutoDownload && !sources.offline && !frames && snapshot.empty() &&
+               !prepareOnly && !prepareCached && !prepareCachedRelief && !reliefCommand && !downloadRadius &&
+               !basemapInstall && basemapImport.empty() && !prepareBasemap && !overlayDemo &&
+               !downloadBrazilRasterSnapshot && brazilRasterDirectory.empty();
+    }
 };
 
 } // namespace chart::app

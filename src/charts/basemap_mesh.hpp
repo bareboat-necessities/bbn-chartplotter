@@ -18,6 +18,9 @@ class ResourceManager;
 class WorkerPool;
 struct ChartCacheReadStatistics;
 
+// Leave room for chart downloads on the same volume during automatic installs.
+inline constexpr std::uintmax_t backgroundBasemapFreeBytes = 128U << 20;
+
 struct BasemapPreparationStats {
     bool reused{};
     std::uintmax_t preparedBytes{};

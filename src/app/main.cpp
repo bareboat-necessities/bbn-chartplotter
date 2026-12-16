@@ -175,6 +175,8 @@ Basemap
   --prepare-basemap               Prepare installed shapefiles offline.
   --basemap-status                List installed sources and prepared meshes.
   --basemap-only                  Open the viewer with no nautical charts.
+  --no-basemap-auto-download      Use cached basemaps only. The online viewer
+                                  installs through Full in the background by default.
   --no-basemap                    Use the bundled Natural Earth coastline.
 
 Headless terrain commands
@@ -660,6 +662,8 @@ Options parse(int argc, char** argv) {
             options.basemapStatus = true;
         } else if (argument == "--basemap-only") {
             options.basemapOnly = true;
+        } else if (argument == "--no-basemap-auto-download") {
+            options.basemapAutoDownload = false;
         } else if (argument == "--no-basemap") {
             options.basemapEnabled = false;
         } else if (argument == "--prepare-cached-relief") {
@@ -1480,7 +1484,10 @@ int main(int argc, char** argv) {
             std::ranges::any_of(options.sources.providers, [](auto provider) {
                 return provider == chart::ChartProvider::peru || provider == chart::ChartProvider::openseamap;
             });
-        const auto minimumTemporary = (options.basemapInstall ? 80 : largeDecoder ? 144 : 32) * mebibyte;
+        // Optional jobs can use only 75% of the temporary budget. Leave
+        // enough for one background XZ decoder even in --basemap-only.
+        const bool autoBasemap = !options.managedCpuMiB && options.autoInstallBasemap();
+        const auto minimumTemporary = (options.basemapInstall ? 80 : largeDecoder ? 144 : autoBasemap ? 96 : 32) * mebibyte;
         // Allow two dictionaries and one buffered 192 MiB stream on larger
         // hosts. Keep explicit limits and the smaller default on low RAM.
         const bool parallelArchives = options.basemapInstall &&

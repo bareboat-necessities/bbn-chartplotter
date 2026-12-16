@@ -520,12 +520,15 @@ bool isDiskSpaceError(const std::error_code& error) {
         error.default_error_condition() == std::error_condition(EDQUOT, std::generic_category());
 }
 
-void checkSourceDisk(const fs::path& stage, std::uint64_t size) {
+std::uintmax_t checkSourceDisk(const fs::path& stage, std::uint64_t size) {
     // Persistent basemaps share the filesystem with the disposable chart
     // cache, but this allocation is outside that cache's pruning quota.
-    if (size > fs::space(stage).available) {
+    const auto available = fs::space(stage).available;
+    const auto keep = currentJobPriority() == Priority::nearbyChart ? backgroundBasemapFreeBytes : 0;
+    if (size + keep > available) {
         throw std::system_error(std::make_error_code(std::errc::no_space_on_device), "Write basemap source staging");
     }
+    return available - keep;
 }
 
 template<class Read>
@@ -977,14 +980,21 @@ void fetchSourcePackage(const fs::path& package, const BasemapCatalogueEntry& en
                         const BasemapSourceProgressCallback& progress) {
     const auto downloads = package.parent_path();
     fs::create_directories(downloads);
-    checkSourceDisk(downloads, 1);
+    const auto available = checkSourceDisk(downloads, 1);
+    auto limit = archiveLimit;
+    if (currentJobPriority() == Priority::nearbyChart && available < limit) {
+        // The HTTP limit includes bytes already stored in a checkpoint.
+        std::error_code error;
+        const auto part = fs::file_size(package.string() + ".part", error);
+        limit = std::min<std::uintmax_t>(limit, available + (error || part >= limit ? 0 : part));
+    }
     const auto started = Clock::now();
     const DownloadProgress transfer = progress ? DownloadProgress([&](auto bytes, auto total) {
         progress({BasemapSourcePhase::downloading, entry.resolution, bytes, total, Clock::now() - started});
     }) : DownloadProgress{};
     // Keep the completed transfer private until the source passes validation.
     // A later invocation can extract it without requesting the body again.
-    (void)downloadChartPackage(entry.url, package, archiveLimit, [](const fs::path&) {}, stop, {}, 3600, resources,
+    (void)downloadChartPackage(entry.url, package, limit, [](const fs::path&) {}, stop, {}, 3600, resources,
                                transfer);
 }
 

@@ -51,6 +51,9 @@ public:
     // Call on the UI thread. Metadata probes, SQLite reads and decompression
     // run in the shared pool. A true result changes the renderer's page set.
     bool update(View view, Point logicalViewport, double metresPerDrawablePixel = 0);
+    // Online interactive viewers only. Start once, and defer transfers
+    // whenever the chart loader has higher-priority work.
+    void updateInstallation(bool chartsIdle);
     [[nodiscard]] const BasemapRenderSet& renderSet() const;
     [[nodiscard]] bool usingOsm() const;
     [[nodiscard]] bool settled() const;
