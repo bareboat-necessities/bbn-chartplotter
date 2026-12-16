@@ -253,7 +253,7 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
             {static_cast<float>(basis.horizontal.x), static_cast<float>(basis.horizontal.y)},
             {static_cast<float>(basis.vertical.x), static_cast<float>(basis.vertical.y)},
             static_cast<float>(1.0 / view.metersPerPixel), oriented,
-            uprightOffsets && draw.tile->layer != ChartLayer::contours ? 1U : 0U,
+            static_cast<std::uint32_t>(chartOffsets(draw.tile->layer, uprightOffsets)),
             reliefFill ? (palette ? 2U : 1U) : 0U,
             {static_cast<float>(draw.layoutOffset.x), static_cast<float>(draw.layoutOffset.y)}, draw.glyphScale,
             stream.uniformColor(), {static_cast<float>(delta.x), static_cast<float>(-delta.y)},

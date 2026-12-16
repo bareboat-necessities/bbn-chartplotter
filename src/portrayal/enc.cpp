@@ -65,7 +65,6 @@ constexpr Color general = rgba(0, 0, 0);
 
 constexpr double degree = std::numbers::pi / 180;
 constexpr std::size_t chart1_repeat_limit = 100'000;
-constexpr double default_metres_per_mm = 14.0;
 
 using XY = Projection::Position;
 

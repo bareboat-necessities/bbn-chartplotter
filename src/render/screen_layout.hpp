@@ -11,8 +11,16 @@
 
 namespace chart {
 
+// Values match chart.vert. Bit 1 is reserved for pre-resolved colors.
+enum class ChartOffsets : std::uint32_t { standard = 0, upright = 1, line = 4 };
+
+constexpr ChartOffsets chartOffsets(ChartLayer layer, bool upright) {
+    if (layer == ChartLayer::contours) return ChartOffsets::line;
+    return upright ? ChartOffsets::upright : ChartOffsets::standard;
+}
+
 inline Point annotationPixel(const Vertex& vertex, Point origin, const View& view, ViewBasis basis,
-                             bool uprightOffsets = false, float glyphScale = 1) {
+                             ChartOffsets mode = ChartOffsets::standard, float glyphScale = 1) {
     const Point world{origin.x + vertex.x - view.center.x, origin.y + vertex.y - view.center.y};
     const double worldScale = std::abs(vertex.offsetScale) / view.metersPerPixel;
     const double scale = vertex.offsetScale == 0 ? 1 :
@@ -21,10 +29,12 @@ inline Point annotationPixel(const Vertex& vertex, Point origin, const View& vie
     Point offset{vertex.offsetX * glyphOffsetScale, vertex.offsetY * glyphOffsetScale};
     const auto dot = [](Point a, Point b) { return a.x * b.x + a.y * b.y; };
     // Match chart.vert in logical pixels, with positive Y up.
-    const bool rotateOffset = !uprightOffsets && (vertex.u < 0 || vertex.offsetScale > 0);
+    const bool pen = vertex.u < 0 && vertex.offsetScale < 0;
+    const bool rotateOffset = pen || mode == ChartOffsets::line ||
+        (mode != ChartOffsets::upright && (vertex.u < 0 || vertex.offsetScale > 0));
     if (rotateOffset) {
         const auto projected = Point{dot(offset, basis.horizontal), dot(offset, basis.vertical)};
-        if (vertex.u < 0 && vertex.offsetScale < 0) {
+        if (pen) {
             const Point normal{projected.x, projected.y / dot(basis.vertical, basis.vertical)};
             const auto factor = std::hypot(offset.x, offset.y) / std::max(std::hypot(normal.x, normal.y), 1e-12);
             offset = {normal.x * factor, normal.y * factor};

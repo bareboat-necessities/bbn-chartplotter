@@ -94,10 +94,12 @@ void main() {
     vec2 offset = pixelOffset * (scale * transform.glyphScale);
     if (transform.oriented != 0u) {
         projected = cameraSpace(projected);
-        // Solid strokes and world-sized marks follow the chart. Screen-sized
-        // atlas text, soundings and aid symbols stay upright at their anchors.
-        if ((transform.flags & 1u) == 0u && (uv.x < 0.0 || offsetScale > 0.0)) {
-            if (uv.x < 0.0 && offsetScale < 0.0) {
+        // A bounded line decoration follows its path even when adjacent
+        // point symbols and captions stay upright. See ChartOffsets.
+        bool pen = uv.x < 0.0 && offsetScale < 0.0;
+        bool line = (transform.flags & 4u) != 0u;
+        if (pen || line || ((transform.flags & 1u) == 0u && (uv.x < 0.0 || offsetScale > 0.0))) {
+            if (pen) {
                 // Transform the pen normal by the inverse transpose. A tilted
                 // map foreshortens the path, but the screen pen stays legible.
                 vec2 normal = cameraSpace(offset);

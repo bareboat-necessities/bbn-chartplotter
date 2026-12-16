@@ -29,11 +29,11 @@ public:
                       std::stop_token stop);
     std::int64_t appendChartOneLabel(const ChartOneLabel& label);
     void placeChartOneLabels(float compilationScale, std::stop_token stop);
-    void appendTriangles(std::uint64_t source, std::span<const ChartVertex> vertices,
-                        const VisibilityMetadata& visibility, const VisibilityController& controller);
+    void appendLightQuads(std::uint64_t source, std::span<const ChartVertex> vertices,
+                          const VisibilityMetadata& visibility, const VisibilityController& controller);
     void appendSymbol(const SymbolInstance& symbol, std::optional<ReliefKind> relief, std::int64_t chartOneLabel = 0);
-    void replayTriangles(
-        const std::function<void(std::span<const ChartVertex, 3>, const VisibilityMetadata&,
+    void replayLightQuads(
+        const std::function<void(std::span<const ChartVertex, 6>, const VisibilityMetadata&,
                                  const VisibilityController&)>& consume, std::stop_token stop);
     void replaySymbols(const std::function<void(const SymbolInstance&, std::optional<ReliefKind>)>& consume,
                        std::stop_token stop);

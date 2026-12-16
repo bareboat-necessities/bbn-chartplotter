@@ -2672,6 +2672,18 @@ void testTiltedChartPens(SDL_Window* window) {
                                  labelColor, -1, 0, -160});
     }
     chart.tiles.push_back(std::move(line));
+    Tile motif;
+    motif.layer = ChartLayer::contours;
+    motif.order = 2;
+    motif.bounds = {-1, -1, 1, 1};
+    // A line ornament offset along the path must follow the pen in both
+    // shader variants. A normal screen-space glyph would stay upright.
+    for (const auto point : std::array<Point, 6>{{{24, 6}, {48, 6}, {24, -6}, {24, -6}, {48, 6}, {48, -6}}}) {
+        motif.vertices.push_back({0, 0, static_cast<float>(point.x), static_cast<float>(point.y),
+                                  otherSymbolColor, 0.5F, 0.5F, -160});
+    }
+    motif.vertices.tryGlyphs();
+    chart.tiles.push_back(std::move(motif));
     renderer.addChart(chart);
     const std::array<const Chart*, 1> active{&chart};
     renderer.setActiveCharts(active);
@@ -2685,6 +2697,8 @@ void testTiltedChartPens(SDL_Window* window) {
                              height / 2 + (rotation ? 0 : delta)) == labelColor;
             }
             expect(ink == 2, "A rotated chart boundary expanded or vanished under tilt");
+            expect(pixel(image, width / 2 + (rotation ? 3 : 36), height / 2 + (rotation ? 8 : 0)) == otherSymbolColor,
+                   "A bounded line motif did not follow its path during overzoom and tilt");
         }
     }
 }

@@ -1663,7 +1663,7 @@ public:
                   bool runtime)
         : origin_{point.x, point.y}, atlas_(atlas), triangles_(scene.triangles),
           metadata_(scene.pointRuns), firstRun_(metadata_.size()), runtime_(runtime),
-          scale_(enabled ? number<double>(get(point, "PORTRAYAL_METRES_PER_MM")).value_or(14.0) : 0.0),
+          scale_(enabled ? number<double>(get(point, "PORTRAYAL_METRES_PER_MM")).value_or(default_metres_per_mm) : 0.0),
           source_record_(point.source_record) {}
 
     bool instruction(std::string_view operation, std::string_view argument, float max_scale,
@@ -1948,7 +1948,7 @@ struct SymbolOutput {
                           layer, first, instances.size(), order, rank, movable, light, paperCaption});
     }
 
-    void emit_motif(const EncPoint& point) {
+    void emit_motif(const EncPoint& point, bool interactive) {
         const auto& motif = *point.motif;
         const int priority = motif.clip ? 1 : 13;
         if (!emit(motif.glyph, point.x, point.y,
@@ -1958,6 +1958,13 @@ struct SymbolOutput {
         auto& layer = layers[static_cast<std::size_t>(priority)];
         auto& instance = layer.back();
         instance.world_units_per_pixel = motif.metres_per_mm / portrayal_pixels_per_mm;
+        // Only line decorations have no polygon clip. They follow their
+        // line through rotation and tilt, but stop growing at atlas size.
+        // Area patterns must keep their geographic size and exact clipping.
+        if (interactive && !motif.clip) {
+            instance.layer = ChartLayer::contours;
+            instance.world_units_per_pixel = -instance.world_units_per_pixel;
+        }
         instance.clip_triangle = motif.clip_triangle;
         if (!motif.clip || motif.clip_triangle != SymbolClipTriangle{}) {
             return;
@@ -2916,7 +2923,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         output.visibility = {};
         rules.set_safety_contour(point.safety_contour >= 0 ? point.safety_contour : settings.safety_contour);
         if (point.motif) {
-            output.emit_motif(point);
+            output.emit_motif(point, visibility_layout);
             continue;
         }
         if (visibility_layout) {
