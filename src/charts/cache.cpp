@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "serde/binary.hpp"
 #include "charts/cache.hpp"
 #include "core/navigation.hpp"
 #include "noaa/noaa_cell.hpp"
@@ -315,8 +316,7 @@ class Payload {
 public:
     void put(const void* data, std::size_t size) {
         const auto* bytes = static_cast<const std::uint8_t*>(data);
-        bytes_.insert(bytes_.end(), bytes, bytes + size);
-        if (bytes_.size() > maxCacheBytes) throw std::runtime_error("ENC render cache exceeds 512 MiB per cell");
+        bytes_.raw({bytes, size});
     }
 
     template<typename T>
@@ -331,10 +331,10 @@ public:
         if (!values.empty()) put(values.data(), values.size() * sizeof(T));
     }
 
-    [[nodiscard]] std::span<const std::uint8_t> bytes() const { return bytes_; }
+    [[nodiscard]] std::span<const std::uint8_t> bytes() const { return bytes_.data(); }
 
 private:
-    std::vector<std::uint8_t> bytes_;
+    serde::Writer bytes_{maxCacheBytes};
 };
 
 using Decoder = std::unique_ptr<ZSTD_DStream, decltype(&ZSTD_freeDStream)>;
@@ -948,21 +948,23 @@ struct ChartCacheWriter::Impl {
     }
 
     static void write(std::ostream& output, std::span<const std::uint8_t> bytes) {
-        output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        serde::write(output, bytes);
     }
 
     void appendDirectory(std::size_t size, Xxh64& checksum) {
         std::ifstream input(directoryFile.path(), std::ios::binary);
         input.exceptions(std::ios::failbit | std::ios::badbit);
+        serde::StreamReader reader(input, size);
         std::array<std::uint8_t, 64 * 1024> buffer;
         while (size) {
             checkCacheCancellation(stop);
             const auto count = std::min(buffer.size(), size);
-            input.read(reinterpret_cast<char*>(buffer.data()), count);
+            reader.read(std::span(buffer).first(count));
             write(output, std::span(buffer).first(count));
             checksum.add(buffer.data(), count);
             size -= count;
         }
+        reader.finish();
     }
 
     void append(const Tile& geometry) {
