@@ -49,8 +49,10 @@ void Renderer::Impl::releaseCompletedTextures() {
             texture->staging.reset();
         }
     }
-    for (const auto& [image, texture] : overlayTextures_) {
-        if (texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) texture->staging.reset();
+    for (const auto* layer : {&overlays_, &ui_}) {
+        for (const auto& [image, texture] : layer->textures) {
+            if (texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) texture->staging.reset();
+        }
     }
     for (const auto& [chart, texture] : chartRasterTextures_) {
         if (texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) texture->staging.reset();
@@ -165,9 +167,11 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
             if (!activeRaster_) draws += recordNative(commands, view, basis, width, height, chartTiles.subspan(nativeFills));
         }
     }
-    const auto overlayDraws = recordOverlays(frame, width, height);
-    geometryActivity_.overlayDrawCalls += overlayDraws;
-    draws += overlayDraws;
+    const auto overlayDraws = recordOverlays(commands, overlays_, frame.overlays, width, height);
+    // The screen layer always finishes the frame, independent of chart z-order.
+    const auto uiDraws = recordOverlays(commands, ui_, frame.ui, width, height);
+    geometryActivity_.overlayDrawCalls += overlayDraws + uiDraws;
+    draws += overlayDraws + uiDraws;
     vkCmdEndRenderPass(commands);
     return draws;
 }
@@ -454,11 +458,13 @@ bool Renderer::Impl::draw(View view) {
     ++serial_;
     const auto acquiredAt = Clock::now();
     const Point drawable{static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)};
+    projectUi({static_cast<double>(width), static_cast<double>(height)}, drawable);
     projectOverlays(view, width, height, drawable);
     selectTiles(view, width, height);
     auto chartRasters = selectChartRasters(view, width, height);
     prepareGeometry(frame, chartRasters.inactive);
-    prepareOverlays(frame);
+    prepareOverlays(overlays_, frame.overlays);
+    prepareOverlays(ui_, frame.ui);
     prepareChartRasters(chartRasters);
     prepareBasemap(frame, view, width, height);
     const bool terrainWasEmpty = visibleTerrain_.empty();
@@ -483,7 +489,7 @@ bool Renderer::Impl::draw(View view) {
         // critical overlays before terrain. Now place terrain-anchored overlays
         // against the surface that this frame will actually draw.
         projectOverlays(view, width, height, drawable);
-        prepareOverlays(frame);
+        prepareOverlays(overlays_, frame.overlays);
         reservationsChanged = !selectedView_;
     }
     visibilityReport_.terrainTransitionPending = terrainTransitionPending_ || reservationsChanged || fillFallbackChanged;
@@ -502,8 +508,14 @@ bool Renderer::Impl::draw(View view) {
             terrain_trace::instant("terrain_degenerate_triangles_skipped", {}, degenerateTrianglesSkipped);
         }
     }
-    visibilityReport_.resourceLimitedOverlays = limitedOverlays_.size();
-    visibilityReport_.rejectedOverlayUpdates = overlays_.rejectedUpdates();
+    visibilityReport_.resourceLimitedOverlays = overlays_.limited.size();
+    visibilityReport_.rejectedOverlayUpdates = overlays_.scene.rejectedUpdates();
+    geometryActivity_.overlayRebuiltMeshes = overlays_.scene.rebuiltMeshes() + ui_.scene.rebuiltMeshes();
+    geometryActivity_.overlayRebuiltVertices = overlays_.scene.rebuiltVertices() + ui_.scene.rebuiltVertices();
+    visibilityReport_.uiGeneration = ui_.generation;
+    visibilityReport_.uiElements = ui_.scene.draws().size();
+    visibilityReport_.resourceLimitedUi = ui_.limited.size();
+    visibilityReport_.rejectedUiUpdates = ui_.scene.rejectedUpdates();
     terrain_trace::instant("terrain_submitted_triangles", {}, visibilityReport_.submittedTerrainTriangles);
     const auto geometryAt = Clock::now();
     check(vkResetCommandBuffer(frame.commands, 0), "Vulkan command buffer reset");
@@ -539,7 +551,8 @@ bool Renderer::Impl::draw(View view) {
     }
     if (terrainStartup_ == TerrainStartup::blending) terrain_.at(TerrainTileId{}).texture->lastUse = serial_;
     if (!visibleTerrain_.empty()) terrainIndicesLastUse_ = serial_;
-    uploadOverlayImages(frame);
+    uploadOverlayImages(frame.commands, overlays_, frame.overlays);
+    uploadOverlayImages(frame.commands, ui_, frame.ui);
     const auto& image = images_[index];
     const auto firstQuery = static_cast<std::uint32_t>(2 * frameIndex_);
     if (timestamps_) {
@@ -689,8 +702,10 @@ bool Renderer::Impl::draw(View view) {
     presentedTerrainRootOnly_ = !presentedTerrainTiles_.empty() && terrainCoverage_.size() == 1 &&
         terrainCoverage_.front().id.zoom == 0;
     lastTerrainDraw_ = serial_;
-    overlays_.present();
-    presentedView_.limitedOverlays = limitedOverlays_;
+    overlays_.scene.present();
+    ui_.scene.present();
+    presentedView_.limitedOverlays = overlays_.limited;
+    presentedView_.limitedUi = ui_.limited;
     hasPresentedView_ = true;
     basemapViewReady_ = basemapReadyToPresent_;
     if (capture) {

@@ -341,7 +341,7 @@ void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
         ring.points.push_back({320 + 13 * std::cos(angle), 200 + 13 * std::sin(angle)});
     }
     const OverlayPolicy ui{.pickable = false, .zOrder = 200};
-    renderer.applyOverlayBatch({{
+    renderer.applyUiBatch({{
         {801, ring, {color(255, 255, 255), 0, 2}, ui},
         {802, OverlayAnnotation{{40, 85}, "NOAA ENC notes — 15 px", true, 260},
             {color(255, 255, 255), 0, 1, 15}, ui}
@@ -363,15 +363,58 @@ void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
     expect(renderer.pickOverlays({320, 200}, 20).empty(), "UI masks became pickable chart objects");
     snapshot(renderer, view); // Warm the other frame's persistent vertex buffer.
     const auto warm = renderer.geometryActivity();
+    const auto generation = renderer.visibilityReport().uiGeneration;
+    expect(generation && renderer.visibilityReport().uiElements == 2, "UI layer was not reported");
     const auto moved = snapshot(renderer, {{9000, 16000}, 10, 37, 76});
     expect(moved.rgba == image.rgba, "Camera orientation changed the fixed UI mask or its sampling");
     const auto stable = renderer.geometryActivity();
+    expect(renderer.visibilityReport().uiGeneration == generation, "Camera move reprojected the UI layer");
     expect(stable.overlayRebuiltMeshes == warm.overlayRebuiltMeshes &&
            stable.overlayVertexUploadBytes == warm.overlayVertexUploadBytes &&
            stable.overlayImageUploadBytes == warm.overlayImageUploadBytes,
            "A camera move rerasterized or uploaded the fixed UI masks");
-    renderer.applyOverlayBatch({{}, {801, 802}});
+    renderer.applyUiBatch({{}, {801, 802}});
     expect(snapshot(renderer, view).rgba == before.rgba, "Removing UI masks did not restore the chart");
+}
+
+void testUiIsolation(chart::Renderer& renderer, const chart::ResourceManager& resources) {
+    using namespace chart;
+    const View view{{0, 0}, 2};
+    const auto baseline = snapshot(renderer, view);
+    const OverlayScreenPath box{{{300, 180}, {340, 180}, {340, 220}, {300, 220}}, true};
+    constexpr auto id = 815;
+    constexpr auto mapColor = color(34, 120, 80);
+    constexpr auto uiColor = color(32, 70, 135);
+    renderer.applyUiBatch({{{id, box, {uiColor, uiColor}, {.pickable = false}}}, {}});
+    expect(pixel(snapshot(renderer, view), 320, 200) == uiColor, "UI surface was not drawn");
+    const auto generation = renderer.visibilityReport().uiGeneration;
+    // Reuse the UI ID with a higher map z-order. Chart edits cannot replace,
+    // move or cover the control, and a UI element is never a chart pick.
+    renderer.applyOverlayBatch({{{id, box, {mapColor, mapColor}, {.zOrder = 500}}}, {}});
+    expect(pixel(snapshot(renderer, view), 320, 200) == uiColor &&
+           renderer.visibilityReport().uiGeneration == generation &&
+           renderer.pickOverlays({320, 200}).size() == 1, "UI layer shared map order, IDs or hit testing");
+    renderer.applyUiBatch({{}, {id}});
+    expect(pixel(snapshot(renderer, view), 320, 200) == mapColor, "Removing UI also removed the chart overlay");
+
+    // Failure of a UI mask must not suppress a map hit with the same ID.
+    renderer.applyUiBatch({{{id, OverlayAnnotation{{40, 80}, "Object details", true, 300},
+        {color(250, 250, 250), 0, 1, 15}, {.pickable = false}}}, {}});
+    const auto account = resources.snapshot();
+    auto pressure = resources.tryReserve(ResourceKind::preparation,
+        account.budget.temporaryBytes - account.temporaryBytes, Priority::criticalOverlay);
+    expect(pressure.has_value(), "Cannot deny temporary UI raster memory");
+    snapshot(renderer, view);
+    expect(renderer.unavailableUi().size() == 1 && renderer.unavailableUi().front() == id &&
+           renderer.unavailableOverlays().empty() && renderer.pickOverlays({320, 200}).size() == 1,
+           "UI admission failure leaked into map picking");
+    pressure.reset();
+    snapshot(renderer, view);
+    expect(renderer.unavailableUi().empty() && renderer.visibilityReport().uiElements == 1,
+           "UI did not recover when memory became available");
+    renderer.applyOverlayBatch({{}, {id}});
+    renderer.applyUiBatch({{}, {id}});
+    expect(snapshot(renderer, view).rgba == baseline.rgba, "UI or map artwork survived removal");
 }
 
 void testReliefTiltContinuity(chart::Renderer& renderer) {
@@ -3357,6 +3400,7 @@ int main(int argc, char** argv) {
         testMultipartHighlightAtDateline(renderer);
         testCriticalRasterAdmission(renderer, *resources);
         testScreenOverlayAntialiasing(renderer);
+        testUiIsolation(renderer, *resources);
         testOverlayReplacementUnderPressure(renderer, *resources);
         testPresentedOverlayAvailability(renderer, *resources);
         testVectorAdmissionAfterRasterPan(renderer, *resources);

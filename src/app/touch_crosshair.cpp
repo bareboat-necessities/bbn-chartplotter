@@ -302,7 +302,7 @@ CrosshairPointerResult CrosshairPointer::handle(const SDL_Event& event, const Cr
 
 bool TouchCrosshair::presented(Renderer& renderer, SelectionInspector& inspector) {
     if (!enabled_) return false;
-    const auto unavailable = renderer.unavailableOverlays();
+    const auto unavailable = renderer.unavailableUi();
     const bool ready = !overlays_.empty() && std::ranges::none_of(overlays_, [&](OverlayId id) {
         return std::ranges::find(unavailable, id) != unavailable.end();
     });
@@ -344,7 +344,7 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
     overlays_.clear();
     if (!enabled_) {
         batch.remove = std::move(previous);
-        renderer.applyOverlayBatch(std::move(batch));
+        renderer.applyUiBatch(std::move(batch));
         return;
     }
     constexpr auto firstId = std::numeric_limits<OverlayId>::max() - 1000;
@@ -414,9 +414,9 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
     for (const auto id : previous) {
         if (std::ranges::find(overlays_, id) == overlays_.end()) batch.remove.push_back(id);
     }
-    if (!renderer.applyOverlayBatch(std::move(batch)).rejected.empty()) {
+    if (!renderer.applyUiBatch(std::move(batch)).rejected.empty()) {
         // Never leave invisible touch actions active after partial admission.
-        renderer.applyOverlayBatch({{}, std::move(overlays_)});
+        renderer.applyUiBatch({{}, std::move(overlays_)});
         overlays_.clear();
         cancelGesture();
         havePresented_ = false;

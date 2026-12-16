@@ -60,6 +60,11 @@ struct VisibilityReport {
     bool terrainAwaitingHierarchy{}; // Coarse terrain is shown while staged descendants are being decoded.
     std::size_t resourceLimitedOverlays{};
     std::size_t rejectedOverlayUpdates{};
+    // Screen UI is composited last and tracked separately from map overlays.
+    std::uint64_t uiGeneration{};
+    std::size_t uiElements{};
+    std::size_t resourceLimitedUi{};
+    std::size_t rejectedUiUpdates{};
     std::size_t resourceLimitedRasterPages{};
     std::size_t retainedRasterDraws{};
     std::size_t visibleBasemapPages{};
@@ -164,6 +169,9 @@ public:
     // Submit a batch on the render thread. An upsert replaces the object
     // with the same ID. Pending frames keep their own GPU resources.
     OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
+    // Independent screen layer. IDs are local to this layer. Only fixed,
+    // non-pickable screen paths and annotations belong here.
+    OverlayBatchResult applyUiBatch(OverlayBatch batch);
     // Return visible hits from top to bottom, in the last drawn logical view.
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point logicalPixels, double tolerance = 4) const;
     // Uses the last successfully presented view, including layout, scale, exact
@@ -174,8 +182,9 @@ public:
     // Collect on demand on the render thread, including textures awaiting a fence.
     [[nodiscard]] RenderResourceCounts resourceCounts() const;
     // CPU/GPU admission failures in the last successfully presented frame.
-    // UI owners use these IDs to suspend controls whose artwork is unavailable.
     [[nodiscard]] std::span<const OverlayId> unavailableOverlays() const;
+    // UI owners use these IDs to suspend controls whose artwork is unavailable.
+    [[nodiscard]] std::span<const OverlayId> unavailableUi() const;
     // Inspect suppressed annotations within a few logical pixels of the probe.
     void inspectVisibility(Point pixel);
     [[nodiscard]] VisibilityReport visibilityReport() const;
