@@ -96,6 +96,27 @@ struct ReadStatements : sqlite::Pool {
 class Statement : public sqlite::Statement {
 public:
     using sqlite::Statement::Statement;
+    // Geometry is the last parameter. Consume it synchronously while the
+    // replay record is alive, avoiding a second copy of large OSEA surfaces.
+    void runWithGeometry(int index, View geometry) const {
+        if (geometry.empty()) {
+            bindNull(index);
+            run();
+            return;
+        }
+        sqlite::check(sqlite3_db_handle(get()),
+            sqlite3_bind_blob64(get(), index, geometry.data(), geometry.size(), SQLITE_STATIC),
+            "Bind chart geometry");
+        try {
+            run();
+        } catch (...) {
+            // run() normally resets and clears all bindings. A failed step
+            // must drop the borrowed span before the replay unwinds too.
+            sqlite3_reset(get());
+            sqlite3_clear_bindings(get());
+            throw;
+        }
+    }
     void bindSymbol(int index, std::string_view value) const {
         if (const auto id = storage::symbol(value)) bind(index, static_cast<sqlite3_int64>(id));
         else bind(index, value);
@@ -1355,9 +1376,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         // can own a boundary's fields. Keep geometry and bounds independent.
         if (edge && parentId && previous == recordPayload.data()) insertRecord.bind(17, parentId);
         else insertRecord.bind(18, recordPayload.data());
-        if (record.geometry.empty()) insertRecord.bindNull(19);
-        else insertRecord.bind(19, record.geometry);
-        insertRecord.run();
+        insertRecord.runWithGeometry(19, record.geometry);
         const auto id = sqlite3_last_insert_rowid(db);
         parentId = 0;
         if (!edge && record.sourceType.starts_with("osea:") && recordPayload.data().size() <= 64 * 1024) {

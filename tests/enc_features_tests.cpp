@@ -303,6 +303,11 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     dataset.features.back().sourceId = "r2/Lake/boundary";
     dataset.features.back().scaleMinimum = 19'999;
     add("Crane", "Crane", axis);
+    add("Building", "", island);
+    const auto building = dataset.features.size();
+    add("Building", "", axis);
+    dataset.features.back().sourceType = "osea:boundary";
+    dataset.features.back().sourceId = "r2/Building/boundary";
     for (const auto id : {"w1/Bridge", "w2/Bridge"}) {
         add("Bridge", "De Ruijterkade", axis);
         dataset.features.back().sourceId = id;
@@ -318,13 +323,19 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
 
     chart::EncCellLayout layout;
     chart::EncSceneConsumer consumer;
-    std::size_t localRoad{}, majorRoad{}, lakeEdge{};
+    std::size_t localRoad{}, majorRoad{}, lakeEdge{}, footprint{};
     consumer.lines = [&](std::span<const chart::ChartVertex> vertices) {
         localRoad += std::ranges::count(vertices, 11'999.F, &chart::ChartVertex::max_scale);
         lakeEdge += std::ranges::count(vertices, 19'999.F, &chart::ChartVertex::max_scale);
+        require(std::ranges::none_of(vertices, [&](const auto& v) { return v.source_record == building + 1; }),
+                "The inspection-only building boundary was drawn");
     };
     consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
         majorRoad += std::ranges::count(vertices, 29'999.F, &chart::ChartVertex::max_scale);
+        footprint += std::ranges::count(vertices, building, &chart::ChartVertex::source_record);
+        for (const auto& v : vertices) {
+            if (v.max_scale == 29'999.F) require(v.source_record == dataset.features.size(), "Road pick ID shifted");
+        }
     };
     unsigned names{}, cranes{}, fogSignals{}, lockMarks{}, turbines{};
     std::vector<unsigned> crossingScales;
@@ -356,6 +367,7 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     chart::read_enc_streamed("ISLAND.osea", &layout, nullptr, {}, chart::chartRecords(dataset), workspace, consumer);
     require(names == 1, "Only the owning fragment should label the island");
     require(lakeEdge == 2, "Draw the real lake boundary once and leave its axis label-only");
+    require(footprint == 3, "The building footprint lost its fill or pick ID");
     require(turbines == 1, "A turbine footprint and its boundary must produce one point symbol");
     std::ranges::sort(crossingScales);
     require(crossingScales == std::vector<unsigned>{1, 7999}, "Coincident bridge names compete for the same label");

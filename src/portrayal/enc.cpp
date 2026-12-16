@@ -3166,6 +3166,14 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     const bool chart1Metadata = settings.chart_one &&
         (systems ? systems->GetFeatureCount() > 1 : topology && topology->buoyageAreaCount() > 1);
     PortrayalRejections rejected;
+    ChartClassFilter select;
+    if (output && !s57 && !feature_info && !settings.date_range) {
+        // Building boundaries remain in the inspection index. The footprint
+        // supplies the fill, and no separate stroke is drawn for these lines.
+        select = [](std::string_view source, std::string_view type) {
+            return source != "osea:boundary" || type != "Building";
+        };
+    }
     records.replayKind(RecordKind::feature, [&](const ChartFeature& object, std::size_t ordinal) {
         if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
         if (ordinal > std::numeric_limits<std::uint32_t>::max()) {
@@ -3201,7 +3209,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
             if (acronym == "M_QUAL" && !data_quality) ++rejected.category;
             else reader.read(acronym, *feature, object, standard, sourceRecord);
         }
-    });
+    }, select);
     if (s57 && patterns) {
         const auto emit = [&](const OGRLineString& edge, bool dashed) {
             if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");

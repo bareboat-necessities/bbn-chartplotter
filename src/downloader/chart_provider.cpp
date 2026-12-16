@@ -24,6 +24,9 @@
 #include <algorithm>
 #include <stdexcept>
 #include <unordered_set>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 namespace chart {
 namespace {
@@ -102,6 +105,14 @@ std::shared_ptr<ProviderCatalogue> readCatalogue(const ProviderDescriptor& provi
         }
     }
     if (result->empty()) throw std::runtime_error("Empty " + std::string(provider.title) + " catalogue");
+#ifdef __GLIBC__
+    // The Europe catalogue has tens of thousands of slices. Release idle
+    // parser pages once per large import before building the symbol atlas.
+    if (provider.provider == ChartProvider::openseamap && cells.size() >= 4096) {
+        std::vector<ProviderCell>().swap(cells);
+        malloc_trim(0);
+    }
+#endif
     return result;
 }
 
