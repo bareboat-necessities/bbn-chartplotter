@@ -66,15 +66,28 @@ void pageAndPortrayal() {
     expect(!residents.current("cell", view), "Vector margins must fit inside the resident page");
     cell.page = ChartMeshPage{required};
     expect(residents.current("cell", view), "Full page with current portrayal was rejected");
+    cell.page->previewScale = 5000;
+    cell.awaitingRefinement = true;
+    expect(covers(cell, view) && !residents.current("cell", view),
+           "A spatial preview should display while still requesting the full generation");
+    view.meshViewport->metresPerPixel = 1;
+    expect(!covers(cell, view), "Zooming in beyond a spatial query must expose finer detail");
+    view.meshViewport->metresPerPixel = 2;
+    cell.bounds = {30, 30, 40, 40};
+    cell.page->region = visible;
+    expect(!covers(cell, view), "Offscreen light queries must be refreshed after panning beyond the page");
+    cell.bounds = {-20, -20, 20, 20};
+    cell.page = ChartMeshPage{required};
+    cell.awaitingRefinement = false;
     ++cell.portrayalRevision;
     expect(!residents.current("cell", view), "A different vector portrayal was accepted");
     cell.raster = true;
     cell.page = ChartMeshPage{visible};
     cell.rasterRequestScale = 2;
-    cell.awaitingFilter = true;
+    cell.awaitingRefinement = true;
     expect(covers(cell, view) && !residents.current("cell", view),
            "An interrupted first pass must retain usable coverage and request refinement again");
-    cell.awaitingFilter = false;
+    cell.awaitingRefinement = false;
     expect(residents.current("cell", view), "Raster coverage uses the visible extent and ignores vector revisions");
     view.meshViewport->metresPerPixel = 1;
     expect(!residents.current("cell", view), "A different raster scale needs a new page");

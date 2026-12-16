@@ -33,6 +33,7 @@ class ResourceManager;
 // The viewer can present originals while missing enhancements are built.
 // Headless preparation waits for space in the bounded disk writer instead.
 enum class RasterPass { display, preview, prepare, readAhead };
+enum class OseaPass { display, preview, refine };
 
 struct ChartMeshRequest {
     std::optional<ChartPageRequest> viewport;
@@ -41,6 +42,7 @@ struct ChartMeshRequest {
     bool verifyFrames{};
     RasterScaling rasterScaling{RasterScaling::detail};
     RasterPass rasterPass{RasterPass::display};
+    OseaPass oseaPass{OseaPass::display};
 };
 
 struct ChartSources {

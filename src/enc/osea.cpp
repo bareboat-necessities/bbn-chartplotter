@@ -5,6 +5,7 @@
 #include "charts/chart_viewport.hpp"
 
 #include <osea/reader.hpp>
+#include <geos_c.h>
 #include <ogr_geometry.h>
 
 
@@ -26,7 +27,7 @@ void encode(ChartFeature& record, const OGRGeometry& geometry) {
 
 // A ring following an exterior belongs to that shell, even when the
 // next exterior is an island inside one of its holes.
-void encodePaths(ChartFeature& record, const std::vector<Path>& paths) {
+bool encodePaths(ChartFeature& record, const std::vector<Path>& paths, const FeatureBounds* window = nullptr) {
     OGRGeometryCollection parts;
     OGRPolygon* polygon = nullptr;
     for (const auto& path : paths) {
@@ -54,7 +55,28 @@ void encodePaths(ChartFeature& record, const std::vector<Path>& paths) {
         }
     }
     if (parts.IsEmpty()) throw std::runtime_error("Empty OpenSeaMap geometry");
-    encode(record, parts.getNumGeometries() == 1 ? *parts.getGeometryRef(0) : parts);
+    const auto& geometry = parts.getNumGeometries() == 1 ? *parts.getGeometryRef(0) : parts;
+    if (!window) {
+        encode(record, geometry);
+        return true;
+    }
+    // A single land or water surface can span the whole tile, with hundreds
+    // of thousands of vertices. Clip the fill and the supplied real edges
+    // independently so the page boundary never becomes a coastline.
+    const std::unique_ptr<GEOSContextHandle_HS, decltype(&GEOS_finish_r)> context(GEOS_init_r(), GEOS_finish_r);
+    const auto ctx = context.get();
+    if (!ctx) throw std::runtime_error("Cannot initialize OpenSeaMap clipping");
+    const auto release = [ctx](GEOSGeometry* shape) { GEOSGeom_destroy_r(ctx, shape); };
+    using Shape = std::unique_ptr<GEOSGeometry, decltype(release)>;
+    const Shape input(geometry.exportToGEOS(ctx), release);
+    if (!input) throw std::runtime_error("Cannot convert OpenSeaMap surface");
+    const Shape clipped(GEOSClipByRect_r(ctx, input.get(), window->minX, window->minY, window->maxX, window->maxY), release);
+    if (!clipped) throw std::runtime_error("Cannot clip OpenSeaMap surface");
+    if (GEOSisEmpty_r(ctx, clipped.get()) == 1) return false;
+    std::unique_ptr<OGRGeometry> output(OGRGeometryFactory::createFromGEOS(ctx, clipped.get()));
+    if (!output) throw std::runtime_error("Cannot convert clipped OpenSeaMap surface");
+    encode(record, *output);
+    return true;
 }
 
 // Reuse the native S-101 attribute paths and retain nulls, repeated
@@ -79,7 +101,8 @@ void attribute(std::vector<FeatureAttribute>& fields, const std::string& name, c
     else fields.emplace_back(name, std::monostate{});
 }
 
-void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const ChartRecordConsumer& consume) {
+void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const ChartRecordConsumer& consume,
+                 const std::optional<OseaWindow>& window) {
     using Class = osea::vocabulary::Class;
     using Association = osea::vocabulary::Association;
     using Attribute = osea::vocabulary::Attribute;
@@ -129,7 +152,9 @@ void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const Chart
             record.attributes.emplace_back("marksNavigationalSystemOf", std::int64_t{system == "iala-b" ? 2 : 1});
         }
     }
-    encodePaths(record, f.geometry);
+    const bool surface = f.classCode == Class::KLandArea || f.classCode == Class::KUnsurveyedArea;
+    const auto* clip = surface && window ? &window->bounds : nullptr;
+    if (!encodePaths(record, f.geometry, clip)) return;
     if (f.classCode == Class::KLightSectored && f.attributes.contains(spelling(Attribute::KSectorCharacteristics))) {
         unsigned count = 0;
         for (const auto& rhythm : f.attributes.at(spelling(Attribute::KSectorCharacteristics))) {
@@ -164,8 +189,7 @@ void emitFeature(const osea::Feature& f, const osea::Bounds& bounds, const Chart
         record.sourceId += "/boundary";
         record.sourceType = "osea:boundary";
         if (f.classCode == Class::KLandArea && record.scaleMinimum == 0) record.type = "Coastline";
-        encodePaths(record, f.realEdges);
-        consume(record);
+        if (encodePaths(record, f.realEdges, clip)) consume(record);
     }
 }
 
@@ -183,7 +207,7 @@ std::size_t oseaDecoderReservation(std::size_t wholeCellEstimate) {
 }
 
 DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRecordConsumer& consume,
-                                std::stop_token stop) {
+                                std::stop_token stop, std::optional<OseaWindow> window) {
     FeatureVocabulary vocabulary;
     DatasetMetadata metadata;
     metadata.cell = path.stem().string();
@@ -212,7 +236,13 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
     consume(coverage);
 
     // The pack selected the surface. Keep inclusive SCAMIN for zooming within this band.
-    osea::read(tile, {}, [&](osea::Feature&& row) { emitFeature(row, b, consume); }, {}, stop);
+    osea::Query query;
+    if (window) {
+        const auto& b = window->bounds;
+        query.bounds = {b.minX, b.minY, b.maxX, b.maxY};
+        query.scale = window->scale;
+    }
+    osea::read(tile, query, [&](osea::Feature&& row) { emitFeature(row, b, consume, window); }, {}, stop);
     return metadata;
 }
 

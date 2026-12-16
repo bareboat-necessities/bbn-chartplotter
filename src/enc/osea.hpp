@@ -16,9 +16,13 @@ inline constexpr bool oseaPointEquipment(std::string_view type) {
 }
 
 std::size_t oseaDecoderReservation(std::size_t wholeCellEstimate);
+struct OseaWindow {
+    FeatureBounds bounds;
+    unsigned scale{};
+};
 DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRecordConsumer& consume,
-                                std::stop_token stop);
+                                std::stop_token stop, std::optional<OseaWindow> window = {});
 ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
-                                  std::stop_token stop);
+                                  std::stop_token stop, std::optional<OseaWindow> window = {});
 
 } // namespace chart

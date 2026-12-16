@@ -835,9 +835,9 @@ ChartDataset readChartDataset(const std::filesystem::path& path, std::stop_token
 }
 
 ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
-                                  std::stop_token stop) {
+                                  std::stop_token stop, std::optional<OseaWindow> window) {
     auto spool = std::make_shared<NormalizedSpool>(workspace);
-    auto metadata = spool->write([&](const auto& append) { return readOseaRecords(path, append, stop); });
+    auto metadata = spool->write([&](const auto& append) { return readOseaRecords(path, append, stop, window); });
     return spoolSource(std::move(metadata), std::move(spool), stop);
 }
 

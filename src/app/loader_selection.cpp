@@ -21,6 +21,8 @@ bool overlapsWrapped(Bounds area, Bounds other, double period) {
 bool covers(const ResidentChart& chart, const NoaaViewport& view) {
     if (!view.meshViewport) return true;
     const auto& request = *view.meshViewport;
+    if (chart.page && chart.page->previewScale &&
+        displayedScale({request.required.center(), request.metresPerPixel}) < chart.page->previewScale) return false;
     const auto required = chart.raster ? request.rasterRequired.value_or(request.required) : request.required;
     return chartMeshCovers(chart.bounds, chart.page, required) &&
         (!chart.raster || sameRasterScale(chart.rasterRequestScale, request.metresPerPixel, chart.rasterSamplingFloor));
@@ -28,7 +30,7 @@ bool covers(const ResidentChart& chart, const NoaaViewport& view) {
 
 bool ResidencyView::current(const std::string& cell, const NoaaViewport& view) const {
     const auto found = residentCharts.find(cell);
-    return found != residentCharts.end() && !found->second.awaitingFilter &&
+    return found != residentCharts.end() && !found->second.awaitingRefinement &&
         (found->second.raster || found->second.portrayalRevision == revision) &&
         covers(found->second, view);
 }

@@ -21,7 +21,7 @@ struct ResidentChart {
     bool raster{};
     double rasterRequestScale{};
     double rasterSamplingFloor{};
-    bool awaitingFilter{};
+    bool awaitingRefinement{};
 };
 
 using ResidentCharts = std::unordered_map<std::string, ResidentChart>;
