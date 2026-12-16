@@ -11,6 +11,9 @@
 
 namespace chart {
 
+class ResourceManager;
+class ChartDepth;
+
 // A view of the already triangulated background areas in chart paint order.
 // Layer visibility controls portrayal, not the geographic evidence used here.
 // Keep the owners alive for worker reads, including during chart replacement.
@@ -19,22 +22,25 @@ public:
     using Owner = std::shared_ptr<const Chart>;
     using Surface = SymbolAtlas::Surface;
     static constexpr int firstZoom = 9;
+    static constexpr int depthZoom = 17;
 
     ChartSurface() = default;
-    explicit ChartSurface(std::span<const Owner> charts) {
-        for (const auto& chart : charts) {
-            if (!chart || !chart->atlas || chart->rasterPage) continue;
-            const auto bounds = chart->meshPage ? chart->meshPage->region : chart->bounds;
-            if (bounds.valid()) cells_.push_back({chart, bounds});
+    explicit ChartSurface(std::span<const Owner> charts, const std::shared_ptr<ResourceManager>& resources = {},
+                          const ChartSurface* previous = nullptr);
+
+    [[nodiscard]] int detailZoom(TerrainTileId id) const {
+        const auto area = footprint(id);
+        int zoom = 0;
+        for (const auto& cell : cells_) {
+            if (!cell.bounds.intersects(localArea(area, cell.bounds))) continue;
+            // Projected spacing of 38 m for water masks and 9.6 m for harbour depths.
+            if (cell.depth) return depthZoom;
+            zoom = 15;
         }
+        return zoom;
     }
 
-    [[nodiscard]] bool intersects(TerrainTileId id) const {
-        const auto area = footprint(id);
-        return std::ranges::any_of(cells_, [&](const Cell& cell) {
-            return cell.bounds.intersects(localArea(area, cell.bounds));
-        });
-    }
+    [[nodiscard]] bool intersects(TerrainTileId id) const { return detailZoom(id) != 0; }
 
     // Invalidate only tiles whose ordered contributors may have changed.
     [[nodiscard]] bool differs(const ChartSurface& other, TerrainTileId id) const {
@@ -59,7 +65,8 @@ public:
     [[nodiscard]] std::shared_ptr<const HeightTile> apply(std::shared_ptr<const HeightTile> tile,
                                                           std::stop_token stop = {}) const {
         if (!tile || tile->id.zoom < firstZoom || cells_.empty()) return tile;
-        if (std::ranges::none_of(tile->elevations, [](auto z) { return z > 0; })) return tile;
+        const bool depths = tile->id.zoom >= 12 && detailZoom(tile->id) == depthZoom;
+        if (!depths && std::ranges::none_of(tile->elevations, [](auto z) { return z > 0; })) return tile;
         const auto area = footprint(tile->id);
         const auto step = (area.east - area.west) / (HeightTile::side - 1);
         Mask mask{};
@@ -92,7 +99,7 @@ public:
         }
         // Inland water can be well above sea level. A land or drying polygon
         // cancels coarser water evidence. Leave observed depths, drying
-        // samples, elevation, provenance and the persistent DEM unchanged.
+        // samples and the persistent DEM unchanged by this classification.
         std::shared_ptr<HeightTile> result;
         for (std::size_t i = 0; i < mask.size(); ++i) {
             if (mask[i] != Surface::water || tile->elevations[i] <= 0 ||
@@ -101,14 +108,21 @@ public:
             if (!result) result = std::make_shared<HeightTile>(*tile);
             result->classification[i] = TerrainSurface::water;
         }
+        if (depths) {
+            applyDepths(*tile, area, mask, result, stop);
+            if (stop.stop_requested()) return {};
+        }
         if (result) return result;
         return tile;
     }
 
 private:
-    struct Cell { Owner owner; Bounds bounds; };
+    struct Cell { Owner owner; Bounds bounds; std::shared_ptr<ChartDepth> depth; };
     std::vector<Cell> cells_;
     using Mask = std::array<Surface, HeightTile::side * HeightTile::side>;
+
+    void applyDepths(const HeightTile& tile, Bounds area, const Mask& mask,
+                     std::shared_ptr<HeightTile>& result, std::stop_token stop) const;
 
     static Bounds footprint(TerrainTileId id) {
         const auto nw = terrainTileSample(id, -HeightTile::halo, -HeightTile::halo);

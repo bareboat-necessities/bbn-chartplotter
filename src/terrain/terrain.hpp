@@ -4,6 +4,9 @@
 
 #pragma once
 
+#include "terrain/height_tile.hpp"
+
+#include <functional>
 #include <filesystem>
 #include <cstdint>
 #include <optional>
@@ -29,6 +32,19 @@ struct ChartedWaterSample {
     double x, y, depth;
     bool sounding{};
 };
+
+struct WaterPolygon {
+    enum class Kind { coverage, exclusion, barrier, depth };
+    Kind kind;
+    chart::Bounds bounds;
+    ChartedWaterArea area;
+};
+
+// Visit covered CDLOD knots (including the halo). Null depth means that
+// the chart covers this point but does not support a depth estimate there.
+void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterPolygon> polygons,
+    std::span<const ChartedWaterSample> observations,
+    const std::function<void(std::size_t, std::optional<double>)>& visit, std::stop_token stop);
 
 inline std::filesystem::path chartedWaterFootprint(std::filesystem::path raster) {
     raster += ".wkb";

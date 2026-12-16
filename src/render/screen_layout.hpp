@@ -18,14 +18,22 @@ inline Point annotationPixel(const Vertex& vertex, Point origin, const View& vie
     const double scale = vertex.offsetScale == 0 ? 1 :
         vertex.offsetScale < 0 ? std::min(1.0, worldScale) : worldScale;
     const double glyphOffsetScale = scale * glyphScale;
-    const Point offset{vertex.offsetX * glyphOffsetScale, vertex.offsetY * glyphOffsetScale};
+    Point offset{vertex.offsetX * glyphOffsetScale, vertex.offsetY * glyphOffsetScale};
     const auto dot = [](Point a, Point b) { return a.x * b.x + a.y * b.y; };
     // Match chart.vert in logical pixels, with positive Y up.
     const bool rotateOffset = !uprightOffsets && (vertex.u < 0 || vertex.offsetScale > 0);
-    return {dot(world, basis.horizontal) / view.metersPerPixel +
-                (rotateOffset ? dot(offset, basis.horizontal) : offset.x),
-            dot(world, basis.vertical) / view.metersPerPixel +
-                (rotateOffset ? dot(offset, basis.vertical) : offset.y)};
+    if (rotateOffset) {
+        const auto projected = Point{dot(offset, basis.horizontal), dot(offset, basis.vertical)};
+        if (vertex.u < 0 && vertex.offsetScale < 0) {
+            const Point normal{projected.x, projected.y / dot(basis.vertical, basis.vertical)};
+            const auto factor = std::hypot(offset.x, offset.y) / std::max(std::hypot(normal.x, normal.y), 1e-12);
+            offset = {normal.x * factor, normal.y * factor};
+        } else {
+            offset = projected;
+        }
+    }
+    return {dot(world, basis.horizontal) / view.metersPerPixel + offset.x,
+            dot(world, basis.vertical) / view.metersPerPixel + offset.y};
 }
 
 // All bounds and offsets are in logical pixels relative to the view center.

@@ -176,4 +176,6 @@ struct HeightTile {
     return {northwest.x, southeast.y, southeast.x, northwest.y};
 }
 
+[[nodiscard]] float terrainGeometricError(const HeightTile& tile);
+
 } // namespace chart

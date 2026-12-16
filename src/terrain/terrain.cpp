@@ -343,8 +343,9 @@ public:
     }
 
     std::optional<double> depthAt(const Grid& grid, const Masks& masks, const DepthArea& area,
-                                  int column, int row) const {
-        const double radius = std::clamp(22.0 * grid.step, 200.0, 600.0);
+                                  int column, int row, bool requireObservation = false) const {
+        const double radius = requireObservation ? std::min(22.0 * grid.step, 600.0)
+                                                : std::clamp(22.0 * grid.step, 200.0, 600.0);
         // Within this square, every cell along the segment to a sounding is water.
         // Leave one full cell between the shortcut and the first possibly dry node.
         const double clearance = (masks.waterClearance[grid.index(column, row)] - 1) * grid.step;
@@ -352,6 +353,7 @@ public:
                                               radius, clearance * clearance)) {
             return area.depth.clamp(estimate->value);
         }
+        if (requireObservation) return std::nullopt;
         if (area.depth.shallow && area.depth.deep) {
             return (*area.depth.shallow + *area.depth.deep) * 0.5;
         }
@@ -540,7 +542,74 @@ private:
     mutable std::map<std::pair<std::optional<double>, std::optional<double>>, std::vector<const Sample*>> accepted_;
 };
 
+Geometry decode(std::span<const std::uint8_t> wkb) {
+    OGRGeometry* geometry{};
+    if (OGRGeometryFactory::createFromWkb(wkb.data(), nullptr, &geometry, wkb.size(), wkbVariantIso) != OGRERR_NONE) {
+        throw std::runtime_error("Cannot read normalized charted-water geometry");
+    }
+    return Geometry(geometry);
+}
+
+void orderAreas(Bathymetry& bathymetry) {
+    std::stable_sort(bathymetry.depthAreas.begin(), bathymetry.depthAreas.end(),
+        [](const DepthArea& a, const DepthArea& b) { return a.dredged == b.dredged ? a.area > b.area : !a.dredged; });
+}
+
 } // namespace
+
+void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterPolygon> polygons,
+    std::span<const ChartedWaterSample> observations,
+    const std::function<void(std::size_t, std::optional<double>)>& visit, std::stop_token stop) {
+    // Include the entire observation search and visibility path on both
+    // sides of an edge, even when a neighbour is not resident.
+    constexpr int side = chart::HeightTile::side;
+    const int pad = 1 + static_cast<int>(std::ceil(std::min(22.0, 600.0 / step)));
+    const auto margin = pad * step;
+    const chart::Bounds window{knots.west - margin, knots.south - margin, knots.east + margin, knots.north + margin};
+    const Grid grid{window.west, -window.north, step, side + 2 * pad, side + 2 * pad};
+    Bathymetry data;
+    for (const auto& polygon : polygons) {
+        if (!window.intersects(polygon.bounds)) continue;
+        checkStop(stop);
+        const auto& area = polygon.area;
+        auto shape = decode(area.geometry);
+        const auto& b = polygon.bounds;
+        switch (polygon.kind) {
+        case WaterPolygon::Kind::coverage: data.coverage.push_back(std::move(shape)); break;
+        case WaterPolygon::Kind::exclusion: data.exclusions.push_back(std::move(shape)); break;
+        case WaterPolygon::Kind::barrier: data.land.push_back(std::move(shape)); break;
+        case WaterPolygon::Kind::depth:
+            data.depthAreas.push_back({std::move(shape), {area.shallow, area.deep},
+                (b.east - b.west) * (b.north - b.south), area.dredged});
+            break;
+        }
+    }
+    if (data.coverage.empty()) return;
+    chart::registerGdalDrivers();
+    orderAreas(data);
+    const auto masks = rasterize(data, grid, stop);
+    std::vector<Sample> points;
+    const auto first = std::ranges::lower_bound(observations, window.west, {}, &ChartedWaterSample::x);
+    for (auto it = first; it != observations.end() && it->x <= window.east; ++it) {
+        if (it->y >= window.south && it->y <= window.north) {
+            appendSample(points, {it->x, -it->y, it->depth, it->sounding});
+        }
+    }
+    const SampleTree samples(std::move(points));
+    for (int y = 0; y < side; ++y) {
+        checkStop(stop);
+        for (int x = 0; x < side; ++x) {
+            const auto i = grid.index(x + pad, y + pad);
+            if (!masks.cover[i]) continue;
+            std::optional<double> depth;
+            if (masks.isWater(i)) {
+                const auto& area = data.depthAreas[static_cast<std::size_t>(masks.water[i] - 1)];
+                depth = samples.depthAt(grid, masks, area, x + pad, y + pad, true);
+            }
+            visit(y * side + x, depth);
+        }
+    }
+}
 
 bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetres,
     std::span<const std::uint8_t> coverage, std::span<const std::uint8_t> land,
@@ -548,13 +617,6 @@ bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetre
     std::span<const ChartedWaterSample> observations, std::stop_token stop) {
     if (coverage.empty() || areas.empty()) return false;
     chart::registerGdalDrivers();
-    const auto decode = [](std::span<const std::uint8_t> wkb) {
-        OGRGeometry* geometry{};
-        if (OGRGeometryFactory::createFromWkb(wkb.data(), nullptr, &geometry, wkb.size(), wkbVariantIso) != OGRERR_NONE) {
-            throw std::runtime_error("Cannot read normalized charted-water geometry");
-        }
-        return Geometry(geometry);
-    };
     Bathymetry bathymetry;
     bathymetry.coverage.push_back(decode(coverage));
     if (!land.empty()) bathymetry.land.push_back(decode(land));
@@ -571,8 +633,7 @@ bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetre
             (extent.MaxX - extent.MinX) * (extent.MaxY - extent.MinY), area.dredged});
     }
     if (!footprint.IsInit()) return false;
-    std::stable_sort(bathymetry.depthAreas.begin(), bathymetry.depthAreas.end(),
-        [](const DepthArea& a, const DepthArea& b) { return a.dredged == b.dredged ? a.area > b.area : !a.dredged; });
+    orderAreas(bathymetry);
 
     // Align the lattice to a global origin. The same partition at the same
     // resolution should not move its raster sample positions when bounds change.

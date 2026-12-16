@@ -1600,8 +1600,10 @@ public:
                 triangles_[i].replay(consumer_->triangles, stop);
                 deferredTriangles_[i].replay(consumer_->triangles, stop);
             }
-            strokes_.replay(consumer_->triangles, stop);
-            deferredStrokes_.replay(consumer_->triangles, stop);
+            static_assert(AreaGeometryCache::chunkVertices % 6 == 0);
+            const auto& strokeSink = consumer_->strokes ? consumer_->strokes : consumer_->triangles;
+            strokes_.replay(strokeSink, stop);
+            deferredStrokes_.replay(strokeSink, stop);
             if (consumer_->beginLines) {
                 checkPortrayalStop(stop);
                 consumer_->beginLines();

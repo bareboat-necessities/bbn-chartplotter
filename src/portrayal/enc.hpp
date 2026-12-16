@@ -51,6 +51,9 @@ EncScene read_enc(const std::filesystem::path& base_cell, EncCellLayout* layout,
 struct EncSceneConsumer {
     std::function<void(EncOrigin, double metres_per_mm, unsigned usage_band)> begin;
     std::function<void(std::span<const ChartVertex>)> triangles;
+    // Six corners per catalogue pen segment (A+, A-, B+, A-, B+, B-).
+    // Other consumers can keep the original map-sized triangles.
+    std::function<void(std::span<const ChartVertex>)> strokes{};
     std::function<void()> beginLines;
     std::function<void(std::span<const ChartVertex>)> lines;
     std::function<void(EncPoint)> point;

@@ -97,7 +97,7 @@ set(PORTRAYAL_SOURCES
 set(TERRAIN_GRID_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/gebco-2026-coarse.nc")
 set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chartplotter")
 set(TERRAIN_SOURCES
-    src/terrain/elevation_raster.cpp src/terrain/terrain.cpp
+    src/terrain/chart_depth.cpp src/terrain/elevation_raster.cpp src/terrain/terrain.cpp
     src/terrain/terrain_canvas.cpp src/terrain/terrain_engine.cpp src/terrain/terrain_source.cpp
     src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp
     src/terrain/regional_terrain_store.cpp src/terrain/terrain_trace.cpp)

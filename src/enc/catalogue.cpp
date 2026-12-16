@@ -25,6 +25,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -175,6 +176,32 @@ public:
         }
         geometryColor_ = uniform ? std::optional{color} : std::nullopt;
         triangle(vertices, paintOrder_, layer, maxScale, reliefArea, sourceRecord, visibility, controller);
+    }
+
+    // A catalogue pen is specified at compilation scale. Keep its centreline
+    // in map space and bound its half-width in logical pixels when overzoomed.
+    // This uses the same negative scale convention as size-limited symbols.
+    void stroke(std::span<const ChartVertex, 6> quad) {
+        const auto& a = quad[0];
+        const auto& b = quad[1];
+        const auto& c = quad[2];
+        const auto& d = quad[5];
+        const auto nx = (a.x - b.x) * 0.5F;
+        const auto ny = (a.y - b.y) * 0.5F;
+        const auto radius = std::hypot(nx, ny);
+        if (!(radius > 0)) return;
+        constexpr float maxRadius = 0.75F;
+        const auto projected = -static_cast<float>(radius * stretch_) / maxRadius;
+        const auto corner = [&](const ChartVertex& p, const ChartVertex& q, float side) {
+            return Vertex{std::midpoint(p.x, q.x), std::midpoint(p.y, q.y),
+                          side * nx, side * ny, a.color, -1, 0, projected};
+        };
+        const auto first = corner(a, b, maxRadius / radius);
+        const auto second = corner(a, b, -maxRadius / radius);
+        const auto third = corner(c, d, maxRadius / radius);
+        const auto fourth = corner(c, d, -maxRadius / radius);
+        geometry({first, second, third}, ChartLayer::contours, a.max_scale, false, a.source_record);
+        geometry({second, third, fourth}, ChartLayer::contours, a.max_scale, false, a.source_record);
     }
 
     void line(const ChartVertex& a, const ChartVertex& b) {
@@ -583,6 +610,12 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
             tiles.emplace(result, origin, stop, stagingDirectory, sink);
         },
         .triangles = [&](auto vertices) { impl_->geometry(*tiles, vertices); },
+        .strokes = [&](std::span<const ChartVertex> vertices) {
+            while (!vertices.empty()) {
+                tiles->stroke(vertices.first<6>());
+                vertices = vertices.subspan(6);
+            }
+        },
         .beginLines = [&] {
             marks.forEachBatch(compilationScale, [&](EncScene& batch) {
                 checkStop(stop);
