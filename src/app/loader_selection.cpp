@@ -19,6 +19,50 @@ bool overlapsWrapped(Bounds area, Bounds other, double period) {
     return area.intersects({other.west + shift, other.south, other.east + shift, other.north});
 }
 
+bool navigationVector(std::string_view id) {
+    // NOAA IDs are unqualified. A local file with the same name has a prefix.
+    return id.find(':') == id.npos || isCommunityChart(id);
+}
+
+bool canQueueChart(std::span<const Chart> pending, const Chart& chart) {
+    // Neighbours selected for the range of their lights often return no
+    // geometry. Deliver their coverage too, without blocking the centre page.
+    const auto empty = [](const Chart& item) {
+        return item.tiles.empty() && !item.rasterPage && isCommunityChart(item.id());
+    };
+    const auto light = static_cast<std::size_t>(std::ranges::count_if(pending, empty));
+    return empty(chart) ? light < 8 : pending.size() - light < 2;
+}
+
+bool usesOseaPreview(const ChartSources& sources, const std::string& id) {
+    if (!sources.providerCatalogue) return false;
+    const auto cell = sources.providerCatalogue->find(id);
+    return cell != sources.providerCatalogue->end() && cell->second.usage >= 4;
+}
+
+std::vector<NoaaViewport> vectorZoomViews(const NoaaViewport& view, int direction) {
+    std::vector<NoaaViewport> result;
+    if (!view.view || !view.logicalSize || view.view->tilt != 0) return result;
+    // Look across at most one band boundary in either direction. Use the
+    // same hysteresis and quilt as the next real camera request.
+    const auto predict = [&](int sign) {
+        for (int steps : {1, 2}) {
+            auto camera = *view.view;
+            camera.metersPerPixel *= std::exp2(-0.5 * sign * steps);
+            const auto band = chartBandForViewScale(displayedScale(camera), view.maxUsageBand);
+            if (band == view.maxUsageBand) continue;
+            auto next = noaaViewport(camera, *view.logicalSize);
+            next.maxUsageBand = band;
+            next.quilt = view.quilt;
+            result.push_back(std::move(next));
+            break;
+        }
+    };
+    predict(direction < 0 ? -1 : 1);
+    predict(direction < 0 ? 1 : -1);
+    return result;
+}
+
 bool needsOseaRefinement(const Chart& chart) {
     if (!chart.meshPage || !chart.meshPage->previewScale) return false;
     // A distant cell can be selected solely for the range of its lights.

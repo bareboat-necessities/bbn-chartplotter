@@ -55,8 +55,6 @@ constexpr auto optionalPreparationSettle = std::chrono::seconds(1);
 constexpr int maxReselections = 2;
 // The rest of the ranked prefetch area is warmed on disk.
 constexpr std::size_t decodedPrefetchCells = 8;
-// Backpressure keeps a busy or suspended window from accumulating decoded results.
-constexpr std::size_t pendingChartLimit = 2;
 constexpr std::size_t mebibyte = 1024 * 1024;
 
 struct CachedMeshSource {
@@ -128,11 +126,14 @@ BackgroundLoader::BackgroundLoader(WorkerPool& preparation, ChartSources sources
           load(preparation, std::move(sources), stop);
       }) {}
 
-void BackgroundLoader::requestViewport(NoaaViewport viewport, std::optional<ChartProviderSelection> providers) {
-    if (!followViewport_) return;
-    const std::lock_guard lock(mutex_);
+bool BackgroundLoader::requestViewport(NoaaViewport viewport, std::optional<ChartProviderSelection> providers) {
+    if (!followViewport_) return false;
+    std::unique_lock lock(mutex_);
     if (viewport_) stabilizeViewportBand(viewport, viewport_->viewport);
-    if (!providers && viewport_ && viewport_->viewport == viewport) return;
+    if (!providers && viewport_ && viewport_->viewport == viewport) return false;
+    const bool tracking = !providers && !starting_ && viewport_ &&
+        overlapsViewport(viewport_->viewport.area, viewport.area) &&
+        std::ranges::any_of(desiredCells_, loader_detail::navigationVector);
     // A provider edit changes coverage even at a stationary camera. Interrupt
     // the old selection and let the worker apply the edit after its watcher joins.
     if (providers) pendingProviders_ = providers;
@@ -146,6 +147,11 @@ void BackgroundLoader::requestViewport(NoaaViewport viewport, std::optional<Char
     viewport_ = {viewport, Clock::now()};
     viewportPending_ = true;
     changed_.notify_all();
+    // Give a local selection a small fraction of one frame to take the
+    // place of the stale plan. Never wait for chart data or a transfer.
+    if (!tracking) return false;
+    const auto before = generation_;
+    return changed_.wait_for(lock, std::chrono::milliseconds(5), [&] { return generation_ != before; });
 }
 
 void BackgroundLoader::requestSafety(SafetyConfiguration configuration, NoaaViewport viewport) {
@@ -204,6 +210,7 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
     const bool readAhead = watchingReadAhead_;
     std::optional<ViewRequest> examined;
     const bool rasterBatch = std::ranges::any_of(pending, [&](const auto& id) { return isRasterCell(sources, id); });
+    const bool tracking = rasterBatch || std::ranges::any_of(pending, loader_detail::navigationVector);
     auto checkAt = Clock::now() + 2 * tileSelectionInterval;
     while (changed_.wait(lock, done, [&] { return viewportPending_ && viewport_ != examined; })) {
         if (pendingProviders_ || viewportStop_.stop_requested()) return;
@@ -214,9 +221,9 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
         // A cold refinement can outlast many camera events. Reconsider it
         // periodically throughout the drag.
         const auto initial = *viewport_;
-        const auto deadline = rasterBatch ? checkAt : initial.requested + selectionSettle;
+        const auto deadline = tracking ? checkAt : initial.requested + selectionSettle;
         if (!readAhead && changed_.wait_until(lock, done, deadline, [&] {
-                return pendingProviders_ || (!rasterBatch && *viewport_ != initial);
+                return pendingProviders_ || (!tracking && *viewport_ != initial);
             })) continue;
         if (done.stop_requested()) return;
         const auto next = *viewport_;
@@ -279,7 +286,8 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
                 // A pan within one dense OSEA cell can leave the spatial
                 // query entirely. Do not wait for its full import to finish.
                 obsoletePage = !chartMeshCovers(required->required, ChartMeshPage{loading->preferred}, required->required) ||
-                    required->metresPerPixel < loading->metresPerPixel * 0.85;
+                    (loader_detail::usesOseaPreview(sources, *nextNeeded) &&
+                     required->metresPerPixel < loading->metresPerPixel * 0.85);
             }
             // Full ENC preparation writes a mesh independent of the requested page. If the
             // same cell still comes first, let it finish and read the latest page from that mesh.
@@ -336,6 +344,7 @@ void BackgroundLoader::publish(Update&& update) {
 
 void BackgroundLoader::stageDesired(const NoaaViewport& viewport, NoaaViewSelection& selection, bool reselect) {
     ++generation_;
+    changed_.notify_all();
     desiredCells_ = selection.visible;
     const auto predictions = std::span{selection.nearby}.first(std::min(decodedPrefetchCells, selection.nearby.size()));
     predictedCells_.assign(predictions.begin(), predictions.end());
@@ -388,7 +397,10 @@ struct BackgroundLoader::LoaderResidency {
 
     // ChartLoader and JobWindow drain the callbacks before the session exits.
     void configure() {
-        if (owner.followViewport_) sources.meshRequest.residentLimit = owner.cacheBytes_;
+        if (owner.followViewport_) {
+            sources.meshRequest.residentLimit = owner.cacheBytes_;
+            sources.meshRequest.vectorReadAhead = sources.prefetchNm != 0;
+        }
         sources.refreshStatus = [this](std::string key, RefreshStatus status) {
             owner.publish([&](LoadUpdate& update) { update.refresh.insert_or_assign(std::move(key), std::move(status)); });
         };
@@ -457,10 +469,11 @@ struct BackgroundLoader::LoaderResidency {
         return true;
     }
 
-    void admit(Chart chart, std::stop_token token, bool awaitingRefinement = false) {
+    void admit(Chart chart, std::stop_token token, bool awaitingRefinement = false, bool predicted = false) {
         std::unique_lock lock(owner.mutex_);
-        if (!owner.changed_.wait(lock, token, [&] { return !owner.updates_ || owner.updates_->charts.size() < pendingChartLimit; }) ||
-            token.stop_requested()) return;
+        if (!owner.changed_.wait(lock, token, [&] {
+                return !owner.updates_ || loader_detail::canQueueChart(owner.updates_->charts, chart);
+            }) || token.stop_requested()) return;
         if (owner.followViewport_ && !chart.rasterPage && chart.portrayalRevision != sources.portrayalRevision) return;
         syncResidency();
         const auto id = chart.id();
@@ -469,7 +482,12 @@ struct BackgroundLoader::LoaderResidency {
             fingerprint, chart.bounds, chart.meshPage, chart.portrayalRevision, chart.sourcePackageVersion,
             bool(chart.rasterPage), chart.rasterPage ? chart.rasterPage->requestedMetresPerPixel : 0.0,
             chart.rasterPage ? chart.rasterPage->minimumProjectedMetresPerPixel : 0.0, awaitingRefinement};
-        if (candidate.page && owner.viewport_ && !loader_detail::covers(candidate, owner.viewport_->viewport)) {
+        // Prediction may use spare capacity only. A page for a different
+        // camera must never replace an existing page or displace a fallback.
+        if (predicted && (owner.viewportPending_ || cache.contains(id) ||
+            residentBytes(chart) > cache.budget() - std::min(cache.budget(), cache.bytes()) ||
+            std::ranges::find(owner.desiredCells_, id) != owner.desiredCells_.end())) return;
+        if (!predicted && candidate.page && owner.viewport_ && !loader_detail::covers(candidate, owner.viewport_->viewport)) {
             // A newer view needs a different page extent or raster level.
             supersededPages.insert(id);
             return;
@@ -697,15 +715,15 @@ struct BackgroundLoader::CachedMeshSweep {
         }
     }
 
-    void prepareCachedMesh(std::stop_token token) {
+    void prepareCachedMesh(std::stop_token token, std::optional<CachedMeshJob> prediction = {}) {
         std::unique_lock guard(owner.mutex_);
         if (owner.viewportPending_ || token.stop_requested()) return;
-        auto job = std::move(cachedMeshJobs.front());
-        cachedMeshJobs.pop_front();
+        auto job = prediction ? std::move(*prediction) : std::move(cachedMeshJobs.front());
+        if (!prediction) cachedMeshJobs.pop_front();
         std::optional<ChartInventoryCell> local;
         if (const auto found = providers.localById.find(job.cell); found != providers.localById.end()) local = *found->second;
         auto cached = sources;
-        cached.providerCatalogue = cachedMeshCatalogue;
+        if (!isCommunityChart(job.cell)) cached.providerCatalogue = cachedMeshCatalogue;
         cached.refreshStatus = {};
         cached.resourceLimited = {};
         auto prepare = [cached = std::move(cached), job = std::move(job), local = std::move(local)]
@@ -784,7 +802,7 @@ struct BackgroundLoader::Session {
     NoaaMotion motion;
     Clock::time_point nextTileSelection{};
     bool trackingRaster{};
-    bool trackingCommunity{};
+    bool trackingVector{};
     std::uint64_t attemptedSafety{};
     Clock::time_point retryInventoryAt{};
 
@@ -1174,7 +1192,7 @@ struct BackgroundLoader::Session {
         }
     }
 
-    void warmNearby(std::stop_token token) {
+    void warmNearby(CachedMeshSweep& sweep, std::stop_token token) {
         if (!canPrefetch()) {
             nearbyToWarm.clear();
             return;
@@ -1215,16 +1233,31 @@ struct BackgroundLoader::Session {
             }
             return;
         }
-        // Keep previously cached packs local-only even if they disappear
-        // between planning and dispatch. Only one pack may use the network.
-        const auto localOnly = [&](const auto& id) {
-            return sources.offline || (isCommunityChart(id) &&
-                sources.providerCatalogue->at(id).archiveId() != predictedPack);
-        };
-        background.offline = localOnly(first);
+        if (isCommunityChart(first)) {
+            auto id = std::move(nearbyToWarm.front().id);
+            nearbyToWarm.pop_front();
+            const auto& cell = sources.providerCatalogue->at(id);
+            if (!sources.offline && cell.archiveId() == predictedPack) {
+                // Keep the cancellable transfer separate from building the
+                // full mesh. Only this one predicted pack may use the network.
+                predictedPack.clear();
+                warmBatch(background, {id}, token, WarmMode::archive);
+            }
+            if (token.stop_requested()) return;
+            const auto source = cachedMeshSource(providerPackagePath(sources.cacheDirectory, cell));
+            if (!source) return;
+            const auto prior = sweep.preparedMeshSources.find(id);
+            if (prior == sweep.preparedMeshSources.end() || prior->second != *source) {
+                // Use the independent, single-job mesh lane. The foreground
+                // can select another view while this generation commits.
+                sweep.prepareCachedMesh(token, CachedMeshSweep::CachedMeshJob{std::move(id), *source});
+            }
+            return;
+        }
         std::vector<std::string> batch;
         while (!nearbyToWarm.empty() && batch.size() < std::max(1U, sources.downloadJobs) &&
-               !isRasterCell(sources, nearbyToWarm.front().id) && localOnly(nearbyToWarm.front().id) == background.offline) {
+               !nearbyToWarm.front().archiveOnly && !isCommunityChart(nearbyToWarm.front().id) &&
+               !isRasterCell(sources, nearbyToWarm.front().id)) {
             batch.push_back(std::move(nearbyToWarm.front().id));
             nearbyToWarm.pop_front();
         }
@@ -1249,6 +1282,15 @@ struct BackgroundLoader::Session {
         if (!nearbyToWarm.empty() && owner.viewport_ &&
             loader_detail::snapshotOnly(sources, nearbyToWarm.front().id)) {
             nearbyAt = std::max(now, owner.viewport_->requested + optionalPreparationSettle);
+        }
+        if (!nearbyToWarm.empty() && owner.viewport_ && isCommunityChart(nearbyToWarm.front().id)) {
+            // Only one optional mesh may run. On single-worker machines it
+            // also shares the foreground lane and must wait for a stable view.
+            if (owner.warmingCachedMesh_) nearbyAt = Clock::time_point::max();
+            else if (sources.offline || sources.providerCatalogue->at(nearbyToWarm.front().id).archiveId() != predictedPack) {
+                const auto settle = preparation.size() == 1 ? optionalPreparationSettle : networkSettle;
+                nearbyAt = std::max(nearbyAt, owner.viewport_->requested + settle);
+            }
         }
         const auto trimAt = sources.resources && residency.trimPending ? residency.nextTrim : Clock::time_point::max();
         const auto idleWorkAt = std::min({inventoryAt, meshAt, nearbyAt, trimAt});
@@ -1288,7 +1330,7 @@ struct BackgroundLoader::Session {
         } else {
             preferCachedMeshes = true;
             try {
-                warmNearby(token);
+                warmNearby(sweep, token);
             } catch (const std::exception& failure) {
                 if (!token.stop_requested()) std::osyncstream(std::cerr) << "ENC prefetch: " << failure.what() << '\n';
             }
@@ -1430,6 +1472,44 @@ struct BackgroundLoader::Session {
         }
     };
 
+    void warmVectorPages(const NoaaViewport& viewport, std::stop_token token) {
+        // Selection is strictly local and uses the same coverage rules as
+        // demand. Do not recurse through the nearby or download queues.
+        std::error_code ignored;
+        const bool noaa = providers.selection.contains(ChartProvider::noaa) &&
+            std::filesystem::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
+        std::size_t remaining = std::min(owner.cacheBytes_ / 4, 96 * mebibyte);
+        std::size_t slots = decodedPrefetchCells;
+        for (const auto& next : loader_detail::vectorZoomViews(viewport, motion.zoom)) {
+            if (token.stop_requested() || !canPrefetch()) return;
+            const auto cells = withRemoteInventory(sources, providers.inventory.cells, next, providers.selection);
+            const auto selection = chartCellsForViewportAndNearby(next, cells, sources.cacheDirectory, noaa,
+                                                                  false, true, token, 0, {}, unavailable());
+            for (const auto& id : selection.visible) {
+                if (!slots || token.stop_requested() || !canPrefetch()) return;
+                if (!loader_detail::navigationVector(id) || residency.cache.contains(id)) continue;
+                if (residency.cache.bytes() >= owner.cacheBytes_) return;
+                auto request = sources.meshRequest;
+                request.viewport = next.meshViewport;
+                request.residentLimit = std::min(remaining, owner.cacheBytes_ - residency.cache.bytes());
+                if (request.residentLimit < sizeof(Chart)) return;
+                --slots;
+                try {
+                    auto chart = loader.readPreparedPage(sources, id, request, token);
+                    if (!chart || token.stop_requested()) continue;
+                    const auto bytes = residentBytes(*chart);
+                    if (bytes > request.residentLimit) continue;
+                    remaining -= bytes;
+                    residency.admit(std::move(*chart), token, false, /*predicted=*/true);
+                } catch (const ResourcePressure&) {
+                    return;
+                } catch (const std::exception&) {
+                    // A stale or missing page is repaired by visible work.
+                }
+            }
+        }
+    }
+
     void finishViewport(std::unique_lock<std::mutex>& lock, const ViewRequest& view, std::stop_token token,
                         std::optional<NoaaViewSelection>& selection, std::string& error, InlandReadAhead& inland) {
         if (!token.stop_requested()) {
@@ -1465,8 +1545,9 @@ struct BackgroundLoader::Session {
                 for (const auto& id : selection->visible) include(id);
                 for (const auto& id : owner.pinned_) include(id);
             }
-            const bool backgroundWork = !inland.ids.empty() || !downloads.empty() || !rasterCells.empty() || communityReadAhead ||
-                                        !nearby.empty() || !maintenance.empty();
+            const bool vectorReadAhead = trackingVector && selection && sources.prefetchNm && canPrefetch();
+            const bool backgroundWork = vectorReadAhead || !inland.ids.empty() || !downloads.empty() ||
+                                        !rasterCells.empty() || communityReadAhead || !nearby.empty() || !maintenance.empty();
             // Before finish() wakes the main loop, so relief sees that only prefetch remains.
             lock.lock();
             owner.loadingViewport_.reset();
@@ -1480,6 +1561,13 @@ struct BackgroundLoader::Session {
             owner.activity_ = backgroundWork ? Activity::background : Activity::idle;
             lock.unlock();
             finish(std::move(error));
+            if (vectorReadAhead) {
+                try {
+                    warmVectorPages(view.viewport, token);
+                } catch (const std::exception&) {
+                    // Predictions are optional, including local catalogue misses.
+                }
+            }
             // Report visible completion before waiting on an in-flight ZIP.
             // A camera change now cancels that transfer through the view token.
             if (inland.worker.joinable()) inland.worker.join();
@@ -1569,7 +1657,7 @@ struct BackgroundLoader::Session {
         const auto initial = *owner.viewport_;
         // Home can jump back to a chart already in memory. Select its
         // current page promptly. Transfers still wait for networkSettle.
-        const bool tracking = (trackingRaster || trackingCommunity) && previousView &&
+        const bool tracking = (trackingRaster || trackingVector) && previousView &&
             (overlapsViewport(previousView->area, initial.viewport.area) ||
              residency.view().anyOnScreen(initial.viewport));
         const auto deadline = tracking ? nextTileSelection : initial.requested + selectionSettle;
@@ -1645,7 +1733,7 @@ struct BackgroundLoader::Session {
         // ready charts appear or hide without waiting for downloads.
         if (selection) {
             const auto raster = [&](const auto& id) { return isRasterCell(sources, id); };
-            trackingCommunity = std::ranges::any_of(selection->visible, isCommunityChart);
+            trackingVector = std::ranges::any_of(selection->visible, loader_detail::navigationVector);
             trackingRaster = std::ranges::any_of(selection->visible, raster) ||
                 std::ranges::any_of(owner.pinned_, raster);
             owner.stageDesired(view.viewport, *selection);
@@ -1692,7 +1780,7 @@ struct BackgroundLoader::Session {
         while (!stop.stop_requested()) {
             sweep.takeCompleted();
             if (owner.pendingProviders_) {
-                trackingRaster = trackingCommunity = false;
+                trackingRaster = trackingVector = false;
                 providers.selectProviders(*owner.pendingProviders_);
                 owner.pendingProviders_.reset();
                 owner.pinned_.clear();

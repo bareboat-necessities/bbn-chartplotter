@@ -720,6 +720,18 @@ void testMeshPaging(const fs::path& path) {
                "Cache preparation must be able to report geometry counts without loading tiles");
     }
     {
+        chart::ChartCacheReadStatistics stats{};
+        const chart::Bounds region{-5, -5, 85, 15};
+        const auto wide = chart::readCache(path, &resources, {},
+            {.region = region, .statistics = &stats, .panMarginBytes = 64 * 1024});
+        expect(wide.meshPage && wide.meshPage->region.contains(gap) && stats.tileFramesRead == 3,
+               "A spare pan margin should include the next tile without loading the whole cell");
+        const auto strict = chart::readCache(path, &resources, {},
+            {.region = region, .statistics = &stats, .panMarginBytes = 1});
+        expect(strict.meshPage && strict.meshPage->region == region && stats.tileFramesRead == 2,
+               "Reject a costly margin before decompressing it or promising its coverage");
+    }
+    {
         chart::ChartCacheReadStatistics pageRead{};
         const auto first = chart::readCache(path, &resources, {},
             {.region = west, .residentLimit = budget, .statistics = &pageRead});

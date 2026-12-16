@@ -29,6 +29,10 @@ using RetryTimes = std::unordered_map<std::string, std::chrono::steady_clock::ti
 using LocalCells = std::unordered_map<std::string, const ChartInventoryCell*>;
 
 bool overlapsWrapped(Bounds area, Bounds other, double period);
+bool navigationVector(std::string_view id);
+bool canQueueChart(std::span<const Chart> pending, const Chart& chart);
+bool usesOseaPreview(const ChartSources& sources, const std::string& id);
+std::vector<NoaaViewport> vectorZoomViews(const NoaaViewport& view, int direction);
 bool needsOseaRefinement(const Chart& chart);
 bool covers(const ResidentChart& chart, const NoaaViewport& view);
 

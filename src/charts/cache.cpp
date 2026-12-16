@@ -715,6 +715,8 @@ public:
         }
     }
 
+    void setPageRegion(Bounds region) { options_.region = region; }
+
     Chart finish(bool hasCoverageTiles) {
         if (!options_.metadataOnly && options_.region && chart.tiles.size() != tileCount_) {
             chart.meshPage = ChartMeshPage{*options_.region, hasCoverageTiles};
@@ -840,6 +842,15 @@ Chart readPaged(std::FILE& input, const ResourceManager* resources, std::stop_to
     };
     if (!options.region && !options.metadataOnly) reserveDirectory(header.tileCount);
 
+    // Keep the ordinary page as the guaranteed minimum. The directory
+    // gives the cost of a wider pan/zoom page without decoding it twice.
+    auto margin = options.panMarginBytes;
+    auto region = options.region;
+    if (region && margin) {
+        const auto dx = (region->east - region->west) / 3;
+        const auto dy = (region->north - region->south) / 3;
+        region = Bounds{region->west - dx, region->south - dy, region->east + dx, region->north + dy};
+    }
     std::size_t offset = meshFramesOffset;
     std::size_t remainingPayload = maxCacheBytes - sizeof(ChartHeader) - header.nameBytes;
     std::size_t remainingFrames = maxCacheBytes;
@@ -861,7 +872,25 @@ Chart readPaged(std::FILE& input, const ResourceManager* resources, std::stop_to
         remainingFrames -= entry.frame.frameBytes;
         hasCoverageTiles |= entry.tile.order == coverageTileOrder;
         triangles += entry.tile.vertexCount / 3;
-        if (!options.metadataOnly && (!options.region || intersectsPage(*options.region, entry.tile.bounds))) {
+        if (region && options.panMarginBytes && !options.metadataOnly &&
+            intersectsPage(*region, entry.tile.bounds) && !intersectsPage(*options.region, entry.tile.bounds)) {
+            const auto extra = sizeof(Tile) + tileResidentBytes(entry.tile);
+            if (extra > margin) {
+                region = options.region;
+                options.panMarginBytes = 0;
+                std::erase_if(selected, [&](const auto& location) {
+                    return !intersectsPage(*region, location.entry.tile.bounds);
+                });
+                largestTileWorkspace = largestPayload = 0;
+                for (const auto& kept : selected) {
+                    largestPayload = std::max(largestPayload, static_cast<std::size_t>(kept.entry.frame.payloadBytes));
+                    largestTileWorkspace = std::max(largestTileWorkspace, tileWorkspaceBytes(kept.entry.tile));
+                }
+            } else {
+                margin -= extra;
+            }
+        }
+        if (!options.metadataOnly && (!region || intersectsPage(*region, entry.tile.bounds))) {
             if (selected.size() == selected.capacity()) {
                 reserveDirectory(std::min<std::size_t>(header.tileCount, std::max<std::size_t>(1, selected.capacity() * 2)));
             }
@@ -885,6 +914,7 @@ Chart readPaged(std::FILE& input, const ResourceManager* resources, std::stop_to
         reader.chart.geometryCounts = ChartGeometryCounts{header.tileCount, triangles};
         return reader.finish(hasCoverageTiles);
     }
+    if (region) reader.setPageRegion(*region);
     // The frame directory, reusable decoder and one tile's arrays can coexist.
     // Apply the inherited charge first so only the excess needs admission.
     const auto required = selected.capacity() * sizeof(FrameLocation) +
