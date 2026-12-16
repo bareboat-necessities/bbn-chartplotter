@@ -125,6 +125,43 @@ void rasterPrediction() {
     expect(!neighborRasterPage(view, {}, cell), "Do not sample a distant sheet");
 }
 
+void predictedTransfers() {
+    auto catalogue = std::make_shared<ProviderCatalogue>();
+    const std::string first = "openseamap:first", next = "openseamap:next", peru = "peru:2231";
+    for (const auto& id : {first, next, peru}) {
+        auto& cell = (*catalogue)[id];
+        cell.provider = id == peru ? ChartProvider::peru : ChartProvider::openseamap;
+        cell.packageId = "shared";
+    }
+    CellCancellation pan({first, peru}, catalogue);
+    const auto pack = pan.transferToken(first);
+    const auto sheet = pan.transferToken(peru);
+    const std::vector<std::string> adjacent{next};
+    expect(!pan.keepPredictedTransfer(adjacent), "A queued prediction must yield to the foreground");
+    pan.setPackageTransferring(first, true);
+    expect(!pan.keepPredictedTransfer({}) && !pan.keepPredictedTransfer(std::vector{peru}) &&
+           !pan.keepPredictedTransfer(std::vector{next, peru}) &&
+           !pan.keepPredictedTransfer(std::vector{next, std::string{"local"}}),
+           "An unrelated transfer must not delay a cached, mixed or already resident view");
+    expect(pan.keepPredictedTransfer(std::vector{first, next}) && pan.keepPredictedTransfer(adjacent),
+           "Pans between members of an active pack must keep a single transfer");
+    expect(pan.cancelled(first) && pan.cancelled(peru) && !pack.stop_requested() && sheet.stop_requested(),
+           "Keep only the package, never the old pages or a similarly named package from another provider");
+    pan.setPackageTransferring(first, false);
+    expect(!pan.keepPredictedTransfer(adjacent), "A committed pack must release the foreground");
+
+    for (const auto& id : {peru, std::string{"US5NYCBG"}}) {
+        CellCancellation zoom({id}, catalogue);
+        const auto transfer = zoom.transferToken(id);
+        zoom.setPackageTransferring(id, true);
+        expect(zoom.keepPredictedTransfer(std::vector{id}) && zoom.cancelled(id) && !transfer.stop_requested(),
+               "The predicted sheet should survive a scale change independently of its preparation");
+        zoom.keepOnly({});
+        expect(transfer.stop_requested() && !zoom.keepPredictedTransfer(std::vector{id}),
+               "A second movement must be able to cancel the retained transfer");
+    }
+}
+
 void sourcesAndMotion() {
     ChartSources sources;
     auto catalogue = std::make_shared<ProviderCatalogue>();
@@ -162,6 +199,7 @@ int main() {
         pageAndPortrayal();
         visibleAndPinned();
         rasterPrediction();
+        predictedTransfers();
         sourcesAndMotion();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

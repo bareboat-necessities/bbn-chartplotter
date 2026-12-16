@@ -137,7 +137,7 @@ void BackgroundLoader::requestViewport(NoaaViewport viewport, std::optional<Char
     if (providers) pendingProviders_ = providers;
     // A distant jump cannot use the previous visible batch. For a nearby
     // pan or zoom, the watcher checks which cells and mesh pages still serve it.
-    if (providers || activity_ == Activity::background || starting_ ||
+    if (providers || (activity_ == Activity::background && !watchingReadAhead_) || starting_ ||
         (loadingViewport_ && !overlapsViewport(loadingViewport_->area, viewport.area))) {
         viewportStop_.request_stop();
     }
@@ -199,16 +199,21 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
                              const std::function<bool(const std::string&, const NoaaViewport&)>& pinnedOnScreen,
                              const std::function<bool(const std::string&, const NoaaViewport&)>& resident) {
     std::unique_lock lock(mutex_);
+    const bool readAhead = watchingReadAhead_;
     std::optional<ViewRequest> examined;
     const bool rasterBatch = std::ranges::any_of(pending, [&](const auto& id) { return isRasterCell(sources, id); });
     auto checkAt = Clock::now() + 2 * tileSelectionInterval;
     while (changed_.wait(lock, done, [&] { return viewportPending_ && viewport_ != examined; })) {
-        if (pendingProviders_) return;
+        if (pendingProviders_ || viewportStop_.stop_requested()) return;
+        if (readAhead && std::ranges::none_of(pending, [&](const auto& id) { return cells.packageTransferring(id); })) {
+            viewportStop_.request_stop();
+            return;
+        }
         // A cold refinement can outlast many camera events. Reconsider it
         // periodically throughout the drag.
         const auto initial = *viewport_;
         const auto deadline = rasterBatch ? checkAt : initial.requested + selectionSettle;
-        if (changed_.wait_until(lock, done, deadline, [&] {
+        if (!readAhead && changed_.wait_until(lock, done, deadline, [&] {
                 return pendingProviders_ || (!rasterBatch && *viewport_ != initial);
             })) continue;
         if (done.stop_requested()) return;
@@ -229,6 +234,11 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
             // The main loop reports selection errors when it handles this view.
         }
         lock.lock();
+        if (done.stop_requested() || viewportStop_.stop_requested()) return;
+        if (readAhead && !selection) {
+            viewportStop_.request_stop();
+            return;
+        }
         // Show the new view's charts at once, without waiting for this batch.
         if (selection && *viewport_ == next) {
             stageDesired(next.viewport, *selection);
@@ -238,8 +248,18 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
                     visible.push_back(cell);
                 }
             }
-            cells.keepOnly(visible);
             const auto ready = [&](const std::string& cell) { return resident(cell, next.viewport); };
+            if (readAhead) {
+                std::erase_if(visible, ready);
+                if (!cells.keepPredictedTransfer(visible)) {
+                    viewportStop_.request_stop();
+                    return;
+                }
+                // All speculative preparation has stopped. The download
+                // commits under its normal cache lock, then idle() returns.
+                continue;
+            }
+            cells.keepOnly(visible);
             const auto& loading = sources.meshRequest.viewport;
             const auto& required = next.viewport.meshViewport;
             const auto nextNeeded = std::ranges::find_if_not(visible, ready);
@@ -1083,6 +1103,45 @@ struct BackgroundLoader::Session {
         return residency.resourceLimited.empty() && (!sources.resources || !sources.resources->snapshot().pressured());
     }
 
+    std::jthread watchBatch(CellCancellation& cells, const std::vector<std::string>& batch) {
+        return std::jthread([this, &cells, &batch, skipped = unavailable()](std::stop_token done) {
+            owner.watch(done, sources, cells, skipped, providers.inventory.cells, providers.selection,
+                        batch, [&](const auto& id, const auto& viewport) {
+                            return residency.view().pinnedOnScreen(id, viewport);
+                        }, [&](const auto& id, const auto& viewport) {
+                            return residency.view().current(id, viewport);
+                        });
+        });
+    }
+
+    void warmBatch(const ChartSources& background, const std::vector<std::string>& batch,
+                   std::stop_token token, bool page = false) {
+        // Disk-only work can always yield immediately to the new camera.
+        std::optional<CellCancellation> cells;
+        std::jthread monitor;
+        const auto cold = [&](const auto& id) {
+            std::error_code ignored;
+            return !loader_detail::installedOnly(background, id) &&
+                   !std::filesystem::is_regular_file(remoteChartArchive(background, id), ignored);
+        };
+        if (!background.offline && std::ranges::any_of(batch, cold)) {
+            // Register before dispatch so even a fast pan at the start of
+            // a transfer goes through the watcher. idle() clears the flag
+            // after the monitor has joined, including on errors.
+            const std::lock_guard lock(owner.mutex_);
+            if (token.stop_requested()) return;
+            monitor = watchBatch(cells.emplace(batch, background.providerCatalogue), batch);
+            owner.watchingReadAhead_ = true;
+        }
+        if (page) {
+            loader.prefetchRemote(background, batch, [&](Chart) { warmed.insert(batch.front()); },
+                                  token, cells ? &*cells : nullptr);
+        } else {
+            loader.warmRemote(background, batch, [&](const auto& id) { warmed.insert(id); },
+                              token, cells ? &*cells : nullptr);
+        }
+    }
+
     void warmNearby(std::stop_token token) {
         if (!canPrefetch()) {
             nearbyToWarm.clear();
@@ -1103,9 +1162,9 @@ struct BackgroundLoader::Session {
                 background.meshRequest.viewport = prediction;
                 background.meshRequest.rasterScaling = RasterScaling::original;
                 background.meshRequest.residentLimit = std::min<std::size_t>(owner.cacheBytes_, 8 * mebibyte);
-                loader.prefetchRemote(background, {id}, [&](Chart) { warmed.insert(id); }, token);
+                warmBatch(background, {id}, token, /*page=*/true);
             } else if (!cell.snapshotOnly()) {
-                loader.warmRemote(background, {id}, [&](const auto& name) { warmed.insert(name); }, token);
+                warmBatch(background, {id}, token);
             }
             return;
         }
@@ -1122,7 +1181,7 @@ struct BackgroundLoader::Session {
             batch.push_back(std::move(nearbyToWarm.front()));
             nearbyToWarm.pop_front();
         }
-        loader.warmRemote(background, batch, [&](const auto& cell) { warmed.insert(cell); }, token);
+        warmBatch(background, batch, token);
     }
 
     void idle(std::unique_lock<std::mutex>& lock, CachedMeshSweep& sweep) {
@@ -1180,6 +1239,7 @@ struct BackgroundLoader::Session {
             }
         }
         lock.lock();
+        owner.watchingReadAhead_ = false;
         owner.activity_ = Activity::idle;
         if (retried == InventoryRetry::added && owner.viewport_) owner.viewportPending_ = true;
         if (sweep.cachedMeshJobs.empty() && nearbyToWarm.empty() && !owner.viewportPending_) owner.wake();
@@ -1196,15 +1256,7 @@ struct BackgroundLoader::Session {
             residency.supersededPages.clear();
             CellCancellation cancelled(needed, sources.providerCatalogue);
             if (selection && !needed.empty()) {
-                const auto skipped = unavailable();
-                const std::jthread monitor([&](std::stop_token done) {
-                    owner.watch(done, sources, cancelled, skipped, providers.inventory.cells, providers.selection,
-                          needed, [&](const auto& id, const auto& viewport) {
-                              return residency.view().pinnedOnScreen(id, viewport);
-                          }, [&](const auto& id, const auto& viewport) {
-                              return residency.view().current(id, viewport);
-                          });
-                });
+                const auto monitor = watchBatch(cancelled, needed);
                 // A slow or unavailable preview must never delay a complete
                 // detailed view or turn it into a failed request.
                 const auto previewObsolete = [&] {

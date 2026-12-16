@@ -492,6 +492,7 @@ private:
                     if (!existed) {
                         const OriginTransfer origin("https://www.charts.noaa.gov",
                                                     chartProvider(ChartProvider::noaa).perOrigin, cellToken);
+                        const PackageTransfer transferring(skip_, cell);
                         downloadNoaaCell(cell, directory_, false, cellToken);
                     }
                     result.downloadedAlias = !existed;
@@ -2139,6 +2140,12 @@ CellCancellation::CellCancellation(const std::vector<std::string>& cells,
 }
 
 std::optional<CellCancellation::Package> CellCancellation::package(const std::string& cell) const {
+    // NOAA has one archive per cell, outside the regional catalogue. Back
+    // the key with our own copy even if the caller passed temporary IDs.
+    if (cell.size() == 8 && cell.starts_with("US")) {
+        const auto stored = cells_.find(cell);
+        if (stored != cells_.end()) return Package{ChartProvider::noaa, stored->first};
+    }
     if (!catalogue_) return std::nullopt;
     const auto found = catalogue_->find(cell);
     if (found == catalogue_->end()) return std::nullopt;
@@ -2163,6 +2170,18 @@ void CellCancellation::keepOnly(const std::vector<std::string>& keep) {
     for (const auto& [id, transfer] : packages_) {
         if (!wantedPackages.contains(id)) transfer.stop.request_stop();
     }
+}
+
+bool CellCancellation::keepPredictedTransfer(std::span<const std::string> missing) {
+    if (missing.empty() || !packageTransferring(missing.front())) return false;
+    const auto shared = package(missing.front());
+    // Never delay another missing chart, especially one already on disk.
+    if (!std::ranges::all_of(missing, [&](const auto& id) { return package(id) == shared; })) return false;
+    for (const auto& [id, task] : cells_) task.stop.request_stop();
+    for (const auto& [id, transfer] : packages_) {
+        if (id != *shared) transfer.stop.request_stop();
+    }
+    return true;
 }
 
 bool CellCancellation::cancelled(const std::string& cell) const {
@@ -2437,14 +2456,15 @@ void ChartLoader::prefetchLocal(const ChartSources& sources, const std::vector<c
 }
 
 void ChartLoader::prefetchRemote(const ChartSources& sources, const std::vector<std::string>& cells,
-                               const std::function<void(Chart)>& onChart, std::stop_token stop) {
+                               const std::function<void(Chart)>& onChart, std::stop_token stop,
+                               CellCancellation* cancellation) {
     prepareRemote(impl_->pool, sources, cells, stop, false, Priority::nearbyChart,
         [&](Priority priority, bool needsVector) -> const ChartCompiler& {
             return impl_->prepareCompiler(sources, stop, priority, needsVector);
         },
         [&](std::size_t, PreparationResult result) {
             if (result.chart && !stop.stop_requested()) onChart(std::move(*result.chart));
-        });
+        }, cancellation);
 }
 
 void ChartLoader::warmRasterTiles(std::span<const std::string> cells, ChartMeshRequest request,
@@ -2469,7 +2489,8 @@ void ChartLoader::warmRasterTiles(std::span<const std::string> cells, ChartMeshR
 }
 
 void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std::string>& cells,
-                           const std::function<void(const std::string&)>& onWarmed, std::stop_token stop) {
+                           const std::function<void(const std::string&)>& onWarmed, std::stop_token stop,
+                           CellCancellation* cancellation) {
     if (cells.empty() || stop.stop_requested()) return;
     if (!impl_->compiler && sources.offline && std::ranges::none_of(cells, [&](const auto& cell) {
         const auto* provider = remoteProviderCell(sources, cell);
@@ -2491,7 +2512,7 @@ void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std:
                 }
             }
             if (result.warmed) onWarmed(cells[index]);
-        });
+        }, cancellation);
 }
 
 void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartInventoryCell* const> local,

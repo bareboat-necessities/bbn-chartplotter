@@ -114,6 +114,9 @@ public:
 
     // Cancel every cell of the batch not in keep, including cells that have not started.
     void keepOnly(const std::vector<std::string>& keep);
+    // Keep a read-ahead download only when it serves the entire missing view.
+    // The foreground batch will prepare the correct pages after it commits.
+    [[nodiscard]] bool keepPredictedTransfer(std::span<const std::string> missing);
     [[nodiscard]] bool cancelled(const std::string& cell) const;
     // A token that stops when the cell is cancelled.
     [[nodiscard]] std::stop_token token(const std::string& cell) const;
@@ -171,16 +174,18 @@ public:
     void stream(const ChartSources& sources, const std::function<void(Chart)>& onChart,
                 const std::function<void(LoadProgress)>& onProgress, std::stop_token stop,
                 CellCancellation* cancellation = nullptr);
-    // Decode a few predicted NOAA cells at background preparation priority.
+    // Decode a few predicted cells at background preparation priority.
     void prefetchRemote(const ChartSources& sources, const std::vector<std::string>& cells,
-                      const std::function<void(Chart)>& onChart, std::stop_token stop);
+                      const std::function<void(Chart)>& onChart, std::stop_token stop,
+                      CellCancellation* cancellation = nullptr);
     void prefetchLocal(const ChartSources& sources, const std::vector<const ChartInventoryCell*>& cells,
                        const std::function<void(Chart)>& onChart, std::stop_token stop);
     // Decode installed bitmap tiles into the viewer's own cache. Never
     // activate a new generation, transfer data or replace a displayed page.
     void warmRasterTiles(std::span<const std::string> cells, ChartMeshRequest request, std::stop_token stop);
     void warmRemote(const ChartSources& sources, const std::vector<std::string>& cells,
-                  const std::function<void(const std::string&)>& onWarmed, std::stop_token stop);
+                  const std::function<void(const std::string&)>& onWarmed, std::stop_token stop,
+                  CellCancellation* cancellation = nullptr);
     // Prepare full ENC meshes from installed generations or existing packages.
     // No ENC transfers or viewport pages are created. Results are delivered on
     // the calling thread, with an empty exception pointer for a reusable mesh.
