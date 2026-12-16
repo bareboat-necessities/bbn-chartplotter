@@ -1,10 +1,12 @@
-name: Compare the frozen European OSEA products
+name: Verify the European OSEA 4 product
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/osea-europe.yml
       - tools/storage/osea_europe.sh
+      - src/third_party/osea/**
+      - tools/storage/osea_verify.cpp
 permissions:
   contents: read
 
@@ -14,14 +16,6 @@ jobs:
     runs-on: ubuntu-24.04
     container: debian:trixie
     timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: baseline
-            tiles: fcd6cbe607b39947f6caae3f03a65e5e50b588dc
-          - name: candidate
-            tiles: e7219abac3db4f69a0ab2d4588b18cb91f515158
     defaults:
       run:
         shell: bash
@@ -43,34 +37,18 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: ${{ matrix.tiles }}
+          ref: 7fd647d23e7c071a0b9e481a55f45c10e5340ca1
           path: tiles
           persist-credentials: false
-      - if: matrix.name == 'baseline'
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          ref: e2e28f5eb200182b57892c262eac4cd8758fb1b5
-          path: comparison
-          persist-credentials: false
-      - name: Verify all six bands and stream ordered content to digests
-        run: bash tools/storage/osea_europe.sh "${{ matrix.name }}"
+      - name: Match the upstream reader, vocabulary and license
+        run: bash tools/storage/osea_europe.sh check-pin
+      - name: Verify the live catalog and all six views with both readers
+        if: github.event_name == 'workflow_dispatch'
+        run: bash tools/storage/osea_europe.sh verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch'
         with:
-          name: ${{ matrix.name }}
+          name: osea-v4
           path: report/
           if-no-files-found: error
           retention-days: 7
-  compare:
-    runs-on: ubuntu-24.04
-    needs: verify
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      - name: Compare coverage, geometry, source attributes and BBN models
-        run: |
-          for name in coverage.sha256 rows.sha256 models.tsv; do
-            cmp "baseline/$name" "candidate/$name"
-          done
-          for name in baseline candidate; do
-            echo "## $name" >> "$GITHUB_STEP_SUMMARY"
-            cat "$name/summary.md" >> "$GITHUB_STEP_SUMMARY"
-          done

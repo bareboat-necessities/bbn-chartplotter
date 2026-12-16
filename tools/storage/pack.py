@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pin the 54 retained OSea slices without depending on mutable regional releases."""
+"""Pin the benchmark OSEA views without depending on mutable regional releases."""
 import argparse
 from collections import defaultdict
 import hashlib
@@ -39,14 +39,20 @@ def main():
     catalog = json.loads(args.catalog.read_text())
     packs = args.inputs / 'packages'
     packs.mkdir(parents=True)
-    ids = {name + '.osea' for name in CELLS}
+    def physical(name):
+        return ('b4' + name[2:] if name[1] in '56' else name) + '.osea'
+    ids = {physical(name) for name in CELLS}
     selected = [row for row in catalog['tiles'] if row['id'] in ids]
     if {row['id'] for row in selected} != ids:
         raise ValueError('catalog is missing benchmark cells')
+    views = {'b' + str(int(row['id'][1]) + i) + row['id'][2:-5]
+             for row in selected for i in range(len(row['features']))}
+    if not set(CELLS) <= views:
+        raise ValueError('catalog is missing benchmark views')
     sources = defaultdict(list)
     for path in args.slices.rglob('*.osea'):
-        if path.name in ids and path.is_file():
-            sources[path.name].append(path)
+        if len(path.stem) >= 3 and path.is_file() and physical(path.stem) in ids:
+            sources[physical(path.stem)].append(path)
     assets = {}
     for original in sorted({t['pack'] for t in selected}):
         group = [t for t in selected if t['pack'] == original]
@@ -65,7 +71,7 @@ def main():
     # This reduced catalogue is only for --offline tests. No pack is published.
     subset = {k: catalog[k] for k in ('format', 'schema', 'bands', 'attribution', 'generation')}
     subset.update(tiles=selected, assets=assets)
-    (args.inputs / 'europe-catalog-v3.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
+    (args.inputs / 'europe-catalog-v4.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
 
 
 if __name__ == '__main__':

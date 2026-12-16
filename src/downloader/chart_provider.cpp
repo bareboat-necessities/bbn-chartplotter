@@ -13,6 +13,7 @@
 #include "downloader/elwis_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 #include "downloader/osea_catalog.hpp"
+#include <osea/reader.hpp>
 #include "downloader/usace_catalog.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "raster/brazil_chart_inputs.hpp"
@@ -59,7 +60,7 @@ bool oseaRegion(Bounds view) {
 constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", oseaProduct,
     "OpenSeaMap community tiles (evaluation only)", spelling(osea::Producer::OpenStreetMap),
     "https://www.openstreetmap.org/copyright", oseaCatalogUrl, ProductProfile::osea, DeliveryProtection::none,
-    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v3.json", ".pack", oseaRegion};
+    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v4.json", ".pack", oseaRegion};
 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(
@@ -205,7 +206,8 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
         // A 200 NM prefetch circle can contain thousands of quarter-degree
         // tiles. Limit community work to the view and symbols reaching it.
         if (cell.provider == ChartProvider::openseamap) {
-            if (!cell.osea || cell.usage != viewport.maxUsageBand || view.east - view.west >= 300.0) continue;
+            if (!cell.osea || view.east - view.west >= 300.0 ||
+                !osea::selects(cell.usage, cell.osea->viewMask, viewport.maxUsageBand)) continue;
             if (!providerCoverageIntersects(cell.coverage.front(), view) &&
                 !providerCoverageIntersects(cell.osea->display, view)) continue;
         } else if (isRasterProvider(cell.provider)) {
@@ -519,7 +521,7 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
     if ((unmatchedOseaPacks || obsoleteOsea) &&
         std::ranges::find(providers, ChartProvider::openseamap) != providers.end() &&
         std::ranges::none_of(result.archives, [](const auto& entry) { return isCommunityChart(entry.first); })) {
-        result.errors.emplace_back("No usable OpenSeaMap v3 charts in this cache. Download the required areas "
+        result.errors.emplace_back("No usable OpenSeaMap v4 charts in this cache. Download the required areas "
                                    "online with --chart-provider openseamap --download-radius before preparing offline.");
     }
     result.providerCatalogue = std::move(catalogue);

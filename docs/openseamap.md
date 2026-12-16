@@ -6,11 +6,11 @@ navigation query. These tiles contain no official soundings. The source model
 uses S-101 feature names and has provisional mappings.
 
 The `openseamap` provider reads the
-[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v3/catalog.json)
+[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v4/catalog.json)
 from [osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles).
 Each pack belongs to one 15° by 15° area. The downloader checks its release
 tag against the tile location and its filename against the pack digest. For
-example, Amsterdam uses `tiles-europe-v3-n45-e0`. Crossing into another area
+example, Amsterdam uses `tiles-europe-v4-n45-e0`. Crossing into another area
 uses the same catalog and the same cache.
 The catalog determines coverage. The European coastal plan includes areas that
 may have no published tiles yet. Even a complete shoreline in a tile does not
@@ -18,7 +18,7 @@ guarantee complete nautical data.
 
 ## How to open a chart
 
-With the default providers, pan or zoom into a covered area. The viewer selects one band per view, with a small hysteresis when zooming near a threshold. The scale limits within each chart still govern individual features.
+With the default providers, pan or zoom into a covered area. The viewer selects one band per location, with a small hysteresis when zooming near a threshold. The scale limits within each chart still govern individual features.
 
 | Band | Display denominator | Grid |
 | --- | ---: | ---: |
@@ -29,7 +29,9 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 5 Harbor | > 15,000 to 65,000 | 0.25° |
 | 6 Berthing | ≤ 15,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. The remaining bands follow the verified source grid. Official vector coverage takes
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal, Approach and Harbor follow the verified source grid. Berthing is present at ports, marinas and docks. At closer zoom elsewhere, the viewer keeps Harbor active with the complete local detail. Approach uses a checked subset of the surface vertices. Harbor and Berthing keep full E7 geometry.
+
+Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
 underneath. Use repeated `--chart-provider` arguments to choose a specific set.
 
@@ -74,20 +76,20 @@ The first command verifies the cached packs by length and SHA-256. The second
 checks the catalog and can replace a damaged download. Use `--cache-dir DIR`
 consistently on all commands to select a separate cache. The catalog and
 packages are under `providers/openseamap` in that directory. The regional
-catalog uses `europe-catalog-v3.json` with its own refresh state. Download
+catalog uses `europe-catalog-v4.json` with its own refresh state. Download
 the required areas once online before using this layout offline.
 
-BBN validates each selected tile's SHA-256 and uses the upstream OSEA 3
+BBN validates each selected tile's SHA-256 and uses the upstream OSEA 4
 reader to stream its band-specific surface and thematic records into the feature
 store and prepared mesh. This avoids raw OSM imports and a second shoreline
-download. Each band has its own cached chart identity. OSEA 3 requires a fresh download of each area. Earlier catalog files,
+download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain source tags and revisions. OSEA 4 requires a fresh download of each area. Earlier catalog files,
 tile packs and installed generations cannot supply offline selection,
 search results or rendering. Other providers keep their caches.
 
-Stop older Chartplotter processes before using this cache with OSEA 3.
+Stop older Chartplotter processes before using this cache with OSEA 4.
 Installed tile identities share one inventory across versions. If you run
 an older binary again, give it a separate `--cache-dir` so it cannot
-replace the active charts in the OSEA 3 cache. When only incompatible
+replace the active charts in the OSEA 4 cache. When only incompatible
 installations or unmatched packs remain, `--prepare-cached` reports a
 download requirement and exits with an error. Download the desired areas
 online before preparing them offline.

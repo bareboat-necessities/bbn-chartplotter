@@ -1,4 +1,5 @@
 #pragma once
+#include <span>
 #include "frames.hpp"
 #include <osea/vocabulary.hpp>
 
@@ -120,23 +121,154 @@ struct PublicCursor : Cursor {
     require(!(n % 2) && n <= budget, "invalid key/value pairs");
     return n / 2;
   }
+  std::span<const uint8_t> binary() {
+    auto [kind, n] = header(true);
+    require(kind == 2 && n <= b.size() - pos, "invalid byte string");
+    auto bytes = std::span(b).subspan(pos, n);
+    pos += n;
+    return bytes;
+  }
+  void start(unsigned fields, size_t rows) {
+    require(array() == fields && number() == 4, "unsupported public frame");
+    auto count = array();
+    require(count <= budget, "excessive string pool");
+    spend(count * sizeof(std::string_view));
+    pool.reserve(count);
+    while (count--)
+      pool.push_back(text());
+    require(array() == rows, "row count mismatch");
+  }
+  void tags(Feature &f) {
+    for (auto n = pairs(); n; --n) {
+      auto key = symbol<vocabulary::sourceNames>(vocabulary::sourceById);
+      require(f.source.emplace(std::move(key), local()).second,
+              "duplicate source key");
+    }
+  }
 };
-void decodePublic(const Bytes &bytes, std::vector<Feature> &features,
-                  unsigned kind, unsigned scale, std::stop_token cancel,
-                  Limits limits) {
+
+// A run can reuse only earlier literal E7 points in this frame. Copies
+// cannot recursively reference other copies or grow beyond the path count.
+struct Coordinates {
+  std::vector<Point> literals;
+  size_t left = 4000000;
+  std::stop_token stop;
+  static uint64_t var(std::span<const uint8_t> &s) {
+    uint64_t value = 0;
+    for (unsigned shift = 0; shift <= 28; shift += 7) {
+      require(!s.empty(), "short path integer");
+      unsigned byte = s.front();
+      s = s.subspan(1);
+      value |= uint64_t(byte & 127) << shift;
+      if (!(byte & 128)) {
+        require(!shift || byte, "noncanonical path integer");
+        return value;
+      }
+    }
+    throw std::runtime_error("oversized path integer");
+  }
+  static int64_t delta(uint64_t n) {
+    return n & 1 ? -1 - int64_t(n >> 1) : int64_t(n >> 1);
+  }
+  std::vector<Path> paths(PublicCursor &c, bool edges) {
+    auto s = c.binary();
+    auto count = var(s);
+    require(count <= c.budget && count <= s.size(), "path count");
+    c.budget -= count;
+    std::vector<Path> paths;
+    bool exterior = false;
+    while (count--) {
+      poll(stop);
+      auto tag = var(s);
+      auto kind = Path::Kind(tag & 3);
+      size_t n = tag >> 2;
+      require(n <= left && (!edges || kind == Path::line) &&
+                  (kind != Path::hole || exterior) &&
+                  (kind == Path::point  ? n == 1
+                   : kind == Path::line ? n >= 2
+                                        : n >= 4),
+              "invalid path");
+      left -= n;
+      exterior = kind >= Path::exterior;
+      auto &path = paths.emplace_back(Path{kind, {}});
+      auto &points = path.points;
+      Point last{};
+      while (points.size() < n) {
+        if ((points.size() & 4095) == 0)
+          poll(stop);
+        auto cmd = var(s);
+        if (!(cmd & 1)) {
+          auto x = last.lonE7 + delta(cmd >> 1);
+          last = point(x, last.latE7 + delta(var(s)));
+          literals.push_back(last);
+          points.push_back(last);
+        } else {
+          size_t index = cmd >> 1;
+          auto code = var(s);
+          size_t run = code >> 1;
+          bool reverse = code & 1;
+          require(index < literals.size() && run >= 2 &&
+                      run <= n - points.size() &&
+                      run <= (reverse ? index + 1 : literals.size() - index),
+                  "bad point run");
+          for (size_t i = 0; i < run; ++i) {
+            if ((i & 4095) == 0)
+              poll(stop);
+            points.push_back(literals[reverse ? index - i : index + i]);
+          }
+          last = points.back();
+        }
+      }
+      require(!exterior || points.front() == points.back(), "open ring");
+    }
+    require(s.empty(), "trailing path bytes");
+    return paths;
+  }
+};
+
+void applyApproach(std::span<const uint8_t> mask, std::vector<Feature> &rows,
+                   bool apply, std::stop_token stop) {
+  if (mask.empty())
+    return;
+  size_t index = 0;
+  for (auto &f : rows)
+    for (auto paths : {&f.geometry, &f.realEdges})
+      for (auto &path : *paths) {
+        size_t n = 0;
+        auto &v = path.points;
+        for (size_t i = 0; i < v.size(); ++i, ++index) {
+          if ((i & 4095) == 0)
+            poll(stop);
+          require(index / 8 < mask.size(), "short shoreline mask");
+          bool keep = mask[index / 8] & (1u << (index % 8));
+          require(keep || (i && i + 1 < v.size()),
+                  "missing shoreline endpoint");
+          if (keep) {
+            if (apply)
+              v[n] = v[i];
+            ++n;
+          }
+        }
+        require(n >= (path.kind >= Path::exterior ? 4u : 2u),
+                "collapsed shoreline");
+        if (apply)
+          v.resize(n);
+      }
+  require(mask.size() == (index + 7) / 8 &&
+              (!(index % 8) || !(mask.back() >> (index % 8))),
+          "invalid shoreline mask");
+}
+
+uint64_t decodePublic(const Bytes &bytes, std::vector<Feature> &features,
+                      unsigned kind, unsigned scale, std::stop_token cancel,
+                      Limits limits, bool approach = false) {
   using namespace vocabulary;
   PublicCursor c(bytes, limits.metadataBytes);
-  require(c.array() == 3 && c.number() == 3, "unsupported public frame");
-  auto count = c.array();
-  require(count <= c.budget, "excessive string pool");
-  c.spend(count * sizeof(std::string_view));
-  c.pool.reserve(count);
-  while (count--)
-    c.pool.push_back(c.text());
-  require(c.array() == features.size(), "row count mismatch");
+  c.start(4, features.size());
+  Coordinates coordinates{{}, 4000000, cancel};
   for (auto &f : features) {
     poll(cancel);
-    require(c.array() == 11, "bad public row");
+    require(c.array() == 9, "bad public row");
     f.id = c.copy(c.text());
     f.type = c.symbol<classNames>(classById, &f.classCode);
     f.attributes = Json::object();
@@ -148,17 +280,12 @@ void decodePublic(const Bytes &bytes, std::vector<Feature> &features,
               "duplicate attribute");
     }
     f.source = Json::object();
-    for (auto n = c.pairs(); n; --n) {
-      auto key = c.symbol<sourceNames>(sourceById);
-      require(f.source.emplace(std::move(key), c.local()).second,
-              "duplicate source key");
-    }
+    c.tags(f);
     for (auto n = c.pairs(); n; --n) {
       auto &link = f.associations.emplace_back();
       link.type = c.symbol<associationNames>(associationById, &link.code);
       link.target = c.copy(c.text());
     }
-    f.provenance = c.value();
     if (!c.take(0xf6)) {
       require(c.array() == 2, "bad anchor");
       auto x = c.delta();
@@ -168,11 +295,27 @@ void decodePublic(const Bytes &bytes, std::vector<Feature> &features,
       f.ownsSymbol = true;
     else
       require(c.take(0xf4), "invalid owner");
-    f.geometry = parsePaths(c, false, cancel);
-    f.realEdges = parsePaths(c, true, cancel);
+    f.geometry = coordinates.paths(c, false);
+    f.realEdges = coordinates.paths(c, true);
+  }
+  auto mask = c.binary();
+  require(!kind || mask.empty(), "unexpected shoreline mask");
+  applyApproach(mask, features, approach, cancel);
+  require(c.pos == bytes.size(), "trailing public data");
+  return c.remaining;
+}
+void decodeInspection(const Bytes &bytes, std::vector<Feature> &features,
+                      std::stop_token cancel, uint64_t remaining) {
+  PublicCursor c(bytes, remaining);
+  c.start(3, features.size());
+  for (auto &f : features) {
+    poll(cancel);
+    require(c.array() == 3, "bad inspection row");
+    c.tags(f);
+    f.provenance = c.value();
     f.visibilityReason = c.reason();
   }
-  require(c.pos == bytes.size(), "trailing public data");
+  require(c.pos == bytes.size(), "trailing inspection data");
 }
 } // namespace
 } // namespace osea

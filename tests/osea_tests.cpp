@@ -85,8 +85,8 @@ std::string tile(const std::string& name = "B42", bool mixed = false) {
         for (unsigned i = 0; i < width; ++i) header += static_cast<char>(value >> (8 * i));
     };
     const auto bounds = [&] { for (auto n : {0, 500000000, 2500000, 502500000}) put(n); };
-    put(3, 2);
-    put(6, 2);
+    put(4, 2);
+    put(56, 2);
     bounds();
     put(2);
     for (unsigned i = 0; i < 2; ++i) {
@@ -97,38 +97,63 @@ std::string tile(const std::string& name = "B42", bool mixed = false) {
             pool.push_back(value);
             return Json::array({0, pool.size() - 1});
         };
-        if (!mixed || !thematic) {
-            for (auto& row : rows) {
-                row[1] = Json::array({0, row[1]});
-                Json attributes = Json::array(), source = Json::array();
-                for (auto& [key, value] : row[2].items()) {
-                    if (key == "scaleMinimum") continue;
-                    attributes.push_back(local(key));
-                    attributes.push_back(value);
+        const auto paths = [](const Json& input) {
+            std::vector<std::uint8_t> bytes;
+            const auto var = [&](std::uint64_t n) {
+                while (n >= 128) {
+                    bytes.push_back(static_cast<std::uint8_t>(n) | 128);
+                    n >>= 7;
                 }
-                for (const auto& pair : row[3]) {
-                    source.push_back(Json::array({0, pair[0]}));
-                    source.push_back(pair[1]);
+                bytes.push_back(static_cast<std::uint8_t>(n));
+            };
+            var(input.size());
+            for (const auto& path : input) {
+                var((path.size() / 2) * 4 + path[0].get<unsigned>());
+                for (std::size_t i = 1; i < path.size(); ++i) {
+                    const auto delta = path[i].get<std::int64_t>();
+                    var((delta < 0 ? -delta * 2 - 1 : delta * 2) * (i % 2 ? 2 : 1));
                 }
-                row[2] = std::move(attributes);
-                row[3] = std::move(source);
-                row[10] = local(row[10]);
             }
+            return Json::binary(std::move(bytes));
+        };
+        Json core = Json::array(), inspection = Json::array();
+        for (auto& row : rows) {
+            Json attributes = Json::array(), source = Json::array();
+            for (auto& [key, value] : row[2].items()) {
+                if (key == "scaleMinimum") continue;
+                attributes.push_back(local(key));
+                attributes.push_back(value);
+            }
+            for (const auto& pair : row[3]) {
+                source.push_back(Json::array({0, pair[0]}));
+                source.push_back(pair[1]);
+            }
+            core.push_back(Json::array({row[0], Json::array({0, row[1]}), attributes, source, row[4],
+                                        row[6], row[7], paths(row[8]), paths(row[9])}));
+            inspection.push_back(Json::array({empty, row[5], local(row[10])}));
         }
-        const auto raw = Json::to_cbor(mixed && thematic ? Json::array({dictionary, rows})
-                                                        : Json::array({3, pool, rows}));
-        std::string frame(ZSTD_compressBound(raw.size()), 0);
-        const auto size = ZSTD_compress(frame.data(), frame.size(), raw.data(), raw.size(), 1);
-        require(!ZSTD_isError(size), "Cannot compress fixture");
+        const auto raw = Json::to_cbor(Json::array({mixed && thematic ? 3 : 4, pool, core, Json::binary({})}));
+        const auto info = Json::to_cbor(Json::array({4, pool, inspection}));
+        const auto compress = [](const auto& bytes) {
+            std::string frame(ZSTD_compressBound(bytes.size()), 0);
+            const auto size = ZSTD_compress(frame.data(), frame.size(), bytes.data(), bytes.size(), 1);
+            require(!ZSTD_isError(size), "Cannot compress fixture");
+            frame.resize(size);
+            return frame;
+        };
+        auto frame = compress(raw), extra = compress(info);
         put(thematic, 1);
-        put(thematic ? 0 : i, 1);
+        put(thematic ? 32 : 56, 1);
         put(rows.size(), 2);
         put(thematic ? 7999 : 0);
         bounds();
-        put(28 + 36 * 2 + frames.size());
-        put(size);
+        put(28 + 48 * 2 + frames.size());
+        put(frame.size() + extra.size());
+        put(raw.size() + info.size());
+        put(frame.size());
         put(raw.size());
-        frames.append(frame.data(), size);
+        put(thematic ? 7999 : 0);
+        frames += frame + extra;
     }
     return header + frames;
 }
@@ -251,30 +276,50 @@ void run(const fs::path& cache) {
     const auto path = cache / name;
     const auto index = providerCataloguePath(cache, ChartProvider::openseamap);
     fs::create_directories(index.parent_path());
-    require(index.filename() == "europe-catalog-v3.json", "Regional catalog needs its own refresh state");
+    require(index.filename() == "europe-catalog-v4.json", "Regional catalog needs its own refresh state");
     const auto output = cache / "b6_0_500000000.osea";
     auto obsolete = data;
-    obsolete[4] = 2;
+    obsolete[4] = 3;
     for (auto& invalid : {obsolete, tile("B42", true)}) {
         std::ofstream(output, std::ios::binary) << invalid;
         rejects([&] { readOseaRecords(output, [](const auto&) {}, {}); });
         fs::remove(output);
     }
     const std::string base = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/";
-    const auto packUrl = base + "tiles-europe-v3-n45-e0/" + name;
+    const auto packUrl = base + "tiles-europe-v4-n45-e0/" + name;
     const Json asset = {{"bytes", pack.size()}, {"sha256", digest(pack)},
-                        {"url", packUrl}, {"band", 6}};
-    const Json entry = {{"id", output.filename().string()}, {"pack", name}, {"offset", 0},
-                        {"features", 6}, {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
+                        {"url", packUrl}, {"band", 4}};
+    const Json entry = {{"id", "b4_0_500000000.osea"}, {"pack", name}, {"offset", 0},
+                        {"features", {0, 0, 6}}, {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
                         {"display", {-.1, 50, .25, 50.25}}};
-    Json catalog = {{"format", 3}, {"schema", 3}, {"bands", osea::bandTable()},
+    Json catalog = {{"format", 4}, {"schema", 4}, {"bands", osea::bandTable()},
                     {"assets", {{name, asset}}}, {"tiles", Json::array({entry})}};
     std::ofstream(index) << catalog;
     std::ofstream(path, std::ios::binary) << pack;
     const auto cells = readOseaCatalogue(index, {});
-    require(cells.size() == 1 && cells.front().id() == "openseamap:b6_0_500000000", "Tile identity lost");
-    const auto& cell = cells.front();
-    require(cell.downloadUrl() == packUrl && oseaCatalogUrl == base + "tiles-europe-catalog-v3/catalog.json",
+    require(cells.size() == 3 && cells.back().id() == "openseamap:b6_0_500000000", "Tile identity lost");
+    const auto& cell = cells.back();
+    require(cells[0].osea->pack == cell.osea->pack && cells[1].version() == cell.version() &&
+            cells[0].usage == 4 && cells[1].usage == 5 && cell.usage == 6, "Unshared detail slice");
+    for (const auto& view : cells) {
+        const auto local = cache / (view.cell + ".osea");
+        extractOseaTile(path, view, local, {});
+        bool buoy = false;
+        const auto metadata = readOseaRecords(local, [&](const ChartFeature& r) {
+            buoy |= r.sourceType == "osea:LateralBuoy";
+        }, {});
+        require(metadata.usageBand == view.usage && buoy == (view.usage == 6), "Incorrect detail mask");
+    }
+    auto sparse = catalog;
+    sparse["tiles"][0]["features"] = {0, 6};
+    std::ofstream(index) << sparse;
+    ProviderCatalogue remote;
+    for (auto& view : readOseaCatalogue(index, {})) remote.emplace(view.id(), view);
+    std::vector<ChartInventoryCell> visible;
+    appendViewportCells(visible, remote, cache, {{.1, 50.1, .2, 50.2}, 6});
+    require(visible.size() == 1 && visible.front().usageBand == 5, "Missing non-port waterfront at close zoom");
+    rejects([&] { extractOseaTile(path, remote.begin()->second, output, {}); });
+    require(cell.downloadUrl() == packUrl && oseaCatalogUrl == base + "tiles-europe-catalog-v4/catalog.json",
             "The catalog and regional download locations were confused");
     require(cell.version() == digest(data) && cell.archiveId() == digest(pack) &&
             cell.downloadBytes() == pack.size(), "Confused tile and archive identity");
@@ -284,27 +329,27 @@ void run(const fs::path& cache) {
         auto& tiles = split["tiles"];
         tiles[0]["length"] = half;
         auto other = entry;
-        other["id"] = "b6_2500000_500000000.osea";
+        other["id"] = "b4_2500000_500000000.osea";
         other["display"] = {.25, 50, .5, 50.25};
         other["offset"] = half;
         other["length"] = data.size() - half;
         tiles.push_back(other);
         std::ofstream(index) << split;
         const auto pair = readOseaCatalogue(index, {});
-        require(pair.size() == 2 && pair.front().osea->pack == pair.back().osea->pack, "Duplicate pack metadata");
+        require(pair.size() == 6 && pair.front().osea->pack == pair.back().osea->pack, "Duplicate pack metadata");
     }
     auto west = catalog;
-    west["tiles"][0]["id"] = "b6_-2500000_500000000.osea";
+    west["tiles"][0]["id"] = "b4_-2500000_500000000.osea";
     west["tiles"][0]["display"] = {-.25, 50, 0, 50.25};
     std::ofstream(index) << west;
     rejects([&] { readOseaCatalogue(index, {}); });
-    const auto westUrl = base + "tiles-europe-v3-n45-w15/" + name;
+    const auto westUrl = base + "tiles-europe-v4-n45-w15/" + name;
     west["assets"][name]["url"] = westUrl;
     std::ofstream(index) << west;
     require(readOseaCatalogue(index, {}).front().downloadUrl() == westUrl, "Wrong release west of Greenwich");
-    for (const auto& url : {base + "tiles-europe-v3/" + name, base + "tiles-europe-catalog-v3/" + name,
+    for (const auto& url : {base + "tiles-europe-v4/" + name, base + "tiles-europe-catalog-v4/" + name,
                             packUrl + "?alt",
-                            base + "tiles-europe-v3-n45-e0/../" + name, base + "tiles-europe-v3-n45-e0/other.pack"}) {
+                            base + "tiles-europe-v4-n45-e0/../" + name, base + "tiles-europe-v4-n45-e0/other.pack"}) {
         auto bad = catalog;
         bad["assets"][name]["url"] = url;
         std::ofstream(index) << bad;
@@ -315,15 +360,15 @@ void run(const fs::path& cache) {
     std::ofstream(index) << wrongBand;
     rejects([&] { readOseaCatalogue(index, {}); });
     auto old = catalog;
-    old["format"] = old["schema"] = 2;
+    old["format"] = old["schema"] = 3;
     std::ofstream(index) << old;
     rejects([&] { readOseaCatalogue(index, {}); });
     for (unsigned n : {0u, 7u}) {
         auto wrongCount = catalog;
-        wrongCount["tiles"][0]["features"] = n;
+        wrongCount["tiles"][0]["features"][2] = n;
         std::ofstream(index) << wrongCount;
         const auto mismatched = readOseaCatalogue(index, {});
-        rejects([&] { extractOseaTile(path, mismatched.front(), output, {}); });
+        rejects([&] { extractOseaTile(path, mismatched.back(), output, {}); });
     }
     ProviderCatalogue all;
     for (unsigned i = 1; i <= 6; ++i) {

@@ -8,7 +8,7 @@
 namespace chart {
 
 inline constexpr std::string_view oseaCatalogUrl =
-    "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v3/catalog.json";
+    "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v4/catalog.json";
 
 struct OseaPack {
     std::string id, url;
@@ -21,6 +21,7 @@ struct OseaSlice {
     std::array<std::uint8_t, 32> digest;
     std::shared_ptr<const OseaPack> pack;
     Bounds display;
+    unsigned viewMask{};
 };
 
 std::vector<ProviderCell> readOseaCatalogue(const std::filesystem::path&, std::stop_token);
