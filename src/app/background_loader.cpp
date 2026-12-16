@@ -1387,21 +1387,41 @@ struct BackgroundLoader::Session {
         }
     }
 
+    // A cold regional view can require many NOAA cells. Let one download
+    // slot make progress on inland archives during that foreground batch.
+    // The worker owns the cursor until joined and never touches residency.
+    struct InlandReadAhead {
+        std::vector<std::string> ids;
+        std::size_t next{};
+        std::jthread worker;
+
+        void start(ChartSources background, std::stop_token token) {
+            background.downloadJobs = 1;
+            background.refresh = background.refreshCachedCells = false;
+            worker = std::jthread([this, background = std::move(background), token](std::stop_token settled) {
+                while (next < ids.size() && !settled.stop_requested() && !token.stop_requested()) {
+                    if (background.resources && background.resources->snapshot().pressured()) break;
+                    try {
+                        prefetchChartPackages(background, {ids[next]}, token, nullptr);
+                    } catch (const std::exception& failure) {
+                        if (!token.stop_requested()) std::osyncstream(std::cerr) << "ENC prefetch: " << failure.what() << '\n';
+                    }
+                    ++next;
+                }
+            });
+        }
+    };
+
     void finishViewport(std::unique_lock<std::mutex>& lock, const ViewRequest& view, std::stop_token token,
-                        std::optional<NoaaViewSelection>& selection, std::string& error) {
+                        std::optional<NoaaViewSelection>& selection, std::string& error, InlandReadAhead& inland) {
         if (!token.stop_requested()) {
             std::vector<std::string> nearby;
             std::vector<std::string> downloads;
             std::vector<std::string> maintenance;
             if (selection) nearby = std::move(selection->nearby);
             if (canPrefetch()) {
-                // An unavailable NOAA catalogue can leave the foreground
-                // selection empty even when USACE discovery succeeded.
-                downloads = loader_detail::inlandViewportDownloads(sources, view.viewport,
-                    selection ? std::span<const std::string>(selection->visible) : std::span<const std::string>{}, retryAfter);
                 if (selection) {
-                    auto peru = loader_detail::peruViewportDownloads(sources, view.viewport, selection->visible, retryAfter);
-                    std::ranges::move(peru, std::back_inserter(downloads));
+                    downloads = loader_detail::peruViewportDownloads(sources, view.viewport, selection->visible, retryAfter);
                     for (const auto& cell : selection->visible) {
                         if (residency.view().current(cell, view.viewport) && dueForRefresh(cell)) maintenance.push_back(cell);
                     }
@@ -1427,12 +1447,13 @@ struct BackgroundLoader::Session {
                 for (const auto& id : selection->visible) include(id);
                 for (const auto& id : owner.pinned_) include(id);
             }
-            const bool backgroundWork = !downloads.empty() || !rasterCells.empty() || communityReadAhead ||
+            const bool backgroundWork = !inland.ids.empty() || !downloads.empty() || !rasterCells.empty() || communityReadAhead ||
                                         !nearby.empty() || !maintenance.empty();
             // Before finish() wakes the main loop, so relief sees that only prefetch remains.
             lock.lock();
             owner.loadingViewport_.reset();
             if (owner.viewportPending_) {
+                if (inland.worker.joinable()) owner.viewportStop_.request_stop();
                 lock.unlock();
                 finish(std::move(error));
                 lock.lock();
@@ -1441,6 +1462,9 @@ struct BackgroundLoader::Session {
             owner.activity_ = backgroundWork ? Activity::background : Activity::idle;
             lock.unlock();
             finish(std::move(error));
+            // Report visible completion before waiting on an in-flight ZIP.
+            // A camera change now cancels that transfer through the view token.
+            if (inland.worker.joinable()) inland.worker.join();
             if (backgroundWork) {
                 if (!rasterCells.empty()) {
                     try {
@@ -1505,6 +1529,8 @@ struct BackgroundLoader::Session {
                         return false;
                     });
                     if (canPrefetch()) {
+                        for (auto& id : std::span(inland.ids).subspan(inland.next))
+                            nearbyToWarm.push_back({std::move(id), true});
                         for (auto& id : downloads) nearbyToWarm.push_back({std::move(id), true});
                         for (auto& id : nearby) nearbyToWarm.push_back({std::move(id)});
                     }
@@ -1619,8 +1645,22 @@ struct BackgroundLoader::Session {
         owner.loadingViewport_ = view.viewport;
         residency.syncResidency();
         lock.unlock();
+        InlandReadAhead inland;
+        if (canPrefetch() && !token.stop_requested()) {
+            // The inland catalogue can still be usable if NOAA selection failed.
+            const std::span<const std::string> visible = selection ? std::span(selection->visible) : std::span<std::string>{};
+            inland.ids = loader_detail::inlandViewportDownloads(sources, view.viewport, visible, retryAfter);
+            if (!inland.ids.empty() && !needed.empty() && sources.downloadJobs > 1) {
+                inland.start(sources, token);
+                --sources.downloadJobs;
+            }
+        }
         loadVisible(view, token, selection, needed, error);
-        finishViewport(lock, view, token, selection, error);
+        if (inland.worker.joinable()) {
+            inland.worker.request_stop();
+            ++sources.downloadJobs;
+        }
+        finishViewport(lock, view, token, selection, error, inland);
         previousView = view.viewport;
     }
 
