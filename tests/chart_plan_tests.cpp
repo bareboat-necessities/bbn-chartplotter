@@ -690,31 +690,6 @@ void testProviderLayers() {
            fallback.missing.empty(), "Hidden sheets or unavailable cells leaked into the fallback plan");
 }
 
-void testPeruRasterOrder() {
-    using namespace chart;
-    const auto sheet = [](std::string id, unsigned scale) {
-        Chart chart;
-        chart.inventoryId = std::move(id);
-        chart.compilationScale = scale;
-        chart.usageBand = chartBandForScale(scale);
-        chart.rasterPage = std::make_shared<ChartRasterPage>();
-        return chart;
-    };
-    const auto overview = sheet("brasil:19001", 10'000'000);
-    const auto river = sheet("peru:4101", 75'000);
-    const auto port = sheet("peru:4151", 25'000);
-    ChartActivation activation;
-    auto country = wanted(1, 1, {-82, -19, -68, 1}, {overview.id(), river.id(), port.id()});
-    country.camera = View{mercator(-75, -9), 2'800};
-    activation.setDesired(country);
-    activation.addResident(port);
-    activation.addResident(river);
-    activation.addResident(overview);
-    activation.update();
-    expect(activation.plan().drawOrder() == std::vector<const Chart*>{&overview, &river, &port},
-           "A late overview must not cover the Amazon panels or the Iquitos inset");
-}
-
 void testRasterPanCoverage() {
     using namespace chart;
     auto old = makeChart("US5RASTA", {-47, -25, -45, -23});
@@ -780,6 +755,31 @@ void testRasterPanCoverage() {
     const std::vector<ActiveChart> updated{{&coast, ChartRole::preferred}, {&replacement, ChartRole::preferred}};
     expect(activation.plan().settled() && activation.plan().charts == updated,
            "Switch to the replacement after it covers the requested raster view");
+}
+
+void testPeruRasterOrder() {
+    using namespace chart;
+    const auto sheet = [](std::string id, unsigned scale) {
+        Chart chart;
+        chart.inventoryId = std::move(id);
+        chart.compilationScale = scale;
+        chart.usageBand = chartBandForScale(scale);
+        chart.rasterPage = std::make_shared<ChartRasterPage>();
+        return chart;
+    };
+    const auto overview = sheet("brasil:19001", 10'000'000);
+    const auto river = sheet("peru:4101", 75'000);
+    const auto port = sheet("peru:4151", 25'000);
+    ChartActivation activation;
+    auto country = wanted(1, 1, {-82, -19, -68, 1}, {overview.id(), river.id(), port.id()});
+    country.camera = View{mercator(-75, -9), 2'800};
+    activation.setDesired(country);
+    activation.addResident(port);
+    activation.addResident(river);
+    activation.addResident(overview);
+    activation.update();
+    expect(activation.plan().drawOrder() == std::vector<const Chart*>{&overview, &river, &port},
+           "A late overview must not cover the Amazon panels or the Iquitos inset");
 }
 
 void testVectorPagePan() {
@@ -1142,8 +1142,8 @@ int main() {
         testScaleTransitions();
         testCoveragePolygons();
         testProviderLayers();
-        testPeruRasterOrder();
         testRasterPanCoverage();
+        testPeruRasterOrder();
         testVectorPagePan();
         testManyCells(root / "f");
         testLateAndFailedResults(root / "g");
