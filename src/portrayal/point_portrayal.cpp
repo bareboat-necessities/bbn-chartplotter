@@ -2603,14 +2603,18 @@ std::string_view s101FeatureAcronym(std::string_view type) {
         {"SpanFixed", "BRIDGE"}, {"SpanOpening", "BRIDGE"}, {"Dolphin", "MORFAC"}, {"Bollard", "MORFAC"},
         {"Helipad", "RUNWAY"},
     };
-    const auto alias = std::ranges::find(native_types, type, &std::pair<std::string_view, std::string_view>::first);
-    if (alias != std::ranges::end(native_types)) return alias->second;
-    using Mapping = std::span<const std::pair<std::string_view, const char*>>;
-    for (const auto group : {Mapping(feature_codes), Mapping(geometry_codes)}) {
-        const auto mapping = std::ranges::find_if(group, [type](const auto& code) { return type == code.second; });
-        if (mapping != group.end()) return mapping->first;
-    }
-    return type;
+    // Build the reverse mapping once. All views refer to static vocabulary
+    // entries. Native aliases take precedence, then the first matching code.
+    static const auto acronyms = [] {
+        std::unordered_map<std::string_view, std::string_view> result;
+        result.reserve(std::size(native_types) + std::size(feature_codes) + std::size(geometry_codes));
+        for (const auto& [name, code] : native_types) result.try_emplace(name, code);
+        for (const auto& [code, name] : feature_codes) result.try_emplace(name, code);
+        for (const auto& [code, name] : geometry_codes) result.try_emplace(name, code);
+        return result;
+    }();
+    const auto found = acronyms.find(type);
+    return found == acronyms.end() ? type : found->second;
 }
 
 int s101VerticalTechnique(int s57_value) {

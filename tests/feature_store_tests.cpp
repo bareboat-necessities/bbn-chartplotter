@@ -1106,6 +1106,20 @@ void testStreamedGeneration(const std::filesystem::path& root) {
         requireSameDataset(matching, restored);
     }
 
+    for (const auto* records : {&source, &*replay}) {
+        // Skip the first feature and its three links. The next one must
+        // retain both its original pick ID and its own association.
+        unsigned visited = 0;
+        ChartDataset selected{records->metadata, {}};
+        records->replayKind(RecordKind::feature, [&](const ChartFeature& record, std::size_t ordinal) {
+            require(ordinal == 4, "Class filter renumbered a feature");
+            selected.features.push_back(record);
+        }, [&](std::string_view raw, std::string_view type) {
+            return raw == "ACHARE" && type == "AnchorageArea" && ++visited == 2;
+        });
+        requireSameDataset(ChartDataset{expected.metadata, {expected.features.back()}}, selected);
+    }
+
     const std::array<std::string_view, 3> sourceTypes{
         expected.features.front().sourceType, "Point3D", "unmapped-source-class"};
     ChartDataset matching{expected.metadata, {}}, selected{replay->metadata, {}};

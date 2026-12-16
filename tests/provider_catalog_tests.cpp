@@ -444,6 +444,27 @@ void testDownloadRadiusCatalogue(const fs::path& cache) {
     write(catalogue, std::string(header) + cell("U37ZZ001", "7.7 MB", coverage, "02/29/2024") + std::string(footer));
     write(catalogue.parent_path() / "packages/U37ZZ001.zip", "cached regional archive");
 
+    {
+        auto previous = std::make_shared<ProviderCatalogue>();
+        for (auto provider : {ChartProvider::usace, ChartProvider::elwis, ChartProvider::openseamap}) {
+            ProviderCell old;
+            old.provider = provider;
+            old.cell = "previous";
+            previous->emplace(old.id(), old);
+        }
+        const auto bad = providerCataloguePath(cache, ChartProvider::elwis);
+        fs::create_directories(bad.parent_path());
+        write(bad, "invalid catalogue");
+        auto refresh = sources;
+        refresh.providerCatalogue = previous;
+        const std::array requested{ChartProvider::elwis, ChartProvider::usace};
+        const auto next = loadProviderCatalogues(refresh, requested, {});
+        expect(next->size() == 3 && next->contains("usace:U37ZZ001") &&
+               next->contains("elwis:previous") && next->contains("openseamap:previous") &&
+               previous->contains("usace:previous") && !previous->contains("usace:U37ZZ001"),
+               "Refresh must retain failed and untouched providers without mutating an active view");
+    }
+
     downloadChartsForRadius(sources, {-79.5, 39.5}, {-79.55, 39.45, -79.45, 39.55}, 1, progress);
     expect(updates.size() == 1 && updates.front().label == "No chart packages selected within the radius",
            "A cached catalogue can establish that no chart packages meet the radius");

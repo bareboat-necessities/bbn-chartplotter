@@ -362,8 +362,14 @@ PortrayalAtlas pack_atlas(std::span<const std::uint8_t> archive, ChartPalette pa
     const auto symbols = read_symbols(archive, palette);
     std::vector<Raster> rasters;
     rasters.reserve(atlas_entry_count);
+    // Packing depends on the sorted dimensions. Keep the transparent
+    // bitmaps compressed while finding the layout, then unpack one at a time.
+    const auto stage = [&](Raster raster) {
+        raster.pixels = zstdCompressCompact(raster.pixels, 1);
+        rasters.push_back(std::move(raster));
+    };
     for (const auto& [name, source] : symbols.svg) {
-        rasters.push_back(rasterize(name, source, symbols.stylesheet));
+        stage(rasterize(name, source, symbols.stylesheet));
     }
     constexpr float screen_size = portrayal_pixels_per_mm / portrayal_raster_pixels_per_mm;
     for (auto& glyph : make_chart1_glyphs(portrayal_raster_pixels_per_mm,
@@ -372,7 +378,7 @@ PortrayalAtlas pack_atlas(std::span<const std::uint8_t> archive, ChartPalette pa
                       glyph.baseline_x * screen_size, glyph.baseline_y * screen_size,
                       std::move(glyph.rgba), glyph.advance * screen_size, 0};
         extend_transparent_colors(raster);
-        rasters.push_back(std::move(raster));
+        stage(std::move(raster));
     }
     if (rasters.size() != atlas_entry_count) {
         throw std::runtime_error("Incomplete Chart 1 label glyph set");
@@ -421,8 +427,9 @@ PortrayalAtlas pack_atlas(std::span<const std::uint8_t> archive, ChartPalette pa
     for (std::size_t index = 0; index < rasters.size(); ++index) {
         const auto& raster = rasters[index];
         const auto location = locations[index];
+        const auto pixels = zstdDecompress(raster.pixels, std::size_t(raster.width) * raster.height * 4);
         for (int row = 0; row < raster.height; ++row) {
-            const auto* begin = raster.pixels.data() + row * raster.width * 4;
+            const auto* begin = pixels.data() + row * raster.width * 4;
             auto* destination = atlas.image.rgba.data() +
                                 ((location.y + row) * atlas_width + location.x) * 4;
             std::copy_n(begin, raster.width * 4, destination);
@@ -474,7 +481,7 @@ void save_atlas(const std::filesystem::path& path, PortrayalAtlas& atlas) {
         }
     }
     atlas.layout_digest = layout_digest(std::span(output).subspan(records));
-    const auto pixels = zstdCompress(atlas.image.rgba);
+    const auto pixels = zstdCompressCompact(atlas.image.rgba);
     append_u32(output, static_cast<std::uint32_t>(pixels.size()));
     output.insert(output.end(), pixels.begin(), pixels.end());
     const auto digest = sha256(output);
