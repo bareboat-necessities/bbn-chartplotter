@@ -30,12 +30,17 @@ namespace chart {
 class WorkerPool;
 class ResourceManager;
 
+// The viewer can present originals while missing enhancements are built.
+// Headless preparation waits for space in the bounded disk writer instead.
+enum class RasterPass { display, preview, prepare };
+
 struct ChartMeshRequest {
     std::optional<ChartPageRequest> viewport;
     std::size_t residentLimit{std::numeric_limits<std::size_t>::max()};
     bool metadataOnly{};
     bool verifyFrames{};
     RasterScaling rasterScaling{RasterScaling::detail};
+    RasterPass rasterPass{RasterPass::display};
 };
 
 struct ChartSources {

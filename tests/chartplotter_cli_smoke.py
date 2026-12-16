@@ -160,9 +160,22 @@ def run_suite(args, work):
     charts = work / "brazil"
     run("generate Brazil KAP fixture", assets / "bsb-chart-tests", "--write-brazil-fixture", charts)
     cli("import Brazil KAP files", *cache, *offline, "--import-brazil-raster", charts, expect="installed 1")
+    cli("install and precompute a Brazil view", *cache, *offline, "--import-brazil-raster", charts,
+        "--view=179.25,-0.04,179.39,0.04", "--size", "320x200", expect="Ready with 1 raster chart(s)")
+    if not any((cache[1] / "raster-tiles").rglob("*.tile")):
+        raise AssertionError("The imported KAP view was not persisted")
     for mode in ("original", "smooth", "detail"):
         cli(f"select imported Brazil chart with {mode} scaling", *cache, *offline, "--chart-provider", "brasil",
             "--chart-cell", "brasil:1501", "--raster-scaling", mode, "--prepare-only", expect="Ready with 1 raster chart(s)")
+
+    tiles = cache[1] / "raster-tiles"
+    existing = set(tiles.rglob("*.tile"))
+    cli("prepare a KAP view before starting the viewer", *cache, *offline, "--chart-provider", "brasil",
+        "--chart-cell", "brasil:1501", "--view=178.987,-0.04,179.12,0.04", "--no-relief",
+        "--size", "320x200", "--prepare-only", expect="Ready with 1 raster chart(s)")
+    prepared = set(tiles.rglob("*.tile"))
+    if len(prepared - existing) < 2:
+        raise AssertionError("Headless KAP preparation did not persist projected tiles")
 
     # The fixture's western cutline crosses a fractional pixel in this view.
     # Compare captures from the same driver instead of storing golden images.
@@ -177,6 +190,8 @@ def run_suite(args, work):
         return path.read_bytes()
 
     default_kap = kap_snapshot()
+    if set(tiles.rglob("*.tile")) != prepared:
+        raise AssertionError("The initial KAP display needed additional tiles after preparation")
     if default_kap != kap_snapshot("detail") or default_kap == kap_snapshot("original"):
         raise AssertionError("KAP rendering must default to detail and support an unfiltered override")
 

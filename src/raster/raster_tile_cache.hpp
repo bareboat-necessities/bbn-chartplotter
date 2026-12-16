@@ -39,8 +39,9 @@ public:
     [[nodiscard]] std::shared_ptr<const ChartRasterTile> lookup(const RasterTileKey& key,
         Bounds interior, Bounds padded, unsigned width, unsigned height, std::stop_token stop = {});
     // Return the shared tile if another worker already published the same key.
+    // A preparation token allows backpressure. Interactive callers never wait on the writer.
     std::shared_ptr<const ChartRasterTile> remember(const RasterTileKey& key,
-                                                   std::shared_ptr<const ChartRasterTile> tile);
+        std::shared_ptr<const ChartRasterTile> tile, std::optional<std::stop_token> preparation = {});
     [[nodiscard]] std::optional<BsbWindow> readWindow(const std::filesystem::path& panel, Bounds bounds,
         unsigned width, unsigned height, std::stop_token stop = {},
         RasterScaling scaling = RasterScaling::original);

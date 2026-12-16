@@ -323,6 +323,39 @@ void testFilterKernel() {
             pixel(zoom, 16, 16, palette[1]) && pixel(zoom, 22, 22, palette[1]) &&
             pixel(zoom, 19, 19, palette[0]), "Enlargement lost a colored dot, contact, isolated mark or gap");
 
+    // A block F next to a one-pixel stem. A run meeting a square
+    // terminal must not round it off or close the one-pixel white gap.
+    const auto letter = [&](bool transpose) {
+        ink.fill(0);
+        for (int y = 13; y < 20; ++y) {
+            for (int x = 13; x < 20; ++x) {
+                const bool mark = x == 13 || x == 19 || (y == 13 && x <= 17) || (y == 16 && x <= 16);
+                ink[transpose ? x * 32 + y : y * 32 + x] = mark;
+            }
+        }
+        write();
+        return render(triple, full, RasterScaling::detail, 27);
+    };
+    const auto upright = letter(false);
+    const auto turned = letter(true);
+    for (int y = 0; y < 27; ++y) {
+        for (int x = 0; x < 27; ++x) {
+            require(upright.rgba[4 * (y * 27 + x)] == turned.rgba[4 * (x * 27 + y)],
+                    "Transposing a glyph changed its stroke profile");
+        }
+        require(pixel(upright, 19, y, palette[0]), "Enlargement closed a one-pixel gap");
+    }
+    require(upright.rgba[4 * (3 * 27 + 17)] < 128 && upright.rgba[4 * (5 * 27 + 17)] < 128,
+            "A square terminal lost a corner");
+    const auto fractional = [](int x, int y) { return Point{12 + (x + 0.4) / 3, 12 + (y + 0.4) / 3}; };
+    const auto shifted = render(fractional, full, RasterScaling::detail, 27);
+    for (int y = 0; y < 9; ++y) {
+        for (int x = 0; x < 9; ++x) {
+            const bool dark = shifted.rgba[4 * ((3 * y + 1) * 27 + 3 * x + 1)] < 128;
+            require(dark == bool(ink[(y + 12) * 32 + x + 12]), "Fractional zoom displaced a glyph center");
+        }
+    }
+
     // A magnified footprint crossing an alpha edge needs true coverage.
     ink.fill(3);
     for (int y = 0; y < 32; ++y) std::fill_n(&ink[y * 32], 16, 2);
@@ -845,6 +878,38 @@ void testBrazilRasterImport() {
     sources.offline = true;
     const auto view = projected(179.1, -0.1, 180.9, 0.1);
     sources.meshRequest.viewport = ChartPageRequest{view, view, 2'000};
+    // Prepare the same projected grid as the viewer. A new loader only
+    // returns enhancements in the preview pass when all are on disk.
+    const auto close = projected(179.95, -0.04, 180.05, 0.04);
+    auto prepare = sources;
+    prepare.meshRequest = {ChartPageRequest{close, close, 12}};
+    prepare.meshRequest.rasterPass = RasterPass::preview;
+    const auto load = [&] {
+        std::shared_ptr<const ChartRasterPage> page;
+        streamCharts(prepare, [&](Chart chart) { page = chart.rasterPage; });
+        require(page && !page->tiles.empty(), "Missing original during KAP preparation");
+        return page;
+    };
+    require(load()->filteredTiles.empty(), "A cold preview performed filtering");
+    prepare.meshRequest.metadataOnly = true;
+    prepare.meshRequest.rasterPass = RasterPass::prepare;
+    const auto built = load();
+    require(built->filteredTiles.size() == built->tiles.size(), "Headless preparation skipped KAP tiles");
+    prepare.meshRequest.metadataOnly = false;
+    prepare.meshRequest.rasterPass = RasterPass::preview;
+    const auto cached = load();
+    require(cached->filteredTiles.size() == built->filteredTiles.size(), "Missing filtered disk tiles after ingest");
+    for (std::size_t i = 0; i < cached->tiles.size(); ++i) {
+        require(!cached->tiles[i]->filtered && cached->filteredTiles[i]->filtered &&
+                cached->tiles[i]->raster.rgba == built->tiles[i]->raster.rgba &&
+                cached->filteredTiles[i]->raster.rgba == built->filteredTiles[i]->raster.rgba,
+                "Reopening a prepared page changed pixels or the shader selection");
+    }
+    prepare.meshRequest.rasterScaling = RasterScaling::smooth;
+    require(load()->filteredTiles.empty(), "A different scaling mode reused the detail cache");
+    prepare.meshRequest.rasterScaling = RasterScaling::original;
+    require(load()->filteredTiles.empty(), "Original mode displayed prepared enhancements");
+
     std::vector<Chart> charts;
     streamCharts(sources, [&](Chart chart) { charts.push_back(std::move(chart)); });
     require(charts.size() == 1 && charts.front().rasterPage && !charts.front().rasterPage->tiles.empty() &&
