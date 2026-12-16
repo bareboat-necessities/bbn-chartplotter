@@ -91,6 +91,8 @@ floor, calibration and Vulkan linear sampler remain in use.
   Apply a 5×5 separable tent kernel with weights 1, 2, 3, 2, 1 per axis.
   Restore contrast about the local midpoint within the channel extrema.
   Five saved rows make the result independent of traversal direction.
+  Skip the tent on a straight run through all five taps to avoid
+  alternating light and dark edges along the sides of long strokes.
 * Keep the source centers, the original alpha and narrow gaps. Four
   passes on non-touching blocks use an 8-connected dark and 4-connected
   light simple-point test. The tent pass keeps the resulting classes.
@@ -126,6 +128,24 @@ These checks measure connectivity and threshold changes. They miss
 color-only changes and cannot establish legibility. Some curves look
 more angular when stroke ends retain their shape.
 
+Compare the black mask of each rendered crop to the matching unfiltered
+view. Count both gained and lost dark pixels, then divide by the original
+dark pixel count. Origins are measured from the upper left. A perfectly
+blocky copy would score zero. This check quantifies shape changes and
+penalizes deliberate smoothing as well as unwanted rounding.
+
+| View and crop (x, y, width, height) | xBRZ | Earlier BBN | Tuned BBN |
+| --- | ---: | ---: | ---: |
+| `farol` vertical F at 16× (95, 1132, 323, 210) | 7.59% | 4.01% | 3.85% |
+| `piacaguera` vertical italic at 9× (105, 39, 252, 1741) | 21.78% | 18.99% | 18.55% |
+| `fullplaya` vertical beach name at 10× (82, 78, 308, 1687) | 15.18% | 12.69% | 13.30% |
+| `callao` rotated LL at 6× (100, 640, 300, 369) | 3.74% | 3.48% | 3.49% |
+| `sound` small digits at 10× (111, 228, 307, 367) | 15.75% | 13.45% | 13.78% |
+
+The earlier BBN filter stayed closer to the sampled mask in several
+crops. The tuned version keeps square terminals and smooths sloping
+runs. Inspect both edges and gaps when comparing the results.
+
 Across four sheets and six scales from 1/6× through 3×, compare four
 independent 258 × 258 tiles including guards against one 514 × 514
 read. All 25,560,576 channels matched.
@@ -136,19 +156,20 @@ Debian 13 amd64 Release builds on a Xeon Platinum 8573C, Mesa llvmpipe
 LLVM 19.1.7 with four threads, headless Vulkan. Use eight offline views
 at 6× to 12× and five runs per condition in rotating order. Each run is
 a fresh process. Clear only the projected tiles between groups. Retain
-installed sources and the OS page cache. Time columns show pooled medians over 40 samples in each row.
+installed sources and the OS page cache. Time columns show pooled
+medians over 40 samples in each row.
 
 | Run | Summed worker elapsed ms | Last presentation ms | Process wall ms | Mean tile KiB/view |
 | --- | ---: | ---: | ---: | ---: |
-| xBRZ cold | 109.82 | 257.33 | 469.47 | 9.52 |
-| xBRZ reopen | 98.11 | 256.62 | 448.35 | 9.52 |
-| Tuned cold | 114.21 | 269.82 | 468.31 | 67.70 |
-| Tuned reopen | 8.13 | 193.95 | 389.53 | 67.70 |
-| Headless preparation | 99.45 | — | 230.38 | 69.46 |
-| Tuned after preparation | 8.07 | 191.82 | 423.41 | 69.46 |
+| xBRZ cold | 100.42 | 235.50 | 406.35 | 9.52 |
+| xBRZ reopen | 84.51 | 212.62 | 380.26 | 9.52 |
+| Tuned cold | 97.61 | 226.22 | 397.21 | 58.22 |
+| Tuned reopen | 7.66 | 169.51 | 330.73 | 58.46 |
+| Headless preparation | 89.83 | — | 201.49 | 60.39 |
+| Tuned after preparation | 7.41 | 176.49 | 355.50 | 60.39 |
 
 Storage includes compressed file sizes and excludes filesystem
-overhead. The eight prepared views totalled 555.6 KiB versus 76.1 KiB
+overhead. The eight prepared views totalled 483.1 KiB versus 76.1 KiB
 for the original-only cache on main. Interactive shutdown sometimes
 skipped the last write. Headless preparation completed all eight sets.
 All cold, reopened and prepared tuned snapshots matched byte for byte
@@ -157,13 +178,18 @@ for each camera.
 Last presentation is elapsed time from a process startup timer through
 the last `vkQueuePresentKHR` return of a one-frame snapshot run. It
 includes startup and any preview frames. Process wall time also includes
-PNG capture and shutdown. Worker time comes from the application's
-`--profile` sum across completed jobs. It measures elapsed work across jobs and can exceed wall time. The prepared path cut median time to the final presentation by
-25% versus reopening with xBRZ. Cold presentation took 5% longer.
+PNG capture and shutdown. Worker time is the application's `--profile`
+sum of elapsed times across completed jobs. It can exceed wall time.
+
+The prepared path cut median time to final presentation by 17% versus
+a warm xBRZ reopen. Both tuned repeat paths read the same filtered
+cache format. The small differences between those paths and between
+the two cold timings can reflect host load. Preparing first moves work
+out of the viewer and costs extra time if a view is only opened once.
 
 In separate 60-frame runs, three per view, median raster uploads fell
-from 12 to 6. The median of reported mean frame times was 7.97 ms with
-xBRZ and 8.22 ms with the tuned filter. These runs include startup
+from 12 to 6. The median of reported mean CPU frame times was 7.20 ms
+with xBRZ and 7.26 ms with the tuned filter. These runs include startup
 frames. The benefit is earlier availability of the finished page.
 The software renderer gives no evidence of a sustained FPS gain.
 Hardware GPU and Raspberry Pi results remain unmeasured.

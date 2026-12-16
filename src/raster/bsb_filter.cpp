@@ -423,8 +423,13 @@ bool softenSteps(std::span<Pixel> pixels, int pitch, int height, std::stop_token
         for (int x = 2; x + 2 < pitch; ++x) {
             if (x % 3 == 1 && y % 3 == 1) continue;
             const auto center = taps[2][x];
-            if (taps[1][x] == center && taps[3][x] == center &&
-                taps[2][x - 1] == center && taps[2][x + 1] == center) continue;
+            // A long straight edge has no stair step. Filtering only its
+            // sides would vary stroke weight between anchored centers.
+            const bool horizontal = taps[2][x - 1] == center && taps[2][x + 1] == center;
+            const bool vertical = taps[1][x] == center && taps[3][x] == center;
+            if ((horizontal && vertical) ||
+                (horizontal && taps[2][x - 2] == center && taps[2][x + 2] == center) ||
+                (vertical && taps[0][x] == center && taps[4][x] == center)) continue;
             Pixel lo = center, hi = center;
             std::array<int, 3> sum{};
             for (int j = 0; j < 5; ++j) {

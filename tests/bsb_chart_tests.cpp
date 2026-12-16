@@ -347,6 +347,12 @@ void testFilterKernel() {
     }
     require(upright.rgba[4 * (3 * 27 + 17)] < 128 && upright.rgba[4 * (5 * 27 + 17)] < 128,
             "A square terminal lost a corner");
+    for (int y = 9; y < 18; ++y) {
+        for (int x = 20; x <= 24; ++x) {
+            require(pixel(upright, x, y, palette[x > 20 && x < 24]),
+                    "A straight one-pixel stem acquired a halo or varying weight");
+        }
+    }
     const auto fractional = [](int x, int y) { return Point{12 + (x + 0.4) / 3, 12 + (y + 0.4) / 3}; };
     const auto shifted = render(fractional, full, RasterScaling::detail, 27);
     for (int y = 0; y < 9; ++y) {

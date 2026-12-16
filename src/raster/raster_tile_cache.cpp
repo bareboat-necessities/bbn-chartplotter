@@ -80,8 +80,8 @@ std::string tileId(const RasterTileKey& key) {
     // original tiles reusable and version each reconstruction independently.
     switch (key.scaling) {
     case RasterScaling::original: break;
-    case RasterScaling::smooth: source += "kap-smooth-v3\n"; break;
-    case RasterScaling::detail: source += "kap-detail-v3\n"; break;
+    case RasterScaling::smooth: source += "kap-smooth-v4\n"; break;
+    case RasterScaling::detail: source += "kap-detail-v4\n"; break;
     }
     source += generation + '\n' + std::to_string(key.level) + ',' + std::to_string(key.x) + ',' + std::to_string(key.y);
     return fingerprintSources({}, {}, source);
