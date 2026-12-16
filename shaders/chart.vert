@@ -23,6 +23,7 @@ layout(location = 4) in float offsetScale;
 layout(location = 0) out vec4 color;
 layout(location = 1) out vec2 texturePosition;
 layout(location = 2) flat out uint usesAtlas;
+layout(location = 3) out vec2 pagePosition;
 
 layout(constant_id = 0) const bool srgbTarget = false;
 
@@ -49,6 +50,8 @@ layout(push_constant) uniform Transform {
     uint uniformColor;
     vec2 waterOffset;
     vec2 waterPhase;
+    vec2 pageCenter;
+    vec2 pageScale;
 } transform;
 
 vec3 toLinear(vec3 srgb) {
@@ -109,6 +112,15 @@ void main() {
     if (transform.reliefFill != 0u) depth = 1.0;
     gl_Position = vec4(transform.tileCenter + projected * transform.worldToClip +
                        (offset + transform.layoutOffset) * transform.pixelToClip, depth, 1.0);
+    // Entire triangles can span many mesh pages. Clip the final projected
+    // position, including pixel offsets, in Mercator space even on rotated views.
+    pagePosition = vec2(0);
+    if (transform.pageScale.x > 0.0) {
+        vec2 camera = gl_Position.xy / transform.worldToClip;
+        vec2 up = transform.cameraUp;
+        vec2 world = camera.x * transform.cameraRight + camera.y * up / dot(up, up);
+        pagePosition = (world - transform.pageCenter) * transform.pageScale;
+    }
     color = vec4(srgbTarget ? toLinear(ink) : ink, display.a);
     // The community water token is 1,2,250. Test the stored bytes before
     // palette resolution, including the compact uniform-color mesh format.

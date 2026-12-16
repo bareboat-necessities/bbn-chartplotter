@@ -149,7 +149,6 @@ struct ActivePlan {
     // Desired charts dropped by the decoded chart memory manager.
     std::vector<std::string> resourceLimited;
     bool truncated{};
-    std::optional<ChartRasterViewport> presentedRasterViewport{};
 
     // Loading has finished for this generation. Coverage may still be incomplete.
     [[nodiscard]] bool settled() const { return pending.empty(); }
@@ -172,7 +171,6 @@ public:
     // Loading the cell failed while `generation` was current.
     void markFailed(const std::string& cell, std::uint64_t generation);
     void markResourceLimited(const std::string& cell, std::uint64_t generation);
-    void finishViewport(std::uint64_t generation);
     void activatePortrayal(std::uint64_t revision) { portrayalRevision_ = revision; }
     // Recomputes the plan. Returns true when the drawn charts or their order changed.
     // Apply visibility even while an older selection or fallback is resident.
@@ -186,11 +184,8 @@ private:
     std::optional<DesiredCharts> desired_;
     std::unordered_map<std::string, std::uint64_t> failures_;
     std::unordered_map<std::string, std::uint64_t> resourceLimits_;
-    std::optional<std::uint64_t> finishedViewportGeneration_;
     // Charts active when the current generation began.
     std::vector<const Chart*> previous_;
-    // Paint tiers of the last complete raster layer, indexed by sheet identity.
-    std::unordered_map<std::string, ChartRole> presentedRasterTiers_;
     std::uint64_t portrayalRevision_{};
     ActivePlan plan_;
 };
@@ -199,6 +194,8 @@ private:
 // Residency
 
 [[nodiscard]] std::size_t residentBytes(const Chart& chart);
+// Reuse the overlapping part while the loader still requires full coverage.
+[[nodiscard]] bool chartPageIntersects(const ChartMeshPage& page, Bounds viewport);
 // True when all geometry in the chart's intersection with the requested
 // viewport is resident. Compare every visible copy in wrapped world space.
 [[nodiscard]] bool chartMeshCovers(Bounds chartBounds, const std::optional<ChartMeshPage>& page, Bounds viewport);
@@ -289,7 +286,11 @@ void forEachVisibleTile(std::span<const ChartTiles* const> charts, const ViewFoo
     for (std::size_t index = 0; index < charts.size(); ++index) {
         const auto& entry = *charts[index];
         const auto& bounds = entry.chart->bounds;
-        if (!bounds.valid() || !chartMeshCovers(bounds, entry.chart->meshPage, footprint.bounds())) continue;
+        if (!bounds.valid()) continue;
+        // A page can cover part of a moving view. The renderer clips its
+        // geometry to the decoded region until the replacement arrives.
+        const auto& page = entry.chart->meshPage;
+        if (page && !chartPageIntersects(*page, footprint.bounds())) continue;
         for (const double shift : footprint.shifts(bounds)) {
             if (!footprint.intersects(bounds, shift)) continue;
             for (const auto* tile : entry.tiles) {

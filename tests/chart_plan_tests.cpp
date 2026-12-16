@@ -726,8 +726,8 @@ void testRasterPanCoverage() {
         detail.rasterViewport = metres({-46.45, -24.45, -46.05, -24.05});
         single.setDesired(detail);
         single.update();
-        expect(single.plan().presentedRasterViewport && single.plan().presentedRasterViewport->bounds == tileBounds,
-               "A complete single sheet should expose its resident edge pixels");
+        expect(single.plan().complete() && single.plan().drawOrder() == std::vector<const Chart*>{&old},
+               "A single sheet with resident edge pixels must remain active");
     }
     activation.setDesired(close);
     activation.update();
@@ -772,7 +772,18 @@ void testVectorPagePan() {
            activation.plan().pending == Strings{resident.id()},
            "Panning beyond a decoded vector page must keep its visible portion while repaging");
 
-    auto shifted = wanted(2, 5, {0.75, -0.25, 0.9, 0.25}, {resident.id()});
+    const auto camera = viewAt(0.25, 0, 140);
+    expect(!drawList(activation.plan(), camera).empty() &&
+           drawList(activation.plan(), viewAt(0.85, 0, 10)).empty(),
+           "Partial pages should contribute visible tiles only where the page intersects the view");
+    auto nextBand = wanted(2, 4, *panned.view, {"US4PAGE2"});
+    nextBand.meshViewport = panned.meshViewport;
+    activation.setDesired(nextBand);
+    activation.update();
+    expect(planNames(activation.plan(), ChartRole::fallback) == Strings{resident.id()} &&
+           !drawList(activation.plan(), camera).empty() && activation.plan().pending == nextBand.charts,
+           "A band change must keep partial coverage without satisfying the new request");
+    auto shifted = wanted(3, 5, {0.75, -0.25, 0.9, 0.25}, {resident.id()});
     shifted.meshViewport = metres({0.75, -0.25, 0.9, 0.25});
     activation.setDesired(shifted);
     activation.update();

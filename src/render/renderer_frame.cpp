@@ -149,9 +149,8 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
         }
         if (!chartRasterDraws_.empty()) {
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipeline_);
-            const auto clip = chartRasterClip(view);
             for (const auto& draw : chartRasterDraws_) {
-                draws += recordRaster(commands, *draw.texture, draw.bounds(), view, basis, width, height, clip,
+                draws += recordRaster(commands, *draw.texture, draw.bounds(), view, basis, width, height,
                                       draw.tile && draw.tile->filtered);
             }
         }
@@ -254,6 +253,17 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
             {static_cast<float>(draw.layoutOffset.x), static_cast<float>(draw.layoutOffset.y)}, draw.glyphScale,
             stream.uniformColor(), {static_cast<float>(delta.x), static_cast<float>(-delta.y)},
             {static_cast<float>(phase.x), static_cast<float>(phase.y)}};
+        if (draw.chartIndex) {
+            const auto& chart = *active_[*draw.chartIndex]->chart;
+            if (const auto& page = chart.meshPage) {
+                const auto& r = page->region;
+                const auto center = nearestWorldCopy(r.center(), chart.bounds.center().x + draw.shift);
+                transform.pageCenter = {static_cast<float>(center.x - view.center.x),
+                                        static_cast<float>(center.y - view.center.y)};
+                transform.pageScale = {static_cast<float>(2 / (r.east - r.west)),
+                                       static_cast<float>(2 / (r.north - r.south))};
+            }
+        }
         vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
         if (stream.format() == VertexFormat::glyph) {
             vkCmdDraw(commands, 6, count / 6, 0, firstVertex / 6);
@@ -618,12 +628,11 @@ bool Renderer::Impl::draw(View view) {
         presentedView_.rasterAlpha = activeRaster_->pickAlpha;
     }
     presentedView_.chartRasters.clear();
-    presentedView_.chartRasterClip = chartRasterClip(view);
     for (const auto& draw : chartRasterDraws_) {
         if (draw.retainedChart) {
-            presentedView_.chartRasters.push_back({draw.retainedChart, draw.tile.get(), draw.bounds()});
+            presentedView_.chartRasters.push_back({draw.retainedChart, draw.tile, draw.bounds()});
         } else if (const auto owner = chartOwners_.find(draw.chart); owner != chartOwners_.end()) {
-            presentedView_.chartRasters.push_back({owner->second, draw.tile.get(), draw.bounds()});
+            presentedView_.chartRasters.push_back({owner->second, draw.tile, draw.bounds()});
         }
     }
     if (presentedGeometryDirty_) {
