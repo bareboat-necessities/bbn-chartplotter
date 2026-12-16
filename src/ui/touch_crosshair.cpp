@@ -68,9 +68,9 @@ CrosshairLayout::CrosshairLayout(Point viewport, double bottomInset)
     next = {middle + 4, bottom - 56, size.x - 8, bottom - 8};
     // Leave the reticle visible beside the panel on larger displays.
     const double panelWidth = size.x >= 760 ? std::min(480., size.x * .45) : size.x - 16;
-    // Keep the paging buttons above the toolbar's target summary. Very short
-    // windows use that summary row for the panel and hide the summary instead.
-    panel = {8, 8, 8 + panelWidth, bottom - (bottom >= 240 ? 104 : 64)};
+    // Reclaim the summary first, then the Inspect/Next row on short displays.
+    const double reserved = detailsCoverToolbar() ? 6 : bottom < 240 ? 64 : 104;
+    panel = {8, 8, 8 + panelWidth, bottom - reserved};
     const double buttonWidth = panelWidth / 3;
     previousPage = {panel.west + 2, panel.north - 48, panel.west + buttonWidth - 2, panel.north - 4};
     nextPage = {panel.west + buttonWidth + 2, panel.north - 48,
@@ -85,7 +85,7 @@ CrosshairButton CrosshairLayout::hit(Point position, bool detailsOpen) const {
         if (contains(previousPage, position)) return CrosshairButton::previousPage;
         if (contains(nextPage, position)) return CrosshairButton::nextPage;
         if (contains(close, position)) return CrosshairButton::close;
-        if (contains(panel, position)) return CrosshairButton::none;
+        if (detailsCoverToolbar() || contains(panel, position)) return CrosshairButton::none;
     }
     if (contains(inspect, position)) return CrosshairButton::inspect;
     if (contains(next, position)) return CrosshairButton::next;
@@ -201,7 +201,7 @@ bool TouchCrosshair::handle(const SDL_Event& event, Renderer& renderer, Selectio
         redraw_ = true;
         return true;
     }
-    if (!enabled_) return false;
+    if (!visible()) return false;
     if (event.type == SDL_KEYDOWN) {
         const auto key = event.key.keysym.sym;
         if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_TAB) {
@@ -303,7 +303,7 @@ CrosshairPointerResult CrosshairPointer::handle(const SDL_Event& event, const Cr
 }
 
 bool TouchCrosshair::presented(Renderer& renderer, SelectionInspector& inspector) {
-    if (!enabled_) return false;
+    if (!visible()) return false;
     const auto unavailable = renderer.unavailableUi();
     const bool ready = !overlays_.empty() && std::ranges::none_of(overlays_, [&](OverlayId id) {
         return std::ranges::find(unavailable, id) != unavailable.end();
@@ -344,7 +344,7 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
     OverlayBatch batch;
     auto previous = std::move(overlays_);
     overlays_.clear();
-    if (!enabled_) {
+    if (!visible()) {
         batch.remove = std::move(previous);
         renderer.applyUiBatch(std::move(batch));
         return;
@@ -384,18 +384,20 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
         add(path, {color(8, 18, 24), 0, 5, 15}, 90);
         add(path, {color(250, 248, 218), 0, 2, 15}, 91);
     }
-    add(rectangle({0, layout.bottom - 96, size_.x, layout.bottom}), dark, 100);
-    auto status = inspector.label();
-    if (status.empty() && pending_) status = "Center cursor: moving...";
-    if (status.empty()) status = "Pan the chart to place an object under the center cursor";
-    const auto statusPage = crosshairTextPage(status, static_cast<std::size_t>(std::max(12., (size_.x - 24) / 8.5)), 2, 0);
+    if (!detailsOpen_ || !layout.detailsCoverToolbar()) {
+        add(rectangle({0, layout.bottom - 96, size_.x, layout.bottom}), dark, 100);
+        button(layout.inspect, "Inspect");
+        button(layout.next, "Next object", inspector.count() > 1 && !pending_);
+    }
     if (!detailsOpen_ || layout.panel.north <= layout.bottom - 96) {
+        auto status = inspector.label();
+        if (status.empty() && pending_) status = "Center cursor: moving...";
+        if (status.empty()) status = "Pan the chart to place an object under the center cursor";
+        const auto statusPage = crosshairTextPage(status, static_cast<std::size_t>(std::max(12., (size_.x - 24) / 8.5)), 2, 0);
         for (std::size_t i = 0; i < statusPage.lines.size(); ++i) {
             text({12, layout.bottom - 86 + 17 * i}, statusPage.lines[i], true, 14, size_.x - 24);
         }
     }
-    button(layout.inspect, "Inspect");
-    button(layout.next, "Next object", inspector.count() > 1 && !pending_);
     if (detailsOpen_) {
         add(rectangle(layout.panel), dark, 100);
         const auto content = inspector.details().empty() ? std::string_view{inspector.label()} : std::string_view{inspector.details()};

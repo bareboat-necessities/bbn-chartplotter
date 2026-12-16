@@ -186,6 +186,8 @@ void viewerStatus() {
     expect(status.content(context).progress == 1. / 3, "Progress indicator lost the completion fraction");
     status.finished = true;
     check("");
+    context.activity = Activity::visible;
+    check(" | Updating view coverage");
     context.activity = Activity::background;
     check(" | Preparing charts in the background");
     context.activity = Activity::idle;

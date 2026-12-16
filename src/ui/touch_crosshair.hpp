@@ -36,6 +36,7 @@ struct CrosshairLayout {
     std::size_t rows{};
 
     explicit CrosshairLayout(Point viewport, double bottomInset = 0);
+    [[nodiscard]] bool detailsCoverToolbar() const { return bottom < 160; }
     [[nodiscard]] CrosshairButton hit(Point position, bool detailsOpen) const;
     [[nodiscard]] bool blocks(Point position, bool detailsOpen) const;
 };
@@ -73,9 +74,11 @@ class TouchCrosshair {
 public:
     explicit TouchCrosshair(bool enabled) : enabled_(enabled), pending_(enabled) {}
     [[nodiscard]] bool enabled() const { return enabled_; }
+    // A multi-line safety error can temporarily need the entire toolbar area.
+    [[nodiscard]] bool visible() const { return enabled_ && (!bottomInset_ || size_.y - bottomInset_ >= 102); }
     [[nodiscard]] bool detailsOpen() const { return enabled_ && detailsOpen_; }
     [[nodiscard]] bool controlsReady() const { return enabled_ && controlsReady_; }
-    [[nodiscard]] bool waiting() const { return enabled_ && (pending_ || !controlsReady_); }
+    [[nodiscard]] bool waiting() const { return visible() && (pending_ || !controlsReady_); }
     void setViewport(Point size, double bottomInset = 0);
     void cancelGesture() { pointer_.reset(); deferred_ = CrosshairButton::none; }
     // Called for a new chart view or streamed content. A gesture closes old details.

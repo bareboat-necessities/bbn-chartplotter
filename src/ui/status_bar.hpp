@@ -43,7 +43,8 @@ private:
     Point size_{};
     ChartPalette palette_{};
     double height_{};
-    std::size_t page_{}, pages_{}, count_{};
+    std::size_t page_{}, pages_{};
+    std::vector<DynamicOverlay> rendered_;
     bool enabled_{true}, ready_{}, redraw_{};
 };
 

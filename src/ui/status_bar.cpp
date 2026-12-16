@@ -42,11 +42,11 @@ Colors colors(ChartPalette palette) {
 // Icons are drawn on an 18-unit grid. The UI renderer strokes the paths at
 // framebuffer resolution, including fractional display scales.
 struct Drawing {
-    OverlayBatch batch;
+    std::vector<DynamicOverlay> elements;
 
     void add(OverlayGeometry geometry, OverlayStyle style, int z) {
-        batch.upsert.push_back({firstId + batch.upsert.size(), std::move(geometry), style,
-                                {.pickable = false, .zOrder = z}});
+        elements.push_back({firstId + elements.size(), std::move(geometry), style,
+                            {.pickable = false, .zOrder = z}});
     }
 
     void box(double x, double y, double w, double h, std::uint32_t ink, int z = 110) {
@@ -286,7 +286,7 @@ std::optional<OverlayBatch> StatusBar::draw(Point size, ChartPalette palette, St
 
     if (size.x < 2 * inset + iconSpace || size.y < rowHeight ||
         ((!enabled_ || content_.fields.empty()) && content_.editor.empty())) {
-        if (!count_) return {};
+        if (rendered_.empty()) return {};
         return clear();
     }
     const auto ink = colors(palette);
@@ -295,7 +295,8 @@ std::optional<OverlayBatch> StatusBar::draw(Point size, ChartPalette palette, St
     const double width = size.x - 2 * inset;
     const auto columns = static_cast<std::size_t>(width / columnWidth);
     if (!content_.editor.empty()) {
-        const auto error = crosshairTextPage(content_.validation, columns, 3, 0);
+        const auto rows = static_cast<std::size_t>(std::max(1., (size.y - rowHeight) / 18));
+        const auto error = crosshairTextPage(content_.validation, columns, rows, 0);
         height_ = rowHeight + 18 * error.lines.size();
         drawing.icon(StatusIcon::safety, inset, mid, ink.accent);
         drawing.label(inset + iconSpace, mid, width - iconSpace, content_.editor, ink.text);
@@ -328,14 +329,28 @@ std::optional<OverlayBatch> StatusBar::draw(Point size, ChartPalette palette, St
     drawing.box(0, top, size.x, height_, ink.base, 109);
     drawing.box(0, top, size.x, 1, ink.edge);
     if (content_.progress > 0) drawing.box(0, top, std::max(1., size.x * content_.progress), 2, ink.activity, 111);
-    for (auto i = drawing.batch.upsert.size(); i < count_; ++i) drawing.batch.remove.push_back(firstId + i);
-    count_ = drawing.batch.upsert.size();
+    // On a pan, usually just the center text changes. Reusing the other
+    // overlay IDs avoids reserving their geometry again under memory pressure.
+    OverlayBatch batch;
+    for (std::size_t i = 0; i < drawing.elements.size(); ++i) {
+        const auto& next = drawing.elements[i];
+        if (i < rendered_.size()) {
+            const auto& old = rendered_[i];
+            if (old.style == next.style && old.policy == next.policy && old.geometry == next.geometry) continue;
+        }
+        batch.upsert.push_back(next);
+    }
+    for (auto i = drawing.elements.size(); i < rendered_.size(); ++i) batch.remove.push_back(firstId + i);
+    rendered_ = std::move(drawing.elements);
+    if (batch.upsert.empty() && batch.remove.empty()) return {};
     ready_ = false;
-    return std::move(drawing.batch);
+    return batch;
 }
 
 void StatusBar::presented(std::span<const OverlayId> unavailable) {
-    ready_ = count_ && std::ranges::none_of(unavailable, [&](auto id) { return id >= firstId && id < firstId + count_; });
+    ready_ = !rendered_.empty() && std::ranges::none_of(unavailable, [&](auto id) {
+        return id >= firstId && id < firstId + rendered_.size();
+    });
     if (!ready_) press_.reset();
 }
 
@@ -347,9 +362,10 @@ OverlayBatch StatusBar::reject() {
 
 OverlayBatch StatusBar::clear() {
     OverlayBatch batch;
-    for (std::size_t i = 0; i < count_; ++i) batch.remove.push_back(firstId + i);
+    for (const auto& overlay : rendered_) batch.remove.push_back(overlay.id);
+    rendered_.clear();
     height_ = 0;
-    count_ = page_ = 0;
+    page_ = 0;
     ready_ = false;
     press_.reset();
     return batch;

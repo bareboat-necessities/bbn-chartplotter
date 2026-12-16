@@ -81,6 +81,10 @@ void statusBar() {
     expect(bar.enabled() && bar.height() == 36 && contains(first, "1:24000") && contains(first, "2/5"),
            "Initial scale or loading progress missing");
     expect(!bar.draw(size, palette, content), "An unchanged row rebuilt its overlays");
+    content.fields[1].text = "US5PORT2";
+    const auto delta = render();
+    expect(delta.upsert.size() == 1 && contains(delta, "US5PORT2") && delta.remove.empty(),
+           "A single label change rebuilt unrelated icons or labels");
     expect(!bar.reject().remove.empty() && !bar.height(), "Rejected row left a dead strip");
     expect(contains(render(), "1:24000"), "Rejected row did not recover");
     expect(!bar.handle(key(SDLK_s)) && !bar.handle(key(SDLK_s, KMOD_CTRL | KMOD_SHIFT)),
@@ -117,6 +121,9 @@ void statusBar() {
     content.validation = "Invalid contour";
     const auto editor = render();
     expect(contains(editor, "12_") && contains(editor, "Invalid contour"), "Opt-out hid safety entry");
+    size = {160,160};
+    content.validation = "Safety contour requires a depth between 0 and 10000000 metres";
+    expect(contains(render(), "metres") && bar.height() <= size.y, "Narrow editor cut the validation message");
     content.editor.clear();
     content.validation.clear();
     render();

@@ -188,8 +188,6 @@ StatusContent ViewerStatus::content(const StatusContext& context) const {
             if (!safetyStatus.error.empty()) failure += " | " + safetyStatus.error;
             else if (!safetyStatus.unavailable.empty()) failure += " | " + safetyStatus.unavailable.begin()->second;
             add(Icon::warning, "Safety failed", Rank::safety, std::move(failure));
-        } else if (finished && context.activity == Activity::visible) {
-            add(Icon::loading, "Coverage", Rank::activity, "Updating view coverage");
         }
     }
     if (customSafety && !worldOverview && !official && !plan.charts.empty()) {
@@ -234,7 +232,10 @@ StatusContent ViewerStatus::content(const StatusContext& context) const {
         if (!plan.missing.empty()) warning(std::format("{} unavailable", plan.missing.size()),
             std::format("{} chart(s) unavailable", plan.missing.size()));
         if (plan.truncated) warning("Chart coverage limited");
-        if (context.activity == Activity::background) {
+        if (context.activity == Activity::visible && (!customSafety ||
+            safetyStatus.state == chart::SafetyPreparationState::active)) {
+            add(Icon::loading, "Coverage", Rank::activity, "Updating view coverage");
+        } else if (context.activity == Activity::background) {
             add(Icon::loading, "Caching", Rank::activity, "Preparing charts in the background");
         }
     }

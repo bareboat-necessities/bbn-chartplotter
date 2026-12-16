@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <syncstream>
 #include <utility>
 
 namespace chart::app {
@@ -120,7 +121,7 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
         }
         return;
     }
-    const Point position{8, logical.y - statusHeight() - (crosshair_.enabled() ? 109 : 14) - piano_.height()};
+    const Point position{8, std::max(12., logical.y - statusHeight() - (crosshair_.visible() ? 109 : 14) - piano_.height())};
     const auto maxWidth = logical.x - 16;
     const auto layout = std::tuple{position, maxWidth, community, frame.palette};
     if (attributionLayout_ == layout) return;
@@ -143,7 +144,8 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
             renderer_.applyUiBatch(statusBar_.reject());
         }
     }
-    piano_.layout(frame.logical, statusHeight() + (crosshair_.enabled() ? 96 : 0), frame.palette,
+    crosshair_.setViewport(frame.logical, statusHeight());
+    piano_.layout(frame.logical, statusHeight() + (crosshair_.visible() ? 96 : 0), frame.palette,
         !frame.batchMode && !frame.worldOverview && !frame.official && layers_.display.showsNautical() &&
         !layerMenu_.open() && !crosshair_.detailsOpen());
     if (auto batch = piano_.draw()) {
@@ -160,7 +162,6 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
         [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
                       frame, community);
-    crosshair_.setViewport(frame.logical, statusHeight());
     crosshair_.draw(renderer_, inspector_);
     layerMenu_.setViewport(frame.logical, statusHeight());
     layerMenu_.draw(renderer_, !frame.batchMode);
@@ -177,7 +178,7 @@ bool ViewerUi::presented() {
         else if (statusBar_.expanded()) next = "Expanded | " + next;
         if (lastStatus_ != next) {
             lastStatus_ = std::move(next);
-            std::clog << "Viewer status | " + lastStatus_ << std::endl;
+            std::osyncstream(std::clog) << "Viewer status | " << lastStatus_ << std::endl;
         }
     }
     return changed;
