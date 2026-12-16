@@ -1400,8 +1400,12 @@ auto compileWhileIndexing(WorkerPool& workers, auto write, const auto& compile) 
 // A second replay needs a record buffer and SQLite's assembled row.
 // Use only space already admitted for this tile's decoder.
 std::size_t oseaWriterBytes(const ChartCompiler& compiler, std::size_t decoderBytes, std::size_t largestGeometry) {
+    // The viewer keeps one worker available for visible charts. With only
+    // two workers, nearby prefetch would hold an extra workspace for an
+    // index job that can only run serially.
+    const unsigned required = currentJobPriority() == Priority::nearbyChart ? 3 : 2;
     const auto writer = preparationWorkspaceBytes + 2 * largestGeometry;
-    return compiler.workers().size() > 1 && preparationWorkspaceBytes + writer <= decoderBytes ? writer : 0;
+    return compiler.workers().size() >= required && preparationWorkspaceBytes + writer <= decoderBytes ? writer : 0;
 }
 
 std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvider provider, std::string identity,
