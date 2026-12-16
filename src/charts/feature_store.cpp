@@ -412,10 +412,11 @@ void jsonValue(std::string& result, const T& value) {
     }
 }
 
-std::string attributesJson(const std::vector<FeatureAttribute>& attributes) {
-    std::string result{"{"};
+void appendAttributesJson(std::string& result, const std::vector<FeatureAttribute>& attributes) {
+    result += '{';
+    const auto first = result.size();
     for (const auto& attribute : attributes) {
-        if (result.size() > 1) result += ',';
+        if (result.size() > first) result += ',';
         quoted(result, attribute.code);
         result += ':';
         std::visit([&](const auto& value) {
@@ -425,6 +426,11 @@ std::string attributesJson(const std::vector<FeatureAttribute>& attributes) {
         }, attribute.value());
     }
     result += '}';
+}
+
+std::string attributesJson(const std::vector<FeatureAttribute>& attributes) {
+    std::string result;
+    appendAttributesJson(result, attributes);
     return result;
 }
 
@@ -447,7 +453,7 @@ RecordKind recordKind(sqlite3_int64 value) {
     return static_cast<RecordKind>(value);
 }
 
-std::string nameOf(const ChartFeature& feature) {
+std::string_view nameOf(const ChartFeature& feature) {
     for (const auto* attributes : {&feature.attributes, &feature.sourceAttributes}) {
         for (const auto& attribute : *attributes) {
             if (attribute.code != "OBJNAM" && attribute.code != "NOBJNM" &&
@@ -559,11 +565,11 @@ void checkStop(std::stop_token stop) {
     if (stop.stop_requested()) throw std::runtime_error("Chart feature operation canceled");
 }
 
-std::string indexText(const ChartFeature& record) {
-    auto text = attributesJson(record.attributes);
+void indexText(const ChartFeature& record, std::string& text) {
+    text.clear();
+    appendAttributesJson(text, record.attributes);
     text += ' ';
-    text += attributesJson(record.sourceAttributes);
-    return text;
+    appendAttributesJson(text, record.sourceAttributes);
 }
 
 void hashPart(Xxh64& hash, const auto& part) {
@@ -642,7 +648,9 @@ void removeDatasets(sqlite3* db, const std::string& selected, std::initializer_l
                 change.bind(2, rows.symbolView(1));
                 change.bind(3, rows.symbolView(2));
                 change.bind(4, rows.literal(3));
-                change.bind(5, indexText(record));
+                std::string text;
+                indexText(record, text);
+                change.bind(5, text);
                 change.run();
             }
             rows.reset();
@@ -799,7 +807,8 @@ template <class Consume>
 void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t count,
                    const Consume& consume, std::stop_token stop = {}, std::optional<RecordKind> kind = {},
                    std::span<const std::string_view> sourceTypes = {},
-                   ChartRecordLinks associations = ChartRecordLinks::required, std::stop_token replayStop = {}) {
+                   ChartRecordLinks associations = ChartRecordLinks::required, std::stop_token replayStop = {},
+                   const ChartClassFilter& select = {}) {
     FeatureVocabulary vocabulary;
     const auto checkReplayStop = [&] {
         checkStop(stop);
@@ -859,15 +868,17 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
         if (visited >= expected || recordOrdinal <= previousOrdinal ||
             static_cast<std::uint64_t>(recordOrdinal) >= count ||
             (filter.empty() && recordOrdinal != static_cast<sqlite3_int64>(visited))) invalidModel();
-        auto record = readRecord(records, extensions);
+        const bool selected = !select || select(records.symbolView(3), records.symbolView(4));
+        auto record = selected ? readRecord(records, extensions) : ChartFeature{};
+        sqlite3_int64 linkOrdinal{};
         while (hasLink && links->integer(0) == recordOrdinal) {
             checkReplayStop();
-            if (links->integer(1) != static_cast<sqlite3_int64>(record.links.size())) invalidModel();
-            record.links.push_back(readLink(*links));
+            if (links->integer(1) != linkOrdinal++) invalidModel();
+            if (selected) record.links.push_back(readLink(*links));
             hasLink = links->row();
         }
         if (hasLink && links->integer(0) < recordOrdinal) invalidModel();
-        consume(std::move(record), static_cast<std::size_t>(recordOrdinal) + 1);
+        if (selected) consume(std::move(record), static_cast<std::size_t>(recordOrdinal) + 1);
         previousOrdinal = recordOrdinal;
         ++visited;
     }
@@ -1297,6 +1308,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     Xxh64 order, search;
     const auto addPart = [&](const auto& part) { hashPart(order, part); };
     Bytes previous;
+    std::string text;
     sqlite3_int64 parentId = 0;
     sqlite3_int64 ordinal = 0;
     records.replay([&](const ChartFeature& record) {
@@ -1312,7 +1324,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
 
         const bool edge = record.sourceType == "osea:boundary";
         const bool searchable = record.kind == RecordKind::feature && (!edge || record.type == "Coastline");
-        const auto name = searchable ? nameOf(record) : std::string{};
+        const auto name = searchable ? nameOf(record) : std::string_view{};
         if (searchable) insertRecord.bind(8, name);
         if (record.bounds) {
             insertRecord.bindExact(9, record.bounds->minX);
@@ -1366,8 +1378,11 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
             insertText.bind(2, record.type);
             insertText.bind(3, record.sourceType);
             insertText.bind(4, name);
-            insertText.bind(5, indexText(record));
+            indexText(record, text);
+            insertText.bind(5, text);
             insertText.run();
+            // Reuse ordinary FTS rows without retaining an outlier for the whole cell.
+            if (text.capacity() > 64 * 1024) std::string{}.swap(text);
         }
         for (std::size_t linkOrdinal = 0; linkOrdinal < record.links.size(); ++linkOrdinal) {
             checkStop(stop);
@@ -1523,7 +1538,8 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
     const auto replay = [version, stop, path = std::filesystem::path(filename), options](
                             const auto& consume, std::optional<RecordKind> kind = {},
                             std::span<const std::string_view> sourceTypes = {},
-                            ChartRecordLinks associations = ChartRecordLinks::required, std::stop_token replayStop = {}) {
+                            ChartRecordLinks associations = ChartRecordLinks::required, std::stop_token replayStop = {},
+                            const ChartClassFilter& select = {}) {
         checkStop(stop);
         checkStop(replayStop);
         // Run long record scans on their own bounded read connection. Consumers
@@ -1533,13 +1549,15 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
         const DatasetSnapshot snapshot(db, reader.statements, version.source, version.member, version.fingerprint);
         const auto count = snapshot.recordCount();
         if (!count) throw std::runtime_error("Chart feature records were retired before replay");
-        replayRecords(db, snapshot, *count, consume, stop, kind, sourceTypes, associations, replayStop);
+        replayRecords(db, snapshot, *count, consume, stop, kind, sourceTypes, associations, replayStop, select);
     };
     return ChartRecordSource{snapshot.metadata(),
         [replay](const ChartRecordConsumer& consume) {
             replay([&](const ChartFeature& record, std::size_t) { consume(record); });
         },
-        [replay](RecordKind kind, const IndexedChartRecordConsumer& consume) { replay(consume, kind); },
+        [replay](RecordKind kind, const IndexedChartRecordConsumer& consume, const ChartClassFilter& select) {
+            replay(consume, kind, {}, ChartRecordLinks::required, {}, select);
+        },
         [replay](std::span<const std::string_view> types, ChartRecordLinks associations,
                  const IndexedChartRecordConsumer& consume, std::stop_token replayStop) {
             replay(consume, std::nullopt, types, associations, replayStop);
@@ -1672,7 +1690,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
         FeatureVocabulary vocabulary;
         auto feature = readRecord(record, snapshot.extensions(), attributes);
         record.reset();
-        auto name = nameOf(feature);
+        std::string name(nameOf(feature));
         return InspectionRecord{std::move(feature), std::move(name), !attributes,
                                 includeGeometry && !geometry && geometryBytes > 0};
     };

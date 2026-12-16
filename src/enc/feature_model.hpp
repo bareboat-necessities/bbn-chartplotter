@@ -159,7 +159,10 @@ struct ChartDataset {
 using ChartRecordConsumer = std::function<void(const ChartFeature&)>;
 using ChartRecordReplay = std::function<void(const ChartRecordConsumer&)>;
 using IndexedChartRecordConsumer = std::function<void(const ChartFeature&, std::size_t)>;
-using ChartRecordKindReplay = std::function<void(RecordKind, const IndexedChartRecordConsumer&)>;
+// Match the original and normalized class before materializing the record.
+// The predicate may depend on earlier records (e.g. finding the first coverage).
+using ChartClassFilter = std::function<bool(std::string_view sourceType, std::string_view type)>;
+using ChartRecordKindReplay = std::function<void(RecordKind, const IndexedChartRecordConsumer&, const ChartClassFilter&)>;
 using ChartSourceTypeReplay = std::function<void(std::span<const std::string_view>, ChartRecordLinks,
                                                  const IndexedChartRecordConsumer&, std::stop_token)>;
 
@@ -170,15 +173,16 @@ struct ChartRecordSource {
     ChartSourceTypeReplay sourceTypeReplay{};
 
     // A filtered replay reports each record's original 1-based ordinal.
-    void replayKind(RecordKind kind, const IndexedChartRecordConsumer& consume) const {
+    void replayKind(RecordKind kind, const IndexedChartRecordConsumer& consume,
+                    const ChartClassFilter& select = {}) const {
         if (filteredReplay) {
-            filteredReplay(kind, consume);
+            filteredReplay(kind, consume, select);
             return;
         }
         std::size_t ordinal{};
         replay([&](const ChartFeature& record) {
             ++ordinal;
-            if (record.kind == kind) consume(record, ordinal);
+            if (record.kind == kind && (!select || select(record.sourceType, record.type))) consume(record, ordinal);
         });
     }
 

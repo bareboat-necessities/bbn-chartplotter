@@ -1115,6 +1115,9 @@ InventoryRevision preparedRevision(ChartProvider provider, std::string identity,
                 }
             }
             consume(feature);
+        }, [](std::string_view source, std::string_view type) {
+            return source == "M_COVR" || type == "DataCoverage" ||
+                   source == "M_QUAL" || type == "QualityOfBathymetricData";
         });
     }};
     replayDatasetCoverage(coverageSource, [&](Bounds bounds, std::span<const std::uint8_t> wkb, bool exclusion) {
@@ -1997,17 +2000,24 @@ bool noaaCatalogueForView(const ChartSources& sources, bool regional) {
 
 std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSources& sources,
     std::span<const ChartProvider> providers, std::stop_token stop) {
-    auto result = sources.providerCatalogue ? std::make_shared<ProviderCatalogue>(*sources.providerCatalogue)
-                                            : std::make_shared<ProviderCatalogue>();
+    std::shared_ptr<ProviderCatalogue> result;
+    ChartProviderSelection refreshed{0};
     for (const auto provider : providers) {
         if (stop.stop_requested()) return sources.providerCatalogue;
         const auto& descriptor = chartProvider(provider);
         try {
-            const auto catalogue = openProviderCatalogue(provider, sources.cacheDirectory, sources.catalogueRefresh,
-                                                         sources.offline, stop, sources.resources.get());
+            auto catalogue = openProviderCatalogue(provider, sources.cacheDirectory, sources.catalogueRefresh,
+                                                   sources.offline, stop, sources.resources.get());
             if (stop.stop_requested()) return sources.providerCatalogue;
-            std::erase_if(*result, [&](const auto& row) { return row.second.provider == provider; });
-            result->insert(catalogue->begin(), catalogue->end());
+            if (!result) {
+                result = std::move(catalogue);
+            } else {
+                if (refreshed.contains(provider)) {
+                    std::erase_if(*result, [&](const auto& row) { return row.second.provider == provider; });
+                }
+                result->merge(*catalogue);
+            }
+            refreshed.set(provider, true);
         } catch (const std::exception& failure) {
             if (stop.stop_requested()) return sources.providerCatalogue;
             std::osyncstream(std::cerr) << descriptor.title << ": " << failure.what() << '\n';
@@ -2015,6 +2025,16 @@ std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSourc
         if (sources.refreshStatus) {
             sources.refreshStatus(std::string(descriptor.title),
                                   readRefreshStatus(providerCataloguePath(sources.cacheDirectory, provider)));
+        }
+    }
+    // Retain unaffected providers and the last good rows of failed refreshes.
+    // The old snapshot may still be in use by workers from the previous view.
+    if (stop.stop_requested()) return sources.providerCatalogue;
+    if (!result) return sources.providerCatalogue ? sources.providerCatalogue : std::make_shared<ProviderCatalogue>();
+    if (sources.providerCatalogue) {
+        for (const auto& [id, cell] : *sources.providerCatalogue) {
+            if (stop.stop_requested()) return sources.providerCatalogue;
+            if (!refreshed.contains(cell.provider)) result->emplace(id, cell);
         }
     }
     return result;
@@ -2062,7 +2082,7 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
                 }
                 const auto catalogue = openProviderDownloadCatalogue(provider, sources.cacheDirectory,
                     sources.catalogueRefresh, sources.offline, stop, sources.resources.get());
-                catalogues->insert(catalogue->begin(), catalogue->end());
+                catalogues->merge(*catalogue);
             } catch (const std::exception& failure) {
                 ++failures;
                 progress(0, 0, std::string(descriptor.title) + ": " + failure.what());

@@ -7,6 +7,7 @@
 #include "charts/chart_viewport.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "enc/osea.hpp"
+#include "enc/s57_crosswalk.hpp"
 #include "portrayal/area_geometry_cache.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/chart1_patterns.hpp"
@@ -2639,9 +2640,12 @@ private:
         if (type == GEOS_GEOMETRYCOLLECTION || type == GEOS_MULTIPOLYGON) {
             const auto count = GEOSGetNumGeometries_r(ctx, area);
             if (count < 0) return false;
+            // A clip can yield many disjoint polygons. Unpacking that result
+            // is not another spatial cut. Charging both exhausted the split
+            // budget early and retriangulated the entire parent in memory.
             for (int index = 0; index < count; ++index) {
                 const auto* part = GEOSGetGeometryN_r(ctx, area, index);
-                if (!part || !triangulate_area_part(part, color, max_scale, output, level + 1)) return false;
+                if (!part || !triangulate_area_part(part, color, max_scale, output, level)) return false;
             }
             return true;
         }
@@ -2678,16 +2682,19 @@ private:
             if (!(mid > bounds.south && mid < bounds.north)) return false;
             first.north = second.south = mid;
         }
-        const auto lower = clip_area(area, first);
-        const auto upper = clip_area(area, second);
+        // Output is provisional until the whole area passes. Keep just one
+        // child alive per cut, even for very large shoreline polygons.
         double total{}, left{}, right{};
-        if (!lower || !upper || !GEOSArea_r(ctx, area, &total) || !GEOSArea_r(ctx, lower.get(), &left) ||
-            !GEOSArea_r(ctx, upper.get(), &right) || !(total > 0) ||
-            std::abs((left + right) - total) > total * 1e-8) {
-            return false;
+        if (!GEOSArea_r(ctx, area, &total) || !(total > 0)) return false;
+        {
+            const auto lower = clip_area(area, first);
+            if (!lower || !GEOSArea_r(ctx, lower.get(), &left) ||
+                !triangulate_area_part(lower.get(), color, max_scale, output, level + 1)) return false;
         }
-        return triangulate_area_part(lower.get(), color, max_scale, output, level + 1) &&
-               triangulate_area_part(upper.get(), color, max_scale, output, level + 1);
+        const auto upper = clip_area(area, second);
+        if (!upper || !GEOSArea_r(ctx, upper.get(), &right) ||
+            std::abs((left + right) - total) > total * 1e-8) return false;
+        return triangulate_area_part(upper.get(), color, max_scale, output, level + 1);
     }
 
     void fairway_area_labels(const OGRPolygon& polygon, const GEOSGeometry* shape, PlaceName& name) const {
@@ -3055,6 +3062,9 @@ std::pair<EncOrigin, std::optional<double>> scanEncRecords(const ChartRecordSour
         else return;
         if (depth >= requested && depth < best && (!settings.date_range ||
             visible_on_dates(*makePortrayalRecord(object, source.metadata.standard), settings.date_range))) best = depth;
+    }, [&](std::string_view, std::string_view type) {
+        // Once the origin is known, only contour records can affect this pass.
+        return (!origin && !coverage) || (best != requested && type == "DepthContour");
     });
     if (!origin) {
         const auto bounds = coverage ? coverage : drawable;
@@ -3144,6 +3154,11 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
             if (!visible_on_dates(*feature, settings.date_range)) return;
             if (depths) reader.indexDepthAreas(*feature);
             if (lights) light_relationships.observe(acronym, *feature);
+        }, [&](std::string_view source, std::string_view type) {
+            // Inland features can depend on the numeric OBJL attribute.
+            if (s57) return inland || source == "DEPARE" || type == "DepthArea" ||
+                            SectorLightRelationships::considers(source);
+            return s101FeatureAcronym(type) == "DEPARE";
         });
         if (topology) topology->finishSectorOwners();
         reader.completeDepthIndex();

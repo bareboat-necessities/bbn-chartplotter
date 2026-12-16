@@ -52,16 +52,24 @@ std::string digest(const std::string& data) {
 // An island in unsurveyed water, a real shoreline, a buoy and grouped lights.
 // Construct the actual on-disk format so this test needs no network or Python codecs.
 std::string tile(const std::string& name = "B42", bool mixed = false,
-                 unsigned views = osea::detailViews | osea::bandBit(6)) {
+                 unsigned views = osea::detailViews | osea::bandBit(6), bool secondIsland = false) {
     const auto empty = Json::array();
     const auto fields = Json::object();
     const Json shore = {2, 500000, 500500000, 500000, 0, 0, 500000, -500000, 0, 0, -500000};
     auto hole = shore;
     hole[0] = 3;
     const Json outer = {2, 0, 500000000, 2500000, 0, 0, 2500000, -2500000, 0, 0, -2500000};
-    const Json land = {"land", 0, fields, empty, empty, empty, nullptr, false, {shore},
+    Json land = {"land", 0, fields, empty, empty, empty, nullptr, false, {shore},
                        {{1, 500000, 500500000, 500000, 0}}, ""};
-    const Json sea = {"water", 1, fields, empty, empty, empty, nullptr, false, {outer, hole}, empty, ""};
+    Json sea = {"water", 1, fields, empty, empty, empty, nullptr, false, {outer, hole}, empty, ""};
+    if (secondIsland) {
+        auto island = shore;
+        island[1] = 1500000;
+        land[8].push_back(island);
+        land[9].push_back({1, 1500000, 500500000, 500000, 0});
+        island[0] = 3;
+        sea[8].push_back(island);
+    }
     const Json buoy = {"n42", 2, {{"scaleMinimum", 7999}, {"colour", {4}}, {"categoryOfLateralMark", 2}},
                        {{3, 4}}, empty, empty, {1250000, 501250000}, true, {{0, 1250000, 501250000}}, empty, "harbour"};
     const Json rhythm = {{"lightCharacteristic", 2}, {"signalPeriod", 9}, {"signalGroup", {"3"}}};
@@ -299,6 +307,31 @@ void run(const fs::path& cache) {
     fs::create_directories(index.parent_path());
     require(index.filename() == "europe-catalog-v4.json", "Regional catalog needs its own refresh state");
     const auto output = cache / "b6_0_500000000.osea";
+    {
+        std::ofstream(output, std::ios::binary) << tile("B42", false, osea::detailViews | osea::bandBit(6), true);
+        int collections = 0;
+        readOseaRecords(output, [&](const ChartFeature& row) {
+            if (row.type != "LandArea" && row.type != "Coastline" && row.type != "UnsurveyedArea") return;
+            OGRGeometry* raw{};
+            require(OGRGeometryFactory::createFromWkb(row.geometry.data(), nullptr, &raw, row.geometry.size(),
+                    wkbVariantIso) == OGRERR_NONE, "Cannot read multi-island WKB");
+            std::unique_ptr<OGRGeometry> shape(raw);
+            if (row.type == "UnsurveyedArea") {
+                require(shape->toPolygon()->getNumInteriorRings() == 2, "Lost island holes");
+            } else {
+                require(shape->getGeometryType() == wkbGeometryCollection &&
+                        shape->toGeometryCollection()->getNumGeometries() == 2 &&
+                        row.bounds && row.bounds->minX == .05 && row.bounds->maxX == .2,
+                        "Lost a shell, real edge or multipart bounds");
+                ++collections;
+            }
+            std::vector<std::uint8_t> bytes(shape->WkbSize());
+            require(shape->exportToWkb(wkbNDR, bytes.data(), wkbVariantIso) == OGRERR_NONE && bytes == row.geometry,
+                    "Direct path encoding differs from GDAL ISO WKB");
+        }, {});
+        require(collections == 2, "Missing multi-island land or coastline");
+        fs::remove(output);
+    }
     auto obsolete = data;
     obsolete[4] = 3;
     for (auto& invalid : {obsolete, tile("B42", true)}) {
@@ -475,6 +508,28 @@ void run(const fs::path& cache) {
     }, {});
     require(count == 11 && aroundCount == 1 && sectorCount == 2 &&
             info.cell == cell.cell && info.usageBand == 6 && info.compilationScale == 5000 && info.depthUnits.empty(), "Unexpected light, surface or depth metadata");
+    {
+        const auto records = spoolOseaDataset(output, cache, {});
+        const auto sectorOrEdge = [](std::string_view source, std::string_view type) {
+            return source == "osea:boundary" || type == "LightSectored";
+        };
+        std::vector<std::size_t> ordinals;
+        records.replayKind(RecordKind::feature, [&](const ChartFeature& row, std::size_t ordinal) {
+            require(sectorOrEdge(row.sourceType, row.type) && !row.geometry.empty(), "Wrong class or missing geometry");
+            ordinals.push_back(ordinal);
+        }, sectorOrEdge);
+        require(ordinals == std::vector<std::size_t>{3, 7, 8}, "Filtered spool changed chart pick IDs");
+        constexpr std::array<std::string_view, 1> types{"osea:LightSectored"};
+        std::stop_source stop;
+        rejects([&] {
+            records.replaySourceTypes(types, ChartRecordLinks::required,
+                [&](const ChartFeature&, std::size_t) { stop.request_stop(); }, stop.get_token());
+        });
+        ordinals.clear();
+        records.replaySourceTypes(types, ChartRecordLinks::required,
+            [&](const ChartFeature&, std::size_t ordinal) { ordinals.push_back(ordinal); });
+        require(ordinals == std::vector<std::size_t>{7, 8}, "Canceled spool replay affected the next pass");
+    }
     selection(cache, cell);
     testPrediction(cache, cell);
     ProviderCatalogue neighbours;

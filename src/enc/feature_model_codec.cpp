@@ -5,17 +5,13 @@ namespace chart::feature_model_codec {
 
 storage::Symbol Extensions::intern(std::string_view name) {
     if (name.empty() || name.size() > 255) return 0;
+    if (const auto it = ids_.find(name); it != ids_.end()) return it->second;
+    if (ids_.size() >= entries || name.size() + 1 > capacity - data_.size()) return 0;
     const auto id = static_cast<storage::Symbol>(storage::firstExtension + data_.size());
-    if (ids_.size() >= entries || name.size() + 1 > capacity - data_.size()) {
-        const auto it = ids_.find(std::string(name));
-        return it == ids_.end() ? 0 : it->second;
-    }
-    const auto [it, inserted] = ids_.try_emplace(std::string(name), id);
-    if (inserted) {
-        data_.push_back(static_cast<std::uint8_t>(name.size()));
-        data_.insert(data_.end(), name.begin(), name.end());
-    }
-    return it->second;
+    ids_.emplace(name, id);
+    data_.push_back(static_cast<std::uint8_t>(name.size()));
+    data_.insert(data_.end(), name.begin(), name.end());
+    return id;
 }
 
 ExtensionView::ExtensionView(View data) : data_(data) {
