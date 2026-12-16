@@ -23,6 +23,7 @@ struct OseaWindow {
 DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRecordConsumer& consume,
                                 std::stop_token stop, std::optional<OseaWindow> window = {});
 ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
-                                  std::stop_token stop, std::optional<OseaWindow> window = {});
+                                  std::stop_token stop, std::optional<OseaWindow> window = {},
+                                  std::size_t* largestGeometry = nullptr);
 
 } // namespace chart

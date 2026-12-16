@@ -27,10 +27,40 @@ void encode(ChartFeature& record, const OGRGeometry& geometry) {
     }
 }
 
+// A surface block covers the entire cell. Cull disjoint paths before allocating
+// WKB and GEOS objects for a page. A ring with no vertex inside the page can
+// still enclose it, so test the envelope and leave exact clipping to GEOS.
+void selectPaths(std::vector<Path>& paths, const FeatureBounds& window) {
+    const auto overlaps = [&](const Path& path) {
+        auto lo = path.points.front(), hi = lo;
+        for (const auto p : path.points) {
+            lo.lonE7 = std::min(lo.lonE7, p.lonE7);
+            lo.latE7 = std::min(lo.latE7, p.latE7);
+            hi.lonE7 = std::max(hi.lonE7, p.lonE7);
+            hi.latE7 = std::max(hi.latE7, p.latE7);
+        }
+        return lo.lonE7 / 1e7 <= window.maxX && hi.lonE7 / 1e7 >= window.minX &&
+               lo.latE7 / 1e7 <= window.maxY && hi.latE7 / 1e7 >= window.minY;
+    };
+    std::size_t kept = 0;
+    bool keepShell = false;
+    for (auto& path : paths) {
+        if (path.kind != Path::hole) keepShell = overlaps(path);
+        if (!keepShell || (path.kind == Path::hole && !overlaps(path))) continue;
+        if (&paths[kept] != &path) paths[kept] = std::move(path);
+        ++kept;
+    }
+    paths.resize(kept);
+}
+
 // The OSEA reader has validated path kinds, ring closure and a four-million
 // point limit per frame. Write 2D little-endian ISO WKB straight from those
 // paths instead of holding a second tree of double coordinates in GDAL.
-bool encodePaths(ChartFeature& record, const std::vector<Path>& paths, const FeatureBounds* window) {
+bool encodePaths(ChartFeature& record, std::vector<Path> paths, const FeatureBounds* window) {
+    if (window) {
+        selectPaths(paths, *window);
+        if (paths.empty()) return false;
+    }
     std::uint32_t parts = 0;
     std::size_t size = 0;
     for (const auto& path : paths) {
@@ -45,7 +75,13 @@ bool encodePaths(ChartFeature& record, const std::vector<Path>& paths, const Fea
     if (!parts) throw std::runtime_error("Empty OpenSeaMap geometry");
     auto& wkb = record.geometry;
     wkb.clear();
-    wkb.reserve(size + (parts > 1 ? 9 : 0));
+    if (parts > 1) size += 9;
+    // The boundary can be slightly larger than the fill. Never copy or hold
+    // two cell-sized allocations when replacing the geometry.
+    if (size > wkb.capacity()) {
+        std::vector<std::uint8_t>().swap(wkb);
+        wkb.reserve(size);
+    }
     const auto header = [&](OGRwkbGeometryType type) {
         wkb.push_back(wkbNDR);
         serde::append(wkb, static_cast<std::uint32_t>(type));
@@ -76,6 +112,7 @@ bool encodePaths(ChartFeature& record, const std::vector<Path>& paths, const Fea
     }
     record.bounds = FeatureBounds{box.west, box.south, box.east, box.north};
     if (!window) return true;
+    paths.clear();
     // A single land or water surface can span the whole tile, with hundreds
     // of thousands of vertices. Clip the fill and the supplied real edges
     // independently so the page boundary never becomes a coastline.
@@ -189,7 +226,7 @@ void emitFeature(osea::Feature& f, Classes& classes, const osea::Bounds& bounds,
     }
     const bool surface = f.classCode == Class::KLandArea || f.classCode == Class::KUnsurveyedArea;
     const auto* clip = surface && window ? &window->bounds : nullptr;
-    if (!encodePaths(record, f.geometry, clip)) return;
+    if (!encodePaths(record, std::move(f.geometry), clip)) return;
     if (f.classCode == Class::KLightSectored && f.attributes.contains(spelling(Attribute::KSectorCharacteristics))) {
         unsigned count = 0;
         for (const auto& rhythm : f.attributes.at(spelling(Attribute::KSectorCharacteristics))) {
@@ -224,7 +261,7 @@ void emitFeature(osea::Feature& f, Classes& classes, const osea::Bounds& bounds,
         record.sourceId += "/boundary";
         record.sourceType = "osea:boundary";
         if (f.classCode == Class::KLandArea && record.scaleMinimum == 0) record.type = "Coastline";
-        if (encodePaths(record, f.realEdges, clip)) consume(record);
+        if (encodePaths(record, std::move(f.realEdges), clip)) consume(record);
     }
 }
 

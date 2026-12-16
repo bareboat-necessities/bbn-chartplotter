@@ -568,6 +568,7 @@ class NormalizedSpool {
     };
 public:
     explicit NormalizedSpool(const std::filesystem::path& workspace) : file_(workspace / "records") {}
+    std::size_t largestGeometry() const { return largest_.geometry; }
 
     template<class Read>
     DatasetMetadata write(const Read& read) {
@@ -864,9 +865,11 @@ ChartDataset readChartDataset(const std::filesystem::path& path, std::stop_token
 }
 
 ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
-                                  std::stop_token stop, std::optional<OseaWindow> window) {
+                                  std::stop_token stop, std::optional<OseaWindow> window,
+                                  std::size_t* largestGeometry) {
     auto spool = std::make_shared<NormalizedSpool>(workspace);
     auto metadata = spool->write([&](const auto& append) { return readOseaRecords(path, append, stop, window); });
+    if (largestGeometry) *largestGeometry = spool->largestGeometry();
     return spoolSource(std::move(metadata), std::move(spool), stop);
 }
 

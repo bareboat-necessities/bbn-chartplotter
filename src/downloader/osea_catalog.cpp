@@ -78,21 +78,23 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
     const auto& assets = catalogue.metadata.at("assets");
     std::vector<ProviderCell> cells;
     cells.reserve(catalogue.tiles.size());
-    std::unordered_map<std::string, std::shared_ptr<const OseaPack>> packs;
+    // The verified paths live for this conversion. Hash a borrowed view
+    // and only split the filename for the first slice of each pack.
+    std::unordered_map<std::string_view, std::shared_ptr<const OseaPack>> packs;
     packs.reserve(assets.size());
     for (auto& tile : catalogue.tiles) {
         checkStop(stop);
-        const auto pack = tile.file.filename().string();
-        auto& descriptor = packs[pack];
+        auto& descriptor = packs[tile.file.native()];
         if (!descriptor) {
-            const auto& asset = assets.at(pack);
+            const auto& asset = assets.at(tile.file.filename().string());
             descriptor = std::make_shared<const OseaPack>(tile.file.stem().string(),
                 asset.at("url").get<std::string>(), asset.at("bytes").get<std::uint64_t>());
         }
         ProviderCell cell;
         cell.provider = ChartProvider::openseamap;
         cell.producer = osea::Producer::OpenStreetMap;
-        cell.cell = fs::path(tile.id).stem().string();
+        // tileIdentity has already checked the suffix and the grid.
+        cell.cell.assign(tile.id, 0, tile.id.size() - std::string_view(".osea").size());
         cell.coverage.push_back(bounds(tile.bounds));
         cell.usage = tile.band;
         cell.compilationScale = osea::bands.at(tile.band - 1).scale;

@@ -1381,13 +1381,40 @@ bool olderEdition(const DatasetMetadata& incoming, const InventoryRevision& inst
     return oldUpdate && newUpdate && *newUpdate < *oldUpdate;
 }
 
+// Each spool replay opens its own cursor. An idle worker can index the
+// cell alongside portrayal. With a full pool, get() performs the deferred
+// write here. Always join before the caller releases the spool or staging
+// directory, including on cancellation or failed portrayal.
+auto compileWhileIndexing(WorkerPool& workers, auto write, const auto& compile) {
+    const auto index = std::async(std::launch::deferred, std::move(write)).share();
+    workers.tryPost(currentJobPriority(), [index] { index.wait(); });
+    std::exception_ptr failure;
+    try {
+        compile();
+    } catch (...) {
+        failure = std::current_exception();
+    }
+    return std::pair{index.get(), failure};
+}
+
+// A second replay needs a record buffer and SQLite's assembled row.
+// Use only space already admitted for this tile's decoder.
+std::size_t oseaWriterBytes(const ChartCompiler& compiler, std::size_t decoderBytes, std::size_t largestGeometry) {
+    // The viewer keeps one worker available for visible charts. With only
+    // two workers, nearby prefetch would hold an extra workspace for an
+    // index job that can only run serially.
+    const unsigned required = currentJobPriority() == Priority::nearbyChart ? 3 : 2;
+    const auto writer = preparationWorkspaceBytes + 2 * largestGeometry;
+    return compiler.workers().size() >= required && preparationWorkspaceBytes + writer <= decoderBytes ? writer : 0;
+}
+
 std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvider provider, std::string identity,
                                       const fs::path& origin, const fs::path& input, std::string member,
                                       std::optional<std::size_t> archiveIndex, std::string key,
                                       const std::optional<InventoryRevision>& installed, std::stop_token stop,
                                       const ChartMeshRequest& request, bool warmOnly = false, bool preserveActive = false,
                                       const ProviderCell* advertised = nullptr,
-                                      const std::function<void()>& decoderFinished = {}) {
+                                      const std::function<void(std::size_t)>& decoderFinished = {}) {
     // NOAA's stable cell ID is its inventory identity, while ZIP member paths
     // stay private to the source manifest.
     const InventoryGenerationKey lifecycle{"installed", identity, key};
@@ -1465,6 +1492,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         }
         if (warmOnly && !needsIndex && !needsPublication && cached) return std::nullopt;
         ResourceReservation work;
+        bool overlapIndex = false;
+        std::size_t workspaceBytes{};
         std::optional<TemporaryDirectory> workspace;
         std::optional<ChartRecordSource> dataset;
         bool indexedRecords = false;
@@ -1474,7 +1503,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             indexedRecords = dataset.has_value();
             const auto updates = updateFiles(base);
             const auto estimate = driverPreparationBytes(base, updates, stop);
-            const auto workspaceBytes = std::min(preparationWorkspaceBytes, estimate);
+            workspaceBytes = std::min(preparationWorkspaceBytes, estimate);
             const bool community = provider == ChartProvider::openseamap;
             const bool s101 = !dataset && !community && isS101Cell(base);
             const auto decoderBytes = dataset ? 0 : community ? oseaDecoderReservation(estimate)
@@ -1483,9 +1512,15 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             if (ingesting) observe({IngestionState::running});
             workspace.emplace(generation->bundle());
             if (!dataset && community) {
-                dataset = spoolOseaDataset(base, workspace->path(), stop);
-                work.shrink(workspaceBytes);
-                if (decoderFinished) decoderFinished();
+                std::size_t largestGeometry{};
+                dataset = spoolOseaDataset(base, workspace->path(), stop, {}, &largestGeometry);
+                const auto writerBytes = needsIndex && !generation->featureDatabase().empty()
+                    ? oseaWriterBytes(compiler, decoderBytes, largestGeometry) : 0;
+                overlapIndex = writerBytes != 0;
+                // Keep the second cursor visible to the batch admitting the next tile.
+                const auto retained = workspaceBytes + writerBytes;
+                work.shrink(retained);
+                if (decoderFinished) decoderFinished(retained);
             }
             if (!dataset) {
                 bool wholeCellFits = s101;
@@ -1531,7 +1566,6 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 throw std::runtime_error("Superseded ENC edition or update for " + origin.string());
             }
         }
-        std::optional<ResourceReservation> writeWorkspace;
         if ((needsIndex || needsPublication) && !generation->featureDatabase().empty()) {
             const auto database = generation->featureDatabase().string();
             const auto ledger = generation->bundle() / "feature-stores" / fingerprintSources({}, stop, database);
@@ -1542,14 +1576,11 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             syncGenerationArtifact(ledger, compiler.cacheDirectory());
             // SQLite commits the staged index with WAL and synchronous=FULL.
             // Opening and closing the database directly would release process locks.
-            if (needsIndex && warmOnly && request.verifyFrames && compiler.workers().size() > 1) {
-                if (compiler.resources()) {
-                    writeWorkspace = compiler.resources()->tryReserve(ResourceKind::preparation, preparationWorkspaceBytes);
-                } else {
-                    writeWorkspace.emplace();
-                }
+            if (needsIndex && provider != ChartProvider::openseamap &&
+                warmOnly && request.verifyFrames && compiler.workers().size() > 1) {
+                overlapIndex = work.tryGrow(preparationWorkspaceBytes);
             }
-            if (!writeWorkspace) {
+            if (!overlapIndex) {
                 const bool retained = needsIndex && !index.write(*dataset, stop);
                 observe({IngestionState::indexed});
                 ingesting = false;
@@ -1568,22 +1599,14 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             portraying = true;
         }
         Chart result;
-        if (writeWorkspace) {
+        if (overlapIndex) {
             const TemporaryDirectory staging(workspace->path());
             const auto provisional = staging.path() / "unpublished.mesh";
-            // Each spool replay opens its own cursor. An idle worker can
-            // index this cell alongside portrayal. With a full pool, get()
-            // below runs the deferred write on this worker instead.
-            const auto parallelWrite = std::async(std::launch::deferred, [&] { return index.write(*dataset, stop); }).share();
-            compiler.workers().tryPost(currentJobPriority(), [write = parallelWrite] { write.wait(); });
-            std::exception_ptr portrayalFailure;
-            try {
-                result = compiler.compileToCache(base, *dataset, staging.path(), provisional, areaGeometry, indexedRecords, stop);
-            } catch (...) {
-                portrayalFailure = std::current_exception();
-            }
-            const bool wrote = parallelWrite.get();
-            writeWorkspace.reset();
+            const auto [wrote, portrayalFailure] = compileWhileIndexing(compiler.workers(),
+                [&] { return index.write(*dataset, stop); }, [&] {
+                    result = compiler.compileToCache(base, *dataset, staging.path(), provisional, areaGeometry, indexedRecords, stop);
+                });
+            work.shrink(workspaceBytes);
             observe({IngestionState::indexed});
             ingesting = false;
             selectMesh(index.meshVersion());
@@ -1817,19 +1840,36 @@ std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCom
     auto page = std::make_shared<Page>(pack.parent_path(), DatasetVersionRef{pack.string(), tile.filename(), key}, stop);
     const auto workspace = tile.parent_path();
     const auto mesh = workspace / "page.mesh";
-    auto work = compiler.reservePreparation(tile, oseaDecoderReservation(driverPreparationBytes(tile, {}, stop)), stop);
+    const auto decoderBytes = oseaDecoderReservation(driverPreparationBytes(tile, {}, stop));
+    auto work = compiler.reservePreparation(tile, decoderBytes, stop);
     std::optional<Chart> chart;
     try {
+        std::size_t largestGeometry{};
         auto records = spoolOseaDataset(tile, workspace, stop,
-            OseaWindow{{sw.longitude, sw.latitude, ne.longitude, ne.latitude}, queryScale});
-        work.shrink(preparationWorkspaceBytes);
+            OseaWindow{{sw.longitude, sw.latitude, ne.longitude, ne.latitude}, queryScale}, &largestGeometry);
+        const auto compile = [&] {
+            compiler.compileToCache(tile, records, workspace, mesh, workspace / "areas.sqlite", false, stop);
+        };
 #ifdef BBN_HAS_FEATURE_DATABASE
-        FeatureStore index(page->generation.featureDatabase(), FeatureStore::Mode::readWrite,
-                           {.pageCacheKiB = 256, .resources = sources.resources,
-                            .inventory = compiler.cacheDirectory() / "chart-inventory.sqlite"});
-        index.stage(page->generation.version(), records, stop);
+        const auto writerBytes = oseaWriterBytes(compiler, decoderBytes, largestGeometry);
+        work.shrink(preparationWorkspaceBytes + writerBytes);
+        const auto write = [&] {
+            FeatureStore index(page->generation.featureDatabase(), FeatureStore::Mode::readWrite,
+                               {.pageCacheKiB = 256, .resources = sources.resources,
+                                .inventory = compiler.cacheDirectory() / "chart-inventory.sqlite"});
+            return index.stage(page->generation.version(), records, stop);
+        };
+        if (writerBytes) {
+            const auto [status, failure] = compileWhileIndexing(compiler.workers(), write, compile);
+            if (failure) std::rethrow_exception(failure);
+        } else {
+            write();
+            compile();
+        }
+#else
+        work.shrink(preparationWorkspaceBytes);
+        compile();
 #endif
-        compiler.compileToCache(tile, records, workspace, mesh, workspace / "areas.sqlite", false, stop);
     } catch (const NoDrawableGeometry&) {
         // A neighbour may contribute only the nominal range of a light.
         // An empty offscreen page is valid. Defer its full import so that
@@ -1860,7 +1900,7 @@ std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCom
 std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCompiler& compiler,
                                       const ProviderCell& cell, std::stop_token stop, bool warmOnly,
                                       std::string& refreshFailure, bool useCachedArchive = false,
-                                      const std::function<void()>& decoderFinished = {}) {
+                                      const std::function<void(std::size_t)>& decoderFinished = {}) {
     const auto saved = providerPackagePath(compiler.cacheDirectory(), cell);
     fs::create_directories(saved.parent_path());
     if (cell.snapshotOnly() && sources.offline && !warmOnly && !fs::is_regular_file(saved)) {
@@ -2592,12 +2632,11 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                     return PreparationResult{.warmed = true, .refreshFailure = std::move(download.refreshFailure)};
                 }
                 // This slot belongs to its worker until delivery. Release the
-                // decoder charge as soon as the spool is complete so another
-                // tile can decode alongside indexing and mesh construction.
-                const auto decoderFinished = [&] {
+                // unused decoder charge as soon as the spool is complete.
+                const auto decoderFinished = [&](std::size_t retained) {
                     auto& charge = charges[index];
-                    if (charge <= preparationWorkspaceBytes) return;
-                    decoding -= std::exchange(charge, preparationWorkspaceBytes) - preparationWorkspaceBytes;
+                    if (charge <= retained) return;
+                    decoding -= std::exchange(charge, retained) - retained;
                     batch.wake();
                 };
                 auto chart = provider

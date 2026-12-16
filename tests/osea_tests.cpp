@@ -352,6 +352,27 @@ void run(const fs::path& cache) {
                     "Direct path encoding differs from GDAL ISO WKB");
         }, {});
         require(collections == 2, "Missing multi-island land or coastline");
+        // Keep the second island and its real southern shore, discard the
+        // first, and retain the water shell even though all its corners are
+        // outside the page. The two ends of the clipped line are outside too.
+        unsigned land = 0, water = 0, edges = 0;
+        readOseaRecords(output, [&](const ChartFeature& row) {
+            if (row.type == "DataCoverage") return;
+            require(row.bounds.has_value(), "Missing clipped component bounds");
+            if (row.type == "Coastline") {
+                ++edges;
+                require(row.bounds->minX == .16 && row.bounds->maxX == .19 &&
+                        row.bounds->minY == 50.05 && row.bounds->maxY == 50.05,
+                        "Lost a crossing shoreline or added a page edge");
+            } else if (row.type == "LandArea") {
+                ++land;
+                require(row.bounds->minY == 50.05 && row.bounds->maxY == 50.08, "Lost the second island");
+            } else if (row.type == "UnsurveyedArea") {
+                ++water;
+                require(row.bounds->minY == 50.04 && row.bounds->maxY == 50.05, "Lost the second water hole");
+            } else throw std::runtime_error("Unexpected feature in shoreline preview");
+        }, {}, OseaWindow{{.16, 50.04, .19, 50.08}, 8000});
+        require(land == 1 && water == 1 && edges == 1, "Partial island preview is incomplete");
         fs::remove(output);
     }
     auto obsolete = data;
@@ -561,7 +582,10 @@ void run(const fs::path& cache) {
     require(count == 11 && aroundCount == 1 && sectorCount == 2 &&
             info.cell == cell.cell && info.usageBand == 6 && info.compilationScale == 5000 && info.depthUnits.empty(), "Unexpected light, surface or depth metadata");
     {
-        const auto records = spoolOseaDataset(output, cache, {});
+        std::size_t largest{}, measured{};
+        const auto records = spoolOseaDataset(output, cache, {}, {}, &largest);
+        records.replay([&](const ChartFeature& row) { measured = std::max(measured, row.geometry.size()); });
+        require(largest && largest == measured, "Wrong geometry size for parallel OSEA indexing");
         const auto sectorOrEdge = [](std::string_view source, std::string_view type) {
             return source == "osea:boundary" || type == "LightSectored";
         };
