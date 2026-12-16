@@ -85,8 +85,8 @@ private:
     // Starts a new generation of desired charts. Requires mutex_.
     void stageDesired(const NoaaViewport& viewport, const NoaaViewSelection& selection, bool reselect = false);
     void load(WorkerPool& preparation, ChartSources sources, std::stop_token stop);
-    // While a view's work runs, react to the next settled request: publish
-    // its charts and cancel the cells it no longer shows, or all prefetch work.
+    // Publish the next view and cancel obsolete work. A useful in-flight
+    // read-ahead transfer can finish without preparing the old page.
     void watch(std::stop_token done, const ChartSources& sources, CellCancellation& cells,
                const std::vector<std::string>& unavailable, std::span<const ChartInventoryCell> local,
                ChartProviderSelection providers, std::span<const std::string> pending,
@@ -115,6 +115,7 @@ private:
     bool viewportPending_{};
     bool starting_{true};
     bool warmingCachedMesh_{};
+    bool watchingReadAhead_{};
     Activity activity_{Activity::visible};
     std::stop_source viewportStop_;
     std::uint64_t generation_{};
