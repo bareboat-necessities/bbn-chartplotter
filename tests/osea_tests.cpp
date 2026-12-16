@@ -8,6 +8,7 @@
 #include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "portrayal/osea_density.hpp"
+#include "scheduler/resource_manager.hpp"
 
 #include "third_party/osea/reader.hpp"
 #include <nlohmann/json.hpp>
@@ -182,12 +183,20 @@ void testPrediction(const fs::path& cache, const ProviderCell& sample) {
         catalogue.emplace(cell.id(), cell);
         return cell.id();
     };
-    const auto general = add("general", 2, 16000);
+    const auto general = add("general", 2, 8'848'664);
     const auto approach = add("approach", 4, 50000);
     const auto detail = add("berth", 6, 50000);
     add("more", 6, 50000);
     add("oversize", 6, 40U << 20);
-    require(oseaPreview(catalogue, view, {}) == general, "Cold start missed the small General pack");
+    require(oseaPreview(catalogue, view, {}) == general, "Cold start missed a small General tile in a shared pack");
+    auto oversized = catalogue;
+    auto slice = std::make_shared<OseaSlice>(*oversized.at(general).osea);
+    oversized.at(general).osea = slice;
+    slice->length = 2U << 20;
+    require(oseaPreview(oversized, view, {}).empty(), "Oversized tile was requested for a first view");
+    slice->length = 700'000;
+    slice->pack = std::make_shared<OseaPack>("large", "fixture", 32U << 20);
+    require(oseaPreview(oversized, view, {}).empty(), "Unbounded preview transfer");
     const auto predict = [&](int zoom, bool online, unsigned radius) {
         return oseaReadAhead(catalogue, cache, view, radius, {}, {.zoom = zoom}, online).cells;
     };
@@ -299,6 +308,19 @@ void run(const fs::path& cache) {
     require(amsterdam == 128 * mib && oseaDecoderReservation(512 * mib) == amsterdam,
             "Dense OSEA preparation should reserve one streaming workspace");
     require(oseaDecoderReservation(12 * mib) == 12 * mib, "Small OSEA charts were charged a full frame");
+    {
+        ResourceManager memory({.cpuBytes = 256 * mib, .temporaryBytes = 144 * mib});
+        const auto budget = memory.snapshot().budget.temporaryBytes;
+        require(amsterdam > ResourceSnapshot::optionalCapacity(budget) &&
+                !memory.tryReserve(ResourceKind::preparation, amsterdam, Priority::nearbyChart),
+                "Read-ahead should retain the pack and leave room for visible charts");
+        auto adjacent = memory.tryReserve(ResourceKind::preparation, 80 * mib, Priority::visibleChart);
+        require(adjacent && !memory.tryReserve(ResourceKind::preparation, amsterdam, Priority::firstVisibleChart),
+                "Dense Amsterdam decoders cannot run simultaneously in 144 MiB");
+        adjacent->shrink(8 * mib);
+        require(memory.tryReserve(ResourceKind::preparation, amsterdam, Priority::firstVisibleChart).has_value(),
+                "The center must fit while a neighbour indexes its completed spool");
+    }
     const auto data = tile();
     const auto pack = data;
     const auto name = digest(pack) + ".pack";
@@ -468,6 +490,36 @@ void run(const fs::path& cache) {
     std::ofstream(index) << catalog;
     validateOseaPack(path, cell, {});
     extractOseaTile(path, cell, output, {});
+    // A small first view should query the pack by display reach. Neither
+    // light is inside this rectangle, but their ranges extend into it.
+    unsigned lights = 0, waterPages = 0;
+    readOseaRecords(output, [&](const ChartFeature& row) {
+        if (row.type == "DataCoverage") {
+            require(row.bounds && row.bounds->minX == 0 && row.bounds->maxX == .25, "Lost the full cell footprint");
+        } else if (row.type == "UnsurveyedArea") {
+            ++waterPages;
+            require(row.bounds && row.bounds->minX == .137 && row.bounds->maxX == .139 &&
+                    row.bounds->minY == 50.123 && row.bounds->maxY == 50.127, "Water was not clipped to its page");
+        } else {
+            require((row.type == "LightAllAround" || row.type == "LightSectored") &&
+                    featureAttribute(row.sourceAttributes, "osea:anchor"), "Page lost light metadata or kept a remote mark");
+            ++lights;
+        }
+    }, {}, OseaWindow{{.137, 50.123, .139, 50.127}, 7999});
+    require(lights == 3 && waterPages == 1, "Missing light sectors or water in a partial view");
+    readOseaRecords(output, [&](const ChartFeature& row) {
+        require(row.type == "DataCoverage" || row.type == "UnsurveyedArea",
+                "The wider page retained a block beyond its SCAMIN");
+    }, {}, OseaWindow{{.123, 50.123, .139, 50.127}, 8000});
+    unsigned island = 0;
+    readOseaRecords(output, [&](const ChartFeature& row) {
+        if (row.type == "DataCoverage") return;
+        require(row.type == "LandArea" && row.bounds && row.bounds->minX == .06 && row.bounds->maxX == .09,
+                "Clipping added a false coastline or flooded an island");
+        ++island;
+    }, {}, OseaWindow{{.06, 50.06, .09, 50.09}, 8000});
+    require(island == 1, "Island disappeared from the initial page");
+    // The complete import must still see the original rings and records.
     unsigned count = 0, aroundCount = 0, sectorCount = 0;
     const auto info = readOseaRecords(output, [&](const ChartFeature& row) {
         ++count;

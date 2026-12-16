@@ -716,6 +716,9 @@ bool chartPageIntersects(const ChartMeshPage& page, Bounds viewport) {
 bool chartMeshCovers(Bounds chartBounds, const std::optional<ChartMeshPage>& page, Bounds viewport) {
     if (!page) return true;
     if (!viewport.valid() || !chartBounds.valid()) return false;
+    // An OSEA page also selects lights whose range reaches outside the
+    // cell. Its query must cover the view even when the cell is off-screen.
+    if (page->previewScale) chartBounds = viewport;
     const auto nearest = std::round((viewport.center().x - chartBounds.center().x) / worldWidth);
     for (const auto copy : {-1, 0, 1}) {
         const auto shift = (nearest + copy) * worldWidth;

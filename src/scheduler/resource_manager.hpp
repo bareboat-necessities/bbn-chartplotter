@@ -54,6 +54,11 @@ struct ResourceBudgets {
 };
 
 struct ResourceSnapshot {
+    // Speculative work must leave a quarter of each budget available.
+    static constexpr std::size_t optionalCapacity(std::size_t capacity) {
+        return capacity - capacity / 4;
+    }
+
     ResourceBudgets budget;
     std::array<std::size_t, resourceKindCount> bytes{};
     std::array<std::size_t, resourceKindCount> peakBytes{};
@@ -152,7 +157,7 @@ struct State {
                                                 bool totalOnly = false) const {
         if (priority < Priority::visibleBasemap) return true;
         const auto enough = [&](std::size_t capacity, std::size_t used) {
-            const auto optional = capacity - capacity / 4;
+            const auto optional = ResourceSnapshot::optionalCapacity(capacity);
             return bytes <= optional - (totalOnly ? 0 : std::min(used, optional));
         };
         switch (domain(kind)) {

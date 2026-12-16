@@ -1277,6 +1277,14 @@ int main() {
         eviction.show({"desired"});
         expect(eviction.evictOffscreen({"displayed-fallback"}) == Strings{"offscreen"} &&
                eviction.contains("displayed-fallback"), "Pressure must not evict coverage still displayed as fallback");
+        chart::ResidentChartCache zoom(100);
+        zoom.show({"openseamap:b5_harbour"});
+        zoom.add("openseamap:b5_harbour", 60);
+        zoom.show({"openseamap:b6_berthing"});
+        expect(zoom.evict().empty(), "Keep the previous band until replacement detail arrives");
+        zoom.add("openseamap:b6_berthing", 75);
+        expect(zoom.evict() == Strings{"openseamap:b5_harbour"} && zoom.contains("openseamap:b6_berthing"),
+               "Evict old detail to make room for the visible band");
         testHistoryIndependence(root / "a");
         testResidencyIndependence(root / "b");
         testArrivalOrder(root / "c");

@@ -8,6 +8,7 @@
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
+#include "core/coordinates.hpp"
 #include "core/raster.hpp"
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
@@ -22,6 +23,7 @@
 #include "noaa/catalogue_refresh.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "portrayal/area_geometry_cache.hpp"
+#include "portrayal/enc.hpp"
 #include "raster/brazil_chart_import.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "raster/raster_generation.hpp"
@@ -46,6 +48,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -287,8 +290,15 @@ public:
         next_ = localCount_;
         limit_ = std::min(localCount_ + ahead, cells.size());
         // Keep one worker available to replace a corrupt local archive.
-        const auto count = std::min<std::size_t>(std::max(1u, sources.downloadJobs),
-                                                std::max<std::size_t>(1, cells.size() - localCount_));
+        auto count = std::min<std::size_t>(std::max(1u, sources.downloadJobs),
+                                           std::max<std::size_t>(1, cells.size() - localCount_));
+        // All OSEA packs share an origin. Dispatch the ranked queue directly
+        // into its available slots. Extra workers racing for the origin lock
+        // can otherwise download every light-only neighbour before the centre.
+        if (preparation_ && priority == Priority::visibleChart && sources.meshRequest.viewport &&
+            std::ranges::all_of(cells, isCommunityChart)) {
+            count = std::min<std::size_t>(count, chartProvider(ChartProvider::openseamap).perOrigin);
+        }
         workers_.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
             workers_.emplace_back([this](std::stop_token stop) { download(stop); });
@@ -883,7 +893,7 @@ public:
 
     void retain(Chart& chart, const ChartMeshRequest& request) const {
         auto bytes = residentBytes(chart);
-        if (bytes > request.residentLimit) throw ChartMemoryLimit(chart.id());
+        if (bytes > request.residentLimit) throw ChartPageTooLarge("Chart exceeds the residency budget: " + chart.id());
         if (!resources_) return;
         if (chart.rasterPage) {
             for (const auto* tiles : {&chart.rasterPage->tiles, &chart.rasterPage->filteredTiles}) {
@@ -1376,7 +1386,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                       std::optional<std::size_t> archiveIndex, std::string key,
                                       const std::optional<InventoryRevision>& installed, std::stop_token stop,
                                       const ChartMeshRequest& request, bool warmOnly = false, bool preserveActive = false,
-                                      const ProviderCell* advertised = nullptr) {
+                                      const ProviderCell* advertised = nullptr,
+                                      const std::function<void()>& decoderFinished = {}) {
     // NOAA's stable cell ID is its inventory identity, while ZIP member paths
     // stay private to the source manifest.
     const InventoryGenerationKey lifecycle{"installed", identity, key};
@@ -1474,6 +1485,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             if (!dataset && community) {
                 dataset = spoolOseaDataset(base, workspace->path(), stop);
                 work.shrink(workspaceBytes);
+                if (decoderFinished) decoderFinished();
             }
             if (!dataset) {
                 bool wholeCellFits = s101;
@@ -1766,9 +1778,89 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
     return result;
 }
 
+// A cold urban cell may contain hundreds of thousands of records. Use the
+// pack's spatial block directory to portray just the requested page while
+// the loader prepares the complete cell. Never publish a subset as installed.
+std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCompiler& compiler,
+                                    const ProviderCell& cell, const fs::path& tile, std::stop_token stop) {
+    const auto& request = sources.meshRequest;
+    if (!request.viewport || !cell.osea || cell.usage < 4 || cell.coverage.empty() ||
+        (cell.osea->featureCount < 10'000 && cell.osea->length < 4 * 1024 * 1024)) return {};
+    const auto& region = request.viewport->preferred;
+    const auto sw = toGeographic({region.west, region.south});
+    const auto ne = toGeographic({region.east, region.north});
+    if (sw.longitude >= ne.longitude || sw.latitude >= ne.latitude) return {};
+    const auto& box = cell.coverage.front();
+    const auto width = std::max(0.0, std::min(ne.longitude, box.east) - std::max(sw.longitude, box.west));
+    const auto height = std::max(0.0, std::min(ne.latitude, box.north) - std::max(sw.latitude, box.south));
+    // Avoid paying for two nearly identical compilations on a wide view.
+    if (width * height * 2 >= (box.east - box.west) * (box.north - box.south)) return {};
+
+    // Keep a little detail in hand for zooming. The complete generation
+    // always retains all SCAMIN ranges, including those beyond this page.
+    const auto denominator = displayedScale({region.center(), request.viewport->metresPerPixel});
+    const auto scale = static_cast<unsigned>(std::clamp(denominator * 0.85, 1.0, 200'000.0));
+    const auto queryScale = osea::selects(cell.usage, cell.osea->viewMask, osea::bandForScale(scale)) ? scale : 0u;
+
+    // Pick ordinals belong to the exact input stream used to build a mesh.
+    // Keep the private index alive for outstanding picks, including after
+    // the full mesh replaces this page. The spool and mesh can go immediately.
+    struct Page {
+        TemporaryDirectory directory;
+        DatasetGeneration generation;
+        Page(const fs::path& root, DatasetVersionRef version, std::stop_token stop)
+            : directory(root), generation(directory.path(), std::move(version),
+                  directory.path() / "features.sqlite", stop) {}
+    };
+    const auto key = fingerprintSources({}, stop, tile.string());
+    const auto pack = providerPackagePath(compiler.cacheDirectory(), cell);
+    auto page = std::make_shared<Page>(pack.parent_path(), DatasetVersionRef{pack.string(), tile.filename(), key}, stop);
+    const auto workspace = tile.parent_path();
+    const auto mesh = workspace / "page.mesh";
+    auto work = compiler.reservePreparation(tile, oseaDecoderReservation(driverPreparationBytes(tile, {}, stop)), stop);
+    std::optional<Chart> chart;
+    try {
+        auto records = spoolOseaDataset(tile, workspace, stop,
+            OseaWindow{{sw.longitude, sw.latitude, ne.longitude, ne.latitude}, queryScale});
+        work.shrink(preparationWorkspaceBytes);
+#ifdef BBN_HAS_FEATURE_DATABASE
+        FeatureStore index(page->generation.featureDatabase(), FeatureStore::Mode::readWrite,
+                           {.pageCacheKiB = 256, .resources = sources.resources,
+                            .inventory = compiler.cacheDirectory() / "chart-inventory.sqlite"});
+        index.stage(page->generation.version(), records, stop);
+#endif
+        compiler.compileToCache(tile, records, workspace, mesh, workspace / "areas.sqlite", false, stop);
+    } catch (const NoDrawableGeometry&) {
+        // A neighbour may contribute only the nominal range of a light.
+        // An empty offscreen page is valid. Defer its full import so that
+        // it cannot stall the first visible tile for tens of seconds.
+        if (width > 0 && height > 0) throw;
+        const auto lower = toProjected({box.west, box.south});
+        const auto upper = toProjected({box.east, box.north});
+        chart.emplace();
+        chart->name = cell.cell;
+        chart->bounds = {lower.x, lower.y, upper.x, upper.y};
+        chart->compilationScale = cell.compilationScale;
+        chart->meshPage = ChartMeshPage{region};
+    }
+    work.reset();
+    if (!chart) chart = compiler.read(mesh, stop, request);
+    if (!chart) return {};
+    if (!chart->meshPage) chart->meshPage = ChartMeshPage{region, true};
+    chart->meshPage->previewScale = std::max(1u, queryScale);
+    chart->inventoryId = cell.id();
+    chart->sourcePackageVersion = cell.version();
+    chart->portrayalRevision = compiler.portrayalRevision();
+    chart->usageBand = cell.usage;
+    chart->generation = std::shared_ptr<const DatasetGeneration>(page, &page->generation);
+    compiler.retain(*chart, request);
+    return chart;
+}
+
 std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCompiler& compiler,
                                       const ProviderCell& cell, std::stop_token stop, bool warmOnly,
-                                      std::string& refreshFailure, bool useCachedArchive = false) {
+                                      std::string& refreshFailure, bool useCachedArchive = false,
+                                      const std::function<void()>& decoderFinished = {}) {
     const auto saved = providerPackagePath(compiler.cacheDirectory(), cell);
     fs::create_directories(saved.parent_path());
     if (cell.snapshotOnly() && sources.offline && !warmOnly && !fs::is_regular_file(saved)) {
@@ -1790,9 +1882,24 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     try {
         packageLock.emplace(saved.string() + ".lock", stop, LOCK_SH);
         if (cell.provider == ChartProvider::openseamap) {
-            if (installed && installed->providerFingerprint == cell.version() &&
-                currentOseaGeneration(*installed, stop)) {
-                return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
+            const auto pass = sources.meshRequest.oseaPass;
+            const bool current = installed && installed->providerFingerprint == cell.version() &&
+                currentOseaGeneration(*installed, stop);
+            if (current) {
+                try {
+                    return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
+                } catch (const ChartPageTooLarge&) {
+                    // Even the required rectangle of a prepared mesh can be
+                    // too large. A spatial query can skip finer SCAMIN blocks.
+                    if (warmOnly || pass == OseaPass::display) throw;
+                    checkStop(stop);
+                } catch (const ResourcePressure&) {
+                    // A preview can cover the wait for a decoder. During
+                    // refinement keep it pending and let the loader evict
+                    // and retry instead of declaring that preview complete.
+                    if (warmOnly || pass != OseaPass::preview) throw;
+                    checkStop(stop);
+                }
             }
             // Only the selected tile enters a generation. Avoid hashing,
             // copying or decoding its neighbours on every warm page load.
@@ -1800,9 +1907,35 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
             const auto tile = staging.path() / (cell.cell + ".osea");
             extractOseaTile(saved, cell, tile, stop);
             packageLock.reset();
+            if (!warmOnly && (pass == OseaPass::preview || current)) {
+                try {
+                    if (auto page = previewOseaPage(sources, compiler, cell, tile, stop)) return page;
+                } catch (const ResourcePressure&) {
+                    throw;
+                } catch (const std::exception& failure) {
+                    checkStop(stop);
+                    std::osyncstream(std::clog) << cell.id() << ": preparing complete cell after page failure: "
+                                                << failure.what() << '\n';
+                }
+            }
             const auto key = fingerprintSources({tile}, stop, oseaNormalization);
+            if (pass == OseaPass::refine && !current) {
+                // Publish the entire cell independently of whether every
+                // visible mesh frame fits in the decoded chart budget.
+                prepareGeneration(compiler, cell.provider, cell.id(), saved, tile, {}, {}, key,
+                                  installed, stop, sources.meshRequest, true, false, &cell, decoderFinished);
+                const auto ready = compiler.inventory().active("installed", cell.id(), /*includeCoverage=*/false);
+                if (!ready) throw std::runtime_error("Missing prepared OpenSeaMap cell " + cell.cell);
+                try {
+                    return loadPublished(compiler, *ready, stop, sources.meshRequest);
+                } catch (const ChartPageTooLarge&) {
+                    checkStop(stop);
+                    if (auto page = previewOseaPage(sources, compiler, cell, tile, stop)) return page;
+                    throw;
+                }
+            }
             return prepareGeneration(compiler, cell.provider, cell.id(), saved, tile, {}, {}, key,
-                                     installed, stop, sources.meshRequest, warmOnly, false, &cell);
+                                     installed, stop, sources.meshRequest, warmOnly, false, &cell, decoderFinished);
         }
         const auto key = fingerprintSources({saved}, stop, {}, compiler.cacheDirectory());
         auto available = cell;
@@ -2382,10 +2515,25 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
     std::vector<bool> retried(cells.size());
     // Refreshes hold a cell lock and a staged archive until preparation commits them.
     const std::size_t ahead = pool.size() + (sources.refresh ? 0 : sources.downloadJobs);
+    // Ready transfers can finish in any order. Do not start several dense
+    // OSEA decoders that cannot fit together: the short worker reservation
+    // timeout would discard the centre tile while a neighbour was spooling.
+    // Defer admission in the coordinator, keeping workers free for other jobs.
+    const auto temporary = sources.resources ? sources.resources->snapshot().budget.temporaryBytes : 0;
+    const auto budget = priority < Priority::visibleBasemap ? temporary : ResourceSnapshot::optionalCapacity(temporary);
+    std::atomic_size_t decoding{};
+    std::vector<std::size_t> charges(cells.size());
     PreparationBatch batch(pool, ahead);
     RemoteDownloads downloads(sources, cells, ahead, &batch, priority, stop, cancellation);
     const auto& compiler = ensureCompiler(priority, needsVector);
     batch.run(cells.size(), stop, [&](std::size_t index) {
+        const auto* provider = remoteProviderCell(sources, downloads.cell(index));
+        std::size_t bytes{};
+        if (budget && provider && provider->osea && (sources.meshRequest.viewport || warmOnly)) {
+            bytes = oseaDecoderReservation(wholeCellDecoderOverhead + 6ULL * provider->osea->length);
+            const auto busy = decoding.load();
+            if (busy && bytes > budget - std::min(busy, budget)) return false;
+        }
         auto source = downloads.take(index, retried[index]);
         if (!source) return false;
         const auto sourceIndex = downloads.originalIndex(index);
@@ -2405,7 +2553,9 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
         // next free worker without blocking ready detail on a slow transfer.
         const auto workPriority = priority == Priority::visibleChart && sourceIndex == 0 && sources.meshRequest.viewport
             ? Priority::firstVisibleChart : priority;
-        batch.post(index, workPriority, [&, sourceIndex, download = std::move(*source)]() mutable {
+        charges[index] = bytes;
+        decoding += bytes;
+        batch.post(index, workPriority, [&, index, sourceIndex, download = std::move(*source)]() mutable {
             checkStop(stop);
             const auto& cell = cells[sourceIndex];
             const auto saved = remoteArchive(sources, cell);
@@ -2435,11 +2585,24 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                 // The transfer already validated the RAR. Disk read-ahead
                 // needs only that archive. Extract its KAP panels when a
                 // page is requested, avoiding a second 128 MiB decoder here.
-                if (warmOnly && provider && provider->provider == ChartProvider::peru) {
+                // Keep a verified pack as disk read-ahead when its decoder
+                // would always exceed the optional-work ceiling.
+                if (warmOnly && provider && (provider->provider == ChartProvider::peru ||
+                    (provider->osea && charges[index] > budget))) {
                     return PreparationResult{.warmed = true, .refreshFailure = std::move(download.refreshFailure)};
                 }
+                // This slot belongs to its worker until delivery. Release the
+                // decoder charge as soon as the spool is complete so another
+                // tile can decode alongside indexing and mesh construction.
+                const auto decoderFinished = [&] {
+                    auto& charge = charges[index];
+                    if (charge <= preparationWorkspaceBytes) return;
+                    decoding -= std::exchange(charge, preparationWorkspaceBytes) - preparationWorkspaceBytes;
+                    batch.wake();
+                };
                 auto chart = provider
-                    ? loadProviderCell(sources, compiler, *provider, token, warmOnly, download.refreshFailure)
+                    ? loadProviderCell(sources, compiler, *provider, token, warmOnly, download.refreshFailure,
+                                       false, decoderFinished)
                     : loadNoaa(sources, compiler, cell, token, download.refreshFailure,
                                download.staged.get(), warmOnly, download.downloadedAlias);
                 if (download.checked && !token.stop_requested()) {
@@ -2480,6 +2643,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
         });
         return true;
     }, [&](std::size_t index, PreparationResult result) {
+        decoding -= std::exchange(charges[index], 0);
         const auto& cell = downloads.cell(index);
         if (cancellation && cancellation->cancelled(cell)) {
             // The view moved away; its chart is no longer wanted.

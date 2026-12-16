@@ -113,7 +113,10 @@ std::string oseaPreview(const ProviderCatalogue& catalogue, const ChartViewport&
     const ProviderCell* best = nullptr;
     for (const auto& [id, cell] : catalogue) {
         checkStop(stop);
-        if (!cell.osea || cell.usage > 2 || cell.downloadBytes() > (1U << 20)) continue;
+        // A small General tile can share a regional pack with many other
+        // charts. Bound both compilation and transfer cost independently.
+        if (!cell.osea || cell.usage > 2 || cell.osea->length > (1U << 20) ||
+            cell.downloadBytes() > (12U << 20)) continue;
         const auto& b = cell.coverage.front();
         if (x < b.west || x >= b.east || y < b.south || y >= b.north) continue;
         if (!best || cell.usage > best->usage) best = &cell;

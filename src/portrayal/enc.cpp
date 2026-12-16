@@ -1566,7 +1566,7 @@ public:
         }
         if (!consumer_) paint_deferred_hazards();
         if (geometry_bounds_.empty()) {
-            throw std::runtime_error("The S-57 cell has no supported drawable geometry");
+            throw NoDrawableGeometry();
         }
         scene_.bounds = coverage_.empty() ? geometry_bounds_.frame() : coverage_.frame();
         if (layout_) {

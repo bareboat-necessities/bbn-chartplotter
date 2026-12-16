@@ -291,6 +291,10 @@ struct PortrayalRejections {
 struct ChartMeshPage {
     Bounds region;
     bool hasCoverageTiles{};
+    // A first view built directly from a spatial query. The complete
+    // generation will replace it after the whole cell has been indexed.
+    // Smallest display scale denominator included, or zero for a full mesh.
+    unsigned previewScale{};
 
     bool operator==(const ChartMeshPage&) const = default;
 };

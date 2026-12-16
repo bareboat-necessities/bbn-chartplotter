@@ -273,8 +273,14 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
                 const auto target = loading->rasterRequired.value_or(loading->required);
                 obsoletePage = !chartMeshCovers(bounds, ChartMeshPage{target}, bounds) ||
                     !sameRasterScale(loading->metresPerPixel, required->metresPerPixel);
+            } else if (nextNeeded != visible.end() && loading && required && !sources.offline &&
+                       isCommunityChart(*nextNeeded)) {
+                // A pan within one dense OSEA cell can leave the spatial
+                // query entirely. Do not wait for its full import to finish.
+                obsoletePage = !chartMeshCovers(required->required, ChartMeshPage{loading->preferred}, required->required) ||
+                    required->metresPerPixel < loading->metresPerPixel * 0.85;
             }
-            // ENC preparation writes a full mesh independent of the requested page. If the
+            // Full ENC preparation writes a mesh independent of the requested page. If the
             // same cell still comes first, let it finish and read the latest page from that mesh.
             const bool restart = restartChartBatch(pending, visible, ready,
                 [&](const auto& cell) { return cells.cancelled(cell); });
@@ -450,7 +456,7 @@ struct BackgroundLoader::LoaderResidency {
         return true;
     }
 
-    void admit(Chart chart, std::stop_token token, bool awaitingFilter = false) {
+    void admit(Chart chart, std::stop_token token, bool awaitingRefinement = false) {
         std::unique_lock lock(owner.mutex_);
         if (!owner.changed_.wait(lock, token, [&] { return !owner.updates_ || owner.updates_->charts.size() < pendingChartLimit; }) ||
             token.stop_requested()) return;
@@ -461,7 +467,7 @@ struct BackgroundLoader::LoaderResidency {
         loader_detail::ResidentChart candidate{
             fingerprint, chart.bounds, chart.meshPage, chart.portrayalRevision, chart.sourcePackageVersion,
             bool(chart.rasterPage), chart.rasterPage ? chart.rasterPage->requestedMetresPerPixel : 0.0,
-            chart.rasterPage ? chart.rasterPage->minimumProjectedMetresPerPixel : 0.0, awaitingFilter};
+            chart.rasterPage ? chart.rasterPage->minimumProjectedMetresPerPixel : 0.0, awaitingRefinement};
         if (candidate.page && owner.viewport_ && !loader_detail::covers(candidate, owner.viewport_->viewport)) {
             // A newer view needs a different page extent or raster level.
             supersededPages.insert(id);
@@ -472,7 +478,7 @@ struct BackgroundLoader::LoaderResidency {
             prior->second.portrayalRevision == chart.portrayalRevision &&
             (!prior->second.page || prior->second.page == chart.meshPage) &&
             prior->second.rasterRequestScale == candidate.rasterRequestScale &&
-            prior->second.awaitingFilter == candidate.awaitingFilter &&
+            prior->second.awaitingRefinement == candidate.awaitingRefinement &&
             prior->second.packageVersion == chart.sourcePackageVersion) {
             return;
         }
@@ -809,12 +815,16 @@ struct BackgroundLoader::Session {
                     return resident.page && !chartPageIntersects(*resident.page, {center.x, center.y, center.x, center.y});
                 }));
             if (preview) batch.meshRequest.rasterPass = RasterPass::preview;
+            if (cells && owner.followViewport_ && !batch.offline && !batch.refresh) {
+                batch.meshRequest.oseaPass = OseaPass::preview;
+            }
             std::vector<std::string> refine;
             std::exception_ptr loadError;
             try {
                 loader.stream(batch, [&](Chart chart) {
-                    const bool pending = preview && chart.rasterPage && !chart.rasterPage->tiles.empty() &&
-                        chart.rasterPage->filteredTiles.empty();
+                    const bool pending = loader_detail::needsOseaRefinement(chart) ||
+                        (preview && chart.rasterPage && !chart.rasterPage->tiles.empty() &&
+                         chart.rasterPage->filteredTiles.empty());
                     if (pending) refine.push_back(chart.id());
                     residency.admit(std::move(chart), token, pending);
                     if (afterAdmission) afterAdmission();
@@ -841,9 +851,9 @@ struct BackgroundLoader::Session {
                         return;
                     }
                 }
-                // The first pass installed the immutable generation and filled
-                // the shared tile cache. Reuse both without another transfer.
+                // Reuse verified packs and raster tiles without another transfer.
                 batch.meshRequest.rasterPass = RasterPass::display;
+                batch.meshRequest.oseaPass = OseaPass::refine;
                 batch.offline = true;
                 batch.refresh = batch.refreshCachedCells = false;
                 batch.area.reset();
@@ -1264,8 +1274,9 @@ struct BackgroundLoader::Session {
         for (int round = 0;; ++round) {
             residency.supersededPages.clear();
             CellCancellation cancelled(needed, sources.providerCatalogue);
-            if (selection && !needed.empty()) {
-                const auto monitor = watchBatch(cancelled, needed);
+            const auto attempt = [&](const std::vector<std::string>& batch) {
+                if (!selection || batch.empty()) return;
+                const auto monitor = watchBatch(cancelled, batch);
                 // A slow or unavailable preview must never delay a complete
                 // detailed view or turn it into a failed request.
                 const auto previewObsolete = [&] {
@@ -1281,21 +1292,36 @@ struct BackgroundLoader::Session {
                 } catch (const std::exception& failure) {
                     if (!previewObsolete()) error = failure.what();
                 }
-            }
+            };
+            attempt(needed);
             if (token.stop_requested()) break;
             if (sources.resources && !retriedResources && !residency.resourceLimited.empty()) {
                 const auto before = sources.resources->snapshot().releaseSequence;
-                if (residency.evictOptional(true)) {
-                    static_cast<void>(sources.resources->waitForRelease(before, token, networkSettle));
-                    std::erase_if(needed, [&](const auto& cell) {
-                        return residency.view().current(cell, view.viewport) || cancelled.cancelled(cell);
-                    });
-                    if (!needed.empty() && !token.stop_requested()) {
-                        retriedResources = true;
-                        error.clear();
-                        loader_detail::assign(sources, needed, providers.localById);
-                        continue;
+                const bool evicted = residency.evictOptional(true);
+                // The failed reservation can also have been transient. Other
+                // workers have now released their decoder workspaces even if
+                // this was an empty cache with nothing available to evict.
+                // Keep the original batch, cancellation state and unrelated
+                // failures for the normal reporting and reselection below.
+                std::vector<std::string> retryCells;
+                bool otherFailure = false;
+                for (const auto& cell : needed) {
+                    if (residency.view().current(cell, view.viewport) || cancelled.cancelled(cell) ||
+                        residency.supersededPages.contains(cell)) continue;
+                    if (residency.resourceLimited.contains(cell) && (evicted || isCommunityChart(cell))) {
+                        retryCells.push_back(cell);
+                    } else if (!selection || cell != selection->preview) {
+                        otherFailure = true;
                     }
+                }
+                if (!retryCells.empty()) {
+                    if (evicted) static_cast<void>(sources.resources->waitForRelease(before, token, networkSettle));
+                    if (token.stop_requested()) break;
+                    retriedResources = true;
+                    if (!otherFailure) error.clear();
+                    loader_detail::assign(sources, retryCells, providers.localById);
+                    attempt(retryCells);
+                    if (token.stop_requested()) break;
                 }
             }
             // Defer repeat failures while the user is moving around the same area.

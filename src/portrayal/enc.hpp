@@ -11,6 +11,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <stop_token>
 
 namespace chart {
@@ -19,6 +20,11 @@ class AreaGeometryCache;
 struct Chart1Patterns;
 struct ChartDataset;
 struct ChartRecordSource;
+
+class NoDrawableGeometry : public std::runtime_error {
+public:
+    NoDrawableGeometry() : std::runtime_error("The S-57 cell has no supported drawable geometry") {}
+};
 
 // GDAL S-57 preserves an explicitly empty numeric attribute with this sentinel.
 inline constexpr int s57_empty_number = 2'147'483'641;

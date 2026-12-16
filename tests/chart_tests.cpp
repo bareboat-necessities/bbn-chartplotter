@@ -656,7 +656,7 @@ void testMeshPaging(const fs::path& path) {
     bool limited = false;
     try {
         static_cast<void>(chart::readCache(path, nullptr, {}, {.residentLimit = budget}));
-    } catch (const chart::ResourcePressure&) {
+    } catch (const chart::ChartPageTooLarge&) {
         limited = true;
     }
     expect(limited, "The fixture must exceed the cell's residency budget");
@@ -664,6 +664,19 @@ void testMeshPaging(const fs::path& path) {
     const chart::Bounds west{-5, -5, 15, 15};
     const chart::Bounds east{295, -5, 315, 15};
     const chart::Bounds gap{95, -5, 115, 15};
+    {
+        auto busy = resources.tryReserve(chart::ResourceKind::preparation, 768 * 1024);
+        expect(busy.has_value(), "Cannot hold the decoder workspace for the page retry test");
+        bool deferred = false;
+        try {
+            static_cast<void>(chart::readCache(path, &resources, {}, {.region = west, .residentLimit = budget}));
+        } catch (const chart::ChartPageTooLarge&) {
+            throw std::runtime_error("A busy decoder must not permanently downgrade a visible chart");
+        } catch (const chart::ResourcePressure&) {
+            deferred = true;
+        }
+        expect(deferred, "A competing preparation should temporarily block the viewport read");
+    }
     chart::ChartCacheReadStatistics wholeRead{};
     const auto whole = chart::readCache(path, nullptr, {}, {.statistics = &wholeRead});
     expect(whole.tiles.size() == source.tiles.size() && !whole.meshPage &&
