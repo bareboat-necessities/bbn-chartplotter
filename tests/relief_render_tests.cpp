@@ -3292,6 +3292,17 @@ void testExactNauticalCoverageOnTerrain(SDL_Window* window) {
                at(terrainOnly, {-150, 0}) != chartInk,
            "Exploration with nautical content hidden must reveal terrain under ENC coverage");
     renderer.removeChart(fixture);
+
+    // The decoded page stops halfway through a coverage triangle. A
+    // discarded fragment must not reserve chart depth in the unloaded half.
+    fixture.meshPage = ChartMeshPage{{-230, -220, 0, 220}, true};
+    renderer.setChartDisplay({});
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
+    const auto partial = snapshot(renderer, view);
+    expect(at(partial, {-150, 0}) == chartInk && at(partial, {150, 0}) == at(uncovered, {150, 0}),
+           "Partial ENC coverage must leave the terrain visible outside the decoded page");
+    renderer.removeChart(fixture);
 }
 
 } // namespace
