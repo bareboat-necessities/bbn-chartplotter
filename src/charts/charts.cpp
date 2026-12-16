@@ -893,7 +893,7 @@ public:
 
     void retain(Chart& chart, const ChartMeshRequest& request) const {
         auto bytes = residentBytes(chart);
-        if (bytes > request.residentLimit) throw ChartMemoryLimit(chart.id());
+        if (bytes > request.residentLimit) throw ChartPageTooLarge("Chart exceeds the residency budget: " + chart.id());
         if (!resources_) return;
         if (chart.rasterPage) {
             for (const auto* tiles : {&chart.rasterPage->tiles, &chart.rasterPage->filteredTiles}) {
@@ -1888,10 +1888,16 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
             if (current) {
                 try {
                     return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
-                } catch (const ResourcePressure&) {
+                } catch (const ChartPageTooLarge&) {
                     // Even the required rectangle of a prepared mesh can be
                     // too large. A spatial query can skip finer SCAMIN blocks.
                     if (warmOnly || pass == OseaPass::display) throw;
+                    checkStop(stop);
+                } catch (const ResourcePressure&) {
+                    // A preview can cover the wait for a decoder. During
+                    // refinement keep it pending and let the loader evict
+                    // and retry instead of declaring that preview complete.
+                    if (warmOnly || pass != OseaPass::preview) throw;
                     checkStop(stop);
                 }
             }
@@ -1922,7 +1928,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
                 if (!ready) throw std::runtime_error("Missing prepared OpenSeaMap cell " + cell.cell);
                 try {
                     return loadPublished(compiler, *ready, stop, sources.meshRequest);
-                } catch (const ResourcePressure&) {
+                } catch (const ChartPageTooLarge&) {
                     checkStop(stop);
                     if (auto page = previewOseaPage(sources, compiler, cell, tile, stop)) return page;
                     throw;

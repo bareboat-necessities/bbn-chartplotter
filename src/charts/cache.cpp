@@ -660,10 +660,11 @@ ResourceReservation reserveDecoder(const ResourceManager* resources, std::size_t
 
 class ChartReader {
     void claim(std::size_t bytes) {
-        if (used_ > options_.residentLimit || bytes > options_.residentLimit - used_ || !resident_.tryGrow(bytes)) {
-            throw ResourcePressure(options_.region ? "Visible ENC mesh page exceeds the residency budget" :
-                                                     "Decoded ENC mesh exceeds the residency budget");
+        if (used_ > options_.residentLimit || bytes > options_.residentLimit - used_) {
+            throw ChartPageTooLarge(options_.region ? "Visible ENC mesh page exceeds the residency budget" :
+                                                      "Decoded ENC mesh exceeds the residency budget");
         }
+        if (!resident_.tryGrow(bytes)) throw ResourcePressure("Decoded chart residency");
         used_ += bytes;
     }
 

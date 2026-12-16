@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/chart.hpp"
+#include "scheduler/resource_manager.hpp"
 
 #include <filesystem>
 #include <limits>
@@ -14,7 +15,12 @@
 
 namespace chart {
 
-class ResourceManager;
+// The page itself exceeds the fixed per-read limit. Releasing a different
+// chart or a decoder workspace cannot make this request fit.
+class ChartPageTooLarge final : public ResourcePressure {
+public:
+    using ResourcePressure::ResourcePressure;
+};
 
 struct ChartCacheReadStatistics {
     std::size_t compressedBytesRead{};
