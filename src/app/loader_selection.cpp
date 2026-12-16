@@ -74,7 +74,7 @@ NoaaMotion updateMotion(NoaaMotion motion, const std::optional<NoaaViewport>& pr
     return motion;
 }
 
-std::optional<ChartPageRequest> predictedRasterPage(const ChartViewport& viewport, ChartMotion motion,
+std::optional<ChartPageRequest> neighborRasterPage(const ChartViewport& viewport, ChartMotion motion,
                                                     const ProviderCell& cell) {
     if (!viewport.meshViewport || !isRasterProvider(cell.provider)) return {};
     const auto& page = *viewport.meshViewport;
@@ -107,6 +107,54 @@ std::optional<ChartPageRequest> predictedRasterPage(const ChartViewport& viewpor
     const auto d = 96 * pixel;
     const Bounds patch{nearest.x - d, nearest.y - d, nearest.x + d, nearest.y + d};
     return ChartPageRequest{patch, patch, pixel, patch};
+}
+
+std::vector<ChartPageRequest> rasterReadAhead(const NoaaViewport& viewport,
+                                              const std::optional<NoaaViewport>& previous) {
+    std::vector<ChartPageRequest> result;
+    if (!viewport.meshViewport || !viewport.meshViewport->rasterRequired) return result;
+    const auto& page = *viewport.meshViewport;
+    const auto box = *page.rasterRequired;
+    const double width = box.east - box.west;
+    const double height = box.north - box.south;
+    if (!(width > 0 && width < worldWidth && height > 0 && page.metresPerPixel > 0)) return result;
+    const auto add = [&](Bounds region, double scale) {
+        result.push_back({region, region, scale, region});
+    };
+    const auto* prior = previous && previous->meshViewport && previous->meshViewport->rasterRequired
+        ? &*previous->meshViewport : nullptr;
+    const auto center = box.center();
+    const auto start = prior ? prior->rasterRequired->center() : center;
+    const auto dx = std::remainder(center.x - start.x, worldWidth);
+    const auto dy = center.y - start.y;
+    if (std::abs(dx) > width || std::abs(dy) > height) return result;
+    const auto ratio = prior && prior->metresPerPixel > 0 ? page.metresPerPixel / prior->metresPerPixel : 1.0;
+    if (ratio < 0.95 || ratio > 1.05 || (std::abs(dx) < page.metresPerPixel && std::abs(dy) < page.metresPerPixel)) {
+        // A wheel step about a fixed cursor moves the centre by the previous
+        // displacement times the zoom factor. Bound the offset on a mixed gesture.
+        const auto factor = std::exp2(ratio > 1.05 ? 0.25 : -0.25);
+        const auto x = center.x + std::clamp(dx * factor, -width / 2, width / 2);
+        const auto y = center.y + std::clamp(dy * factor, -height / 2, height / 2);
+        add({x - factor * width / 2, y - factor * height / 2,
+             x + factor * width / 2, y + factor * height / 2}, page.metresPerPixel * factor);
+        return result;
+    }
+    // Decode only the next exposed strips. The grid includes the unused
+    // remainder of each boundary tile. Allow a second tile on faster drags.
+    const auto ahead = [&](double distance) {
+        return std::clamp(std::abs(distance) * 4, 256 * page.metresPerPixel, 512 * page.metresPerPixel);
+    };
+    if (std::abs(dx) >= page.metresPerPixel) {
+        const auto edge = dx > 0 ? box.east : box.west;
+        add({dx > 0 ? edge : edge - ahead(dx), box.south,
+             dx > 0 ? edge + ahead(dx) : edge, box.north}, page.metresPerPixel);
+    }
+    if (std::abs(dy) >= page.metresPerPixel) {
+        const auto edge = dy > 0 ? box.north : box.south;
+        add({box.west, dy > 0 ? edge : edge - ahead(dy),
+             box.east, dy > 0 ? edge + ahead(dy) : edge}, page.metresPerPixel);
+    }
+    return result;
 }
 
 bool installedOnly(const ChartSources& sources, const std::string& id) {

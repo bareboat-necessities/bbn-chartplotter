@@ -142,8 +142,11 @@ chartplotter --offline --chart-provider brasil --chart-cell brasil:1501 --view=-
 Add `--prepare-only` to a Brazil or Peru chart command with `--view` and
 `--size` to cache that view before opening a window. A Brazil folder or
 snapshot import can also take `--view` and `--size` directly. Both original
-and filtered tiles persist under the raster cache limit. Other views and
-zoom levels fill on demand.
+and filtered tiles persist under the raster cache limit. Preparation also
+saves reduced originals at half and quarter resolution when those levels
+use fewer tiles. The viewer reads ahead into the next strip of an installed
+sheet while panning and predicts the next wheel step around the zoom point.
+Set `--prefetch-nm 0` to disable this speculative work.
 
 Brazil and Peru use BBN’s **detail** filter by default. It smooths
 enlarged lettering, symbols and contours along the direction of the

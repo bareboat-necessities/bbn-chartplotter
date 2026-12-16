@@ -29,6 +29,10 @@ struct ChartViewport {
     std::optional<ChartPageRequest> meshViewport{};
     std::optional<Point> logicalSize{}; // Displayed footprint including the relief margin.
 
+    // Keep raster eligibility stable at printed-scale boundaries while the
+    // camera moves. Sampling and projection always use the actual camera.
+    double rasterSelectionScale{};
+
     bool operator==(const ChartViewport&) const = default;
 };
 
@@ -52,6 +56,13 @@ struct ChartMotion {
     double north{};
     int zoom{}; // Positive while zooming in, negative while zooming out.
 };
+
+inline double rasterScaleForView(double scale, double previous) {
+    // A deliberate jump starts a new quilt. For small motions the 5% band
+    // lets the current reference survive jitter in either direction.
+    if (!(previous > 0 && scale > 0) || scale > 1.5 * previous || previous > 1.5 * scale) return scale;
+    return std::clamp(previous, scale / 1.05, scale * 1.05);
+}
 
 inline unsigned chartBandForScale(double scale) {
     constexpr std::array bandScales{2'000'000.0, 700'000.0, 200'000.0, 65'000.0, 15'000.0};

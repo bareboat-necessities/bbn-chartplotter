@@ -118,6 +118,7 @@ struct DesiredCharts {
     std::optional<View> camera{};
     std::vector<std::string> rasterCells{};
     double rasterMetresPerPixel{};
+    double rasterSelectionScale{};
     std::string preview{};
 };
 
