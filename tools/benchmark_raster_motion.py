@@ -79,7 +79,7 @@ class Input:
         self.x.XFlush(self.display)
 
 
-def replay(binary, seed, town, mode, keys, cold, settle):
+def replay(binary, seed, town, mode, keys, cold, settle, no_prefetch):
     provider, cell, lon, lat = {"callao": ("peru", "2235", -77.15, -12.048),
                                 "santos": ("brasil", "1712", -46.34, -23.918)}[town]
     if mode == "pan":
@@ -104,6 +104,8 @@ def replay(binary, seed, town, mode, keys, cold, settle):
         command = [binary, "--offline", "--cache-dir", cache, "--chart-provider", provider,
                    "--chart-cell", f"{provider}:{cell}", "--view", box, "--size", "960x600",
                    "--no-relief", "--msaa", "1", "--prepare-jobs", "4", "--profile"]
+        if no_prefetch:
+            command.extend(["--prefetch-nm", "0"])
         with log.open("w") as out:
             process = subprocess.Popen(command, stdout=out, stderr=out)
         events = []
@@ -153,7 +155,8 @@ def replay(binary, seed, town, mode, keys, cold, settle):
         first.append(round(matching[0].at - start, 2) if matching else None)
         sharp.append(next((round(f.at - start, 2) for f in matching if f.sharp()), None))
         ready.append(next((round(f.at - start, 2) for f in matching if f.ready()), None))
-    result = dict(viewer=binary, town=town, mode=mode, events=len(events), uploads=int(samples[-1].uploads),
+    result = dict(viewer=binary, town=town, mode=mode, prefetch=not no_prefetch,
+                  events=len(events), uploads=int(samples[-1].uploads),
                   first_ms=first, level_ms=sharp, filtered_ms=ready, ready=sum(t is not None for t in ready))
     if mode == "step" and None not in ready:
         result.update(level_in_ms=median(sharp[:6]), filtered_in_ms=median(ready[:6]), back_ms=median(ready[6:]))
@@ -169,12 +172,13 @@ def main():
     parser.add_argument("--mode", choices=("pan", "step", "burst"), default="step")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--cold", action="store_true", help="evict only the copied files from the OS cache")
+    parser.add_argument("--no-prefetch", action="store_true", help="pass --prefetch-nm 0 to the viewer")
     parser.add_argument("--settle", type=float, default=0.15, help="extra idle seconds before measuring I/O")
     args = parser.parse_args()
     keys = Input()
     for i in range(args.repeat):
         for viewer in (reversed(args.viewers) if i % 2 else args.viewers):
-            replay(viewer, args.cache_dir, args.town, args.mode, keys, args.cold, args.settle)
+            replay(viewer, args.cache_dir, args.town, args.mode, keys, args.cold, args.settle, args.no_prefetch)
 
 
 if __name__ == "__main__":

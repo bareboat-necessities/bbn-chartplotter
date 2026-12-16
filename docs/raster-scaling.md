@@ -122,6 +122,12 @@ from Vulkan presentation. They exclude panel scanout.
 | Santos pan, median storage reads charged to viewer | 12.25 MiB | 2.31 MiB |
 | Santos pan, median writes charged to viewer | 1.80 MiB | 1.13 MiB |
 
+In a separate three-pair Callao replay of the revised viewer, switching
+off prefetch increased median time to requested resolution from 28 to
+117 ms and time to filtered detail from 100 to 208 ms. The effect on
+panning was smaller. With prediction enabled 86/93 pans reached filtered
+detail before the next input, compared with 81/93 with it disabled.
+
 The main gain was time to detail. During Callao pans the first frame
 at the new camera took a median 8.9 ms before and 9.2 ms after. During
 rapid inward zoom it took 8.9 ms before and 13.1 ms after, with p95
@@ -175,6 +181,7 @@ replay_raster_motion() {
         --cache-dir "$seed" --repeat 3 "$@"
 }
 replay_raster_motion --mode step
+replay_raster_motion --mode step --no-prefetch
 replay_raster_motion --mode burst
 replay_raster_motion --mode pan
 replay_raster_motion --town santos --mode pan --cold

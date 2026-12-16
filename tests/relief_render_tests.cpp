@@ -2216,13 +2216,20 @@ void testChartRasterReplacementUnderPressure(chart::Renderer& renderer, const ch
     renderer.removeChart(*wide);
     wide.reset();
     const auto westTile = tile(west, 4, {38, 105, 201, 255});
-    auto narrow = paged('c', west, 1, westTile);
+    // fitLayout keeps canonical tile columns while page coverage follows
+    // the camera. The prior overview must not paint over the west tile.
+    const Bounds wrappedWest{west.west + worldWidth, west.south, west.east + worldWidth, west.north};
+    auto narrow = paged('c', wrappedWest, 1, westTile);
     activate(narrow);
-    const auto pan = snapshot(renderer, zoomed);
-    expect(pixel(pan, leftProbe.x, leftProbe.y) == eastColor &&
-           pixel(pan, rightProbe.x, rightProbe.y) == coarseColor &&
-           renderer.pick(rightProbe).rasterChart == narrow,
-           "A coarse preview should fill only the exposed edge during a pan");
+    for (double shift : {worldWidth, 0.0, -worldWidth}) {
+        auto camera = zoomed;
+        camera.center.x += shift;
+        const auto pan = snapshot(renderer, camera);
+        expect(pixel(pan, leftProbe.x, leftProbe.y) == eastColor &&
+               pixel(pan, rightProbe.x, rightProbe.y) == coarseColor &&
+               renderer.pick(rightProbe).rasterChart == narrow,
+               "A coarse preview should fill only the exposed edge in each world copy");
+    }
     const auto priorUploads = renderer.geometryActivity().chartRasterUploads;
     expect(pixel(snapshot(renderer, before), rightProbe.x, rightProbe.y) == coarseColor &&
            renderer.geometryActivity().chartRasterUploads == priorUploads &&

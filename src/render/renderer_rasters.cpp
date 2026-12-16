@@ -20,6 +20,7 @@ std::optional<Bounds> rasterOverlap(Bounds first, Bounds second) {
 // the whole page would change partially transparent cutlines and picks.
 template<class Emit>
 void uncoveredRaster(Bounds tile, Bounds current, Emit emit) {
+    // rasterOverlap moves the page into the canonical tile's world copy.
     const auto cut = rasterOverlap(tile, current);
     if (!cut) {
         emit(tile);
