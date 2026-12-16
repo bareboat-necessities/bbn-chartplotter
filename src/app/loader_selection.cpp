@@ -90,7 +90,7 @@ std::vector<ChartPageRequest> rasterReadAhead(const NoaaViewport& viewport,
     const auto dx = std::remainder(center.x - start.x, worldWidth);
     const auto dy = center.y - start.y;
     if (std::abs(dx) > width || std::abs(dy) > height) return result;
-    const auto ratio = prior && prior->metresPerPixel > 0 ? page.metresPerPixel / prior->metresPerPixel : 1.;
+    const auto ratio = prior && prior->metresPerPixel > 0 ? page.metresPerPixel / prior->metresPerPixel : 1.0;
     if (ratio < 0.95 || ratio > 1.05 || (std::abs(dx) < page.metresPerPixel && std::abs(dy) < page.metresPerPixel)) {
         // A wheel step about a fixed cursor moves the centre by the previous
         // displacement times the zoom factor. Bound the offset on a mixed gesture.

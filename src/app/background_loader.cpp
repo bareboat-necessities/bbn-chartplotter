@@ -198,13 +198,20 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
                              const std::function<bool(const std::string&, const NoaaViewport&)>& resident) {
     std::unique_lock lock(mutex_);
     std::optional<ViewRequest> examined;
+    const bool rasterBatch = std::ranges::any_of(pending, [&](const auto& id) { return isRasterCell(sources, id); });
+    auto checkAt = Clock::now() + 2 * rasterInterval;
     while (changed_.wait(lock, done, [&] { return viewportPending_ && viewport_ != examined; })) {
         if (pendingProviders_) return;
-        const auto next = *viewport_;
-        if (changed_.wait_until(lock, done, next.requested + selectionSettle, [&] { return *viewport_ != next; })) {
-            continue;
-        }
+        // A cold refinement can outlast many camera events. Reconsider it
+        // periodically throughout the drag.
+        const auto initial = *viewport_;
+        const auto deadline = rasterBatch ? checkAt : initial.requested + selectionSettle;
+        if (changed_.wait_until(lock, done, deadline, [&] {
+                return pendingProviders_ || (!rasterBatch && *viewport_ != initial);
+            })) continue;
         if (done.stop_requested()) return;
+        const auto next = *viewport_;
+        checkAt = Clock::now() + 2 * rasterInterval;
         examined = next;
         lock.unlock();
         std::optional<NoaaViewSelection> selection;
@@ -867,6 +874,12 @@ struct BackgroundLoader::Session {
         }
         if (!owner.followViewport_ && !owner.warmCachedMeshes_) return false;
 
+        if (sources.areaView && std::ranges::any_of(residency.residentCharts, [](const auto& item) {
+                return item.second.raster;
+            })) {
+            previousView = sources.areaView;
+            trackingRaster = true;
+        }
         sources.area.reset();
         sources.localInputs.clear();
         sources.refresh = false;

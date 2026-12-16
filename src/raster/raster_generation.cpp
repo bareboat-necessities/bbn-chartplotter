@@ -745,6 +745,7 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
                 }
                 if (filtered.size() == page->tiles.size()) page->filteredTiles = std::move(filtered);
             } catch (const ResourcePressure&) {
+                if (request.rasterPass == RasterPass::readAhead) throw;
                 // Keep full-resolution source tiles when refinement cannot fit.
             }
         }

@@ -39,7 +39,7 @@ void rasterMotion() {
            std::abs(zoom[0].required.center().x - 40 * (1 + std::exp2(-0.25))) < 1e-8,
            "Zoom prediction should follow the cursor by one wheel step");
     const auto out = rasterReadAhead(camera(0, 0, std::exp2(0.25)), initial);
-    expect(out.size() == 1 && std::abs(out[0].metresPerPixel - std::sqrt(2.)) < 1e-8,
+    expect(out.size() == 1 && std::abs(out[0].metresPerPixel - std::sqrt(2.0)) < 1e-8,
            "Zooming out predicted a finer page");
     expect(rasterScaleForView(74999, 75001) > 75000 && rasterScaleForView(75001, 74999) < 75000 &&
            rasterScaleForView(70000, 75001) < 75000 && rasterScaleForView(81000, 74999) > 75000 &&

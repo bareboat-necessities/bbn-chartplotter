@@ -918,10 +918,20 @@ void testBrazilRasterImport() {
     };
     const auto preview = load();
     require(preview->filteredTiles.empty(), "A cold preview performed filtering");
+    const auto tileCount = [&] {
+        std::size_t count = 0;
+        for (const auto& entry : fs::recursive_directory_iterator(cache / rasterTileCacheDirectory)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".tile") ++count;
+        }
+        return count;
+    };
+    const auto initialTiles = tileCount();
     prepare.meshRequest.metadataOnly = true;
     prepare.meshRequest.rasterPass = RasterPass::prepare;
     const auto built = load();
     require(built->filteredTiles.size() == built->tiles.size(), "Headless preparation skipped KAP tiles");
+    require(tileCount() > initialTiles + built->tiles.size() + built->filteredTiles.size(),
+            "Preparation failed to persist a reduced level beyond the cold preview");
     prepare.meshRequest.metadataOnly = false;
     prepare.meshRequest.rasterPass = RasterPass::preview;
     const auto cached = load();

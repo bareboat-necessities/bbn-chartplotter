@@ -171,7 +171,9 @@ ChartRasterSelection Renderer::Impl::selectChartRasters(View view, int width, in
     auto budget = showRasters ? inactiveRasterTileBytes : 0;
     if (budget && options_.resources) {
         const auto status = options_.resources->snapshot();
-        budget = status.pressured() ? 0 : std::min<VkDeviceSize>(budget, status.budget.gpuBytes / 8);
+        // Geometry and higher-priority uploads reclaim inactive textures
+        // one at a time. A pressure signal alone need not discard them all.
+        budget = std::min<VkDeviceSize>(budget, status.budget.gpuBytes / 8);
     }
     while (inactiveBytes > budget) {
         const auto item = chartRasterTextures_.find(selection.inactive.back());
