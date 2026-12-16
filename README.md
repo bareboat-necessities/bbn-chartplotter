@@ -255,6 +255,7 @@ To install the plotter and `chart-pdf` locally, run `cmake --install build --pre
 | Arrow keys | Pan |
 | `+` / `-` | Zoom around the center of the view |
 | `Home` | Return to the starting view, including its orientation |
+| `Ctrl+B` | Hide or show the chart piano without changing the selected charts |
 | `Shift+L` | Open the Layers panel |
 | `F9` | Report visibility decisions and inspect hidden annotations near the pointer |
 | `F11` | Toggle fullscreen |
@@ -273,6 +274,17 @@ Click or tap a displayed ENC object to highlight it immediately. Tab or another 
 `FeatureInspector` exposes the generation lease, selected source ordinal, individual observation, spatial metadata provenance, and paged association results. Its worker serializes reads through one reusable SQLite connection and retains one pending request and one published result. Association pages carry up to 16 links and support lazy expansion to a bounded path depth with cycle detection. The SDL viewer shows a marker when the source outline exceeds 384 vertices. Coincident soundings whose rounded plot anchors and depths are indistinguishable retain their plotted depth and report an unresolved coordinate identity.
 
 Use `chartplotter --profile` to report worker queue and processing time for real selections.
+
+### Chart piano
+
+The bottom bar shows charts covering the **center of the view**, including sheets covered by other charts. Pan to the overlap you want to explore. Keys run from the most detailed chart on the left to the broadest overview on the right. Vector charts are green, raster charts are blue, and OpenSeaMap tiles are violet. The top chart has an underline. A gold border marks a manual choice or preview.
+
+- **Tap a key** to bring that chart to the front at its published scale, keeping the center fixed. If the scale is unknown the view keeps its zoom. A raster reference uses a raster quilt so vector charts cannot cover the sheet.
+- **Hold a key and release**, or right-click it, to choose **Quilt** (keep adjacent coverage), **Only** (isolate this chart), or **Hide** (let another chart cover it). Touching or hovering over a key previews coverage. The outline uses the catalog bounds when a detailed polygon is unavailable or too complex.
+- **Tap a red-cornered key** to restore a hidden chart. **Reset** clears all manual choices. Zooming manually, pressing Home or moving beyond the reference returns to automatic chart selection while keeping individual exclusions.
+- **Swipe the keys** or use the page arrows to reach more charts. **Ctrl+B** toggles the bar during the session.
+
+The bar starts enabled in the interactive viewer. It follows provider switches and offline availability. The NOAA online image is a composite controlled in **Layers** and covers the piano's individual charts while displayed. Snapshots and batch renders omit the controls.
 
 ### Center-crosshair touch controls
 

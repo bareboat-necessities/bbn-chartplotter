@@ -143,6 +143,11 @@ public:
     }
 
     chart::View view() const { return navigation_.view(); }
+    void useChartScale(std::uint32_t denominator) {
+        if (denominator == 0) return;
+        const auto viewport = navigation_.viewport();
+        navigation_.zoom(denominator / displayedScale(navigation_.view()), {viewport.x * .5, viewport.y * .5});
+    }
     void setReliefStyle(chart::ReliefStyle style) {
         if (savedHome_) savedHome_->relief = style;
         navigation_.setReliefStyle(style);

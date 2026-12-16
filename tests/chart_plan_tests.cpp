@@ -690,6 +690,101 @@ void testProviderLayers() {
            fallback.missing.empty(), "Hidden sheets or unavailable cells leaked into the fallback plan");
 }
 
+void testChartPiano(const fs::path& root) {
+    using namespace chart;
+    const Bounds bounds{-1, -1, 1, 1};
+    const auto ring = [](double d) {
+        return std::array{Point{-d,-d}, Point{d,-d}, Point{d,d}, Point{-d,d}};
+    };
+    const auto outline = geographicPolygon(ring(1));
+    const auto hole = geographicPolygon(ring(.5), {}, true);
+    const std::array cells{
+        CoverageCandidate{"US3BASE1", 3, {bounds}, 0, true, {outline}},
+        CoverageCandidate{"US4HOLE1", 4, {bounds}, 0, true, {outline, hole}},
+        CoverageCandidate{"US5PORT1", 5, {bounds}, 0, true},
+        CoverageCandidate{"US5MISS1", 5, {bounds}, 0, false},
+        CoverageCandidate{"openseamap:margin", 5, {bounds}, 0, true, {}, true}};
+    ChartQuilt quilt;
+    CoverageRequest request{bounds, 3, 0};
+    request.quilt = &quilt;
+    request.center = Point{0, 0};
+    auto s = selectCoverage(request, cells);
+    expect(s.stack.size() == 2 && s.stack.front().id == "US3BASE1" && !s.stack.front().polygon.empty() &&
+           s.stack.back().id == "US5PORT1" && s.charts == Strings{"US3BASE1"},
+           "Piano needs covered cells but not holes, missing archives or symbol margins");
+    quilt.reference = "US5PORT1";
+    s = selectCoverage(request, cells);
+    expect(s.charts.front() == quilt.reference && s.charts.size() == 2,
+           "A reference outside the automatic band must enter visible work");
+    quilt = {};
+    quilt.hidden.insert("US3BASE1");
+    s = selectCoverage(request, cells);
+    expect(s.stack.size() == 2 && std::ranges::find(s.charts, "US5PORT1") != s.charts.end() &&
+           std::ranges::find(s.charts, "US3BASE1") == s.charts.end() && s.unavailable.empty(),
+           "A hidden chart claimed coverage or disappeared from the piano");
+
+    // A fully covered sheet must remain available across the antimeridian.
+    auto view = noaaViewport(viewAt(-179.99, 0., 5.), {1024, 600});
+    std::array<ChartInventoryCell, 2> sheets{};
+    for (auto& cell : sheets) {
+        cell.provider = ChartProvider::peru;
+        cell.coverage = {{179, -1, 181, 1}};
+        cell.cachedParts = true;
+    }
+    sheets[0].cell = "112";
+    sheets[0].compilationScale = 100000;
+    sheets[1].cell = "1124";
+    sheets[1].compilationScale = 20000;
+    const auto select = [&] {
+        view.quilt = std::make_shared<ChartQuilt>(quilt);
+        return chartCellsForViewportAndNearby(view, sheets, root, false, false, true, {}, 0);
+    };
+    quilt = {};
+    auto selected = select();
+    expect(selected.visible == Strings{"peru:1124"} && selected.stack.size() == 2,
+           "Covered raster sheet missing from a wrapped chart stack");
+    quilt.reference = "peru:112";
+    expect(select().visible == Strings{"peru:112"}, "The elected sheet did not win the raster gap pass");
+    quilt.reference.clear();
+    quilt.hidden.insert("peru:1124");
+    expect(select().visible == Strings{"peru:112"} && select().stack.size() == 2,
+           "Hiding a raster sheet did not expose the next scale");
+
+    ChartActivation activation;
+    auto a = makeChart("US3BASE1", {-1, -1, 1, 1});
+    auto b = makeChart("US5PORT1", {-1, -1, 1, 1});
+    activation.addResident(b);
+    activation.addResident(a);
+    quilt = {};
+    quilt.reference = a.id();
+    activation.update({}, quilt);
+    expect(chartAt(activation.plan().charts, {}) == &a && activation.plan().charts.size() == 2,
+           "Paint and pick order did not follow the reference");
+    quilt.single = true;
+    activation.update({}, quilt);
+    expect(activation.plan().drawOrder() == std::vector<const Chart*>{&a}, "Single chart did not isolate its source");
+    quilt = {};
+    activation.update({}, quilt);
+    expect(chartAt(activation.plan().charts, {}) == &b, "Reset did not restore automatic chart order");
+    auto pending = wanted(1, 5, {-1,-1,1,1}, {"US5WAIT1", a.id()});
+    pending.pinned.push_back(a.id());
+    activation.setDesired(pending);
+    quilt.hidden = {a.id(), b.id()};
+    activation.update({}, quilt);
+    expect(activation.plan().charts.empty() && activation.plan().pending == Strings{"US5WAIT1"} &&
+           activation.centerStack({}, {}).size() == 1, "A hidden pin or fallback leaked into the activation plan");
+    auto raster = makeChart("US5RAST1", {-1, -1, 1, 1});
+    raster.inventoryId = "peru:112";
+    raster.rasterPage = std::make_shared<ChartRasterPage>();
+    activation.addResident(raster);
+    activation.setDesired(wanted(2, 5, {-1,-1,1,1}, {raster.id(), a.id()}));
+    quilt = {};
+    quilt.reference = raster.id();
+    activation.update({}, quilt);
+    expect(activation.plan().drawOrder() == std::vector<const Chart*>{&raster},
+           "Vector geometry obscured the selected raster quilt");
+}
+
 void testRasterPanCoverage() {
     using namespace chart;
     auto old = makeChart("US5RASTA", {-47, -25, -45, -23});
@@ -1117,6 +1212,7 @@ int main() {
         testScaleTransitions();
         testCoveragePolygons();
         testProviderLayers();
+        testChartPiano(root / "piano");
         testRasterPanCoverage();
         testVectorPagePan();
         testManyCells(root / "f");

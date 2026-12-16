@@ -137,7 +137,8 @@ void BackgroundLoader::requestViewport(NoaaViewport viewport, std::optional<Char
     if (providers) pendingProviders_ = providers;
     // A distant jump cannot use the previous visible batch. For a nearby
     // pan or zoom, the watcher checks which cells and mesh pages still serve it.
-    if (providers || (activity_ == Activity::background && !watchingReadAhead_) || starting_ ||
+    const bool quiltChanged = viewport_ && viewport_->viewport.quilt != viewport.quilt;
+    if (providers || quiltChanged || (activity_ == Activity::background && !watchingReadAhead_) || starting_ ||
         (loadingViewport_ && !overlapsViewport(loadingViewport_->area, viewport.area))) {
         viewportStop_.request_stop();
     }
@@ -326,7 +327,7 @@ void BackgroundLoader::publish(Update&& update) {
     if (notify) wake();
 }
 
-void BackgroundLoader::stageDesired(const NoaaViewport& viewport, const NoaaViewSelection& selection, bool reselect) {
+void BackgroundLoader::stageDesired(const NoaaViewport& viewport, NoaaViewSelection& selection, bool reselect) {
     ++generation_;
     desiredCells_ = selection.visible;
     const auto predictions = std::span{selection.nearby}.first(std::min(decodedPrefetchCells, selection.nearby.size()));
@@ -334,6 +335,7 @@ void BackgroundLoader::stageDesired(const NoaaViewport& viewport, const NoaaView
     desiredReselected_ = reselect;
     if (stage([&](LoadUpdate& update) {
         update.desired = desiredCharts(generation_, viewport, selection, pinned_);
+        update.desired->stack = std::move(selection.stack);
         update.progress.emplace();
         update.error.clear();
         update.finished = false;

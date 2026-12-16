@@ -83,7 +83,7 @@ private:
     template <class Update>
     void publish(Update&& update);
     // Starts a new generation of desired charts. Requires mutex_.
-    void stageDesired(const NoaaViewport& viewport, const NoaaViewSelection& selection, bool reselect = false);
+    void stageDesired(const NoaaViewport& viewport, NoaaViewSelection& selection, bool reselect = false);
     void load(WorkerPool& preparation, ChartSources sources, std::stop_token stop);
     // Publish the next view and cancel obsolete work. A useful in-flight
     // read-ahead transfer can finish without preparing the old page.

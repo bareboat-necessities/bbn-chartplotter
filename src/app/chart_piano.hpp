@@ -1,0 +1,75 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#pragma once
+
+#include "charts/chart_plan.hpp"
+#include "portrayal/palette.hpp"
+#include "render/overlays.hpp"
+
+#include <SDL.h>
+
+namespace chart {
+
+// Logical pixels. Hit regions are generated with the corresponding overlays.
+class ChartPiano {
+public:
+    struct Input {
+        bool consumed{};
+        std::uint32_t scale{}; // Nonzero only for explicit chart selection.
+    };
+
+    [[nodiscard]] const std::shared_ptr<const ChartQuilt>& quilt() const { return quilt_; }
+    [[nodiscard]] bool enabled() const { return enabled_; }
+    [[nodiscard]] double height() const { return visible_ ? 56 : 0; }
+    // A manual zoom or departure from this cell resumes automatic selection.
+    bool releaseReference();
+    void setStack(std::vector<ChartStackEntry> stack, const ActivePlan& plan);
+    void layout(Point size, double bottomInset, ChartPalette palette, bool allow);
+    void cancel();
+    Input handle(const SDL_Event& event);
+
+    std::optional<OverlayBatch> draw();
+    void presented(std::span<const OverlayId> unavailable);
+
+private:
+    enum class Action { none, reset, previous, next, key, use, single, visibility };
+    struct Target {
+        Action action{};
+        std::string id{};
+        bool operator==(const Target&) const = default;
+    };
+    struct Button {
+        Bounds area;
+        Target target;
+    };
+    struct Press {
+        Target target;
+        Point start;
+        Uint32 time;
+        std::optional<std::pair<SDL_TouchID, SDL_FingerID>> finger;
+        Uint8 mouseButton;
+        bool moved{};
+    };
+
+    [[nodiscard]] const ChartStackEntry* find(const std::string& id) const;
+    [[nodiscard]] Target hit(Point p) const;
+    void page(bool forward);
+    Input activate(const Target& target, bool details);
+
+    std::shared_ptr<const ChartQuilt> quilt_ = std::make_shared<ChartQuilt>();
+    std::vector<ChartStackEntry> keys_;
+    std::string top_, hover_, menu_;
+    std::optional<Press> press_;
+    std::vector<Button> buttons_;
+    std::vector<OverlayId> overlays_;
+    Point size_{};
+    Bounds strip_{};
+    double bottom_{};
+    std::size_t first_{}, capacity_{1};
+    ChartPalette palette_{ChartPalette::day};
+    bool enabled_{true}, visible_{}, redraw_{}, ready_{};
+};
+
+} // namespace chart

@@ -7,6 +7,7 @@
 #include "app/viewer_status.hpp"
 #include "app/cached_coverage_overlay.hpp"
 #include "app/layer_menu.hpp"
+#include "app/chart_piano.hpp"
 #include "app/noaa_view_loader.hpp"
 #include "app/palette_loader.hpp"
 #include "app/selection_inspector.hpp"
@@ -57,12 +58,6 @@ double metresPerDrawablePixel(SDL_Window* window, chart::View view, Point logica
     SDL_Vulkan_GetDrawableSize(window, &width, &height);
     if (width <= 0 || height <= 0 || logical.x <= 0 || logical.y <= 0) return view.metersPerPixel;
     return view.metersPerPixel * std::min(logical.x / width, logical.y / height);
-}
-
-chart::ChartViewport chartViewport(SDL_Window* window, chart::View view, Point logical) {
-    auto result = chart::noaaViewport(view, logical);
-    if (result.meshViewport) result.meshViewport->metresPerPixel = metresPerDrawablePixel(window, view, logical);
-    return result;
 }
 
 void refreshLayerMenu(chart::LayerMenu& layerMenu, const Options& options,
@@ -136,6 +131,9 @@ struct ViewerState {
     std::optional<chart::TerrainCanvas>& terrain;
     std::optional<chart::NoaaViewLoader>& noaa;
 
+    ChartPiano piano{};
+    std::optional<Point> stackCenter{};
+    bool rasterKeys{true};
     bool running = true;
     bool dirty = true;
     bool moved = false;
@@ -169,6 +167,13 @@ struct ViewerState {
     static constexpr auto attributionId = std::numeric_limits<chart::OverlayId>::max();
     bool inspectingVisibility = false;
     std::uint64_t terrainTraceFrame{}, capturedFrames{};
+
+    ChartViewport chartViewport(View view, Point logical) const {
+        auto result = noaaViewport(view, logical);
+        if (result.meshViewport) result.meshViewport->metresPerPixel = metresPerDrawablePixel(window.get(), view, logical);
+        result.quilt = piano.quilt();
+        return result;
+    }
 
     void reportBasemap() const {
         const auto report = renderer.visibilityReport();
@@ -228,7 +233,7 @@ struct ViewerState {
             }
             return;
         }
-        const Point position{8, logical.y - (crosshair.enabled() ? 109 : 14)};
+        const Point position{8, logical.y - (crosshair.enabled() ? 109 : 14) - piano.height()};
         const auto maxWidth = logical.x - 16;
         const auto layout = std::tuple{position, maxWidth, community, status.palette};
         if (attributionLayout == layout) return;
@@ -334,7 +339,7 @@ struct ViewerState {
                     ++status.requestedSafety.revision;
                     status.safetyStatus = {status.requestedSafety, status.safetyStatus.effective, chart::SafetyPreparationState::pending,
                                     0, 0, {}, {}, {}};
-                    loader.requestSafety(status.requestedSafety, chartViewport(window.get(), interaction.view(), windowSize(window.get())));
+                    loader.requestSafety(status.requestedSafety, chartViewport(interaction.view(), windowSize(window.get())));
                 }
                 status.safetyInput.reset();
                 SDL_StopTextInput();
@@ -355,7 +360,10 @@ struct ViewerState {
         layerMenu.setViewport(size);
         if (layerMenu.handle(event)) {
             interaction.cancelGesture();
-            if (!menuWasOpen && layerMenu.open()) crosshair.cancelGesture();
+            if (!menuWasOpen && layerMenu.open()) {
+                crosshair.cancelGesture();
+                piano.cancel();
+            }
             const auto previous = status.display;
             const auto previousProviders = status.providers;
             const auto previousReliefStyle = reliefStyle;
@@ -410,15 +418,33 @@ struct ViewerState {
                 renderer.setChartDisplay(status.display);
                 if (reliefStyle != previousReliefStyle) interaction.setReliefStyle(reliefStyle);
                 if (status.providers.charts != previousProviders.charts) {
+                    if (!piano.quilt()->reference.empty() && !status.providers.charts.includesCell(piano.quilt()->reference)) {
+                        piano.releaseReference();
+                    }
                     // Hide resident charts immediately. Recompute coverage to reveal
                     // other providers that were previously obscured or not selected.
                     updateActiveCharts();
                     followViewport = true;
                     const auto view = chart::presentationView(interaction.view(), status.display);
-                    loader.requestViewport(chartViewport(window.get(), view, size), status.providers.charts);
+                    loader.requestViewport(chartViewport(view, size), status.providers.charts);
                 }
                 if (crosshair.enabled()) crosshair.invalidate(renderer, inspector, true);
                 else inspector.clear(renderer);
+            }
+            dirty = true;
+            return;
+        }
+        if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) dirty = true;
+        const auto previousQuilt = piano.quilt();
+        const auto input = piano.handle(event);
+        if (input.consumed) {
+            interaction.cancelGesture();
+            if (previousQuilt != piano.quilt()) {
+                interaction.useChartScale(input.scale);
+                moved = true;
+                if (crosshair.enabled()) crosshair.invalidate(renderer, inspector, true);
+                else inspector.clear(renderer);
+                updateActiveCharts();
             }
             dirty = true;
             return;
@@ -441,6 +467,7 @@ struct ViewerState {
             crosshair.invalidate(renderer, inspector, false);
             return;
         }
+        const auto previousScale = interaction.view().metersPerPixel;
         switch (interaction.handle(event)) {
         case Interaction::Action::quit:
             running = false;
@@ -455,6 +482,10 @@ struct ViewerState {
             dirty = true;
             break;
         case Interaction::Action::navigate:
+            piano.cancel();
+            if ((previousScale != interaction.view().metersPerPixel ||
+                 (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_HOME)) &&
+                piano.releaseReference()) updateActiveCharts();
             crosshair.invalidate(renderer, inspector, true);
             moved = true;
             [[fallthrough]];
@@ -525,7 +556,19 @@ struct ViewerState {
     void updateActiveCharts() {
         // The renderer ignores an unchanged list, and a list it lost to
         // removeChart is restored here even if the plan looks the same.
-        activeChartsChanged |= activation.update(status.providers.charts);
+        const auto center = interaction.view().center;
+        auto stack = startup.batchMode ? std::vector<ChartStackEntry>{} :
+            activation.centerStack(center, status.providers.charts);
+        if (!rasterKeys) {
+            std::erase_if(stack, [](const auto& key) { return rasterIdentity(key.id); });
+            if (rasterIdentity(piano.quilt()->reference)) piano.releaseReference();
+        }
+        if (stackCenter == center && !piano.quilt()->reference.empty() &&
+            std::ranges::find(stack, piano.quilt()->reference, &ChartStackEntry::id) == stack.end()) {
+            piano.releaseReference();
+        }
+        activeChartsChanged |= activation.update(status.providers.charts, *piano.quilt());
+        piano.setStack(std::move(stack), activation.plan());
         loader.protectDisplayedCharts(activation.plan().charts);
         const auto drawOrder = activation.plan().drawOrder();
         renderer.setActiveCharts(drawOrder);
@@ -585,7 +628,11 @@ struct ViewerState {
         }
         if (update.desired) {
             coverageLimits.clear();
-            planStale |= activation.setDesired(std::move(*update.desired));
+            const auto camera = update.desired->camera;
+            if (activation.setDesired(std::move(*update.desired))) {
+                if (camera) stackCenter = camera->center;
+                planStale = true;
+            }
         }
         for (auto& [cell, reason] : update.resourceLimits) coverageLimits.insert_or_assign(cell, std::move(reason));
         for (const auto& [cell, generation] : update.failedCells) {
@@ -682,9 +729,6 @@ struct ViewerState {
             renderer.setBasemap(basemap.renderSet());
             dirty = true;
         }
-        const bool community = status.display.showsNautical() && std::ranges::any_of(activation.plan().charts,
-            [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
-        updateAttribution(community || (basemap.usingOsm() && (status.display.layers & chart::basemapLayers) != 0), logical, community);
         dirty |= cacheCoverage.update(renderer, view, logical, !options.basemapOnly && !status.display.inspecting(),
                                       status.providers.charts);
         dirty |= cacheCoverage.updatePeruHints(renderer, view, logical,
@@ -703,8 +747,12 @@ struct ViewerState {
             reliefEntered = std::chrono::steady_clock::now();
             chart::terrain_trace::instant("terrain_presentation_started");
         }
+        // A raster reference must not suppress vector charts when the renderer
+        // suspends precomposed imagery in 3D or under a feature filter.
+        const bool allowRaster = !status.display.inspecting() && (!reliefActive || planarRelief);
+        if (!startup.batchMode && std::exchange(rasterKeys, allowRaster) != allowRaster) updateActiveCharts();
         if (followViewport && (initialReady || moved)) {
-            loader.requestViewport(chartViewport(window.get(), view, logical));
+            loader.requestViewport(chartViewport(view, logical));
         }
         return {view, logical, worldOverview, reliefActive, reliefSoon, planarRelief, detailedReliefActive};
     }
@@ -813,6 +861,19 @@ struct ViewerState {
         if (!dirty && basemapEnabled && !renderer.basemapViewReady()) dirty = renderer.basemapUploadMayRetry();
         dirty |= crosshair.waiting();
         if (!dirty) return false;
+        piano.layout(camera.logical, crosshair.enabled() ? 96 : 0, status.palette,
+            !startup.batchMode && !camera.worldOverview && !status.official && status.display.showsNautical() &&
+            !layerMenu.open() && !crosshair.detailsOpen() && (!stackCenter || *stackCenter == camera.view.center));
+        if (auto batch = piano.draw()) {
+            if (!renderer.applyOverlayBatch(std::move(*batch)).rejected.empty()) {
+                piano.layout(camera.logical, 0, status.palette, false);
+                if (auto remove = piano.draw()) renderer.applyOverlayBatch(std::move(*remove));
+            }
+        }
+        const bool community = status.display.showsNautical() && std::ranges::any_of(activation.plan().charts,
+            [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
+        updateAttribution(community || (basemap.usingOsm() && (status.display.layers & chart::basemapLayers) != 0),
+                          camera.logical, community);
         crosshair.setViewport(camera.logical);
         crosshair.draw(renderer, inspector);
         layerMenu.setViewport(camera.logical);
@@ -830,6 +891,11 @@ struct ViewerState {
             .offline = options.sources.offline, .profile = options.rendering.profile,
             .updatingCoverage = checkCoverage && loader.activity() == chart::Activity::visible,
         });
+        if (!piano.quilt()->reference.empty()) {
+            next += piano.quilt()->single ? " | Single chart " : " | Reference ";
+            next += piano.quilt()->reference;
+        }
+        if (!piano.quilt()->hidden.empty()) next += " | Hidden charts " + std::to_string(piano.quilt()->hidden.size());
         if (title != next) {
             title = std::move(next);
             SDL_SetWindowTitle(window.get(), title.c_str());
@@ -967,6 +1033,7 @@ struct ViewerState {
                                                                           renderer.supersededBasemapPages());
             const bool cursorChanged = crosshair.presented(renderer, inspector);
             layerMenu.presented(renderer);
+            piano.presented(renderer.unavailableOverlays());
             const auto report = renderer.visibilityReport();
             status.normalizedRegionalResident = terrain && camera.detailedReliefActive && terrain->confirmPresentation(
                 [&](chart::TerrainTileId id, const chart::HeightTile* source) {

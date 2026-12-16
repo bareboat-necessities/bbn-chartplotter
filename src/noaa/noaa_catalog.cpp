@@ -601,7 +601,7 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
     }
     const auto add = [&](std::string id, unsigned band, bool available, std::span<const Bounds> coverage,
                          const std::vector<CoveragePolygon>& polygons, bool symbolReachOnly = false,
-                         std::uint32_t compilationScale = 0) {
+                         std::uint32_t compilationScale = 0, std::string_view name = {}) {
         checkStop(stop);
         CoverageCandidate candidate;
         candidate.id = std::move(id);
@@ -631,6 +631,7 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         }
         if (candidate.footprints.empty()) return;
         candidate.polygons = polygons;
+        candidate.name = name;
         candidate.usable = available && std::ranges::find(unavailable, candidate.id) == unavailable.end();
         ordered.push_back(std::move(candidate));
     };
@@ -646,7 +647,8 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
             (manifestAvailable || active->cell.edition == record.cell.edition) ? active : nullptr;
         add(record.cell.cell, record.cell.usageBand,
             !offline || manifestAvailable || fs::is_regular_file(downloadDir / (record.cell.cell + ".zip")),
-            prepared ? prepared->cell.coverage : record.cell.coverage, prepared ? prepared->polygons : record.polygons);
+            prepared ? prepared->cell.coverage : record.cell.coverage, prepared ? prepared->polygons : record.polygons,
+            false, prepared && prepared->cell.compilationScale ? prepared->cell.compilationScale : record.cell.compilationScale);
     }
     const std::vector<CoveragePolygon> noPolygons;
     for (const auto& cell : local) {
@@ -664,9 +666,15 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         add(id, localBand(prepared ? prepared->cell : cell), localCell || !offline || hasManifest || cell.cachedParts ||
             fs::is_regular_file(cell.source), prepared ? prepared->cell.coverage : cell.coverage,
             prepared ? prepared->polygons : noPolygons, cell.symbolReachOnly,
-            prepared ? prepared->cell.compilationScale : cell.compilationScale);
+            prepared ? prepared->cell.compilationScale : cell.compilationScale,
+            localCell ? std::string_view(cell.cell) : std::string_view{});
     }
     CoverageRequest request{bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)};
+    request.quilt = viewport.quilt.get();
+    if (request.quilt && viewport.center) {
+        const auto [lon, lat] = *viewport.center;
+        request.center = Point{center.x + std::remainder(lon - center.x, 360.), lat};
+    }
     if (rasterOnly && viewport.view) {
         request.rasterDisplayScale = viewport.rasterSelectionScale > 0
             ? viewport.rasterSelectionScale : displayedScale(*viewport.view);
@@ -894,13 +902,21 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
         visible.charts.insert(visible.charts.end(), raster.charts.begin(), raster.charts.end());
         visible.unavailable.insert(visible.unavailable.end(), raster.unavailable.begin(), raster.unavailable.end());
         visible.truncated |= raster.truncated;
+        std::ranges::move(raster.stack, std::back_inserter(visible.stack));
     }
     const auto center = viewport.center ? Point{viewport.center->first, viewport.center->second} : bounds.center();
     auto selection = nearestCells(center, sources, visible.charts, downloads, offline, stop, prefetchNm,
                                   &viewport, motion);
+    selection.stack = std::move(visible.stack);
+    if (viewport.quilt && !viewport.quilt->reference.empty()) {
+        auto& ids = selection.visible;
+        const auto chosen = std::ranges::find(ids, viewport.quilt->reference);
+        if (chosen != ids.end()) std::rotate(ids.begin(), chosen, std::next(chosen));
+    }
     // Prefetch skips charts that failed recently, as loading does.
     std::erase_if(selection.nearby, [&](const std::string& cell) {
-        return isCommunityChart(cell) || std::ranges::find(unavailable, cell) != unavailable.end();
+        return isCommunityChart(cell) || (viewport.quilt && viewport.quilt->hidden.contains(cell)) ||
+            std::ranges::find(unavailable, cell) != unavailable.end();
     });
     selection.targetBand = visible.targetBand;
     selection.unavailable = std::move(visible.unavailable);
