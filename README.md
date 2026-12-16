@@ -75,7 +75,7 @@ For both Brasil and Perú, press **O** to compare filtered lettering and symbols
 
 ### Inland ENC in the USA
 
-**US inland (USACE)** is on by default alongside NOAA. In online mode the viewer starts caching inland packages at country and regional zooms. The comparison shows the Allegheny River near Harmar in BBN on the left and [USACE IENCCloud](https://doi.org/10.21949/1528017) on the right.
+**US inland (USACE)** is on by default alongside NOAA. In online mode the viewer starts caching inland packages at country and regional zooms. Blue waterway lines appear as packages arrive. Zoom in for detailed charts. The comparison shows the Allegheny River near Harmar in BBN on the left and [USACE IENCCloud](https://doi.org/10.21949/1528017) on the right.
 
 ```sh
 chartplotter --chart-provider usace --view=-79.86056,40.52394,-79.82284,40.54306
@@ -98,7 +98,7 @@ Reference imagery courtesy of USACE, US Army Geospatial Center, US Coast Guard a
 
 ### Inland ENC in Germany
 
-Zoom to Germany to start caching ELWIS waterway packages in the background. As you zoom closer, inland charts draw over OpenSeaMap within their coverage. Use `--prefetch-nm 0` to disable read-ahead. Compare the Lahn at Lahnstein in BBN (left) and the [WSV Inland ENC service](https://via.bund.de/wsv/ienc/wms?service=WMS&request=GetCapabilities) (right).
+Zoom to Germany to start caching ELWIS waterway packages in the background. At country scale, blue lines trace the charted waterways over OpenSeaMap as the packages arrive. Zoom in for detailed inland charts. Use `--prefetch-nm 0` to disable read-ahead. Compare the Lahn at Lahnstein in BBN (left) and the [WSV Inland ENC service](https://via.bund.de/wsv/ienc/wms?service=WMS&request=GetCapabilities) (right).
 
 ```sh
 chartplotter --chart-provider elwis --view=7.59805,50.29752,7.65195,50.32047

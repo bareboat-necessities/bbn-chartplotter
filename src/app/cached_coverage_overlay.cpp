@@ -3,7 +3,9 @@
 */
 
 #include "app/cached_coverage_overlay.hpp"
+#include "charts/inland_overview.hpp"
 #include "downloader/chart_provider.hpp"
+#include "noaa/noaa_catalog.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "render/renderer.hpp"
 
@@ -62,10 +64,13 @@ CachedCoverageOverlay::CachedCoverageOverlay(fs::path cache, std::shared_ptr<Res
       worker_([this](std::stop_token stop) { load(stop); }) {}
 
 bool CachedCoverageOverlay::update(Renderer& renderer, View view, Point size, bool enabled,
-                                   ChartProviderSelection providers) {
+                                   ChartProviderSelection providers, std::shared_ptr<const ChartQuilt> quilt) {
     const bool overview = usesWorldOverview(view, size);
     const bool detail = !overview && view.metersPerPixel <= minimumViewMetresPerPixel;
-    const bool active = enabled && (overview || detail);
+    const bool inland = enabled && !overview && !detail;
+    if (inland) providers = inlandOverviewProviders(noaaViewport(view, size), providers);
+    else quilt.reset();
+    const bool active = enabled && (overview || detail || providers.mask != 0);
     std::optional<CoveragePaths> paths;
     bool providersChanged{};
     {
@@ -73,9 +78,13 @@ bool CachedCoverageOverlay::update(Renderer& renderer, View view, Point size, bo
         const auto displayed = displayedSize(view, size);
         const bool nextPage = active && detail && (!footprint_ ||
             !containsWrapped(*footprint_, geographicBounds(view, displayed, 2)));
-        providersChanged = providers != providers_;
+        providersChanged = providers != providers_ || inland != inland_ || quilt != quilt_;
         if (providersChanged || active != active_ || nextPage || (active && overview && footprint_)) {
+            cancel_.request_stop();
+            cancel_ = {};
             providers_ = providers;
+            inland_ = inland;
+            quilt_ = std::move(quilt);
             active_ = active;
             footprint_ = active && detail ? std::optional{geographicBounds(view, displayed, 192)} : std::nullopt;
             ready_ = !active;
@@ -84,8 +93,8 @@ bool CachedCoverageOverlay::update(Renderer& renderer, View view, Point size, bo
             changed_.notify_one();
         }
         paths = std::exchange(pending_, {});
+        if (paths) ready_ = pendingReady_;
     }
-    if (paths) ready_ = true;
     if (!active || providersChanged || (paths && paths->empty())) {
         if (!std::exchange(visible_, false)) return false;
         renderer.applyOverlayBatch({{}, {outlineId}});
@@ -93,9 +102,10 @@ bool CachedCoverageOverlay::update(Renderer& renderer, View view, Point size, bo
     }
     if (!paths) return false;
     OverlayBatch batch;
-    batch.upsert.push_back({outlineId, OverlayPaths{std::move(*paths)},
-        {.stroke = color(236, 249, 255), .lineWidthPixels = 0.9, .sizePixels = 1, .opacity = 0.66},
-        {.pickable = false, .zOrder = -1}});
+    const auto style = inland
+        ? OverlayStyle{.stroke = color(0, 108, 173), .lineWidthPixels = 2.4, .opacity = 0.95}
+        : OverlayStyle{.stroke = color(236, 249, 255), .lineWidthPixels = 0.9, .sizePixels = 1, .opacity = 0.66};
+    batch.upsert.push_back({outlineId, OverlayPaths{std::move(*paths)}, style, {.pickable = false, .zOrder = -1}});
     const auto result = renderer.applyOverlayBatch(std::move(batch));
     if (!result.rejected.empty()) return false;
     visible_ = true;
@@ -135,6 +145,7 @@ bool CachedCoverageOverlay::updatePeruHints(Renderer& renderer, View view, Point
 }
 
 void CachedCoverageOverlay::load(std::stop_token stop) {
+    InlandOverview waterways;
     std::vector<fs::file_time_type> stamp;
     std::size_t previous{};
     std::unique_lock lock(mutex_);
@@ -142,27 +153,41 @@ void CachedCoverageOverlay::load(std::stop_token stop) {
         const auto revision = revision_;
         const auto footprint = footprint_;
         const auto providers = providers_;
+        const auto inland = inland_;
+        const auto quilt = quilt_;
+        const std::stop_callback cancel(stop, [source = cancel_] { source.request_stop(); });
+        const auto token = cancel_.get_token();
         lock.unlock();
-        auto current = cacheStamp(cache_);
         std::optional<CoveragePaths> paths;
-        if (revision != previous || current != stamp) {
-            try {
-                paths = cachedChartCoverage(cache_, footprint, stop, resources_.get(), providers);
-            } catch (const std::exception&) {
-                if (stop.stop_requested()) return;
-                paths.emplace();
+        bool more = false;
+        try {
+            if (inland) {
+                auto update = waterways.refresh(cache_, providers, quilt.get(), revision != previous, token, resources_.get());
+                paths = std::move(update.paths);
+                more = update.more;
+            } else {
+                auto current = cacheStamp(cache_);
+                if (revision != previous || current != stamp) {
+                    paths = cachedChartCoverage(cache_, footprint, token, resources_.get(), providers);
+                    stamp = std::move(current);
+                }
             }
+        } catch (const std::exception&) {
+            if (stop.stop_requested()) return;
+            paths.emplace();
         }
         lock.lock();
         if (paths && revision_ == revision && !stop.stop_requested()) {
-            previous = revision;
-            stamp = std::move(current);
+            if (!more) previous = revision;
+            pendingReady_ = !more;
             pending_ = std::move(paths);
             SDL_Event event{};
             event.type = wakeEvent_;
             SDL_PushEvent(&event);
         }
-        changed_.wait_for(lock, stop, rescanInterval, [&] { return revision_ != revision; });
+        if (more && revision == revision_) continue;
+        const auto interval = inland ? std::chrono::seconds(1) : rescanInterval;
+        changed_.wait_for(lock, stop, interval, [&] { return revision_ != revision; });
         if (stop.stop_requested()) break;
     }
 }

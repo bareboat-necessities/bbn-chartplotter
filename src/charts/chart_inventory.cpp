@@ -134,6 +134,8 @@ public:
     using ResourcePressure::ResourcePressure;
 };
 
+} // namespace
+
 std::optional<std::size_t> stockS57Cost(const fs::path& base, std::size_t budget, std::stop_token stop) {
     // Use the whole-cell reader only where the base and its updates fit the
     // preparation estimate, including the raw record index GDAL retains.
@@ -158,6 +160,8 @@ std::optional<std::size_t> stockS57Cost(const fs::path& base, std::size_t budget
     }
     return estimate;
 }
+
+namespace {
 
 ChartInventoryCell probe(const fs::path& base, const fs::path& cacheDirectory, std::stop_token stop,
                          const ResourceManager* resources, std::chrono::milliseconds admissionTimeout) {
