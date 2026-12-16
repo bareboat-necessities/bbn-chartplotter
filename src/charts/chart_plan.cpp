@@ -3,7 +3,8 @@
 */
 
 #include "charts/chart_plan.hpp"
-#include "core/raster.hpp"
+#include "core/coordinates.hpp"
+#include "core/raster_sampling.hpp"
 #include "downloader/chart_provider.hpp"
 
 #include <geos_c.h>
@@ -171,6 +172,23 @@ public:
         return covered;
     }
 
+    bool covers(const GEOSGeometry* shape, Point center) const {
+        const auto point = handle(GEOSGeom_createPointFromXY_r(context_.get(), center.x, center.y));
+        return point && GEOSCovers_r(context_.get(), shape, point.get()) == 1;
+    }
+
+    // Bound the cost of a transient geographic preview on the render thread.
+    // Complex cells retain their envelope and exact membership test.
+    std::vector<std::uint8_t> preview(const GEOSGeometry* shape) const {
+        if (GEOSGetNumCoordinates_r(context_.get(), shape) > 1024) return {};
+        std::size_t size{};
+        auto* bytes = GEOSGeomToWKB_buf_r(context_.get(), shape, &size);
+        if (!bytes) return {};
+        const auto release = [&](unsigned char* data) { GEOSFree_r(context_.get(), data); };
+        const std::unique_ptr<unsigned char, decltype(release)> buffer(bytes, release);
+        return {bytes, bytes + size};
+    }
+
     double overlap(const GEOSGeometry* shape) const {
         const auto shared = handle(GEOSIntersection_r(context_.get(), gaps_.get(), shape));
         const auto value = area(shared.get());
@@ -299,13 +317,6 @@ bool overlapsArea(Bounds bounds, Bounds area) {
     return false;
 }
 
-bool rasterIdentity(std::string_view cell) {
-    const auto separator = cell.find(':');
-    if (separator == std::string_view::npos) return false;
-    const auto provider = chartProviderById(cell.substr(0, separator));
-    return provider && isRasterProvider(*provider);
-}
-
 double cross(Point origin, Point a, Point b) {
     return (a.x - origin.x) * (b.y - origin.y) - (a.y - origin.y) * (b.x - origin.x);
 }
@@ -325,8 +336,17 @@ double dot(Point a, Point b) {
 
 } // namespace
 
+bool rasterIdentity(std::string_view cell) {
+    const auto separator = cell.find(':');
+    if (separator == std::string_view::npos) return false;
+    const auto provider = chartProviderById(cell.substr(0, separator));
+    return provider && isRasterProvider(*provider);
+}
+
 CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const CoverageCandidate> candidates,
                                  std::stop_token stop) {
+    CoverageSelection result;
+    const CoverageCandidate* reference = nullptr;
     std::vector<const CoverageCandidate*> ordered;
     std::optional<PolygonGaps> exact;
     if (request.viewportPolygon || std::ranges::any_of(candidates, [](const auto& candidate) {
@@ -345,6 +365,28 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         } else if (candidate.footprints.empty()) {
             continue;
         }
+        // Build the piano before the gap pass can discard a covered sheet.
+        // Test the same clipped geometry, including CATCOV exclusions and holes.
+        if (request.quilt && request.center && !candidate.symbolReachOnly &&
+            (candidate.usable || candidate.id == request.quilt->reference)) {
+            const auto center = *request.center;
+            const auto box = std::ranges::find_if(candidate.footprints, [&](Bounds area) {
+                return area.contains({center.x, center.y, center.x, center.y});
+            });
+            if (box != candidate.footprints.end() &&
+                (!exact || exact->covers(exactFootprints.at(&candidate).get(), center))) {
+                ChartStackEntry key{candidate.id, candidate.compilationScale, candidate.band, *box};
+                key.name = candidate.name;
+                key.available = candidate.usable;
+                if (!candidate.polygons.empty()) key.polygon = exact->preview(exactFootprints.at(&candidate).get());
+                result.stack.push_back(std::move(key));
+                if (candidate.usable && candidate.id == request.quilt->reference &&
+                    !request.quilt->hidden.contains(candidate.id)) {
+                    reference = &candidate;
+                }
+            }
+        }
+        if (request.quilt && request.quilt->hidden.contains(candidate.id)) continue;
         ordered.push_back(&candidate);
     }
     const bool raster = request.rasterDisplayScale > 0;
@@ -356,7 +398,6 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         return std::tuple{fill, rank, candidate->distance, std::string_view(candidate->id)};
     });
 
-    CoverageSelection result;
     unsigned coarsest = std::numeric_limits<unsigned>::max();
     for (const auto* candidate : ordered) {
         if (candidate->usable && !isCommunityChart(candidate->id)) coarsest = std::min(coarsest, candidate->band);
@@ -374,6 +415,13 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         if (exact) exact->subtract(exactFootprints.at(&candidate).get());
         else gaps.subtract(candidate.footprints);
     };
+    // Reserve a slot and claim coverage first, even for a normally eclipsed
+    // raster sheet, finer band or community cell. Preserve automatic gap fill.
+    if (reference) {
+        result.charts.push_back(reference->id);
+        claim(*reference);
+        std::erase(ordered, reference);
+    }
     // Keep every preferred vector band. For raster charts start with the
     // finest readable sheet and add others only for remaining coverage,
     // so a harbour plan need not load the entire ocean chart stack.
@@ -431,6 +479,7 @@ DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewpo
                           viewport.meshViewport ? viewport.meshViewport->rasterRequired : std::nullopt,
                           viewport.view, {}, viewport.meshViewport ? viewport.meshViewport->metresPerPixel : 0,
                           viewport.rasterSelectionScale, selection.preview};
+    desired.quilt = viewport.quilt;
     std::ranges::copy_if(selection.visible, std::back_inserter(desired.rasterCells), rasterIdentity);
     for (const auto& cell : pinned) {
         if (std::ranges::find(desired.charts, cell) == desired.charts.end()) desired.charts.push_back(cell);
@@ -481,11 +530,14 @@ void ChartActivation::markResourceLimited(const std::string& cell, std::uint64_t
     stamp = std::max(stamp, generation);
 }
 
-bool ChartActivation::update(ChartProviderSelection providers) {
+bool ChartActivation::update(ChartProviderSelection providers, const ChartQuilt& quilt) {
+    const auto enabled = [&](const std::string& id) {
+        return providers.includesCell(id) && !quilt.hidden.contains(id);
+    };
     ActivePlan next;
     if (!desired_) {
         for (const auto* chart : residents_) {
-            if (!providers.includesCell(chart->id())) continue;
+            if (!enabled(chart->id())) continue;
             if (chart->rasterPage || chart->portrayalRevision == portrayalRevision_) {
                 next.charts.push_back({chart, ChartRole::preferred});
             }
@@ -496,11 +548,11 @@ bool ChartActivation::update(ChartProviderSelection providers) {
         next.targetBand = desired.targetBand;
         next.truncated = desired.truncated;
         std::ranges::copy_if(desired.unavailable, std::back_inserter(next.missing),
-                             [&](const auto& id) { return providers.includesCell(id); });
+                             [&](const auto& id) { return enabled(id); });
         bool rasterIncomplete = std::ranges::any_of(next.missing, rasterIdentity);
         std::unordered_set<std::string_view> wanted;
         for (const auto& cell : desired.charts) {
-            if (!providers.includesCell(cell) || !wanted.insert(cell).second) continue;
+            if (!enabled(cell) || !wanted.insert(cell).second) continue;
             bool found = false;
             bool staleRasterPage = false;
             bool raster = std::ranges::find(desired.rasterCells, cell) != desired.rasterCells.end();
@@ -552,7 +604,7 @@ bool ChartActivation::update(ChartProviderSelection providers) {
         // A cold start may have no previous surface. Never let a preview
         // satisfy a detail request or obscure a chart from the selected band.
         const bool incomplete = !next.pending.empty() || !next.missing.empty() || !next.resourceLimited.empty();
-        if (incomplete && !desired.preview.empty() && providers.includesCell(desired.preview)) {
+        if (incomplete && !desired.preview.empty() && enabled(desired.preview)) {
             for (const auto* chart : residents_) {
                 if (chart->id() == desired.preview && chart->portrayalRevision == portrayalRevision_ &&
                     (!desired.meshViewport || chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport))) {
@@ -569,7 +621,7 @@ bool ChartActivation::update(ChartProviderSelection providers) {
             for (const auto* chart : previous_) {
                 // Only resident charts are alive: check that before reading one.
                 if (std::ranges::find(residents_, chart) == residents_.end()) continue;
-                if (!providers.includesCell(chart->id())) continue;
+                if (!enabled(chart->id())) continue;
                 if (!chart->rasterPage && chart->portrayalRevision != portrayalRevision_) continue;
                 if (chart->rasterPage && chart->rasterPage->hasPixels()) {
                     if (desired.camera && !rasterIncomplete) continue;
@@ -594,9 +646,61 @@ bool ChartActivation::update(ChartProviderSelection providers) {
         }
     }
     std::ranges::sort(next.charts, paintsBelow);
+    // A tap can zoom out. Keep the previous selection until the loader has
+    // planned the new viewport, so a small resident page cannot flash over
+    // its underlay. Reset and exclusions always take effect immediately.
+    const auto& choice = !quilt.reference.empty() && desired_ && desired_->quilt &&
+                         desired_->quilt->reference != quilt.reference ? *desired_->quilt : quilt;
+    const auto waiting = [&](const auto& cells) {
+        return std::ranges::find(cells, choice.reference) != cells.end();
+    };
+    if (!choice.reference.empty() && !waiting(next.pending) &&
+        !waiting(next.missing) && !waiting(next.resourceLimited)) {
+        const auto selected = std::ranges::find_if(next.charts, [&](const ActiveChart& item) {
+            return item.chart->id() == choice.reference && item.role != ChartRole::fallback &&
+                   (!item.chart->rasterPage || item.chart->rasterPage->hasPixels());
+        });
+        if (selected != next.charts.end()) {
+            selected->role = ChartRole::preferred;
+            std::rotate(selected, std::next(selected), next.charts.end());
+            if (choice.single) next.charts.erase(next.charts.begin(), std::prev(next.charts.end()));
+            else if (next.charts.back().chart->rasterPage) {
+                // KAP textures paint beneath all vector geometry. Switch to
+                // a raster quilt without changing any provider switches.
+                std::erase_if(next.charts, [](const auto& item) { return !item.chart->rasterPage; });
+            }
+        }
+    }
     const bool changed = next.charts != plan_.charts;
     plan_ = std::move(next);
     return changed;
+}
+
+std::vector<ChartStackEntry> ChartActivation::centerStack(Point center, ChartProviderSelection providers) const {
+    auto stack = desired_ ? desired_->stack : std::vector<ChartStackEntry>{};
+    std::erase_if(stack, [&](const auto& key) { return !providers.includesCell(key.id); });
+    for (const auto* chart : residents_) {
+        const auto& id = chart->id();
+        auto key = std::ranges::find(stack, id, &ChartStackEntry::id);
+        if (key != stack.end()) {
+            // The decoded edition may supply more precise scale metadata.
+            if (chart->compilationScale) key->scale = chart->compilationScale;
+            continue;
+        }
+        if (desired_ && std::ranges::find(desired_->pinned, id) == desired_->pinned.end()) continue;
+        if (!providers.includesCell(id)) continue;
+        if (const auto& page = chart->rasterPage) {
+            if (!rasterCovers(page->raster, page->raster.bounds, center) &&
+                !std::ranges::any_of(page->tiles, [&](const auto& tile) {
+                    return tile && rasterCovers(tile->raster, tile->bounds, center);
+                })) continue;
+        } else if (!coverageContains(*chart, center)) continue;
+        const auto& b = chart->bounds;
+        const Bounds geographic{b.west / metersPerDegree, toGeographic({0, b.south}).latitude,
+                                b.east / metersPerDegree, toGeographic({0, b.north}).latitude};
+        stack.push_back({id, chart->compilationScale, chart->usageBand, geographic, {}, chart->name});
+    }
+    return stack;
 }
 
 bool chartPageIntersects(const ChartMeshPage& page, Bounds viewport) {
