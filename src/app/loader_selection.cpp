@@ -5,6 +5,7 @@
 #include "app/loader_selection.hpp"
 #include "charts/chart_plan.hpp"
 #include "core/raster.hpp"
+#include "downloader/osea_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 
 #include <algorithm>
@@ -22,6 +23,15 @@ bool overlapsWrapped(Bounds area, Bounds other, double period) {
 bool navigationVector(std::string_view id) {
     // NOAA IDs are unqualified. A local file with the same name has a prefix.
     return id.find(':') == id.npos || isCommunityChart(id);
+}
+
+bool canWarmOsea(const OseaSlice& slice, std::size_t budget) {
+    // The streaming decoder reserves one frame. An optional whole-cell
+    // build stages a feature index and a mesh as well. Estimate 1 KiB per
+    // record plus the loader's 6x geometry allowance for the entire slice,
+    // including shared bands. Never apply this estimate to visible loads.
+    const auto geometry = 6ULL * slice.length;
+    return geometry <= budget && slice.featureCount <= (budget - geometry) / 1024;
 }
 
 bool canQueueChart(std::span<const Chart> pending, const Chart& chart) {

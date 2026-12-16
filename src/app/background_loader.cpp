@@ -56,6 +56,7 @@ constexpr int maxReselections = 2;
 // The rest of the ranked prefetch area is warmed on disk.
 constexpr std::size_t decodedPrefetchCells = 8;
 constexpr std::size_t mebibyte = 1024 * 1024;
+constexpr std::size_t vectorReadAheadBytes = 96 * mebibyte;
 
 struct CachedMeshSource {
     std::filesystem::path path;
@@ -1252,14 +1253,11 @@ struct BackgroundLoader::Session {
                 warmBatch(background, {id}, token, WarmMode::archive);
             }
             if (token.stop_requested()) return;
-            if (cell.osea && sources.resources) {
-                // The streaming decoder accounts for one frame. A speculative
-                // whole-tile import also stages an index and mesh. Allow 1 KiB
-                // per record plus the loader's 6x geometry allowance. Leave
-                // larger packs on disk for explicit preparation or visible use.
-                const auto budget = ResourceSnapshot::optionalCapacity(sources.resources->snapshot().budget.temporaryBytes);
-                const auto geometry = 6ULL * cell.osea->length;
-                if (geometry > budget || cell.osea->featureCount > (budget - geometry) / 1024) return;
+            if (cell.osea) {
+                const auto available = sources.resources
+                    ? ResourceSnapshot::optionalCapacity(sources.resources->snapshot().budget.temporaryBytes)
+                    : vectorReadAheadBytes;
+                if (!loader_detail::canWarmOsea(*cell.osea, std::min(available, vectorReadAheadBytes))) return;
             }
             const auto source = cachedMeshSource(providerPackagePath(sources.cacheDirectory, cell));
             if (!source) return;
@@ -1494,7 +1492,7 @@ struct BackgroundLoader::Session {
         std::error_code ignored;
         const bool noaa = providers.selection.contains(ChartProvider::noaa) &&
             std::filesystem::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
-        std::size_t remaining = std::min(owner.cacheBytes_ / 4, 96 * mebibyte);
+        std::size_t remaining = std::min(owner.cacheBytes_ / 4, vectorReadAheadBytes);
         std::size_t slots = decodedPrefetchCells;
         for (const auto& next : loader_detail::vectorZoomViews(viewport, motion.zoom)) {
             if (token.stop_requested() || !canPrefetch()) return;

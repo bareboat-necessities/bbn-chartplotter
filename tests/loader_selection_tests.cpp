@@ -4,6 +4,7 @@
 
 #include "app/loader_selection.hpp"
 #include "core/navigation.hpp"
+#include "downloader/osea_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 
 #include <algorithm>
@@ -24,6 +25,17 @@ void expect(bool value, const char* message) {
 }
 
 void vectorTransitions() {
+    constexpr auto budget = 96U * 1024 * 1024;
+    OseaSlice slice{};
+    slice.length = 4'508'251;
+    slice.featureCount = 16'631;
+    expect(canWarmOsea(slice, budget), "A small adjacent Baltic tile should be prepared");
+    expect(!canWarmOsea(slice, budget / 4), "Respect a smaller temporary memory budget");
+    slice.featureCount = 119'724;
+    expect(!canWarmOsea(slice, budget), "Dense speculative imports must include the feature index");
+    slice.length = 23'093'976;
+    slice.featureCount = 4'083;
+    expect(!canWarmOsea(slice, budget), "Count the full shared slice even for a sparse band");
     expect(navigationVector("US5NYCDG") && navigationVector("openseamap:b2_20_60") &&
            !navigationVector("file:US5NYCDG") && !navigationVector("peru:1"),
            "Only downloaded NOAA and community cells should enable vector tracking");
