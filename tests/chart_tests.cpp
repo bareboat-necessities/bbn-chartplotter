@@ -75,6 +75,28 @@ void testScaleVisibilityPolicy() {
     const auto landfall = chart::classifyPointVisibility(light, 100'000, 3, false);
     expect(landfall.category == VisibilityClass::landfall && landfall.fallbackMpp == 500 && landfall.feature != 0,
            "A major marine light lost its regional visibility");
+    for (const auto scale : {5'000'000U, 10'000'000U}) {
+        auto passage = light;
+        passage.native_s101 = true;
+        passage.attributes.front().second = scale == 5'000'000 ? "18" : "25";
+        passage.attributes.emplace_back("SCAMIN", std::to_string(scale));
+        const double edge = scale * chart::metresPerDisplayPixel;
+        const auto official = chart::classifyPointVisibility(passage, 3'000'000, 1, false);
+        expect(chart::visibilityDecision(official, edge, {}) == VisibilityRejection::compilationScale,
+               "Native ENC compilation limits changed");
+        passage.attributes.emplace_back("PORTRAYAL_OSEA", "1");
+        for (const auto* component : {"LIGHTS", "LNDMRK", "BUISGL"}) {
+            passage.acronym = component;
+            const auto metadata = chart::classifyPointVisibility(passage, 3'000'000, 1, false);
+            expect(!chart::evaluateVisibility(metadata, edge, {}).rejected &&
+                   chart::visibilityDecision(metadata, edge + 1, {}, true) == VisibilityRejection::sourceScale,
+                   "OSEA lighthouse assembly lost its published SCAMIN");
+        }
+        passage.acronym = "LIGHTS";
+        passage.attributes.emplace_back("PORTRAYAL_RULE_SCALE", "3000000");
+        expect(chart::visibilityDecision(chart::classifyPointVisibility(passage, 3'000'000, 1, false), edge, {}) ==
+               VisibilityRejection::ruleScale, "A lighthouse bypassed its independent portrayal rule");
+    }
     light.attributes.front().second = "2";
     light.attributes.emplace_back("CATLIT", "(2:9,11)");
     const auto marina = chart::classifyPointVisibility(light, 4'000, 5, false);

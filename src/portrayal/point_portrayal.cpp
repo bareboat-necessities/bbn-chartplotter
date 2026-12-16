@@ -1513,10 +1513,20 @@ float compilationLimit(float compilationScale, SemanticLimit limit, bool inland)
     return std::clamp(fromChart, minimum, 3 * limit.metresPerPixel);
 }
 
+// OSEA v4 promotes lighthouse assemblies to 1:5M or 1:10M, including
+// light_major records with no nominal range. Keep the source and rule
+// limits, without the additional local chart compilation cap.
+bool oseaPassageLight(const EncPoint& point, std::uint32_t sourceScale) {
+    return sourceScale >= 5'000'000 && !get(point, "PORTRAYAL_OSEA").empty() &&
+        (point.acronym == "LIGHTS" || point.acronym == "LNDMRK" || point.acronym == "BUISGL");
+}
+
 VisibilityMetadata pointVisibility(const EncPoint& point, float compilationScale, unsigned usageBand, bool inland) {
-    const auto limits = classify(point, usageBand, inland);
     const auto originalScale = get(point, "PORTRAYAL_SOURCE_SCALE");
     const auto source = visibilityDenominator(originalScale.empty() ? get(point, "SCAMIN") : originalScale);
+    const bool passageLight = oseaPassageLight(point, source);
+    const auto limits = passageLight ? SemanticLimit{VisibilityClass::landfall, 500, 32} :
+        classify(point, usageBand, inland);
     auto rule = visibilityDenominator(get(point, "PORTRAYAL_RULE_SCALE"));
     if (point.acronym == "LNDELV" && !get(point, "PORTRAYAL_OSEA").empty()) {
         // A multi-role OSM landmark can inherit the SCAMIN of a major aid.
@@ -1528,7 +1538,8 @@ VisibilityMetadata pointVisibility(const EncPoint& point, float compilationScale
     return {.feature = pointIdentity(point),
             .parent = number<std::uint64_t>(get(point, "PORTRAYAL_PARENT_FEATURE")).value_or(0),
             .sourceScale = source, .ruleScale = rule,
-            .fallbackMpp = limits.metresPerPixel, .compilationMpp = compilationLimit(compilationScale, limits, inland),
+            .fallbackMpp = limits.metresPerPixel,
+            .compilationMpp = passageLight ? 0.F : compilationLimit(compilationScale, limits, inland),
             .category = limits.type, .source = source == 0 ? ScaleSource::none :
                 (point.native_s101 ? ScaleSource::s101 : ScaleSource::s57),
             .mandatory = get(point, "PORTRAYAL_DISPLAY_BASE") == "1",

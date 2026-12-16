@@ -298,6 +298,19 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     add("SeaAreaNamedWaterArea", "Canal", axis);
     add("Lake", "Lake axis", axis);
     dataset.features.back().scaleMinimum = 19'999;
+    add("UnsurveyedArea", "", island);
+    dataset.features.back().scaleMinimum = 0;
+    const auto water = dataset.features.size();
+    for (const auto type : {"Lake", "River", "Canal", "DockArea", "LockBasin"}) add(type, "", island);
+    const auto lastWaterOverlay = dataset.features.size();
+    for (const auto type : {"InshoreTrafficZone", "TwoWayRoutePart", "RecommendedTrafficLanePart"}) {
+        add(type, "", axis);
+        dataset.features.back().scaleMinimum = 10'000'000;
+    }
+    add("Fairway", "Maasgeul", OGRPoint(24.98, 60.13));
+    add("Fairway", "Maasgeul", axis);
+    add("SpecialPurposeGeneralBeacon", "", island);
+    add("SpecialPurposeGeneralBuoy", "", axis);
     add("Lake", "Estany", axis);
     dataset.features.back().sourceType = "osea:boundary";
     dataset.features.back().sourceId = "r2/Lake/boundary";
@@ -324,13 +337,28 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     chart::EncCellLayout layout;
     chart::EncSceneConsumer consumer;
     std::size_t localRoad{}, majorRoad{}, lakeEdge{}, footprint{};
+    std::size_t waterVertices{}, pointEquipment{};
+    std::set<unsigned> routes;
+    std::vector<unsigned> fairwayScales;
+    const auto checkMarine = [&](const chart::ChartVertex& v) {
+        if (v.source_record == water) {
+            require(v.color == chart::paletteToken(chart::communityWaterPaletteIndex),
+                    "Community water lost the Partially Unsurveyed token");
+            ++waterVertices;
+        }
+        require(v.source_record <= water || v.source_record > lastWaterOverlay,
+                "Thematic water painted over the community water surface");
+        if (v.max_scale == 10'000'000.F) routes.insert(v.source_record);
+    };
     consumer.lines = [&](std::span<const chart::ChartVertex> vertices) {
+        std::ranges::for_each(vertices, checkMarine);
         localRoad += std::ranges::count(vertices, 11'999.F, &chart::ChartVertex::max_scale);
         lakeEdge += std::ranges::count(vertices, 19'999.F, &chart::ChartVertex::max_scale);
         require(std::ranges::none_of(vertices, [&](const auto& v) { return v.source_record == building + 1; }),
                 "The inspection-only building boundary was drawn");
     };
     consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
+        std::ranges::for_each(vertices, checkMarine);
         majorRoad += std::ranges::count(vertices, 29'999.F, &chart::ChartVertex::max_scale);
         footprint += std::ranges::count(vertices, building, &chart::ChartVertex::source_record);
         for (const auto& v : vertices) {
@@ -346,11 +374,17 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
             return i == point.attributes.end() ? std::string{} : i->second;
         };
         if (point.acronym == "CRANES" && field("PRIM") == "1") ++cranes;
+        if ((point.acronym == "BCNSPP" || point.acronym == "BOYSPP") && field("PRIM") == "1") ++pointEquipment;
+        require(point.acronym != "FAIRWY", "A fairway label point reached the surface rule");
         if (point.acronym == "FOGSIG" && field("PRIM") == "1") ++fogSignals;
         if (point.acronym == "LNDMRK" && field("PRIM") == "1") ++turbines;
         if (field("ENC_PLACE_CLASS") == "LOKBSN" && field("SYMINS") == "SY(POSGEN04,0)") ++lockMarks;
         const auto name = field("ENC_PLACE_NAME");
         if (name.empty()) return;
+        if (name == "Maasgeul") {
+            fairwayScales.push_back(static_cast<unsigned>(std::stod(field("SCAMIN"))));
+            return;
+        }
         if (name == "De Ruijterkade") {
             crossingScales.push_back(static_cast<unsigned>(std::stod(field("SCAMIN"))));
             return;
@@ -366,6 +400,10 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     consumer.sounding = [](chart::Sounding) {};
     chart::read_enc_streamed("ISLAND.osea", &layout, nullptr, {}, chart::chartRecords(dataset), workspace, consumer);
     require(names == 1, "Only the owning fragment should label the island");
+    require(waterVertices == 3 && routes.size() == 3, "Missing OSEA surface or route axis");
+    require(pointEquipment == 2, "Equipment on an OSM way lost its anchor");
+    std::ranges::sort(fairwayScales);
+    require(fairwayScales == std::vector<unsigned>{1, 119999}, "Coincident fairway labels lost spacing");
     require(lakeEdge == 2, "Draw the real lake boundary once and leave its axis label-only");
     require(footprint == 3, "The building footprint lost its fill or pick ID");
     require(turbines == 1, "A turbine footprint and its boundary must produce one point symbol");

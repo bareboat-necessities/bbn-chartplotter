@@ -1199,7 +1199,7 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
 
 // OSEA normalization changes affect stored feature records as well as meshes.
 // Keep the upstream tile checksum independent of this local generation key.
-constexpr std::string_view oseaNormalization = "osea-7-v4-shared-views";
+constexpr std::string_view oseaNormalization = "osea-8-v4-marine";
 
 bool currentOseaGeneration(const InventoryRevision& revision, std::stop_token stop) {
     return revision.generationManifest.stem() == fingerprintSources({}, stop, oseaNormalization);
@@ -2579,7 +2579,9 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
     batch.run(cells.size(), stop, [&](std::size_t index) {
         const auto* provider = remoteProviderCell(sources, downloads.cell(index));
         std::size_t bytes{};
-        if (budget && provider && provider->osea && (sources.meshRequest.viewport || warmOnly)) {
+        // Full-cell display (including offline snapshots) spools the same
+        // decoder frames as a viewport request and must share its budget.
+        if (budget && provider && provider->osea) {
             bytes = oseaDecoderReservation(wholeCellDecoderOverhead + 6ULL * provider->osea->length);
             const auto busy = decoding.load();
             if (busy && bytes > budget - std::min(busy, budget)) return false;
