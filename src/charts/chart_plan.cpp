@@ -430,7 +430,7 @@ DesiredCharts desiredCharts(std::uint64_t generation, const NoaaViewport& viewpo
                           viewport.meshViewport ? std::optional{viewport.meshViewport->required} : std::nullopt,
                           viewport.meshViewport ? viewport.meshViewport->rasterRequired : std::nullopt,
                           viewport.view, {}, viewport.meshViewport ? viewport.meshViewport->metresPerPixel : 0,
-                          viewport.rasterSelectionScale};
+                          viewport.rasterSelectionScale, selection.preview};
     std::ranges::copy_if(selection.visible, std::back_inserter(desired.rasterCells), rasterIdentity);
     for (const auto& cell : pinned) {
         if (std::ranges::find(desired.charts, cell) == desired.charts.end()) desired.charts.push_back(cell);
@@ -549,9 +549,22 @@ bool ChartActivation::update(ChartProviderSelection providers) {
             }
             (loadFailed ? next.missing : next.pending).push_back(cell);
         }
+        // A cold start may have no previous surface. Never let a preview
+        // satisfy a detail request or obscure a chart from the selected band.
+        const bool incomplete = !next.pending.empty() || !next.missing.empty() || !next.resourceLimited.empty();
+        if (incomplete && !desired.preview.empty() && providers.includesCell(desired.preview)) {
+            for (const auto* chart : residents_) {
+                if (chart->id() == desired.preview && chart->portrayalRevision == portrayalRevision_ &&
+                    (!desired.meshViewport || chartMeshCovers(chart->bounds, chart->meshPage, *desired.meshViewport))) {
+                    next.charts.push_back({chart, ChartRole::fallback});
+                    wanted.insert(desired.preview);
+                    break;
+                }
+            }
+        }
         // Keep what was shown beneath the new charts until they cover the view,
         // or while some coverage cannot be shown at all.
-        if (rasterIncomplete || !next.pending.empty() || !next.missing.empty() || !next.resourceLimited.empty()) {
+        if (rasterIncomplete || incomplete) {
             const Bounds view = desired.view ? mercatorArea(*desired.view) : Bounds{};
             for (const auto* chart : previous_) {
                 // Only resident charts are alive: check that before reading one.

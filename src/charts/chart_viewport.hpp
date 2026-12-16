@@ -37,7 +37,7 @@ struct ChartViewport {
 };
 
 struct ChartViewSelection {
-    // Every chart the view needs, nearest the middle of the screen first.
+    // Visible surface charts coarse to fine, centre out, then symbol margins.
     std::vector<std::string> visible;
     std::vector<std::string> nearby;
     // Bands up to this one are preferred; finer visible charts fill gaps.
@@ -46,6 +46,8 @@ struct ChartViewSelection {
     std::vector<std::string> unavailable;
     // More charts were needed than one view may load.
     bool truncated{};
+    // Optional coarse coverage. Never counts toward completion.
+    std::string preview{};
 };
 
 // Recent movement of the view, used to rank nearby cells for prefetch.

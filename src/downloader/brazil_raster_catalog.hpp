@@ -11,7 +11,8 @@ namespace chart {
 inline constexpr auto brazilRasterProducer = spelling(ChartProducer::brazil);
 
 [[nodiscard]] bool brazilRasterCoverageIntersects(Bounds view);
-void addBrazilRasterSnapshotCoverage(ProviderCatalogue& catalogue);
+class BrazilRasterAvailability;
+void addBrazilRasterSnapshotCoverage(ProviderCatalogue& catalogue, const BrazilRasterAvailability* local = nullptr);
 void addCachedBrazilRasterPackage(ProviderCatalogue& catalogue, const std::string& number);
 
 } // namespace chart

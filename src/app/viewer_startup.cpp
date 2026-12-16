@@ -130,7 +130,7 @@ StartupPlan resolveStartup(const Options& options) {
         options.sources.cacheDirectory / "noaa" / "catalog-v1.txt", catalogError)) ||
         std::ranges::any_of(options.sources.providers, [&](const auto provider) {
             if (provider == chart::ChartProvider::brasil) {
-                return chart::hasCachedBrazilRasterSnapshot(startupSources.cacheDirectory) ||
+                return chart::BrazilRasterAvailability(startupSources.cacheDirectory).any() ||
                     std::filesystem::is_directory(startupSources.cacheDirectory / "providers/brasil/packages", catalogError);
             }
             return std::filesystem::is_regular_file(chart::providerCataloguePath(options.sources.cacheDirectory, provider),
@@ -193,15 +193,24 @@ void selectStartupCharts(StartupPlan& plan, const Options& options, View camera,
         const auto visibleProviders = plan.requestedView && canUseCatalogue
             ? chart::chartProvidersForView(startupSources.providers, *startupView)
             : std::vector<chart::ChartProvider>{};
+        // A camera with a cached NOAA catalog can use the same fitted
+        // footprint offline, including a headless --view snapshot. Other
+        // providers in the cache cannot stand in for the NOAA catalog.
+        std::error_code ignored;
+        const bool viewportNoaa = plan.requestedView && startupSources.enableNoaa &&
+            !chart::usesWorldOverview(camera, logicalSize) &&
+            ((plan.followViewport && !startupSources.offline) ||
+             (startupSources.offline && std::filesystem::is_regular_file(
+                 startupSources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored)));
         if (plan.requestedView && canUseCatalogue &&
-            ((localTerrain && startupSources.enableNoaa && plan.cachedCatalog) ||
+            (viewportNoaa || (localTerrain && startupSources.enableNoaa && plan.cachedCatalog) ||
              !visibleProviders.empty())) {
             // A fitted rectangle can be narrower than the display. Include
             // adjacent scale-band sheets reaching the actual screen edges.
             const bool community = std::ranges::find(visibleProviders, chart::ChartProvider::openseamap) !=
                                    visibleProviders.end();
             const bool raster = std::ranges::any_of(visibleProviders, chart::isRasterProvider);
-            startupSources.area = localTerrain || community || raster ? startupView->area : *plan.requestedView;
+            startupSources.area = viewportNoaa || localTerrain || community || raster ? startupView->area : *plan.requestedView;
         } else if (startupSources.enableNoaa && (!plan.requestedView || options.portrayal == Portrayal::noaa ||
                                                  (plan.batchMode && !plan.optionalNauticalCoverage))) {
             auto cell = defaultCell(startupSources, plan.resume);

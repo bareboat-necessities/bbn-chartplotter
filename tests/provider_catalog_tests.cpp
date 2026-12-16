@@ -260,6 +260,9 @@ void testRasterScales(const fs::path& cache) {
     expect(contains(select(-43.16, -22.88, 220'000), "brasil:1501"),
            "The entire Guanabara sheet must be viewable at regional scale");
     const auto santos = select(-46.337, -23.92, 50'000);
+    expect(!santos.empty() && catalogue.at(santos.front()).compilationScale >
+               catalogue.at("brasil:1712").compilationScale,
+           "Schedule the visible coastal sheet before the harbour plan");
     expect(contains(santos, "brasil:1712") && contains(santos, "brasil:1711") && !contains(santos, "brasil:1"),
            "Show the whole Santos harbour plan over its coastal neighbour without redundant ocean sheets");
     expect(select(-46.337, -23.92, 25'000) == std::vector<std::string>{"brasil:1712"},
@@ -309,6 +312,28 @@ void testPeru(const fs::path& path) {
            "Discover only known, regular Peru packages and keep their panel footprints without a catalogue");
 }
 
+void testColdPeru(const fs::path& cache) {
+    const auto catalogue = openProviderCatalogue(ChartProvider::peru, cache, {}, false, {});
+    expect(catalogue->size() == 13 && !catalogue->contains("peru:5371") &&
+           catalogue->at("peru:4101").coverage.size() == 25 &&
+           !fs::exists(providerCataloguePath(cache, ChartProvider::peru)),
+           "Use only verified KAP packages on first view without waiting for a web table");
+    const auto select = [&](double scale, bool offline) {
+        const auto center = mercator(-77.14, -12.04);
+        const auto view = noaaViewport({center, scale * metresPerDisplayPixel / projectedToGroundScale(center.y)},
+                                       {1000, 640});
+        std::vector<ChartInventoryCell> cells;
+        appendViewportCells(cells, *catalogue, cache, view);
+        return chartCellsForViewportAndNearby(view, cells, cache, false, false, offline, {}, 0).visible;
+    };
+    const auto lima = select(3'100'000, false);
+    expect(!lima.empty() && lima.front() == "peru:2235" && std::ranges::find(lima, "peru:2231") != lima.end(),
+           "Lima regional view must lead with Callao and also show Ancón");
+    expect(select(50'000, false) == std::vector<std::string>{"peru:2235"} &&
+           select(3'100'000, true).empty() && select(90'000'000, false).empty(),
+           "Close coverage, offline availability and the world cutoff must remain independent");
+}
+
 void testRegionalDiscovery() {
     const auto discover = [](ChartArea area, unsigned band = 5) {
         return chartProvidersForView(automaticChartProviders, ChartViewport{area, band});
@@ -320,6 +345,8 @@ void testRegionalDiscovery() {
     expect(discover({-56.28, -34.97, -56.18, -34.85}) == std::vector{ChartProvider::brasil} &&
                discover({-71.7, -33.1, -71.5, -32.9}) == std::vector{ChartProvider::brasil},
            "A coastal viewport can discover Brazil in Uruguay or Chile");
+    expect(discover({-80, -14, -74, -10}, 1) == std::vector{ChartProvider::peru},
+           "Peru must be discoverable before zooming into an individual harbour");
     expect(discover({-77.21, -12.08, -77.12, -12.00}) == std::vector{ChartProvider::peru},
            "A settled Callao view must discover Peru without loading foreign catalogues");
     expect(discover({13.65, 53.83, 13.73, 53.88}) == std::vector{ChartProvider::elwis, ChartProvider::openseamap},
@@ -653,6 +680,7 @@ int main() {
         testBrazil(fs::path(temp) / "brazil");
         testRasterScales(fs::path(temp) / "scales");
         testPeru(fs::path(temp) / "peru.html");
+        testColdPeru(fs::path(temp) / "cold-peru");
         testRegionalDiscovery();
         testDownloadRadiusCachedPackages(fs::path(temp) / "download-radius");
         testDownloadRadiusCatalogue(fs::path(temp) / "download-radius-catalogue");

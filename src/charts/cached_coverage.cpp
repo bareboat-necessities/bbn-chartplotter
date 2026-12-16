@@ -240,9 +240,11 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
             }
         });
     }
-    if (providers.contains(ChartProvider::brasil) && hasCachedBrazilRasterSnapshot(cache)) read("Brazil snapshot", [&] {
+    if (providers.contains(ChartProvider::brasil)) read("Brazil snapshot", [&] {
+        const BrazilRasterAvailability local(cache);
+        if (!local.any()) return;
         ProviderCatalogue snapshot;
-        addBrazilRasterSnapshotCoverage(snapshot);
+        addBrazilRasterSnapshotCoverage(snapshot, &local);
         for (const auto& [id, cell] : snapshot) {
             checkStop(stop);
             if (described.contains(id)) continue;

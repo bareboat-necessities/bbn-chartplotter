@@ -1018,6 +1018,38 @@ void testCachedBrazilArchive() {
     require(cell.installedOnly() && !cell.coverage.empty(), "Published KAP coverage must override the archive hint");
 }
 
+void testBrazilSnapshotBlocks() {
+    using namespace chart;
+    const Scratch scratch;
+    const auto& cache = scratch.path;
+    const auto archive = brazilRasterSnapshotPath(cache);
+    const auto directory = brazilRasterBlockDirectory(cache);
+    fs::create_directories(directory);
+    // Santos 1711 crosses a block boundary. Both adjoining sheets are
+    // entirely inside the second block. Presence is only a scheduling hint.
+    const auto second = directory / "57226820.xz-block";
+    std::ofstream(second).put('x');
+    fs::resize_file(second, 10'416'724);
+    const auto partial = openProviderCatalogue(ChartProvider::brasil, cache, {}, true, {});
+    require(!partial->contains("brasil:1711") && partial->contains("brasil:1712") &&
+            partial->contains("brasil:1713") && !hasCachedBrazilRasterSnapshot(cache),
+            "Brazil block availability must follow the exact sheet members");
+    const auto first = directory / "45989368.xz-block";
+    std::ofstream(first).put('x');
+    fs::resize_file(first, 11'237'452);
+    const auto complete = openProviderCatalogue(ChartProvider::brasil, cache, {}, true, {});
+    require(complete->at("brasil:1711").inventoryCell(cache).cachedParts && !complete->contains("brasil:unknown"),
+            "Brazil block discovery did not require every part of a real sheet");
+    try {
+        (void)extractBrazilRasterSnapshotSheet(cache, cache / "sheet", "1711", nullptr, {}, true);
+        throw std::logic_error("An unverified Brazil block reached extraction");
+    } catch (const std::runtime_error& error) {
+        require(std::string_view(error.what()).find("SHA-256") != std::string_view::npos,
+                "The offline reader must check the block digest before decoding");
+    }
+    require(!fs::exists(archive), "Offline extraction attempted to replace the full archive");
+}
+
 void testBrazilSnapshotInput() {
     using namespace chart;
     const Scratch scratch;
@@ -1067,6 +1099,7 @@ int main(int argc, char** argv) try {
     testRasterGeneration();
     testBrazilRasterImport();
     testCachedBrazilArchive();
+    testBrazilSnapshotBlocks();
     testBrazilSnapshotInput();
     return 0;
 } catch (const std::exception& error) {

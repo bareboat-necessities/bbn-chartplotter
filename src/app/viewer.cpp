@@ -687,6 +687,10 @@ struct ViewerState {
         updateAttribution(community || (basemap.usingOsm() && (status.display.layers & chart::basemapLayers) != 0), logical, community);
         dirty |= cacheCoverage.update(renderer, view, logical, !options.basemapOnly && !status.display.inspecting(),
                                       status.providers.charts);
+        dirty |= cacheCoverage.updatePeruHints(renderer, view, logical,
+            !options.sources.offline && !options.basemapOnly && !startup.batchMode &&
+            status.display.showsNautical() && !status.display.inspecting() &&
+            status.providers.charts.contains(chart::ChartProvider::peru));
         const bool worldOverview = (!status.display.inspecting() || !status.display.showsNautical()) &&
                                    chart::usesWorldOverview(view, logical);
         const bool reliefAllowed = options.reliefEnabled && status.display.shows(chart::ChartLayer::relief);

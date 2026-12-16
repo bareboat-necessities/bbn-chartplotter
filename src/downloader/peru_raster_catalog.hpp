@@ -13,6 +13,8 @@ inline constexpr auto peruRasterTermsUrl = peruRasterCatalogueUrl;
 inline constexpr auto peruRasterProducer = spelling(ChartProducer::peru);
 inline constexpr std::uint64_t peruRasterCatalogueBytes = 512ULL << 10;
 
+// Verified KAP envelopes and matching DIHIDRONAV package URLs. No I/O.
+[[nodiscard]] const std::vector<ProviderCell>& peruRasterSheets();
 [[nodiscard]] bool peruRasterCoverageIntersects(Bounds view);
 [[nodiscard]] std::vector<ProviderCell> readPeruRasterCatalogue(const std::filesystem::path& path,
                                                                std::stop_token stop = {});

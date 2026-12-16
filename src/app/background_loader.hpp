@@ -113,7 +113,7 @@ private:
     std::optional<NoaaViewport> loadingViewport_;
     SafetyConfiguration safety_;
     bool viewportPending_{};
-    bool selectingViewport_{true};
+    bool starting_{true};
     bool warmingCachedMesh_{};
     Activity activity_{Activity::visible};
     std::stop_source viewportStop_;

@@ -135,6 +135,18 @@ ProviderCell readRow(const xmlNode* row) {
 
 } // namespace
 
+const std::vector<ProviderCell>& peruRasterSheets() {
+    static const auto sheets = [] {
+        std::vector<ProviderCell> cells;
+        std::set<std::string_view> seen;
+        for (const auto& footprint : footprints) {
+            if (seen.insert(footprint.number).second) cells.push_back(makePeruRasterCell(footprint.number));
+        }
+        return cells;
+    }();
+    return sheets;
+}
+
 bool peruRasterCoverageIntersects(Bounds view) {
     return std::ranges::any_of(footprints, [&](const auto& entry) {
         return providerCoverageIntersects(entry.bounds, view);
@@ -143,14 +155,11 @@ bool peruRasterCoverageIntersects(Bounds view) {
 
 std::vector<ProviderCell> cachedPeruRasterPackages(const std::filesystem::path& cache, std::stop_token stop) {
     std::vector<ProviderCell> cells;
-    std::set<std::string_view> seen;
-    for (const auto& footprint : footprints) {
+    for (const auto& cell : peruRasterSheets()) {
         if (stop.stop_requested()) invalid("cache discovery canceled");
-        if (!seen.insert(footprint.number).second) continue;
-        auto cell = makePeruRasterCell(footprint.number);
         std::error_code ignored;
         if (std::filesystem::is_regular_file(providerPackagePath(cache, cell), ignored)) {
-            cells.push_back(std::move(cell));
+            cells.push_back(cell);
         }
     }
     return cells;

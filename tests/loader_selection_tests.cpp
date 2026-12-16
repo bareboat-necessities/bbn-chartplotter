@@ -102,6 +102,23 @@ void visibleAndPinned() {
     expect(residents.pinnedOnScreen("away", view), "Without a viewport all resident pins are candidates");
 }
 
+void rasterPrediction() {
+    const auto view = noaaViewport({mercator(-77.17, -12.04), 3}, {1000, 640});
+    ProviderCell cell;
+    cell.provider = ChartProvider::peru;
+    cell.coverage = {{-77.26, -12.08, -77.11, -11.98}};
+    const auto in = neighborRasterPage(view, {.zoom = 1}, cell);
+    const auto out = neighborRasterPage(view, {.zoom = -1}, cell);
+    const auto east = neighborRasterPage(view, {.east = 1}, cell);
+    expect(in && out && in->metresPerPixel < 3 && out->metresPerPixel > 3 &&
+           in->required.center() == view.view->center, "Predict one wheel step at the focus");
+    expect(east && east->required.center().x > view.meshViewport->rasterRequired->east &&
+           east->required.east - east->required.west <= 256 * east->metresPerPixel,
+           "Limit raster speculation to a small patch across the leading pan edge");
+    cell.coverage = {{-81, -4, -80, -3}};
+    expect(!neighborRasterPage(view, {}, cell), "Do not sample a distant sheet");
+}
+
 void sourcesAndMotion() {
     ChartSources sources;
     auto catalogue = std::make_shared<ProviderCatalogue>();
@@ -138,6 +155,7 @@ int main() {
         rasterMotion();
         pageAndPortrayal();
         visibleAndPinned();
+        rasterPrediction();
         sourcesAndMotion();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
