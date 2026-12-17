@@ -20,17 +20,18 @@ check_grid() (
 )
 if [[ $1 == check-pin ]]; then
     (cd tiles && source tools/release.sh && frozen_coverage) |
-        jq -e '.sourceCellCount == 9343 and (.sourceRegions | length) == .sourceCellCount' >/dev/null
+        jq -e '.sourceCellCount == 13463 and (.sourceRegions | length) == .sourceCellCount' >/dev/null
     exit 0
 fi
 if [[ $1 == check-grid ]]; then check_grid "$(realpath "$2")"; exit 0; fi
 [[ $1 == verify || $1 == check-live ]]
-url=https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v4/catalog.json
+url=https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v5/catalog.json
 grep -Fq "\"$url\"" src/downloader/osea_catalog.hpp
 source tiles/tools/sources.sh
 index=$work/catalog.json
 fetch "$url" "$index" "" 33554432
 check_grid "$index"
+python3 tools/storage/pack.py --check-catalog "$index"
 if [[ $1 == check-live ]]; then
     echo "Verified European catalog $(hash_file "$index")"
     exit 0

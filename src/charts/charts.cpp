@@ -1189,7 +1189,7 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
 
 // OSEA normalization changes affect stored feature records as well as meshes.
 // Keep the upstream tile checksum independent of this local generation key.
-constexpr std::string_view oseaNormalization = "osea-8-v4-marine";
+constexpr std::string_view oseaNormalization = "osea-9-v5-marine";
 static_assert(oseaNormalization.starts_with("osea-"));
 constexpr auto oseaMeshFamily = oseaNormalization.substr(5);
 

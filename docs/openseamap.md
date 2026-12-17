@@ -6,11 +6,11 @@ navigation query. These tiles contain no official soundings. The source model
 uses S-101 feature names and has provisional mappings.
 
 The `openseamap` provider reads the
-[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v4/catalog.json)
+[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v5/catalog.json)
 from [osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles).
 Each pack belongs to one 15° by 15° area. The downloader checks its release
 tag against the tile location and its filename against the pack digest. For
-example, Amsterdam uses `tiles-europe-v4-n45-e0`. Crossing into another area
+example, Amsterdam uses `tiles-europe-v5-n45-e0`. Crossing into another area
 uses the same catalog and the same cache.
 The catalog determines coverage. The European coastal plan includes areas that
 may have no published tiles yet. Even a complete shoreline in a tile does not
@@ -76,20 +76,20 @@ The first command verifies the cached packs by length and SHA-256. The second
 checks the catalog and can replace a damaged download. Use `--cache-dir DIR`
 consistently on all commands to select a separate cache. The catalog and
 packages are under `providers/openseamap` in that directory. The regional
-catalog uses `europe-catalog-v4.json` with its own refresh state. Download
+catalog uses `europe-catalog-v5.json` with its own refresh state. Download
 the required areas once online before using this layout offline.
 
-BBN validates each selected tile's SHA-256 and uses the upstream OSEA 4
+BBN validates each selected tile's SHA-256 and uses the upstream OSEA 5
 reader to stream its band-specific surface and thematic records into the feature
 store and prepared mesh. This avoids raw OSM imports and a second shoreline
-download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain source tags and revisions. OSEA 4 requires a fresh download of each area. Earlier catalog files,
+download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain nautical tags and revisions. Object timestamps are UTC Unix seconds. Scale limits are numeric and object details omit the generator’s visibility explanations. Minor roads and small isolated lakes may be omitted. OSEA 5 requires a fresh download of each area. Earlier catalog files,
 tile packs and installed generations cannot supply offline selection,
-search results or rendering. Other providers keep their caches.
+search results or rendering. The shared feature index is rebuilt once for schema 8. Other providers keep their downloaded chart files, but preparing their indexes again can take time.
 
-Stop older Chartplotter processes before using this cache with OSEA 4.
+Stop older Chartplotter processes before using this cache with OSEA 5.
 Installed tile identities share one inventory across versions. If you run
 an older binary again, give it a separate `--cache-dir` so it cannot
-replace the active charts in the OSEA 4 cache. When only incompatible
+replace the active charts in the OSEA 5 cache. When only incompatible
 installations or unmatched packs remain, `--prepare-cached` reports a
 download requirement and exits with an error. Download the desired areas
 online before preparing them offline.
@@ -97,13 +97,17 @@ online before preparing them offline.
 The renderer applies collision handling to community marks, draws only real
 polygon edges and places labels on the owning fragment. Geographic names
 follow the tile's scale limits even beyond the 1:22,000 cutoff for local
-captions. Canal and river axes use a fine dotted line. Raw OSM tags,
+captions. Canal and river axes use a fine dotted line. Retained OSM tags,
 identifiers and associations remain available for inspection. Some extension
 records have no native portrayal.
 
-The publisher looks for roads and ordinary buildings within 200 m of water.
+Ordinary buildings, major roads, referenced roads and crossings have a 200 m shoreline limit.
+Tertiary roads have a 100 m limit, residential and unclassified streets 50 m,
+and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
+are omitted unless there is boating or nautical evidence. From one to five
+hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/0e9dd389f9be7103a5565078208261bcfd4c7cb3/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/b3d6101901d6050831b1fd3fbb11a0e817a3fe48/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
@@ -132,14 +136,21 @@ own portrayal rules.
 
 ## Vulkan examples
 
-The release snapshots below use the December 14, 2026 validation tiles, the day
-palette, 980 × 636 pixels and software Vulkan on amd64. These views have no
-separately installed OSM basemap. Run the following commands after caching
-the Helsinki and Venice packs to reproduce them.
+These screenshots and the [README gallery](../README.md#openseamap-community-tiles-for-europe)
+use OSEA v5 tiles generated locally with [osm-chart-tiles #44](https://github.com/bareboat-necessities/osm-chart-tiles/pull/44).
+The source extracts cover Uusimaa and Veneto (December 17, 2026), the Balearic
+Islands (December 16) and Amsterdam (December 12). The published European
+packs can differ in coverage and source dates.
+
+The views below use software Vulkan, the day palette and no separately
+installed basemap. After caching Helsinki and Venice, run these commands
+to open the same areas and save screenshots.
 
 ```sh
 chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
   --view=24.79,60.07,25.21,60.204 --snapshot helsinki-approach.png
+chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
+  --view=24.89,60.115,25.08,60.175 --snapshot helsinki-regional.png
 chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
   --view=24.965,60.141,24.983,60.152 --snapshot suomenlinna.png
 chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
@@ -148,34 +159,25 @@ chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
 
 ### Helsinki approaches
 
-The view spans the 25° E tile boundary. The validation release contains
-thematic data from a small sample around Suomenlinna. Shoreline coverage
-extends beyond the area sampled for lights, marks and place names.
+The approach crosses the 25° E tile boundary.
 
 ![Helsinki approaches with offshore marks and islands](openseamap/helsinki-approach.png)
 
-The same view with two locally generated regional tiles shows the difference
-in coverage and scale thresholds. This preview used the December 12
-[Helsinki extract](https://download.bbbike.org/osm/bbbike/Helsinki/) and
-the generator changes from [regional processing](https://github.com/bareboat-necessities/osm-chart-tiles/pull/3)
-and [approach visibility](https://github.com/bareboat-necessities/osm-chart-tiles/pull/4).
-The download command can reproduce this level of detail only once the
-corresponding regional data is published.
+Zoom in on the islands south of Helsinki to see the inner approaches.
 
 ![Helsinki with regional coverage, navigation marks and geographic names](openseamap/helsinki-regional.png)
 
 ### Suomenlinna
 
-At harbour scale, building footprints, individual marks, light characteristics
-and sectors appear. Shared ferry routes use thin strokes.
+The red and green light sectors west of Suomenlinna are visible alongside
+individual marks and light characteristics.
 
 ![Suomenlinna harbour and light sectors](openseamap/suomenlinna.png)
 
 ### Venice
 
-The tile supplies land and complementary unsurveyed water polygons, including
-the lagoon. In this view 12.340° E, 45.435° N is land and 12.350° E, 45.410° N
-is water.
+The wider view shows the Grand Canal, the islands and the channels
+across the lagoon. Blue dashes indicate incompletely surveyed water.
 
 ![Venice islands and water in the lagoon](openseamap/venice.png)
 

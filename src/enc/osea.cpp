@@ -182,7 +182,7 @@ void emitFeature(osea::Feature& f, Classes& classes, const osea::Bounds& bounds,
     record.sourceId = std::move(f.id);
     record.attributes.reserve(f.attributes.size() + f.ownsSymbol);
     record.sourceAttributes.reserve(f.source.size() + !f.provenance.empty() +
-                                    !f.visibilityReason.empty() + f.anchor.has_value());
+                                    f.anchor.has_value());
     record.links.reserve(f.associations.size());
     record.scaleMinimum = f.attributes.value(spelling(Attribute::KScaleMinimum), 0u);
     for (const auto& [key, value] : f.attributes.items()) attribute(record.attributes, key, value);
@@ -190,7 +190,6 @@ void emitFeature(osea::Feature& f, Classes& classes, const osea::Bounds& bounds,
         record.sourceAttributes.emplace_back(key, value.get<std::string>());
     }
     if (!f.provenance.empty()) record.sourceAttributes.emplace_back("osea:provenance", f.provenance.dump());
-    if (!f.visibilityReason.empty()) record.sourceAttributes.emplace_back("osea:visibility", std::move(f.visibilityReason));
     for (const auto& link : f.associations) {
         const bool info = link.code == Association::KAdditionalInformation;
         const bool structure = link.code == Association::KStructureEquipment && f.type.starts_with("Light");

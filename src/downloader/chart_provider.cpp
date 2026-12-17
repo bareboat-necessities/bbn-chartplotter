@@ -85,7 +85,7 @@ bool oseaRegion(Bounds view) {
 constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", oseaProduct,
     "OpenSeaMap community tiles (evaluation only)", spelling(osea::Producer::OpenStreetMap),
     "https://www.openstreetmap.org/copyright", oseaCatalogUrl, ProductProfile::osea, DeliveryProtection::none,
-    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v4.json", ".pack", oseaRegion};
+    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v5.json", ".pack", oseaRegion};
 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(
@@ -277,7 +277,7 @@ static void appendCandidates(std::vector<ChartInventoryCell>& cells, const auto&
 }
 
 // The six logical views have independent IDs even when they share pack bytes.
-// Probe the validated v4 grid directly so panning never scans the other bands.
+// Probe the validated v5 grid directly so panning never scans the other bands.
 static void appendOseaPianoCells(std::vector<ChartInventoryCell>& cells, const ProviderCatalogue& catalogue,
                                  const fs::path& cache, const ChartViewport& viewport,
                                  ChartProviderSelection providers) {
@@ -675,7 +675,7 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
     if ((unmatchedOseaPacks || obsoleteOsea) &&
         std::ranges::find(providers, ChartProvider::openseamap) != providers.end() &&
         std::ranges::none_of(result.archives, [](const auto& entry) { return isCommunityChart(entry.first); })) {
-        result.errors.emplace_back("No usable OpenSeaMap v4 charts in this cache. Download the required areas "
+        result.errors.emplace_back("No usable OpenSeaMap v5 charts in this cache. Download the required areas "
                                    "online with --chart-provider openseamap --download-radius before preparing offline.");
     }
     result.providerCatalogue = std::move(catalogue);

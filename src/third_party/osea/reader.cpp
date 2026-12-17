@@ -17,7 +17,7 @@ std::string packUrl(Bounds b, const std::string &pack) {
            std::to_string(std::abs(n));
   };
   return "https://github.com/bareboat-necessities/osm-chart-tiles/releases/"
-         "download/tiles-europe-v4-" +
+         "download/tiles-europe-v5-" +
          origin(b[1], 's', 'n') + "-" + origin(b[0], 'w', 'e') + "/" + pack;
 }
 Tile tileIdentity(const std::string &id) {
@@ -53,7 +53,7 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
     require(depth <= 40, "catalog too deep");
     return true;
   });
-  require(j.at("format") == 4 && j.at("schema") == 4 &&
+  require(j.at("format") == 5 && j.at("schema") == 5 &&
               j.at("bands") == bandTable() && j.at("tiles").is_array() &&
               j.at("assets").is_object(),
           "unsupported scale catalog");
@@ -118,16 +118,91 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
     require(j.at("assets").at(key).at("bytes") == end, "unused pack bytes");
   j.erase("tiles");
   c.metadata = std::move(j);
+  c.rebuildIndex();
   return c;
+}
+void Catalog::rebuildIndex() {
+  // Build one balanced bounding-volume hierarchy per requested band for
+  // nominal and display extents. Unlike a bin-per-cell display index this
+  // uses O(n) memory even if a sector light spans hundreds of grid cells.
+  indexedSize_ = 0;
+  spatial_ = {};
+  for (unsigned display = 0; display < 2; ++display) {
+    auto extent = [&](size_t i) -> const Bounds & {
+      return display ? tiles[i].display : tiles[i].bounds;
+    };
+    for (size_t i = 0; i < tiles.size(); ++i) {
+      const auto &tile = tiles[i];
+      require(tile.band >= 1 && tile.band <= 6 && valid(extent(i)),
+              "invalid indexed tile");
+      spatial_[display][tile.band - 1].order.push_back(i);
+      if (tile.band == 5 && tile.viewMask == detailViews)
+        spatial_[display][5].order.push_back(i);
+    }
+    for (auto &index : spatial_[display]) {
+      auto &order = index.order;
+      auto &nodes = index.nodes;
+      auto build = [&](auto &self, size_t begin, size_t end) -> void {
+        auto box = extent(order[begin]);
+        for (size_t i = begin + 1; i < end; ++i) {
+          const auto &b = extent(order[i]);
+          for (int axis = 0; axis < 2; ++axis) {
+            box[axis] = std::min(box[axis], b[axis]);
+            box[axis + 2] = std::max(box[axis + 2], b[axis + 2]);
+          }
+        }
+        size_t node = nodes.size();
+        nodes.push_back({box, begin, end, 0});
+        if (end - begin <= 8) return;
+        int axis = (box[3] - box[1] > box[2] - box[0]) ? 1 : 0;
+        size_t middle = begin + (end - begin) / 2;
+        std::nth_element(order.begin() + begin, order.begin() + middle,
+                         order.begin() + end, [&](size_t a, size_t b) {
+          const auto &x = extent(a), &y = extent(b);
+          return x[axis] + x[axis + 2] < y[axis] + y[axis + 2];
+        });
+        self(self, begin, middle);
+        nodes[node].right = nodes.size();
+        self(self, middle, end);
+      };
+      if (!order.empty()) build(build, 0, order.size());
+    }
+  }
+  indexedSize_ = tiles.size();
 }
 std::vector<Tile> Catalog::query(Bounds b, unsigned scale, bool display) const {
   require(valid(b), "invalid query");
   std::vector<Tile> hits;
   auto band = bandForScale(scale);
-  for (const auto &t : tiles)
-    if (selects(t.band, t.viewMask, band) &&
-        intersects(b, display ? t.display : t.bounds))
-      hits.push_back(t);
+  if (indexedSize_ != tiles.size()) {
+    // Preserve caller-constructed catalogs without an explicit rebuild.
+    for (const auto &t : tiles)
+      if (selects(t.band, t.viewMask, band) &&
+          intersects(b, display ? t.display : t.bounds))
+        hits.push_back(t);
+    return hits;
+  }
+  const auto &index = spatial_[display][band - 1];
+  std::vector<size_t> selected;
+  auto visit = [&](auto &self, size_t n) -> void {
+    const auto &node = index.nodes[n];
+    if (!intersects(b, node.bounds)) return;
+    if (node.right) {
+      self(self, n + 1);
+      self(self, node.right);
+    } else {
+      for (size_t j = node.begin; j < node.end; ++j) {
+        size_t i = index.order[j];
+        if (intersects(b, display ? tiles[i].display : tiles[i].bounds))
+          selected.push_back(i);
+      }
+    }
+  };
+  if (!index.nodes.empty()) visit(visit, 0);
+  // Preserve the original catalog ordering (including boundary-touching tiles).
+  std::sort(selected.begin(), selected.end());
+  hits.reserve(selected.size());
+  for (auto i : selected) hits.push_back(tiles[i]);
   return hits;
 }
 namespace {
@@ -140,12 +215,12 @@ Stats readFrames(const Tile &t, const Query &q, const Visitor &visit, Limits lim
     require(sha(in.get(0, in.size)) == t.sha256, "tile digest mismatch");
   auto header = in.get(0, 28);
   auto views = le(header.data() + 6, 2), selected = bandBit(t.band);
-  require(le(header.data()) == 0x4145534f && le(header.data() + 4, 2) == 4 &&
+  require(le(header.data()) == 0x4145534f && le(header.data() + 4, 2) == 5 &&
               (views == selected || views == detailViews ||
                views == (detailViews | bandBit(6))) &&
               (views & selected) && (!t.viewMask || t.viewMask == views) &&
               (!q.scale || selects(t.band, views, bandForScale(q.scale))),
-          "invalid OSEA 4 view");
+          "invalid OSEA 5 view");
   auto box = bbox(header.data() + 8);
   require(box == t.bounds, "catalog tile mismatch");
   auto count = le(header.data() + 24);
@@ -201,9 +276,6 @@ Stats readFrames(const Tile &t, const Query &q, const Visitor &visit, Limits lim
       auto extra = inflate(in, ctx.get(), uint64_t(offset) + core,
                            length - core, raw - decoded, cancel);
       decodeInspection(extra, features, cancel, remaining);
-      if (scale != local)
-        for (auto &f : features)
-          f.visibilityReason += " passage visibility";
     }
     ++stats.blocks;
     stats.compressed += q.inspection ? length : core;

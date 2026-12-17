@@ -129,7 +129,7 @@ WSV reference imagery is available under [Data Licence Germany Zero 2.0](https:/
 
 **OSEA is for evaluation only. Do not use it for navigation.** Blue dashes mark incompletely surveyed water. Treat all community water as unknown depth, even where the pattern is absent.
 
-Official vector charts take priority. OpenSeaMap fills gaps where [European tiles are available](https://github.com/bareboat-necessities/osm-chart-tiles/releases/tag/tiles-europe-catalog-v4). Select an image for the full-size chart.
+Official vector charts take priority. OpenSeaMap fills gaps where [European tiles are available](https://github.com/bareboat-necessities/osm-chart-tiles/releases/tag/tiles-europe-catalog-v5). Select an image for the full-size chart.
 
 | Helsinki, Finland | Amsterdam, Netherlands |
 | --- | --- |

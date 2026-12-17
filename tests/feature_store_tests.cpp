@@ -509,8 +509,7 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
     parent.sourceType = "osea:LandArea";
     parent.type = "LandArea";
     parent.sourceAttributes.emplace_back("national:Ω", std::string("quartzite"));
-    parent.sourceAttributes.emplace_back("osea:visibility",
-        std::string("waterfront footprint base 8 neighbours 0 rank 0 extent 001.20m range 0.000000NM"));
+    parent.sourceAttributes.emplace_back("osea:provenance", std::string("[3,0,1704067200,[]]"));
     parent.scaleMaximum = -0.0;
     parent.bounds->minX = -0.0;
     auto coast = parent;
@@ -1010,7 +1009,7 @@ void testManagedPublication(const std::filesystem::path& root) {
             reader.search({}).front().datasetVersion() == third &&
             !reader.metadata(tile.source, tile.member), "obsolete OSEA entered search or offline selection");
     tile.fingerprint.assign(64, 'e');
-    revision.standard = "osea-v4";
+    revision.standard = "osea-v5";
     revision.generationManifest = "dataset-generations/current.manifest";
     stage(tile);
     require(inventory.activateGeneration(revision, 0) && community().size() == 1 &&
@@ -1424,7 +1423,7 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
         sqlite3* raw{};
         require(sqlite3_open(sources.featureDatabase.c_str(), &raw) == SQLITE_OK, "open reissued index");
         const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
-        require(sqlite3_exec(raw, "PRAGMA user_version=1", nullptr, nullptr, nullptr) == SQLITE_OK,
+        require(sqlite3_exec(raw, "PRAGMA user_version=7", nullptr, nullptr, nullptr) == SQLITE_OK,
                 "could not mark the prior chart index obsolete");
     }
     const auto other = root / "another-inventory.sqlite";
@@ -1439,7 +1438,7 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
                                    "FROM pragma_user_version, generation_inventory_path", -1, &stmt, nullptr) == SQLITE_OK,
                 "read protected inventory path");
         const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row(stmt, sqlite3_finalize);
-        require(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == 1 &&
+        require(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == 7 &&
                 fs::canonical(authority) == reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)) &&
                 sqlite3_column_int(stmt, 2) == 2, "rejected rebuild modified the original index");
     };

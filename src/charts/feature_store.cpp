@@ -44,7 +44,9 @@ namespace chart {
 namespace {
 
 constexpr int applicationId = 0x42424E46; // BBNF
-constexpr int schemaVersion = 7;
+// OSEA 5 retires visibility symbols and a payload tag. Rebuild the derived
+// index before any pruning operation can replay those retired payloads.
+constexpr int schemaVersion = 8;
 static_assert(static_cast<int>(RecordKind::feature) == 0 && static_cast<int>(RecordKind::information) == 1 &&
               static_cast<int>(RecordKind::spatial) == 2);
 constexpr double radians = std::numbers::pi / 180;
