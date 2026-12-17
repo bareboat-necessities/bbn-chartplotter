@@ -14,6 +14,7 @@
 
 namespace chart {
 
+inline constexpr double default_metres_per_mm = 14.0;
 inline constexpr float portrayal_pixels_per_mm = 96.0F / 25.4F;
 inline constexpr int portrayal_raster_pixels_per_mm = 8;
 

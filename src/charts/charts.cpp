@@ -654,7 +654,7 @@ std::string portrayalKey(const NativePortrayalOptions& portrayal, std::string_vi
     key << layoutDigest;
     // Only catalogue meshes used baked-in widths. Basic safety variants
     // must keep their original cache keys.
-    if (!layoutDigest.empty()) key << ":bounded-pens";
+    if (!layoutDigest.empty()) key << ":bounded-pens-v2";
     const auto append = [&](const auto& value) {
         key << ':';
         if (value) {

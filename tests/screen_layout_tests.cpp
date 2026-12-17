@@ -70,9 +70,23 @@ int main() {
         std::cerr << "Screen-sized glyphs should stay upright after applying the view basis\n";
         return 1;
     }
+    const auto line = chartOffsets(ChartLayer::contours, true);
+    auto close = view;
+    close.metersPerPixel = 0.01;
+    const auto motif = annotationPixel(glyph, {3990, 4980}, close, basis, line);
+    if (std::abs(motif.x - 6) > 1e-6 || std::abs(motif.y + 4) > 1e-6) {
+        std::cerr << "Overzoomed line motifs must rotate and foreshorten with the chart\n";
+        return 1;
+    }
+    const Vertex ray{10, 20, 2, 0, 0, -1, 0, -5};
+    const auto pen = annotationPixel(ray, {3990, 4980}, close, basis, chartOffsets(ChartLayer::symbols, true));
+    if (std::abs(pen.x) > 1e-6 || std::abs(pen.y + 2) > 1e-6) {
+        std::cerr << "A light sector pen must follow the chart even when the light symbol stays upright\n";
+        return 1;
+    }
     const Point origin{3986, 4988};
     const auto anchor = annotationPixel(Vertex{10, 20}, origin, view, basis);
-    const auto scaled = annotationPixel(glyph, origin, view, basis, false, 0.5F);
+    const auto scaled = annotationPixel(glyph, origin, view, basis, ChartOffsets::standard, 0.5F);
     if (std::abs(scaled.x - anchor.x - 2) > 1e-6 || std::abs(scaled.y - anchor.y - 1.5) > 1e-6) {
         std::cerr << "Shrinking a glyph should scale its offsets without moving its anchor\n";
         return 1;

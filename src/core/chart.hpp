@@ -355,7 +355,7 @@ struct ReliefStyle {
     float depthExaggeration{12.0F};
     ReliefPresentation mode{ReliefPresentation::automatic};
     float shadeStrength{1.0F};
-    float lightAzimuth{246.0F};
+    float lightAzimuth{315.0F};
     float lightElevation{20.0F};
     float opacity{1.0F};
     float lodErrorPixels{6.0F};

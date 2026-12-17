@@ -9,6 +9,7 @@
 #include "enc/coverage_spool.hpp"
 #include "enc/enc_signals.hpp"
 #include "enc/enc_text.hpp"
+#include "enc/light_stroke.hpp"
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/enc.hpp"
 #include "portrayal/portrayal.hpp"
@@ -203,6 +204,15 @@ public:
         const auto fourth = corner(c, d, -maxRadius / radius);
         geometry({first, second, third}, ChartLayer::contours, a.max_scale, false, a.source_record);
         geometry({second, third, fourth}, ChartLayer::contours, a.max_scale, false, a.source_record);
+    }
+
+    void light(std::span<const ChartVertex, 6> quad, const VisibilityMetadata& visibility,
+               const VisibilityController& controller) {
+        const auto vertices = lightStroke(quad, stretch_);
+        for (const auto first : {0, 3}) {
+            geometry({vertices[first], vertices[first + 1], vertices[first + 2]},
+                     quad[0].layer, quad[0].max_scale, false, quad[0].source_record, visibility, controller);
+        }
     }
 
     void line(const ChartVertex& a, const ChartVertex& b) {
@@ -493,7 +503,6 @@ struct CatalogueCompiler::Impl {
             };
             const std::array triangle{vertex(0), vertex(1), vertex(2)};
             // Keep the ordinary land and water background where relief has gaps.
-            // Point portrayal appends light sectors and other marks.
             const auto layer = vertices[i].layer;
             const bool reliefArea = layer == ChartLayer::areas && std::ranges::all_of(triangle, [&](const auto& point) {
                 return reliefFills.contains(point.rgba);
@@ -647,7 +656,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                     while (first < end) {
                         auto last = first + 1;
                         while (last < end && last - first < 256 && triangleSources[first] == triangleSources[last]) ++last;
-                        marks.appendTriangles(triangleSources[first],
+                        marks.appendLightQuads(triangleSources[first],
                             std::span(batch.triangles).subspan(first * 3, (last - first) * 3), visibility, controller);
                         first = last;
                     }
@@ -684,8 +693,9 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                                });
             }, stop);
             if (settings.chart_one) marks.placeChartOneLabels(compilationScale, stop);
-            marks.replayTriangles([&](auto triangle, const auto& visibility, const auto& controller) {
-                impl_->geometry(*tiles, triangle, visibility, controller);
+            marks.replayLightQuads([&](auto quad, const auto& visibility, const auto& controller) {
+                if (settings.chart_one) impl_->geometry(*tiles, quad, visibility, controller);
+                else tiles->light(quad, visibility, controller);
             }, stop);
         },
         .lines = [&](auto vertices) {

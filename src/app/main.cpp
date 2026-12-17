@@ -213,8 +213,8 @@ Terrain settings
   --relief-land-exaggeration X    Set the adaptive land stretch strength (default 2).
   --relief-depth-exaggeration X   Set the adaptive seabed stretch strength (default 12).
   --relief-shading X             Set shading strength from 0 to 2 (default 1).
-  --relief-light-azimuth DEG     Set light bearing clockwise from north.
-  --relief-light-elevation DEG   Set light elevation above the horizon (0–90).
+  --relief-light-azimuth DEG     Set bearing clockwise from north (default 315, NW).
+  --relief-light-elevation DEG   Set elevation above the horizon (0–90, default 20).
   --relief-opacity X             Set terrain opacity from 0 to 1 (default 1).
   --relief-lod-error PX          Set the target terrain grid spacing (1–24 pixels).
   --relief-land on|off           Toggle land relief.
