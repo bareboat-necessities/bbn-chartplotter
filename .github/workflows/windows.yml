@@ -142,6 +142,12 @@ jobs:
           if ($warm -match 'Preprocessing |Preparing safety portrayal for ') {
             throw "Offline NOAA reuse unexpectedly rebuilt a prepared chart"
           }
+          # With a populated cache, the online acquisition worker can be
+          # idle from startup. Verify that it joins without preventing exit.
+          $onlineWarm = Invoke-Bbn 'chartplotter' $chartArgs
+          if ($onlineWarm -match 'Preprocessing |Preparing safety portrayal for ') {
+            throw "Online NOAA reuse unexpectedly rebuilt a prepared chart"
+          }
           foreach ($mesh in $meshes) {
             $after = Get-Item -LiteralPath $mesh.FullName
             if ($after.Length -ne $mesh.Length -or $after.LastWriteTimeUtc -ne $mesh.LastWriteTimeUtc) {
