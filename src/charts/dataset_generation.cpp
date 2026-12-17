@@ -2,11 +2,11 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "charts/dataset_generation.hpp"
 #include "cache/source_fingerprint.hpp"
 
 #include <fcntl.h>
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -26,14 +26,14 @@ namespace fs = std::filesystem;
 namespace {
 
 int openGenerationPath(const fs::path& path, int flags) {
-    const int descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | flags, 0600);
+    const int descriptor = chart::platform::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | flags, 0600);
     if (descriptor < 0 || (flags & O_DIRECTORY)) return descriptor;
 
-    struct stat info {};
-    const int inspected = ::fstat(descriptor, &info);
+    chart::platform::FileInfo info {};
+    const int inspected = chart::platform::fstat(descriptor, &info);
     if (inspected == 0 && S_ISREG(info.st_mode)) return descriptor;
     const int error = inspected == 0 ? EINVAL : errno;
-    ::close(descriptor);
+    chart::platform::close(descriptor);
     errno = error;
     return -1;
 }
@@ -61,7 +61,7 @@ DatasetGeneration::DatasetGeneration(const fs::path& cacheDirectory, DatasetVers
     lease_ = openDatasetGenerationLease(bundle_, true);
     if (lease_ < 0) throw std::system_error(errno, std::generic_category(), "Open chart generation lease");
     try {
-        while (::flock(lease_, LOCK_SH | LOCK_NB) != 0) {
+        while (chart::platform::flock(lease_, LOCK_SH | LOCK_NB) != 0) {
             const auto error = errno;
             if (stop.stop_requested()) throw std::runtime_error("Chart generation lease canceled");
             if (error != EWOULDBLOCK && error != EINTR) {
@@ -70,12 +70,12 @@ DatasetGeneration::DatasetGeneration(const fs::path& cacheDirectory, DatasetVers
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     } catch (...) {
-        ::close(lease_);
+        chart::platform::close(lease_);
         throw;
     }
 }
 
-DatasetGeneration::~DatasetGeneration() { ::close(lease_); }
+DatasetGeneration::~DatasetGeneration() { chart::platform::close(lease_); }
 
 namespace {
 
@@ -83,12 +83,12 @@ void syncPath(const fs::path& path, int flags) {
     const auto fd = openGenerationPath(path, flags);
     if (fd < 0) throw std::system_error(errno, std::generic_category(), "Open " + path.string());
     int error{};
-    while (::fsync(fd) != 0) {
+    while (chart::platform::fsync(fd) != 0) {
         if (errno == EINTR) continue;
         error = errno;
         break;
     }
-    ::close(fd);
+    chart::platform::close(fd);
     if (error) throw std::system_error(error, std::generic_category(), "Sync " + path.string());
 }
 

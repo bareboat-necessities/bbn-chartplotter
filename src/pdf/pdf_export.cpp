@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "pdf/pdf_export.hpp"
 #include "pdf/chart_reference_services.hpp"
 #include "pdf/pdf_caution_notes.hpp"
@@ -41,7 +42,7 @@ class PdfFile {
 public:
     explicit PdfFile(const std::filesystem::path& destination) {
         auto pattern = destination.string() + ".XXXXXX";
-        const auto descriptor = mkstemp(pattern.data());
+        const auto descriptor = chart::platform::mkstemp(pattern.data());
         if (descriptor < 0) {
             throw std::system_error(errno, std::generic_category(), "Create PDF " + destination.string());
         }

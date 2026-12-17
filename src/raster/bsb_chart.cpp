@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "raster/bsb_chart.hpp"
 #include "raster/bsb_filter.hpp"
 #include "core/coordinates.hpp"
@@ -465,7 +466,7 @@ std::unique_ptr<BsbChart> BsbChart::openPanel(const std::filesystem::path& path,
         if (buffering != VsiBuffer::defaultConfig) {
             enableBuffer.emplace("VSI_CACHE", impl->buffered ? "TRUE" : "FALSE");
         }
-        impl->dataset.reset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_RASTER,
+        impl->dataset.reset(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(path).c_str(), GDAL_OF_RASTER,
                                                               drivers.data(), nullptr, nullptr)));
     }
     if (stop.stop_requested()) return {};

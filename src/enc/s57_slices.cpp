@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "enc/s57_slices.hpp"
 #include "scheduler/resource_manager.hpp"
 
@@ -63,7 +64,7 @@ std::string_view bytes(std::span<const char> data) {
 class ExchangeRecords {
 public:
     ExchangeRecords(const fs::path& path, std::size_t workingBytes)
-        : file_(VSIFOpenL(path.c_str(), "rb"), VSIFCloseL), workingBytes_(workingBytes) {
+        : file_(VSIFOpenL(chart::platform::narrow(path).c_str(), "rb"), VSIFCloseL), workingBytes_(workingBytes) {
         if (!file_) throw std::runtime_error("Cannot open S-57 source " + path.string());
     }
 
@@ -165,7 +166,7 @@ public:
     explicit SliceFiles(const fs::path& workspace) {
         fs::create_directories(workspace);
         auto pattern = (workspace / ".enc-preparation-XXXXXX").string();
-        if (!mkdtemp(pattern.data())) throw std::runtime_error("Cannot create S-57 preparation directory");
+        if (!chart::platform::mkdtemp(pattern.data())) throw std::runtime_error("Cannot create S-57 preparation directory");
         directory_ = std::move(pattern);
     }
     ~SliceFiles() {
@@ -212,7 +213,7 @@ std::bitset<1 << 16> knownClasses() {
         const auto* directory = CPLGetConfigOption("S57_CSV", nullptr);
         const auto* shared = CPLFindFile("gdal", std::string(name).c_str());
         const auto path = directory ? fs::path(directory) / name : fs::path(shared ? shared : "");
-        return Input(path.empty() ? nullptr : VSIFOpenL(path.c_str(), "rb"), VSIFCloseL);
+        return Input(path.empty() ? nullptr : VSIFOpenL(chart::platform::narrow(path).c_str(), "rb"), VSIFCloseL);
     };
     auto input = open(file);
     if (!input && (profile == "Additional_Military_Layers" || profile == "Inland_Waterways")) {
@@ -241,7 +242,7 @@ class SliceIndex {
 public:
     SliceIndex(const fs::path& databasePath, std::size_t workingBytes, std::stop_token stop)
         : workingBytes_(workingBytes), stop_(stop) {
-        database_ = sqlite::open(databasePath.c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "S-57 index");
+        database_ = sqlite::open(chart::platform::narrow(databasePath).c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "S-57 index");
         auto* raw = database_.get();
         sql(raw, R"sql(
             PRAGMA journal_mode=OFF;
@@ -280,7 +281,7 @@ public:
             auto path = base;
             path.replace_extension(updateExtension(update));
             VSIStatBufL info;
-            if (update != 0 && (VSIStatL(path.c_str(), &info) != 0 || !VSI_ISREG(info.st_mode))) break;
+            if (update != 0 && (VSIStatL(chart::platform::narrow(path).c_str(), &info) != 0 || !VSI_ISREG(info.st_mode))) break;
             ++fileCount_;
             ExchangeRecords input(path, workingBytes_);
             std::size_t position = 0;

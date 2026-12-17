@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "downloader/http_fetch.hpp"
 
 #include <curl/curl.h>
@@ -123,7 +124,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     }
     const auto closeFile = [](std::FILE* handle) { std::fclose(handle); };
     std::unique_ptr<std::FILE, decltype(closeFile)> file(
-        std::fopen(destination.c_str(), options.resumeFrom > 0 ? "ab" : "wb"), closeFile);
+        chart::platform::openStream(destination, options.resumeFrom > 0 ? "ab" : "wb"), closeFile);
     if (!file) {
         throw std::system_error(errno, std::generic_category(), "Open download file");
     }
@@ -134,6 +135,10 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
         if (sink.directory.empty()) sink.directory = ".";
     }
     curl_easy_setopt(transfer.get(), CURLOPT_URL, url.c_str());
+#ifdef _WIN32
+    if (const auto* certificate = std::getenv("CURL_CA_BUNDLE"); certificate && *certificate)
+        curl_easy_setopt(transfer.get(), CURLOPT_CAINFO, certificate);
+#endif
     curl_easy_setopt(transfer.get(), CURLOPT_ERRORBUFFER, error.data());
     static const std::string userAgent = std::string("curl/") + curl_version_info(CURLVERSION_NOW)->version;
     curl_easy_setopt(transfer.get(), CURLOPT_USERAGENT, userAgent.c_str());

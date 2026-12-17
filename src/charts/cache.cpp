@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "serde/binary.hpp"
 #include "charts/cache.hpp"
 #include "core/navigation.hpp"
@@ -783,10 +784,10 @@ private:
     bool refill() {
         const auto count = std::min(end_ - next_, buffer_.size());
         if (!count) return false;
-        ssize_t bytes;
+        std::ptrdiff_t bytes;
         do {
             checkCacheCancellation(stop_);
-            bytes = ::pread(descriptor_, buffer_.data(), count, static_cast<off_t>(next_));
+            bytes = chart::platform::pread(descriptor_, buffer_.data(), count, static_cast<chart::platform::Offset>(next_));
         } while (bytes < 0 && errno == EINTR);
         if (bytes <= 0) return false;
         const auto size = static_cast<std::size_t>(bytes);
@@ -807,15 +808,15 @@ Chart readPaged(std::FILE& input, const ResourceManager* resources, std::stop_to
                 ChartCacheRead options) {
     const auto fail = [] { throw std::runtime_error("Invalid ENC mesh page directory or file length"); };
     const auto descriptor = ::fileno(&input);
-    struct stat info{};
-    if (::fstat(descriptor, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) fail();
+    chart::platform::FileInfo info{};
+    if (chart::platform::fstat(descriptor, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) fail();
     const auto fileEnd = static_cast<std::uint64_t>(info.st_size);
     ChartHeader header{};
     if (!readBytes(input, &header, sizeof(header)) || !validHeader(header)) fail();
     const auto directoryBytes = directorySize(header);
     if (meshFramesOffset + directoryBytes > fileEnd || fileEnd > std::numeric_limits<std::size_t>::max()) fail();
     const auto directoryOffset = static_cast<std::size_t>(fileEnd) - directoryBytes;
-    if (::fseeko(&input, static_cast<off_t>(directoryOffset), SEEK_SET) != 0) fail();
+    if (chart::platform::fseeko(&input, static_cast<chart::platform::Offset>(directoryOffset), SEEK_SET) != 0) fail();
     ChartReader reader(header, options, resources);
     if (!readBytes(input, reader.chart.name.data(), reader.chart.name.size())) fail();
 
@@ -926,7 +927,7 @@ Chart readPaged(std::FILE& input, const ResourceManager* resources, std::stop_to
     auto next = static_cast<std::size_t>(fileEnd);
     for (const auto& location : selected) {
         checkCacheCancellation(stop);
-        if (location.offset != next && ::fseeko(&input, static_cast<off_t>(location.offset), SEEK_SET) != 0) fail();
+        if (location.offset != next && chart::platform::fseeko(&input, static_cast<chart::platform::Offset>(location.offset), SEEK_SET) != 0) fail();
         Xxh64 frameChecksum;
         frameChecksum.add(&location.entry, sizeof(location.entry));
         Cursor cursor(input, location.entry.frame, frameChecksum, decoder.get(), stop);

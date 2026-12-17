@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "portrayal/safety_edges.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "portrayal/enc.hpp"
@@ -241,7 +242,7 @@ public:
 
     explicit TopologyDatabase(const std::filesystem::path& path) {
         sqlite3* database{};
-        const auto status = sqlite3_open_v2(path.c_str(), &database, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE,
+        const auto status = sqlite3_open_v2(chart::platform::narrow(path).c_str(), &database, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE,
                                             nullptr);
         data_.reset(database);
         check(status);

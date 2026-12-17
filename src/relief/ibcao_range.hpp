@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "platform/files.hpp"
 #include "downloader/http_fetch.hpp"
 
 #include <gdal_priv.h>
@@ -128,7 +129,7 @@ inline bool readExactRows(GDALRasterBand& band, const std::string& vsiPath, std:
     if ((!depth && !type) || !source || source->GetMetadataItem("COMPRESSION", "IMAGE_STRUCTURE") ||
         blockWidth != band.GetXSize() || blockHeight != 1) return false;
 
-    const std::unique_ptr<VSILFILE, decltype(&VSIFCloseL)> header(VSIFOpenL(vsiPath.c_str(), "rb"), VSIFCloseL);
+    const std::unique_ptr<VSILFILE, decltype(&VSIFCloseL)> header(VSIFOpenL(chart::platform::narrow(vsiPath).c_str(), "rb"), VSIFCloseL);
     std::array<char, 2> order{};
     if (!header || VSIFReadL(order.data(), 1, order.size(), header.get()) != order.size() ||
         order != std::array{'I', 'I'}) return false;

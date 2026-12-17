@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "downloader/chart_provider.hpp"
 #include "charts/chart_plan.hpp"
@@ -82,7 +83,7 @@ public:
     explicit TemporaryCatalog(const fs::path& parent) {
         fs::create_directories(parent);
         auto pattern = (parent / ".catalog-XXXXXX").string();
-        if (::mkdtemp(pattern.data()) == nullptr) {
+        if (chart::platform::mkdtemp(pattern.data()) == nullptr) {
             throw std::system_error(errno, std::generic_category(), "Create NOAA catalog staging directory");
         }
         directory = std::move(pattern);
@@ -246,7 +247,7 @@ class CatalogReader {
 public:
     std::vector<Record> read(const fs::path& input, std::stop_token stop) {
         const std::unique_ptr<xmlTextReader, decltype(&xmlFreeTextReader)> reader(
-            xmlReaderForFile(input.c_str(), nullptr,
+            xmlReaderForFile(chart::platform::narrow(input).c_str(), nullptr,
                              XML_PARSE_NONET | XML_PARSE_COMPACT | XML_PARSE_NOERROR | XML_PARSE_NOWARNING),
             xmlFreeTextReader);
         if (!reader) {

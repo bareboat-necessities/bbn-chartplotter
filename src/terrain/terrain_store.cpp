@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "terrain/terrain_store.hpp"
 
 #include "terrain/terrain_trace.hpp"
@@ -114,7 +115,7 @@ Database openDatabase(const char* filename, int flags) {
 
 Database openStore(const std::filesystem::path& path) {
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
-    return openDatabase(path.c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+    return openDatabase(chart::platform::narrow(path).c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
 }
 
 void validateSchema(sqlite3* db) {
@@ -173,7 +174,7 @@ std::string immutableSqliteUri(const std::filesystem::path& path) {
     constexpr char hexadecimal[] = "0123456789ABCDEF";
     std::string uri = "file:";
     const auto absolute = std::filesystem::absolute(path);
-    for (const unsigned char ch : absolute.native()) {
+    for (const unsigned char ch : absolute.generic_string()) {
         if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
             ch == '/' || ch == '-' || ch == '_' || ch == '.' || ch == '~') {
             uri.push_back(static_cast<char>(ch));
@@ -947,7 +948,7 @@ bool TerrainStore::writeCertificates(std::span<const TerrainCertificateEntry> en
 std::vector<HeightTile> readPackagedTerrain(const std::filesystem::path& path, std::string_view generation) {
     NameScope names;
     const terrain_trace::Scope decode("packaged_terrain_decode");
-    const auto db = openDatabase(immutableSqliteUri(path).c_str(), SQLITE_OPEN_READONLY | SQLITE_OPEN_URI);
+    const auto db = openDatabase(chart::platform::narrow(immutableSqliteUri(path)).c_str(), SQLITE_OPEN_READONLY | SQLITE_OPEN_URI);
     validateSchema(db.get());
     const auto sql = std::string("SELECT ") + tileFields + ", zoom, x, y, generation "
         "FROM terrain_tiles WHERE generation = ?1 ORDER BY zoom, y, x LIMIT 6";
@@ -985,7 +986,7 @@ TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDir
     // even with SQLITE_OPEN_READONLY. Immutable mode reads the existing main
     // file directly. Active WAL databases need the normal reader's snapshot.
     const auto filename = liveWal ? path.string() : immutableSqliteUri(path);
-    const auto db = openDatabase(filename.c_str(), SQLITE_OPEN_READONLY | (liveWal ? 0 : SQLITE_OPEN_URI));
+    const auto db = openDatabase(chart::platform::narrow(filename).c_str(), SQLITE_OPEN_READONLY | (liveWal ? 0 : SQLITE_OPEN_URI));
     execute(db.get(), "PRAGMA query_only = ON; BEGIN");
     validateSchema(db.get());
     TerrainStoreStatus status{.bytes = *databaseBytes + walBytes};
@@ -1015,7 +1016,7 @@ TerrainPruneResult pruneNormalizedTerrain(const std::filesystem::path& cacheDire
     const auto before = *bytes + storedBytes(wal).value_or(0);
     if (before <= maximumBytes) return {};
 
-    const auto connection = openDatabase(path.c_str(), SQLITE_OPEN_READWRITE);
+    const auto connection = openDatabase(chart::platform::narrow(path).c_str(), SQLITE_OPEN_READWRITE);
     auto* const db = connection.get();
     validateSchema(db);
     execute(db, "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 128");

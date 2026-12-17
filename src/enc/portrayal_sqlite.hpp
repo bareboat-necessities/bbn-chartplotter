@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "platform/files.hpp"
 #include "cache/cache_file.hpp"
 
 #include "sqlite/sqlite.hpp"
@@ -51,7 +52,7 @@ private:
 class Database {
 public:
     Database(const std::filesystem::path& name, std::stop_token stop, const char* schema)
-        : file_(name), database_(sqlite::open(file_.path().c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_PRIVATECACHE,
+        : file_(name), database_(sqlite::open(chart::platform::narrow(file_.path()).c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_PRIVATECACHE,
                                               "Open ENC portrayal spool")), progress_(database_.get(), 1000, stop) {
         execute(database_.get(), "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-512;"
                                  "PRAGMA cache_spill=ON; PRAGMA temp_store=FILE; PRAGMA mmap_size=0;");

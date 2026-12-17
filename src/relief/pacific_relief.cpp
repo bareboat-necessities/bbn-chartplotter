@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "relief/pacific_relief.hpp"
 
 #include "util/gdal_registration.hpp"
@@ -142,7 +143,7 @@ bool readBand(PacificTile tile, Crop crop, std::string_view name, GDALDataType t
     if (stop.stop_requested()) return false;
     const auto url = tileUrl(tile, name);
     const char* drivers[]{"GTiff", nullptr};
-    const Dataset source(static_cast<GDALDataset*>(GDALOpenEx(url.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
+    const Dataset source(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(url).c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
                                                              drivers, nullptr, nullptr)), &GDALClose);
     if (stop.stop_requested()) return false;
     if (!source) {
@@ -225,7 +226,7 @@ void writeCrop(const std::filesystem::path& path, Crop crop, const OGRSpatialRef
     options.SetNameValue("COMPRESS", "DEFLATE");
     options.SetNameValue("PREDICTOR", "3");
     auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
-    Dataset target(driver ? driver->Create(path.c_str(), crop.width(), crop.height(), 1, GDT_Float32,
+    Dataset target(driver ? driver->Create(chart::platform::narrow(path).c_str(), crop.width(), crop.height(), 1, GDT_Float32,
                                            options.List()) : nullptr, &GDALClose);
     std::array transform{static_cast<double>(crop.west), static_cast<double>(nativeSpacing), 0.,
                          static_cast<double>(crop.north), 0., -static_cast<double>(nativeSpacing)};

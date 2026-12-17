@@ -23,7 +23,7 @@
 #include <cmath>
 #include <deque>
 #include <exception>
-#include <unistd.h>
+#include "platform/files.hpp"
 #include <iostream>
 #include <iterator>
 #include <ranges>
@@ -96,10 +96,8 @@ void stabilizeViewportBand(ChartViewport& viewport, const ChartViewport& previou
 
 std::size_t decodedChartBudget(unsigned cacheMiB) {
     if (cacheMiB != 0) return cacheMiB * mebibyte;
-    const long pages = ::sysconf(_SC_PHYS_PAGES);
-    const long pageSize = ::sysconf(_SC_PAGESIZE);
-    if (pages <= 0 || pageSize <= 0) return 256 * mebibyte;
-    const auto physical = static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(pageSize);
+    const auto physical = chart::platform::physicalMemory();
+    if (!physical) return 256 * mebibyte;
     return static_cast<std::size_t>(std::clamp<std::uint64_t>(physical / 8, 64 * mebibyte, 1024 * mebibyte));
 }
 

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "charts/supporting_text.hpp"
 #include "downloader/enc_archive.hpp"
 
@@ -290,7 +291,7 @@ SupportingTextResult readSupportingText(const DatasetGeneration& generation, con
             if (cell.empty()) throw std::runtime_error("Generation base cell unavailable");
         }
         const auto consider = [&](const fs::path& path, const fs::path& relative) {
-            const auto safe = chartArchiveMemberPath(relative.native());
+            const auto safe = chartArchiveMemberPath(relative.generic_string());
             if (!safe) return;
             for (std::size_t i{}; i < result.documents.size(); ++i) {
                 const auto& document = result.documents[i];

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "relief/auxiliary_relief.hpp"
 
 #include "downloader/http_fetch.hpp"
@@ -177,7 +178,7 @@ Dataset warpInputs(std::vector<GDALDatasetH>& sources, TerrainProduct product, B
     }, &stop);
 
     int badOptions{};
-    Dataset result(static_cast<GDALDataset*>(GDALWarp(path.c_str(), nullptr, static_cast<int>(sources.size()),
+    Dataset result(static_cast<GDALDataset*>(GDALWarp(chart::platform::narrow(path).c_str(), nullptr, static_cast<int>(sources.size()),
         sources.data(), options.get(), &badOptions)), GDALClose);
     if (stop.stop_requested()) return Dataset(nullptr, GDALClose);
     if (!result || badOptions) throw std::runtime_error("Cannot normalize the elevation crop");
@@ -244,7 +245,7 @@ bool writeCrop(const std::vector<NativeTile>& tiles, TerrainProduct product, Bou
             fetchTile(tile.url, file->path(), stop, mapzen ? 4U << 20 : 32U << 20);
         if (stop.stop_requested()) return false;
         if (!available) continue;
-        Dataset data(static_cast<GDALDataset*>(GDALOpenEx(file->path().c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
+        Dataset data(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(file->path()).c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
             drivers.data(), nullptr, nullptr)), GDALClose);
         const auto elevationType = data && data->GetRasterCount() == 1 ?
             data->GetRasterBand(1)->GetRasterDataType() : GDT_Unknown;
@@ -328,7 +329,7 @@ NativeRaster openNativeCog(const NativeTile& tile, TerrainProduct product, GDALD
     const CPLErrorStateBackuper previousError;
     const CPLErrorHandlerPusher quietErrors(CPLQuietErrorHandler);
     CPLErrorReset();
-    result.data.reset(static_cast<GDALDataset*>(GDALOpenEx(path.c_str(),
+    result.data.reset(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(path).c_str(),
         GDAL_OF_RASTER | GDAL_OF_READONLY | GDAL_OF_VERBOSE_ERROR, drivers.data(), nullptr, nullptr)));
     const bool nasadem = product == TerrainProduct::nasadem;
     if (!result.data) {

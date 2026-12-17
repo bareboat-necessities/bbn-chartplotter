@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "charts/feature_store.hpp"
 #include "charts/osea_product.hpp"
 #include "charts/spatial_partition.hpp"
@@ -15,7 +16,6 @@
 #include "sqlite/sqlite.hpp"
 
 #include <fcntl.h>
-#include <sys/file.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -349,14 +349,14 @@ public:
             return;
         }
         const auto lock = std::string(sqlite3_db_filename(db_, "generation_inventory")) + ".read.lock";
-        const auto lease = ::open(lock.c_str(), O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        const auto lease = chart::platform::open(lock, O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (lease < 0) throw std::system_error(errno, std::generic_category(), "Open inventory snapshot lock");
         try {
             const int mode = LOCK_SH | (stop.stop_possible() ? LOCK_NB : 0);
-            while (::flock(lease, mode) != 0) {
+            while (chart::platform::flock(lease, mode) != 0) {
                 const int failure = errno;
                 if (stop.stop_requested()) {
-                    ::close(lease);
+                    chart::platform::close(lease);
                     db_ = nullptr;
                     return;
                 }
@@ -373,11 +373,11 @@ public:
             const Statement data(db_, "SELECT id FROM main.dataset LIMIT 1");
             static_cast<void>(data.row());
         } catch (...) {
-            ::close(lease);
+            chart::platform::close(lease);
             close();
             throw;
         }
-        ::close(lease);
+        chart::platform::close(lease);
     }
     ActiveRead(ActiveRead&& other) noexcept : db_(std::exchange(other.db_, nullptr)) {}
     ActiveRead& operator=(ActiveRead&&) = delete;
@@ -1118,7 +1118,7 @@ struct FeatureStore::Impl {
             SQLITE_OPEN_READWRITE | (mode == Mode::readWrite ? SQLITE_OPEN_CREATE : 0);
         // Public operations serialize this connection with mutex. Record replays
         // open an independent connection owned by their calling thread.
-        database = sqlite::open(path.c_str(), flags | SQLITE_OPEN_NOMUTEX, "Open chart feature database " + path.string());
+        database = sqlite::open(chart::platform::narrow(path).c_str(), flags | SQLITE_OPEN_NOMUTEX, "Open chart feature database " + path.string());
         auto* handle = database.get();
         sqlite3_busy_timeout(handle, 2000);
         // initialize() can replace an obsolete index. Admit the attached

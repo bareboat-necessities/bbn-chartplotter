@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "pdf/chart_reference_services.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -120,7 +121,7 @@ std::vector<MarinaFacility> read_marina_facilities(const std::filesystem::path& 
     const char* const drivers[]{"S57", nullptr};
     const char* const options[]{"UPDATES=APPLY", "RECODE_BY_DSSI=ON", nullptr};
     const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
-        static_cast<GDALDataset*>(GDALOpenEx(cell.c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
+        static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(cell).c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
                                              drivers, options, nullptr)), &GDALClose);
     if (!dataset) {
         throw std::runtime_error("Cannot read marina services from " + cell.string());

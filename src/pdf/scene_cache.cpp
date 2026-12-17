@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "pdf/scene_cache.hpp"
 
 #include <openssl/evp.h>
@@ -310,7 +311,7 @@ void write_scene_cache(const fs::path& file, const RenderScene& scene) {
 
     fs::create_directories(file.parent_path());
     auto temporary_name = file.string() + ".XXXXXX";
-    const int descriptor = mkstemp(temporary_name.data());
+    const int descriptor = chart::platform::mkstemp(temporary_name.data());
     if (descriptor < 0) {
         throw std::system_error(errno, std::generic_category(), "creating scene cache");
     }

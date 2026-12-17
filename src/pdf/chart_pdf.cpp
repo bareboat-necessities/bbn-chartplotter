@@ -3,6 +3,7 @@
 */
 
 // Vector PDF generator for S-57 charts portrayed with the S-101 catalogue.
+#include "platform/files.hpp"
 #include "charts/charts.hpp"
 #include "downloader/enc_sources.hpp"
 #include "pdf/chart_furniture_data.hpp"
@@ -546,6 +547,7 @@ int run(const Options& options) {
 } // namespace chart
 
 int main(int argc, char** argv) {
+    chart::platform::initializeRuntime();
     try {
         return chart::run(chart::parse_options(argc, argv));
     } catch (const std::exception& error) {

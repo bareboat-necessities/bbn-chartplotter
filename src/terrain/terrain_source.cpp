@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "terrain/terrain_source.hpp"
 
 #include "relief/world_relief.hpp"
@@ -445,8 +446,8 @@ std::string packagedGeneration(const fs::path& path) {
 }
 
 std::string rasterGeneration(const fs::path& path) {
-    struct stat status{};
-    if (::stat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode)) return {};
+    chart::platform::FileInfo status{};
+    if (chart::platform::stat(path, &status) != 0 || !S_ISREG(status.st_mode)) return {};
     std::ostringstream identity;
     identity << normalizationVersion << ':' << status.st_dev << ':' << status.st_ino << ':' << status.st_size
              << ':' << status.st_mtim.tv_sec << ':' << status.st_mtim.tv_nsec
@@ -458,8 +459,8 @@ std::string rasterGeneration(const fs::path& path) {
 
 std::filesystem::path packagedTerrainGrid() {
     std::error_code error;
-    const auto executable = fs::read_symlink("/proc/self/exe", error);
-    if (!error && executable.is_absolute()) {
+    const auto executable = chart::platform::executablePath();
+    if (executable.is_absolute()) {
         const auto grid = executable.parent_path().parent_path() / "share/bbn-chartplotter/gebco-2026-coarse.nc";
         if (fs::is_regular_file(grid, error)) return grid;
     }

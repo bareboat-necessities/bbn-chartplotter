@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "charts/basemap_sources.hpp"
 #include "charts/basemap_mesh.hpp"
 
@@ -189,15 +190,15 @@ ResourceReservation reserve(const ResourceManager* resources, ResourceKind kind,
 
 int syncDescriptor(int descriptor) {
     int result;
-    do { result = ::fsync(descriptor); } while (result != 0 && errno == EINTR);
+    do { result = chart::platform::fsync(descriptor); } while (result != 0 && errno == EINTR);
     return result == 0 ? 0 : errno;
 }
 
 void syncPath(const fs::path& path) {
-    const int descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    const int descriptor = chart::platform::open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (descriptor < 0) throw std::system_error(errno, std::generic_category(), "Open " + path.string());
     const int error = syncDescriptor(descriptor);
-    ::close(descriptor);
+    chart::platform::close(descriptor);
     if (error != 0) throw std::system_error(error, std::generic_category(), "Sync " + path.string());
 }
 
@@ -516,8 +517,11 @@ std::runtime_error archiveError(archive* reader) {
 }
 
 bool isDiskSpaceError(const std::error_code& error) {
-    return error == std::errc::no_space_on_device ||
-        error.default_error_condition() == std::error_condition(EDQUOT, std::generic_category());
+    if (error == std::errc::no_space_on_device) return true;
+#ifdef EDQUOT
+    if (error.default_error_condition() == std::error_condition(EDQUOT, std::generic_category())) return true;
+#endif
+    return false;
 }
 
 std::uintmax_t checkSourceDisk(const fs::path& stage, std::uint64_t size) {
@@ -539,7 +543,7 @@ FileInfo writeMember(const fs::path& path, std::uint64_t size, std::stop_token s
         return std::system_error(errno, std::generic_category(), std::string(action) + path.string());
     };
     const auto close = [](std::FILE* handle) { std::fclose(handle); };
-    std::unique_ptr<std::FILE, decltype(close)> file(std::fopen(path.c_str(), "wb"), close);
+    std::unique_ptr<std::FILE, decltype(close)> file(chart::platform::openStream(path, "wb"), close);
     if (!file) throw failed("Cannot open ");
     auto* writeTime = profile ? &profile->writeTime : nullptr;
     auto* hashTime = profile ? &profile->hashTime : nullptr;
@@ -674,7 +678,7 @@ void validateShapefile(const fs::path& path, std::stop_token stop, const Resourc
     registerGdalDrivers();
     const char* drivers[]{"ESRI Shapefile", nullptr};
     const std::unique_ptr<GDALDataset, decltype(&GDALClose)> dataset(
-        static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_VECTOR | GDAL_OF_READONLY, drivers, nullptr, nullptr)),
+        static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(path).c_str(), GDAL_OF_VECTOR | GDAL_OF_READONLY, drivers, nullptr, nullptr)),
         GDALClose);
     auto* layer = dataset && dataset->GetLayerCount() == 1 ? dataset->GetLayer(0) : nullptr;
     auto* reference = layer ? layer->GetSpatialRef() : nullptr;

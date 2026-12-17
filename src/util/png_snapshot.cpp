@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "util/png_snapshot.hpp"
 #include "core/raster.hpp"
 
@@ -25,7 +26,7 @@ public:
         }
         std::filesystem::create_directories(parent);
         auto pattern = (parent / ".enc-snapshot-XXXXXX").string();
-        if (mkdtemp(pattern.data()) == nullptr) {
+        if (chart::platform::mkdtemp(pattern.data()) == nullptr) {
             throw std::system_error(errno, std::generic_category(), "Create PNG snapshot staging directory");
         }
         stage_ = pattern;
@@ -64,7 +65,7 @@ void writePngSnapshot(const std::filesystem::path& destination, const Raster& ra
     image.height = raster.height;
     image.format = PNG_FORMAT_RGBA;
     const auto file = output.file();
-    const bool written = png_image_write_to_file(&image, file.c_str(), 0, raster.rgba.data(), 0, nullptr);
+    const bool written = png_image_write_to_file(&image, chart::platform::narrow(file).c_str(), 0, raster.rgba.data(), 0, nullptr);
     png_image_free(&image);
     if (!written) {
         throw std::runtime_error("Cannot write chart snapshot " + destination.string() + ": " + image.message);

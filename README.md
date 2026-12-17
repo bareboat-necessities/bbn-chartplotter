@@ -19,6 +19,12 @@ The first launch opens New York Lower Bay. Later launches restore the last saved
 
 On a Raspberry Pi, run `vulkaninfo --summary` to check for the [Broadcom V3DV driver](https://docs.mesa3d.org/drivers/v3d.html). [Build from source](docs/development.md#build-on-debian-13-trixie)
 
+### Windows x64 (portable ZIP)
+
+The [Windows amd64 workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/windows.yml) builds a native Windows package on each main build and pull request. Download the `bbn-chartplotter-windows-amd64` artifact from a successful run and extract the ZIP to a writable location. Keep its `bin`, `share`, and other directories together. Run `bin\chartplotter.exe` from PowerShell or Command Prompt. The package also includes `chart-pdf.exe` and `chart-query.exe`. A Windows 10 or 11 x64 machine with a current Vulkan-capable graphics driver is required for the viewer. No MSYS2 installation is required to run the ZIP.
+
+The default Windows chart cache is `%LOCALAPPDATA%\bbn-chartplotter\cache`. Chart downloads and offline preparation use the same command-line options as on Linux. The Windows build uses the GDAL raster reader for worldwide relief.
+
 ## Charts and examples
 
 [NOAA ENC](#noaa-enc) · [Brasil](#brasil) · [Perú](#perú) · [USA inland](#inland-enc-in-the-usa) · [Germany inland](#inland-enc-in-germany) · [Europe (OSEA)](#openseamap-community-tiles-for-europe)

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "terrain/terrain_trace.hpp"
 
 #include <atomic>
@@ -63,7 +64,7 @@ private:
         out.exceptions(std::ios::failbit | std::ios::badbit);
         out.imbue(std::locale::classic());
         out << "{\"displayTimeUnit\":\"ms\",\"droppedEvents\":" << dropped_ << ",\"traceEvents\":[\n";
-        const auto pid = getpid();
+        const auto pid = chart::platform::getpid();
         bool first = true;
         for (const auto& event : events_) {
             if (!first) out << ",\n";

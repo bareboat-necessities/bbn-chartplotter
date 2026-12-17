@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "portrayal/enc.hpp"
 #include "portrayal/osea_density.hpp"
 #include "charts/chart_viewport.hpp"
@@ -902,7 +903,7 @@ public:
     DepthSpool(const std::filesystem::path& path, GEOSContextHandle_t context, std::stop_token stop)
         : context_(context), stop_(stop) {
         sqlite3* database{};
-        const auto status = sqlite3_open_v2(path.c_str(), &database, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE,
+        const auto status = sqlite3_open_v2(chart::platform::narrow(path).c_str(), &database, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE,
                                             nullptr);
         database_.reset(database);
         if (status != SQLITE_OK) fail();

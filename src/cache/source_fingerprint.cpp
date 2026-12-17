@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "source_fingerprint.hpp"
 #include "cache_file.hpp"
 
@@ -81,8 +82,8 @@ std::optional<std::string> sourceIdentity(const std::vector<fs::path>& paths, st
         return static_cast<unsigned long long>(static_cast<long long>(time.tv_sec) * 1'000'000'000LL + time.tv_nsec);
     };
     for (const auto& path : paths) {
-        struct stat info {};
-        if (::stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return std::nullopt;
+        chart::platform::FileInfo info {};
+        if (chart::platform::stat(path, &info) != 0 || !S_ISREG(info.st_mode)) return std::nullopt;
         identity += '\n';
         identity += path.filename().string();
         identity += '\0';

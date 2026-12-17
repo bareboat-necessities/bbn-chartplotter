@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "downloader/downloads.hpp"
 
@@ -71,7 +72,7 @@ public:
     explicit RasterPublication(const fs::path& destination) : destination_(destination) {
         fs::create_directories(destination_.parent_path());
         auto stage = (destination_.parent_path() / ".noaa-raster-XXXXXX").string();
-        if (::mkdtemp(stage.data()) == nullptr) {
+        if (chart::platform::mkdtemp(stage.data()) == nullptr) {
             throw std::system_error(errno, std::generic_category(), "Create NOAA raster staging directory");
         }
         directory_ = std::move(stage);
@@ -107,7 +108,7 @@ Raster decodePng(const fs::path& path, Bounds bounds, std::uint32_t width, std::
         throw std::runtime_error("NOAA chart image exceeds the PNG size limit");
     }
     PngImage png;
-    if (!png_image_begin_read_from_file(&png.image, path.c_str())) {
+    if (!png_image_begin_read_from_file(&png.image, chart::platform::narrow(path).c_str())) {
         throw std::runtime_error("Cannot open NOAA chart PNG: " + std::string(png.image.message));
     }
     if (png.image.width != width || png.image.height != height) {

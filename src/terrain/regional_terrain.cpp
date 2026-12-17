@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "terrain/regional_terrain.hpp"
 #include "terrain/terrain_trace.hpp"
 
@@ -110,8 +111,8 @@ bool nativeGebcoGrid(GDALDataset& dataset, const std::array<double, 6>& transfor
 
 std::string rawIdentity(const ReliefRaster& source) {
     if (source.path.extension() != ".nc") return relief_detail::rawTiffIdentity(source.path);
-    struct stat status{};
-    if (::lstat(source.path.c_str(), &status) != 0 || !S_ISREG(status.st_mode)) return {};
+    chart::platform::FileInfo status{};
+    if (chart::platform::lstat(source.path, &status) != 0 || !S_ISREG(status.st_mode)) return {};
     return relief_detail::fileIdentity(status) + relief_detail::rasterSidecarIdentity(source.path, true);
 }
 
@@ -150,7 +151,7 @@ std::vector<RegionalReliefRaster> validatedCandidates(const RegionalReliefInputs
 
 TerrainTileId sourceDomain(const ReliefRaster& raster, ReliefTile fallback) {
     const auto index = [](const fs::path& component) -> int {
-        const auto& value = component.native();
+        const auto& value = component.generic_string();
         int number = -1;
         const auto last = value.data() + value.size();
         const auto result = std::from_chars(value.data(), last, number);
@@ -384,7 +385,7 @@ private:
         const terrain_trace::Scope opening("regional_raster_open", id);
         const auto netcdf = source.raster().path.extension() == ".nc";
         const std::array drivers{netcdf ? "netCDF" : "GTiff", static_cast<const char*>(nullptr)};
-        return static_cast<GDALDataset*>(GDALOpenEx(source.raster().path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
+        return static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(source.raster().path).c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
                                                   drivers.data(), nullptr, nullptr));
     }
 
@@ -445,7 +446,7 @@ private:
 
 std::optional<ReliefProvider> regionalTerrainProvider(const ReliefRaster& raster) noexcept {
     if (!raster.footprint.empty() || raster.identity.empty()) return {};
-    const std::string_view path = raster.path.native();
+    const auto& path = chart::platform::narrow(raster.path);
     const bool tiff = path.ends_with(".tif") || path.ends_with(".tiff");
     if (raster.landOnly && raster.kind == ReliefRasterKind::landDem && tiff && raster.datum.id == "EGM2008") {
         for (const auto provider : {ReliefProvider::copernicus30, ReliefProvider::copernicus90}) {
@@ -502,7 +503,7 @@ SourceStatement catalogStatement(sqlite3* db, const char* sql) {
 SourceDatabase openCatalog(const fs::path& path) {
     fs::create_directories(path.parent_path());
     sqlite3* connection{};
-    const auto status = sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE |
+    const auto status = sqlite3_open_v2(chart::platform::narrow(path).c_str(), &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE |
                                                                   SQLITE_OPEN_NOMUTEX, nullptr);
     SourceDatabase db(connection, sqlite3_close);
     if (!db) throw std::runtime_error("Cannot allocate regional source catalog connection");
@@ -648,7 +649,7 @@ struct RegionalTerrainInventory::Impl {
             const auto& raster = entry.source.raster();
             if (rawIdentity(raster) != raster.identity) continue;
             auto* statement = insert.get();
-            catalogText(db, statement, 1, relative.native());
+            catalogText(db, statement, 1, relative.generic_string());
             catalogText(db, statement, 2, raster.identity);
             catalogText(db, statement, 4, raster.source);
             catalogText(db, statement, 5, raster.datum.id);
@@ -778,7 +779,7 @@ RegionalReliefInputs RegionalTerrainInventory::sources(TerrainTileId id) const {
         return std::tuple{std::max(a.zoom - id.zoom, 0), -a.zoom, a} <
                std::tuple{std::max(b.zoom - id.zoom, 0), -b.zoom, b};
     });
-    std::set<std::string_view> paths;
+    std::set<std::basic_string_view<fs::path::value_type>> paths;
     for (const auto domain : domains) {
         const auto& entry = impl_->levels[domain.zoom].at(domain);
         for (const auto& source : entry) {
@@ -818,7 +819,7 @@ std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, co
     for (const auto& source : candidates) {
         addText(hash, reliefProviderInfo(source.provider).key);
         addText(hash, reliefProviderInfo(source.provider).version);
-        addText(hash, source.raster().path.native());
+        addText(hash, source.raster().path.generic_string());
         addText(hash, source.raster().identity);
         addText(hash, source.raster().datum.id);
     }
@@ -1122,7 +1123,7 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
         provenance.resolutionMetres = provenance.resolutionMetres < 0 ? candidate.resolution :
                                       std::min(provenance.resolutionMetres, candidate.resolution);
         Xxh64 sourceId;
-        addText(sourceId, candidate.source.raster().path.native());
+        addText(sourceId, candidate.source.raster().path.generic_string());
         addText(sourceId, candidate.source.raster().identity);
         addContribution(index, {
             .source = candidate.source.raster().source,

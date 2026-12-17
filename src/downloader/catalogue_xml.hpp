@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "platform/files.hpp"
 #include <libxml/xmlreader.h>
 
 #include <cstdint>
@@ -28,7 +29,7 @@ void readCatalogueXml(const std::filesystem::path& path, std::string_view catalo
     };
     if (std::filesystem::file_size(path) > maxBytes) fail("size limit exceeded");
     const std::unique_ptr<xmlTextReader, decltype(&xmlFreeTextReader)> reader(
-        xmlReaderForFile(path.c_str(), nullptr,
+        xmlReaderForFile(chart::platform::narrow(path).c_str(), nullptr,
                          XML_PARSE_NONET | XML_PARSE_COMPACT | XML_PARSE_NOERROR | XML_PARSE_NOWARNING),
         xmlFreeTextReader);
     if (!reader) fail("cannot open XML");

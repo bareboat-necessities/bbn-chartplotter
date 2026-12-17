@@ -5,7 +5,12 @@
 #include "scheduler/worker_pool.hpp"
 #include "util/gdal_registration.hpp"
 
+#ifdef _WIN32
+#include <windows.h>
+#include <bit>
+#else
 #include <sched.h>
+#endif
 
 #include <algorithm>
 #include <stdexcept>
@@ -17,10 +22,16 @@ namespace {
 constexpr unsigned maximumExplicitHeadlessWorkers = 64;
 
 unsigned availableWorkerCount() noexcept {
+#ifdef _WIN32
+    DWORD_PTR process{}, system{};
+    const auto available = GetProcessAffinityMask(GetCurrentProcess(), &process, &system) && process
+        ? static_cast<unsigned>(std::popcount(process)) : std::thread::hardware_concurrency();
+#else
     cpu_set_t affinity;
     CPU_ZERO(&affinity);
     const auto available = sched_getaffinity(0, sizeof(affinity), &affinity) == 0
         ? static_cast<unsigned>(CPU_COUNT(&affinity)) : std::thread::hardware_concurrency();
+#endif
     return std::max(1U, available);
 }
 

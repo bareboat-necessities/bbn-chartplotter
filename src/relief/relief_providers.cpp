@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "relief/relief_providers.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -307,7 +308,7 @@ bool CopernicusRelief::writeCrop(ReliefProvider provider, Bounds geographic,
         const auto name = granuleName(provider, lon, lat);
         const auto url = "/vsicurl/" + copernicusHost(provider) + name + '/' + name + ".tif";
         constexpr std::array drivers{"GTiff", static_cast<const char*>(nullptr)};
-        Dataset input(static_cast<GDALDataset*>(GDALOpenEx(url.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
+        Dataset input(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(url).c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
                                                           drivers.data(), nullptr, nullptr)));
         if (stop.stop_requested()) return false;
         if (!input || input->GetRasterCount() != 1 || !input->GetSpatialRef()) {
@@ -346,7 +347,7 @@ bool CopernicusRelief::writeCrop(ReliefProvider provider, Bounds geographic,
     }, &stop);
     int invalid{};
     CPLErrorReset();
-    Dataset result(static_cast<GDALDataset*>(GDALWarp(destination.c_str(), nullptr,
+    Dataset result(static_cast<GDALDataset*>(GDALWarp(chart::platform::narrow(destination).c_str(), nullptr,
         static_cast<int>(sources.size()), sources.data(), options.get(), &invalid)));
     if (stop.stop_requested()) return false;
     if (!result || invalid) throw std::runtime_error("Cannot normalize Copernicus DEM crop");

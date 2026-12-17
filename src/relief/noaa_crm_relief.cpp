@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "relief/noaa_crm_relief.hpp"
 
 #include "downloader/http_fetch.hpp"
@@ -242,7 +243,7 @@ std::vector<float> readTiledArchive(const Part& part, ArchiveWindow window, std:
     const auto url = "/vsicurl/https://www.ngdc.noaa.gov/mgg/coastal/crm/data/geotiff/cudem/" +
                      std::string(part.volume->name) + ".tif";
     const char* allowed[]{"GTiff", nullptr};
-    const Dataset raster(static_cast<GDALDataset*>(GDALOpenEx(url.c_str(), GDAL_OF_RASTER, allowed, nullptr, nullptr)),
+    const Dataset raster(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(url).c_str(), GDAL_OF_RASTER, allowed, nullptr, nullptr)),
                          &GDALClose);
     if (!raster) VSICurlPartialClearCache(url.c_str());
     if (stop.stop_requested()) return {};
@@ -304,7 +305,7 @@ void writeCrop(const fs::path& destination, const Axis& x, const Axis& y, const 
     registerGdalDrivers();
     auto* tiff = GetGDALDriverManager()->GetDriverByName("GTiff");
     const char* options[]{"COMPRESS=DEFLATE", "PREDICTOR=3", nullptr};
-    Dataset raster(tiff ? tiff->Create(destination.c_str(), x.size(), y.size(), 1, GDT_Float32, options) : nullptr,
+    Dataset raster(tiff ? tiff->Create(chart::platform::narrow(destination).c_str(), x.size(), y.size(), 1, GDT_Float32, options) : nullptr,
                    &GDALClose);
     if (!raster) throw std::runtime_error("Cannot create NOAA CRM raster");
     const double spacing = x.stride / cellsPerDegree;

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "relief/relief_loader.hpp"
 #include "charts/chart_plan.hpp"
 #include "core/navigation.hpp"
@@ -402,7 +403,7 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
     const CPLErrorHandlerPusher quiet(CPLQuietErrorHandler);
     const std::array drivers{netcdf ? "netCDF" : "GTiff", static_cast<const char*>(nullptr)};
     const std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster(
-        static_cast<GDALDataset*>(GDALOpenEx(path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
+        static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(path).c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
                                              drivers.data(), nullptr, nullptr)), &GDALClose);
     if (!raster) return {};
     const auto width = raster->GetRasterXSize();
@@ -489,7 +490,7 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
 }
 
 struct RawGrid {
-    struct stat info{};
+    chart::platform::FileInfo info{};
     std::string sidecars;
     GridMetadata metadata{};
 };
@@ -504,8 +505,8 @@ public:
 
     std::optional<RawGrid> inspect(const fs::path& path, Source source, bool netcdf, const fs::path& memo,
                                   std::stop_token stop) {
-        struct stat info {};
-        if (stop.stop_requested() || ::lstat(path.c_str(), &info) != 0 ||
+        chart::platform::FileInfo info {};
+        if (stop.stop_requested() || chart::platform::lstat(path, &info) != 0 ||
             !S_ISREG(info.st_mode) || info.st_size < 4) return {};
         const auto sidecars = relief_detail::rasterSidecarIdentity(path, netcdf);
         const auto found = std::ranges::find(entries_, path, &Entry::path);
@@ -514,8 +515,8 @@ public:
         }
         const auto stored = useMemos_ && !memo.empty() ? memoMetadata(memo, info, sidecars) : std::nullopt;
         const auto metadata = stored ? stored : readableRawGrid(path, source, netcdf, info.st_size, !sidecars.empty(), stop);
-        struct stat after {};
-        if (stop.stop_requested() || ::lstat(path.c_str(), &after) != 0 || !sameFile(info, after) ||
+        chart::platform::FileInfo after {};
+        if (stop.stop_requested() || chart::platform::lstat(path, &after) != 0 || !sameFile(info, after) ||
             sidecars != relief_detail::rasterSidecarIdentity(path, netcdf)) return {};
         remember(path, info, sidecars, metadata);
         const auto result = inspectResult(info, sidecars, metadata);
@@ -527,10 +528,10 @@ public:
     }
 
     std::optional<RawGrid> renamed(const fs::path& path, const RawGrid& grid, bool netcdf, const fs::path& memo) {
-        struct stat info {};
+        chart::platform::FileInfo info {};
         // A rename can change ctime; check the published inode, size and mtime
         // before carrying the verification result to its new cache path.
-        if (::lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || !sameData(info, grid.info)) return {};
+        if (chart::platform::lstat(path, &info) != 0 || !S_ISREG(info.st_mode) || !sameData(info, grid.info)) return {};
         if (grid.sidecars != relief_detail::rasterSidecarIdentity(path, netcdf)) return {};
         const RawGrid published{info, grid.sidecars, grid.metadata};
         remember(path, info, grid.sidecars, grid.metadata);
@@ -562,7 +563,7 @@ public:
 private:
     struct Entry {
         fs::path path;
-        struct stat info;
+        chart::platform::FileInfo info;
         std::string sidecars;
         std::optional<GridMetadata> metadata;
     };
@@ -574,7 +575,7 @@ private:
         bool valid;
     };
 
-    void remember(const fs::path& path, const struct stat& info, const std::string& sidecars,
+    void remember(const fs::path& path, const chart::platform::FileInfo& info, const std::string& sidecars,
                   std::optional<GridMetadata> metadata) {
         const auto found = std::ranges::find(entries_, path, &Entry::path);
         if (found != entries_.end()) entries_.erase(found);
@@ -582,26 +583,26 @@ private:
         entries_.push_back({path, info, sidecars, metadata});
     }
 
-    static std::optional<RawGrid> inspectResult(const struct stat& info, const std::string& sidecars,
+    static std::optional<RawGrid> inspectResult(const chart::platform::FileInfo& info, const std::string& sidecars,
                                                 std::optional<GridMetadata> metadata) {
         if (!metadata) return {};
         return RawGrid{info, sidecars, *metadata};
     }
 
-    static bool sameData(const struct stat& a, const struct stat& b) {
+    static bool sameData(const chart::platform::FileInfo& a, const chart::platform::FileInfo& b) {
         return a.st_ino == b.st_ino && a.st_dev == b.st_dev && a.st_size == b.st_size &&
                a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec;
     }
 
-    static bool sameFile(const struct stat& a, const struct stat& b) {
+    static bool sameFile(const chart::platform::FileInfo& a, const chart::platform::FileInfo& b) {
         return sameData(a, b) && a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
     }
 
-    static std::string memoStamp(const struct stat& info, const std::string& sidecars) {
+    static std::string memoStamp(const chart::platform::FileInfo& info, const std::string& sidecars) {
         return std::to_string(info.st_dev) + ':' + std::to_string(info.st_ino) + ':' + relief_detail::fileIdentity(info) + sidecars + '\n';
     }
 
-    static std::optional<GridMetadata> memoMetadata(const fs::path& memo, const struct stat& info,
+    static std::optional<GridMetadata> memoMetadata(const fs::path& memo, const chart::platform::FileInfo& info,
                                               const std::string& sidecars) {
         try {
             const auto bytes = readWholeFile(memo, 256);
@@ -667,11 +668,11 @@ struct RawRaster {
 RawRaster noCoverage(const fs::path& cache, Source source, ReliefTile tile) {
     for (const auto suffix : {".no-coverage", ".no-survey"}) {
         auto marker = rawPath(cache, source, tile, suffix);
-        struct stat info{};
+        chart::platform::FileInfo info{};
         std::error_code error;
         const auto modified = fs::last_write_time(marker, error);
         if (!error && fs::file_time_type::clock::now() - modified <= std::chrono::days(7) &&
-            ::lstat(marker.c_str(), &info) == 0 && S_ISREG(info.st_mode) && info.st_size == 1) {
+            chart::platform::lstat(marker, &info) == 0 && S_ISREG(info.st_mode) && info.st_size == 1) {
             return {std::move(marker), {info, {}, {.empty = true}}};
         }
     }
@@ -701,7 +702,7 @@ RawRaster cachedRaw(const fs::path& cache, Source source, ReliefTile tile, RawGr
 }
 
 std::optional<int> cacheTileIndex(const fs::path& component) {
-    const auto& text = component.native();
+    const auto& text = component.generic_string();
     int value{};
     const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
     if (error != std::errc{} || end != text.data() + text.size() || value < 0 ||
@@ -935,7 +936,7 @@ public:
     explicit StagingDirectory(const fs::path& parent) {
         fs::create_directories(parent);
         auto pattern = (parent / ".dem-download-XXXXXX").string();
-        if (!mkdtemp(pattern.data())) {
+        if (!chart::platform::mkdtemp(pattern.data())) {
             throw std::system_error(errno, std::generic_category(), "Create relief download staging directory");
         }
         path = pattern;

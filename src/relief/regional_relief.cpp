@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
 #include "relief/regional_relief.hpp"
 
 #include "downloader/http_fetch.hpp"
@@ -112,7 +113,7 @@ bool parseInteger(std::string_view value, Integer& parsed) {
 
 Dataset openCatalogue(const fs::path& file) {
     const char* drivers[]{"GPKG", nullptr};
-    return {static_cast<GDALDataset*>(GDALOpenEx(file.c_str(), GDAL_OF_VECTOR, drivers, nullptr, nullptr)), &GDALClose};
+    return {static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(file).c_str(), GDAL_OF_VECTOR, drivers, nullptr, nullptr)), &GDALClose};
 }
 
 bool validCatalogue(GDALDataset* catalogue) {
@@ -129,7 +130,7 @@ bool validCatalogue(GDALDataset* catalogue) {
 }
 
 std::string latestCatalogueKey(const fs::path& listing) {
-    const Xml document(CPLParseXMLFile(listing.c_str()), &CPLDestroyXMLNode);
+    const Xml document(CPLParseXMLFile(chart::platform::narrow(listing).c_str()), &CPLDestroyXMLNode);
     const auto* list = CPLGetXMLNode(document.get(), "=ListBucketResult");
     if (!list || std::string_view(CPLGetXMLValue(list, "IsTruncated", "")) != "false") {
         throw std::runtime_error("BlueTopo returned an incomplete tile index listing");
@@ -211,7 +212,7 @@ std::optional<std::vector<Tile>> intersectingTiles(GDALDataset& catalogue, Bound
 // Only use BlueTopo contributor IDs with measured bathymetric coverage.
 // Generalized/interpolated cells are deliberately left for the global layer.
 std::vector<int> measuredContributors(const fs::path& catalogue) {
-    const Xml document(CPLParseXMLFile(catalogue.c_str()), &CPLDestroyXMLNode);
+    const Xml document(CPLParseXMLFile(chart::platform::narrow(catalogue).c_str()), &CPLDestroyXMLNode);
     const auto* pam = CPLGetXMLNode(document.get(), "=PAMDataset");
     const CPLXMLNode* table = nullptr;
     for (const auto* band = pam ? pam->psChild : nullptr; band; band = band->psNext) {
@@ -256,7 +257,7 @@ std::vector<int> measuredContributors(const fs::path& catalogue) {
 Dataset openBlueTopo(const std::string& url) {
     const char* drivers[]{"GTiff", nullptr};
     const auto vsi = "/vsicurl/" + url;
-    Dataset source(static_cast<GDALDataset*>(GDALOpenEx(vsi.c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
+    Dataset source(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(vsi).c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
                    &GDALClose);
     const auto* datum = source ? source->GetMetadataItem("VERTICALDATUMWKT") : nullptr;
     if (!source || source->GetRasterCount() != 3 || !source->GetSpatialRef() || !datum ||
@@ -362,7 +363,7 @@ std::string emodnetSubset(const regional_detail::EmodnetWindow& window, const Em
 Dataset openEmodnetBand(const fs::path& path, std::string_view variable) {
     const char* drivers[]{"netCDF", nullptr};
     const auto name = "NETCDF:\"" + path.string() + "\":" + std::string(variable);
-    Dataset dataset(static_cast<GDALDataset*>(GDALOpenEx(name.c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
+    Dataset dataset(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(name).c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
                     &GDALClose);
     if (!dataset || dataset->GetRasterCount() != 1) throw std::runtime_error("Invalid EMODnet raster subset");
     return dataset;
@@ -375,7 +376,7 @@ void writeCrop(const fs::path& destination, std::array<double, 6> transform, int
     creation.SetNameValue("TILED", "YES");
     creation.SetNameValue("PREDICTOR", "3");
     auto* tiff = GetGDALDriverManager()->GetDriverByName("GTiff");
-    Dataset result(tiff ? tiff->Create(destination.c_str(), width, height, 1, GDT_Float32, creation.List()) : nullptr,
+    Dataset result(tiff ? tiff->Create(chart::platform::narrow(destination).c_str(), width, height, 1, GDT_Float32, creation.List()) : nullptr,
                    &GDALClose);
     if (!result) throw std::runtime_error("Cannot write relief provider crop");
     OGRSpatialReference horizontal;
@@ -424,7 +425,7 @@ bool collectChsCrop(const regional_detail::ChsWindow& window, bool fine,
     if (stop.stop_requested()) return false;
 
     const char* drivers[]{"GTiff", nullptr};
-    const Dataset source(static_cast<GDALDataset*>(GDALOpenEx(response.c_str(), GDAL_OF_RASTER, drivers,
+    const Dataset source(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(response).c_str(), GDAL_OF_RASTER, drivers,
                                                               nullptr, nullptr)), &GDALClose);
     if (!source || source->GetRasterCount() != 1) throw std::runtime_error("CHS NONNA returned an invalid raster");
     const auto width = source->GetRasterXSize();
@@ -535,7 +536,7 @@ bool readLinzSheet(std::string_view id, Bounds tile, Bounds projected, double dx
     if (x.count <= 0 || y.count <= 0 || stop.stop_requested()) return false;
     const auto url = "/vsicurl/" + std::string(linzCoastalRoot) + std::string(id) + ".tiff";
     const char* drivers[]{"GTiff", nullptr};
-    const Dataset source(static_cast<GDALDataset*>(GDALOpenEx(url.c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
+    const Dataset source(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(url).c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
                          &GDALClose);
     if (!source || source->GetRasterCount() != 1 || source->GetRasterXSize() != linzSheetWidth ||
         source->GetRasterYSize() != linzSheetHeight) {
@@ -616,7 +617,7 @@ constexpr std::string_view ibcsoCog =
 std::vector<float> readIbcsoBand(std::string_view name, GDALDataset& target, int side, std::stop_token stop) {
     const auto url = std::string(ibcsoCog) + std::string(name);
     const char* drivers[]{"GTiff", nullptr};
-    const Dataset source(static_cast<GDALDataset*>(GDALOpenEx(url.c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
+    const Dataset source(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(url).c_str(), GDAL_OF_RASTER, drivers, nullptr, nullptr)),
                          &GDALClose);
     if (!source || source->GetRasterCount() != 1 || source->GetRasterXSize() != 19'200 ||
         source->GetRasterYSize() != 19'200) throw std::runtime_error("IBCSO COG has an invalid raster grid");
