@@ -60,7 +60,7 @@ std::string digest(const std::string& data) {
 // An island in unsurveyed water, a real shoreline, a buoy and grouped lights.
 // Construct the actual on-disk format so this test needs no network or Python codecs.
 std::string tile(const std::string& name = "B42", bool mixed = false,
-                 unsigned views = osea::detailViews | osea::bandBit(6), bool secondIsland = false) {
+                 unsigned views = osea::detailViews, bool secondIsland = false) {
     const auto empty = Json::array();
     const auto fields = Json::object();
     const Json shore = {2, 500000, 500500000, 500000, 0, 0, 500000, -500000, 0, 0, -500000};
@@ -186,7 +186,7 @@ std::string tile(const std::string& name = "B42", bool mixed = false,
 }
 
 void testPrediction(const fs::path& cache, const ProviderCell& sample) {
-    const ChartViewport view{{0.1, 50.1, 0.2, 50.2}, 5, std::pair{0.15, 50.15}};
+    const ChartViewport view{{0.1, 50.1, 0.2, 50.2}, 4, std::pair{0.15, 50.15}};
     ProviderCatalogue catalogue;
     const auto add = [&](std::string id, unsigned band, std::uint64_t size) {
         auto cell = sample;
@@ -201,10 +201,10 @@ void testPrediction(const fs::path& cache, const ProviderCell& sample) {
         return cell.id();
     };
     const auto general = add("general", 2, 8'848'664);
-    const auto approach = add("approach", 4, 50000);
-    const auto detail = add("berth", 6, 50000);
-    add("more", 6, 50000);
-    add("oversize", 6, 40U << 20);
+    const auto coastal = add("coastal", 3, 50000);
+    const auto detail = add("harbor", 5, 50000);
+    add("more", 5, 50000);
+    add("oversize", 5, 40U << 20);
     require(oseaPreview(catalogue, view, {}) == general, "Cold start missed a small General tile in a shared pack");
     auto oversized = catalogue;
     auto slice = std::make_shared<OseaSlice>(*oversized.at(general).osea);
@@ -217,7 +217,7 @@ void testPrediction(const fs::path& cache, const ProviderCell& sample) {
     const auto predict = [&](int zoom, bool online, unsigned radius) {
         return oseaReadAhead(catalogue, cache, view, radius, {}, {.zoom = zoom}, online).cells;
     };
-    require(predict(1, true, 50) == std::vector{detail} && predict(-1, true, 50) == std::vector{approach},
+    require(predict(1, true, 50) == std::vector{detail} && predict(-1, true, 50) == std::vector{coastal},
             "Follow the zoom direction with at most one additional cold pack");
     require(predict(1, false, 50).empty() && predict(0, true, 50).empty() && predict(1, true, 0).empty(),
             "Offline, idle and zero-radius views must not start speculative transfers");
@@ -236,7 +236,7 @@ void testPrediction(const fs::path& cache, const ProviderCell& sample) {
         return key;
     };
     const auto near = neighbor("b5_2500000_500000000", 5, {.25, 50., .5, 50.25}, osea::detailViews);
-    neighbor("b6_2500000_502500000", 6, {.25, 50.25, .5, 50.5}, osea::detailViews | osea::bandBit(6));
+    neighbor("b5_2500000_502500000", 5, {.25, 50.25, .5, 50.5}, osea::detailViews);
     const ChartViewport close{{0., 50.01, .24, 50.23}, 6, std::pair{.12, 50.12}};
     const auto next = oseaReadAhead(catalogue, cache, close, 50, {}, {.east = 1}, true);
     require(next.cells == std::vector{near} && next.downloadPack == catalogue.at(near).archiveId() &&
@@ -283,7 +283,7 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
     appendViewportCells(inventory, catalogue, cache, viewport);
     require(inventory.size() == 1 && inventory.front().symbolReachOnly, "Missing cross-tile light reach");
     auto west = cell.inventoryCell(cache);
-    west.cell = "b6_-2500000_500000000";
+    west.cell = "b5_-2500000_500000000";
     west.coverage = {{-.25, 50, 0, 50.25}};
     inventory.push_back(west);
     auto visible = [&] {
@@ -310,8 +310,8 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
     catalogue.emplace(inland.id(), inland);
     ProviderViewportIndex index;
     auto shared = cell;
-    shared.cell = "b5_0_500000000";
-    shared.usage = 5;
+    shared.cell = "b4_0_500000000";
+    shared.usage = 4;
     auto slice = std::make_shared<OseaSlice>(*cell.osea);
     slice->viewMask = osea::detailViews;
     shared.osea = std::move(slice);
@@ -369,10 +369,10 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const auto path = cache / name;
     const auto index = providerCataloguePath(cache, ChartProvider::openseamap);
     fs::create_directories(index.parent_path());
-    require(index.filename() == "europe-catalog-v5.json", "Regional catalog needs its own refresh state");
-    const auto output = cache / "b6_0_500000000.osea";
+    require(index.filename() == "europe-catalog-v5-harbor.json", "Regional catalog needs its own refresh state");
+    const auto output = cache / "b5_0_500000000.osea";
     {
-        std::ofstream(output, std::ios::binary) << tile("B42", false, osea::detailViews | osea::bandBit(6), true);
+        std::ofstream(output, std::ios::binary) << tile("B42", false, osea::detailViews, true);
         int collections = 0;
         readOseaRecords(output, [&](const ChartFeature& row) {
             if (row.type != "LandArea" && row.type != "Coastline" && row.type != "UnsurveyedArea") return;
@@ -429,27 +429,27 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const Json asset = {{"bytes", pack.size()}, {"sha256", digest(pack)},
                         {"url", packUrl}, {"band", 4}};
     const Json entry = {{"id", "b4_0_500000000.osea"}, {"pack", name}, {"offset", 0},
-                        {"features", {0, 0, 6}}, {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
+                        {"features", {0, 6}}, {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
                         {"display", {-.1, 50, .25, 50.25}}};
     Json catalog = {{"format", 5}, {"schema", 5}, {"bands", osea::bandTable()},
                     {"assets", {{name, asset}}}, {"tiles", Json::array({entry})}};
     std::ofstream(index) << catalog;
     std::ofstream(path, std::ios::binary) << pack;
     const auto cells = readOseaCatalogue(index, {});
-    require(cells.size() == 3 && cells.back().id() == "openseamap:b6_0_500000000", "Tile identity lost");
+    require(cells.size() == 2 && cells.back().id() == "openseamap:b5_0_500000000", "Tile identity lost");
     const auto& cell = cells.back();
     require(preparedMeshDirectory == "p" && preparedMeshOrder("enc-pages-13", 0xfedcba9876543210ULL) ==
             "13-fedcba9876543210", "Expected a compact mesh directory with the complete record order");
     const auto package = providerPackagePath(cache / "new profile", cell);
     const auto lockPath = providerCellLockPath(package, cell);
-    require(lockPath == package.parent_path() / "b6_0_500000000.cell.lock" &&
+    require(lockPath == package.parent_path() / "b5_0_500000000.cell.lock" &&
             providerCellLockPath(package, cells.front()) != lockPath, "Expected distinct portable cell locks per band");
     {
         const CacheLock lock(lockPath, {});
         require(fs::is_regular_file(lockPath), "Provider cell lock is not a real filesystem file");
     }
-    require(cells[0].osea->pack == cell.osea->pack && cells[1].version() == cell.version() &&
-            cells[0].usage == 4 && cells[1].usage == 5 && cell.usage == 6, "Unshared detail slice");
+    require(cells[0].osea->pack == cell.osea->pack && cells[0].version() == cell.version() &&
+            cells[0].usage == 4 && cell.usage == 5, "Unshared detail slice");
     {
         ChartSources bulk;
         bulk.cacheDirectory = cache / "Europe";
@@ -528,10 +528,13 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         const auto metadata = readOseaRecords(local, [&](const ChartFeature& r) {
             buoy |= r.sourceType == "osea:LateralBuoy";
         }, {});
-        require(metadata.usageBand == view.usage && buoy == (view.usage == 6), "Incorrect detail mask");
+        require(metadata.usageBand == view.usage && buoy == (view.usage == 5), "Incorrect detail mask");
     }
     auto sparse = catalog;
-    sparse["tiles"][0]["features"] = {0, 6};
+    sparse["tiles"][0]["features"] = {0, 0, 6};
+    std::ofstream(index) << sparse;
+    rejects([&] { readOseaCatalogue(index, {}); });
+    sparse = catalog;
     std::ofstream(index) << sparse;
     ProviderCatalogue remote;
     for (auto& view : readOseaCatalogue(index, {})) remote.emplace(view.id(), view);
@@ -546,9 +549,14 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         const auto selected = chartCellsForViewportAndNearby(close, keys, cache, false, false, false, {}, 0);
         require(selected.stack.size() == 2 && selected.visible == std::vector{visible.front().id()} &&
                 std::ranges::count(selected.stack, 5u, &ChartStackEntry::band) == 1,
-                "Harbor fallback duplicated a key or invented Berthing");
+                "Close zoom duplicated a Harbor key");
     }
-    rejects([&] { extractOseaTile(path, remote.begin()->second, output, {}); });
+    {
+        const auto invalid = tile("B42", false, 56);
+        std::ofstream(output, std::ios::binary) << invalid;
+        rejects([&] { readOseaRecords(output, [](const auto&) {}, {}); });
+        fs::remove(output);
+    }
     {
         const auto payload = tile("B42", false, osea::detailViews);
         const auto hash = digest(payload), file = hash + ".pack";
@@ -589,7 +597,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         tiles.push_back(other);
         std::ofstream(index) << split;
         const auto pair = readOseaCatalogue(index, {});
-        require(pair.size() == 6 && pair.front().osea->pack == pair.back().osea->pack, "Duplicate pack metadata");
+        require(pair.size() == 4 && pair.front().osea->pack == pair.back().osea->pack, "Duplicate pack metadata");
     }
     auto west = catalog;
     west["tiles"][0]["id"] = "b4_-2500000_500000000.osea";
@@ -618,13 +626,13 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     rejects([&] { readOseaCatalogue(index, {}); });
     for (unsigned n : {0u, 7u}) {
         auto wrongCount = catalog;
-        wrongCount["tiles"][0]["features"][2] = n;
+        wrongCount["tiles"][0]["features"][1] = n;
         std::ofstream(index) << wrongCount;
         const auto mismatched = readOseaCatalogue(index, {});
         rejects([&] { extractOseaTile(path, mismatched.back(), output, {}); });
     }
     ProviderCatalogue all;
-    for (unsigned i = 1; i <= 6; ++i) {
+    for (unsigned i = 1; i <= osea::bands.size(); ++i) {
         auto copy = cell;
         copy.usage = i;
         copy.compilationScale = osea::bands[i-1].scale;
@@ -637,7 +645,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     }
     ProviderViewportIndex pianoIndex;
     auto snapshot = std::make_shared<const ProviderCatalogue>(all);
-    for (unsigned i = 1; i <= 6; ++i) {
+    for (unsigned i = 1; i <= osea::bands.size(); ++i) {
         ChartViewport view{{.1, 50.1, .2, 50.2}, i, std::pair{.15, 50.15}};
         auto quilt = std::make_shared<ChartQuilt>();
         view.quilt = quilt;
@@ -648,10 +656,10 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             return chartCellsForViewportAndNearby(view, inventory, cache, false, false, false, {}, 200);
         };
         const auto automatic = select(indexed);
-        require(automatic.stack.size() == 6 && automatic.stack == select(direct).stack &&
+        require(automatic.stack.size() == osea::bands.size() && automatic.stack == select(direct).stack &&
                 automatic.visible.size() == 1 && automatic.nearby.empty() &&
                 all.at(automatic.visible.front()).usage == i, "Piano changed automatic OSEA work");
-        for (unsigned band = 1; band <= 6; ++band) {
+        for (unsigned band = 1; band <= osea::bands.size(); ++band) {
             const auto key = std::ranges::find(automatic.stack, band, &ChartStackEntry::band);
             require(key != automatic.stack.end() && key->scale == osea::bands[band-1].scale,
                     "Missing OSEA scale key");
@@ -661,7 +669,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         quilt->reference.clear();
         quilt->hidden.insert(automatic.visible.front());
         const auto hidden = select(indexed);
-        require(hidden.stack.size() == 6 && hidden.visible.empty(), "Hidden band triggered another scale");
+        require(hidden.stack.size() == osea::bands.size() && hidden.visible.empty(), "Hidden band triggered another scale");
         ChartProviderSelection disabled;
         disabled.set(ChartProvider::openseamap, false);
         indexed.clear();
@@ -670,7 +678,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         std::vector<ChartInventoryCell> result;
         appendViewportCells(result, all, cache, {{.1, 50.1, .2, 50.2}, i});
         require(result.size() == 1 && result.front().usageBand == i, "Mixed usage bands in one viewport");
-        if (i < 6) {
+        if (i < osea::bands.size()) {
             const auto scale = osea::bands[i-1].floor;
             require(chartBandForScale(scale) == i + 1 && chartBandForScale(scale + 1) == i,
                     "Zoom thresholds diverged from published bands");
@@ -754,7 +762,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         } else require(row.type == "LandArea", "Unexpected record");
     }, {});
     require(count == 11 && aroundCount == 1 && sectorCount == 2 &&
-            info.cell == cell.cell && info.usageBand == 6 && info.compilationScale == 5000 && info.depthUnits.empty(), "Unexpected light, surface or depth metadata");
+            info.cell == cell.cell && info.usageBand == 5 && info.compilationScale == 22000 && info.depthUnits.empty(), "Unexpected light, surface or depth metadata");
     {
         std::size_t largest{}, measured{};
         const auto records = spoolOseaDataset(output, cache, {}, {}, &largest);
@@ -831,7 +839,7 @@ void drainageBanks() {
             "Crowded banks should emerge in the Harbor band");
     require(density.limit({-1000, 10}, {0, 10}) == 0, "Density leaked into a neighbouring cell");
     for (int n = 20; n < 100; ++n) density.add({0, n * 9.0}, {1000, n * 9.0});
-    require(density.limit(a, b) == 15000, "Bank strokes hidden at Berthing scale");
+    require(density.limit(a, b) == 15000, "Bank strokes hidden at close zoom");
     OseaWaterwayNames names;
     const auto add = [&](std::string_view name, float x, float scale) {
         names.add(name, EncPoint{x, 10, "NEWOBJ", {}}, scale);

@@ -7,6 +7,9 @@
 
 namespace chart {
 
+// The shared viewport has six ENC usage bands. OSEA ends at Harbor.
+unsigned oseaViewportBand(unsigned usage);
+
 inline constexpr std::string_view oseaCatalogUrl =
     "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v5/catalog.json";
 

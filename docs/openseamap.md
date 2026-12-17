@@ -26,10 +26,9 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 2 General | > 700,000 to 2,000,000 | 5° |
 | 3 Coastal | > 200,000 to 700,000 | 1.25° |
 | 4 Approach | > 65,000 to 200,000 | 0.25° |
-| 5 Harbor | > 15,000 to 65,000 | 0.25° |
-| 6 Berthing | ≤ 15,000 | 0.25° |
+| 5 Harbor | ≤ 65,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal follows the verified source grid. Selected inland river and canal cells in Germany and in Russia at or east of 45°E stop at Coastal. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/63cb8c339ae5e31964c0731d2fbe11f4ef20185d/config/detail-exclusions.json) excludes these cells from bands 4–6. The remaining detail cells provide Approach and Harbor. Berthing is present at ports, marinas and docks in those cells. Where Harbor is available without Berthing, the viewer keeps Harbor active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor and Berthing keep full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal follows the verified source grid. Selected inland river and canal cells in Germany and in Russia at or east of 45°E stop at Coastal. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/271c4f37fbc9cdec97a2b0323b7148221ec77176/config/detail-exclusions.json) excludes these cells from bands 4 and 5. The remaining detail cells provide Approach and Harbor. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -39,7 +38,7 @@ underneath. Use repeated `--chart-provider` arguments to choose a specific set.
 chartplotter --list-chart-providers
 chartplotter --chart-provider elwis --chart-provider openseamap --view=12.33,53.43,12.48,53.51
 chartplotter --chart-provider openseamap --area=12.315,45.402,12.37,45.45
-chartplotter --chart-provider openseamap --chart-cell openseamap:b6_247500000_600000000
+chartplotter --chart-provider openseamap --chart-cell openseamap:b5_247500000_600000000
 ```
 
 The viewer downloads the catalog and the immutable packs needed by the view
@@ -76,13 +75,13 @@ The first command verifies the cached packs by length and SHA-256. The second
 checks the catalog and can replace a damaged download. Use `--cache-dir DIR`
 consistently on all commands to select a separate cache. The catalog and
 packages are under `providers/openseamap` in that directory. The regional
-catalog uses `europe-catalog-v5.json` with its own refresh state. Download
+catalog uses `europe-catalog-v5-harbor.json` with its own refresh state. Download
 the required areas once online before using this layout offline.
 
 BBN validates each selected tile's SHA-256 and uses the upstream OSEA 5
 reader to stream its band-specific surface and thematic records into the feature
 store and prepared mesh. This avoids raw OSM imports and a second shoreline
-download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain nautical tags and revisions. Object timestamps are UTC Unix seconds. Scale limits are numeric and object details omit the generator’s visibility explanations. Minor roads and small isolated lakes may be omitted. OSEA 5 requires a fresh download of each area. Earlier catalog files,
+download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain nautical tags and revisions. Object timestamps are UTC Unix seconds. Scale limits are numeric and object details omit the generator’s visibility explanations. Minor roads and small isolated lakes may be omitted. The five-band OSEA 5 catalog requires a fresh download of each area. Earlier catalog files,
 tile packs and installed generations cannot supply offline selection,
 search results or rendering. The shared feature index is rebuilt once for schema 8. Other providers keep their downloaded chart files, but preparing their indexes again can take time.
 
@@ -107,7 +106,7 @@ and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
 are omitted unless there is boating or nautical evidence. From one to five
 hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/63cb8c339ae5e31964c0731d2fbe11f4ef20185d/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/271c4f37fbc9cdec97a2b0323b7148221ec77176/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave

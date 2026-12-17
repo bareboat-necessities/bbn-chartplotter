@@ -9,7 +9,7 @@ import subprocess
 
 VIEWS = {
     'harbor': ('osea', '--chart-provider openseamap --view=2.99,39.868,3.11,39.935'),
-    'berthing': ('osea', '--chart-provider openseamap --view=3.074,39.895,3.091,39.906'),
+    'harbor-close': ('osea', '--chart-provider openseamap --view=3.074,39.895,3.091,39.906'),
     'coastal': ('osea', '--chart-provider openseamap --view=2.36,39.51,3.56,40.15'),
     'gibraltar': ('osea', '--chart-provider openseamap --view=-5.45,36.08,-5.31,36.18'),
     'new-york': ('noaa', 'US5NYCBG.000 US5NYCDG.000'),

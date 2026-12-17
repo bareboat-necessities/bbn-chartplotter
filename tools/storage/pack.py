@@ -10,7 +10,7 @@ from prepare import CELLS
 
 
 def physical(name):
-    return ('b4' + name[2:] if name[1] in '56' else name) + '.osea'
+    return ('b4' + name[2:] if name[1] == '5' else name) + '.osea'
 
 
 def benchmark_tiles(catalog):
@@ -23,7 +23,7 @@ def benchmark_tiles(catalog):
     views = set()
     for row in selected:
         counts = row['features']
-        sizes = (2, 3) if row['id'].startswith('b4_') else (1,)
+        sizes = (2,) if row['id'].startswith('b4_') else (1,)
         if not isinstance(counts, list) or len(counts) not in sizes:
             raise ValueError('invalid view counts for ' + row['id'])
         if row['pack'] not in catalog['assets']:
@@ -96,7 +96,7 @@ def main():
     # This reduced catalogue is only for --offline tests. No pack is published.
     subset = {k: catalog[k] for k in ('format', 'schema', 'bands', 'attribution', 'generation')}
     subset.update(tiles=selected, assets=assets)
-    (args.inputs / 'europe-catalog-v5.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
+    (args.inputs / 'europe-catalog-v5-harbor.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
 
 
 if __name__ == '__main__':

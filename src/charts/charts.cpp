@@ -1189,7 +1189,7 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
 
 // OSEA normalization changes affect stored feature records as well as meshes.
 // Keep the upstream tile checksum independent of this local generation key.
-constexpr std::string_view oseaNormalization = "osea-9-v5-marine";
+constexpr std::string_view oseaNormalization = "osea-10-v5-harbor";
 static_assert(oseaNormalization.starts_with("osea-"));
 constexpr auto oseaMeshFamily = oseaNormalization.substr(5);
 
@@ -1203,7 +1203,7 @@ bool currentOseaGeneration(const InventoryRevision& revision) {
 bool linkOseaSource(const fs::path& verified, const fs::path& output,
                     const DatasetGeneration& generation, unsigned views, std::stop_token stop) {
     std::error_code error;
-    for (unsigned band = 4; band <= 6; ++band) {
+    for (unsigned band = 4; band <= osea::bands.size(); ++band) {
         auto name = verified.filename().string();
         if (!(views & osea::bandBit(band)) || name.size() < 3 || name[1] == static_cast<char>('0' + band)) continue;
         name[1] = static_cast<char>('0' + band);
@@ -1824,7 +1824,7 @@ std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCom
     // always retains all SCAMIN ranges, including those beyond this page.
     const auto denominator = displayedScale({region.center(), request.viewport->metresPerPixel});
     const auto scale = static_cast<unsigned>(std::clamp(denominator * 0.85, 1.0, 200'000.0));
-    const auto queryScale = osea::selects(cell.usage, cell.osea->viewMask, osea::bandForScale(scale)) ? scale : 0u;
+    const auto queryScale = cell.usage == osea::bandForScale(scale) ? scale : 0u;
 
     // Pick ordinals belong to the exact input stream used to build a mesh.
     // Keep the private index alive for outstanding picks, including after

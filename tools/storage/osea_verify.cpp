@@ -86,7 +86,7 @@ int main(int argc, char** argv) try {
         fs::remove(file);
         bands.insert(cell.usage);
     }
-    if (bands.size() != 6 || !std::cout.flush()) throw std::runtime_error("Incomplete six-band report");
+    if (bands != std::set<unsigned>{1, 2, 3, 4, 5} || !std::cout.flush()) throw std::runtime_error("Incomplete five-band report");
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

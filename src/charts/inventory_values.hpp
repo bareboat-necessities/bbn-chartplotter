@@ -51,8 +51,11 @@ inline constexpr auto spellings(MeasurementUnit) {
 inline constexpr auto spellings(osea::Producer) {
     return std::array<std::string_view, 2>{"", osea::producerName};
 }
+// The five-band catalog reuses Harbor IDs with different content. Bind
+// installed revisions to this layout as well as the public OSEA version.
+inline constexpr std::string_view oseaProduct = "osea-v5-harbor";
 inline constexpr auto spellings(osea::Product) {
-    return std::array<std::string_view, 2>{"", osea::productName};
+    return std::array<std::string_view, 2>{"", oseaProduct};
 }
 
 template<class Id>

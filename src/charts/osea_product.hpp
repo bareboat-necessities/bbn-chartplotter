@@ -4,11 +4,9 @@
 
 #pragma once
 #include "charts/chart_inventory.hpp"
-#include "third_party/osea/identity.hpp"
+#include "charts/inventory_values.hpp"
 
 namespace chart {
-
-inline constexpr std::string_view oseaProduct = osea::productName;
 
 // The installed inventory owns visibility. Apply the same test to selection,
 // activation, rollback and the attached feature-store snapshot. The alias r

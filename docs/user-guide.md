@@ -129,7 +129,7 @@ chartplotter --chart-provider openseamap --offline --prepare-cached --prepare-jo
 chartplotter --chart-provider openseamap --offline --view=24.935,60.134,24.995,60.154
 ```
 
-Use `--chart-cell openseamap:b6_247500000_600000000` with `--chart-provider openseamap` to select a specific Helsinki tile. See [European coverage, zoom bands and cache checks](openseamap.md).
+Use `--chart-cell openseamap:b5_247500000_600000000` with `--chart-provider openseamap` to select a specific Helsinki tile. See [European coverage, zoom bands and cache checks](openseamap.md).
 
 ## Chart portrayal
 

@@ -73,33 +73,28 @@ struct Band {
   double step;
   unsigned surface;
 };
-inline constexpr std::array<Band, 6> bands{{
+inline constexpr std::array<Band, 5> bands{{
     {"Overview", 5000000, 2000000, 15, 0},
     {"General", 1000000, 700000, 5, 1},
     {"Coastal", 350000, 200000, 1.25, 2},
     {"Approach", 90000, 65000, .25, 3},
-    {"Harbor", 22000, 15000, .25, 4},
-    {"Berthing", 5000, 0, .25, 4},
+    {"Harbor", 22000, 0, .25, 4},
 }};
 inline constexpr unsigned bandForScale(unsigned scale) {
-  for (unsigned i = 0; i < 5; ++i)
+  for (unsigned i = 0; i + 1 < bands.size(); ++i)
     if (scale > bands[i].floor)
       return i + 1;
-  return 6;
+  return bands.size();
 }
 inline constexpr unsigned bandBit(unsigned band) {
-  return band >= 1 && band <= 6 ? 1u << (band - 1) : 0u;
+  return band >= 1 && band <= bands.size() ? 1u << (band - 1) : 0u;
 }
 inline constexpr unsigned detailViews = bandBit(4) | bandBit(5);
-inline constexpr bool selects(unsigned band, unsigned mask, unsigned wanted) {
-  return band == wanted || (band == 5 && wanted == 6 && mask == detailViews);
-}
 // Passage visibility only promotes rows that would otherwise disappear
-// within this view. Berthing always uses the original local SCAMIN.
+// within this view.
 inline constexpr unsigned viewScale(unsigned band, unsigned passage,
                                     unsigned local) {
-  return band == 6 ||
-                 ((band == 4 || band == 5) && local >= bands[band - 2].floor)
+  return (band == 4 || band == 5) && local >= bands[band - 2].floor
              ? local
              : passage;
 }
@@ -111,8 +106,6 @@ inline constexpr unsigned blockViews(unsigned views, unsigned scale) {
   unsigned mask = views;
   if (scale <= bands[3].floor)
     mask &= ~bandBit(4);
-  if ((views & bandBit(6)) && scale <= bands[4].floor)
-    mask &= ~bandBit(5);
   return mask;
 }
 Json bandTable();
@@ -135,7 +128,7 @@ private:
     std::vector<size_t> order;
     std::vector<SpatialNode> nodes;
   };
-  std::array<std::array<SpatialIndex, 6>, 2> spatial_;
+  std::array<std::array<SpatialIndex, bands.size()>, 2> spatial_;
   size_t indexedSize_ = 0;
 };
 using Visitor = std::function<void(Feature &&)>;

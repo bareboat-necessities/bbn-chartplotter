@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: 63cb8c339ae5e31964c0731d2fbe11f4ef20185d
+          ref: 271c4f37fbc9cdec97a2b0323b7148221ec77176
           path: tiles
           persist-credentials: false
       - name: Match the upstream reader, vocabulary and license
@@ -48,7 +48,7 @@ jobs:
       - name: Check live catalog availability and European coverage
         if: github.event_name == 'pull_request'
         run: bash tools/storage/osea_europe.sh check-live
-      - name: Verify the live catalog and all six views with both readers
+      - name: Verify the live catalog and all five views with both readers
         if: github.event_name == 'workflow_dispatch'
         run: bash tools/storage/osea_europe.sh verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

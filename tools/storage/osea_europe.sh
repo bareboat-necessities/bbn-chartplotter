@@ -16,7 +16,8 @@ check_grid() (
     frozen_coverage > "$work/frozen.json"
     check_bands "$work/frozen.json" "$1"
     jq -e '.progress.complete == true and .progress.pending == [] and
-           any(.tiles[]; (.features | length) == 3)' "$1" >/dev/null
+           (.bands|map(.band)) == [1,2,3,4,5] and
+           all(.tiles[]|select(.id|startswith("b4_")); (.features | length) == 2)' "$1" >/dev/null
 )
 if [[ $1 == check-pin ]]; then
     (cd tiles && source tools/release.sh && frozen_coverage) |
