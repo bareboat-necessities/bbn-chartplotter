@@ -64,6 +64,14 @@ if cmp -s "$work/at_raised_threshold.png" "$work/above_default_threshold.png"; t
     exit 1
 fi
 
+snapshot northwest --tilt 65 --relief-light-azimuth 315 --relief-light-elevation 20
+cmp "$work/above_default_threshold.png" "$work/northwest.png"
+snapshot west_southwest --tilt 65 --relief-light-azimuth 246
+if cmp -s "$work/northwest.png" "$work/west_southwest.png"; then
+    printf '%s\n' 'Changing the relief light bearing did not change the rendered Boston view.' >&2
+    exit 1
+fi
+
 if "$plotter" --tilt 80.01 > "$work/out-of-range.log" 2>&1 ||
    ! grep -Fq -- '--tilt requires an angle from 0 to 80 degrees' "$work/out-of-range.log"; then
     printf '%s\n' 'An angle above 80 degrees was accepted.' >&2
