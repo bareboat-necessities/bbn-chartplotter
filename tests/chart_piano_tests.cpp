@@ -46,7 +46,7 @@ void controls() {
     const Point size{800, 480};
     const Bounds bounds{-1,-1,1,1};
     const std::vector<ChartStackEntry> stack{{"US3BASE1", 100000, 3, bounds}, {"peru:112", 100000, 3, bounds},
-        {"US5PORT1", 10000, 5, bounds}, {"openseamap:ABC", 20000, 5, bounds}};
+        {"US5PORT1", 10000, 5, bounds}, {"openseamap:b5_0_500000000", 20000, 5, bounds}};
     Chart active;
     active.name = "US5PORT1";
     ActivePlan plan;
@@ -68,7 +68,7 @@ void controls() {
     const auto port = position(batch, "US5PORT1");
     const auto base = position(batch, "US3BASE1");
     const auto sheet = position(batch, "peru:112");
-    expect(port.x < position(batch, "OSEA ABC").x && base.x < sheet.x && port.x < base.x,
+    expect(port.x < position(batch, "OSEA B5").x && base.x < sheet.x && port.x < base.x,
            "Chart keys lost scale order or merged equal scales");
     const auto keyColor = [&](Point p) {
         for (const auto& item : batch.upsert) {
@@ -85,7 +85,7 @@ void controls() {
     };
     const auto [vr, vg, vb] = keyColor(port);
     const auto [rr, rg, rb] = keyColor(sheet);
-    const auto [cr, cg, cb] = keyColor(position(batch, "OSEA ABC"));
+    const auto [cr, cg, cb] = keyColor(position(batch, "OSEA B5"));
     expect(vg > vb && vg > vr && rb > rg && rg > rr && cb > cr && cr > cg,
            "Expected green vector, blue raster and violet OSEA keys");
     expect(scene.pickPresented(port, 3).empty(), "Piano appeared in geographic object picks");
@@ -96,6 +96,10 @@ void controls() {
         expect(result.consumed, "Key release leaked");
         return result.scale;
     };
+    expect(tap(position(batch, "OSEA B5")) == 20000 && piano.quilt()->reference == "openseamap:b5_0_500000000",
+           "OSEA band label lost its tile identity or scale");
+    piano.releaseReference();
+    batch = render();
     const auto initial = piano.quilt();
     expect(tap(base) == 100000 && piano.quilt()->reference == "US3BASE1" && initial->reference.empty(),
            "Tap did not publish the requested scale and immutable identity");

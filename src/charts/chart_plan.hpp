@@ -64,6 +64,7 @@ struct CoverageCandidate {
     bool symbolReachOnly{};
     std::uint32_t compilationScale{};
     std::string name{}; // Short cell name for path-qualified local files.
+    bool pianoOnly{}; // Other OSEA scales at the center, excluded from automatic coverage.
 };
 
 struct CoverageRequest {

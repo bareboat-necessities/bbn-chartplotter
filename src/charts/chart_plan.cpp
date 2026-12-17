@@ -394,7 +394,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
             }
         }
         if (request.quilt && request.quilt->hidden.contains(candidate.id)) continue;
-        ordered.push_back(&candidate);
+        if (!candidate.pianoOnly) ordered.push_back(&candidate);
     }
     const bool raster = request.rasterDisplayScale > 0;
     std::ranges::sort(ordered, {}, [&](const CoverageCandidate* candidate) {

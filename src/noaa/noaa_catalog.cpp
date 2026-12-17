@@ -602,7 +602,7 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
     }
     const auto add = [&](std::string id, unsigned band, bool available, std::span<const Bounds> coverage,
                          const std::vector<CoveragePolygon>& polygons, bool symbolReachOnly = false,
-                         std::uint32_t compilationScale = 0, std::string_view name = {}) {
+                         std::uint32_t compilationScale = 0, std::string_view name = {}, bool pianoOnly = false) {
         checkStop(stop);
         CoverageCandidate candidate;
         candidate.id = std::move(id);
@@ -633,6 +633,7 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         if (candidate.footprints.empty()) return;
         candidate.polygons = polygons;
         candidate.name = name;
+        candidate.pianoOnly = pianoOnly;
         candidate.usable = available && std::ranges::find(unavailable, candidate.id) == unavailable.end();
         ordered.push_back(std::move(candidate));
     };
@@ -668,7 +669,7 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
             fs::is_regular_file(cell.source), prepared ? prepared->cell.coverage : cell.coverage,
             prepared ? prepared->polygons : noPolygons, cell.symbolReachOnly,
             prepared ? prepared->cell.compilationScale : cell.compilationScale,
-            localCell ? std::string_view(cell.cell) : std::string_view{});
+            localCell ? std::string_view(cell.cell) : std::string_view{}, cell.pianoOnly);
     }
     CoverageRequest request{bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)};
     request.quilt = viewport.quilt.get();
