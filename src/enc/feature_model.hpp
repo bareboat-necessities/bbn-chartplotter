@@ -37,7 +37,9 @@ enum class RecordKind { feature = 0, information = 1, spatial = 2 };
 enum class ChartRecordLinks { required, optional };
 
 // A verified source generation. An exchange-set member uses its path within
-// the archive. Provider identifiers and cell names live in the inventory and metadata.
+// the archive. Path-backed sources use filesystem::path::generic_string(),
+// matching the inventory's persisted keys on every platform. Provider
+// identifiers and cell names live in the inventory and metadata.
 struct DatasetVersionRef {
     std::string source;
     std::string member;

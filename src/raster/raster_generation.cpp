@@ -354,7 +354,7 @@ bool newerRasterRevision(const InventoryRevision& candidate, const Sheet& candid
                         const InventoryRevision& current, const fs::path& cache, const ResourceManager* resources,
                         std::stop_token stop) {
     const DatasetGeneration currentGeneration(cache,
-        {current.cell.source.string(), current.cell.member, current.cell.fingerprint}, {}, stop);
+        {current.cell.source.generic_string(), current.cell.member, current.cell.fingerprint}, {}, stop);
     const auto currentSheet = readManifest(currentGeneration, resources, stop);
     const auto compare = [](const auto& candidate, const auto& current) {
         return candidate && current ? *candidate <=> *current : std::strong_ordering::equal;
@@ -841,7 +841,7 @@ RasterInstallResult installRasterGeneration(const ProviderCell& cell, const fs::
     const bool imported = isImportedBrazilRaster(revision);
     revision.cell.source = imported ? cache / generationDirectory / fingerprint / "source" : sourceName;
     auto generation = std::make_shared<DatasetGeneration>(cache,
-        DatasetVersionRef{revision.cell.source.string(), {}, fingerprint}, fs::path{}, stop);
+        DatasetVersionRef{revision.cell.source.generic_string(), {}, fingerprint}, fs::path{}, stop);
     fs::create_directories(generation->bundle());
     const CacheLock lock(generation->bundle() / ".raster-install.lock", stop);
     const auto current = inventory.active("installed", identity, false);
@@ -990,7 +990,7 @@ std::optional<Chart> loadPublishedRaster(const InventoryRevision& revision, cons
     const ResourceManager* resources, std::stop_token stop, RasterTileCache* tileCache) {
     if (revision.standard != InventoryStandard::bsbKap) throw std::invalid_argument("Expected a BSB/KAP generation");
     auto generation = std::make_shared<DatasetGeneration>(cache,
-        DatasetVersionRef{revision.cell.source.string(), revision.cell.member, revision.cell.fingerprint}, fs::path{}, stop);
+        DatasetVersionRef{revision.cell.source.generic_string(), revision.cell.member, revision.cell.fingerprint}, fs::path{}, stop);
     if (revision.generationManifest != (generation->bundle() / manifestName).lexically_relative(cache)) {
         throw std::runtime_error("Raster publication points outside its generation manifest");
     }

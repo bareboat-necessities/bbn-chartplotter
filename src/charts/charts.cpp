@@ -1467,7 +1467,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         const auto featureMember = provider == ChartProvider::openseamap ? baseName.string() :
             provider == ChartProvider::noaa ? std::string{} : member;
         auto generation = std::make_shared<DatasetGeneration>(compiler.cacheDirectory(),
-            DatasetVersionRef{origin.string(), featureMember, key}, compiler.featureDatabase(), stop);
+            DatasetVersionRef{origin.generic_string(), featureMember, key}, compiler.featureDatabase(), stop);
         if (publishing) observe({ActivationState::staged});
         auto files = encSourceFiles({input, archiveIndex, key});
         if (files.empty()) throw std::runtime_error("Missing chart inputs for " + origin.string());
@@ -1479,7 +1479,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         // Polygon triangulation depends on normalized geometry and the cell
         // projection, independently of the active portrayal catalogue and safety profile.
         const auto areaGeometry = generation->bundle() / "geometry" / "enc-areas-1" / (selector + ".sqlite");
-        const ChartIndex index{compiler, origin.string(), featureMember, key};
+        // InventoryStore persists generic path spelling. Use the same key
+        // for feature rows and mesh record orders, even when the native path
+        // contains backslashes and an inventory round trip returns slashes.
+        const ChartIndex index{compiler, generation->version().source, featureMember, key};
         const auto version = index.meshVersion();
         const auto needsIndex = !version;
         if (request.preparedOnly && needsIndex) return {};
@@ -1781,7 +1784,7 @@ std::optional<Chart> loadPublished(const ChartCompiler& compiler, const Inventor
                                  ". Download and prepare the current tile pack.");
     }
     const DatasetGeneration pin(compiler.cacheDirectory(),
-        {revision.cell.source.string(), revision.cell.member, revision.cell.fingerprint}, compiler.featureDatabase(), stop);
+        {revision.cell.source.generic_string(), revision.cell.member, revision.cell.fingerprint}, compiler.featureDatabase(), stop);
     const auto manifest = readGenerationManifest(compiler.cacheDirectory(), revision);
     return prepareGeneration(compiler, revision.cell.provider, revision.identity, revision.cell.source,
                              manifest.source, manifest.member, revision.cell.archiveIndex, revision.cell.fingerprint,
@@ -1892,7 +1895,7 @@ std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCom
     };
     const auto key = fingerprintSources({}, stop, tile.string());
     const auto pack = providerPackagePath(compiler.cacheDirectory(), cell);
-    auto page = std::make_shared<Page>(pack.parent_path(), DatasetVersionRef{pack.string(), tile.filename().string(), key}, stop);
+    auto page = std::make_shared<Page>(pack.parent_path(), DatasetVersionRef{pack.generic_string(), tile.filename().string(), key}, stop);
     const auto workspace = tile.parent_path();
     const auto mesh = workspace / "page.mesh";
     const auto decoderBytes = oseaDecoderReservation(driverPreparationBytes(tile, {}, stop));
@@ -2599,7 +2602,7 @@ bool ChartLoader::isCurrentGeneration(const Chart& chart) const {
     const auto& version = chart.generation->version();
     const auto matches = [&](std::string_view identity) {
         const auto head = impl_->compiler->inventory().active("installed", identity, false);
-        return head && DatasetVersionRef{head->cell.source.string(),
+        return head && DatasetVersionRef{head->cell.source.generic_string(),
             head->cell.provider == ChartProvider::noaa ? std::string{} : head->cell.member, head->cell.fingerprint} == version;
     };
     return matches(chart.id()) || matches(inventoryKey(version.source, version.member));

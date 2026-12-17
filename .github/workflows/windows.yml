@@ -163,6 +163,9 @@ jobs:
           if (!(Test-Path (Join-Path $cache 'features.sqlite')) -or $cold -notmatch 'Preprocessing US5BOSCD') {
             throw "Expected real cold NOAA preparation and a feature database"
           }
+          # The feature index and inventory must agree on source spelling,
+          # before any reload can silently repair or duplicate an index row.
+          $null = Invoke-Bbn 'windows-bundle-tests' @('--verify-noaa-cache', $cache)
           $warm = Invoke-Bbn 'chartplotter' ($chartArgs + '--offline')
           if ($warm -match 'Preprocessing |Preparing safety portrayal for ') {
             throw "Offline NOAA reuse unexpectedly rebuilt a prepared chart"
@@ -173,6 +176,9 @@ jobs:
           if ($onlineWarm -match 'Preprocessing |Preparing safety portrayal for ') {
             throw "Online NOAA reuse unexpectedly rebuilt a prepared chart"
           }
+          $null = Invoke-Bbn 'windows-bundle-tests' @('--verify-noaa-cache', $cache)
+          $afterMeshes = @(Get-ChildItem (Join-Path $cache 'dataset-generations') -Recurse -File -Filter '*.mesh')
+          if ($afterMeshes.Count -ne $meshes.Count) { throw "Cached preparation created an extra NOAA mesh" }
           foreach ($mesh in $meshes) {
             $after = Get-Item -LiteralPath $mesh.FullName
             if ($after.Length -ne $mesh.Length -or $after.LastWriteTimeUtc -ne $mesh.LastWriteTimeUtc) {

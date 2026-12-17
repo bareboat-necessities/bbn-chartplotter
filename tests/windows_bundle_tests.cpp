@@ -3,6 +3,8 @@
 */
 #include "platform/files.hpp"
 #include "downloader/downloads.hpp"
+#include "charts/feature_store.hpp"
+#include "charts/inventory_store.hpp"
 #include "terrain/terrain_source.hpp"
 #include "terrain/world_elevation_raster.hpp"
 #include "util/gdal_registration.hpp"
@@ -37,6 +39,22 @@ int main(int argc, char** argv) {
             if (failure) std::rethrow_exception(failure);
             if (std::filesystem::file_size(archive) < 1000) throw std::runtime_error("Missing NOAA archive");
             std::cout << "Downloaded and validated " << archive << " and joined download worker" << std::endl;
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--verify-noaa-cache") {
+            const auto cache = std::filesystem::path(argv[2]);
+            const chart::InventoryStore inventory(cache / "chart-inventory.sqlite");
+            const auto installed = inventory.active("installed", "US5BOSCD", false);
+            if (!installed || installed->generationManifest.empty())
+                throw std::runtime_error("Missing installed NOAA generation");
+            const chart::FeatureStore features(cache / "features.sqlite", chart::FeatureStore::Mode::readOnly);
+            const chart::DatasetVersionRef version{installed->cell.source.generic_string(), installed->cell.member,
+                                                    installed->cell.fingerprint};
+            if (!features.containsManaged(version) || features.managedRecordOrders(version.fingerprint).size() != 1)
+                throw std::runtime_error("NOAA inventory and feature index disagree on the unique source path");
+            if (!features.metadata(version.source, version.member))
+                throw std::runtime_error("NOAA feature rows are not visible under the published inventory head");
+            std::cout << "Verified one indexed NOAA generation: " << version.source << std::endl;
             return 0;
         }
         if (argc != 1) return 1;
