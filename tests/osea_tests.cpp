@@ -22,6 +22,7 @@
 #include <openssl/sha.h>
 #include <zstd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -527,6 +528,16 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     std::vector<ChartInventoryCell> visible;
     appendViewportCells(visible, remote, cache, {{.1, 50.1, .2, 50.2}, 6});
     require(visible.size() == 1 && visible.front().usageBand == 5, "Missing non-port waterfront at close zoom");
+    {
+        ChartViewport close{{.1, 50.1, .2, 50.2}, 6, std::pair{.15, 50.15}};
+        close.quilt = std::make_shared<ChartQuilt>();
+        std::vector<ChartInventoryCell> keys;
+        appendViewportCells(keys, remote, cache, close);
+        const auto selected = chartCellsForViewportAndNearby(close, keys, cache, false, false, false, {}, 0);
+        require(selected.stack.size() == 2 && selected.visible == std::vector{visible.front().id()} &&
+                std::ranges::count(selected.stack, 5u, &ChartStackEntry::band) == 1,
+                "Harbor fallback duplicated a key or invented Berthing");
+    }
     rejects([&] { extractOseaTile(path, remote.begin()->second, output, {}); });
     {
         const auto payload = tile("B42", false, osea::detailViews);
@@ -608,9 +619,44 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         copy.usage = i;
         copy.compilationScale = osea::bands[i-1].scale;
         copy.cell[1] = char('0' + i);
+        const auto step = osea::bands[i-1].step;
+        const auto south = i == 1 ? 45. : 50.;
+        copy.coverage = {{0, south, step, south + step}};
+        if (i == 1) copy.cell = "b1_0_450000000";
         all.emplace(copy.id(), copy);
     }
+    ProviderViewportIndex pianoIndex;
+    auto snapshot = std::make_shared<const ProviderCatalogue>(all);
     for (unsigned i = 1; i <= 6; ++i) {
+        ChartViewport view{{.1, 50.1, .2, 50.2}, i, std::pair{.15, 50.15}};
+        auto quilt = std::make_shared<ChartQuilt>();
+        view.quilt = quilt;
+        std::vector<ChartInventoryCell> indexed, direct;
+        pianoIndex.append(indexed, snapshot, cache, view);
+        appendViewportCells(direct, all, cache, view);
+        const auto select = [&](const auto& inventory) {
+            return chartCellsForViewportAndNearby(view, inventory, cache, false, false, false, {}, 200);
+        };
+        const auto automatic = select(indexed);
+        require(automatic.stack.size() == 6 && automatic.stack == select(direct).stack &&
+                automatic.visible.size() == 1 && automatic.nearby.empty() &&
+                all.at(automatic.visible.front()).usage == i, "Piano changed automatic OSEA work");
+        for (unsigned band = 1; band <= 6; ++band) {
+            const auto key = std::ranges::find(automatic.stack, band, &ChartStackEntry::band);
+            require(key != automatic.stack.end() && key->scale == osea::bands[band-1].scale,
+                    "Missing OSEA scale key");
+            quilt->reference = key->id;
+            require(select(indexed).visible == std::vector{key->id}, "OSEA key did not select its own view");
+        }
+        quilt->reference.clear();
+        quilt->hidden.insert(automatic.visible.front());
+        const auto hidden = select(indexed);
+        require(hidden.stack.size() == 6 && hidden.visible.empty(), "Hidden band triggered another scale");
+        ChartProviderSelection disabled;
+        disabled.set(ChartProvider::openseamap, false);
+        indexed.clear();
+        pianoIndex.append(indexed, snapshot, cache, view, disabled);
+        require(indexed.empty(), "Disabled OSEA layer populated piano");
         std::vector<ChartInventoryCell> result;
         appendViewportCells(result, all, cache, {{.1, 50.1, .2, 50.2}, i});
         require(result.size() == 1 && result.front().usageBand == i, "Mixed usage bands in one viewport");

@@ -20,6 +20,8 @@ constexpr auto firstOverlay = std::numeric_limits<OverlayId>::max() - 3000;
 
 std::string chartName(const ChartStackEntry& key) {
     if (!key.name.empty()) return key.name;
+    if (key.id.starts_with("openseamap:b") && key.band >= 1 && key.band <= 6)
+        return "OSEA B" + std::to_string(key.band);
     if (isCommunityChart(key.id)) return "OSEA " + key.id.substr(key.id.find(':') + 1);
     return key.id;
 }

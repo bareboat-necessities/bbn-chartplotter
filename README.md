@@ -204,7 +204,7 @@ Turn off **NOAA online tiles** in Layers to use **D**, **F7** and **F8**. If a c
 
 ### Chart piano
 
-The piano sits above the status bar and lists charts under the **center of the view**, from the most detailed on the left to the broadest on the right. Green keys are vector charts, blue keys are raster sheets and violet keys are OSEA tiles. The underline identifies the top chart.
+The piano sits above the status bar and lists charts under the **center of the view**, from the most detailed on the left to the broadest on the right. Green keys are vector charts, blue keys are raster sheets and violet keys are OSEA tiles. The underline identifies the top chart. Europe’s OSEA keys run from B6 (Berthing) to B1 (Overview) wherever those bands cover the center. Tap a key to zoom to its scale. Where Berthing is absent, Harbor (B5) remains available at close zoom.
 
 - Tap a key to bring a chart forward at its published scale. Swipe to see more keys.
 - Hold and release or right-click for **Quilt** (include adjacent charts), **Only** (isolate one) or **Hide**.
