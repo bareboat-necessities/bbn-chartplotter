@@ -136,14 +136,21 @@ own portrayal rules.
 
 ## Vulkan examples
 
-The release snapshots below use the December 14, 2026 validation tiles, the day
-palette, 980 × 636 pixels and software Vulkan on amd64. These views have no
-separately installed OSM basemap. Run the following commands after caching
-the Helsinki and Venice packs to reproduce them.
+These screenshots and the [README gallery](../README.md#openseamap-community-tiles-for-europe)
+use OSEA v5 tiles generated locally with [osm-chart-tiles #44](https://github.com/bareboat-necessities/osm-chart-tiles/pull/44).
+The source extracts cover Uusimaa and Veneto (December 17, 2026), the Balearic
+Islands (December 16) and Amsterdam (December 12). The published European
+packs can differ in coverage and source dates.
+
+The views below use software Vulkan, the day palette and no separately
+installed basemap. After caching Helsinki and Venice, run these commands
+to open the same areas and save screenshots.
 
 ```sh
 chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
   --view=24.79,60.07,25.21,60.204 --snapshot helsinki-approach.png
+chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
+  --view=24.89,60.115,25.08,60.175 --snapshot helsinki-regional.png
 chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
   --view=24.965,60.141,24.983,60.152 --snapshot suomenlinna.png
 chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
@@ -152,34 +159,25 @@ chartplotter --chart-provider openseamap --no-relief --offline --size 980x636 \
 
 ### Helsinki approaches
 
-The view spans the 25° E tile boundary. The validation release contains
-thematic data from a small sample around Suomenlinna. Shoreline coverage
-extends beyond the area sampled for lights, marks and place names.
+The approach crosses the 25° E tile boundary.
 
 ![Helsinki approaches with offshore marks and islands](openseamap/helsinki-approach.png)
 
-The same view with two locally generated regional tiles shows the difference
-in coverage and scale thresholds. This preview used the December 12
-[Helsinki extract](https://download.bbbike.org/osm/bbbike/Helsinki/) and
-the generator changes from [regional processing](https://github.com/bareboat-necessities/osm-chart-tiles/pull/3)
-and [approach visibility](https://github.com/bareboat-necessities/osm-chart-tiles/pull/4).
-The download command can reproduce this level of detail only once the
-corresponding regional data is published.
+Zoom in on the islands south of Helsinki to see the inner approaches.
 
 ![Helsinki with regional coverage, navigation marks and geographic names](openseamap/helsinki-regional.png)
 
 ### Suomenlinna
 
-At harbour scale, building footprints, individual marks, light characteristics
-and sectors appear. Shared ferry routes use thin strokes.
+The red and green light sectors west of Suomenlinna are visible alongside
+individual marks and light characteristics.
 
 ![Suomenlinna harbour and light sectors](openseamap/suomenlinna.png)
 
 ### Venice
 
-The tile supplies land and complementary unsurveyed water polygons, including
-the lagoon. In this view 12.340° E, 45.435° N is land and 12.350° E, 45.410° N
-is water.
+The wider view shows the Grand Canal, the islands and the channels
+across the lagoon. Blue dashes indicate incompletely surveyed water.
 
 ![Venice islands and water in the lagoon](openseamap/venice.png)
 
