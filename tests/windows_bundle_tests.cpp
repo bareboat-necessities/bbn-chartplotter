@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 #include "platform/files.hpp"
+#include "downloader/downloads.hpp"
 #include "terrain/terrain_source.hpp"
 #include "terrain/world_elevation_raster.hpp"
 #include "util/gdal_registration.hpp"
@@ -11,9 +12,19 @@
 #include <iostream>
 #include <stdexcept>
 
-int main() {
+int main(int argc, char** argv) {
     try {
         chart::platform::initializeRuntime();
+        if (argc == 3 && std::string_view(argv[1]) == "--download-noaa") {
+            const auto directory = std::filesystem::path(argv[2]);
+            if (std::filesystem::exists(directory)) throw std::runtime_error("Expected absent download directory");
+            std::cout << "Downloading NOAA Boston ENC into " << directory << std::endl;
+            const auto archive = chart::downloadNoaaCell("US5BOSCD", directory, false, {});
+            if (std::filesystem::file_size(archive) < 1000) throw std::runtime_error("Missing NOAA archive");
+            std::cout << "Downloaded and validated " << archive << std::endl;
+            return 0;
+        }
+        if (argc != 1) return 1;
         chart::registerGdalDrivers();
         const auto grid = chart::packagedTerrainGrid();
         const auto root = chart::platform::executablePath().parent_path().parent_path();

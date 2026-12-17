@@ -390,6 +390,11 @@ private:
             }
             DownloadResult result;
             const auto& cell = this->cell(index);
+            const auto trace = [&](std::string_view stage) {
+                if (sources_.profilePreparation)
+                    std::osyncstream(std::cerr) << "Chart acquisition " << cell << " | " << stage << std::endl;
+            };
+            trace("queued");
             const auto* provider = remoteProviderCell(sources_, cell);
             if ((skip_ && skip_->cancelled(cell)) ||
                 (provider && (provider->installedOnly() || provider->packageSource == PackageSource::cachedArchive))) {
@@ -432,7 +437,9 @@ private:
             try {
                 checkStop(cellToken);
                 fs::create_directories(saved.parent_path());
+                trace("waiting for cache lock");
                 sourceLock = std::make_shared<CacheLock>(saved.string() + ".lock", cellToken);
+                trace("cache lock acquired");
                 ResourceReservation transfer;
                 if (resources_) {
                     auto charge = resources_->reserve(ResourceKind::download, 256 * 1024, cellToken, priority_,
@@ -510,7 +517,9 @@ private:
                         const OriginTransfer origin("https://www.charts.noaa.gov",
                                                     chartProvider(ChartProvider::noaa).perOrigin, cellToken);
                         const PackageTransfer transferring(skip_, cell);
+                        trace("downloading and validating NOAA ZIP");
                         downloadNoaaCell(cell, directory_, false, cellToken);
+                        trace("NOAA ZIP published");
                     }
                     result.downloadedAlias = !existed;
                 }
@@ -561,6 +570,7 @@ private:
                 }
             }
             sourceLock.reset();
+            trace("transfer finished");
             completed(index, std::move(result));
         }
     }
@@ -1783,7 +1793,13 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
                               bool downloadedAlias = false) {
     const auto saved = compiler.cacheDirectory() / "noaa" / (cell + ".zip");
     std::optional<CacheLock> lock;
+    const auto trace = [&](std::string_view stage) {
+        if (sources.profilePreparation)
+            std::osyncstream(std::cerr) << "NOAA preparation " << cell << " | " << stage << std::endl;
+    };
+    trace("waiting for source lock");
     if (!staged) lock.emplace(saved.string() + ".lock", stop);
+    trace("source lock acquired");
     const auto installed = compiler.inventory().active("installed", cell, /*includeCoverage=*/false);
     const bool refresh = staged && fs::weakly_canonical(fs::absolute(staged->archive)) != saved;
     std::string key;
@@ -1817,8 +1833,10 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
     const auto base = std::ranges::find_if(paths, [&](const fs::path& path) { return path.stem() == cell; });
     const auto archive = fs::path("/vsizip/{" + fs::absolute(input).lexically_normal().string() + '}');
     const auto member = base->lexically_relative(archive).generic_string();
+    trace("archive and fingerprint verified");
     auto result = prepareGeneration(compiler, ChartProvider::noaa, cell, saved, input, member, {}, key,
                                     installed, stop, sources.meshRequest, warmOnly);
+    trace("generation ready");
     if (refresh) {
         // The reusable download and its HTTP validators are a convenience
         // after commit. Offline reopening uses the durable manifest even if

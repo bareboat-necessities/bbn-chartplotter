@@ -939,6 +939,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     const bool steep = options.reliefEnabled && options.tilt.value_or(0) > options.reliefStyle.tiltThreshold;
     auto sources = options.sources;
     sources.meshRequest.metadataOnly = true;
+    sources.profilePreparation = options.rendering.profile;
     // The relief pass uses chart bounds for the initial view. Only 2D cache
     // preparation needs to confirm every prepared portrayal frame here.
     sources.meshRequest.verifyFrames = !steep;
@@ -979,7 +980,10 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     chart::streamCharts(sources, [&](chart::Chart entry) {
         stats.add(entry);
         bounds.push_back(entry.bounds);
-    }, {}, {}, &preparation);
+    }, [&](const chart::LoadProgress& progress) {
+        if (options.rendering.profile) std::clog << "Chart preparation " << progress.completed << '/'
+            << progress.total << " | " << progress.label << std::endl;
+    }, {}, &preparation);
     if (!sources.optionalAreaCoverage && stats.cells == 0 && stats.rasterCharts == 0) {
         throw std::runtime_error("No charts were loaded");
     }

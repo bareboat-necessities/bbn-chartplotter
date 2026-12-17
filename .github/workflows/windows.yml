@@ -77,16 +77,26 @@ jobs:
             $info.RedirectStandardOutput = $true
             $info.RedirectStandardError = $true
             foreach ($argument in $arguments) { $info.ArgumentList.Add($argument) }
+            Write-Host "Running $name $($arguments -join ' ')"
             $process = [System.Diagnostics.Process]::Start($info)
             try {
               $stdout = $process.StandardOutput.ReadToEndAsync()
               $stderr = $process.StandardError.ReadToEndAsync()
-              if (!$process.WaitForExit(300000)) {
+              $timedOut = !$process.WaitForExit(360000)
+              if ($timedOut) {
                 $process.Kill($true)
-                throw "$name timed out"
+                $process.WaitForExit()
               }
               $log = $stdout.GetAwaiter().GetResult() + [Environment]::NewLine + $stderr.GetAwaiter().GetResult()
               Write-Host $log
+              if ($timedOut -or $process.ExitCode -ne 0) {
+                $cachePath = Join-Path $env:LOCALAPPDATA 'bbn-chartplotter/cache'
+                if (Test-Path $cachePath) {
+                  Get-ChildItem $cachePath -Recurse -File | Select-Object FullName, Length |
+                    Format-Table -AutoSize | Out-String -Width 400 | Write-Host
+                }
+              }
+              if ($timedOut) { throw "$name timed out" }
               if ($process.ExitCode -ne 0) { throw "$name failed ($($process.ExitCode))" }
               return $log
             } finally { $process.Dispose() }
@@ -110,8 +120,14 @@ jobs:
           $null = Invoke-Bbn 'chartplotter' @('--prepare-catalogue')
           $catalogue = Join-Path $cache 'portrayal/Signed101_PC_2.1.0.zip'
           if (!(Test-Path $catalogue)) { throw "Missing downloaded portrayal catalogue" }
+          # OSEA is independent of NOAA's live HTTP origin. Test the real
+          # provider cache and decoder even if that origin is unavailable.
+          $null = Invoke-Bbn 'osea-tests' @($catalogue)
+          # Independently exercise the native downloader without the loader
+          # or worker scheduler, using another absent destination directory.
+          $null = Invoke-Bbn 'windows-bundle-tests' @('--download-noaa', (Join-Path $test 'direct download'))
           $chartArgs = @('--chart-provider', 'noaa', '--cell', 'US5BOSCD', '--no-relief',
-                    '--portrayal', 'native', '--prepare-only', '--prepare-jobs', '2', '--download-jobs', '1')
+                    '--portrayal', 'native', '--prepare-only', '--prepare-jobs', '2', '--download-jobs', '1', '--profile')
           $cold = Invoke-Bbn 'chartplotter' $chartArgs
           $zip = Join-Path $cache 'noaa/US5BOSCD.zip'
           if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 1000) { throw "Missing NOAA archive" }
@@ -132,9 +148,6 @@ jobs:
               throw "Offline preparation rewrote $($mesh.FullName)"
             }
           }
-          # Deterministic OSEA packs: prepare three detailed cells in a new
-          # provider cache using the same packaged DLLs and downloaded IHO data.
-          $null = Invoke-Bbn 'osea-tests' @($catalogue)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bbn-chartplotter-windows-amd64
