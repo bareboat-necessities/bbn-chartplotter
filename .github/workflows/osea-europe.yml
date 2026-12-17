@@ -1,10 +1,9 @@
-name: Verify the European OSEA 4 product
+name: Verify the European OSEA 5 product
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/osea-europe.yml
-      - docs/feature-storage/osea-v4/**
       - tools/storage/osea-cells.txt
       - tools/storage/pack.py
       - tools/storage/osea_europe.sh
@@ -41,13 +40,11 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: 0e9dd389f9be7103a5565078208261bcfd4c7cb3
+          ref: 8834187aef59e4269f370213cb79cdc3201db71a
           path: tiles
           persist-credentials: false
       - name: Match the upstream reader, vocabulary and license
         run: bash tools/storage/osea_europe.sh check-pin
-      - name: Check pinned benchmark cells and available views
-        run: python3 tools/storage/pack.py --check-catalog docs/feature-storage/osea-v4/slices.json
       - name: Check live catalog availability and European coverage
         if: github.event_name == 'pull_request'
         run: bash tools/storage/osea_europe.sh check-live
@@ -57,7 +54,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch'
         with:
-          name: osea-v4
+          name: osea-v5
           path: report/
           if-no-files-found: error
           retention-days: 7

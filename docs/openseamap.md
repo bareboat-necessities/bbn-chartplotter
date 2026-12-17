@@ -6,11 +6,11 @@ navigation query. These tiles contain no official soundings. The source model
 uses S-101 feature names and has provisional mappings.
 
 The `openseamap` provider reads the
-[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v4/catalog.json)
+[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v5/catalog.json)
 from [osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles).
 Each pack belongs to one 15° by 15° area. The downloader checks its release
 tag against the tile location and its filename against the pack digest. For
-example, Amsterdam uses `tiles-europe-v4-n45-e0`. Crossing into another area
+example, Amsterdam uses `tiles-europe-v5-n45-e0`. Crossing into another area
 uses the same catalog and the same cache.
 The catalog determines coverage. The European coastal plan includes areas that
 may have no published tiles yet. Even a complete shoreline in a tile does not
@@ -76,20 +76,20 @@ The first command verifies the cached packs by length and SHA-256. The second
 checks the catalog and can replace a damaged download. Use `--cache-dir DIR`
 consistently on all commands to select a separate cache. The catalog and
 packages are under `providers/openseamap` in that directory. The regional
-catalog uses `europe-catalog-v4.json` with its own refresh state. Download
+catalog uses `europe-catalog-v5.json` with its own refresh state. Download
 the required areas once online before using this layout offline.
 
-BBN validates each selected tile's SHA-256 and uses the upstream OSEA 4
+BBN validates each selected tile's SHA-256 and uses the upstream OSEA 5
 reader to stream its band-specific surface and thematic records into the feature
 store and prepared mesh. This avoids raw OSM imports and a second shoreline
-download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain source tags and revisions. OSEA 4 requires a fresh download of each area. Earlier catalog files,
+download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain nautical tags and revisions. Object timestamps are UTC Unix seconds. Scale limits are numeric and object details omit the generator’s visibility explanations. Minor roads and small isolated lakes may be omitted. OSEA 5 requires a fresh download of each area. Earlier catalog files,
 tile packs and installed generations cannot supply offline selection,
 search results or rendering. Other providers keep their caches.
 
-Stop older Chartplotter processes before using this cache with OSEA 4.
+Stop older Chartplotter processes before using this cache with OSEA 5.
 Installed tile identities share one inventory across versions. If you run
 an older binary again, give it a separate `--cache-dir` so it cannot
-replace the active charts in the OSEA 4 cache. When only incompatible
+replace the active charts in the OSEA 5 cache. When only incompatible
 installations or unmatched packs remain, `--prepare-cached` reports a
 download requirement and exits with an error. Download the desired areas
 online before preparing them offline.

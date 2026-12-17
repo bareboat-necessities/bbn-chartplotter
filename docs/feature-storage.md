@@ -140,7 +140,7 @@ The following isolated experiments were recorded earlier in this PR at `24ea4e7`
 
 The [pinned European slices](feature-storage/osea-v4/slices.json) come from [this public catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v4/6239432b3d8f009ed47881ff0836a1fac6c04f743c866075bc15a5ce12ac58a8.catalog.json). The workload requests 54 views across bands 1–6 (18, 10, 7, 7, 10 and 2), including Mallorca and Gibraltar. They occupy 48 physical slices. Harbor and Berthing use the same bytes as Approach in each detail cell. The packer checks the length and SHA-256 of each slice and repacks only those slices for offline use.
 
-Use a Release build of the current checkout. Start in the repository root with an empty working directory for inputs and results. The commands use Bash, curl, jq, Python 3 and the [pinned file hashes](feature-storage/osea-v4/inputs.sha256). If you retained the original packs or matching extracted `.osea` files, set `SLICES` to that directory and skip the pack downloads.
+This benchmark is historical. Use a Release build of the matching OSEA 4 checkout (09a8b3d). Current tools accept only OSEA 5. Start in the repository root with an empty working directory for inputs and results. The commands use Bash, curl, jq, Python 3 and the [pinned file hashes](feature-storage/osea-v4/inputs.sha256). If you retained the original packs or matching extracted `.osea` files, set `SLICES` to that directory and skip the pack downloads.
 
 ```bash
 set -euo pipefail
@@ -187,7 +187,7 @@ An exploratory Boston mesh mismatch led to a reproducible heap-use-after-free in
 
 ### Original schema 6 and 7 comparisons
 
-Run the following historical comparisons in the matching historical checkout. The [current OSEA 4 workload](#reproduce-the-osea-4-workload) uses a different catalog, feature selection and checksum list.
+Run the following historical comparisons in the matching historical checkout. The [historical OSEA 4 workload](#reproduce-the-osea-4-workload) uses a different catalog, feature selection and checksum list.
 
 Use a separate directory for each build and an empty output path. Input files are identified by [SHA-256](feature-storage/inputs.sha256). Public releases change. Supply the retained editions for a byte-identical comparison.
 

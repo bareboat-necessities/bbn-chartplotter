@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <vector>
 #include <cstdint>
 #include <string_view>
 #include <stdexcept>
@@ -509,6 +510,12 @@ inline constexpr Entry<Association> associationNames[]{
 inline constexpr auto associationById = dictionary(associationNames);
 
 enum class Source : std::uint16_t {
+  KV5_sailboat = 1221,
+  KV5_ship = 1220,
+  KV5_motorboat = 1219,
+  KV5_route = 1213,
+  KV5_landuse = 1212,
+  KV5_CEMT = 1211,
   Literal = 0,
   KName = 58,
   KBuilding = 62,
@@ -688,31 +695,62 @@ inline constexpr Entry<Source> sourceNames[]{
   {Source::KType, "type"},
   {Source::KWebsite, "website"},
   {Source::KWikimedia_commons, "wikimedia_commons"},
+  {Source::KV5_CEMT, "CEMT"},
+  {Source::KV5_landuse, "landuse"},
+  {Source::KV5_route, "route"},
+  {Source::KV5_motorboat, "motorboat"},
+  {Source::KV5_ship, "ship"},
+  {Source::KV5_sailboat, "sailboat"},
 };
 inline constexpr auto sourceById = dictionary(sourceNames);
 
-enum class Reason : std::uint16_t {
-  Literal = 0,
-  KWaterfront_footprint_base_8_neighbours_0_rank_0 = 950,
-  KWaterfront_service_base_8_neighbours_0_rank_0 = 951,
-  KWaterfront_residential_base_8_neighbours_0_rank_0 = 952,
-  KWaterfront_track_base_8_neighbours_0_rank_0 = 953,
-  KWaterfront_tertiary_base_8_neighbours_0_rank_0 = 954,
-  KWaterfront_secondary_base_8_neighbours_0_rank_0 = 955,
-  KWaterfront_unclassified_base_8_neighbours_0_rank_0 = 956,
-  KWaterfront_primary_base_8_neighbours_0_rank_0 = 957,
-};
-inline constexpr Entry<Reason> reasonNames[]{
-  {Reason::KWaterfront_footprint_base_8_neighbours_0_rank_0, "waterfront footprint base 8 neighbours 0 rank 0"},
-  {Reason::KWaterfront_service_base_8_neighbours_0_rank_0, "waterfront service base 8 neighbours 0 rank 0"},
-  {Reason::KWaterfront_residential_base_8_neighbours_0_rank_0, "waterfront residential base 8 neighbours 0 rank 0"},
-  {Reason::KWaterfront_track_base_8_neighbours_0_rank_0, "waterfront track base 8 neighbours 0 rank 0"},
-  {Reason::KWaterfront_tertiary_base_8_neighbours_0_rank_0, "waterfront tertiary base 8 neighbours 0 rank 0"},
-  {Reason::KWaterfront_secondary_base_8_neighbours_0_rank_0, "waterfront secondary base 8 neighbours 0 rank 0"},
-  {Reason::KWaterfront_unclassified_base_8_neighbours_0_rank_0, "waterfront unclassified base 8 neighbours 0 rank 0"},
-  {Reason::KWaterfront_primary_base_8_neighbours_0_rank_0, "waterfront primary base 8 neighbours 0 rank 0"},
-};
-inline constexpr auto reasonById = dictionary(reasonNames);
+// Values are scoped to their key. Preserve the order within each domain:
+// wire codes start at one and new spellings can only be appended.
+inline const auto &valueDomains() {
+  using namespace std::literals;
+  static const std::unordered_map<std::string_view, std::vector<std::string_view>> domains{
+      {"highway", {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "service", "living_street", "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link", "track", "pedestrian", "road"}},
+      {"natural", {"water", "coastline", "beach", "cliff", "rock", "sand", "wetland", "bay", "cape", "peak", "reef", "shoal"}},
+      {"water", {"lake", "reservoir", "river", "canal", "basin", "pond", "dock", "harbour", "lagoon", "lock", "tidal_channel"}},
+      {"waterway", {"river", "stream", "canal", "riverbank", "dock", "lock_gate", "dam", "weir", "boatyard", "fairway", "tidal_channel"}},
+      {"man_made", {"pier", "breakwater", "groyne", "lighthouse", "tower", "quay", "beacon"}},
+      {"place", {"island", "islet", "locality", "town", "village", "city", "hamlet", "suburb", "ocean", "sea"}},
+      {"building", {"yes", "house", "residential", "industrial", "commercial", "church", "detached", "apartments", "warehouse"}},
+      {"surface", {"paved", "asphalt", "gravel", "concrete", "unpaved", "sand"}},
+      {"bridge", {"yes", "no", "movable"}},
+      {"access", {"yes", "no", "private", "permissive", "designated", "restricted", "customers", "destination"}},
+      {"type", {"multipolygon", "route", "boundary"}},
+      {"CEMT", {"0", "I", "II", "III", "IV", "Va", "Vb", "VIa", "VIb", "VIc", "VII"}},
+      {"landuse", {"reservoir", "basin", "industrial", "residential"}},
+      {"route", {"ferry", "waterway", "motorboat", "shipping"}},
+      {"leisure", {"marina", "slipway"}},
+      {"amenity", {"ferry_terminal", "fuel"}},
+      {"oneway", {"yes", "no", "-1"}},
+      {"seamark:type", {"buoy_lateral", "buoy_cardinal", "buoy_special_purpose", "buoy_safe_water", "buoy_isolated_danger", "beacon_lateral", "beacon_cardinal", "beacon_special_purpose", "light_major", "light_minor", "light_float", "harbour", "anchorage", "wreck", "rock", "obstruction", "landmark", "restricted_area", "bridge", "fairway", "mooring", "small_craft_facility"}},
+      {"boat", {"yes", "no", "private", "permissive", "designated", "restricted", "customers", "destination"}},
+      {"motorboat", {"yes", "no", "private", "permissive", "designated", "restricted", "customers", "destination"}},
+      {"ship", {"yes", "no", "private", "permissive", "designated", "restricted", "customers", "destination"}},
+      {"sailboat", {"yes", "no", "private", "permissive", "designated", "restricted", "customers", "destination"}},
+      {"@member", {"outer", "inner", "forward", "backward", "main_stream", "side_stream", "stop", "platform"}},
+  };
+  return domains;
+}
+inline unsigned valueCode(std::string_view key, std::string_view value) {
+  auto it = valueDomains().find(key);
+  if (it != valueDomains().end()) {
+    unsigned code = 0;
+    for (auto s : it->second) {
+      ++code;
+      if (s == value) return code;
+    }
+  }
+  return 0;
+}
+inline std::string_view valueSpelling(std::string_view key, unsigned code) {
+  auto it = valueDomains().find(key);
+  if (it == valueDomains().end() || !code || code > it->second.size()) return {};
+  return it->second[code - 1];
+}
 
 // The producer and literal escapes in the reader use the same reverse map.
 // Numeric references go directly through the checked tables above.

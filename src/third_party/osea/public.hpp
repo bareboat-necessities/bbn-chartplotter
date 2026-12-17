@@ -60,16 +60,43 @@ struct PublicCursor : Cursor {
       *code = static_cast<Id>(i);
     return copy(table[i]);
   }
-  std::string reason() {
-    require(array() == 2, "invalid visibility reason");
-    auto i = number();
-    if (!i)
-      return local();
-    const auto &table = vocabulary::reasonById;
-    require(i < table.size() && !table[i].empty(), "unknown visibility reason");
-    spend(40);
-    return copy(table[i]) + " extent " + std::to_string(number()) +
-           "m range 0.000000NM";
+  std::string coded(std::string_view domain) {
+    auto [kind, n] = header();
+    if (kind == 1) {
+      require(n < pool.size(), "invalid literal value");
+      return copy(pool[n]);
+    }
+    require(kind == 0 && n <= UINT32_MAX, "invalid value code");
+    auto s = vocabulary::valueSpelling(domain, unsigned(n));
+    require(!s.empty(), "unknown value code");
+    return copy(s);
+  }
+  std::string objectId() {
+    auto [kind, n] = header();
+    require(kind == 0 && n % 4 < 3, "invalid OSM identity");
+    spend(21);
+    return "nwr"[n % 4] + std::to_string(n / 4);
+  }
+  std::string identity() {
+    if (!take(0x82)) return copy(text());
+    auto id = objectId();
+    auto suffix = local();
+    require(suffix.starts_with('/'), "missing identity suffix");
+    return id + suffix;
+  }
+  Json provenance() {
+    auto fields = array();
+    if (!fields) return Json::array();
+    require(fields == 4, "bad origin tuple");
+    auto revision = number(), input = number();
+    Json time = take(0xf6) ? Json(nullptr) : Json(number());
+    Json members = Json::array();
+    for (auto n = pairs(); n; --n) {
+      spend(3 * sizeof(Json));
+      auto id = objectId();
+      members.push_back(Json::array({std::move(id), coded("@member")}));
+    }
+    return Json::array({revision, input, time, std::move(members)});
   }
   // Only arbitrary attribute values and revision tuples need a JSON value.
   Json value(unsigned depth = 3) {
@@ -129,7 +156,7 @@ struct PublicCursor : Cursor {
     return bytes;
   }
   void start(unsigned fields, size_t rows) {
-    require(array() == fields && number() == 4, "unsupported public frame");
+    require(array() == fields && number() == 5, "unsupported public frame");
     auto count = array();
     require(count <= budget, "excessive string pool");
     spend(count * sizeof(std::string_view));
@@ -141,7 +168,8 @@ struct PublicCursor : Cursor {
   void tags(Feature &f) {
     for (auto n = pairs(); n; --n) {
       auto key = symbol<vocabulary::sourceNames>(vocabulary::sourceById);
-      require(f.source.emplace(std::move(key), local()).second,
+      auto val = coded(key);
+      require(f.source.emplace(std::move(key), std::move(val)).second,
               "duplicate source key");
     }
   }
@@ -270,7 +298,7 @@ uint64_t decodePublic(const Bytes &bytes, std::vector<Feature> &features,
   for (auto &f : features) {
     poll(cancel);
     require(c.array() == 9, "bad public row");
-    f.id = c.copy(c.text());
+    f.id = c.identity();
     f.type = c.symbol<classNames>(classById, &f.classCode);
     f.attributes = Json::object();
     if (kind)
@@ -285,7 +313,7 @@ uint64_t decodePublic(const Bytes &bytes, std::vector<Feature> &features,
     for (auto n = c.pairs(); n; --n) {
       auto &link = f.associations.emplace_back();
       link.type = c.symbol<associationNames>(associationById, &link.code);
-      link.target = c.copy(c.text());
+      link.target = c.identity();
     }
     if (!c.take(0xf6)) {
       require(c.array() == 2, "bad anchor");
@@ -311,10 +339,9 @@ void decodeInspection(const Bytes &bytes, std::vector<Feature> &features,
   c.start(3, features.size());
   for (auto &f : features) {
     poll(cancel);
-    require(c.array() == 3, "bad inspection row");
+    require(c.array() == 2, "bad inspection row");
     c.tags(f);
-    f.provenance = c.value();
-    f.visibilityReason = c.reason();
+    f.provenance = c.provenance();
   }
   require(c.pos == bytes.size(), "trailing inspection data");
 }

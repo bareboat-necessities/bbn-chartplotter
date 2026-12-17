@@ -28,7 +28,7 @@ struct Association {
   bool operator==(const Association &) const = default;
 };
 struct Feature {
-  std::string id, type, visibilityReason;
+  std::string id, type;
   Json attributes, source, provenance;
   std::vector<Association> associations;
   std::vector<Path> geometry, realEdges;
@@ -123,6 +123,20 @@ struct Catalog {
   std::vector<Tile> tiles;
   static Catalog open(const std::filesystem::path &, Limits = {});
   std::vector<Tile> query(Bounds, unsigned scale, bool includeDisplay = true) const;
+  // Rebuild after changing tiles in a caller-constructed catalog.
+  // Catalogs returned by open() already have an index.
+  void rebuildIndex();
+private:
+  struct SpatialNode {
+    Bounds bounds{};
+    size_t begin{}, end{}, right{};
+  };
+  struct SpatialIndex {
+    std::vector<size_t> order;
+    std::vector<SpatialNode> nodes;
+  };
+  std::array<std::array<SpatialIndex, 6>, 2> spatial_;
+  size_t indexedSize_ = 0;
 };
 using Visitor = std::function<void(Feature &&)>;
 Stats read(const Tile &, const Query &, Visitor, Limits = {},
