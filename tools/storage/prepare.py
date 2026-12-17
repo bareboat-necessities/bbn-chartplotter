@@ -18,9 +18,9 @@ def prepared_digests(cache, db):
     """Verify each new order key before comparing the same artifacts to the baseline."""
     orders = None
     if any(row[1] == 'record_order' for row in db.execute('PRAGMA table_info(dataset)')):
-        orders = {(key, str(order % (1 << 64))) for key, order in db.execute('SELECT fingerprint,record_order FROM dataset')}
+        orders = {(key, format(order % (1 << 64), "x")) for key, order in db.execute('SELECT fingerprint,record_order FROM dataset')}
     digests = []
-    for path in cache.glob('dataset-generations/*/prepared/*/*/*'):
+    for path in cache.glob('dataset-generations/*/p/*/*/*'):
         if path.suffix not in ('.manifest', '.mesh'):
             continue
         payload = path.read_bytes()
@@ -29,16 +29,15 @@ def prepared_digests(cache, db):
         if orders is not None:
             bundle = path.parents[3]
             version = path.parents[1].name
-            match = re.fullmatch(r'(enc-pages-\d+)-(\d+)', version)
+            match = re.fullmatch(r'(\d+)-([0-9a-f]{1,16})', version)
             if not match or (bundle.name, match[2]) not in orders:
                 raise ValueError(f'wrong record order: {path}')
             if path.suffix == '.manifest':
                 mesh = path.with_suffix('.mesh')
-                actual = f'"{mesh.relative_to(bundle)}"'.encode()
+                actual = f'"{mesh.relative_to(bundle).as_posix()}"'.encode()
                 if not mesh.is_file() or payload.splitlines()[3] != actual:
                     raise ValueError(f'wrong manifest mesh: {path}')
-                # The baseline has no order suffix. All other bytes, including
-                # every byte in every mesh, participate in the comparison.
+                # Ignore only the per-run record order when comparing equivalent caches.
                 payload = payload.replace(actual, actual.replace(version.encode(), match[1].encode()), 1)
         digests.append(hashlib.sha256(payload).hexdigest())
     return sorted(digests)

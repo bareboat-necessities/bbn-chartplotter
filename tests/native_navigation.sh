@@ -62,7 +62,7 @@ prepared_meshes() (
     shopt -s nullglob
     for bundle in "$cache"/dataset-generations/*; do
         [[ -s "$bundle/source/$1.zip" ]] || continue
-        for manifest in "$bundle"/prepared/*/*/*.manifest; do
+        for manifest in "$bundle"/p/*/*/*.manifest; do
             mesh=${manifest%.manifest}.mesh
             if [[ -s "$manifest" && -s "$mesh" ]]; then
                 printf '%s\n' "$mesh"

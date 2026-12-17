@@ -25,7 +25,7 @@ jobs:
           msystem: UCRT64
           update: true
           pacboy: |
-            gcc:p cmake:p ninja:p pkgconf:p python:p
+            gcc:p cmake:p ninja:p pkgconf:p python:p gdb:p
             gdal:p geos:p proj:p curl:p libarchive:p libxml2:p cairo:p libpng:p
             SDL2:p librsvg:p lua54:p fribidi:p pango:p zstd:p xz:p openssl:p sqlite3:p
             vulkan-headers:p vulkan-loader:p glslang:p spirv-tools:p
@@ -34,11 +34,12 @@ jobs:
         run: |
           set -euxo pipefail
           test "$(gcc -dumpmachine)" = x86_64-w64-mingw32
+          printf 'BBN_GDB=%s\n' "$(cygpath -aw "$MINGW_PREFIX/bin/gdb.exe")" >> "$GITHUB_ENV"
           cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
             -DPKG_CONFIG_EXECUTABLE="$(cygpath -am "$MINGW_PREFIX/bin/pkg-config.exe")"
           cmake --build build-win --parallel 4 --target platform-tests
           build-win/platform-tests.exe
-          cmake --build build-win --parallel 4 --target chartplotter chart-pdf chart-query windows-bundle-tests -- -k 0
+          cmake --build build-win --parallel 4 --target chartplotter chart-pdf chart-query windows-bundle-tests osea-tests -- -k 0
           for shader in build-win/shaders/*.spv; do
             spirv-val --target-env vulkan1.0 "$shader"
           done
@@ -61,6 +62,7 @@ jobs:
           $root = Join-Path $test 'bbn-chartplotter'
           $bin = Join-Path $root 'bin'
           Copy-Item build-win/windows-bundle-tests.exe $bin
+          Copy-Item build-win/osea-tests.exe $bin
           # Prevent installed build dependencies from making the smoke test pass.
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           foreach ($name in @('GDAL_DATA','GDAL_DRIVER_PATH','PROJ_DATA','PROJ_LIB','CURL_CA_BUNDLE','SSL_CERT_FILE','FONTCONFIG_FILE','FONTCONFIG_PATH')) {
@@ -73,26 +75,123 @@ jobs:
             $info.FileName = Join-Path $bin "$name.exe"
             $info.WorkingDirectory = $test
             $info.UseShellExecute = $false
+            $info.RedirectStandardOutput = $true
+            $info.RedirectStandardError = $true
             foreach ($argument in $arguments) { $info.ArgumentList.Add($argument) }
+            Write-Host "Running $name $($arguments -join ' ')"
             $process = [System.Diagnostics.Process]::Start($info)
             try {
-              if (!$process.WaitForExit(120000)) {
-                $process.Kill($true)
-                throw "$name timed out"
+              $stdout = $process.StandardOutput.ReadToEndAsync()
+              $stderr = $process.StandardError.ReadToEndAsync()
+              $timedOut = !$process.WaitForExit(180000)
+              if ($timedOut) {
+                # A timeout is a test failure. Capture native stacks before
+                # killing the target so a scheduler stall can be diagnosed.
+                if ($env:BBN_GDB -and (Test-Path $env:BBN_GDB)) {
+                  try {
+                    $debug = [System.Diagnostics.ProcessStartInfo]::new()
+                    $debug.FileName = $env:BBN_GDB
+                    $debug.UseShellExecute = $false
+                    $debug.RedirectStandardOutput = $true
+                    $debug.RedirectStandardError = $true
+                    foreach ($arg in @('--batch', '-nx', '-p', "$($process.Id)", '-ex', 'thread apply all bt', '-ex', 'detach')) {
+                      $debug.ArgumentList.Add($arg)
+                    }
+                    $debugger = [System.Diagnostics.Process]::Start($debug)
+                    try {
+                      $debugOut = $debugger.StandardOutput.ReadToEndAsync()
+                      $debugErr = $debugger.StandardError.ReadToEndAsync()
+                      if (!$debugger.WaitForExit(30000)) {
+                        $debugger.Kill($true)
+                        $debugger.WaitForExit()
+                      }
+                      Write-Host ($debugOut.GetAwaiter().GetResult() + $debugErr.GetAwaiter().GetResult())
+                    } finally { $debugger.Dispose() }
+                  } catch { Write-Warning "Unable to collect native stacks: $_" }
+                }
+                if (!$process.HasExited) { $process.Kill($true) }
+                $process.WaitForExit()
               }
+              $log = $stdout.GetAwaiter().GetResult() + [Environment]::NewLine + $stderr.GetAwaiter().GetResult()
+              Write-Host $log
+              if ($timedOut -or $process.ExitCode -ne 0) {
+                $cachePath = Join-Path $env:LOCALAPPDATA 'bbn-chartplotter/cache'
+                if (Test-Path $cachePath) {
+                  Get-ChildItem $cachePath -Recurse -File | Select-Object FullName, Length |
+                    Format-Table -AutoSize | Out-String -Width 400 | Write-Host
+                }
+              }
+              if ($timedOut) { throw "$name timed out" }
               if ($process.ExitCode -ne 0) { throw "$name failed ($($process.ExitCode))" }
+              return $log
             } finally { $process.Dispose() }
           }
           foreach ($name in @('chartplotter', 'chart-pdf', 'chart-query')) {
-            Invoke-Bbn $name @('--help')
+            $null = Invoke-Bbn $name @('--help')
           }
-          Invoke-Bbn 'windows-bundle-tests' @()
-          Invoke-Bbn 'chartplotter' @('--offline', '--list-chart-providers')
-          Invoke-Bbn 'chart-pdf' @('--offline', '--pdf-layout', 'furniture-reference', '--pdf', "$test/furniture.pdf")
+          $null = Invoke-Bbn 'windows-bundle-tests' @()
+          $null = Invoke-Bbn 'chartplotter' @('--offline', '--list-chart-providers')
+          $null = Invoke-Bbn 'chart-pdf' @('--offline', '--pdf-layout', 'furniture-reference', '--pdf', "$test/furniture.pdf")
           if (!(Test-Path "$test/furniture.pdf")) { throw "PDF smoke test failed" }
           if ((Get-Item "$test/furniture.pdf").Length -lt 1000) { throw "Empty PDF" }
           foreach ($path in @('share/proj/proj.db', 'share/bbn-chartplotter/gebco-2026-coarse.nc', 'share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3', 'etc/ssl/certs/ca-bundle.crt')) {
             if (!(Test-Path "$root/$path")) { throw "Missing runtime asset $path" }
+          }
+          # Use the real default cache path of a fresh profile, including spaces.
+          # Do not create the cache directories here: chartplotter must do that.
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'BBN fresh profile'
+          $cache = Join-Path $env:LOCALAPPDATA 'bbn-chartplotter/cache'
+          if (Test-Path $cache) { throw "Expected an empty chart cache" }
+          $null = Invoke-Bbn 'chartplotter' @('--prepare-catalogue')
+          $catalogue = Join-Path $cache 'portrayal/Signed101_PC_2.1.0.zip'
+          if (!(Test-Path $catalogue)) { throw "Missing downloaded portrayal catalogue" }
+          # OSEA is independent of NOAA's live HTTP origin. Test the real
+          # provider cache and decoder even if that origin is unavailable.
+          $null = Invoke-Bbn 'osea-tests' @($catalogue)
+          # Independently exercise the native downloader without the loader
+          # or worker scheduler, using another absent destination directory.
+          $null = Invoke-Bbn 'windows-bundle-tests' @('--download-noaa', (Join-Path $test 'direct download'))
+          $chartArgs = @('--chart-provider', 'noaa', '--cell', 'US5BOSCD', '--no-relief',
+                    '--portrayal', 'native', '--prepare-only', '--prepare-jobs', '2', '--download-jobs', '1', '--profile')
+          $cold = Invoke-Bbn 'chartplotter' $chartArgs
+          $zip = Join-Path $cache 'noaa/US5BOSCD.zip'
+          if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 1000) { throw "Missing NOAA archive" }
+          $meshes = @(Get-ChildItem (Join-Path $cache 'dataset-generations') -Recurse -File -Filter '*.mesh')
+          if (!$meshes.Count -or ($meshes | Where-Object { $_.Length -eq 0 })) {
+            throw "No complete prepared NOAA meshes"
+          }
+          if (!(Test-Path (Join-Path $cache 'features.sqlite')) -or $cold -notmatch 'Preprocessing US5BOSCD') {
+            throw "Expected real cold NOAA preparation and a feature database"
+          }
+          # The feature index and inventory must agree on source spelling,
+          # before any reload can silently repair or duplicate an index row.
+          $null = Invoke-Bbn 'windows-bundle-tests' @('--verify-noaa-cache', $cache)
+          $warm = Invoke-Bbn 'chartplotter' ($chartArgs + '--offline')
+          if ($warm -match 'Preprocessing |Preparing safety portrayal for ') {
+            throw "Offline NOAA reuse unexpectedly rebuilt a prepared chart"
+          }
+          # With a populated cache, the online acquisition worker can be
+          # idle from startup. Verify that it joins without preventing exit.
+          $onlineWarm = Invoke-Bbn 'chartplotter' $chartArgs
+          if ($onlineWarm -match 'Preprocessing |Preparing safety portrayal for ') {
+            throw "Online NOAA reuse unexpectedly rebuilt a prepared chart"
+          }
+          $null = Invoke-Bbn 'windows-bundle-tests' @('--verify-noaa-cache', $cache)
+          $afterMeshes = @(Get-ChildItem (Join-Path $cache 'dataset-generations') -Recurse -File -Filter '*.mesh')
+          if ($afterMeshes.Count -ne $meshes.Count) { throw "Cached preparation created an extra NOAA mesh" }
+          foreach ($mesh in $meshes) {
+            $after = Get-Item -LiteralPath $mesh.FullName
+            if ($after.Length -ne $mesh.Length -or $after.LastWriteTimeUtc -ne $mesh.LastWriteTimeUtc) {
+              throw "Offline preparation rewrote $($mesh.FullName)"
+            }
+          }
+          # Limit the full-catalogue check to the real ENC downloaded above.
+          Set-Content -LiteralPath (Join-Path $cache 'noaa/catalog-v1.txt') -Encoding ascii -Value @(
+            'NOAA-ENC-COVERAGE-1 1', 'US5BOSCD -71.10 42.30 -70.90 42.45'
+          )
+          $verified = Invoke-Bbn 'chartplotter' @('--offline', '--download-noaa-usa')
+          if ($verified -notmatch 'NOAA USA \[1/1\] US5BOSCD: cached') {
+            throw "The packaged viewer did not verify the cached US ENC"
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

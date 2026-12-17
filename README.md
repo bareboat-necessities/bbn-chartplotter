@@ -23,7 +23,7 @@ On a Raspberry Pi, run `vulkaninfo --summary` to check for the [Broadcom V3DV dr
 
 The [Windows amd64 workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/windows.yml) builds a native Windows package on each main build and pull request. Download the `bbn-chartplotter-windows-amd64` artifact from a successful run and extract the ZIP to a writable location. Keep its `bin`, `share`, and other directories together. Run `bin\chartplotter.exe` from PowerShell or Command Prompt. The package also includes `chart-pdf.exe` and `chart-query.exe`. A Windows 10 or 11 x64 machine with a current Vulkan-capable graphics driver is required for the viewer. No MSYS2 installation is required to run the ZIP.
 
-The default Windows chart cache is `%LOCALAPPDATA%\bbn-chartplotter\cache`. Chart downloads and offline preparation use the same command-line options as on Linux. The Windows build uses the GDAL raster reader for worldwide relief.
+The default Windows chart cache is `%LOCALAPPDATA%\bbn-chartplotter\cache`. Chart downloads and offline preparation use the same command-line options as on Linux. The Windows build uses the GDAL raster reader for worldwide relief. If Windows policy disables long paths and you use a deeply nested custom cache, choose a short writable directory with `--cache-dir` (for example `C:\bbn-cache`).
 
 ## Charts and examples
 
@@ -175,6 +175,15 @@ If you set `--cache-dir`, use it throughout. Test the area with `--offline` befo
 
 Use `--refresh` online to check for updates. On a Raspberry Pi with limited memory, try `--prefetch-nm 0 --prepare-jobs 2` to reduce background work. [Cache and update options](docs/user-guide.md#prepare-for-offline-use)
 
+### Download a whole chart collection
+
+Choose all European OSEA packs or all active NOAA US ENCs. You can combine the two flags. Each download can take several gigabytes. Repeat the command to resume, then add `--offline` to [verify the cached collection](docs/user-guide.md#download-a-whole-chart-collection).
+
+```sh
+chartplotter --download-osea-europe
+chartplotter --download-noaa-usa
+```
+
 ## Viewer controls
 
 | Action | Touch, mouse or keyboard |
@@ -245,7 +254,7 @@ chartplotter --offline --basemap-only --relief-mode exploration --view=-78,0,-7,
 
 </details>
 
-[Recreate the terrain views and install finer grids](docs/user-guide.md#relief) · [Regional coverage](docs/world-relief-providers.md)
+The Andes, Puerto Rico and Hawaiʻi views use [NOAA NCEI, ETOPO 2022](https://doi.org/10.25921/fd45-gt74). [Recreate the terrain views](docs/user-guide.md#world-and-island-views) · [Regional coverage](docs/world-relief-providers.md)
 
 ### Harbor and river charts
 

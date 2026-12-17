@@ -109,6 +109,9 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
                                                              const ChartViewport& viewport);
 [[nodiscard]] std::filesystem::path providerPackagePath(const std::filesystem::path& cache,
                                                         const ProviderCell& cell);
+// Provider identities are not necessarily legal filesystem names.
+[[nodiscard]] std::filesystem::path providerCellLockPath(const std::filesystem::path& package,
+                                                         const ProviderCell& cell);
 // Each call returns a fresh map. Merge its nodes before sharing the immutable snapshot.
 [[nodiscard]] std::shared_ptr<ProviderCatalogue> openProviderCatalogue(
     ChartProvider provider, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,

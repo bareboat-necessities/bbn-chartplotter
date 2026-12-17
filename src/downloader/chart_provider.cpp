@@ -341,6 +341,13 @@ fs::path providerPackagePath(const fs::path& cache, const ProviderCell& cell) {
     return cache / "providers" / provider.id / "packages" / (cell.archiveId() + std::string(provider.archiveExtension));
 }
 
+fs::path providerCellLockPath(const fs::path& package, const ProviderCell& cell) {
+    if (!safeIdentifier(cell.cell)) throw std::invalid_argument("Invalid chart cell ID");
+    // The package directory scopes the cell to its provider. Keep the colon
+    // in the logical ID out of filenames on every platform.
+    return package.parent_path() / (cell.cell + ".cell.lock");
+}
+
 fs::path providerCataloguePath(const fs::path& cache, ChartProvider provider) {
     if (provider == ChartProvider::brasil) return brazilRasterSnapshotPath(cache);
     const auto& product = chartProvider(provider);

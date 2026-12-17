@@ -342,6 +342,15 @@ void inspectStore(const FixtureDirectory& fixture) {
     expect(empty.rows == 0 && empty.invalid == 0 && empty.bytes == 0 && !fs::exists(cache),
            "Inspecting a missing store created files or reported data");
 
+    // A concurrent initializer can expose a blank SQLite file to the
+    // inspector before creating the tables and setting the schema version.
+    fs::create_directories(database.parent_path());
+    mutate(database, "PRAGMA auto_vacuum = INCREMENTAL");
+    const auto initializing = normalizedTerrainStatus(cache, true);
+    expect(initializing.rows == 0 && initializing.invalid == 0 &&
+           initializing.bytes == fs::file_size(database) && !fs::exists(wal) && !fs::exists(shared),
+           "Inspecting a not-yet-initialized terrain store failed or mutated it");
+
     {
         TerrainStore writer(database);
         for (const auto* generation : {"clean", "payload", "provenance", "coordinate", "generation"}) {

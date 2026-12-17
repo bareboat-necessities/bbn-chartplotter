@@ -106,7 +106,15 @@ inline std::string utf8(const fs::path& path) {
 // Keep existing narrow strings (including GDAL virtual paths) unchanged.
 inline const std::string& narrow(const std::string& text) { return text; }
 #ifdef _WIN32
-inline std::string narrow(const fs::path& path) { return utf8(path); }
+inline std::string narrow(const fs::path& path) {
+    auto value = utf8(path);
+    // GDAL virtual filesystems use '/' for archive member names even on
+    // Windows, where filesystem::path appends components using '\'.
+    if (value.starts_with("/vsi") || value.starts_with("\\vsi")) {
+        for (auto& ch : value) if (ch == '\\') ch = '/';
+    }
+    return value;
+}
 #else
 inline const std::string& narrow(const fs::path& path) { return path.native(); }
 #endif

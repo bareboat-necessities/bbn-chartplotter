@@ -6,6 +6,7 @@
 
 #include "enc/feature_model.hpp"
 
+#include <charconv>
 #include <filesystem>
 #include <span>
 #include <stop_token>
@@ -34,6 +35,23 @@ private:
 };
 
 inline constexpr std::string_view generationDirectory = "dataset-generations";
+
+// Keep the same short relative paths on every platform, including Windows
+// profiles without long paths. Hex encodes the full 64-bit record order.
+inline constexpr std::string_view preparedMeshDirectory = "p";
+inline constexpr std::string_view preparedOrderDigits = "0123456789abcdef";
+
+[[nodiscard]] inline std::string preparedOrderPrefix(std::string_view version) {
+    constexpr std::string_view prefix = "enc-pages-";
+    if (version.starts_with(prefix)) version.remove_prefix(prefix.size());
+    return std::string(version) + '-';
+}
+
+[[nodiscard]] inline std::string preparedMeshOrder(std::string_view version, std::uint64_t order) {
+    char encoded[16];
+    const auto result = std::to_chars(encoded, encoded + sizeof(encoded), order, 16);
+    return preparedOrderPrefix(version) + std::string(encoded, result.ptr);
+}
 
 [[nodiscard]] bool datasetGenerationFingerprint(std::string_view fingerprint);
 // The lease file is outside the bundle and is never unlinked by normal

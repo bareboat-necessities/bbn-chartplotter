@@ -77,7 +77,7 @@ def run(binary, cache, kind, jobs, extra=()):
     built = reused = normalization_seconds = None
     if kind == "enc":
         summary = re.search(r"^Cached ENC meshes ready: (\d+)/(\d+)\b", output, re.M)
-        products_pattern = "dataset-generations/*/prepared/**/*.mesh"
+        products_pattern = "dataset-generations/*/p/**/*.mesh"
         entry_pattern = r"^\[\d+/\d+\] (\S+) "
     else:
         summary = re.search(r"^Cached regional terrain ready: (\d+)/(\d+) \(([\d.e+-]+) s\)", output, re.M)

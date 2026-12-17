@@ -30,6 +30,8 @@ int failure(DWORD code = GetLastError()) {
     case ERROR_LOCK_VIOLATION: case ERROR_SHARING_VIOLATION: errno = EWOULDBLOCK; break;
     case ERROR_ACCESS_DENIED: errno = EACCES; break;
     case ERROR_INVALID_HANDLE: errno = EBADF; break;
+    case ERROR_INVALID_NAME: errno = EINVAL; break;
+    case ERROR_FILENAME_EXCED_RANGE: errno = ENAMETOOLONG; break;
     case ERROR_DISK_FULL: errno = ENOSPC; break;
     default: errno = EIO; break;
     }

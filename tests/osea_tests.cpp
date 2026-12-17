@@ -2,7 +2,10 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
+#include "cache/cache_lock.hpp"
 #include "charts/chart_plan.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/charts.hpp"
 #include "downloader/osea_catalog.hpp"
 #include "downloader/provider_viewport.hpp"
@@ -424,8 +427,59 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const auto cells = readOseaCatalogue(index, {});
     require(cells.size() == 3 && cells.back().id() == "openseamap:b6_0_500000000", "Tile identity lost");
     const auto& cell = cells.back();
+    require(preparedMeshDirectory == "p" && preparedMeshOrder("enc-pages-13", 0xfedcba9876543210ULL) ==
+            "13-fedcba9876543210", "Expected a compact mesh directory with the complete record order");
+    const auto package = providerPackagePath(cache / "new profile", cell);
+    const auto lockPath = providerCellLockPath(package, cell);
+    require(lockPath == package.parent_path() / "b6_0_500000000.cell.lock" &&
+            providerCellLockPath(package, cells.front()) != lockPath, "Expected distinct portable cell locks per band");
+    {
+        const CacheLock lock(lockPath, {});
+        require(fs::is_regular_file(lockPath), "Provider cell lock is not a real filesystem file");
+    }
     require(cells[0].osea->pack == cell.osea->pack && cells[1].version() == cell.version() &&
             cells[0].usage == 4 && cells[1].usage == 5 && cell.usage == 6, "Unshared detail slice");
+    {
+        ChartSources bulk;
+        bulk.cacheDirectory = cache / "Europe";
+        const auto catalogue = providerCataloguePath(bulk.cacheDirectory, ChartProvider::openseamap);
+        const auto saved = providerPackagePath(bulk.cacheDirectory, cell);
+        fs::create_directories(saved.parent_path());
+        std::ofstream(catalogue) << catalog;
+        fs::copy_file(path, saved);
+        std::vector<LoadProgress> progress;
+        const auto check = [&] {
+            progress.clear();
+            downloadProviderCharts(bulk, ChartProvider::openseamap, [&](LoadProgress p) {
+                progress.push_back(std::move(p));
+            });
+        };
+        for (const auto offline : {true, false}) {
+            bulk.offline = offline;
+            check();
+            require(progress.size() == 1 && progress.front().total == 1 && progress.front().completed == 1 &&
+                    progress.front().label == name + ": cached", "Shared OSEA pack must be checked only once");
+        }
+        require(!fs::exists(bulk.cacheDirectory / "noaa"), "European download created a NOAA cache");
+        require(!fs::exists(bulk.cacheDirectory / "dataset-generations") &&
+                !fs::exists(bulk.cacheDirectory / "chart-inventory.sqlite"), "Download started chart preparation");
+        bulk.offline = true;
+        auto partial = catalog;
+        partial["progress"]["complete"] = false;
+        std::ofstream(catalogue) << partial;
+        rejects(check);
+        require(progress.size() == 1 && progress.front().label == name + ": cached",
+                "Partial releases must still cache every published pack");
+        std::ofstream(catalogue) << catalog;
+        std::ofstream(saved, std::ios::binary) << std::string(pack.size(), 'x');
+        rejects(check);
+        require(progress.size() == 1 && progress.front().label.find("SHA-256") != std::string::npos,
+                "Same-size OSEA damage was not detected");
+        fs::remove(saved);
+        rejects(check);
+        require(progress.size() == 1 && progress.front().label.ends_with("archive not cached"),
+                "Missing OSEA pack was not reported");
+    }
     if (!portrayal.empty()) {
         // As in the Amsterdam snapshot, three jobs can run but only one
         // decoder fits. Exercise full cells with no viewport or warm-up.
@@ -739,8 +793,9 @@ void drainageBanks() {
 int main(int argc, char** argv) {
     if (argc > 2) return 1;
     auto pattern = (fs::temp_directory_path() / "bbn-osea-XXXXXX").string();
-    if (!mkdtemp(pattern.data())) return 1;
+    if (!chart::platform::mkdtemp(pattern.data())) return 1;
     try {
+        chart::platform::initializeRuntime();
         drainageBanks();
         run(pattern, argc == 2 ? argv[1] : "");
     } catch (const std::exception& e) {

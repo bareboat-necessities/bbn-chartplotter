@@ -988,8 +988,17 @@ TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDir
     const auto filename = liveWal ? path.string() : immutableSqliteUri(path);
     const auto db = openDatabase(chart::platform::narrow(filename).c_str(), SQLITE_OPEN_READONLY | (liveWal ? 0 : SQLITE_OPEN_URI));
     execute(db.get(), "PRAGMA query_only = ON; BEGIN");
-    validateSchema(db.get());
     TerrainStoreStatus status{.bytes = *databaseBytes + walBytes};
+    // Opening a new store creates its file before the schema transaction
+    // commits. Treat that exact empty snapshot as not yet populated. Do not
+    // hide incompatible or unrelated databases.
+    if (integerQuery(db.get(), "PRAGMA user_version") == 0 &&
+        integerQuery(db.get(), "PRAGMA application_id") == 0 &&
+        integerQuery(db.get(), "SELECT count(*) FROM sqlite_schema") == 0) {
+        execute(db.get(), "COMMIT");
+        return status;
+    }
+    validateSchema(db.get());
     if (verify) {
         const auto sql = std::string("SELECT ") + tileFields + ", zoom, x, y, generation FROM terrain_tiles";
         const auto query = prepare(db.get(), sql.c_str());

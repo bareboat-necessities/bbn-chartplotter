@@ -1011,30 +1011,20 @@ void testExplicitSafetyDefaultsReuseMesh(const std::filesystem::path& base, char
         require(meshes().size() == 1 && fs::equivalent(mesh, witness),
                 "Explicit default safety settings must reuse the prepared mesh");
 
-        // Move the same mesh between the keys older builds stored for explicit defaults.
-        const auto oldMesh = [&](const std::string& serializedKey) {
-            const auto digest = chart::encSourcesFingerprint({}, {}, serializedKey);
-            return mesh.parent_path().parent_path() / ("basic-" + digest) / mesh.filename();
-        };
-        const auto safetyKey = ':' + std::to_string(depth) + ':' + std::to_string(contour);
-        const auto oldSafety = oldMesh(safetyKey + "::::::0:::");
-        fs::create_directories(oldSafety.parent_path());
-        fs::rename(mesh, oldSafety);
+        // The compact key combines the canonical profile with the member
+        // selector. Switching back to implicit defaults must reuse the file.
+        const auto selector = chart::encSourcesFingerprint({}, {});
+        const auto digest = chart::encSourcesFingerprint({}, {}, "basic:" + selector);
+        require(mesh.filename() == digest + ".mesh" && mesh.parent_path().filename() == "m",
+                "The mesh filename lost the canonical configuration or archive selector");
         sources.portrayal = {};
         load(depth);
-        require(meshes().size() == 1 && fs::equivalent(oldSafety, witness),
-                "Default settings must reuse the legacy explicit-safety variant if it is the only prepared mesh");
-
-        const auto oldSafetyAndShades = oldMesh(safetyKey + ":::" + (twoShades ? "1" : "0") + ":::0:::");
-        fs::create_directories(oldSafetyAndShades.parent_path());
-        fs::rename(oldSafety, oldSafetyAndShades);
-        load(depth);
-        require(meshes().size() == 1 && fs::equivalent(oldSafetyAndShades, witness),
-                "Default settings must reuse the legacy explicit depth-shade and safety variant");
+        require(meshes().size() == 1 && fs::equivalent(mesh, witness),
+                "Switching to implicit defaults must reuse the same compact mesh");
 
         sources.portrayal.two_shades = !twoShades;
         load(depth);
-        require(meshes().size() == 2 && fs::equivalent(oldSafetyAndShades, witness),
+        require(meshes().size() == 2 && fs::equivalent(mesh, witness),
                 "An actual change in the depth shade count must prepare a distinct portrayal");
 
         sources.portrayal = {};
@@ -1420,9 +1410,10 @@ void testGeometryScale(bool safetyBenchmark = false) {
     std::size_t charts{};
     chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
     require(charts == 1, "A symlinked cache root prevented chart publication");
+    const auto basicMesh = chart::encSourcesFingerprint({}, {}, "basic:" + chart::encSourcesFingerprint({}, {})) + ".mesh";
     const auto prepared = std::ranges::count_if(
         std::filesystem::recursive_directory_iterator(root / "storage" / "dataset-generations"),
-        [](const auto& entry) { return entry.path().extension() == ".mesh" && entry.path().parent_path().filename() == "basic"; });
+        [&](const auto& entry) { return entry.path().filename() == basicMesh; });
     require(prepared == 1, "The relative cache root lost the published portrayal configuration");
 
     sources.meshRequest.residentLimit = 1;

@@ -57,6 +57,10 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
 std::vector<std::string> rankChartReadAhead(const ChartViewport&, std::span<const ChartInventoryCell>,
                                             unsigned radiusNm, ChartMotion, std::stop_token);
 
+// Every active marine ENC, once per cell regardless of coverage polygons.
+std::vector<std::string> allNoaaCells(const std::filesystem::path& cacheDir, bool refresh, bool offline,
+                                      std::stop_token stop = {});
+
 // Select every advertised scale band whose coverage meets the radius. Offline
 // selection still includes missing archives so the caller can report them.
 std::vector<std::string> chartCellsWithinRadius(Point longitudeLatitude, double radiusNm,
