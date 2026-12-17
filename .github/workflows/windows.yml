@@ -66,17 +66,30 @@ jobs:
           foreach ($name in @('GDAL_DATA','GDAL_DRIVER_PATH','PROJ_DATA','PROJ_LIB','CURL_CA_BUNDLE','SSL_CERT_FILE','FONTCONFIG_FILE','FONTCONFIG_PATH')) {
             Remove-Item "Env:$name" -ErrorAction SilentlyContinue
           }
-          Set-Location $test
-          foreach ($name in @('chartplotter', 'chart-pdf', 'chart-query')) {
-            & "$bin/$name.exe" --help
-            if ($LASTEXITCODE -ne 0) { throw "$name --help failed ($LASTEXITCODE)" }
+          # PowerShell can launch a GUI-subsystem executable asynchronously.
+          # Always wait for the real process exit code, preserving argument paths.
+          function Invoke-Bbn([string] $name, [string[]] $arguments) {
+            $info = [System.Diagnostics.ProcessStartInfo]::new()
+            $info.FileName = Join-Path $bin "$name.exe"
+            $info.WorkingDirectory = $test
+            $info.UseShellExecute = $false
+            foreach ($argument in $arguments) { $info.ArgumentList.Add($argument) }
+            $process = [System.Diagnostics.Process]::Start($info)
+            try {
+              if (!$process.WaitForExit(120000)) {
+                $process.Kill($true)
+                throw "$name timed out"
+              }
+              if ($process.ExitCode -ne 0) { throw "$name failed ($($process.ExitCode))" }
+            } finally { $process.Dispose() }
           }
-          & "$bin/windows-bundle-tests.exe"
-          if ($LASTEXITCODE -ne 0) { throw "Bundled GDAL/PROJ and elevation data failed" }
-          & "$bin/chartplotter.exe" --offline --list-chart-providers
-          if ($LASTEXITCODE -ne 0) { throw "Provider discovery failed" }
-          & "$bin/chart-pdf.exe" --offline --pdf-layout furniture-reference --pdf "$test/furniture.pdf"
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path "$test/furniture.pdf")) { throw "PDF smoke test failed" }
+          foreach ($name in @('chartplotter', 'chart-pdf', 'chart-query')) {
+            Invoke-Bbn $name @('--help')
+          }
+          Invoke-Bbn 'windows-bundle-tests' @()
+          Invoke-Bbn 'chartplotter' @('--offline', '--list-chart-providers')
+          Invoke-Bbn 'chart-pdf' @('--offline', '--pdf-layout', 'furniture-reference', '--pdf', "$test/furniture.pdf")
+          if (!(Test-Path "$test/furniture.pdf")) { throw "PDF smoke test failed" }
           if ((Get-Item "$test/furniture.pdf").Length -lt 1000) { throw "Empty PDF" }
           foreach ($path in @('share/proj/proj.db', 'share/bbn-chartplotter/gebco-2026-coarse.nc', 'share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3', 'etc/ssl/certs/ca-bundle.crt')) {
             if (!(Test-Path "$root/$path")) { throw "Missing runtime asset $path" }

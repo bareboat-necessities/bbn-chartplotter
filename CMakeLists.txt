@@ -43,6 +43,11 @@ if(WIN32 AND DEFINED ENV{MSYSTEM} AND "$ENV{MSYSTEM}" STREQUAL "UCRT64")
             if(VALUES)
                 set(NORMALIZED)
                 foreach(VALUE IN LISTS VALUES)
+                    # Keep the CLI subsystem for chartplotter's headless modes
+                    # even when SDL's metadata requests the Windows GUI subsystem.
+                    if(MODULE STREQUAL "SDL" AND VALUE MATCHES "^(-mwindows|-Wl,--subsystem,windows)$")
+                        continue()
+                    endif()
                     string(REGEX REPLACE "^/ucrt64/" "${UCRT_PREFIX}/" VALUE "${VALUE}")
                     string(REGEX REPLACE "^(-I|-L|-isystem)/ucrt64/" "\\1${UCRT_PREFIX}/" VALUE "${VALUE}")
                     list(APPEND NORMALIZED "${VALUE}")
