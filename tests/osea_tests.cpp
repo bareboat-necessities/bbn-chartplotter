@@ -145,10 +145,17 @@ std::string tile(const std::string& name = "B42", bool mixed = false,
                 source.push_back(Json::array({0, pair[0]}));
                 source.push_back(-1 - pair[1].get<int>());
             }
-            core.push_back(Json::array({row[0], Json::array({0, row[1]}), attributes, source, row[4],
+            auto identity = row[0];
+            if (row[0] == "n42") {
+                identity = Json::array({4 * 42, pool.size()});
+                pool.push_back("/LateralBuoy");
+                source.push_back(89);
+                source.push_back(1);
+            }
+            core.push_back(Json::array({identity, Json::array({0, row[1]}), attributes, source, row[4],
                                         row[6], row[7], paths(row[8]), paths(row[9])}));
             if (row[0] == "n42") {
-                inspection.push_back(Json::array({Json::array({63, 1}),
+                inspection.push_back(Json::array({empty,
                     Json::array({2, 0, 1704067200, Json::array({49, 1})})}));
             } else inspection.push_back(Json::array({empty, row[5]}));
         }
@@ -712,11 +719,14 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             require(water.importFromWkb(row.geometry.data(), row.geometry.size(), wkbVariantIso, consumed) == OGRERR_NONE &&
                     water.getNumInteriorRings() == 1, "Water covered the island");
         } else if (row.type == "LateralBuoy") {
-            require(row.scaleMinimum == 7999 && featureAttribute(row.sourceAttributes, "osea:anchor") &&
+            const auto* seamark = featureAttribute(row.sourceAttributes, "seamark:type");
+            const auto* origin = featureAttribute(row.sourceAttributes, "osea:provenance");
+            require(row.sourceId == "n42/LateralBuoy" && row.scaleMinimum == 7999 &&
+                    featureAttribute(row.sourceAttributes, "osea:anchor") &&
                     featureAttribute(row.attributes, "marksNavigationalSystemOf") &&
                     featureAttribute(row.sourceAttributes, "seamark:name") &&
-                    featureAttribute(row.sourceAttributes, "highway") &&
-                    featureAttribute(row.sourceAttributes, "osea:provenance") &&
+                    seamark && attributeText(*seamark) == "buoy_lateral" &&
+                    origin && attributeText(*origin) == R"([2,0,1704067200,[["w12","outer"]]])" &&
                     !featureAttribute(row.sourceAttributes, "osea:visibility"), "Lost mark metadata");
         } else if (row.type == "LightAllAround" || row.type == "LightSectored") {
             if (row.type == "LightSectored") ++sectorCount;

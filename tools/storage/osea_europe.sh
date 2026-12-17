@@ -20,7 +20,7 @@ check_grid() (
 )
 if [[ $1 == check-pin ]]; then
     (cd tiles && source tools/release.sh && frozen_coverage) |
-        jq -e '.sourceCellCount == 9343 and (.sourceRegions | length) == .sourceCellCount' >/dev/null
+        jq -e '.sourceCellCount == 13463 and (.sourceRegions | length) == .sourceCellCount' >/dev/null
     exit 0
 fi
 if [[ $1 == check-grid ]]; then check_grid "$(realpath "$2")"; exit 0; fi

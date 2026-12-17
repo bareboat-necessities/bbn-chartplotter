@@ -97,13 +97,17 @@ online before preparing them offline.
 The renderer applies collision handling to community marks, draws only real
 polygon edges and places labels on the owning fragment. Geographic names
 follow the tile's scale limits even beyond the 1:22,000 cutoff for local
-captions. Canal and river axes use a fine dotted line. Raw OSM tags,
+captions. Canal and river axes use a fine dotted line. Retained OSM tags,
 identifiers and associations remain available for inspection. Some extension
 records have no native portrayal.
 
-The publisher looks for roads and ordinary buildings within 200 m of water.
+Ordinary buildings, major roads, referenced roads and crossings have a 200 m shoreline limit.
+Tertiary roads have a 100 m limit, residential and unclassified streets 50 m,
+and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
+are omitted unless there is boating or nautical evidence. From one to five
+hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/0e9dd389f9be7103a5565078208261bcfd4c7cb3/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/8834187aef59e4269f370213cb79cdc3201db71a/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
