@@ -1,6 +1,6 @@
 {
-  "revision": "76c4ce683f8d64d49098ed2cf75d413af52649ff",
-  "plotter_sha256": "00a38c981a519f181956e7cad1c9b9a5345fd9e4db64dfffa2cd6f396c2b7b73",
+  "revision": "67fca66f777a70a39fda1f410ff62e6593e05ecd",
+  "plotter_sha256": "c285a25572a2ae6297b014103f70fb9d82eb7ab60ea230e53978833e7e02cf3c",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-16T22:46:33.508585+00:00",
+      "retrieved_utc": "2026-12-17T00:13:45.855563+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "acb3d13e5f6e52c50d607076e85d75311b4d56875d8b64c48e5798f4f1bd14a6"
@@ -102,7 +102,7 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-16T22:46:39.639447+00:00",
+      "retrieved_utc": "2026-12-17T00:13:51.187364+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
         "sha256": "051b7305619b68f9deb4694dcd8476da7db2a747c9855e972636ab53d7a9b8b9"
@@ -178,10 +178,10 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-16T22:46:58.437691+00:00",
+      "retrieved_utc": "2026-12-17T00:14:11.495665+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
-        "sha256": "d2292b54120f1693c44f3210ee14976a2864ef1776acf9e6335799faf1d811f4"
+        "sha256": "f1c2ed97f5e1e1a5d168e9c06748310f6d99cb6fc4acf09a10897712c2569b12"
       },
       "reference": {
         "url": "https://via.bund.de/wsv/ienc/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=IENC&STYLES=&CRS=EPSG%3A3857&BBOX=845811.11729871028%2C6497962.1704035848%2C851811.11729871167%2C6501962.1704035848&WIDTH=1200&HEIGHT=800&FORMAT=image%2Fpng&TRANSPARENT=FALSE",
@@ -199,7 +199,7 @@
         "sha256": "41119a992490e856123bd6f13d35026b64b266be717181545cc77b7a962ba85f"
       },
       "comparison": "elwis/lahn-lahnstein-comparison.png",
-      "comparison_sha256": "7612d1076187cb1b97cd9c2bd355ce53dc5260dcd0fe2e63dbd8615cdb27e3c8"
+      "comparison_sha256": "2b19b5220209dbe62fb1f2527612b5fabbc6c575471bee00f3b54c9c6d1be8bd"
     },
     {
       "id": "peene-anklam",
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-16T22:47:03.041399+00:00",
+      "retrieved_utc": "2026-12-17T00:14:16.002429+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "b1f883ee95e804531e0608f4f9e27804cec9aae86d1232a58c766fa2629f6430"
