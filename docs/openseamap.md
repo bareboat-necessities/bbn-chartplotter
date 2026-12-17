@@ -29,7 +29,7 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 5 Harbor | > 15,000 to 65,000 | 0.25° |
 | 6 Berthing | ≤ 15,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal, Approach and Harbor follow the verified source grid. Berthing is present at ports, marinas and docks. At closer zoom elsewhere, the viewer keeps Harbor active with the complete local detail. Approach uses a checked subset of the surface vertices. Harbor and Berthing keep full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal follows the verified source grid. Selected inland river and canal cells in Germany and in Russia at or east of 45°E stop at Coastal. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/63cb8c339ae5e31964c0731d2fbe11f4ef20185d/config/detail-exclusions.json) excludes these cells from bands 4–6. The remaining detail cells provide Approach and Harbor. Berthing is present at ports, marinas and docks in those cells. Where Harbor is available without Berthing, the viewer keeps Harbor active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor and Berthing keep full E7 geometry.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -107,7 +107,7 @@ and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
 are omitted unless there is boating or nautical evidence. From one to five
 hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/b3d6101901d6050831b1fd3fbb11a0e817a3fe48/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/63cb8c339ae5e31964c0731d2fbe11f4ef20185d/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
