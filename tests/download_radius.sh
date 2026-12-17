@@ -81,6 +81,33 @@ if grep -Fq 'US5OTHER' "$work/seam.log"; then
 fi
 assert_download_only "$seam" "$work/seam.log"
 
+# Exercise a whole-catalogue run with one real download and several
+# coverage records. Withdrawals, holes and duplicate polygons are not jobs.
+usa="$work/USA cache"
+mkdir -p "$usa/noaa"
+cat > "$usa/noaa/catalog-v1.txt" <<'CATALOG'
+NOAA-ENC-COVERAGE-2 4
+US5BOSCD -71.10 42.30 -70.90 42.45 "2" "" "completed" 20000 0 -
+US5BOSCD 179 51 181 52 "2" "" "completed" 20000 0 -
+US1OLD01 143 11 147 16 "2" "" "withdrawn" 800000 0 -
+US5HOLE1 -72 41 -71 43 "2" "" "completed" 20000 1 -
+CATALOG
+# Repair a truncated alias, even when there is no refresh request.
+printf 'truncated' > "$usa/noaa/US5BOSCD.zip"
+headless "$plotter" --cache-dir "$usa" --download-noaa-usa --catalogue-max-age 0 > "$work/usa.log" 2>&1
+grep -Fq 'NOAA USA [1/1] US5BOSCD: downloaded' "$work/usa.log"
+assert_download_only "$usa" "$work/usa.log"
+headless "$plotter" --cache-dir "$usa" --download-noaa-usa --offline > "$work/usa-check.log" 2>&1
+grep -Fq 'NOAA USA [1/1] US5BOSCD: cached' "$work/usa-check.log"
+sed -i 's/COVERAGE-2 4/COVERAGE-2 5/' "$usa/noaa/catalog-v1.txt"
+printf '%s\n' 'US1WEST1 170 51 193 57 "1" "" "completed" 800000 0 -' >> "$usa/noaa/catalog-v1.txt"
+if headless "$plotter" --cache-dir "$usa" --download-noaa-usa --offline > "$work/usa-missing.log" 2>&1; then
+    exit 1
+fi
+grep -Fq 'US1WEST1: archive not cached' "$work/usa-missing.log"
+grep -Fq 'NOAA USA [2/2] US5BOSCD: cached' "$work/usa-missing.log"
+assert_download_only "$usa" "$work/usa-missing.log"
+
 # Leave the package workflow with its usual single-cell Boston catalogue.
 printf '%s\n' 'NOAA-ENC-COVERAGE-1 1' \
     'US5BOSCD -71.10 42.30 -70.90 42.45' > "$cache/noaa/catalog-v1.txt"

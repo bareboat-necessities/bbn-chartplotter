@@ -937,6 +937,15 @@ std::vector<std::string> rankChartReadAhead(const ChartViewport& viewport,
     return nearestCells(center, sources, {}, {}, false, stop, radiusNm, &viewport, motion).nearby;
 }
 
+std::vector<std::string> allNoaaCells(const fs::path& cacheDir, bool refresh, bool offline, std::stop_token stop) {
+    std::set<std::string> ids;
+    for (const auto& record : loadCatalog(cacheDir / "noaa", refresh, offline, stop)) {
+        checkStop(stop);
+        if (!record.polygon.exclusion && !withdrawn(record.status)) ids.insert(record.cell);
+    }
+    return {ids.begin(), ids.end()};
+}
+
 std::vector<std::string> chartCellsWithinRadius(Point longitudeLatitude, double radiusNm,
     std::span<const ChartInventoryCell> regional, const fs::path& cacheDir,
     bool includeNoaa, bool refresh, bool offline, std::stop_token stop) {

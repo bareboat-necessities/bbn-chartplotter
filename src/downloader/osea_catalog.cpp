@@ -77,6 +77,10 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
     checkStop(stop);
     auto catalogue = osea::Catalog::open(path);
     const auto& assets = catalogue.metadata.at("assets");
+    // A progressively published catalogue is usable, but a full-region
+    // download must report that more packs are still pending.
+    const auto progress = catalogue.metadata.find("progress");
+    const bool complete = progress == catalogue.metadata.end() || progress->value("complete", true);
     std::vector<ProviderCell> cells;
     cells.reserve(catalogue.tiles.size());
     // The verified paths live for this conversion. Hash a borrowed view
@@ -89,7 +93,7 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
         if (!descriptor) {
             const auto& asset = assets.at(tile.file.filename().string());
             descriptor = std::make_shared<const OseaPack>(tile.file.stem().string(),
-                asset.at("url").get<std::string>(), asset.at("bytes").get<std::uint64_t>());
+                asset.at("url").get<std::string>(), asset.at("bytes").get<std::uint64_t>(), complete);
         }
         ProviderCell cell;
         cell.provider = ChartProvider::openseamap;

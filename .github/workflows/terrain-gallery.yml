@@ -39,48 +39,60 @@ jobs:
           cmake --build build --parallel 4 --target chartplotter
           mkdir -m 700 "$RUNNER_TEMP/gallery-runtime"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/gallery-runtime" >> "$GITHUB_ENV"
-      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
-        with:
-          path: ${{ runner.temp }}/chartplotter-cache/relief-v1
-          key: relief-elevation-${{ github.run_id }}
-          restore-keys: relief-elevation-
-      - name: Capture the five NOAA cameras and their chart overlays
-        env:
-          REVISION: ${{ github.event.pull_request.head.sha }}
+      - name: Exercise download commands on real catalogues without mirroring their contents
         run: |
-          cache="$RUNNER_TEMP/chartplotter-cache"
-          mkdir -p gallery
-          xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' python3 tools/render_relief_views.py \
-            build/chartplotter gallery --cache-dir "$cache" --revision "$REVISION"
-          cp gallery/logs/new-york-harbor-auto.png gallery/new-york-automatic.png
-          cp gallery/logs/albany-auto.png gallery/albany-automatic.png
-          xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' build/chartplotter --offline --cache-dir "$cache" \
-            --portrayal native --size 1200x800 --prefetch-nm 0 --layer nautical \
-            --area=-73.789,42.603,-73.72,42.67 --rotation 0 --tilt 72 --profile \
-            --snapshot gallery/albany-nautical.png 2>&1 | tee gallery/logs/albany-nautical.log
-      - name: Capture worldwide and island views
+          mkdir -p gallery/logs
+          cache="$RUNNER_TEMP/catalogue-check"
+          viewer=(build/chartplotter --cache-dir "$cache")
+          "${viewer[@]}" --download-radius=-27,0,1 --no-relief --chart-provider noaa --chart-provider openseamap
+          test -s "$cache/noaa/catalog-v1.txt"
+          test -s "$cache/providers/openseamap/europe-catalog-v4.json"
+          if "${viewer[@]}" --offline --download-noaa-usa --download-osea-europe > gallery/logs/coverage.log 2>&1; then exit 1; fi
+          python3 - "$cache" <<'PYCODE'
+          import json, pathlib, sys, re
+          cache = pathlib.Path(sys.argv[1])
+          index = (cache / 'noaa/catalog-v1.txt').read_text().splitlines()
+          cells = {row.split()[0] for row in index[1:] if not re.search(r'"(withdrawn|obsolete|cancell?ed)"', row) and row.split()[-2] == '0'}
+          data = json.loads((cache / 'providers/openseamap/europe-catalog-v4.json').read_text())
+          packs = data['assets'].keys()
+          log = pathlib.Path('gallery/logs/coverage.log').read_text()
+          for title, expected in [('NOAA USA', cells), ('OSEA Europe', packs)]:
+              selected = [row.split()[3].rstrip(':') for row in log.splitlines() if row.startswith(title + ' [')]
+              print(title, len(selected), 'packages, expected', len(expected))
+              assert len(selected) == len(expected) and set(selected) == set(expected)
+          print('European packs total', sum(a['bytes'] for a in data['assets'].values()), 'bytes')
+          PYCODE
+          timeout 120s bash tests/download_radius.sh build/chartplotter "$RUNNER_TEMP/test-noaa"
+      - name: Capture islands and Andes with regional NOAA ETOPO elevation
+        if: always() && env.XDG_RUNTIME_DIR != ''
+        run: |
+          mkdir -p gallery/logs
+          cache="$RUNNER_TEMP/etopo"
+          viewer=(build/chartplotter --cache-dir "$cache" --relief-providers etopo)
+          render() {
+            local name="$1" area="$2" padded="$3"
+            "${viewer[@]}" --download-relief-bbox="$padded" || "${viewer[@]}" --download-relief-bbox="$padded"
+            xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' "${viewer[@]}" --offline               --basemap-only --relief-mode exploration --size 1200x675 --view="$area" --tilt 65               --profile --snapshot "gallery/$name.png" 2>&1 | tee "gallery/logs/$name.log"
+          }
+          render andes -90,-36,-55,-10 -95,-40,-50,0
+          render trench -69,16,-62,21 -71,15,-60,24
+          render hawaii -156.4,18.8,-154.45,20.3 -157.2,18.5,-153.8,21.4
+          "${viewer[@]}" --relief-cache-status | tee gallery/logs/levels.txt
+      - name: Retry the medium GEBCO views
         if: always() && env.XDG_RUNTIME_DIR != ''
         run: |
           mkdir -p gallery/logs
           cache="$RUNNER_TEMP/world-grid"
           viewer=(build/chartplotter --cache-dir "$cache")
-          render() {
-            xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' "${viewer[@]}" --offline \
-              --basemap-only --relief-mode exploration --size 1200x675 --view="$2" --tilt "$3" \
-              --profile --snapshot "gallery/$1.png" 2>&1 | tee "gallery/logs/$1.log"
-          }
-          render globe -179,-67,179,67 50
-          render atlantic -78,0,-7,49 65
           "${viewer[@]}" --offline --import-relief-world assets/gebco-2026-coarse.nc --relief-resolution coarse
-          "${viewer[@]}" --download-relief-world --relief-resolution medium || "${viewer[@]}" --download-relief-world --relief-resolution medium
-          render andes -90,-36,-55,-10 65
-          render trench-medium -69,16,-62,21 65
-          render hawaii-medium -156.4,18.8,-154.45,20.3 65
-          if timeout 480s "${viewer[@]}" --download-relief-world --relief-resolution full; then
-            render trench -69,16,-62,21 65
-            render hawaii -156.4,18.8,-154.45,20.3 65
+          render() {
+            xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' "${viewer[@]}" --offline               --basemap-only --relief-mode exploration --size 1200x675 --view="$2" --tilt 65               --profile --snapshot "gallery/$1.png" 2>&1 | tee "gallery/logs/$1.log"
+          }
+          if timeout 110s "${viewer[@]}" --download-relief-world --relief-resolution medium; then
+            render andes-medium -90,-36,-55,-10
+            render trench-medium -69,16,-62,21
+            render hawaii-medium -156.4,18.8,-154.45,20.3
           fi
-          "${viewer[@]}" --relief-cache-status | tee gallery/logs/levels.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

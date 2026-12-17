@@ -13,6 +13,7 @@ inline constexpr std::string_view oseaCatalogUrl =
 struct OseaPack {
     std::string id, url;
     std::uint64_t bytes;
+    bool releaseComplete{true};
 };
 
 struct OseaSlice {

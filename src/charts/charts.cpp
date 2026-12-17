@@ -265,11 +265,11 @@ public:
     // preparation consumer commits complete archives directly into the cache.
     RemoteDownloads(const ChartSources& sources, const std::vector<std::string>& cells, std::size_t ahead,
                   PreparationBatch* preparation, Priority priority, std::stop_token stop,
-                  CellCancellation* skip = nullptr)
+                  CellCancellation* skip = nullptr, bool verifyCached = false)
         : sources_(sources), directory_(sources.cacheDirectory / "noaa"), cells_(cells), preparation_(preparation), skip_(skip),
           parentStop_(stop, [this] { cancellation_.request_stop(); }),
           policy_(sources.cellRefresh), refresh_(sources.refresh), offline_(sources.offline),
-          resources_(sources.resources), priority_(priority), order_(cells.size()) {
+          verifyCached_(verifyCached), resources_(sources.resources), priority_(priority), order_(cells.size()) {
         std::iota(order_.begin(), order_.end(), std::size_t{0});
         fs::create_directories(directory_);
         if (offline_) return;
@@ -456,16 +456,14 @@ private:
                 // Immutable pack names change with their contents. Refresh
                 // the catalog without transferring a shared pack per tile.
                 const bool immutable = provider && provider->osea;
-                bool repair = false;
-                if (immutable && existed && !replace) {
-                    repair = fs::file_size(saved) != provider->downloadBytes();
-                    if (!repair && refresh && !preparation_) {
-                        try {
-                            validateOseaPack(saved, *provider, cellToken);
-                        } catch (const std::exception&) {
-                            checkStop(cellToken);
-                            repair = true;
-                        }
+                bool repair = immutable && existed && !replace && fs::file_size(saved) != provider->downloadBytes();
+                if (existed && !replace && !repair && (verifyCached_ || (immutable && refresh && !preparation_))) {
+                    try {
+                        if (immutable) validateOseaPack(saved, *provider, cellToken);
+                        else if (!provider) validateNoaaCellArchive(saved, cell, cellToken);
+                    } catch (const std::runtime_error&) {
+                        checkStop(cellToken);
+                        repair = true;
                     }
                 }
                 const bool refreshDue = existed && (replace || repair || (!immutable && sources_.refreshCachedCells &&
@@ -510,7 +508,7 @@ private:
                 } else if (!provider && refreshDue) {
                     const OriginTransfer origin("https://www.charts.noaa.gov", chartProvider(ChartProvider::noaa).perOrigin, cellToken);
                     result.checked = true;
-                    result.staged = std::make_shared<StagedNoaaCell>(directory_, cell, sourceLock, cellToken, !replace);
+                    result.staged = std::make_shared<StagedNoaaCell>(directory_, cell, sourceLock, cellToken, !replace && !repair);
                 } else if (!provider) {
                     // Keep the first validated download if movement cancels preparation.
                     result.checked = !existed;
@@ -586,6 +584,7 @@ private:
     RefreshPolicy policy_;
     const bool refresh_;
     const bool offline_;
+    const bool verifyCached_;
     std::shared_ptr<ResourceManager> resources_;
     Priority priority_;
     std::vector<std::size_t> order_;
@@ -844,44 +843,18 @@ public:
     // The compiler is reused between batches. Keep the shared atlas and
     // feature index, and select the cache for this safety profile.
     void updateSafety(const ChartSources& sources, std::stop_token stop, bool needsVector) {
-        if (needsVector && (meshes_.empty() || portrayal_ != sources.portrayal)) {
-            meshes_ = meshDirectory(sources.portrayal, stop);
+        if (needsVector && (configuration_.empty() || portrayal_ != sources.portrayal)) {
+            configuration_ = meshConfiguration(sources.portrayal, stop);
             portrayal_ = sources.portrayal;
         }
         portrayalRevision_ = sources.portrayalRevision;
     }
 
     std::uint64_t portrayalRevision() const { return portrayalRevision_; }
-    fs::path meshesFor(const fs::path& base, std::stop_token stop) const {
-        if (!portrayal_.safety_depth && !portrayal_.safety_contour && !portrayal_.two_shades) return meshes_;
+    std::string configurationFor(const fs::path& base, std::stop_token stop) const {
+        if (!portrayal_.safety_depth && !portrayal_.safety_contour && !portrayal_.two_shades) return configuration_;
         const auto equivalent = implicitSafetyDefaults(settingsFor({}, base));
-        return equivalent == portrayal_ ? meshes_ : meshDirectory(equivalent, stop);
-    }
-
-    std::vector<fs::path> previousDefaultMeshDirectories(const fs::path& base, std::stop_token stop) const {
-        const auto defaults = settingsFor({}, base);
-        const auto canonical = implicitSafetyDefaults(defaults);
-        std::vector<NativePortrayalOptions> options{canonical};
-        const auto addExplicitDefault = [&](auto member, auto value) {
-            if ((canonical.*member).has_value()) return;
-            const auto implicitCount = options.size();
-            for (std::size_t i = 0; i < implicitCount; ++i) {
-                auto variant = options[i];
-                variant.*member = value;
-                options.push_back(std::move(variant));
-            }
-        };
-        addExplicitDefault(&NativePortrayalOptions::safety_depth, defaults.safety_depth);
-        addExplicitDefault(&NativePortrayalOptions::safety_contour, defaults.safety_contour);
-        addExplicitDefault(&NativePortrayalOptions::two_shades, defaults.two_shades);
-
-        std::vector<fs::path> variants;
-        variants.reserve(options.size() - 1);
-        for (const auto& variant : std::span(options).subspan(1)) {
-            if (variant == portrayal_) variants.insert(variants.begin(), meshes_);
-            else variants.push_back(meshDirectory(variant, stop));
-        }
-        return variants;
+        return equivalent == portrayal_ ? configuration_ : meshConfiguration(equivalent, stop);
     }
 
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
@@ -1030,13 +1003,13 @@ private:
         return equivalent;
     }
 
-    fs::path meshDirectory(const NativePortrayalOptions& portrayal, std::stop_token stop) const {
+    std::string meshConfiguration(const NativePortrayalOptions& portrayal, std::stop_token stop) const {
         const auto& catalogue = vectorPortrayal_->catalogue;
         auto configuration = catalogue ? portrayalKey(portrayal, catalogue->layoutDigest(), stop) : "basic";
         if (!catalogue && portrayal != NativePortrayalOptions{}) {
             configuration += '-' + portrayalKey(portrayal, {}, stop);
         }
-        return cacheDirectory_ / "meshes" / CHART_CACHE_VERSION / configuration;
+        return configuration;
     }
 
     WorkerPool& workers_;
@@ -1047,7 +1020,7 @@ private:
     mutable RasterTileCache rasterCache_;
     std::shared_ptr<const VectorPortrayal> vectorPortrayal_;
     std::unique_ptr<VectorResources> vector_;
-    fs::path meshes_;
+    std::string configuration_;
     std::uint64_t portrayalRevision_{};
 };
 
@@ -1447,11 +1420,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     const auto needsPublication = !installed || installed->cell.fingerprint != key ||
                                   installed->generationManifest.empty();
     if (request.preparedOnly && needsPublication) return {};
-    const auto meshRoot = compiler.cacheDirectory() / "meshes";
     const auto baseName = member.empty() ? input.filename() : fs::path(member).filename();
-    const auto meshes = compiler.meshesFor(baseName, stop);
-    const auto configuration = meshes.lexically_relative(meshRoot);
-    const auto configName = configuration.generic_string();
+    const auto configuration = compiler.configurationFor(baseName, stop);
+    const auto configName = CHART_CACHE_VERSION "/" + configuration;
     const auto observe = [&](InventoryObservation state) { observeLifecycle(compiler.inventory(), lifecycle, state); };
     bool publishing = needsPublication && !preserveActive;
     bool ingesting = false;
@@ -1486,17 +1457,13 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         // A competing writer can win staging, so obtain its order after commit.
         fs::path mesh;
         std::optional<CacheLock> meshLock;
-        const auto meshPath = [&](const std::string& order, const fs::path& config) {
-            // Two consecutive SHA-256 components exceed MAX_PATH in ordinary
-            // Windows profiles. Keep the complete identity in one digest,
-            // but retain the record-order and normalization directory levels.
-            const auto digest = fingerprintSources({}, stop, config.string() + ":" + selector);
-            const auto family = context.empty() ? std::string_view("m") : oseaMeshFamily;
-            return generation->bundle() / preparedMeshDirectory / order / family / (digest + ".mesh");
-        };
+        // Bind the canonical portrayal and archive member to one SHA-256
+        // filename, leaving room for the lock suffix in Windows profiles.
+        const auto digest = fingerprintSources({}, stop, configuration + ":" + selector);
+        const auto family = context.empty() ? std::string_view("m") : oseaMeshFamily;
         const auto selectMesh = [&](const std::optional<std::string>& committed) {
             if (!committed) throw std::runtime_error("Missing committed chart index for " + origin.string());
-            mesh = meshPath(*committed, configuration.filename());
+            mesh = generation->bundle() / preparedMeshDirectory / *committed / family / (digest + ".mesh");
             fs::create_directories(mesh.parent_path());
             meshLock.emplace(mesh.string() + ".lock", stop);
         };
@@ -1515,20 +1482,6 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         // reads the directory or displays a viewport page.
         readRequest.verifyFrames |= needsPublication;
         auto cached = needsIndex ? std::optional<Chart>{} : compiler.read(mesh, stop, readRequest);
-        if (!needsIndex && !needsPublication && !cached && !fs::exists(mesh)) {
-            // Explicit safety defaults may have an equivalent portrayal, but
-            // never reuse an unversioned path or a different record order.
-            for (const auto& directory : compiler.previousDefaultMeshDirectories(baseName, stop)) {
-                const auto variant = meshPath(*version, directory.filename());
-                if (!fs::is_regular_file(variant)) continue;
-                const CacheLock variantLock(variant.string() + ".lock", stop);
-                cached = compiler.read(variant, stop, readRequest);
-                if (cached) {
-                    mesh = variant;
-                    break;
-                }
-            }
-        }
         if (request.preparedOnly && !cached) return {};
         if (warmOnly && !needsIndex && !needsPublication && cached) return std::nullopt;
         ResourceReservation work;
@@ -2299,6 +2252,110 @@ void prefetchChartPackages(const ChartSources& sources, const std::vector<std::s
     if (failure && !stop.stop_requested()) std::rethrow_exception(failure);
 }
 
+namespace {
+
+std::size_t cacheChartPackages(const ChartSources& sources, const std::vector<std::string>& cells, bool verifyCached,
+                               const std::function<void(LoadProgress)>& onProgress, std::stop_token stop) {
+    std::size_t failures = 0;
+    const auto progress = [&](std::size_t completed, std::size_t total, std::string label) {
+        if (onProgress && !stop.stop_requested()) onProgress({completed, total, std::move(label)});
+    };
+    const auto snapshot = brazilRasterSnapshotPath(sources.cacheDirectory);
+    const auto label = [&](const std::string& id) {
+        if (verifyCached && isCommunityChart(id)) return remoteChartArchive(sources, id).filename().string();
+        return remoteChartArchive(sources, id) == snapshot
+            ? "brasil: OpenCPN RNC " + std::string(brazilRasterSnapshotDate) : id;
+    };
+    if (sources.offline) {
+        for (std::size_t index = 0; index < cells.size() && !stop.stop_requested(); ++index) {
+            const auto& cell = cells[index];
+            const auto path = remoteChartArchive(sources, cell);
+            const bool present = fs::is_regular_file(path);
+            const auto* provider = remoteProviderCell(sources, cell);
+            if (present && ((provider && (provider->osea || path == snapshot)) || (!provider && verifyCached))) {
+                try {
+                    if (!provider) validateNoaaCellArchive(path, cell, stop);
+                    else if (provider->osea) validateOseaPack(path, *provider, stop);
+                    else verifyBrazilRasterSnapshot(path, stop);
+                } catch (const std::exception& failure) {
+                    if (stop.stop_requested()) return failures;
+                    ++failures;
+                    progress(index + 1, cells.size(), label(cell) + ": " + failure.what());
+                    continue;
+                }
+            }
+            failures += !present;
+            progress(index + 1, cells.size(), label(cell) + (present ? ": cached" : ": archive not cached"));
+        }
+    } else if (!stop.stop_requested()) {
+        RemoteDownloads downloads(sources, cells, cells.size(), nullptr, Priority::visibleChart, stop, nullptr, verifyCached);
+        for (std::size_t completed = 0; completed < cells.size(); ++completed) {
+            auto result = downloads.takeNext(stop);
+            if (!result) return failures;
+            auto& [index, download] = *result;
+            const auto& cell = cells[index];
+            try {
+                if (download.error) std::rethrow_exception(download.error);
+                if (!download.refreshFailure.empty()) throw std::runtime_error(download.refreshFailure);
+                progress(completed + 1, cells.size(), label(cell) + (download.downloadedAlias ? ": downloaded" : ": cached"));
+            } catch (const std::exception& failure) {
+                ++failures;
+                progress(completed + 1, cells.size(), label(cell) + ": " + failure.what());
+            }
+        }
+    }
+    return failures;
+}
+
+} // namespace
+
+void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
+                            const std::function<void(LoadProgress)>& onProgress, std::stop_token stop) {
+    if (stop.stop_requested()) return;
+    auto sources = input;
+    const auto& cache = sources.cacheDirectory;
+    sources.refreshCachedCells = sources.refresh || sources.cellRefresh.manualSince != RefreshTime{} ||
+                                 sources.cellRefresh.maxAge.count() > 0;
+    std::vector<std::string> cells;
+    fs::path catalogue;
+    bool complete = true;
+    if (provider == ChartProvider::noaa) {
+        sources.providerCatalogue.reset();
+        catalogue = cache / "noaa" / "catalog-v1.txt";
+        cells = withNoaaCatalogueRefresh(cache, sources.catalogueRefresh, sources.offline, stop,
+            [&](bool refresh) { return allNoaaCells(cache, refresh, sources.offline, stop); });
+    } else if (provider == ChartProvider::openseamap) {
+        catalogue = providerCataloguePath(cache, provider);
+        sources.providerCatalogue = openProviderDownloadCatalogue(provider, cache, sources.catalogueRefresh,
+                                                                   sources.offline, stop, sources.resources.get());
+        // One archive may contain thousands of tiles across multiple bands.
+        // Keep a single representative per digest, independent of map order.
+        std::map<std::string_view, std::string_view> packs;
+        for (const auto& [id, cell] : *sources.providerCatalogue) {
+            if (stop.stop_requested()) return;
+            complete &= cell.osea->pack->releaseComplete;
+            const auto [it, inserted] = packs.try_emplace(cell.archiveId(), id);
+            if (!inserted && id < it->second) it->second = id;
+        }
+        cells.reserve(packs.size());
+        for (const auto& [digest, id] : packs) cells.emplace_back(id);
+        std::ranges::sort(cells);
+    } else {
+        throw std::invalid_argument("Full downloads support NOAA ENC and European OpenSeaMap charts");
+    }
+    if (stop.stop_requested()) return;
+    if (cells.empty()) throw std::runtime_error("No active chart packages in " + catalogue.string());
+    // A failed catalogue refresh can still supply useful cached coverage.
+    // Finish all available packages but do not claim the update succeeded.
+    const auto failure = sources.offline ? std::string{} : readRefreshStatus(catalogue).failure;
+    const auto failed = cacheChartPackages(sources, cells, true, onProgress, stop);
+    if (stop.stop_requested()) return;
+    if (failed) throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(cells.size()) +
+                                         " chart packages missing or invalid");
+    if (!failure.empty()) throw std::runtime_error("Used the cached catalogue after refresh failed: " + failure);
+    if (!complete) throw std::runtime_error("European OSEA release is still in progress. Retry with --refresh.");
+}
+
 void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude, ChartArea bounds, double radiusNm,
                              const std::function<void(LoadProgress)>& onProgress, std::stop_token stop) {
     Bounds area{bounds.west, bounds.south, bounds.east, bounds.north};
@@ -2376,53 +2433,10 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
         progress(0, 0, "NOAA catalogue: " + std::string(failure.what()));
         cells = select(false, false);
     }
-    const auto snapshot = brazilRasterSnapshotPath(sources.cacheDirectory);
-    const auto label = [&](const std::string& id) {
-        return remoteChartArchive(sources, id) == snapshot
-            ? "brasil: OpenCPN RNC " + std::string(brazilRasterSnapshotDate) : id;
-    };
     std::set<fs::path> packages;
     std::erase_if(cells, [&](const auto& id) { return !packages.insert(remoteChartArchive(sources, id)).second; });
-
-    if (cells.empty()) {
-        progress(0, 0, "No chart packages selected within the radius");
-    } else if (sources.offline) {
-        for (std::size_t index = 0; index < cells.size() && !stop.stop_requested(); ++index) {
-            const auto& cell = cells[index];
-            const auto path = remoteChartArchive(sources, cell);
-            const bool present = fs::is_regular_file(path);
-            const auto* provider = remoteProviderCell(sources, cell);
-            if (present && provider && (provider->osea || path == snapshot)) {
-                try {
-                    if (provider->osea) validateOseaPack(path, *provider, stop);
-                    else verifyBrazilRasterSnapshot(path, stop);
-                } catch (const std::exception& failure) {
-                    if (stop.stop_requested()) return;
-                    ++failures;
-                    progress(index + 1, cells.size(), label(cell) + ": " + failure.what());
-                    continue;
-                }
-            }
-            failures += !present;
-            progress(index + 1, cells.size(), label(cell) + (present ? ": cached" : ": archive not cached"));
-        }
-    } else if (!stop.stop_requested()) {
-        RemoteDownloads downloads(sources, cells, cells.size(), nullptr, Priority::visibleChart, stop);
-        for (std::size_t completed = 0; completed < cells.size(); ++completed) {
-            auto result = downloads.takeNext(stop);
-            if (!result) return;
-            auto& [index, download] = *result;
-            const auto& cell = cells[index];
-            try {
-                if (download.error) std::rethrow_exception(download.error);
-                if (!download.refreshFailure.empty()) throw std::runtime_error(download.refreshFailure);
-                progress(completed + 1, cells.size(), label(cell) + (download.downloadedAlias ? ": downloaded" : ": cached"));
-            } catch (const std::exception& failure) {
-                ++failures;
-                progress(completed + 1, cells.size(), label(cell) + ": " + failure.what());
-            }
-        }
-    }
+    if (cells.empty()) progress(0, 0, "No chart packages selected within the radius");
+    else failures += cacheChartPackages(sources, cells, false, onProgress, stop);
     if (failures && !stop.stop_requested()) {
         throw std::runtime_error("Some chart catalogues or packages could not be cached");
     }

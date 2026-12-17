@@ -172,6 +172,11 @@ void prefetchChartPackages(const ChartSources&, const std::vector<std::string>& 
 void downloadChartsForRadius(const ChartSources& sources, Point longitudeLatitude, ChartArea bounds, double radiusNm,
                              const std::function<void(LoadProgress)>& onProgress = {}, std::stop_token stop = {});
 
+// Download or verify all published packages without selecting a viewport or
+// preparing meshes. Shared OSEA packs are transferred only once.
+void downloadProviderCharts(const ChartSources& sources, ChartProvider provider,
+                            const std::function<void(LoadProgress)>& onProgress = {}, std::stop_token stop = {});
+
 class ChartLoader {
 public:
     enum class Purpose { display, preparation };

@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace chart::app {
 
@@ -33,6 +34,7 @@ struct Options {
     std::optional<Portrayal> portrayal;
     std::optional<chart::NoaaArea> view;
     std::optional<chart::NoaaArea> reliefRadiusArea;
+    std::vector<ChartProvider> downloadProviders;
     std::optional<RadiusSelection> downloadRadius;
     std::optional<ReliefCommand> reliefCommand;
     std::optional<chart::WorldReliefResolution> worldResolution;
@@ -83,7 +85,7 @@ struct Options {
 
     [[nodiscard]] bool autoInstallBasemap() const {
         return basemapEnabled && basemapAutoDownload && !sources.offline && !frames && snapshot.empty() &&
-               !prepareOnly && !prepareCached && !prepareCachedRelief && !reliefCommand && !downloadRadius &&
+               !prepareOnly && !prepareCached && !prepareCachedRelief && !reliefCommand && !downloadRadius && downloadProviders.empty() &&
                !basemapInstall && basemapImport.empty() && !prepareBasemap && !overlayDemo &&
                !downloadBrazilRasterSnapshot && brazilRasterDirectory.empty();
     }

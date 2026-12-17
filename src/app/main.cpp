@@ -158,6 +158,9 @@ Headless chart and cache commands
   --download-radius LON,LAT,NM    Cache chart packages and terrain by coverage.
                                   Downloads only. Radius must be 0 < NM <= 500.
                                   Add --no-relief to download charts only.
+  --download-osea-europe          Cache all European OSEA packs across all bands.
+  --download-noaa-usa             Cache every active US NOAA ENC archive.
+                                  Use --offline to verify cached packages.
   --prepare-only                  Prepare the selected charts without a window.
                                   For KAP use --view and --size to cache the
                                   original and filtered tiles at that scale.
@@ -435,6 +438,7 @@ Options parse(int argc, char** argv) {
     bool positional = false;
     bool nativeOptions = false;
     bool explicitProviders = false;
+    bool explicitCatalogueAge = false;
     bool explicitReliefProviders = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view input = argv[i];
@@ -644,6 +648,7 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--cell-max-age") {
             options.sources.cellRefresh.maxAge = std::chrono::hours(integer(next(), argument, 0, 8760));
         } else if (argument == "--catalogue-max-age") {
+            explicitCatalogueAge = true;
             options.sources.catalogueRefresh.maxAge = std::chrono::hours(integer(next(), argument, 0, 8760));
         } else if (argument == "--offline") {
             options.sources.offline = true;
@@ -706,6 +711,12 @@ Options parse(int argc, char** argv) {
             chooseReliefCommand(ReliefCommand::verify);
         } else if (argument == "--relief-cache-prune") {
             chooseReliefCommand(ReliefCommand::prune);
+        } else if (argument == "--download-osea-europe" || argument == "--download-noaa-usa") {
+            const auto provider = argument == "--download-osea-europe" ? chart::ChartProvider::openseamap
+                                                                      : chart::ChartProvider::noaa;
+            if (std::ranges::find(options.downloadProviders, provider) == options.downloadProviders.end()) {
+                options.downloadProviders.push_back(provider);
+            }
         } else if (argument == "--download-radius") {
             if (options.downloadRadius) throw std::invalid_argument("--download-radius takes one location and radius");
             options.downloadRadius = radiusSelection(next(), argument);
@@ -782,6 +793,17 @@ Options parse(int argc, char** argv) {
     const auto basemapCommands = static_cast<int>(options.basemapInstall.has_value()) +
         static_cast<int>(!options.basemapImport.empty()) + static_cast<int>(options.prepareBasemap) +
         static_cast<int>(options.basemapStatus);
+    if (!options.downloadProviders.empty()) {
+        if (options.downloadRadius || explicitProviders || options.reliefCommand || basemapCommands ||
+            options.basemapOnly || options.explicitSize || options.tilt || options.rotation) {
+            throw std::invalid_argument("Whole-catalogue downloads select their own providers without a radius or view");
+        }
+        // Check for new packs and cells even if the viewer already cached
+        // an earlier release. Unchanged packages can still be reused.
+        if (!options.sources.offline && !explicitCatalogueAge && !options.sources.refresh) {
+            options.sources.catalogueRefresh.manualSince = chart::refreshNow();
+        }
+    }
     if (options.worldResolution && options.reliefCommand != ReliefCommand::world &&
         options.reliefCommand != ReliefCommand::importWorld) {
         throw std::invalid_argument("--relief-resolution requires a world relief install or import");
@@ -813,7 +835,13 @@ Options parse(int argc, char** argv) {
     if (!options.sources.enableNoaa && !options.sources.noaaCells.empty()) {
         throw std::invalid_argument("--cell requires the NOAA provider");
     }
-    if (!explicitProviders && options.downloadRadius) {
+    if (!options.downloadProviders.empty()) {
+        options.sources.enableNoaa = false;
+        for (const auto provider : options.downloadProviders) {
+            if (provider == chart::ChartProvider::noaa) options.sources.enableNoaa = true;
+            else options.sources.providers.push_back(provider);
+        }
+    } else if (!explicitProviders && options.downloadRadius) {
         options.sources.automaticRegionalProviders = true;
         std::ranges::copy_if(chart::activeChartProviders, std::back_inserter(options.sources.providers),
             [](auto provider) { return provider != chart::ChartProvider::noaa; });
@@ -838,11 +866,12 @@ Options parse(int argc, char** argv) {
     if (options.sources.refresh && options.sources.offline) {
         throw std::invalid_argument("Choose one of --refresh and --offline");
     }
-    if (options.downloadRadius && (hasSources(options.sources) || options.view || options.prepareOnly ||
+    if ((options.downloadRadius || !options.downloadProviders.empty()) &&
+        (hasSources(options.sources) || options.view || options.prepareOnly ||
         options.prepareCached || options.prepareCachedRelief || options.prepareCatalogue || options.pruneCache || options.listChartProviders ||
         options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() || options.overlayDemo ||
         options.portrayal == Portrayal::noaa || options.frames || !options.snapshot.empty())) {
-        throw std::invalid_argument("--download-radius is a separate headless command without chart inputs, view selections, or preparation");
+        throw std::invalid_argument("Chart downloads are headless commands without chart inputs, view selections, or preparation");
     }
     if (options.prepareCachedRelief && (hasSources(options.sources) || options.view || options.prepareOnly ||
         options.prepareCached || options.sources.refresh || options.prepareCatalogue || options.pruneCache ||
@@ -1031,10 +1060,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     }
 }
 
-void downloadRadius(const Options& options) {
-    const auto& area = *options.downloadRadius;
-    std::clog << (options.sources.offline ? "Checking cached sources within " : "Caching sources within ")
-              << area.nauticalMiles << " NM of " << area.center.x << ", " << area.center.y << std::endl;
+void downloadCharts(const Options& options) {
     const auto report = [](std::string_view group, std::size_t completed, std::size_t total,
                            std::string_view label) {
         std::osyncstream line(std::clog);
@@ -1051,18 +1077,32 @@ void downloadRadius(const Options& options) {
             failed = true;
         }
     };
-    download("Chart", [&] {
-        chart::downloadChartsForRadius(options.sources, area.center, area.bounds, area.nauticalMiles,
-            [&](chart::LoadProgress progress) { report("Charts", progress.completed, progress.total, progress.label); });
-    });
-    if (options.reliefEnabled) {
-        download("Relief", [&] {
-            chart::downloadReliefRasters(area.center, area.nauticalMiles, options.sources.cacheDirectory,
-                options.sources.offline, options.sources.resources.get(),
-                [&](std::size_t completed, std::size_t total, std::string_view label) {
-                    report("Relief", completed, total, label);
-                }, {}, {}, {}, options.reliefProviders);
+    for (const auto provider : options.downloadProviders) {
+        const auto title = provider == chart::ChartProvider::noaa ? "NOAA USA" : "OSEA Europe";
+        std::clog << (options.sources.offline ? "Checking " : "Caching ") << title << std::endl;
+        download(title, [&] {
+            chart::downloadProviderCharts(options.sources, provider, [&](chart::LoadProgress progress) {
+                report(title, progress.completed, progress.total, progress.label);
+            });
         });
+    }
+    if (options.downloadRadius) {
+        const auto& area = *options.downloadRadius;
+        std::clog << (options.sources.offline ? "Checking cached sources within " : "Caching sources within ")
+                  << area.nauticalMiles << " NM of " << area.center.x << ", " << area.center.y << std::endl;
+        download("Chart", [&] {
+            chart::downloadChartsForRadius(options.sources, area.center, area.bounds, area.nauticalMiles,
+                [&](chart::LoadProgress progress) { report("Charts", progress.completed, progress.total, progress.label); });
+        });
+        if (options.reliefEnabled) {
+            download("Relief", [&] {
+                chart::downloadReliefRasters(area.center, area.nauticalMiles, options.sources.cacheDirectory,
+                    options.sources.offline, options.sources.resources.get(),
+                    [&](std::size_t completed, std::size_t total, std::string_view label) {
+                        report("Relief", completed, total, label);
+                    }, {}, {}, {}, options.reliefProviders);
+            });
+        }
     }
     if (failed) throw std::runtime_error("Some sources could not be cached");
     std::cout << (options.sources.offline ? "Cached sources checked\n" : "Cache downloads complete\n");
@@ -1518,8 +1558,8 @@ int main(int argc, char** argv) {
             cpu, temporary, gpu, options.diskCacheMiB * mebibyte, sharedPhysicalBudget()
         });
         if (options.reliefCommand) return runReliefCommand(options);
-        if (options.downloadRadius) {
-            downloadRadius(options);
+        if (options.downloadRadius || !options.downloadProviders.empty()) {
+            downloadCharts(options);
             return 0;
         }
         if (options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty()) {

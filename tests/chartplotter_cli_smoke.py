@@ -144,6 +144,14 @@ def run_suite(args, work):
     remote = ["--cache-dir", remote_cache, *noaa, *offline]
     cli("cached radius download", *remote, "--download-radius=-71.04,42.35,1",
         "--download-jobs", "2", "--no-relief", expect="Cached sources checked")
+    cli("check the NOAA catalogue", "--cache-dir", remote_cache, *offline, "--download-noaa-usa",
+        expect="NOAA USA [1/1] US5TESTA: cached")
+    cli("fail on absent European catalogue", *empty, *offline, "--download-osea-europe",
+        status=1, expect="No active chart packages")
+    cli("reject a mixed download and prepare command", *offline, "--download-noaa-usa", "--prepare-cached",
+        status=1, expect="headless")
+    cli("reject overlapping area selection", *offline, "--download-osea-europe", "--download-radius=0,0,5",
+        status=1, expect="without a radius")
     cli("explicit NOAA cell", *remote, "--cell", "US5TESTA", "--prepare-only",
         "--cell-max-age", "24", expect=ready)
     cli("NOAA area selection", *remote, "--area=-71.08,42.33,-71.01,42.37", "--prepare-only",

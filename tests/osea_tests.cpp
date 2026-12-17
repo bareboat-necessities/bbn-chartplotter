@@ -439,6 +439,46 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     }
     require(cells[0].osea->pack == cell.osea->pack && cells[1].version() == cell.version() &&
             cells[0].usage == 4 && cells[1].usage == 5 && cell.usage == 6, "Unshared detail slice");
+    {
+        ChartSources bulk;
+        bulk.cacheDirectory = cache / "Europe";
+        const auto catalogue = providerCataloguePath(bulk.cacheDirectory, ChartProvider::openseamap);
+        const auto saved = providerPackagePath(bulk.cacheDirectory, cell);
+        fs::create_directories(saved.parent_path());
+        std::ofstream(catalogue) << catalog;
+        fs::copy_file(path, saved);
+        std::vector<LoadProgress> progress;
+        const auto check = [&] {
+            progress.clear();
+            downloadProviderCharts(bulk, ChartProvider::openseamap, [&](LoadProgress p) {
+                progress.push_back(std::move(p));
+            });
+        };
+        for (const auto offline : {true, false}) {
+            bulk.offline = offline;
+            check();
+            require(progress.size() == 1 && progress.front().total == 1 && progress.front().completed == 1 &&
+                    progress.front().label == name + ": cached", "Shared OSEA pack must be checked only once");
+        }
+        require(!fs::exists(bulk.cacheDirectory / "dataset-generations") &&
+                !fs::exists(bulk.cacheDirectory / "chart-inventory.sqlite"), "Download started chart preparation");
+        bulk.offline = true;
+        auto partial = catalog;
+        partial["progress"]["complete"] = false;
+        std::ofstream(catalogue) << partial;
+        rejects(check);
+        require(progress.size() == 1 && progress.front().label == name + ": cached",
+                "Partial releases must still cache every published pack");
+        std::ofstream(catalogue) << catalog;
+        std::ofstream(saved, std::ios::binary) << std::string(pack.size(), 'x');
+        rejects(check);
+        require(progress.size() == 1 && progress.front().label.find("SHA-256") != std::string::npos,
+                "Same-size OSEA damage was not detected");
+        fs::remove(saved);
+        rejects(check);
+        require(progress.size() == 1 && progress.front().label.ends_with("archive not cached"),
+                "Missing OSEA pack was not reported");
+    }
     if (!portrayal.empty()) {
         // As in the Amsterdam snapshot, three jobs can run but only one
         // decoder fits. Exercise full cells with no viewport or warm-up.
