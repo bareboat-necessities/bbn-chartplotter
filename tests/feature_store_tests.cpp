@@ -1423,7 +1423,7 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
         sqlite3* raw{};
         require(sqlite3_open(sources.featureDatabase.c_str(), &raw) == SQLITE_OK, "open reissued index");
         const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
-        require(sqlite3_exec(raw, "PRAGMA user_version=1", nullptr, nullptr, nullptr) == SQLITE_OK,
+        require(sqlite3_exec(raw, "PRAGMA user_version=7", nullptr, nullptr, nullptr) == SQLITE_OK,
                 "could not mark the prior chart index obsolete");
     }
     const auto other = root / "another-inventory.sqlite";
@@ -1438,7 +1438,7 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
                                    "FROM pragma_user_version, generation_inventory_path", -1, &stmt, nullptr) == SQLITE_OK,
                 "read protected inventory path");
         const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row(stmt, sqlite3_finalize);
-        require(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == 1 &&
+        require(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == 7 &&
                 fs::canonical(authority) == reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)) &&
                 sqlite3_column_int(stmt, 2) == 2, "rejected rebuild modified the original index");
     };
