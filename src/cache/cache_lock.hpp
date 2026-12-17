@@ -27,8 +27,14 @@ public:
         for (;;) {
             if (stop.stop_requested()) throw std::runtime_error("Chart cache lock canceled");
             descriptor_ = chart::platform::open(file, O_RDONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0600);
+            // A cold cache (or concurrent pruning) may not have the parent yet.
+            // Avoid another filesystem lookup for the common, existing-lock case.
+            if (descriptor_ < 0 && errno == ENOENT && file.has_parent_path()) {
+                std::filesystem::create_directories(file.parent_path());
+                descriptor_ = chart::platform::open(file, O_RDONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0600);
+            }
             if (descriptor_ < 0) {
-                throw std::system_error(errno, std::generic_category(), "Open chart cache lock");
+                throw std::system_error(errno, std::generic_category(), "Open chart cache lock " + file.string());
             }
             try {
                 chart::platform::FileInfo held {};

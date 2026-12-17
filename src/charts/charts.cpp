@@ -1209,6 +1209,9 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
 constexpr std::string_view oseaNormalization = "osea-8-v4-marine";
 
 bool currentOseaGeneration(const InventoryRevision& revision, std::stop_token stop) {
+#ifdef _WIN32
+    if (revision.generationManifest.parent_path().filename() == oseaNormalization) return true;
+#endif
     return revision.generationManifest.stem() == fingerprintSources({}, stop, oseaNormalization);
 }
 
@@ -1470,9 +1473,21 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         // A competing writer can win staging, so obtain its order after commit.
         fs::path mesh;
         std::optional<CacheLock> meshLock;
+        const auto meshPath = [&](const std::string& order, const fs::path& config) {
+#ifdef _WIN32
+            // Two consecutive SHA-256 components exceed MAX_PATH in ordinary
+            // Windows profiles. Keep the complete identity in one digest,
+            // but retain the record-order and normalization directory levels.
+            const auto digest = fingerprintSources({}, stop, config.string() + ":" + selector);
+            const auto family = context.empty() ? std::string_view("m") : context;
+            return generation->bundle() / "prepared" / order / family / (digest + ".mesh");
+#else
+            return generation->bundle() / "prepared" / order / config / (selector + ".mesh");
+#endif
+        };
         const auto selectMesh = [&](const std::optional<std::string>& committed) {
             if (!committed) throw std::runtime_error("Missing committed chart index for " + origin.string());
-            mesh = generation->bundle() / "prepared" / *committed / configuration.filename() / (selector + ".mesh");
+            mesh = meshPath(*committed, configuration.filename());
             fs::create_directories(mesh.parent_path());
             meshLock.emplace(mesh.string() + ".lock", stop);
         };
@@ -1495,7 +1510,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             // Explicit safety defaults may have an equivalent portrayal, but
             // never reuse an unversioned path or a different record order.
             for (const auto& directory : compiler.previousDefaultMeshDirectories(baseName, stop)) {
-                const auto variant = mesh.parent_path().parent_path() / directory.filename() / mesh.filename();
+                const auto variant = meshPath(*version, directory.filename());
                 if (!fs::is_regular_file(variant)) continue;
                 const CacheLock variantLock(variant.string() + ".lock", stop);
                 cached = compiler.read(variant, stop, readRequest);
@@ -1703,7 +1718,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             if (fingerprintSources(encSourceFiles({input, archiveIndex, key}), stop, context, compiler.cacheDirectory()) != key) {
                 throw std::runtime_error("ENC source changed during preprocessing: " + origin.string());
             }
-            const auto manifest = mesh.parent_path() / (selector + ".manifest");
+            auto manifest = mesh;
+            manifest.replace_extension(".manifest");
             writeGenerationManifest(manifest, *generation, source, mesh, member, compiler.cacheDirectory());
             revision->generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
             observe({ActivationState::validated, {}, {}, revision->generationManifest});
@@ -1927,7 +1943,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     if (cell.snapshotOnly() && sources.offline && !warmOnly && !fs::is_regular_file(saved)) {
         installBrazilRasterSnapshotSheet(compiler.cacheDirectory(), cell.cell, compiler.resources(), stop, true);
     }
-    const CacheLock cellLock(saved.parent_path() / (cell.id() + ".cell.lock"), stop);
+    const CacheLock cellLock(providerCellLockPath(saved, cell), stop);
     const auto installed = compiler.inventory().active("installed", cell.id(), /*includeCoverage=*/false);
     if (!useCachedArchive && cell.installedOnly() && (!installed || installed->generationManifest.empty())) {
         throw std::runtime_error("No installed chart for " + cell.id());

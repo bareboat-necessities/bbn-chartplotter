@@ -38,7 +38,7 @@ jobs:
             -DPKG_CONFIG_EXECUTABLE="$(cygpath -am "$MINGW_PREFIX/bin/pkg-config.exe")"
           cmake --build build-win --parallel 4 --target platform-tests
           build-win/platform-tests.exe
-          cmake --build build-win --parallel 4 --target chartplotter chart-pdf chart-query windows-bundle-tests -- -k 0
+          cmake --build build-win --parallel 4 --target chartplotter chart-pdf chart-query windows-bundle-tests osea-tests -- -k 0
           for shader in build-win/shaders/*.spv; do
             spirv-val --target-env vulkan1.0 "$shader"
           done
@@ -61,6 +61,7 @@ jobs:
           $root = Join-Path $test 'bbn-chartplotter'
           $bin = Join-Path $root 'bin'
           Copy-Item build-win/windows-bundle-tests.exe $bin
+          Copy-Item build-win/osea-tests.exe $bin
           # Prevent installed build dependencies from making the smoke test pass.
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           foreach ($name in @('GDAL_DATA','GDAL_DRIVER_PATH','PROJ_DATA','PROJ_LIB','CURL_CA_BUNDLE','SSL_CERT_FILE','FONTCONFIG_FILE','FONTCONFIG_PATH')) {
@@ -73,27 +74,67 @@ jobs:
             $info.FileName = Join-Path $bin "$name.exe"
             $info.WorkingDirectory = $test
             $info.UseShellExecute = $false
+            $info.RedirectStandardOutput = $true
+            $info.RedirectStandardError = $true
             foreach ($argument in $arguments) { $info.ArgumentList.Add($argument) }
             $process = [System.Diagnostics.Process]::Start($info)
             try {
-              if (!$process.WaitForExit(120000)) {
+              $stdout = $process.StandardOutput.ReadToEndAsync()
+              $stderr = $process.StandardError.ReadToEndAsync()
+              if (!$process.WaitForExit(300000)) {
                 $process.Kill($true)
                 throw "$name timed out"
               }
+              $log = $stdout.GetAwaiter().GetResult() + [Environment]::NewLine + $stderr.GetAwaiter().GetResult()
+              Write-Host $log
               if ($process.ExitCode -ne 0) { throw "$name failed ($($process.ExitCode))" }
+              return $log
             } finally { $process.Dispose() }
           }
           foreach ($name in @('chartplotter', 'chart-pdf', 'chart-query')) {
-            Invoke-Bbn $name @('--help')
+            $null = Invoke-Bbn $name @('--help')
           }
-          Invoke-Bbn 'windows-bundle-tests' @()
-          Invoke-Bbn 'chartplotter' @('--offline', '--list-chart-providers')
-          Invoke-Bbn 'chart-pdf' @('--offline', '--pdf-layout', 'furniture-reference', '--pdf', "$test/furniture.pdf")
+          $null = Invoke-Bbn 'windows-bundle-tests' @()
+          $null = Invoke-Bbn 'chartplotter' @('--offline', '--list-chart-providers')
+          $null = Invoke-Bbn 'chart-pdf' @('--offline', '--pdf-layout', 'furniture-reference', '--pdf', "$test/furniture.pdf")
           if (!(Test-Path "$test/furniture.pdf")) { throw "PDF smoke test failed" }
           if ((Get-Item "$test/furniture.pdf").Length -lt 1000) { throw "Empty PDF" }
           foreach ($path in @('share/proj/proj.db', 'share/bbn-chartplotter/gebco-2026-coarse.nc', 'share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3', 'etc/ssl/certs/ca-bundle.crt')) {
             if (!(Test-Path "$root/$path")) { throw "Missing runtime asset $path" }
           }
+          # Use the real default cache path of a fresh profile, including spaces.
+          # Do not create the cache directories here: chartplotter must do that.
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'BBN fresh profile'
+          $cache = Join-Path $env:LOCALAPPDATA 'bbn-chartplotter/cache'
+          if (Test-Path $cache) { throw "Expected an empty chart cache" }
+          $null = Invoke-Bbn 'chartplotter' @('--prepare-catalogue')
+          $catalogue = Join-Path $cache 'portrayal/Signed101_PC_2.1.0.zip'
+          if (!(Test-Path $catalogue)) { throw "Missing downloaded portrayal catalogue" }
+          $chartArgs = @('--chart-provider', 'noaa', '--cell', 'US5BOSCD', '--no-relief',
+                    '--portrayal', 'native', '--prepare-only', '--prepare-jobs', '2', '--download-jobs', '1')
+          $cold = Invoke-Bbn 'chartplotter' $chartArgs
+          $zip = Join-Path $cache 'noaa/US5BOSCD.zip'
+          if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 1000) { throw "Missing NOAA archive" }
+          $meshes = @(Get-ChildItem (Join-Path $cache 'dataset-generations') -Recurse -File -Filter '*.mesh')
+          if (!$meshes.Count -or ($meshes | Where-Object { $_.Length -eq 0 })) {
+            throw "No complete prepared NOAA meshes"
+          }
+          if (!(Test-Path (Join-Path $cache 'features.sqlite')) -or $cold -notmatch 'Preprocessing US5BOSCD') {
+            throw "Expected real cold NOAA preparation and a feature database"
+          }
+          $warm = Invoke-Bbn 'chartplotter' ($chartArgs + '--offline')
+          if ($warm -match 'Preprocessing |Preparing safety portrayal for ') {
+            throw "Offline NOAA reuse unexpectedly rebuilt a prepared chart"
+          }
+          foreach ($mesh in $meshes) {
+            $after = Get-Item -LiteralPath $mesh.FullName
+            if ($after.Length -ne $mesh.Length -or $after.LastWriteTimeUtc -ne $mesh.LastWriteTimeUtc) {
+              throw "Offline preparation rewrote $($mesh.FullName)"
+            }
+          }
+          # Deterministic OSEA packs: prepare three detailed cells in a new
+          # provider cache using the same packaged DLLs and downloaded IHO data.
+          $null = Invoke-Bbn 'osea-tests' @($catalogue)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bbn-chartplotter-windows-amd64

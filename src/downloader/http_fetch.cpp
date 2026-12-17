@@ -122,11 +122,12 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     if (options.resumeFrom > 0 && !options.range.empty()) {
         throw std::invalid_argument("Cannot resume a download and request explicit byte ranges");
     }
+    if (destination.has_parent_path()) fs::create_directories(destination.parent_path());
     const auto closeFile = [](std::FILE* handle) { std::fclose(handle); };
     std::unique_ptr<std::FILE, decltype(closeFile)> file(
         chart::platform::openStream(destination, options.resumeFrom > 0 ? "ab" : "wb"), closeFile);
     if (!file) {
-        throw std::system_error(errno, std::generic_category(), "Open download file");
+        throw std::system_error(errno, std::generic_category(), "Open download file " + destination.string());
     }
     std::array<char, CURL_ERROR_SIZE> error{};
     DownloadSink sink{.file = file.get(), .limit = limit - options.resumeFrom, .directory = {}, .spaceError = {}};

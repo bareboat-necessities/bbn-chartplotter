@@ -23,7 +23,7 @@ On a Raspberry Pi, run `vulkaninfo --summary` to check for the [Broadcom V3DV dr
 
 The [Windows amd64 workflow](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/windows.yml) builds a native Windows package on each main build and pull request. Download the `bbn-chartplotter-windows-amd64` artifact from a successful run and extract the ZIP to a writable location. Keep its `bin`, `share`, and other directories together. Run `bin\chartplotter.exe` from PowerShell or Command Prompt. The package also includes `chart-pdf.exe` and `chart-query.exe`. A Windows 10 or 11 x64 machine with a current Vulkan-capable graphics driver is required for the viewer. No MSYS2 installation is required to run the ZIP.
 
-The default Windows chart cache is `%LOCALAPPDATA%\bbn-chartplotter\cache`. Chart downloads and offline preparation use the same command-line options as on Linux. The Windows build uses the GDAL raster reader for worldwide relief.
+The default Windows chart cache is `%LOCALAPPDATA%\bbn-chartplotter\cache`. Chart downloads and offline preparation use the same command-line options as on Linux. The Windows build uses the GDAL raster reader for worldwide relief. If Windows policy disables long paths and you use a deeply nested custom cache, choose a short writable directory with `--cache-dir` (for example `C:\bbn-cache`).
 
 ## Charts and examples
 

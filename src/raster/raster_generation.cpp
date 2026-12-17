@@ -926,7 +926,7 @@ RasterInstallResult importRasterSheet(const BrazilRasterSheetInputs& sheet, cons
     cell.packageId = sheet.chartNumber;
     const auto package = providerPackagePath(cache, cell);
     fs::create_directories(package.parent_path());
-    const CacheLock cellLock(package.parent_path() / (cell.id() + ".cell.lock"), stop);
+    const CacheLock cellLock(providerCellLockPath(package, cell), stop);
     const auto installed = inventory.active("installed", cell.id(), false);
 
     std::vector<fs::path> files = sheet.files;

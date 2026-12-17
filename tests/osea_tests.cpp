@@ -2,6 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/files.hpp"
+#include "cache/cache_lock.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
 #include "downloader/osea_catalog.hpp"
@@ -424,6 +426,11 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const auto cells = readOseaCatalogue(index, {});
     require(cells.size() == 3 && cells.back().id() == "openseamap:b6_0_500000000", "Tile identity lost");
     const auto& cell = cells.back();
+    const auto lockPath = providerCellLockPath(providerPackagePath(cache / "new profile", cell), cell);
+    {
+        const CacheLock lock(lockPath, {});
+        require(fs::is_regular_file(lockPath), "Provider cell lock is not a real filesystem file");
+    }
     require(cells[0].osea->pack == cell.osea->pack && cells[1].version() == cell.version() &&
             cells[0].usage == 4 && cells[1].usage == 5 && cell.usage == 6, "Unshared detail slice");
     if (!portrayal.empty()) {
@@ -739,8 +746,9 @@ void drainageBanks() {
 int main(int argc, char** argv) {
     if (argc > 2) return 1;
     auto pattern = (fs::temp_directory_path() / "bbn-osea-XXXXXX").string();
-    if (!mkdtemp(pattern.data())) return 1;
+    if (!chart::platform::mkdtemp(pattern.data())) return 1;
     try {
+        chart::platform::initializeRuntime();
         drainageBanks();
         run(pattern, argc == 2 ? argv[1] : "");
     } catch (const std::exception& e) {

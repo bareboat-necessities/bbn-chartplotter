@@ -3,6 +3,7 @@
 */
 #include "platform/files.hpp"
 #include "cache/cache_file.hpp"
+#include "cache/cache_lock.hpp"
 #include <array>
 #include <cerrno>
 #include <iostream>
@@ -20,6 +21,11 @@ int main() {
     if (!platform::mkdtemp(pattern.data())) return 1;
     const fs::path root(pattern);
     try {
+        const auto lockPath = root / "new profile" / "provider" / "chart.zip.lock";
+        {
+            const chart::CacheLock lock(lockPath, {});
+            expect(fs::is_regular_file(lockPath), "Cold cache lock did not create its parent");
+        }
         const auto path = root / "test.bin";
         const std::array<std::uint8_t, 4> original{0, 10, 13, 255};
         chart::publishFile(path, {original}, true);

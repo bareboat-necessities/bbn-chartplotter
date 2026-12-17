@@ -1,0 +1,2 @@
+// Embed the manifest in each native Windows executable.
+1 24 "long-path-aware.manifest"
