@@ -188,15 +188,15 @@ private:
     // The caller holds the exclusive generation lease. Keep every order in
     // every registered index, even when two caches use different ordinals.
     void supersededMeshes(const fs::path& inventory, const fs::path& bundle, const std::string& fingerprint) {
-        constexpr std::string_view prefix = CHART_CACHE_VERSION "-";
-        const auto prepared = bundle / "prepared";
+        const auto prefix = preparedOrderPrefix(CHART_CACHE_VERSION);
+        const auto prepared = bundle / preparedMeshDirectory;
         std::error_code error;
         if (!fs::is_directory(fs::symlink_status(prepared, error))) return;
         std::vector<fs::path> versions;
         for (const auto& directory : entries(prepared)) {
             const auto name = directory.filename().string();
             if (name != CHART_CACHE_VERSION && (!name.starts_with(prefix) || name.size() == prefix.size() ||
-                name.find_first_not_of("0123456789", prefix.size()) != std::string::npos)) continue;
+                name.find_first_not_of(preparedOrderDigits, prefix.size()) != std::string::npos)) continue;
             if (fs::is_directory(fs::symlink_status(directory, error))) versions.push_back(directory);
         }
         if (versions.size() < 2) return;
@@ -219,7 +219,7 @@ private:
                 const FeatureStore store(databasePath(entry.path()), FeatureStore::Mode::readOnly,
                                          {.pageCacheKiB = 64, .inventory = inventory});
                 for (const auto order : store.managedRecordOrders(fingerprint)) {
-                    active.emplace(prepared / (CHART_CACHE_VERSION "-" + std::to_string(order)));
+                    active.emplace(prepared / preparedMeshOrder(CHART_CACHE_VERSION, order));
                 }
             }
         } catch (const std::exception&) {
