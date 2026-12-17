@@ -14,6 +14,7 @@
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
+#include "enc/light_stroke.hpp"
 #include "enc/tile_spool.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
@@ -1717,7 +1718,7 @@ void testInlandNoticeMarks() {
     expect(symbols.back().source_record == 1, "Co-located prohibitions must paint above other notices");
 }
 
-void testCatalogueVisibilityMetadata() {
+void testCatalogueVisibilityMetadata(const fs::path& directory) {
     auto catalogue = std::make_shared<chart::PreparedCatalogue>();
     catalogue->rules.emplace("S100Scripting", R"(
         function CreateScaledDecimal(value, scale) return {Value = value, Scale = scale} end
@@ -1809,6 +1810,47 @@ void testCatalogueVisibilityMetadata() {
            }), "Light sectors lost the flare's source rules, anchor, or support identity during preparation");
     expect(wreck.visibility.mandatory && wreck.visibility.ruleOverridesSource && wreck.visibility.sourceScale == 4000 &&
            wreck.max_scale == 0, "Catalogue Display Base exception lost its encoded source scale or stayed bounded");
+
+    chart::CatalogueMarkSpool spool(directory, {});
+    for (const auto& run : scene.pointRuns) {
+        spool.appendLightQuads(3, std::span(scene.triangles).subspan(3 * run.first, 3 * run.count),
+                               run.visibility, run.controller);
+    }
+    std::size_t replayed = 0;
+    spool.replayLightQuads([&](auto quad, const auto& visibility, const auto& controller) {
+        expect(visibility.parent == flare.visibility.feature && controller == scene.pointRuns.front().controller,
+               "Light stroke staging lost the parent or its controlling mark");
+        const auto pen = chart::lightStroke(quad, 2.0);
+        for (std::size_t i = 0; i < pen.size(); ++i) {
+            const auto& v = pen[i];
+            expect(quad[i].source_record == 3 && v.offsetScale < 0 && v.rgba == quad[i].color &&
+                   std::abs(std::hypot(v.offsetX, v.offsetY) - 0.32 * chart::portrayal_pixels_per_mm) < 0.001,
+                   "A sector lost its attribution or exceeded its reference pen width");
+            expect(std::abs(v.x - v.offsetX * v.offsetScale / 2 - quad[i].x) < 0.001 &&
+                   std::abs(v.y - v.offsetY * v.offsetScale / 2 - quad[i].y) < 0.001,
+                   "A sector moved at natural scale or lost its radial end normals");
+        }
+        replayed += quad.size();
+    }, {});
+    expect(replayed == scene.triangles.size(), "Light staging split an arc segment");
+
+    chart::EncScene motifs;
+    auto motif = chart::EncPoint{0, 0, "NEWOBJ", {}, chart::EncMotif{"TEST", 12, 45, {}}};
+    atlas.symbols.emplace("TEST", chart::AtlasSymbol{12, 8, 6, 4, 0.1F, 0, 0.2F, 1});
+    motifs.points.push_back(motif);
+    motif.motif->clip = chart::ChartBounds{-5, -5, 5, 5};
+    motifs.points.push_back(motif);
+    symbols.clear();
+    chart::portray(motifs, atlas, symbols, {}, false, true);
+    expect(symbols.size() == 2 && symbols.front().layer == chart::ChartLayer::symbols &&
+           symbols.front().world_units_per_pixel > 0 && symbols.front().width < 12 &&
+           symbols.back().layer == chart::ChartLayer::contours &&
+           symbols.back().world_units_per_pixel == -symbols.front().world_units_per_pixel,
+           "Bound only line motifs and preserve geographic clipping for area fills");
+    symbols.clear();
+    chart::portray(motifs, atlas, symbols, {}, false, false);
+    expect(symbols.size() == 2 && symbols.back().world_units_per_pixel > 0,
+           "Printed motifs must retain their original map scale");
 }
 
 void testCommunityCaptions() {
@@ -1989,7 +2031,7 @@ int main(int argc, char** argv) {
         testChartDisplay();
         testBasicDepthAnnotations(temp);
         testInlandNoticeMarks();
-        testCatalogueVisibilityMetadata();
+        testCatalogueVisibilityMetadata(temp);
         testCatalogueDepthAnnotations();
         testCommunityCaptions();
         testNavigation();

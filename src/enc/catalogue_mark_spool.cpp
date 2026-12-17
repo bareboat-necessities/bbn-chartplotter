@@ -389,8 +389,9 @@ void CatalogueMarkSpool::placeChartOneLabels(float scale, std::stop_token stop) 
     execute(database, "COMMIT");
 }
 
-void CatalogueMarkSpool::appendTriangles(std::uint64_t source, std::span<const ChartVertex> vertices,
-                                       const VisibilityMetadata& visibility, const VisibilityController& controller) {
+void CatalogueMarkSpool::appendLightQuads(std::uint64_t source, std::span<const ChartVertex> vertices,
+                                          const VisibilityMetadata& visibility, const VisibilityController& controller) {
+    if (vertices.size() % 6) throw std::runtime_error("Incomplete staged light stroke");
     const auto controllerBytes = controller.visibility.feature ? objectBytes(std::span(&controller, 1))
                                                                : std::span<const std::uint8_t>{};
     impl_->triangles.run(source, impl_->primitiveSequence++, objectBytes(vertices),
@@ -404,8 +405,8 @@ void CatalogueMarkSpool::appendSymbol(const SymbolInstance& symbol, std::optiona
 }
 
 
-void CatalogueMarkSpool::replayTriangles(
-        const std::function<void(std::span<const ChartVertex, 3>, const VisibilityMetadata&,
+void CatalogueMarkSpool::replayLightQuads(
+        const std::function<void(std::span<const ChartVertex, 6>, const VisibilityMetadata&,
                                  const VisibilityController&)>& consume, std::stop_token stop) {
     Statement triangles(impl_->database.get(), "SELECT payload,visibility,controller FROM triangles ORDER BY source,ordinal");
     while (triangles.next()) {
@@ -415,7 +416,7 @@ void CatalogueMarkSpool::replayTriangles(
         auto controller = triangles.blob(2);
         const auto visibility = take<VisibilityMetadata>(metadata);
         const auto anchor = controller.empty() ? VisibilityController{} : take<VisibilityController>(controller);
-        while (!encoded.empty()) consume(take<std::array<ChartVertex, 3>>(encoded), visibility, anchor);
+        while (!encoded.empty()) consume(take<std::array<ChartVertex, 6>>(encoded), visibility, anchor);
     }
 }
 
