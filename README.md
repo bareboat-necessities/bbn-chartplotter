@@ -175,6 +175,15 @@ If you set `--cache-dir`, use it throughout. Test the area with `--offline` befo
 
 Use `--refresh` online to check for updates. On a Raspberry Pi with limited memory, try `--prefetch-nm 0 --prepare-jobs 2` to reduce background work. [Cache and update options](docs/user-guide.md#prepare-for-offline-use)
 
+### Download a whole chart collection
+
+Choose all European OSEA packs or all active NOAA US ENCs. You can combine the two flags. Each download can take several gigabytes. Repeat the command to resume, then add `--offline` to [verify the cached collection](docs/user-guide.md#download-a-whole-chart-collection).
+
+```sh
+chartplotter --download-osea-europe
+chartplotter --download-noaa-usa
+```
+
 ## Viewer controls
 
 | Action | Touch, mouse or keyboard |
@@ -245,7 +254,7 @@ chartplotter --offline --basemap-only --relief-mode exploration --view=-78,0,-7,
 
 </details>
 
-[Recreate the terrain views and install finer grids](docs/user-guide.md#relief) · [Regional coverage](docs/world-relief-providers.md)
+The Andes, Puerto Rico and Hawaiʻi views use [NOAA NCEI, ETOPO 2022](https://doi.org/10.25921/fd45-gt74). [Recreate the terrain views](docs/user-guide.md#world-and-island-views) · [Regional coverage](docs/world-relief-providers.md)
 
 ### Harbor and river charts
 

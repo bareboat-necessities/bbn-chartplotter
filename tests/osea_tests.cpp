@@ -460,6 +460,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             require(progress.size() == 1 && progress.front().total == 1 && progress.front().completed == 1 &&
                     progress.front().label == name + ": cached", "Shared OSEA pack must be checked only once");
         }
+        require(!fs::exists(bulk.cacheDirectory / "noaa"), "European download created a NOAA cache");
         require(!fs::exists(bulk.cacheDirectory / "dataset-generations") &&
                 !fs::exists(bulk.cacheDirectory / "chart-inventory.sqlite"), "Download started chart preparation");
         bulk.offline = true;

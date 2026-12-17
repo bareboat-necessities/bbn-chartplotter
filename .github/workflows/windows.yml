@@ -185,6 +185,14 @@ jobs:
               throw "Offline preparation rewrote $($mesh.FullName)"
             }
           }
+          # Limit the full-catalogue check to the real ENC downloaded above.
+          Set-Content -LiteralPath (Join-Path $cache 'noaa/catalog-v1.txt') -Encoding ascii -Value @(
+            'NOAA-ENC-COVERAGE-1 1', 'US5BOSCD -71.10 42.30 -70.90 42.45'
+          )
+          $verified = Invoke-Bbn 'chartplotter' @('--offline', '--download-noaa-usa')
+          if ($verified -notmatch 'NOAA USA \[1/1\] US5BOSCD: cached') {
+            throw "The packaged viewer did not verify the cached US ENC"
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bbn-chartplotter-windows-amd64

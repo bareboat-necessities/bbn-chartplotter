@@ -92,6 +92,22 @@ The default cache is `$XDG_CACHE_HOME/chartplotter` or `~/.cache/chartplotter`. 
 
 `--prepare-cached` prepares cached vector charts, including inland ENCs, and installed basemaps. Use [view-specific preparation](#raster-sheets) for raster charts. Keep source files, updates and the catalogue. To rebuild a feature index, run `chartplotter --offline --prepare-cached` with the original paths and prepare any unregistered local files again. Repeat for each custom index before using `--prune-cache`. See [rebuild instructions](feature-storage.md#format-and-rebuild).
 
+Windows and Linux now use the same short filenames for prepared meshes. After upgrading, run `chartplotter --offline --prepare-cached` to rebuild them from existing downloads or let the viewer rebuild them as needed.
+
+### Download a whole chart collection
+
+Use either flag or both together. European OSEA includes every published zoom band and downloads each shared pack once. NOAA includes every active US ENC in its catalog, including Alaska, Hawaiʻi and US territories. Inland providers and relief have separate downloads.
+
+```sh
+chartplotter --download-osea-europe
+chartplotter --download-noaa-usa
+chartplotter --offline --download-osea-europe --download-noaa-usa
+```
+
+Plan for several gigabytes per collection and additional space for preparation. The commands run without a display. Online, they check the latest catalogs, reuse valid files and retry missing or damaged packages. Run the same command again after an interruption. Add `--refresh` to check cached NOAA cells for updates. Use `--download-jobs 2` to reduce concurrency from the default of four.
+
+The last command checks both collections against the saved catalogs without network access. A missing or invalid package, or an OSEA release still being published, results in a nonzero exit code. To prepare downloaded charts before leaving the network, run `chartplotter --prepare-catalogue` followed by `chartplotter --offline --prepare-cached`.
+
 ### Check installed charts
 
 ```sh
@@ -245,7 +261,7 @@ Use `--offline --prepare-relief` without a view to prepare cached terrain in bul
 
 ### World and island views
 
-These commands recreate the [terrain gallery](../README.md#terrain-examples). The Andes, Puerto Rico and Hawaiʻi images use the finer global grids. The bundled grid shows less detail at these scales.
+The [terrain gallery](../README.md#terrain-examples) uses the bundled GEBCO grid for the world and North Atlantic. The three closer views add regional data from [NOAA NCEI, ETOPO 2022](https://doi.org/10.25921/fd45-gt74). For each of those views, run its download command online first. Append `--snapshot view.png` to a viewing command to save a screenshot.
 
 ```sh
 # World overview
@@ -257,15 +273,18 @@ chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 
   --view=-78,0,-7,49 --tilt 65
 
 # Andes and the Peru–Chile Trench
-chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+chartplotter --relief-providers etopo --download-relief-bbox=-95,-40,-50,0
+chartplotter --offline --basemap-only --relief-providers etopo --relief-mode exploration --size 1200x675 \
   --view=-90,-36,-55,-10 --tilt 65
 
 # Puerto Rico and the Virgin Islands
-chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+chartplotter --relief-providers etopo --download-relief-bbox=-71,15,-60,24
+chartplotter --offline --basemap-only --relief-providers etopo --relief-mode exploration --size 1200x675 \
   --view=-69,16,-62,21 --tilt 65
 
 # Island of Hawaiʻi
-chartplotter --offline --basemap-only --relief-mode exploration --size 1200x675 \
+chartplotter --relief-providers etopo --download-relief-bbox=-157.2,18.5,-153.8,21.4
+chartplotter --offline --basemap-only --relief-providers etopo --relief-mode exploration --size 1200x675 \
   --view=-156.4,18.8,-154.45,20.3 --tilt 65
 ```
 

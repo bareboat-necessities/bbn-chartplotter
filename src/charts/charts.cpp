@@ -271,7 +271,6 @@ public:
           policy_(sources.cellRefresh), refresh_(sources.refresh), offline_(sources.offline),
           verifyCached_(verifyCached), resources_(sources.resources), priority_(priority), order_(cells.size()) {
         std::iota(order_.begin(), order_.end(), std::size_t{0});
-        fs::create_directories(directory_);
         if (offline_) return;
         if (preparation_) inventory_.emplace(sources.cacheDirectory / "chart-inventory.sqlite");
         if (inventory_ && !refresh_ && !sources.refreshCachedCells) {
@@ -2272,11 +2271,11 @@ std::size_t cacheChartPackages(const ChartSources& sources, const std::vector<st
             const auto path = remoteChartArchive(sources, cell);
             const bool present = fs::is_regular_file(path);
             const auto* provider = remoteProviderCell(sources, cell);
-            if (present && ((provider && (provider->osea || path == snapshot)) || (!provider && verifyCached))) {
+            if (present) {
                 try {
-                    if (!provider) validateNoaaCellArchive(path, cell, stop);
-                    else if (provider->osea) validateOseaPack(path, *provider, stop);
-                    else verifyBrazilRasterSnapshot(path, stop);
+                    if (provider && provider->osea) validateOseaPack(path, *provider, stop);
+                    else if (path == snapshot) verifyBrazilRasterSnapshot(path, stop);
+                    else if (!provider && verifyCached) validateNoaaCellArchive(path, cell, stop);
                 } catch (const std::exception& failure) {
                     if (stop.stop_requested()) return failures;
                     ++failures;
@@ -2347,7 +2346,9 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
     if (cells.empty()) throw std::runtime_error("No active chart packages in " + catalogue.string());
     // A failed catalogue refresh can still supply useful cached coverage.
     // Finish all available packages but do not claim the update succeeded.
-    const auto failure = sources.offline ? std::string{} : readRefreshStatus(catalogue).failure;
+    const bool checkUpdates = !sources.offline && (sources.catalogueRefresh.manualSince != RefreshTime{} ||
+                                                  sources.catalogueRefresh.maxAge.count() > 0);
+    const auto failure = checkUpdates ? readRefreshStatus(catalogue).failure : std::string{};
     const auto failed = cacheChartPackages(sources, cells, true, onProgress, stop);
     if (stop.stop_requested()) return;
     if (failed) throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(cells.size()) +
