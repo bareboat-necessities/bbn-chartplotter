@@ -9,6 +9,8 @@
 
 #include <cpl_conv.h>
 #include <array>
+#include <exception>
+#include <thread>
 #include <iostream>
 #include <stdexcept>
 
@@ -19,9 +21,22 @@ int main(int argc, char** argv) {
             const auto directory = std::filesystem::path(argv[2]);
             if (std::filesystem::exists(directory)) throw std::runtime_error("Expected absent download directory");
             std::cout << "Downloading NOAA Boston ENC into " << directory << std::endl;
-            const auto archive = chart::downloadNoaaCell("US5BOSCD", directory, false, {});
+            // Exercise the unscoped HTTP fallback from a worker, including
+            // native thread exit. The chartplotter smoke test exercises the
+            // explicitly scoped, reusable download connection cache.
+            std::exception_ptr failure;
+            std::filesystem::path archive;
+            std::thread worker([&] {
+                try {
+                    archive = chart::downloadNoaaCell("US5BOSCD", directory, false, {});
+                } catch (...) {
+                    failure = std::current_exception();
+                }
+            });
+            worker.join();
+            if (failure) std::rethrow_exception(failure);
             if (std::filesystem::file_size(archive) < 1000) throw std::runtime_error("Missing NOAA archive");
-            std::cout << "Downloaded and validated " << archive << std::endl;
+            std::cout << "Downloaded and validated " << archive << " and joined download worker" << std::endl;
             return 0;
         }
         if (argc != 1) return 1;

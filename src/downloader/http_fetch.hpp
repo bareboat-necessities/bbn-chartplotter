@@ -65,6 +65,25 @@ struct HttpFetchResult {
     bool rangeRefused{};
 };
 
+// Retain connections across sequential transfers in an owning worker scope.
+// On Windows the multi handle must be destroyed before the thread enters DLL
+// detach, rather than by a nontrivial thread_local destructor. A nested scope
+// has its own cache; callers must create and destroy it on the same thread.
+class HttpFetchSession {
+public:
+    HttpFetchSession() noexcept;
+    ~HttpFetchSession();
+    HttpFetchSession(const HttpFetchSession&) = delete;
+    HttpFetchSession& operator=(const HttpFetchSession&) = delete;
+
+private:
+    void* handle_{};
+    HttpFetchSession* previous_{};
+
+    friend void fetchHttps(const std::string&, const std::filesystem::path&, std::uint64_t,
+                           std::stop_token, const HttpFetchOptions&, HttpFetchResult&);
+};
+
 // Fetch an HTTPS URL into destination, or append to it from options.resumeFrom.
 // A stop request interrupts a stalled transfer. outcome is filled in as the
 // response arrives, so callers can inspect it when the fetch throws.

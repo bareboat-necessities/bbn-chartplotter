@@ -267,9 +267,9 @@ public:
                   PreparationBatch* preparation, Priority priority, std::stop_token stop,
                   CellCancellation* skip = nullptr)
         : sources_(sources), directory_(sources.cacheDirectory / "noaa"), cells_(cells), preparation_(preparation), skip_(skip),
+          parentStop_(stop, [this] { cancellation_.request_stop(); }),
           policy_(sources.cellRefresh), refresh_(sources.refresh), offline_(sources.offline),
-          resources_(sources.resources), priority_(priority), order_(cells.size()),
-          parentStop_(stop, [this] { stopWorkers(); }) {
+          resources_(sources.resources), priority_(priority), order_(cells.size()) {
         std::iota(order_.begin(), order_.end(), std::size_t{0});
         fs::create_directories(directory_);
         if (offline_) return;
@@ -306,22 +306,11 @@ public:
             count = std::min<std::size_t>(count, chartProvider(ChartProvider::openseamap).perOrigin);
         }
         workers_.reserve(count);
-        try {
-            for (std::size_t i = 0; i < count; ++i) {
-                workers_.emplace_back([this] { download(); });
-            }
-        } catch (...) {
-            stopWorkers();
-            joinWorkers();
-            throw;
+        for (std::size_t i = 0; i < count; ++i) {
+            workers_.emplace_back([this](std::stop_token stop) { download(stop); });
         }
     }
-    ~RemoteDownloads() {
-        stopWorkers();
-        joinWorkers();
-        if (sources_.profilePreparation)
-            std::osyncstream(std::cerr) << "Chart acquisition | workers joined" << std::endl;
-    }
+    ~RemoteDownloads() { cancellation_.request_stop(); }
 
     std::size_t originalIndex(std::size_t index) const { return order_[index]; }
     const std::string& cell(std::size_t index) const { return cells_[originalIndex(index)]; }
@@ -335,72 +324,26 @@ public:
     }
 
     std::optional<std::pair<std::size_t, DownloadResult>> takeNext(std::stop_token stop) {
-        const std::stop_callback wake(stop, [this] { wakeWorkers(); });
         std::unique_lock lock(mutex_);
-        changed_.wait(lock, [&] { return stop.stop_requested() || !results_.empty(); });
-        if (stop.stop_requested()) return {};
+        if (!changed_.wait(lock, stop, [&] { return !results_.empty(); }) || stop.stop_requested()) return {};
         auto result = results_.extract(results_.begin());
         return std::pair{originalIndex(result.key()), std::move(result.mapped())};
     }
 
     void advance(std::size_t index) {
         if (offline_ || index < localCount_) return;
-        {
-            const std::lock_guard lock(mutex_);
-            // Do not wake the workers when all available inputs were already
-            // admitted. The last delivery will close the queue instead.
-            if (limit_ == cells_.size()) return;
-            ++limit_;
-        }
+        const std::lock_guard lock(mutex_);
+        limit_ = std::min(limit_ + 1, cells_.size());
         changed_.notify_all();
     }
 
     void replace(std::size_t index) {
-        {
-            const std::lock_guard lock(mutex_);
-            retries_.push_back(index);
-        }
+        const std::lock_guard lock(mutex_);
+        retries_.push_back(index);
         changed_.notify_one();
     }
 
 private:
-    // Use the queue mutex for the stop notification, just as for transfers.
-    // This makes cancellation and joining idle workers independent of the
-    // standard library's stop-aware condition_variable_any implementation.
-    void wakeWorkers() {
-        // Synchronize with the predicate check before notifying the waiter.
-        { const std::lock_guard lock(mutex_); }
-        changed_.notify_all();
-    }
-
-    void stopWorkers() {
-        bool transferInFlight;
-        {
-            const std::lock_guard lock(mutex_);
-            if (stopping_) return;
-            stopping_ = true;
-            transferInFlight = activeTransfers_ != 0;
-        }
-        changed_.notify_all();
-        // Idle workers only need a queue-close notification. Cancel the
-        // shared stop state only while transfers might actually be active.
-        if (transferInFlight) cancellation_.request_stop();
-    }
-
-    void joinWorkers() {
-        if (sources_.profilePreparation)
-            std::osyncstream(std::cerr) << "Chart acquisition | joining workers" << std::endl;
-        for (auto& worker : workers_) if (worker.joinable()) worker.join();
-    }
-
-    struct TransferSlot {
-        RemoteDownloads& owner;
-        ~TransferSlot() {
-            const std::lock_guard lock(owner.mutex_);
-            --owner.activeTransfers_;
-        }
-    };
-
     void completed(std::size_t index, DownloadResult result) {
         {
             const std::lock_guard lock(mutex_);
@@ -425,7 +368,9 @@ private:
         const std::string& cell;
     };
 
-    void download() {
+    void download(std::stop_token stop) {
+        HttpFetchSession connections;
+        const std::stop_callback cancel(stop, [this] { cancellation_.request_stop(); });
         const auto token = cancellation_.get_token();
         for (;;) {
             std::size_t index;
@@ -433,10 +378,8 @@ private:
             bool replace = false;
             {
                 std::unique_lock lock(mutex_);
-                changed_.wait(lock, [&] {
-                    return stopping_ || !retries_.empty() || next_ < limit_;
-                });
-                if (stopping_) return;
+                if (!changed_.wait(lock, token, [&] { return !retries_.empty() || next_ < limit_; })) return;
+                if (token.stop_requested()) return;
                 if (retries_.empty()) {
                     index = next_++;
                 } else {
@@ -445,11 +388,7 @@ private:
                     refresh = true;
                     replace = true;
                 }
-                ++activeTransfers_;
             }
-            // Keep the active count until all per-transfer callbacks and
-            // resources have been destroyed, including on early continue.
-            const TransferSlot active{*this};
             DownloadResult result;
             const auto& cell = this->cell(index);
             const auto trace = [&](std::string_view stage) {
@@ -643,6 +582,7 @@ private:
     PreparationBatch* preparation_;
     CellCancellation* skip_;
     std::stop_source cancellation_;
+    std::stop_callback<std::function<void()>> parentStop_;
     RefreshPolicy policy_;
     const bool refresh_;
     const bool offline_;
@@ -653,16 +593,11 @@ private:
     std::size_t limit_{};
     std::size_t next_{};
     std::mutex mutex_;
-    bool stopping_{};
-    std::size_t activeTransfers_{};
-    std::condition_variable changed_;
+    std::condition_variable_any changed_;
     std::deque<std::size_t> retries_;
     std::unordered_map<std::size_t, DownloadResult> results_;
     std::optional<InventoryStore> inventory_;
-    // Construct after the mutex/CV: a previously cancelled parent invokes
-    // its callback immediately. Destroy after all worker threads join.
-    std::stop_callback<std::function<void()>> parentStop_;
-    std::vector<std::thread> workers_;
+    std::vector<std::jthread> workers_;
 };
 
 std::optional<Chart> cachedChart(const fs::path& file, const ResourceManager* resources, std::stop_token stop,
@@ -2802,12 +2737,8 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                                        false, decoderFinished)
                     : loadNoaa(sources, compiler, cell, token, download.refreshFailure,
                                download.staged.get(), warmOnly, download.downloadedAlias);
-                if (sources.profilePreparation)
-                    std::osyncstream(std::cerr) << "Chart preparation " << cell << " | mesh ready" << std::endl;
                 if (download.checked && !token.stop_requested()) {
                     noteRefresh(saved, download.refreshFailure);
-                    if (sources.profilePreparation)
-                        std::osyncstream(std::cerr) << "Chart preparation " << cell << " | freshness saved" << std::endl;
                     if (!download.refreshFailure.empty()) {
                         observeLifecycle(compiler.inventory(), {"installed", cell, {}},
                                          {SourceFreshness::failed, {}, download.refreshFailure});
@@ -2816,8 +2747,6 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                                          {SourceFreshness::current});
                     }
                 }
-                if (sources.profilePreparation)
-                    std::osyncstream(std::cerr) << "Chart preparation " << cell << " | result ready" << std::endl;
                 return PreparationResult{.chart = std::move(chart), .warmed = warmOnly,
                                          .refreshFailure = std::move(download.refreshFailure)};
             } catch (const std::exception& failure) {
@@ -2867,11 +2796,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
             }
         }
         deliver(downloads.originalIndex(index), std::move(result));
-        if (sources.profilePreparation)
-            std::osyncstream(std::cerr) << "Chart preparation " << cell << " | delivered" << std::endl;
         downloads.advance(index);
-        if (sources.profilePreparation)
-            std::osyncstream(std::cerr) << "Chart preparation " << cell << " | queue advanced" << std::endl;
         return true;
     });
 }

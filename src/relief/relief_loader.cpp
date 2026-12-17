@@ -2210,6 +2210,7 @@ private:
     }
 
     void load(std::size_t index, std::stop_token shutdown) {
+        HttpFetchSession connections;
         using Clock = std::chrono::steady_clock;
         const Source source = sources[index];
         const bool cop = source == Source::copernicus30 || source == Source::copernicus90;

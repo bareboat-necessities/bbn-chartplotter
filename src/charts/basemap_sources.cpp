@@ -1190,6 +1190,7 @@ BasemapSourceStorage basemapSourceStorage(const fs::path& cacheDir) {
 std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, BasemapResolution through,
     bool offline, bool refresh, std::stop_token stop, const ResourceManager* resources,
     const BasemapSourceProgressCallback& progress, BasemapInstallOptions options) {
+    HttpFetchSession connections;
     const auto root = cacheDir / "basemap";
     fs::create_directories(root);
     const CacheLock lock(root / "operation.lock", stop);
@@ -1258,6 +1259,7 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
             --slots;
             auto* prefetch = &prefetches[static_cast<std::size_t>(entry->resolution)];
             const auto download = [&, entry, package, prefetch](std::stop_token workerStop) {
+                HttpFetchSession connections;
                 try {
                     std::stop_source combined;
                     const auto cancel = [&] { combined.request_stop(); };

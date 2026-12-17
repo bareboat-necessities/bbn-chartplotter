@@ -18,11 +18,17 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 namespace chart {
 namespace {
 
 namespace fs = std::filesystem;
+
+// The pointer has a trivial destructor. Only an ordinary stack scope owns
+// the curl connection pool on Windows.
+thread_local HttpFetchSession* httpSession{};
+using MultiHandle = std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)>;
 
 struct DownloadSink {
     std::FILE* file;
@@ -101,6 +107,13 @@ bool retryableDownload(CURLcode error, long status) {
 }
 
 } // namespace
+
+HttpFetchSession::HttpFetchSession() noexcept : previous_(std::exchange(httpSession, this)) {}
+
+HttpFetchSession::~HttpFetchSession() {
+    httpSession = previous_;
+    if (handle_) curl_multi_cleanup(static_cast<CURLM*>(handle_));
+}
 
 void fetchHttps(const std::string& url, const fs::path& destination, std::uint64_t limit, std::stop_token stop,
                const HttpFetchOptions& options, HttpFetchResult& outcome) {
@@ -187,16 +200,35 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     }
     const std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> requestHeaders(list, curl_slist_free_all);
     if (list) curl_easy_setopt(transfer.get(), CURLOPT_HTTPHEADER, list);
-    // Reuse DNS and HTTPS connections on each download worker. Waking the
-    // multi handle interrupts a stalled transfer when the viewport moves or closes.
-    thread_local const std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)> client(
-        curl_multi_init(), curl_multi_cleanup);
-    if (!client || curl_multi_add_handle(client.get(), transfer.get()) != CURLM_OK) {
+    // Reuse DNS and HTTPS connections in the explicitly owned worker cache.
+    // A Windows thread-local owning destructor can run under the DLL loader
+    // lock: curl_multi_cleanup then waits for networking threads that need
+    // that same lock to exit. Unscoped Windows calls instead own one handle
+    // for the duration of the request. Preserve the existing Linux fallback.
+    CURLM* client{};
+#ifdef _WIN32
+    MultiHandle perRequest(nullptr, curl_multi_cleanup);
+#endif
+    if (httpSession) {
+        if (!httpSession->handle_) httpSession->handle_ = curl_multi_init();
+        client = static_cast<CURLM*>(httpSession->handle_);
+    } else {
+#ifdef _WIN32
+        perRequest.reset(curl_multi_init());
+        client = perRequest.get();
+#else
+        thread_local const MultiHandle connectionCache(curl_multi_init(), curl_multi_cleanup);
+        client = connectionCache.get();
+#endif
+    }
+    if (!client || curl_multi_add_handle(client, transfer.get()) != CURLM_OK) {
         throw std::runtime_error("Cannot start download");
     }
-    const auto detach = [&](CURL* handle) { curl_multi_remove_handle(client.get(), handle); };
+    const auto detach = [&](CURL* handle) { curl_multi_remove_handle(client, handle); };
     const std::unique_ptr<CURL, decltype(detach)> active(transfer.get(), detach);
-    const std::stop_callback wake(stop, [handle = client.get()] { curl_multi_wakeup(handle); });
+    // Waking the multi handle interrupts a stalled transfer when the viewport
+    // moves or closes; the callback and easy handle detach before cleanup.
+    const std::stop_callback wake(stop, [client] { curl_multi_wakeup(client); });
     int pending{};
     CURLMcode polled = CURLM_OK;
     const auto record = [&] {
@@ -233,14 +265,14 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     };
     if (options.progress) (*options.progress)(reported, 0);
     while (!stop.stop_requested()) {
-        polled = curl_multi_perform(client.get(), &pending);
+        polled = curl_multi_perform(client, &pending);
         checkpoint();
         if (polled != CURLM_OK || pending == 0) break;
         if (options.progress && sink.bytes && Clock::now() >= nextProgress) {
             report();
             nextProgress = Clock::now() + std::chrono::seconds(2);
         }
-        polled = curl_multi_poll(client.get(), nullptr, 0, 1000, nullptr);
+        polled = curl_multi_poll(client, nullptr, 0, 1000, nullptr);
         if (polled != CURLM_OK) break;
     }
     record();
@@ -251,7 +283,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
         throw std::runtime_error(std::string("Cannot poll download: ") + curl_multi_strerror(polled));
     }
     int messages{};
-    const auto* result = curl_multi_info_read(client.get(), &messages);
+    const auto* result = curl_multi_info_read(client, &messages);
     const auto status = result && result->msg == CURLMSG_DONE ? result->data.result : CURLE_RECV_ERROR;
     outcome.rangeRefused = options.resumeFrom > 0 && (outcome.status == 200 || outcome.status == 416 ||
         status == CURLE_RANGE_ERROR || status == CURLE_BAD_DOWNLOAD_RESUME);
