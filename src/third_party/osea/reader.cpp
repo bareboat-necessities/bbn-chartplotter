@@ -22,7 +22,7 @@ std::string packUrl(Bounds b, const std::string &pack) {
 }
 Tile tileIdentity(const std::string &id) {
   require(id.size() >= 11 && id.starts_with("b") && id[1] >= '1' &&
-              id[1] <= '6' && id[2] == '_' && id.ends_with(".osea"),
+              id[1] <= '5' && id[2] == '_' && id.ends_with(".osea"),
           "invalid chart id");
   Tile t;
   t.id = id;
@@ -84,8 +84,7 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
     const auto &counts = row.at("features");
     require(counts.is_array() && std::is_sorted(counts.begin(), counts.end()) &&
                 (t.band <= 3 ? counts.size() == 1
-                             : t.band == 4 &&
-                                   (counts.size() == 2 || counts.size() == 3)),
+                             : t.band == 4 && counts.size() == 2),
             "invalid chart views");
     t.sha256 = row.at("sha256");
     require(row.at("display").is_array() && row.at("display").size() == 4,
@@ -100,8 +99,7 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
                 t.length <= length - end, "bad chart interval");
     end += t.length;
     auto base = t.band;
-    t.viewMask = base < 4 ? bandBit(base)
-                          : detailViews | (counts.size() == 3 ? bandBit(6) : 0);
+    t.viewMask = base < 4 ? bandBit(base) : detailViews;
     for (const auto &n : counts) {
       require(n.is_number_unsigned() &&
                   n.get<uint64_t>() <= uint64_t(limits.maxBlocks) * 64,
@@ -133,11 +131,9 @@ void Catalog::rebuildIndex() {
     };
     for (size_t i = 0; i < tiles.size(); ++i) {
       const auto &tile = tiles[i];
-      require(tile.band >= 1 && tile.band <= 6 && valid(extent(i)),
+      require(tile.band >= 1 && tile.band <= bands.size() && valid(extent(i)),
               "invalid indexed tile");
       spatial_[display][tile.band - 1].order.push_back(i);
-      if (tile.band == 5 && tile.viewMask == detailViews)
-        spatial_[display][5].order.push_back(i);
     }
     for (auto &index : spatial_[display]) {
       auto &order = index.order;
@@ -177,7 +173,7 @@ std::vector<Tile> Catalog::query(Bounds b, unsigned scale, bool display) const {
   if (indexedSize_ != tiles.size()) {
     // Preserve caller-constructed catalogs without an explicit rebuild.
     for (const auto &t : tiles)
-      if (selects(t.band, t.viewMask, band) &&
+      if (t.band == band &&
           intersects(b, display ? t.display : t.bounds))
         hits.push_back(t);
     return hits;
@@ -209,17 +205,16 @@ namespace {
 Stats readFrames(const Tile &t, const Query &q, const Visitor &visit, Limits limits,
                  std::stop_token cancel, bool verifySlice) {
   poll(cancel);
-  require(t.band && t.band <= 6 && valid(q.bounds), "invalid chart query");
+  require(t.band && t.band <= bands.size() && valid(q.bounds), "invalid chart query");
   Input in(t, limits);
   if (verifySlice && !t.sha256.empty())
     require(sha(in.get(0, in.size)) == t.sha256, "tile digest mismatch");
   auto header = in.get(0, 28);
   auto views = le(header.data() + 6, 2), selected = bandBit(t.band);
   require(le(header.data()) == 0x4145534f && le(header.data() + 4, 2) == 5 &&
-              (views == selected || views == detailViews ||
-               views == (detailViews | bandBit(6))) &&
+              views == (t.band < 4 ? selected : detailViews) &&
               (views & selected) && (!t.viewMask || t.viewMask == views) &&
-              (!q.scale || selects(t.band, views, bandForScale(q.scale))),
+              (!q.scale || t.band == bandForScale(q.scale)),
           "invalid OSEA 5 view");
   auto box = bbox(header.data() + 8);
   require(box == t.bounds, "catalog tile mismatch");

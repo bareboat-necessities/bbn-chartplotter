@@ -37,7 +37,7 @@ public:
         const auto it = lengths_.find(key(a, b));
         if (it == lengths_.end() || it->second < 8 * side) return 0;
         // Estimate spacing as area / length. Aim for at least 1.2 mm
-        // between lines, and show every bank throughout Berthing.
+        // between lines, and show every bank at close zoom.
         return std::max(15000.F, static_cast<float>(side * side / (0.0012 * it->second)));
     }
 };

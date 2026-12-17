@@ -131,11 +131,15 @@ std::string oseaPreview(const ProviderCatalogue& catalogue, const ChartViewport&
     return best ? best->id() : std::string{};
 }
 
+unsigned oseaViewportBand(unsigned usage) {
+    return std::min<unsigned>(usage, osea::bands.size());
+}
+
 OseaReadAhead oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& cache,
                             const ChartViewport& viewport, unsigned prefetchNm, std::stop_token stop,
                             ChartMotion motion, bool online) {
-    const auto band = viewport.maxUsageBand;
-    if (!prefetchNm || !band || band > 6) return {};
+    if (!prefetchNm || !viewport.maxUsageBand || viewport.maxUsageBand > 6) return {};
+    const auto band = oseaViewportBand(viewport.maxUsageBand);
     const auto& a = viewport.area;
     const Bounds view{a.west, a.south, a.east < a.west ? a.east + 360 : a.east, a.north};
     const auto step = osea::bands[band - 1].step;
@@ -145,14 +149,15 @@ OseaReadAhead oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& 
         checkStop(stop);
         if (!cell.osea || cell.usage + 1 < band || cell.usage > band + 1) continue;
         const auto& box = cell.coverage.front();
-        if (osea::selects(cell.usage, cell.osea->viewMask, band)) {
+        if (cell.usage == band) {
             if (!providerCoverageIntersects(box, ring) || providerCoverageIntersects(box, view) ||
                 providerCoverageIntersects(cell.osea->display, view)) continue;
         } else if (!providerCoverageIntersects(box, view)) continue;
-        auto& candidate = candidates.emplace_back(cell.inventoryCell(cache));
-        if (osea::selects(cell.usage, cell.osea->viewMask, band)) candidate.usageBand = band;
+        candidates.emplace_back(cell.inventoryCell(cache));
     }
-    const auto ids = rankChartReadAhead(viewport, candidates, prefetchNm, motion, stop);
+    auto local = viewport;
+    local.maxUsageBand = band;
+    const auto ids = rankChartReadAhead(local, candidates, prefetchNm, motion, stop);
     OseaReadAhead result;
     const auto center = viewport.center ? Point{viewport.center->first, viewport.center->second} : view.center();
     for (const auto& id : ids) {
@@ -166,7 +171,7 @@ OseaReadAhead oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& 
             const auto dx = std::clamp(center.x, box.west, box.east) - center.x;
             const auto dy = std::clamp(center.y, box.south, box.north) - center.y;
             const bool predicted = motion.zoom ? int(cell.usage) == int(band) + motion.zoom :
-                osea::selects(cell.usage, cell.osea->viewMask, band) &&
+                cell.usage == band &&
                 dx * motion.east * std::cos(center.y * std::numbers::pi / 180.0) + dy * motion.north > 0;
             if (!online || !predicted || cell.downloadBytes() > (32U << 20) ||
                 (!result.downloadPack.empty() && result.downloadPack != cell.archiveId())) continue;

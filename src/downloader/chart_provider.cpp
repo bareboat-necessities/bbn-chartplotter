@@ -85,7 +85,7 @@ bool oseaRegion(Bounds view) {
 constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", oseaProduct,
     "OpenSeaMap community tiles (evaluation only)", spelling(osea::Producer::OpenStreetMap),
     "https://www.openstreetmap.org/copyright", oseaCatalogUrl, ProductProfile::osea, DeliveryProtection::none,
-    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v5.json", ".pack", oseaRegion};
+    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v5-harbor.json", ".pack", oseaRegion};
 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(
@@ -253,7 +253,7 @@ static void appendCandidates(std::vector<ChartInventoryCell>& cells, const auto&
         // tiles. Limit community work to the view and symbols reaching it.
         if (cell.provider == ChartProvider::openseamap) {
             if (!cell.osea || view.east - view.west >= 300.0 ||
-                !osea::selects(cell.usage, cell.osea->viewMask, viewport.maxUsageBand)) continue;
+                cell.usage != oseaViewportBand(viewport.maxUsageBand)) continue;
             if (!providerCoverageIntersects(cell.coverage.front(), view) &&
                 !providerCoverageIntersects(cell.osea->display, view)) continue;
         } else if (isRasterProvider(cell.provider)) {
@@ -276,7 +276,7 @@ static void appendCandidates(std::vector<ChartInventoryCell>& cells, const auto&
     }
 }
 
-// The six logical views have independent IDs even when they share pack bytes.
+// The five logical views have independent IDs even when they share pack bytes.
 // Probe the validated v5 grid directly so panning never scans the other bands.
 static void appendOseaPianoCells(std::vector<ChartInventoryCell>& cells, const ProviderCatalogue& catalogue,
                                  const fs::path& cache, const ChartViewport& viewport,
@@ -287,7 +287,7 @@ static void appendOseaPianoCells(std::vector<ChartInventoryCell>& cells, const P
     if (!(lon >= -180 && lon <= 180 && lat >= -90 && lat <= 90) ||
         area.east - area.west + (area.east < area.west ? 360 : 0) >= 300) return;
     for (unsigned band = 1; band <= osea::bands.size(); ++band) {
-        if (band == viewport.maxUsageBand) continue;
+        if (band == oseaViewportBand(viewport.maxUsageBand)) continue;
         const auto step = osea::bands[band - 1].step;
         const auto origin = [step](double coordinate) {
             return std::to_string(static_cast<int>(std::floor(coordinate / step) * step * 1e7));
@@ -296,8 +296,6 @@ static void appendOseaPianoCells(std::vector<ChartInventoryCell>& cells, const P
         const auto it = catalogue.find(id);
         if (it == catalogue.end() || !it->second.osea) continue;
         const auto& cell = it->second;
-        // Harbor is already in the active bucket where Berthing is absent.
-        if (osea::selects(cell.usage, cell.osea->viewMask, viewport.maxUsageBand)) continue;
         cells.emplace_back(cell.inventoryCell(cache)).pianoOnly = true;
     }
 }
@@ -321,10 +319,9 @@ void ProviderViewportIndex::append(std::vector<ChartInventoryCell>& cells,
         for (auto& bucket : bands_) bucket.clear();
         for (const auto& [id, cell] : *catalogue) {
             for (unsigned i = 0; i < bands_.size(); ++i) {
-                // Shared Harbor slices may also supply Berthing. Official
-                // and raster sheets keep their normal cross-band selection.
+                // Keep official and raster sheets in their normal buckets.
                 if (cell.provider != ChartProvider::openseamap ||
-                    (cell.osea && osea::selects(cell.usage, cell.osea->viewMask, i + 1))) {
+                    (cell.osea && cell.usage == oseaViewportBand(i + 1))) {
                     bands_[i].push_back(&cell);
                 }
             }
