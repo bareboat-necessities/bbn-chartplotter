@@ -1655,7 +1655,7 @@ void testProtectedCacheQuota(const fs::path& root) {
         root / "relief-v1" / "etopo" / "12" / "100" / "200.nc",
         root / chart::terrainStoreCacheDirectory / chart::normalizedTerrainDatabaseName,
         generation / "source" / "source.zip",
-        generation / "prepared" / "profile" / "chart.mesh",
+        generation / chart::preparedMeshDirectory / "profile" / "chart.mesh",
     };
     constexpr std::string_view meshData = "mesh";
     constexpr std::string_view protectedData = "protected";

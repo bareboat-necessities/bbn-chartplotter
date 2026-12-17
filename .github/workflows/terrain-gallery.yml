@@ -1,0 +1,89 @@
+name: Capture the README terrain gallery
+
+on:
+  pull_request:
+    paths: ['.github/workflows/terrain-gallery.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  gallery:
+    runs-on: ubuntu-24.04
+    container: public.ecr.aws/docker/library/debian:trixie
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      SDL_VIDEODRIVER: x11
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+      VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+      VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+    steps:
+      - name: Install build and capture dependencies
+        run: |
+          apt-get -o Acquire::Retries=3 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl fonts-dejavu-core git glslang-tools ninja-build pkg-config \
+            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev libnetcdf-dev liblua5.4-dev libpng-dev \
+            librsvg2-dev libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev mesa-vulkan-drivers \
+            python3 python3-pil vulkan-validationlayers xauth xvfb zlib1g-dev
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build viewer
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build --parallel 4 --target chartplotter
+          mkdir -m 700 "$RUNNER_TEMP/gallery-runtime"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/gallery-runtime" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/chartplotter-cache/relief-v1
+          key: relief-elevation-${{ github.run_id }}
+          restore-keys: relief-elevation-
+      - name: Capture the five NOAA cameras and their chart overlays
+        env:
+          REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          cache="$RUNNER_TEMP/chartplotter-cache"
+          mkdir -p gallery
+          xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' python3 tools/render_relief_views.py \
+            build/chartplotter gallery --cache-dir "$cache" --revision "$REVISION"
+          cp gallery/logs/new-york-harbor-auto.png gallery/new-york-automatic.png
+          cp gallery/logs/albany-auto.png gallery/albany-automatic.png
+          xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' build/chartplotter --offline --cache-dir "$cache" \
+            --portrayal native --size 1200x800 --prefetch-nm 0 --layer nautical \
+            --area=-73.789,42.603,-73.72,42.67 --rotation 0 --tilt 72 --profile \
+            --snapshot gallery/albany-nautical.png 2>&1 | tee gallery/logs/albany-nautical.log
+      - name: Capture worldwide and island views
+        if: always() && env.XDG_RUNTIME_DIR != ''
+        run: |
+          mkdir -p gallery/logs
+          cache="$RUNNER_TEMP/world-grid"
+          viewer=(build/chartplotter --cache-dir "$cache")
+          render() {
+            xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' "${viewer[@]}" --offline \
+              --basemap-only --relief-mode exploration --size 1200x675 --view="$2" --tilt "$3" \
+              --profile --snapshot "gallery/$1.png" 2>&1 | tee "gallery/logs/$1.log"
+          }
+          render globe -179,-67,179,67 50
+          render atlantic -78,0,-7,49 65
+          "${viewer[@]}" --offline --import-relief-world assets/gebco-2026-coarse.nc --relief-resolution coarse
+          "${viewer[@]}" --download-relief-world --relief-resolution medium || "${viewer[@]}" --download-relief-world --relief-resolution medium
+          render andes -90,-36,-55,-10 65
+          render trench-medium -69,16,-62,21 65
+          render hawaii-medium -156.4,18.8,-154.45,20.3 65
+          if timeout 480s "${viewer[@]}" --download-relief-world --relief-resolution full; then
+            render trench -69,16,-62,21 65
+            render hawaii -156.4,18.8,-154.45,20.3 65
+          fi
+          "${viewer[@]}" --relief-cache-status | tee gallery/logs/levels.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: terrain-gallery
+          path: gallery/
+          if-no-files-found: error

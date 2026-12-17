@@ -36,33 +36,21 @@ private:
 
 inline constexpr std::string_view generationDirectory = "dataset-generations";
 
-// Preserve the established Linux cache layout. On Windows, keep even the
-// directories around the mesh short enough for ordinary user profiles when
-// the OS has not opted in to long paths. The full record order is retained.
-#ifdef _WIN32
+// Keep the same short relative paths on every platform, including Windows
+// profiles without long paths. Hex encodes the full 64-bit record order.
 inline constexpr std::string_view preparedMeshDirectory = "p";
 inline constexpr std::string_view preparedOrderDigits = "0123456789abcdef";
-#else
-inline constexpr std::string_view preparedMeshDirectory = "prepared";
-inline constexpr std::string_view preparedOrderDigits = "0123456789";
-#endif
 
 [[nodiscard]] inline std::string preparedOrderPrefix(std::string_view version) {
-#ifdef _WIN32
     constexpr std::string_view prefix = "enc-pages-";
     if (version.starts_with(prefix)) version.remove_prefix(prefix.size());
-#endif
     return std::string(version) + '-';
 }
 
 [[nodiscard]] inline std::string preparedMeshOrder(std::string_view version, std::uint64_t order) {
-#ifdef _WIN32
     char encoded[16];
     const auto result = std::to_chars(encoded, encoded + sizeof(encoded), order, 16);
     return preparedOrderPrefix(version) + std::string(encoded, result.ptr);
-#else
-    return preparedOrderPrefix(version) + std::to_string(order);
-#endif
 }
 
 [[nodiscard]] bool datasetGenerationFingerprint(std::string_view fingerprint);

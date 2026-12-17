@@ -343,14 +343,9 @@ fs::path providerPackagePath(const fs::path& cache, const ProviderCell& cell) {
 
 fs::path providerCellLockPath(const fs::path& package, const ProviderCell& cell) {
     if (!safeIdentifier(cell.cell)) throw std::invalid_argument("Invalid chart cell ID");
-#ifdef _WIN32
-    // The provider is already represented by the package directory. A colon
-    // in a Windows filename denotes an NTFS alternate data stream.
+    // The package directory scopes the cell to its provider. Keep the colon
+    // in the logical ID out of filenames on every platform.
     return package.parent_path() / (cell.cell + ".cell.lock");
-#else
-    // Preserve compatibility with locks held by existing Linux processes.
-    return package.parent_path() / (cell.id() + ".cell.lock");
-#endif
 }
 
 fs::path providerCataloguePath(const fs::path& cache, ChartProvider provider) {

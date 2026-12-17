@@ -5,6 +5,7 @@
 #include "platform/files.hpp"
 #include "cache/cache_lock.hpp"
 #include "charts/chart_plan.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/charts.hpp"
 #include "downloader/osea_catalog.hpp"
 #include "downloader/provider_viewport.hpp"
@@ -426,7 +427,12 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const auto cells = readOseaCatalogue(index, {});
     require(cells.size() == 3 && cells.back().id() == "openseamap:b6_0_500000000", "Tile identity lost");
     const auto& cell = cells.back();
-    const auto lockPath = providerCellLockPath(providerPackagePath(cache / "new profile", cell), cell);
+    require(preparedMeshDirectory == "p" && preparedMeshOrder("enc-pages-13", 0xfedcba9876543210ULL) ==
+            "13-fedcba9876543210", "Expected a compact mesh directory with the complete record order");
+    const auto package = providerPackagePath(cache / "new profile", cell);
+    const auto lockPath = providerCellLockPath(package, cell);
+    require(lockPath == package.parent_path() / "b6_0_500000000.cell.lock" &&
+            providerCellLockPath(package, cells.front()) != lockPath, "Expected distinct portable cell locks per band");
     {
         const CacheLock lock(lockPath, {});
         require(fs::is_regular_file(lockPath), "Provider cell lock is not a real filesystem file");

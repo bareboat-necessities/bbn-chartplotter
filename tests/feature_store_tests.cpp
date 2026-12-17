@@ -1396,10 +1396,12 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
     };
     const auto bundle = prepare(false);
     std::optional<fs::path> mesh;
-    for (const auto& file : fs::recursive_directory_iterator(bundle / "prepared")) {
+    for (const auto& file : fs::recursive_directory_iterator(bundle / preparedMeshDirectory)) {
         if (file.path().extension() == ".mesh") mesh = file.path();
     }
-    require(mesh && fs::remove(*mesh), "could not discard the reissued test mesh before re-preparation");
+    require(mesh && mesh->parent_path().filename() == "m" && datasetGenerationFingerprint(mesh->stem().string()),
+            "expected one digest for the mesh configuration and selector");
+    require(fs::remove(*mesh), "could not discard the reissued test mesh before re-preparation");
     require(prepare(true) == bundle, "nearby re-preparation replaced the reissued source generation");
     const auto oldDefault = *mesh;
     require(fs::is_regular_file(oldDefault), "default mesh was not restored");
@@ -1407,7 +1409,7 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
     prepare(false);
     fs::path oldDepth7;
     std::vector<fs::path> manifests;
-    for (const auto& file : fs::recursive_directory_iterator(bundle / "prepared")) {
+    for (const auto& file : fs::recursive_directory_iterator(bundle / preparedMeshDirectory)) {
         if (file.path().extension() == ".mesh" && file.path() != oldDefault) {
             require(oldDepth7.empty(), "unexpected third mesh variant");
             oldDepth7 = file.path();
@@ -1493,7 +1495,7 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
             std::ranges::all_of(manifests, [](const auto& file) { return fs::is_regular_file(file); }),
             "pruning kept a superseded mesh or lost an active manifest");
     std::size_t meshes = 0;
-    for (const auto& file : fs::recursive_directory_iterator(bundle / "prepared")) {
+    for (const auto& file : fs::recursive_directory_iterator(bundle / preparedMeshDirectory)) {
         if (file.path().extension() == ".mesh") ++meshes;
     }
     require(meshes == 2 && prepare(false) == bundle, "pruning disturbed the current safety variants");

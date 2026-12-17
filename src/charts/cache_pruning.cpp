@@ -195,8 +195,8 @@ private:
         std::vector<fs::path> versions;
         for (const auto& directory : entries(prepared)) {
             const auto name = directory.filename().string();
-            if (name != CHART_CACHE_VERSION && (!name.starts_with(prefix) || name.size() == prefix.size() ||
-                name.find_first_not_of(preparedOrderDigits, prefix.size()) != std::string::npos)) continue;
+            if (!name.starts_with(prefix) || name.size() == prefix.size() ||
+                name.find_first_not_of(preparedOrderDigits, prefix.size()) != std::string::npos) continue;
             if (fs::is_directory(fs::symlink_status(directory, error))) versions.push_back(directory);
         }
         if (versions.size() < 2) return;

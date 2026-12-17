@@ -1063,7 +1063,7 @@ struct ChartIndex {
         if (!order) return std::nullopt;
         return preparedMeshOrder(CHART_CACHE_VERSION, *order);
 #else
-        return CHART_CACHE_VERSION "-unindexed";
+        return preparedOrderPrefix(CHART_CACHE_VERSION) + "unindexed";
 #endif
     }
 
@@ -1218,16 +1218,11 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
 // OSEA normalization changes affect stored feature records as well as meshes.
 // Keep the upstream tile checksum independent of this local generation key.
 constexpr std::string_view oseaNormalization = "osea-8-v4-marine";
-#ifdef _WIN32
 static_assert(oseaNormalization.starts_with("osea-"));
 constexpr auto oseaMeshFamily = oseaNormalization.substr(5);
-#endif
 
-bool currentOseaGeneration(const InventoryRevision& revision, std::stop_token stop) {
-#ifdef _WIN32
-    if (revision.generationManifest.parent_path().filename() == oseaMeshFamily) return true;
-#endif
-    return revision.generationManifest.stem() == fingerprintSources({}, stop, oseaNormalization);
+bool currentOseaGeneration(const InventoryRevision& revision) {
+    return revision.generationManifest.parent_path().filename() == oseaMeshFamily;
 }
 
 // Source fingerprints include the logical filename. Probe the other view
@@ -1492,16 +1487,12 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         fs::path mesh;
         std::optional<CacheLock> meshLock;
         const auto meshPath = [&](const std::string& order, const fs::path& config) {
-#ifdef _WIN32
             // Two consecutive SHA-256 components exceed MAX_PATH in ordinary
             // Windows profiles. Keep the complete identity in one digest,
             // but retain the record-order and normalization directory levels.
             const auto digest = fingerprintSources({}, stop, config.string() + ":" + selector);
             const auto family = context.empty() ? std::string_view("m") : oseaMeshFamily;
             return generation->bundle() / preparedMeshDirectory / order / family / (digest + ".mesh");
-#else
-            return generation->bundle() / preparedMeshDirectory / order / config / (selector + ".mesh");
-#endif
         };
         const auto selectMesh = [&](const std::optional<std::string>& committed) {
             if (!committed) throw std::runtime_error("Missing committed chart index for " + origin.string());
@@ -1779,7 +1770,7 @@ std::optional<Chart> loadPublished(const ChartCompiler& compiler, const Inventor
     }
     // The active/rollback reference protects the manifest. Take a lease
     // before reading it so a concurrent refresh may retire this generation.
-    if (revision.cell.provider == ChartProvider::openseamap && !currentOseaGeneration(revision, stop)) {
+    if (revision.cell.provider == ChartProvider::openseamap && !currentOseaGeneration(revision)) {
         throw std::runtime_error("OpenSeaMap cache format mismatch for " + revision.cell.cell +
                                  ". Download and prepare the current tile pack.");
     }
@@ -1987,7 +1978,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
         if (cell.provider == ChartProvider::openseamap) {
             const auto pass = sources.meshRequest.oseaPass;
             const bool current = installed && installed->providerFingerprint == cell.version() &&
-                currentOseaGeneration(*installed, stop);
+                currentOseaGeneration(*installed);
             if (current) {
                 try {
                     return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);

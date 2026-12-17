@@ -3,8 +3,10 @@
 */
 #include "platform/files.hpp"
 #include "downloader/downloads.hpp"
+#ifdef BBN_HAS_FEATURE_DATABASE
 #include "charts/feature_store.hpp"
 #include "charts/inventory_store.hpp"
+#endif
 #include "terrain/terrain_source.hpp"
 #include "terrain/world_elevation_raster.hpp"
 #include "util/gdal_registration.hpp"
@@ -41,6 +43,7 @@ int main(int argc, char** argv) {
             std::cout << "Downloaded and validated " << archive << " and joined download worker" << std::endl;
             return 0;
         }
+#ifdef BBN_HAS_FEATURE_DATABASE
         if (argc == 3 && std::string_view(argv[1]) == "--verify-noaa-cache") {
             const auto cache = std::filesystem::path(argv[2]);
             const chart::InventoryStore inventory(cache / "chart-inventory.sqlite");
@@ -57,6 +60,7 @@ int main(int argc, char** argv) {
             std::cout << "Verified one indexed NOAA generation: " << version.source << std::endl;
             return 0;
         }
+#endif
         if (argc != 1) return 1;
         chart::registerGdalDrivers();
         const auto grid = chart::packagedTerrainGrid();

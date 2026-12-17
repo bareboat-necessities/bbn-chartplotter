@@ -185,7 +185,7 @@ def prepare_source(args, region, raw, log_dir, catalogue):
 
 def meshes(cache):
     return {str(path.relative_to(cache)): (path.stat().st_size, path.stat().st_mtime_ns)
-            for path in cache.glob("dataset-generations/*/prepared/**/*.mesh")}
+            for path in cache.glob("dataset-generations/*/*/*/*/*.mesh")}
 
 
 def ready_count(log):
