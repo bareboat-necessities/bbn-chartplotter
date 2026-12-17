@@ -25,7 +25,7 @@ jobs:
           msystem: UCRT64
           update: true
           pacboy: |
-            gcc:p cmake:p ninja:p pkgconf:p python:p
+            gcc:p cmake:p ninja:p pkgconf:p python:p gdb:p
             gdal:p geos:p proj:p curl:p libarchive:p libxml2:p cairo:p libpng:p
             SDL2:p librsvg:p lua54:p fribidi:p pango:p zstd:p xz:p openssl:p sqlite3:p
             vulkan-headers:p vulkan-loader:p glslang:p spirv-tools:p
@@ -34,6 +34,7 @@ jobs:
         run: |
           set -euxo pipefail
           test "$(gcc -dumpmachine)" = x86_64-w64-mingw32
+          printf 'BBN_GDB=%s\n' "$(cygpath -aw "$MINGW_PREFIX/bin/gdb.exe")" >> "$GITHUB_ENV"
           cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
             -DPKG_CONFIG_EXECUTABLE="$(cygpath -am "$MINGW_PREFIX/bin/pkg-config.exe")"
           cmake --build build-win --parallel 4 --target platform-tests
@@ -82,9 +83,33 @@ jobs:
             try {
               $stdout = $process.StandardOutput.ReadToEndAsync()
               $stderr = $process.StandardError.ReadToEndAsync()
-              $timedOut = !$process.WaitForExit(360000)
+              $timedOut = !$process.WaitForExit(180000)
               if ($timedOut) {
-                $process.Kill($true)
+                # A timeout is a test failure. Capture native stacks before
+                # killing the target so a scheduler stall can be diagnosed.
+                if ($env:BBN_GDB -and (Test-Path $env:BBN_GDB)) {
+                  try {
+                    $debug = [System.Diagnostics.ProcessStartInfo]::new()
+                    $debug.FileName = $env:BBN_GDB
+                    $debug.UseShellExecute = $false
+                    $debug.RedirectStandardOutput = $true
+                    $debug.RedirectStandardError = $true
+                    foreach ($arg in @('--batch', '-nx', '-p', "$($process.Id)", '-ex', 'thread apply all bt', '-ex', 'detach')) {
+                      $debug.ArgumentList.Add($arg)
+                    }
+                    $debugger = [System.Diagnostics.Process]::Start($debug)
+                    try {
+                      $debugOut = $debugger.StandardOutput.ReadToEndAsync()
+                      $debugErr = $debugger.StandardError.ReadToEndAsync()
+                      if (!$debugger.WaitForExit(30000)) {
+                        $debugger.Kill($true)
+                        $debugger.WaitForExit()
+                      }
+                      Write-Host ($debugOut.GetAwaiter().GetResult() + $debugErr.GetAwaiter().GetResult())
+                    } finally { $debugger.Dispose() }
+                  } catch { Write-Warning "Unable to collect native stacks: $_" }
+                }
+                if (!$process.HasExited) { $process.Kill($true) }
                 $process.WaitForExit()
               }
               $log = $stdout.GetAwaiter().GetResult() + [Environment]::NewLine + $stderr.GetAwaiter().GetResult()
