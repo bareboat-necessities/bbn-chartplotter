@@ -171,8 +171,7 @@ private:
         // This dedicated thread handles extraction, GDAL reads and SQLite
         // writes. Use the same optional memory limits as chart prefetch.
         scheduler_detail::runningPriority = Priority::nearbyChart;
-        const auto niceness = ::nice(10);
-        (void)niceness; // Best effort, scheduler and memory limits still apply.
+        chart::platform::lowerThreadPriority(); // Best effort; scheduler and memory limits still apply.
         for (const auto level : levels) {
             auto delay = 2s;
             const auto report = [&](const std::exception& error) {

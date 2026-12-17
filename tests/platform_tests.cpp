@@ -25,6 +25,11 @@ int main() {
         chart::publishFile(path, {original}, true);
         expect(chart::readWholeFile(path, 4) == std::vector<std::uint8_t>(original.begin(), original.end()),
                "Binary publication failed");
+        const auto alias = root / "alias.bin";
+        fs::create_hard_link(path, alias);
+        platform::FileInfo linked{};
+        expect(platform::stat(path, &linked) == 0 && linked.st_nlink == 2, "Hard link count mismatch");
+        expect(platform::unlink(alias) == 0, "Unlink failed");
         const int first = platform::open(path, O_RDONLY | O_CLOEXEC);
         const int second = platform::open(path, O_RDONLY | O_CLOEXEC);
         expect(first >= 0 && second >= 0, "Open failed");

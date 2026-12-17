@@ -56,6 +56,7 @@ int inspect(HANDLE file, FileInfo* info) {
     info->st_ino = (static_cast<std::uint64_t>(identity.nFileIndexHigh) << 32) | identity.nFileIndexLow;
     info->st_size = static_cast<Offset>((static_cast<std::uint64_t>(identity.nFileSizeHigh) << 32) |
                                          identity.nFileSizeLow);
+    info->st_nlink = identity.nNumberOfLinks;
     info->st_mode = identity.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ? 0 :
         identity.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? _S_IFDIR : _S_IFREG;
     info->st_mtim = timestamp(times.LastWriteTime);
@@ -139,6 +140,7 @@ int fsync(int fd) {
 }
 
 int close(int fd) { return ::_close(fd); }
+int unlink(const fs::path& path) { return ::_wunlink(path.c_str()); }
 std::ptrdiff_t read(int fd, void* data, std::size_t bytes) {
     return ::_read(fd, data, static_cast<unsigned>(std::min<std::size_t>(bytes, INT_MAX)));
 }
@@ -223,6 +225,7 @@ std::FILE* openStream(const fs::path& path, const char* mode) {
     const std::wstring wideMode(mode, mode + std::strlen(mode));
     return ::_wfopen(path.c_str(), wideMode.c_str());
 }
+void lowerThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
 void initializeRuntime() {
     const auto root = executablePath().parent_path().parent_path();
     const auto supply = [&](const wchar_t* name, const fs::path& relative) {
@@ -268,6 +271,7 @@ std::string processStamp(std::string_view pid) {
 namespace chart::platform {
 std::FILE* openStream(const fs::path& path, const char* mode) { return std::fopen(path.c_str(), mode); }
 void initializeRuntime() {}
+void lowerThreadPriority() { (void)::nice(10); }
 std::uint64_t physicalMemory() {
     const auto pages = ::sysconf(_SC_PHYS_PAGES);
     const auto size = ::sysconf(_SC_PAGESIZE);

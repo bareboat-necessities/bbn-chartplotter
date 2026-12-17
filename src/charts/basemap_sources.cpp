@@ -517,8 +517,11 @@ std::runtime_error archiveError(archive* reader) {
 }
 
 bool isDiskSpaceError(const std::error_code& error) {
-    return error == std::errc::no_space_on_device ||
-        error.default_error_condition() == std::error_condition(EDQUOT, std::generic_category());
+    if (error == std::errc::no_space_on_device) return true;
+#ifdef EDQUOT
+    if (error.default_error_condition() == std::error_condition(EDQUOT, std::generic_category())) return true;
+#endif
+    return false;
 }
 
 std::uintmax_t checkSourceDisk(const fs::path& stage, std::uint64_t size) {

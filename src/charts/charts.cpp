@@ -1853,7 +1853,7 @@ std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCom
     };
     const auto key = fingerprintSources({}, stop, tile.string());
     const auto pack = providerPackagePath(compiler.cacheDirectory(), cell);
-    auto page = std::make_shared<Page>(pack.parent_path(), DatasetVersionRef{pack.string(), tile.filename(), key}, stop);
+    auto page = std::make_shared<Page>(pack.parent_path(), DatasetVersionRef{pack.string(), tile.filename().string(), key}, stop);
     const auto workspace = tile.parent_path();
     const auto mesh = workspace / "page.mesh";
     const auto decoderBytes = oseaDecoderReservation(driverPreparationBytes(tile, {}, stop));

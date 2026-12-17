@@ -55,7 +55,7 @@ bool publishedTilePath(const fs::path& relative, std::string_view row) {
         return error == std::errc{} && end == name.data() + name.size() && value >= 0 &&
             std::to_string(value) == name ? value : -1;
     };
-    const auto zoom = index(relative.begin()->native());
+    const auto zoom = index(chart::platform::narrow(*relative.begin()));
     if (zoom < 1 || zoom > 18) return false;
     const auto x = index(relative.parent_path().filename().generic_string());
     const auto y = index(row);

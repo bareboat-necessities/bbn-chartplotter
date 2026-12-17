@@ -41,7 +41,7 @@ struct FileInfo {
     Device st_dev{};
     Inode st_ino{};
     Offset st_size{};
-    unsigned st_mode{};
+    unsigned st_mode{}, st_nlink{};
     timespec st_mtim{}, st_ctim{}, st_atim{};
 };
 struct IoVec { void* iov_base; std::size_t iov_len; };
@@ -52,6 +52,7 @@ int lstat(const fs::path& path, FileInfo* info);
 int fstat(int fd, FileInfo* info);
 int flock(int fd, int mode);
 int fsync(int fd);
+int unlink(const fs::path& path);
 int close(int fd);
 std::ptrdiff_t read(int fd, void* data, std::size_t bytes);
 std::ptrdiff_t write(int fd, const void* data, std::size_t bytes);
@@ -77,6 +78,7 @@ inline int lstat(const fs::path& path, FileInfo* info) { return ::lstat(path.c_s
 using ::fstat;
 using ::flock;
 using ::fsync;
+inline int unlink(const fs::path& path) { return ::unlink(path.c_str()); }
 using ::close;
 using ::read;
 using ::write;
@@ -111,6 +113,7 @@ inline const std::string& narrow(const fs::path& path) { return path.native(); }
 inline const std::string narrow(const char* text) { return text; }
 std::FILE* openStream(const fs::path& path, const char* mode);
 void initializeRuntime();
+void lowerThreadPriority();
 std::uint64_t physicalMemory();
 fs::path executablePath();
 std::string processStamp(std::string_view pid);

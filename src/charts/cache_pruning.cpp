@@ -337,7 +337,7 @@ private:
         const int descriptor = chart::platform::open(lock, O_RDONLY | O_CLOEXEC);
         if (descriptor < 0) return;
         if (chart::platform::flock(descriptor, LOCK_EX | LOCK_NB) == 0 && !fs::exists(fs::symlink_status(target, error)) &&
-            ::unlink(lock.c_str()) == 0) {
+            chart::platform::unlink(lock) == 0) {
             ++result_.entries;
         }
         chart::platform::close(descriptor);
