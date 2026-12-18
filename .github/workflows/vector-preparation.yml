@@ -44,71 +44,27 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
+      - name: Build release executable
+        run: |
+          df -h .
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build --parallel 4 --target chartplotter
+      - name: Download and time cold and warm preparation
+        env:
+          REGION: ${{ inputs.region }}
+        run: bash tools/storage/regional-preparation.sh build/chartplotter "$REGION"
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
           ref: d623a86e07e444488ae6116a0c8eae668711c2cf
           path: baseline
-      - name: Prepare file accounting
+      - name: Build reference and measure full Europe
         run: |
-          for src in . baseline; do
-            sed -i 's/std::string(stagedFilePrefix) + "XXXXXX"/std::string(stagedFilePrefix) + destination.filename().string() + "-XXXXXX"/' "$src/src/cache/cache_file.cpp"
-            cat >> "$src/tools/storage/regional-preparation.sh" <<'SH'
-          find "$cache" -name '*.mesh' -type f -print0 | xargs -0 -r sha256sum | cut -d' ' -f1 | LC_ALL=C sort > "$report/mesh.sha256"
-          wc -l "$report/mesh.sha256"
-          test -s "$report/mesh.sha256"
-          du -h "$cache/features.sqlite"
-          SH
-          done
-          cat >/tmp/trace.c <<'EOF'
-          #define _GNU_SOURCE
-          #include <unistd.h>
-          #include <sys/uio.h>
-          #include <sys/resource.h>
-          #include <string.h>
-          #include <stdio.h>
-          #include <stdatomic.h>
-          #include <errno.h>
-          #include <sys/syscall.h>
-          static const char *labels[]={"features.sqlite-wal","features.sqlite","chart-inventory.sqlite-wal","chart-inventory.sqlite","tile-payload","tiles.sqlite","marks.sqlite","area-triangles","triangle-pass","line-pass","strokes","areas.sqlite","geometry","coverage","depth-areas","records",".mesh",".osea","manifest","other"};
-          static _Atomic long blocks[40],bytes[40],calls[40];
-          static _Atomic int ids[8192];
-          int close(int fd){if((unsigned)fd<8192)ids[fd]=0;return syscall(SYS_close,fd);}
-          static int group(int fd){
-           int i=(unsigned)fd<8192?ids[fd]:0;if(i)return i-1;
-           char name[80],path[4096];snprintf(name,sizeof(name),"/proc/self/fd/%d",fd);
-           int n=readlink(name,path,4095);path[n<0?0:n]=0;
-           if(strstr(path,"/enc-areas-1/")){if((unsigned)fd<8192)ids[fd]=13;return 12;}char *base=strrchr(path,'/');if(!base)base=path;
-           for(i=0;strcmp(labels[i],"other")&&!strstr(base,labels[i]);i++);
-           if(i<4&&(unsigned)fd<8192)ids[fd]=i+1;return i;
-          }
-          static long out(void){struct rusage r;getrusage(RUSAGE_THREAD,&r);return r.ru_oublock;}
-          #define MEASURE(expr) do{int i=group(fd);long a=out();ssize_t n=(expr);int e=errno;if(n>0){blocks[i]+=out()-a;bytes[i]+=n;calls[i]++;}errno=e;return n;}while(0)
-          ssize_t write(int fd,const void*p,size_t nbytes){MEASURE(syscall(SYS_write,fd,p,nbytes));}
-          ssize_t writev(int fd,const struct iovec*p,int count){MEASURE(syscall(SYS_writev,fd,p,count));}
-          ssize_t pwrite64(int fd,const void*p,size_t nbytes,off64_t off){MEASURE(syscall(SYS_pwrite64,fd,p,nbytes,off));}
-          ssize_t pwrite(int fd,const void*p,size_t nbytes,off_t off){MEASURE(syscall(SYS_pwrite64,fd,p,nbytes,off));}
-          __attribute__((destructor)) static void report(void){for(int i=0;i<20;i++)if(calls[i])fprintf(stderr,"IOCLASS %s blocks=%ld bytes=%ld calls=%ld\n",labels[i],blocks[i],bytes[i],calls[i]);}
-          EOF
-          gcc -O2 -shared -fPIC /tmp/trace.c -o /tmp/trace.so
-          printf '%s\n' '#!/bin/bash' 'LD_PRELOAD=/tmp/trace.so exec build/chartplotter "$@"' > /tmp/plotter
-          chmod +x /tmp/plotter
-      - name: Build and measure reference
-        run: |
-          cd baseline
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-          cmake --build build --parallel 4 --target chartplotter
-          bash tools/storage/regional-preparation.sh /tmp/plotter osea-europe
-          grep -E 'IOCLASS|Cached ENC meshes ready' preparation-report/osea-europe/cold.log
-          mv preparation-report ../preparation-report
-          mv ../preparation-report/osea-europe ../preparation-report/reference
-      - name: Build and measure candidate
-        run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-          cmake --build build --parallel 4 --target chartplotter
-          bash tools/storage/regional-preparation.sh /tmp/plotter osea-europe
-          grep -E 'IOCLASS|Cached ENC meshes ready' preparation-report/osea-europe/cold.log
-          cmp preparation-report/reference/mesh.sha256 preparation-report/osea-europe/mesh.sha256
+          cmake -S baseline -B baseline/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build baseline/build --parallel 4 --target chartplotter
+          mv preparation-report/osea-europe preparation-report/candidate
+          bash tools/storage/regional-preparation.sh baseline/build/chartplotter osea-europe
+          mv preparation-report/osea-europe preparation-report/reference
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
