@@ -781,9 +781,23 @@ public:
 #ifdef BBN_HAS_FEATURE_DATABASE
         vector->featureDatabase = sources.featureDatabase.empty() ? cacheDirectory_ / "features.sqlite" :
             fs::absolute(sources.featureDatabase).lexically_normal();
-        vector->featureStore.emplace(vector->featureDatabase, FeatureStore::Mode::readWrite,
-                                     FeatureStore::Options{.resources = resources_,
-                                                           .inventory = cacheDirectory_ / "chart-inventory.sqlite"});
+        FeatureStore::Options writer{.resources = resources_, .inventory = cacheDirectory_ / "chart-inventory.sqlite"};
+        // Keep more R-tree and FTS pages resident while loading a regional collection.
+        // The manager charges the entire cache up front. Leave small budgets alone.
+        if (parallelIndexReads && purpose == ChartLoader::Purpose::preparation && resources_) {
+            const auto budget = resources_->snapshot().budget;
+            if (budget.cpuBytes > budget.temporaryBytes &&
+                budget.cpuBytes - budget.temporaryBytes >= (256ULL << 20)) {
+                writer.pageCacheKiB = 16 * 1024;
+            }
+        }
+        try {
+            vector->featureStore.emplace(vector->featureDatabase, FeatureStore::Mode::readWrite, writer);
+        } catch (const ResourcePressure&) {
+            if (writer.pageCacheKiB == FeatureStore::Options{}.pageCacheKiB) throw;
+            writer.pageCacheKiB = FeatureStore::Options{}.pageCacheKiB;
+            vector->featureStore.emplace(vector->featureDatabase, FeatureStore::Mode::readWrite, writer);
+        }
         vector->featureDatabase = fs::canonical(vector->featureDatabase);
 #else
         static_cast<void>(parallelIndexReads);
@@ -1425,7 +1439,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     bool publishing = needsPublication && !preserveActive;
     // During a headless import this worker holds the cell lock through publication.
     // Commit its lifecycle with the head instead of syncing the WAL at every step.
-    const bool batch = publishing && warmOnly && request.verifyFrames && provider == ChartProvider::openseamap;
+    const bool batch = publishing && warmOnly && request.verifyFrames;
     std::vector<InventoryObservation> pending;
     const auto observe = [&](InventoryObservation state) {
         if (batch) pending.push_back(std::move(state));
@@ -1628,11 +1642,13 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             const auto bytes = fs::file_size(mesh, error);
             observe({PortrayalState::prepared, configName, {}, mesh.lexically_relative(compiler.cacheDirectory()),
                      error ? 0 : bytes});
-        } else try {
-            compiler.inventory().recordPreparedPortrayal(lifecycle, configName,
-                                                          mesh.lexically_relative(compiler.cacheDirectory()));
-        } catch (const std::exception& failure) {
-            std::osyncstream(std::cerr) << lifecycle.identity << " lifecycle: " << failure.what() << '\n';
+        } else {
+            try {
+                compiler.inventory().recordPreparedPortrayal(lifecycle, configName,
+                                                             mesh.lexically_relative(compiler.cacheDirectory()));
+            } catch (const std::exception& failure) {
+                std::osyncstream(std::cerr) << lifecycle.identity << " lifecycle: " << failure.what() << '\n';
+            }
         }
         portraying = false;
         const auto update = dataset ? updateNumber(dataset->metadata.update) : updateNumber(installed->cell.update);
