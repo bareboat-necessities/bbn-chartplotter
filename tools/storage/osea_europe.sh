@@ -15,6 +15,11 @@ check_grid() (
     source tools/release.sh
     frozen_coverage > "$work/frozen.json"
     check_bands "$work/frozen.json" "$1"
+    # Use the complete pack sizes even when a view needs only a slice.
+    jq -e --argjson catalog "$(stat -c %s "$1")" '
+        all(.assets[]; .bytes | type == "number" and . > 0 and . == floor) and
+        ($catalog + ([.assets[].bytes] | add) <= 900000000)
+    ' "$1" >/dev/null
     jq -e '.progress.complete == true and .progress.pending == [] and
            (.bands|map(.band)) == [1,2,3,4,5] and
            all(.tiles[]|select(.id|startswith("b4_")); (.features | length) == 2)' "$1" >/dev/null
