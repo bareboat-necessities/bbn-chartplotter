@@ -54,8 +54,8 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
     return true;
   });
   require(j.at("format") == 5 && j.at("schema") == 5 &&
-              j.at("bands") == bandTable() && j.at("tiles").is_array() &&
-              j.at("assets").is_object(),
+              j.at("coveragePolicy") == 3 && j.at("bands") == bandTable() &&
+              j.at("tiles").is_array() && j.at("assets").is_object(),
           "unsupported scale catalog");
   Catalog c;
   std::set<std::string> ids;
@@ -211,6 +211,9 @@ Stats readFrames(const Tile &t, const Query &q, const Visitor &visit, Limits lim
     require(sha(in.get(0, in.size)) == t.sha256, "tile digest mismatch");
   auto header = in.get(0, 28);
   auto views = le(header.data() + 6, 2), selected = bandBit(t.band);
+  const bool shared = views & 256u;
+  views &= ~256u;
+  std::vector<Point> shore;
   require(le(header.data()) == 0x4145534f && le(header.data() + 4, 2) == 5 &&
               views == (t.band < 4 ? selected : detailViews) &&
               (views & selected) && (!t.viewMask || t.viewMask == views) &&
@@ -255,26 +258,31 @@ Stats readFrames(const Tile &t, const Query &q, const Visitor &visit, Limits lim
     if (kind && (mask & selected))
       thematic += n;
     scale = (mask & selected) ? viewScale(t.band, scale, local) : local;
-    if (!intersects(bounds, q.bounds) ||
-        (kind ? !q.features || q.scale > scale : !q.surfaces))
+    bool wanted = intersects(bounds, q.bounds) &&
+                  (kind ? q.features && q.scale <= scale : q.surfaces);
+    if (!wanted && !(!kind && shared && q.features))
       continue;
-    auto charge = q.inspection ? raw : decoded;
+    bool inspection = wanted && q.inspection;
+    auto charge = inspection ? raw : decoded;
     require(charge <= limits.totalBytes - stats.decoded,
             "decompression budget exceeded");
     auto bytes = inflate(in, ctx.get(), offset, core, decoded, cancel);
     std::vector<Feature> features(n);
     // Verification checks the mask but keeps every original vertex for
     // featureBounds, including vertices hidden by the Approach projection.
-    auto remaining = decodePublic(bytes, features, kind, scale, cancel, limits,
-                                  !verifySlice && t.band == 4);
-    if (q.inspection) {
+    auto remaining =
+        decodePublic(bytes, features, kind, scale, cancel, limits,
+                     !verifySlice && t.band == 4, shared ? &shore : nullptr);
+    if (inspection) {
       auto extra = inflate(in, ctx.get(), uint64_t(offset) + core,
                            length - core, raw - decoded, cancel);
       decodeInspection(extra, features, cancel, remaining);
     }
     ++stats.blocks;
-    stats.compressed += q.inspection ? length : core;
+    stats.compressed += inspection ? length : core;
     stats.decoded += charge;
+    if (!wanted)
+      continue;
     for (auto &f : features) {
       if (!q.id.empty() && q.id != f.id)
         continue;

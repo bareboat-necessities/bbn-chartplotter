@@ -156,8 +156,8 @@ std::string tile(const std::string& name = "B42", bool mixed = false,
                                         row[6], row[7], paths(row[8]), paths(row[9])}));
             if (row[0] == "n42") {
                 inspection.push_back(Json::array({empty,
-                    Json::array({2, 0, 1704067200, Json::array({49, 1})})}));
-            } else inspection.push_back(Json::array({empty, row[5]}));
+                    1704067200}));
+            } else inspection.push_back(Json::array({empty, nullptr}));
         }
         const auto raw = Json::to_cbor(Json::array({mixed && thematic ? 4 : 5, pool, core, Json::binary({})}));
         const auto info = Json::to_cbor(Json::array({5, pool, inspection}));
@@ -369,7 +369,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const auto path = cache / name;
     const auto index = providerCataloguePath(cache, ChartProvider::openseamap);
     fs::create_directories(index.parent_path());
-    require(index.filename() == "europe-catalog-v5-harbor.json", "Regional catalog needs its own refresh state");
+    require(index.filename() == "europe-catalog-v5-shared.json", "Regional catalog needs its own refresh state");
     const auto output = cache / "b5_0_500000000.osea";
     {
         std::ofstream(output, std::ios::binary) << tile("B42", false, osea::detailViews, true);
@@ -431,7 +431,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const Json entry = {{"id", "b4_0_500000000.osea"}, {"pack", name}, {"offset", 0},
                         {"features", {0, 6}}, {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
                         {"display", {-.1, 50, .25, 50.25}}};
-    Json catalog = {{"format", 5}, {"schema", 5}, {"bands", osea::bandTable()},
+    Json catalog = {{"format", 5}, {"schema", 5}, {"coveragePolicy", 3}, {"bands", osea::bandTable()},
                     {"assets", {{name, asset}}}, {"tiles", Json::array({entry})}};
     std::ofstream(index) << catalog;
     std::ofstream(path, std::ios::binary) << pack;
@@ -728,13 +728,13 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                     water.getNumInteriorRings() == 1, "Water covered the island");
         } else if (row.type == "LateralBuoy") {
             const auto* seamark = featureAttribute(row.sourceAttributes, "seamark:type");
-            const auto* origin = featureAttribute(row.sourceAttributes, "osea:provenance");
+            const auto* origin = featureAttribute(row.sourceAttributes, "osea:timestamp");
             require(row.sourceId == "n42/LateralBuoy" && row.scaleMinimum == 7999 &&
                     featureAttribute(row.sourceAttributes, "osea:anchor") &&
                     featureAttribute(row.attributes, "marksNavigationalSystemOf") &&
                     featureAttribute(row.sourceAttributes, "seamark:name") &&
                     seamark && attributeText(*seamark) == "buoy_lateral" &&
-                    origin && attributeText(*origin) == R"([2,0,1704067200,[["w12","outer"]]])" &&
+                    origin && attributeText(*origin) == "1704067200" &&
                     !featureAttribute(row.sourceAttributes, "osea:visibility"), "Lost mark metadata");
         } else if (row.type == "LightAllAround" || row.type == "LightSectored") {
             if (row.type == "LightSectored") ++sectorCount;

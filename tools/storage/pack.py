@@ -94,9 +94,9 @@ def main():
         for tile in group:
             tile['pack'] = name
     # This reduced catalogue is only for --offline tests. No pack is published.
-    subset = {k: catalog[k] for k in ('format', 'schema', 'bands', 'attribution', 'generation')}
+    subset = {k: catalog[k] for k in ('format', 'schema', 'coveragePolicy', 'bands', 'attribution', 'generation')}
     subset.update(tiles=selected, assets=assets)
-    (args.inputs / 'europe-catalog-v5-harbor.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
+    (args.inputs / 'europe-catalog-v5-shared.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
 
 
 if __name__ == '__main__':

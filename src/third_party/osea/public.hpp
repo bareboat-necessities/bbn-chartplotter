@@ -84,21 +84,6 @@ struct PublicCursor : Cursor {
     require(suffix.starts_with('/'), "missing identity suffix");
     return id + suffix;
   }
-  Json provenance() {
-    auto fields = array();
-    if (!fields) return Json::array();
-    require(fields == 4, "bad origin tuple");
-    auto revision = number(), input = number();
-    Json time = take(0xf6) ? Json(nullptr) : Json(number());
-    Json members = Json::array();
-    for (auto n = pairs(); n; --n) {
-      spend(3 * sizeof(Json));
-      auto id = objectId();
-      members.push_back(Json::array({std::move(id), coded("@member")}));
-    }
-    return Json::array({revision, input, time, std::move(members)});
-  }
-  // Only arbitrary attribute values and revision tuples need a JSON value.
   Json value(unsigned depth = 3) {
     require(depth < 32 && pos < b.size(), "invalid value");
     spend(sizeof(Json));
@@ -179,6 +164,7 @@ struct PublicCursor : Cursor {
 // cannot recursively reference other copies or grow beyond the path count.
 struct Coordinates {
   std::vector<Point> literals;
+  std::span<const Point> shore{};
   size_t left = 4000000;
   std::stop_token stop;
   static uint64_t var(std::span<const uint8_t> &s) {
@@ -233,16 +219,17 @@ struct Coordinates {
         } else {
           size_t index = cmd >> 1;
           auto code = var(s);
-          size_t run = code >> 1;
+          // Codes 0 and 1 index the current tile's surface, before projection.
+          auto pool = code < 2 ? shore : std::span<const Point>(literals);
+          size_t run = code < 2 ? var(s) : code >> 1;
           bool reverse = code & 1;
-          require(index < literals.size() && run >= 2 &&
-                      run <= n - points.size() &&
-                      run <= (reverse ? index + 1 : literals.size() - index),
+          require(index < pool.size() && run >= 2 && run <= n - points.size() &&
+                      run <= (reverse ? index + 1 : pool.size() - index),
                   "bad point run");
           for (size_t i = 0; i < run; ++i) {
             if ((i & 4095) == 0)
               poll(stop);
-            points.push_back(literals[reverse ? index - i : index + i]);
+            points.push_back(pool[reverse ? index - i : index + i]);
           }
           last = points.back();
         }
@@ -290,11 +277,14 @@ void applyApproach(std::span<const uint8_t> mask, std::vector<Feature> &rows,
 
 uint64_t decodePublic(const Bytes &bytes, std::vector<Feature> &features,
                       unsigned kind, unsigned scale, std::stop_token cancel,
-                      Limits limits, bool approach = false) {
+                      Limits limits, bool approach = false,
+                      std::vector<Point> *shore = nullptr) {
   using namespace vocabulary;
   PublicCursor c(bytes, limits.metadataBytes);
   c.start(4, features.size());
-  Coordinates coordinates{{}, 4000000, cancel};
+  Coordinates coordinates{{}, {}, 4000000, cancel};
+  if (kind && shore)
+    coordinates.shore = *shore;
   for (auto &f : features) {
     poll(cancel);
     require(c.array() == 9, "bad public row");
@@ -329,6 +319,8 @@ uint64_t decodePublic(const Bytes &bytes, std::vector<Feature> &features,
   }
   auto mask = c.binary();
   require(!kind || mask.empty(), "unexpected shoreline mask");
+  if (!kind && shore)
+    *shore = std::move(coordinates.literals);
   applyApproach(mask, features, approach, cancel);
   require(c.pos == bytes.size(), "trailing public data");
   return c.remaining;
@@ -341,7 +333,7 @@ void decodeInspection(const Bytes &bytes, std::vector<Feature> &features,
     poll(cancel);
     require(c.array() == 2, "bad inspection row");
     c.tags(f);
-    f.provenance = c.provenance();
+    f.provenance = c.take(0xf6) ? Json(nullptr) : Json(c.number());
   }
   require(c.pos == bytes.size(), "trailing inspection data");
 }

@@ -367,6 +367,8 @@ void testCompactCodec() {
     for (auto [a, b] : s57::geometry_codes) { check(a); check(b); }
     for (auto item : s57::attributes) { check(item.source); check(item.target); }
     for (auto description : Conversion::descriptions) check(description);
+    require(storage::symbol("osea:provenance") == 59 && storage::symbol("osea:timestamp") == 60,
+            "OSEA timestamps must have a distinct persistent ID");
     require(storage::symbol("RCID") == 1 && storage::symbol("Point3D") == 117,
             "stable storage IDs changed");
     ModelWriter names;
@@ -509,7 +511,7 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
     parent.sourceType = "osea:LandArea";
     parent.type = "LandArea";
     parent.sourceAttributes.emplace_back("national:Ω", std::string("quartzite"));
-    parent.sourceAttributes.emplace_back("osea:provenance", std::string("[3,0,1704067200,[]]"));
+    parent.sourceAttributes.emplace_back("osea:timestamp", std::int64_t{1704067200});
     parent.scaleMaximum = -0.0;
     parent.bounds->minX = -0.0;
     auto coast = parent;
@@ -1009,7 +1011,7 @@ void testManagedPublication(const std::filesystem::path& root) {
             reader.search({}).front().datasetVersion() == third &&
             !reader.metadata(tile.source, tile.member), "obsolete OSEA entered search or offline selection");
     tile.fingerprint.assign(64, 'e');
-    revision.standard = "osea-v5-harbor";
+    revision.standard = "osea-v5-shared";
     revision.generationManifest = "dataset-generations/current.manifest";
     stage(tile);
     require(inventory.activateGeneration(revision, 0) && community().size() == 1 &&
