@@ -968,6 +968,17 @@ void testManagedPublication(const std::filesystem::path& root) {
     require(beforeBind.metadata(first).has_value(), "a pinned prepublication read stopped seeing staged rows");
     require(inventory.activateGeneration(revision, 0), "initial generation could not be activated");
     const auto initial = inventory.active("installed", "test")->publication;
+    {
+        auto other = revision;
+        other.identity = "other";
+        other.cell.fingerprint = std::string(64, 'd');
+        other.cell.source = "other.zip";
+        const CoveragePartSource coverage{};
+        const InventoryStore::Activation group[]{{other, 0, coverage, {}}, {revision, 0, coverage, {}}};
+        require(!inventory.activateGroup(group) && !inventory.active("installed", "other") &&
+                inventory.active("installed", "test")->publication == initial,
+                "Conflict in the last chart published a partial inventory group");
+    }
     const auto installed = reader.search({});
     const auto observed = beforeBind.search({});
     require(installed.size() == 1 && installed.front().datasetVersion() == first &&
@@ -1419,9 +1430,9 @@ void testNoaaInitialImport(const std::filesystem::path& root) {
     std::vector<std::string> cells;
     // Omit one archive from the second group. The first group must publish
     // before reporting success and the remaining good cells must recover.
-    for (int i = 0; i < 64; ++i) {
+    for (int i = 0; i < 128; ++i) {
         const auto& id = cells.emplace_back("US5A" + std::to_string(1000 + i));
-        if (i == 48) continue;
+        if (i == 96) continue;
         const auto base = root / (id + ".000");
         writeArchiveCell(base, -72);
         std::ifstream input(base, std::ios::binary);
@@ -1438,11 +1449,11 @@ void testNoaaInitialImport(const std::filesystem::path& root) {
     std::vector<std::string> completed;
     loader.warmCached(sources, {}, cells, [&](const auto& id, auto error) {
         if (completed.empty()) {
-            for (const auto& entry : std::span(cells).first(32)) {
+            for (const auto& entry : std::span(cells).first(64)) {
                 require(inventory.active("installed", entry, false).has_value(), "Incomplete first group at handoff");
             }
         }
-        require(static_cast<bool>(error) == (id == cells[48]), "Unexpected NOAA preparation result");
+        require(static_cast<bool>(error) == (id == cells[96]), "Unexpected NOAA preparation result");
         const auto head = inventory.active("installed", id, false);
         if (error) require(!head, "Published a missing NOAA cell");
         else require(head && fs::is_regular_file(root / head->generationManifest), "Missing NOAA publication");
@@ -1452,7 +1463,7 @@ void testNoaaInitialImport(const std::filesystem::path& root) {
     require(completed == cells, "Missing or repeated completion after NOAA group rollback");
     auto db = sqlite::open((root / "features.sqlite").c_str(), SQLITE_OPEN_READONLY);
     sqlite::Statement check(db.get(), "SELECT journal_mode,(SELECT count(*) FROM dataset) FROM pragma_journal_mode");
-    require(check.row() && check.text(0) == "wal" && check.integer(1) == 63, "Failed to restore the NOAA feature store");
+    require(check.row() && check.text(0) == "wal" && check.integer(1) == 127, "Failed to restore the NOAA feature store");
 }
 
 void testParallelIndexFailure(const std::filesystem::path& root) {

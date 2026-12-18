@@ -370,7 +370,7 @@ bool referencedBundle(sqlite3* database, std::string_view fingerprint) {
     return row.row();
 }
 
-void setHead(sqlite3* database, std::string_view collection, const InventoryRevision& revision,
+void setHead(sqlite3* database, const RevisionWriter& writer, std::string_view collection, const InventoryRevision& revision,
              const CoveragePartSource& coverage = {}) {
     if (collection == "installed") {
         const Statement old(database, "SELECT r.fingerprint FROM head h JOIN revision r ON r.id=h.active "
@@ -394,7 +394,7 @@ void setHead(sqlite3* database, std::string_view collection, const InventoryRevi
         previous.bind(2, revision.identity);
         if (previous.row()) displaced = previous.integer(0);
     }
-    const auto id = RevisionWriter(database).insert(revision, coverage);
+    const auto id = writer.insert(revision, coverage);
     const Statement write(database, "INSERT INTO head(collection,identity,active) VALUES(?,?,?) "
                                     "ON CONFLICT(collection,identity) DO UPDATE SET previous=active,active=excluded.active");
     write.bind(1, collection);
@@ -663,7 +663,7 @@ bool InventoryStore::activate(std::string_view collection, const InventoryRevisi
     if (old != expected) return false;
     if (old == revision.cell.fingerprint) return true;
     checkStop(stop);
-    setHead(database, collection, revision);
+    setHead(database, RevisionWriter(database), collection, revision);
     checkStop(stop);
     update.commit();
     return true;
@@ -672,27 +672,38 @@ bool InventoryStore::activate(std::string_view collection, const InventoryRevisi
 bool InventoryStore::activateGeneration(const InventoryRevision& revision, std::int64_t expectedPublication,
                                         std::stop_token stop, const CoveragePartSource& coverage,
                                         std::span<const InventoryObservation> pending) {
-    if (revision.generationManifest.empty() || revision.status != InventoryStatus::prepared ||
-        revision.generationManifest.is_absolute()) {
-        throw std::invalid_argument("A prepared generation requires a relative publication manifest");
-    }
+    const Activation cell{revision, expectedPublication, coverage, pending};
+    return activateGroup({&cell, 1}, stop);
+}
+
+bool InventoryStore::activateGroup(std::span<const Activation> group, std::stop_token stop) {
+    if (group.empty()) return true;
     const std::scoped_lock lock(impl_->mutex);
     auto* database = impl_->database.get();
     Transaction update(database);
+    const RevisionWriter writer(database);
     const Statement current(database, "SELECT r.id,r.fingerprint,r.generation_manifest "
         "FROM head h JOIN revision r ON r.id=h.active WHERE h.collection='installed' AND h.identity=?" + currentProductSql());
-    current.bind(1, revision.identity);
-    const auto exists = current.row();
-    if ((exists ? current.integer(0) : 0) != expectedPublication) return false;
-    checkStop(stop);
-    if (exists && current.text(1) == revision.cell.fingerprint && !current.text(2).empty()) return true;
-    const InventoryGenerationKey key{"installed", revision.identity, revision.cell.fingerprint};
-    for (const auto& next : pending) applyObservation(database, key, next);
-    if (const auto state = observation(database, key, LifecycleState{ActivationState::staged}.index(), {});
-        state && state->state != LifecycleState{ActivationState::validated}) {
-        throw std::logic_error("A staged chart generation must be validated before activation");
+    for (const auto& [revision, expectedPublication, coverage, pending] : group) {
+        checkStop(stop);
+        if (revision.generationManifest.empty() || revision.status != InventoryStatus::prepared ||
+            revision.generationManifest.is_absolute()) {
+            throw std::invalid_argument("A prepared generation requires a relative publication manifest");
+        }
+        current.bind(1, revision.identity);
+        const auto exists = current.row();
+        if ((exists ? current.integer(0) : 0) != expectedPublication) return false;
+        const bool unchanged = exists && current.text(1) == revision.cell.fingerprint && !current.text(2).empty();
+        current.reset();
+        if (unchanged) continue;
+        const InventoryGenerationKey key{"installed", revision.identity, revision.cell.fingerprint};
+        for (const auto& next : pending) applyObservation(database, key, next);
+        if (const auto state = observation(database, key, LifecycleState{ActivationState::staged}.index(), {});
+            state && state->state != LifecycleState{ActivationState::validated}) {
+            throw std::logic_error("A staged chart generation must be validated before activation");
+        }
+        setHead(database, writer, "installed", revision, coverage);
     }
-    setHead(database, "installed", revision, coverage);
     checkStop(stop);
     update.commit();
     return true;

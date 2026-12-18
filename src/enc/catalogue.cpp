@@ -607,8 +607,11 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
     std::optional<Tiles> tiles;
     // Retain the bounded projected passes first. Expanded tiles and mark
     // sorting account for most of the scratch output on dense cells.
-    const auto vertexBytes = std::min<std::size_t>(scratchBytes / 2, 10ULL << 20);
-    const auto markKiB = (scratchBytes - vertexBytes) / (6 * 1024);
+    // Dense S-57 soundings and symbols spill the mark index repeatedly.
+    // Give it a larger share on bulk imports, within the same reservation.
+    const bool denseMarks = base.extension() != ".osea" && scratchBytes >= (16ULL << 20);
+    const auto vertexBytes = std::min<std::size_t>(scratchBytes / (denseMarks ? 3 : 2), 10ULL << 20);
+    const auto markKiB = (scratchBytes - vertexBytes) / ((denseMarks ? 2 : 6) * 1024);
     const auto tileBytes = scratchBytes - vertexBytes - markKiB * 1024;
     CatalogueMarkSpool marks(stagingDirectory, stop, markKiB);
     CoverageSpool coverage(stagingDirectory, stop);

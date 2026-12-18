@@ -55,11 +55,42 @@ jobs:
         run: |
           sed -i '/^run catalogue/i if [[ -d snapshot ]]; then cp -a snapshot/. "$cache/"; else' tools/storage/regional-preparation.sh
           sed -i '66i cp -a "$cache" snapshot; fi' tools/storage/regional-preparation.sh
+          cat >/tmp/hash.cpp <<'HASH'
+          #include "src/charts/cache.cpp"
+          #include <iostream>
+          #include <openssl/evp.h>
+          int main(int argc,char**argv){
+          using namespace chart;
+          for(int i=1;i<argc;++i){const std::filesystem::directory_entry p(argv[i]);
+          if (p.path().extension() != ".mesh") continue;
+          const auto c=readCache(p.path());
+          auto* h=EVP_MD_CTX_new();
+          EVP_DigestInit_ex(h,EVP_sha256(),nullptr);
+          auto add=[&](const auto& value){EVP_DigestUpdate(h,&value,sizeof(value));};
+          EVP_DigestUpdate(h,c.name.data(),c.name.size());
+          add(c.bounds);add(c.compilationScale);add(c.usageBand);
+          TileEncoding scratch;
+          for (const auto& t:c.tiles){
+          const auto header=encodeTile(scratch,t,{});
+          add(header);
+          for(const auto& v:t.vertices.range(0,t.vertices.size()))add(v);
+          for(const auto& f:t.featureRanges)add(f);
+          const auto n=header.plainCount+header.fullCount;
+          const auto offset=header.plainCount*12+header.fullCount*32+header.vertexCount*(n<=65536?2:4);
+          const auto tail=scratch.payload.bytes().subspan(offset);
+          EVP_DigestUpdate(h,tail.data(),tail.size()-t.featureRanges.size()*16);
+          }
+          unsigned char hash[32];EVP_DigestFinal_ex(h,hash,nullptr);EVP_MD_CTX_free(h);
+          char line[66];for(int j=0;j<32;j++)sprintf(line+2*j,"%02x",hash[j]);puts(line);
+          }
+          }
+          HASH
           cat >> tools/storage/regional-preparation.sh <<'EOF'
           grep -m1 'Resuming individual' "$report/cold.log" || true
           du -h "$cache/features.sqlite"
           find "$cache" -name '*.mesh' -printf '%s\n' | awk '{n+=$1}END{printf "MESH %.0f\n",n}'
-          find "$cache" -name '*.mesh' -type f -print0 | xargs -0 -r sha256sum | cut -d' ' -f1 | LC_ALL=C sort > "$report/mesh.sha256"
+          g++ -std=c++20 -O3 -I. -Isrc -Isrc/third_party -I/usr/include/gdal -I/usr/include/SDL2 -ffunction-sections -fdata-sections -Wl,--gc-sections /tmp/hash.cpp src/platform/files.cpp src/cache/cache_file.cpp -lsqlite3 -lcrypto -lzstd -o /tmp/hash
+          find "$cache" -name '*.mesh' -type f -print0 | xargs -0 -r -P 3 -n 100 /tmp/hash | LC_ALL=C sort > "$report/mesh.sha256"
           wc -l "$report/mesh.sha256"
           test -s "$report/mesh.sha256"
           python3 - "$cache/features.sqlite" "$report/search.txt" <<'DB'
@@ -93,11 +124,14 @@ jobs:
         env:
           REGION: ${{ inputs.region }}
         run: |
-          cp -a baseline/src/. src/ && cp baseline/CMakeLists.txt .
+          for f in CMakeLists.txt src/charts/{cache.cpp,charts.cpp,inventory_store.cpp,inventory_store.hpp} src/enc/{feature_model,catalogue,tile_spool}.cpp src/portrayal/enc.cpp src/charts/feature_store.cpp; do
+            if ! cmp -s "baseline/$f" "$f"; then cp "baseline/$f" "$f"; fi
+          done
           cmake --build build --parallel 4 --target chartplotter
           mv preparation-report/"$REGION" preparation-report/candidate
           bash tools/storage/regional-preparation.sh build/chartplotter "$REGION"
           mv preparation-report/"$REGION" preparation-report/reference
+          cmp preparation-report/reference/mesh.sha256 preparation-report/candidate/mesh.sha256
           cmp preparation-report/reference/cold.cells preparation-report/candidate/cold.cells
           cmp preparation-report/reference/search.txt preparation-report/candidate/search.txt
       - if: always()

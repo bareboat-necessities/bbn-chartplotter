@@ -792,7 +792,7 @@ public:
             if (budget.temporaryBytes >= (128ULL << 20)) vector->scratchLimit = (bulk ? 28ULL : 12ULL) << 20;
             if (bulk && budget.cpuBytes > budget.temporaryBytes &&
                 budget.cpuBytes - budget.temporaryBytes >= (256ULL << 20)) {
-                writer.pageCacheKiB = 16 * 1024;
+                writer.pageCacheKiB = 32 * 1024;
             }
         }
         try {
@@ -971,7 +971,7 @@ public:
             ResourceReservation scratch;
             if (catalogue) {
                 // S-57 also needs space for topology and the GDAL decoder.
-                scratch = bulkScratch((path.extension() == ".osea" ? 28ULL : 16ULL) << 20);
+                scratch = bulkScratch((path.extension() == ".osea" ? 28ULL : 24ULL) << 20);
                 if (!scratch.bytes()) scratch = bulkScratch(12ULL << 20);
             }
             auto result = catalogue
@@ -1579,7 +1579,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             if (!dataset && community) {
                 std::size_t largestGeometry{};
                 // Both concurrent readers share one immutable normalized stream.
-                recordBuffer = compiler.bulkScratch(4ULL << 20);
+                recordBuffer = compiler.bulkScratch(8ULL << 20);
+                if (!recordBuffer.bytes()) recordBuffer = compiler.bulkScratch(4ULL << 20);
                 dataset = spoolOseaDataset(base, workspace->path(), stop, {}, &largestGeometry, recordBuffer.bytes());
                 const auto writerBytes = needsIndex && !generation->featureDatabase().empty()
                     ? oseaWriterBytes(compiler, decoderBytes, largestGeometry) : 0;
@@ -1603,7 +1604,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                         if (wholeCellFits) work.shrink(required);
                     }
                 }
-                recordBuffer = compiler.bulkScratch(4ULL << 20);
+                recordBuffer = compiler.bulkScratch(8ULL << 20);
+                if (!recordBuffer.bytes()) recordBuffer = compiler.bulkScratch(4ULL << 20);
                 try {
                     dataset = readGenerationDataset(base, updates, workspace->path(), stop, s101, decoderBytes,
                                                     wholeCellFits, recordBuffer.bytes());
@@ -3069,10 +3071,15 @@ static void importInitialGroup(const ChartCompiler& compiler, const ChartSources
             return true;
         });
     }, stop);
+    // Share one WAL commit while every generation and source lease is held.
+    // Any conflict rolls back the whole group before the individual retry.
+    std::vector<InventoryStore::Activation> activations;
+    activations.reserve(cells.size());
     for (const auto& cell : cells) {
-        if (!compiler.inventory().activateGeneration(cell.revision, 0, stop, cell.coverage, cell.observations)) {
-            throw std::runtime_error("Superseded initial chart");
-        }
+        activations.push_back({cell.revision, 0, cell.coverage, cell.observations});
+    }
+    if (!compiler.inventory().activateGroup(activations, stop)) {
+        throw std::runtime_error("Superseded initial chart");
     }
 }
 #endif
@@ -3105,7 +3112,7 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
         // Keep callbacks outside the retry boundary. A failed group can have
         // durable feature rows, but only activated cells may report success.
         // NOAA archives can contain many coverage parts and larger records.
-        const std::size_t groupSize = std::ranges::all_of(remote, isCommunityChart) ? 128 : 32;
+        const std::size_t groupSize = std::ranges::all_of(remote, isCommunityChart) ? 192 : 64;
         bool importing = false;
         do {
             const auto group = remote.first(std::min(groupSize, remote.size()));
