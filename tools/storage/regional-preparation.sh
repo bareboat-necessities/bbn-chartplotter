@@ -37,9 +37,25 @@ for attempt in 1 2 3; do
 done
 for phase in cold warm; do
     run "$phase" --offline --prepare-cached --prepare-jobs 4
-    grep -E 'Cached ENC meshes ready: [1-9][0-9]*/' "$report/$phase.log"
+    # Worker diagnostics can share a line with a progress message. Use
+    # the published inventory for identity checks after each timed run.
+    python3 - "$cache" > "$report/$phase.cells" <<'PYTHON'
+from pathlib import Path
+import sqlite3
+import sys
+
+cache = Path(sys.argv[1])
+with sqlite3.connect((cache / "chart-inventory.sqlite").as_uri() + "?mode=ro", uri=True) as db:
+    for cell, manifest in db.execute("""
+        SELECT h.identity, r.generation_manifest FROM head h JOIN revision r ON h.active=r.id
+        WHERE h.collection='installed' ORDER BY h.identity
+    """):
+        if not manifest or not (cache / manifest).is_file():
+            sys.exit(f"{cell} missing its publication manifest")
+        print(cell)
+PYTHON
 done
-python3 - "$cache" "$report" "$region" <<'PY'
+python3 - "$cache" "$report" "$region" <<'PYTHON'
 import json
 import os
 from pathlib import Path
@@ -61,15 +77,17 @@ if region.startswith("osea-"):
 else:
     expected = {p.stem for p in (cache / "noaa").glob("*.zip")}
 
-limits = {"cold": 300, "warm": 30} if region == "osea-japan" else {}
+limits = {"cold": 120, "warm": 5} if region == "osea-japan" else {}
 summary = [f"### {region} · {len(expected)} cells", "", "| Pass | Wall seconds | Limit |", "|---|---:|---:|"]
 failed = False
 for phase in ("cold", "warm"):
     log = (report / f"{phase}.log").read_text(errors="replace")
-    ready = re.findall(r"^\[\d+/\d+\] (\S+) ready$", log, re.M)
+    ready = (report / f"{phase}.cells").read_text().splitlines()
+    if f"Cached ENC meshes ready: {len(expected)}/{len(expected)} " not in log:
+        sys.exit(f"{phase} missing complete CLI summary")
     if not expected or set(ready) != expected or len(ready) != len(expected):
         sys.exit(f"{phase} coverage mismatch, expected {len(expected)}, prepared {len(ready)}, missing {sorted(expected-set(ready))[:5]}")
-    if phase == "warm" and re.search(r"^(Preprocessing |Preparing safety portrayal )", log, re.M):
+    if phase == "warm" and re.search(r"Preprocessing |Preparing safety portrayal ", log):
         sys.exit("Warm preparation unexpectedly rebuilt meshes")
     seconds = float(re.search(r"wall=([0-9.]+)", (report / f"{phase}.time").read_text())[1])
     summary.append(f"| {phase} | {seconds:.2f} | {limits.get(phase, '—')} |")
@@ -80,4 +98,4 @@ if "GITHUB_STEP_SUMMARY" in os.environ:
         print("\n".join(summary), file=out)
 if failed:
     sys.exit("Japan OSEA preparation exceeded its time budget")
-PY
+PYTHON
