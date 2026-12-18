@@ -133,6 +133,12 @@ StartupPlan resolveStartup(const Options& options) {
                 return chart::BrazilRasterAvailability(startupSources.cacheDirectory).any() ||
                     std::filesystem::is_directory(startupSources.cacheDirectory / "providers/brasil/packages", catalogError);
             }
+            if (provider == chart::ChartProvider::openseamap) {
+                return std::ranges::any_of(chart::oseaRegions, [&](auto region) {
+                    return std::filesystem::is_regular_file(chart::oseaCataloguePath(options.sources.cacheDirectory, region),
+                                                            catalogError);
+                });
+            }
             return std::filesystem::is_regular_file(chart::providerCataloguePath(options.sources.cacheDirectory, provider),
                                                     catalogError);
         }) || (startupSources.offline && (hasInstalledRegionalCharts(startupSources) ||

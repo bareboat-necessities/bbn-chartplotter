@@ -11,7 +11,9 @@ check_grid() (
     # Use the pinned, independent geographic inventory. The live catalog
     # cannot establish completeness by reporting its own row count.
     cd tiles
+    export OSEA_MARKET=${2:-europe}
     export OSEA_CONFIG=config
+    if [[ $OSEA_MARKET != europe ]]; then OSEA_CONFIG=config/$OSEA_MARKET; fi
     source tools/release.sh
     frozen_coverage > "$work/frozen.json"
     check_bands "$work/frozen.json" "$1"
@@ -26,7 +28,7 @@ check_grid() (
 )
 if [[ $1 == check-pin ]]; then
     (cd tiles && source tools/release.sh && frozen_coverage) |
-        jq -e '.sourceCellCount == 13463 and (.sourceRegions | length) == .sourceCellCount' >/dev/null
+        jq -e '.sourceCellCount == 13490 and (.sourceRegions | length) == .sourceCellCount' >/dev/null
     exit 0
 fi
 if [[ $1 == check-grid ]]; then check_grid "$(realpath "$2")"; exit 0; fi
@@ -40,6 +42,13 @@ check_grid "$index"
 python3 tools/storage/pack.py --check-catalog "$index"
 if [[ $1 == check-live ]]; then
     echo "Verified European catalog $(hash_file "$index")"
+    for country in australia japan; do
+        url="https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-$country-catalog-v5/catalog.json"
+        grep -Fq "\"$url\"" src/downloader/chart_provider.cpp
+        fetch "$url" "$work/$country.json" "" 33554432
+        check_grid "$work/$country.json" "$country"
+        echo "Verified $country catalog $(hash_file "$work/$country.json")"
+    done
     exit 0
 fi
 mkdir report

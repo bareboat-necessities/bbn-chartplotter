@@ -142,7 +142,7 @@ Chart selection and access
   --chart-provider ID             Enable noaa, usace, elwis, brasil, peru or openseamap.
                                   Repeat to enable multiple. Replaces defaults.
                                   Defaults are NOAA, USACE, ELWIS, Brazil, Peru and OpenSeaMap.
-                                  OpenSeaMap uses European .osea community tiles.
+                                  OpenSeaMap covers Europe, Australia and Japan.
   --list-chart-providers          List providers and cached access status.
   --cache-dir DIR                 Store charts, terrain and settings in DIR.
                                   Default is $XDG_CACHE_HOME/chartplotter or
@@ -158,6 +158,8 @@ Headless chart and cache commands
   --download-radius LON,LAT,NM    Cache chart packages and terrain by coverage.
                                   Downloads only. Radius must be 0 < NM <= 500.
                                   Add --no-relief to download charts only.
+  --download-osea-australia       Cache all Australian OSEA packs across all bands.
+  --download-osea-japan           Cache all Japanese OSEA packs across all bands.
   --download-osea-europe          Cache all European OSEA packs across all bands.
   --download-noaa-usa             Cache every active US NOAA ENC archive.
                                   Use --offline to verify cached packages.
@@ -711,12 +713,15 @@ Options parse(int argc, char** argv) {
             chooseReliefCommand(ReliefCommand::verify);
         } else if (argument == "--relief-cache-prune") {
             chooseReliefCommand(ReliefCommand::prune);
-        } else if (argument == "--download-osea-europe" || argument == "--download-noaa-usa") {
-            const auto provider = argument == "--download-osea-europe" ? chart::ChartProvider::openseamap
-                                                                      : chart::ChartProvider::noaa;
-            if (std::ranges::find(options.downloadProviders, provider) == options.downloadProviders.end()) {
-                options.downloadProviders.push_back(provider);
-            }
+        } else if (argument == "--download-osea-europe" || argument == "--download-osea-australia" ||
+                   argument == "--download-osea-japan" || argument == "--download-noaa-usa") {
+            const auto provider = argument == "--download-noaa-usa" ? chart::ChartProvider::noaa
+                                                                    : chart::ChartProvider::openseamap;
+            const auto region = argument == "--download-osea-australia" ? chart::OseaRegion::australia :
+                                argument == "--download-osea-japan" ? chart::OseaRegion::japan : chart::OseaRegion::europe;
+            const auto request = std::pair{provider, region};
+            if (std::ranges::find(options.downloadProviders, request) == options.downloadProviders.end())
+                options.downloadProviders.push_back(request);
         } else if (argument == "--download-radius") {
             if (options.downloadRadius) throw std::invalid_argument("--download-radius takes one location and radius");
             options.downloadRadius = radiusSelection(next(), argument);
@@ -837,9 +842,10 @@ Options parse(int argc, char** argv) {
     }
     if (!options.downloadProviders.empty()) {
         options.sources.enableNoaa = false;
-        for (const auto provider : options.downloadProviders) {
+        for (const auto& [provider, region] : options.downloadProviders) {
             if (provider == chart::ChartProvider::noaa) options.sources.enableNoaa = true;
-            else options.sources.providers.push_back(provider);
+            else if (std::ranges::find(options.sources.providers, provider) == options.sources.providers.end())
+                options.sources.providers.push_back(provider);
         }
     } else if (!explicitProviders && options.downloadRadius) {
         options.sources.automaticRegionalProviders = true;
@@ -1077,13 +1083,13 @@ void downloadCharts(const Options& options) {
             failed = true;
         }
     };
-    for (const auto provider : options.downloadProviders) {
-        const auto title = provider == chart::ChartProvider::noaa ? "NOAA USA" : "OSEA Europe";
+    for (const auto& [provider, region] : options.downloadProviders) {
+        const std::string title(provider == chart::ChartProvider::noaa ? "NOAA USA" : chart::oseaProvider(region).title);
         std::clog << (options.sources.offline ? "Checking " : "Caching ") << title << std::endl;
         download(title, [&] {
             chart::downloadProviderCharts(options.sources, provider, [&](chart::LoadProgress progress) {
                 report(title, progress.completed, progress.total, progress.label);
-            });
+            }, {}, region);
         });
     }
     if (options.downloadRadius) {
@@ -1497,6 +1503,17 @@ int main(int argc, char** argv) {
                           << "  " << (enabled ? (options.sources.automaticRegionalProviders &&
                               provider != chart::ChartProvider::noaa ? "automatic" : "enabled") : "disabled")
                           << "  " << descriptor.terms << '\n';
+                if (provider == chart::ChartProvider::openseamap) {
+                    for (auto region : chart::oseaRegions) {
+                        const auto status = chart::readRefreshStatus(
+                            chart::oseaCataloguePath(options.sources.cacheDirectory, region));
+                        std::cout << "  " << chart::oseaProvider(region).title;
+                        if (status.lastSuccess != chart::RefreshTime{}) std::cout << " last checked " << status.lastSuccess;
+                        if (!status.failure.empty()) std::cout << " check failed " << status.failure;
+                        std::cout << '\n';
+                    }
+                    continue;
+                }
                 const auto catalogue = provider == chart::ChartProvider::noaa
                     ? options.sources.cacheDirectory / "noaa" / "catalog-v1.txt"
                     : chart::providerCataloguePath(options.sources.cacheDirectory, provider);

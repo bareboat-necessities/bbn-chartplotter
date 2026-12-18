@@ -27,7 +27,7 @@ The default Windows chart cache is `%LOCALAPPDATA%\bbn-chartplotter\cache`. Char
 
 ## Charts and examples
 
-[NOAA ENC](#noaa-enc) · [Brasil](#brasil) · [Perú](#perú) · [USA inland](#inland-enc-in-the-usa) · [Germany inland](#inland-enc-in-germany) · [Europe (OSEA)](#openseamap-community-tiles-for-europe)
+[NOAA ENC](#noaa-enc) · [Brasil](#brasil) · [Perú](#perú) · [USA inland](#inland-enc-in-the-usa) · [Germany inland](#inland-enc-in-germany) · [OSEA](#openseamap-community-tiles)
 
 Press **Shift+L** to open **Layers**, select providers and choose **Apply**. On the command line, `--chart-provider` replaces the defaults. Repeat it to combine sources. Both `--area` and `--view` take **west, south, east, north** in decimal degrees. Use `--view` to frame the box without a margin.
 
@@ -125,11 +125,11 @@ chartplotter --chart-provider elwis --view=13.64427,53.84216,13.71973,53.87183
 
 WSV reference imagery is available under [Data Licence Germany Zero 2.0](https://www.govdata.de/dl-de/zero-2-0). BBN supports part of the Inland ENC profile. Queries can report incomplete coverage for both [USACE and ELWIS](docs/chart-provider-access.md).
 
-### OpenSeaMap community tiles for Europe
+### OpenSeaMap community tiles
 
 **OSEA is for evaluation only. Do not use it for navigation.** Blue dashes mark incompletely surveyed water. Treat all community water as unknown depth, even where the pattern is absent.
 
-Official vector charts take priority. OpenSeaMap fills gaps where [European tiles are available](https://github.com/bareboat-necessities/osm-chart-tiles/releases/tag/tiles-europe-catalog-v5). Select an image for the full-size chart.
+Official vector charts take priority. OpenSeaMap fills gaps in [Europe, Australia and Japan](docs/openseamap.md) where community tiles are available. Select an image for the full-size chart.
 
 | Helsinki, Finland | Amsterdam, Netherlands |
 | --- | --- |
@@ -177,10 +177,12 @@ Use `--refresh` online to check for updates. On a Raspberry Pi with limited memo
 
 ### Download a whole chart collection
 
-Choose all European OSEA packs or all active NOAA US ENCs. You can combine the two flags. Each download can take several gigabytes. Repeat the command to resume, then add `--offline` to [verify the cached collection](docs/user-guide.md#download-a-whole-chart-collection).
+Choose one or more regional OSEA collections or all active NOAA US ENCs. You can combine the flags. Each download can take several gigabytes. Repeat the command to resume, then add `--offline` to [verify the cached collection](docs/user-guide.md#download-a-whole-chart-collection).
 
 ```sh
 chartplotter --download-osea-europe
+chartplotter --download-osea-australia
+chartplotter --download-osea-japan
 chartplotter --download-noaa-usa
 ```
 

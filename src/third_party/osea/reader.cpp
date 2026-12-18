@@ -16,8 +16,13 @@ std::string packUrl(Bounds b, const std::string &pack) {
     return std::string(1, n < 0 ? negative : positive) +
            std::to_string(std::abs(n));
   };
+  // Catalogs own disjoint 15-degree pack squares at every scale.
+  const std::string region =
+      b[0] >= 90 && b[0] < 180 && b[1] >= -60 && b[1] < 0 ? "australia" :
+      b[0] >= 120 && b[0] < 165 && b[1] >= 15 && b[1] < 60 ? "japan" :
+      "europe";
   return "https://github.com/bareboat-necessities/osm-chart-tiles/releases/"
-         "download/tiles-europe-v5-" +
+         "download/tiles-" + region + "-v5-" +
          origin(b[1], 's', 'n') + "-" + origin(b[0], 'w', 'e') + "/" + pack;
 }
 Tile tileIdentity(const std::string &id) {

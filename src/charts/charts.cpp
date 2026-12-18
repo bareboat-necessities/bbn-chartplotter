@@ -2211,8 +2211,14 @@ std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSourc
             std::osyncstream(std::cerr) << descriptor.title << ": " << failure.what() << '\n';
         }
         if (sources.refreshStatus) {
-            sources.refreshStatus(std::string(descriptor.title),
-                                  readRefreshStatus(providerCataloguePath(sources.cacheDirectory, provider)));
+            if (provider == ChartProvider::openseamap) {
+                for (auto region : oseaRegions)
+                    sources.refreshStatus(std::string(oseaProvider(region).title),
+                                          readRefreshStatus(oseaCataloguePath(sources.cacheDirectory, region)));
+            } else {
+                sources.refreshStatus(std::string(descriptor.title),
+                                      readRefreshStatus(providerCataloguePath(sources.cacheDirectory, provider)));
+            }
             if (provider == ChartProvider::peru) {
                 sources.refreshStatus("Peru SEHINAV river raster", readRefreshStatus(
                     providerCataloguePath(sources.cacheDirectory, provider).parent_path() / sehinavCatalogueFile));
@@ -2309,7 +2315,7 @@ std::size_t cacheChartPackages(const ChartSources& sources, const std::vector<st
 } // namespace
 
 void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
-                            const std::function<void(LoadProgress)>& onProgress, std::stop_token stop) {
+                            const std::function<void(LoadProgress)>& onProgress, std::stop_token stop, OseaRegion region) {
     if (stop.stop_requested()) return;
     auto sources = input;
     const auto& cache = sources.cacheDirectory;
@@ -2324,9 +2330,9 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
         cells = withNoaaCatalogueRefresh(cache, sources.catalogueRefresh, sources.offline, stop,
             [&](bool refresh) { return allNoaaCells(cache, refresh, sources.offline, stop); });
     } else if (provider == ChartProvider::openseamap) {
-        catalogue = providerCataloguePath(cache, provider);
-        sources.providerCatalogue = openProviderDownloadCatalogue(provider, cache, sources.catalogueRefresh,
-                                                                   sources.offline, stop, sources.resources.get());
+        catalogue = oseaCataloguePath(cache, region);
+        sources.providerCatalogue = openOseaRegion(region, cache, sources.catalogueRefresh, sources.offline,
+                                                   stop, sources.resources.get());
         // One archive may contain thousands of tiles across multiple bands.
         // Keep a single representative per digest, independent of map order.
         std::map<std::string_view, std::string_view> packs;
@@ -2340,7 +2346,7 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
         for (const auto& [digest, id] : packs) cells.emplace_back(id);
         std::ranges::sort(cells);
     } else {
-        throw std::invalid_argument("Full downloads support NOAA ENC and European OpenSeaMap charts");
+        throw std::invalid_argument("Full downloads support NOAA ENC and regional OpenSeaMap charts");
     }
     if (stop.stop_requested()) return;
     if (cells.empty()) throw std::runtime_error("No active chart packages in " + catalogue.string());
@@ -2354,7 +2360,7 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
     if (failed) throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(cells.size()) +
                                          " chart packages missing or invalid");
     if (!failure.empty()) throw std::runtime_error("Used the cached catalogue after refresh failed: " + failure);
-    if (!complete) throw std::runtime_error("European OSEA release is still in progress. Retry with --refresh.");
+    if (!complete) throw std::runtime_error("OSEA release is still in progress. Retry with --refresh.");
 }
 
 void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude, ChartArea bounds, double radiusNm,
@@ -2388,7 +2394,11 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
             const auto& descriptor = chartProvider(provider);
             try {
                 if (sources.offline && provider != ChartProvider::peru && descriptor.readCatalogue &&
-                    !fs::is_regular_file(providerCataloguePath(sources.cacheDirectory, provider))) {
+                    !(provider == ChartProvider::openseamap
+                      ? std::ranges::any_of(oseaRegions, [&](auto region) {
+                            return fs::is_regular_file(oseaCataloguePath(sources.cacheDirectory, region));
+                        })
+                      : fs::is_regular_file(providerCataloguePath(sources.cacheDirectory, provider)))) {
                     if (sources.automaticRegionalProviders) continue;
                     throw std::runtime_error("catalogue is not cached");
                 }
