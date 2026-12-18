@@ -1,3 +1,4 @@
+#include "ui/navigation_layout.hpp"
 #include "ui/language.hpp"
 #include "ui/viewer_ui.hpp"
 #include "core/coordinates.hpp"
@@ -37,10 +38,13 @@ bool ViewerUi::vesselInput(const SDL_Event& e, Point size) {
     else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.which != SDL_TOUCH_MOUSEID &&
              e.button.button == SDL_BUTTON_LEFT) p = {double(e.button.x), double(e.button.y)};
     else return false;
-    if (size.x < 240 || size.y < 160 || p.y < 38 || p.y > 83) return false;
-    if (layers_.compass && p.x > size.x - 65) orientation.cycle();
-    else if (layers_.gps && p.x > size.x - 119 && p.x <= size.x - 65) inspectFix_ = !inspectFix_;
-    else return false;
+    if (size.x < 240 || size.y < 160 || (layers_.geoPanel && size.x < 510)) return false;
+    const NavigationLayout layout(size.x, layers_.gps, layers_.compass);
+    switch (layout.hit(p.x, p.y)) {
+    case NavigationLayout::Target::compass: orientation.cycle(); break;
+    case NavigationLayout::Target::gps: inspectFix_ = !inspectFix_; break;
+    default: return false;
+    }
     consumedTap_ = true;
     return true;
 }
@@ -116,7 +120,7 @@ void ViewerUi::drawVessel(const UiFrame& f) {
     const auto& l = layers_;
     const unsigned flags = unsigned(fix) | unsigned(orientation.mode) << 3 | orientation.unavailable << 5 |
         visible << 6 | l.gps << 7 | l.compass << 8 | l.ownship << 9 | inspectFix_ << 10 |
-        l.accuracy << 11 | l.headingLine << 12 | l.predictor << 13 | l.outline << 14 | l.follow << 15;
+        l.accuracy << 11 | l.headingLine << 12 | l.predictor << 13 | l.outline << 14 | l.follow << 15 | l.geoPanel << 16;
     auto layout = std::tuple{size, f.view, f.palette, vessel.generation, flags};
     if (vesselLayout_ == layout) return;
     constexpr auto first = std::numeric_limits<OverlayId>::max() - 6000;
@@ -135,37 +139,21 @@ void ViewerUi::drawVessel(const UiFrame& f) {
             {ink, dark, 1, 13}, {.pickable = false, .zOrder = 92}});
     };
     const auto& s = vessel.state;
-    if (visible && l.compass) {
-        Point c{size.x - 36, 53};
-        path(disc(c, 15), ink, dark);
-        const auto a = f.view.rotation;
-        path({offset(c, a, 13), offset(c, a + 140, 8), offset(c, a - 140, 8)}, ink, color(217, 74, 65));
-        constexpr const char* modes[]{"NU", "CU", "HU", "M"};
-        text({c.x - 20, 76}, std::string(modes[int(orientation.mode)]) +
-            (orientation.unavailable ? "?" : "") + (following() ? " F" : ""), 54);
-    }
-    if (visible && l.gps) {
-        constexpr unsigned colors[]{color(115, 125, 135), color(208, 49, 43), color(225, 154, 39),
-            color(225, 154, 39), color(38, 159, 81), color(31, 127, 233)};
-        constexpr const char* labels[]{"OFF", "LOST", "OLD", "LOW", "FIX", "DGN"};
-        path(disc({size.x - 93, 53}, 12), dark, colors[int(fix)]);
-        text({size.x - 110, 76}, labels[int(fix)], 48);
-        if (inspectFix_) {
-            double y = 120;
-            auto line = [&](std::string value) {
-                if (y < size.y - statusHeight() - piano_.height() - 16) text({size.x - 228, y}, value, 220);
-                y += 19;
-            };
-            if (auto p = s.position) {
-                line(std::format("{:.5f}, {:.5f}", p->latitude, p->longitude));
-                line(std::format("{} {:.1f} s", ui::tr("Age"), vessel.age(Clock::now())->count()));
-                if (p->utc) line(std::format("{:%F %R} UTC", *p->utc));
-            }
-            if (s.accuracyMetres) line(std::format("{} {:.1f} m", ui::tr("Accuracy"), *s.accuracyMetres));
-            if (s.speedMetresPerSecond) line(std::format("SOG {:.2f} m/s", *s.speedMetresPerSecond));
-            if (s.courseTrue) line(std::format("COG {:.1f} T", *s.courseTrue));
-            if (s.heading()) line(std::format("HDG {:.1f} T", *s.heading()));
+    if (visible && l.gps && inspectFix_ && !(l.geoPanel && size.x < 540)) {
+        double y = NavigationLayout(size.x, l.gps, l.compass).unitsTop() + 50;
+        auto line = [&](std::string value) {
+            if (y < size.y - statusHeight() - piano_.height() - 16) text({size.x - 228, y}, value, 220);
+            y += 19;
+        };
+        if (auto p = s.position) {
+            line(std::format("{:.5f}, {:.5f}", p->latitude, p->longitude));
+            line(std::format("{} {:.1f} s", ui::tr("Age"), vessel.age(Clock::now())->count()));
+            if (p->utc) line(std::format("{:%F %R} UTC", *p->utc));
         }
+        if (s.accuracyMetres) line(std::format("{} {:.1f} m", ui::tr("Accuracy"), *s.accuracyMetres));
+        if (s.speedMetresPerSecond) line(std::format("SOG {:.2f} m/s", *s.speedMetresPerSecond));
+        if (s.courseTrue) line(std::format("COG {:.1f} T", *s.courseTrue));
+        if (s.heading()) line(std::format("HDG {:.1f} T", *s.heading()));
     }
     if (visible && l.ownship && s.position && std::abs(s.position->latitude) <= 85.05112878) {
         const ChartCoordinates camera(f.view, size, size);

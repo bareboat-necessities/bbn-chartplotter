@@ -2,7 +2,7 @@ name: Navigation viewer evidence
 on:
   workflow_dispatch:
   push:
-    branches: [nav/regional, nav/spatial]
+    branches: [nav/regional, nav/spatial, nav/readability]
 permissions:
   contents: read
 jobs:
@@ -40,13 +40,16 @@ jobs:
           chart::navigation::State state{};
           state.position = chart::navigation::Position{40.694,-74.021};
           state.valid = !std::getenv("BBN_LOST");
+          if (std::getenv("BBN_ENHANCED")) state.quality = chart::navigation::Quality::enhanced;
+          if (std::getenv("BBN_WEAK")) state.quality = chart::navigation::Quality::degraded;
+          if (std::getenv("BBN_STALE")) state.position->ageAtReceipt = chart::navigation::Seconds{620};
           state.courseTrue = 35;
           state.headingTrue = 48;
           state.speedMetresPerSecond = 2;
           state.accuracyMetres = 8;
           publisher.setFreshness(chart::navigation::Seconds(600));
           publisher.set(state);
-          show(options, preparation, &publisher);
+          show(options, preparation, std::getenv("BBN_ABSENT") ? nullptr : &publisher);
           """))
           PY
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release

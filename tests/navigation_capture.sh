@@ -14,6 +14,26 @@ run_view() {
         local win
         win=$(xdotool search --onlyvisible --pid "$pid" | head -1)
         xdotool windowmove "$win" 0 0
+        if [ "${GITHUB_REF_NAME:-}" = nav/readability ]; then
+            sleep 2
+            import -window root -crop "$size+0+0" "evidence/$name.png"
+            if [ "$name" = day ]; then
+                xdotool key n space
+                sleep 4
+                import -window root evidence/course.png
+                xdotool mousemove 1218 44 click 1
+                sleep 4
+                xdotool mousemove 1123 44 click 1
+                sleep 2
+                import -window root evidence/heading.png
+                xdotool key ctrl+i ctrl+n ctrl+b ctrl+s
+                sleep 2
+                import -window root evidence/units.png
+            fi
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" || true
+            return
+        fi
         xdotool key ctrl+t ctrl+c
         sleep 4
         import -window root -crop "$size+0+0" "evidence/$name.png"
@@ -37,6 +57,19 @@ run_view() {
     fi
     wait "$pid" || true
 }
+if [ "${GITHUB_REF_NAME:-}" = nav/readability ]; then
+    timeout 180 build/chartplotter --cache-dir cache --chart-provider noaa --area=-74.05,40.64,-73.96,40.76 --prepare-only --no-relief
+    harbor=-74.04,40.66,-73.98,40.74
+    run_view day 1280x800 "$harbor" --chart-provider noaa
+    BBN_LOST=1 run_view lost 800x480 "$harbor" --chart-provider noaa --palette night
+    BBN_STALE=1 run_view stale 1280x800 "$harbor" --chart-provider noaa --palette dusk
+    BBN_ABSENT=1 run_view absent 1280x800 "$harbor" --chart-provider noaa --palette night
+    BBN_ENHANCED=1 run_view zoom 800x480 -74.016,40.698,-74.012,40.702 --chart-provider noaa --rotation 30 --tilt 25
+    BBN_WEAK=1 run_view warning 800x480 -74.015,40.699,-74.013,40.701 --chart-provider noaa
+    run_view extreme 800x480 -74.0144,40.6996,-74.0136,40.7004 --chart-provider noaa
+    for name in day lost stale absent zoom warning extreme course heading units; do test -s "evidence/$name.png"; done
+    exit 0
+fi
 timeout 90 build/chartplotter --cache-dir cache --download-tides --download-currents --hydro-region=-74.04,40.66,-73.98,40.74 || true
 timeout 150 build/chartplotter --cache-dir cache --chart-provider noaa --area=-74.05,40.64,-73.96,40.76 --prepare-only --no-relief || true
 run_view harbor 1280x800 -74.04,40.66,-73.98,40.74 --chart-provider noaa

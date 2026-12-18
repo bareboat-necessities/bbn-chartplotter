@@ -1,3 +1,4 @@
+#include "ui/navigation_layout.hpp"
 #include "navigation/indicators.hpp"
 #include <stdexcept>
 
@@ -12,6 +13,20 @@ int main() {
     check(magnification(10, 1)->level == ZoomLevel::extreme);
     check(magnification(399, 100, ZoomLevel::warning)->level == ZoomLevel::warning);
     check(magnification(380, 100, ZoomLevel::warning)->level == ZoomLevel::enlarged);
+    check(magnification(979, 100, ZoomLevel::extreme)->level == ZoomLevel::extreme);
+    check(magnification(969, 100, ZoomLevel::extreme)->level == ZoomLevel::warning);
+    using Layout = chart::app::NavigationLayout;
+    for (double width : {240., 480., 490., 800., 1280., 2560.}) {
+        for (bool gps : {false,true}) for (bool compass : {false,true}) {
+            Layout b(width,gps,compass);
+            check(b.left >= 280 || b.top > 50);
+            check(b.hit(width-40,b.top+35) == (compass ? Layout::Target::compass :
+                  gps ? Layout::Target::gps : Layout::Target::none));
+            if (gps) check(b.hit(b.divider-1,b.top) == Layout::Target::gps);
+            check(b.hit(b.left-1,b.top) == Layout::Target::none);
+            check(b.hit(b.left,b.unitsTop()) == Layout::Target::none);
+        }
+    }
     Units u;
     check(u.label().empty());
     u.add(printedUnit("METROS"));
