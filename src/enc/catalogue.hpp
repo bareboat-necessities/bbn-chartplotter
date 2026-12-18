@@ -49,7 +49,8 @@ public:
     Chart compileStreamed(const std::filesystem::path& base, const PortrayalSettings& settings,
                           std::stop_token stop, const NativePortrayalOptions& portrayal,
                           const ChartRecordSource& records, const std::filesystem::path& stagingDirectory,
-                          const TileSink& sink, AreaGeometryCache* areaGeometry = nullptr) const;
+                          const TileSink& sink, AreaGeometryCache* areaGeometry = nullptr,
+                          std::size_t scratchBytes = 0) const;
     [[nodiscard]] std::shared_ptr<const SymbolAtlas> atlas() const;
     [[nodiscard]] std::string_view layoutDigest() const;
 

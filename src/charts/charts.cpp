@@ -755,6 +755,7 @@ struct VectorPortrayal {
 
 class ChartCompiler {
     struct VectorResources {
+        bool bulkScratch{};
         fs::path featureDatabase;
 #ifdef BBN_HAS_FEATURE_DATABASE
         std::optional<FeatureStore> featureStore;
@@ -786,6 +787,7 @@ public:
         // The manager charges the entire cache up front. Leave small budgets alone.
         if (parallelIndexReads && purpose == ChartLoader::Purpose::preparation && resources_) {
             const auto budget = resources_->snapshot().budget;
+            vector->bulkScratch = budget.temporaryBytes >= (128ULL << 20);
             if (budget.cpuBytes > budget.temporaryBytes &&
                 budget.cpuBytes - budget.temporaryBytes >= (256ULL << 20)) {
                 writer.pageCacheKiB = 16 * 1024;
@@ -955,8 +957,15 @@ public:
         const auto compile = [&](const fs::path& staging, AreaGeometryCache* geometry) {
             ChartCacheWriter writer(mesh, stop, resources_.get());
             const auto emit = [&](const Tile& tile) { writer.append(tile); };
+            // Optional space for projected primitives and tiled copies. Under pressure
+            // use the normal spill path without waiting for other compilers.
+            std::optional<ResourceReservation> scratch;
+            if (catalogue && vector_->bulkScratch && path.extension() == ".osea") {
+                scratch = resources_->tryReserve(ResourceKind::preparation, 16ULL << 20);
+            }
             auto result = catalogue
-                ? catalogue->compileStreamed(path, settings, stop, portrayal_, dataset, staging, emit, geometry)
+                ? catalogue->compileStreamed(path, settings, stop, portrayal_, dataset, staging, emit, geometry,
+                                             scratch ? scratch->bytes() : 0)
                 : compileEnc(path, dataset, emit, staging, stop, settings);
             if (geometry) geometry->commit();
             writer.finish(result);

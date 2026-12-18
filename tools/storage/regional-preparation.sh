@@ -3,6 +3,11 @@
 set -euo pipefail
 plotter=$1
 region=$2
+storage=${3:-}
+if [[ -n $storage && ( $region != osea-europe || ( $storage != nvme && $storage != microsd ) ) ]]; then
+    echo 'Optional storage target requires osea-europe and either nvme or microsd' >&2
+    exit 2
+fi
 providers=()
 radius=
 case "$region" in
@@ -22,10 +27,15 @@ if [[ -n $radius ]]; then
 fi
 cache=$(mktemp -d "$PWD/region.XXXXXXXX")
 trap 'rm -rf -- "$cache"' EXIT
-report=preparation-report/$region
+report=preparation-report/$region${storage:+-$storage}
 mkdir -p "$report"
 exec > >(tee "$report/summary.txt") 2>&1
 echo "$region $(date -u) $(uname -m) $(nproc) CPUs"
+if [[ -n $storage ]]; then
+    echo "Requested storage target: $storage"
+    if [[ -r /proc/device-tree/model ]]; then tr -d '\0' </proc/device-tree/model; echo; fi
+    if command -v findmnt >/dev/null; then findmnt -T "$cache" -o SOURCE,TARGET,FSTYPE; fi
+fi
 df -h .
 run() {
     local phase=$1 status=0
@@ -75,7 +85,7 @@ with sqlite3.connect((cache / "chart-inventory.sqlite").as_uri() + "?mode=ro", u
         print(cell)
 PYTHON
 done
-python3 - "$cache" "$report" "$region" "$radius" <<'PYTHON'
+python3 - "$cache" "$report" "$region" "$radius" "$storage" <<'PYTHON'
 import json
 import os
 from pathlib import Path
@@ -120,7 +130,11 @@ limits = {
     "osea-japan": {"cold": 35, "warm": 1},
     "noaa-liberty": {"cold": 50, "warm": 1},
 }.get(region, {})
-summary = [f"### {region} · {len(expected)} cells", "", "| Pass | Wall seconds | Limit |", "|---|---:|---:|"]
+storage = sys.argv[5]
+if storage:
+    limits = {"cold": {"nvme": 600, "microsd": 1500}[storage]}
+title = f"{region} · {storage}" if storage else region
+summary = [f"### {title} · {len(expected)} cells", "", "| Pass | Wall seconds | Limit |", "|---|---:|---:|"]
 failed = False
 for phase in ("cold", "warm"):
     log = (report / f"{phase}.log").read_text(errors="replace")
@@ -133,7 +147,8 @@ for phase in ("cold", "warm"):
         sys.exit("Warm preparation unexpectedly rebuilt meshes")
     seconds = float(re.search(r"wall=([0-9.]+)", (report / f"{phase}.time").read_text())[1])
     summary.append(f"| {phase} | {seconds:.2f} | {limits.get(phase, '—')} |")
-    failed |= phase in limits and seconds > limits[phase]
+    if phase in limits:
+        failed |= seconds >= limits[phase] if storage else seconds > limits[phase]
 print("\n".join(summary))
 if "GITHUB_STEP_SUMMARY" in os.environ:
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:

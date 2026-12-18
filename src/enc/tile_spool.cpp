@@ -111,7 +111,8 @@ void transferPayload(std::span<chart::platform::IoVec> buffers, const Transfer& 
 // in one or the other, so paint-order replay never has to join fragments.
 class TilePayload {
 public:
-    explicit TilePayload(const std::filesystem::path& path) : path_(path) {}
+    TilePayload(const std::filesystem::path& path, std::size_t extraBytes)
+        : capacity(128 * 1024 + extraBytes), path_(path) {}
     ~TilePayload() { if (file_ >= 0) chart::platform::close(file_); }
     TilePayload(const TilePayload&) = delete;
     TilePayload& operator=(const TilePayload&) = delete;
@@ -179,7 +180,7 @@ public:
     }
 
 private:
-    static constexpr std::size_t capacity = 128 * 1024;
+    const std::size_t capacity;
     std::unique_ptr<char[]> prefix_ = std::make_unique_for_overwrite<char[]>(capacity);
     std::size_t used_{};
     std::filesystem::path path_;
@@ -225,8 +226,8 @@ struct TileSpool::Impl {
     static constexpr std::string_view nativeKeys = "paint,cutoff,layer,unit,x,y,sequence";
     static constexpr std::string_view basicKeys = "paint,cutoff,x,y,layer,unit,sequence";
 
-    Impl(const std::filesystem::path& directory, bool basicOrder)
-        : staging(directory / "tiles.sqlite"), database(open(staging.path())), payload(directory / "tile-payload"),
+    Impl(const std::filesystem::path& directory, bool basicOrder, std::size_t extraBytes)
+        : staging(directory / "tiles.sqlite"), database(open(staging.path())), payload(directory / "tile-payload", extraBytes),
           keys(basicOrder ? basicKeys : nativeKeys) {
         // This private scratch store never becomes part of a published generation.
         // A small spillable page cache keeps its RAM use independent of the cell.
@@ -249,8 +250,8 @@ struct TileSpool::Impl {
     std::int64_t sequence{};
 };
 
-TileSpool::TileSpool(const std::filesystem::path& directory, bool basicOrder)
-    : impl_(std::make_unique<Impl>(directory, basicOrder)) {}
+TileSpool::TileSpool(const std::filesystem::path& directory, bool basicOrder, std::size_t extraBytes)
+    : impl_(std::make_unique<Impl>(directory, basicOrder, extraBytes)) {}
 
 TileSpool::~TileSpool() = default;
 

@@ -126,11 +126,11 @@ std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas, bool retai
 class Tiles {
 public:
     Tiles(Chart& chart, EncOrigin origin, std::stop_token stop,
-          const std::filesystem::path& stagingDirectory, const TileSink& sink)
+          const std::filesystem::path& stagingDirectory, const TileSink& sink, std::size_t extraBytes)
         : chart_(chart), origin_(mercator(origin.longitude, origin.latitude)),
           stretch_(1 / std::cos(std::clamp(origin.latitude, -maximumLatitude, maximumLatitude) * radians)),
           size_(std::clamp(512 * metresPerDisplayPixel * stretch_ * chart.compilationScale, 1024., 128000.)),
-          stop_(stop), sink_(sink), spool_(stagingDirectory) {}
+          stop_(stop), sink_(sink), spool_(stagingDirectory, false, extraBytes) {}
 
     [[nodiscard]] Point world(double x, double y) const {
         return {origin_.x + x * stretch_, origin_.y + y * stretch_};
@@ -592,7 +592,8 @@ std::string_view CatalogueCompiler::layoutDigest() const {
 Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, const PortrayalSettings& settings,
                                          std::stop_token stop, const NativePortrayalOptions& portrayal,
                                          const ChartRecordSource& records, const std::filesystem::path& stagingDirectory,
-                                         const TileSink& sink, AreaGeometryCache* areaGeometry) const {
+                                         const TileSink& sink, AreaGeometryCache* areaGeometry,
+                                         std::size_t scratchBytes) const {
     checkStop(stop);
     if (!sink) throw std::invalid_argument("Streamed ENC portrayal requires a tile sink");
     auto patterns = read_chart1_patterns(impl_->engine, settings);
@@ -617,7 +618,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
             compilationScale = static_cast<float>(metresPerMm * 1000);
             result.compilationScale = static_cast<std::uint32_t>(
                 std::clamp(static_cast<double>(compilationScale), 1.0, 1'000'000'000.0));
-            tiles.emplace(result, origin, stop, stagingDirectory, sink);
+            tiles.emplace(result, origin, stop, stagingDirectory, sink, scratchBytes / 2);
         },
         .triangles = [&](auto vertices) { impl_->geometry(*tiles, vertices); },
         .strokes = [&](std::span<const ChartVertex> vertices) {
@@ -705,6 +706,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
         .sounding = [&](Sounding sounding) { marks.append(sounding); },
         .coverage = [&](bool included, auto geometry) { coverage.add(included, geometry); },
         .deferredPoint = [&](EncPoint point) { marks.append(std::move(point), true); },
+        .vertexBufferBytes = scratchBytes / 2,
     };
     const auto scene = read_enc_streamed(base, &layout, &patterns, settings, records, stagingDirectory, consumer, stop, areaGeometry);
     if (!tiles) throw std::runtime_error("The catalogue compiler did not establish an ENC projection");

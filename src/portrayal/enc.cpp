@@ -791,7 +791,10 @@ void checkPortrayalStop(std::stop_token stop) {
 
 class VertexBatch {
 public:
-    void spillTo(std::filesystem::path path) { path_ = std::move(path); }
+    void spillTo(std::filesystem::path path, std::size_t* remaining = nullptr) {
+        path_ = std::move(path);
+        remaining_ = remaining;
+    }
 
     void push_back(ChartVertex vertex) {
         vertices_.push_back(vertex);
@@ -825,6 +828,7 @@ public:
             consume(vertices);
             checkPortrayalStop(stop);
         };
+        for (const auto& batch : prefix_) publish(batch);
         if (!stream_.is_open()) {
             if (!vertices_.empty()) publish(vertices_);
             return;
@@ -832,7 +836,7 @@ public:
         stream_.close();
         std::ifstream input(path_, std::ios::binary);
         input.exceptions(std::ios::badbit | std::ios::failbit);
-        const auto written = size_ - vertices_.size();
+        const auto written = size_ - vertices_.size() - prefix_.size() * batchSize;
         std::vector<ChartVertex> batch(batchSize);
         for (std::size_t offset = 0; offset < written; offset += batchSize) {
             checkPortrayalStop(stop);
@@ -845,6 +849,13 @@ public:
 private:
     void flush() {
         if (!stream_.is_open()) {
+            constexpr auto bytes = batchSize * sizeof(ChartVertex);
+            if (remaining_ && *remaining_ >= bytes) {
+                prefix_.emplace_back(vertices_.begin(), vertices_.end());
+                *remaining_ -= bytes;
+                vertices_.clear();
+                return;
+            }
             stream_.exceptions(std::ios::badbit | std::ios::failbit);
             stream_.open(path_, std::ios::binary | std::ios::trunc);
         }
@@ -854,6 +865,8 @@ private:
 
     // Both triangle and line batches must end at primitive boundaries.
     static constexpr std::size_t batchSize = AreaGeometryCache::chunkVertices;
+    std::size_t* remaining_{};
+    std::vector<std::vector<ChartVertex>> prefix_;
     std::vector<ChartVertex> vertices_;
     std::filesystem::path path_;
     std::ofstream stream_;
@@ -1150,15 +1163,16 @@ public:
           node_qualities_(node_qualities), consumer_(consumer), topology_(topology), stop_(stop),
           areaGeometry_(areaGeometry), origin_(origin) {
         if (consumer_) {
+            remainingBatchBytes_ = consumer_->vertexBufferBytes;
             area_triangle_file_ = workspace / "area-triangles";
             for (std::size_t i = 0; i < triangles_.size(); ++i) {
-                triangles_[i].spillTo(workspace / ("triangle-pass-" + std::to_string(i)));
-                lines_[i].spillTo(workspace / ("line-pass-" + std::to_string(i)));
-                deferredTriangles_[i].spillTo(workspace / ("hazard-triangle-pass-" + std::to_string(i)));
-                deferredLines_[i].spillTo(workspace / ("hazard-line-pass-" + std::to_string(i)));
+                triangles_[i].spillTo(workspace / ("triangle-pass-" + std::to_string(i)), &remainingBatchBytes_);
+                lines_[i].spillTo(workspace / ("line-pass-" + std::to_string(i)), &remainingBatchBytes_);
+                deferredTriangles_[i].spillTo(workspace / ("hazard-triangle-pass-" + std::to_string(i)), &remainingBatchBytes_);
+                deferredLines_[i].spillTo(workspace / ("hazard-line-pass-" + std::to_string(i)), &remainingBatchBytes_);
             }
-            strokes_.spillTo(workspace / "strokes");
-            deferredStrokes_.spillTo(workspace / "hazard-strokes");
+            strokes_.spillTo(workspace / "strokes", &remainingBatchBytes_);
+            deferredStrokes_.spillTo(workspace / "hazard-strokes", &remainingBatchBytes_);
             surrounding_depths_.spillTo(workspace / "depth-areas.sqlite", stop);
         }
     }
@@ -2960,6 +2974,7 @@ private:
     const ApproximateEdges& approximate_edges_;
     const NodeQualities& node_qualities_;
     const EncSceneConsumer* consumer_;
+    std::size_t remainingBatchBytes_{};
     const EncTopology* topology_;
     std::stop_token stop_;
     AreaGeometryCache* areaGeometry_{};
