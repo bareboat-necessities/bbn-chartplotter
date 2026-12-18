@@ -125,6 +125,15 @@ public:
     [[nodiscard]] bool activateGeneration(const InventoryRevision& revision, std::int64_t expectedPublication,
                                           std::stop_token stop = {}, const CoveragePartSource& coverage = {},
                                           std::span<const InventoryObservation> pending = {});
+    // Borrowed inputs for a single atomic publication after the feature
+    // transaction and all generation manifests are durable.
+    struct Activation {
+        const InventoryRevision& revision;
+        std::int64_t expectedPublication;
+        const CoveragePartSource& coverage;
+        std::span<const InventoryObservation> pending;
+    };
+    [[nodiscard]] bool activateGroup(std::span<const Activation> group, std::stop_token stop = {});
     // Called under the source archive lock after a complete import. Leaves
     // all heads untouched if any surviving member lacks its validated generation.
     [[nodiscard]] bool reconcileLocalArchive(const std::filesystem::path& source, std::string_view fingerprint,

@@ -131,13 +131,14 @@ public:
             }
             bytes += buffer.iov_len;
         }
-        // Keep small cells uncompressed. Once the raw prefix fills,
-        // compress large vertex arrays directly, preserving the range buffers.
+        // Keep small cells uncompressed. Once a quarter of a bulk buffer is
+        // used, compress large chunks while they can still fit in memory.
         // A zero stored length denotes an uncompressed chunk.
         largestChunk_ = std::max(largestChunk_, bytes);
         std::size_t stored{};
         auto& vertices = buffers.front();
-        if ((staging_ || bytes > capacity - used_) && vertices.iov_len >= 2048 &&
+        const bool dense = capacity > 128 * 1024 && used_ >= capacity / 4;
+        if ((dense || staging_ || bytes > capacity - used_) && vertices.iov_len >= 2048 &&
             vertices.iov_len <= maxVertexBytes) {
             if (!encoder_) encoder_.reset(ZSTD_createCCtx());
             if (!encoder_) throw std::runtime_error("Cannot allocate tile spool encoder");

@@ -12,6 +12,7 @@
 #include "cache/cache_file.hpp"
 #include "util/gdal_registration.hpp"
 
+#include <zstd.h>
 #include <cpl_conv.h>
 #include <cpl_vsi.h>
 
@@ -568,6 +569,62 @@ class NormalizedSpool {
     struct Lengths {
         std::uint32_t fields, geometry;
     };
+    // Only overflow reaches this stream. Block boundaries are independent
+    // of record boundaries, so one huge polygon still uses bounded scratch.
+    static constexpr std::size_t blockBytes = 64 * 1024;
+    struct SpillWriter {
+        std::ofstream stream;
+        std::array<char, blockBytes> raw, packed;
+        std::size_t used{};
+
+        explicit SpillWriter(const std::filesystem::path& path) {
+            stream.exceptions(std::ios::badbit | std::ios::failbit);
+            stream.open(path, std::ios::binary);
+        }
+        void flush() {
+            if (!used) return;
+            const auto bytes = ZSTD_compress(packed.data(), used, raw.data(), used, -2);
+            const bool compressed = bytes < used;
+            const auto length = static_cast<std::uint32_t>(compressed ? bytes : used);
+            const auto decoded = static_cast<std::uint32_t>(used);
+            stream.write(reinterpret_cast<const char*>(&length), sizeof(length));
+            stream.write(reinterpret_cast<const char*>(&decoded), sizeof(decoded));
+            stream.write(compressed ? packed.data() : raw.data(), length);
+            used = 0;
+        }
+        void append(const char* data, std::size_t bytes) {
+            while (bytes) {
+                const auto count = std::min(bytes, blockBytes - used);
+                std::memcpy(raw.data() + used, data, count);
+                used += count;
+                data += count;
+                bytes -= count;
+                if (used == blockBytes) flush();
+            }
+        }
+    };
+
+    struct SpillReader : std::streambuf {
+        std::ifstream input;
+        std::array<char, blockBytes> raw, packed;
+        explicit SpillReader(const std::filesystem::path& path) : input(path, std::ios::binary) {
+            input.exceptions(std::ios::badbit | std::ios::failbit);
+        }
+        int_type underflow() override {
+            if (input.eof() || input.peek() == traits_type::eof()) return traits_type::eof();
+            std::uint32_t length{}, decoded{};
+            input.read(reinterpret_cast<char*>(&length), sizeof(length));
+            input.read(reinterpret_cast<char*>(&decoded), sizeof(decoded));
+            if (!length || length > decoded || decoded > blockBytes) feature_model_codec::invalidModel();
+            if (length == decoded) input.read(raw.data(), length);
+            else {
+                input.read(packed.data(), length);
+                if (ZSTD_decompress(raw.data(), decoded, packed.data(), length) != decoded) feature_model_codec::invalidModel();
+            }
+            setg(raw.data(), raw.data(), raw.data() + decoded);
+            return traits_type::to_int_type(*gptr());
+        }
+    };
 public:
     explicit NormalizedSpool(const std::filesystem::path& workspace, std::size_t recordBufferBytes = 0)
         : path_(workspace / "records"), capacity_(std::max(bufferSize, recordBufferBytes)) {}
@@ -577,11 +634,10 @@ public:
     DatasetMetadata write(const Read& read) {
         // The reservation lives through both replays. Keep whole records in
         // the prefix so a dense chart only writes its overflow to disk.
-        std::ofstream output;
-        output.exceptions(std::ios::badbit | std::ios::failbit);
+        std::unique_ptr<SpillWriter> output;
         const auto append = [&](const void* bytes, std::size_t size) {
             const auto* data = static_cast<const char*>(bytes);
-            if (file_) output.write(data, size);
+            if (output) output->append(data, size);
             else {
                 std::memcpy(buffer_.get() + used_, data, size);
                 used_ += size;
@@ -612,7 +668,7 @@ public:
             if (!file_ && sizeof(length) + payload.size() + record.geometry.size() > capacity_ - used_) {
                 memoryRecords_ = count_;
                 file_.emplace(path_);
-                output.open(file_->path(), std::ios::binary);
+                output = std::make_unique<SpillWriter>(file_->path());
             }
             append(&length, sizeof(length));
             append(payload.data(), payload.size());
@@ -621,14 +677,16 @@ public:
             largest_.geometry = std::max(largest_.geometry, length.geometry);
             ++count_;
         });
-        if (file_) output.close();
+        if (output) {
+            output->flush();
+            output->stream.close();
+        }
         return metadata;
     }
 
     template<class Consume>
     void read(const Consume& consume, std::stop_token stop, std::optional<RecordKind> selected = {},
               const ChartClassFilter& select = {}, std::stop_token replayStop = {}) const {
-        std::array<char, bufferSize> buffer;
         // Indexing and portrayal can replay concurrently. Only the immutable
         // byte range is shared, each reader has its own cursor.
         struct Cursor : std::streambuf {
@@ -636,14 +694,9 @@ public:
                 if (data) setg(data, data, data + size);
             }
         } cursor(buffer_.get(), used_);
-        std::filebuf disk;
-        if (file_) {
-            disk.pubsetbuf(buffer.data(), buffer.size());
-            if (!disk.open(file_->path(), std::ios::in | std::ios::binary)) {
-                throw std::runtime_error("Cannot open the normalized ENC record file");
-            }
-        }
+        std::unique_ptr<SpillReader> disk;
         std::istream input(&cursor);
+        input.exceptions(std::ios::badbit);
         using namespace feature_model_codec;
         FeatureVocabulary vocabulary;
         Bytes payload;
@@ -659,7 +712,10 @@ public:
         };
         for (std::size_t index = 0; index < count_; ++index) {
             if (stop.stop_requested() || replayStop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
-            if (file_ && index == memoryRecords_) input.rdbuf(&disk);
+            if (file_ && index == memoryRecords_) {
+                disk = std::make_unique<SpillReader>(file_->path());
+                input.rdbuf(disk.get());
+            }
             Lengths length{};
             if (!input.read(reinterpret_cast<char*>(&length), sizeof(length)) || !length.fields ||
                 length.fields > largest_.fields || length.geometry > largest_.geometry) {
