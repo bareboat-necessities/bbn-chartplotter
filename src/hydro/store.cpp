@@ -81,8 +81,9 @@ std::vector<Candidate> candidates(sqlite3* db, const Request& r) {
     const double dy = r.radiusMetres / 110000.;
     const auto lat = std::abs(p.latitude)+dy;
     const double dx = lat >= 89.9 ? 180 : std::min(180.,dy/std::cos(lat*std::numbers::pi/180));
+    // Keep the R-tree outermost. The product index alone scans the whole regional catalog.
     Statement q(db, "SELECT id,external,name,lon,lat,bin,depth,subordinate,reference FROM bounds "
-        "JOIN stations USING(id) WHERE x1>=? AND x0<=? AND y1>=? AND y0<=? AND product=?");
+        "CROSS JOIN stations USING(id) WHERE x1>=? AND x0<=? AND y1>=? AND y0<=? AND product=?");
     for (double x : {p.longitude, p.longitude-360, p.longitude+360}) {
         if (x+dx < -180 || x-dx > 180) continue;
         q.bind(1,(x-dx)*1e7); q.bind(2,(x+dx)*1e7);
