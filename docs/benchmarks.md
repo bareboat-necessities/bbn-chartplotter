@@ -42,6 +42,18 @@ bash tools/storage/regional-preparation.sh build/chartplotter osea-japan
 | Europe OSEA | 19,281 / 19,281 | 31.68 s | 522.69 s | 19.23 s | 27 GiB |
 | NOAA USA ENC | 7,114 / 7,114 | 61.92 s | 497.41 s | 8.06 s | 19 GiB |
 
+## NOAA ENC within 150 NM of the Statue of Liberty
+
+Open [NOAA ENC preparation – Statue of Liberty](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/noaa-liberty.yml) and choose **Run workflow**. This manual job runs independently of Japan. To run it locally, use the same prerequisites as above.
+
+```sh
+bash tools/storage/regional-preparation.sh build/chartplotter noaa-liberty
+```
+
+The job downloads NOAA ENCs within 150 NM of 40.6892° N, 74.0445° W into an empty cache with relief disabled. It checks the radius selection against the downloaded ZIPs and verifies all installed cells and manifests after each offline `--prepare-cached` pass. With four workers, the cold pass must finish within **90 seconds** and the warm pass within **2 seconds**. A warm mesh rebuild also fails the job. Catalogue setup, download and coverage checks are timed separately.
+
+The [calibration run](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50346948791) downloaded 737 cells in 7.81 seconds and prepared all 737 in 47.99 seconds cold and 0.23 seconds warm. The live NOAA selection can change.
+
 ## Dynamic overlays
 
 ```sh

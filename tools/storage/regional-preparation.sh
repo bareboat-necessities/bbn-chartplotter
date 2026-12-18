@@ -98,7 +98,7 @@ if region == "noaa-liberty":
 
 limits = {
     "osea-japan": {"cold": 120, "warm": 5},
-    "noaa-liberty": {"cold": 90, "warm": 5},
+    "noaa-liberty": {"cold": 90, "warm": 2},
 }.get(region, {})
 summary = [f"### {region} · {len(expected)} cells", "", "| Pass | Wall seconds | Limit |", "|---|---:|---:|"]
 failed = False
