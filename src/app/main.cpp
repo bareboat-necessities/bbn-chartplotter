@@ -15,7 +15,6 @@
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
 #include "downloader/osea_catalog.hpp"
-#include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal_dates.hpp"
 #include "raster/brazil_chart_import.hpp"
@@ -170,9 +169,6 @@ Headless chart and cache commands
                                   original and filtered tiles at that scale.
   --prepare-cached                Build or verify cached ENC and basemap meshes.
                                   Use the same portrayal options as the viewer.
-  --prepare-radius LON,LAT,NM     Limit --prepare-cached to catalogued cells within
-                                  0 < NM <= 500. Skips basemaps. Use with
-                                  --chart-provider openseamap or noaa.
   --prepare-catalogue             Compile IHO rules and build palette atlases.
   --prune-cache                   Prune cache data unused across 30 active days.
   --download-brazil-raster-snapshot
@@ -661,9 +657,6 @@ Options parse(int argc, char** argv) {
             options.sources.offline = true;
         } else if (argument == "--prepare-only") {
             options.prepareOnly = true;
-        } else if (argument == "--prepare-radius") {
-            if (options.prepareRadius) throw std::invalid_argument("--prepare-radius takes one location and radius");
-            options.prepareRadius = radiusSelection(next(), argument);
         } else if (argument == "--prepare-cached") {
             options.prepareCached = true;
         } else if (argument == "--install-basemap") {
@@ -893,12 +886,6 @@ Options parse(int argc, char** argv) {
         options.overlayDemo || options.portrayal == Portrayal::noaa || !options.reliefEnabled || options.tilt ||
         options.rotation || options.explicitSize || options.frames || !options.snapshot.empty())) {
         throw std::invalid_argument("--prepare-cached-relief is a headless offline command for cached relief without chart or view selections");
-    }
-    if (options.prepareRadius && (!options.prepareCached || !explicitProviders ||
-        std::ranges::any_of(options.sources.providers, [](auto provider) {
-            return provider != chart::ChartProvider::openseamap;
-        }))) {
-        throw std::invalid_argument("--prepare-radius requires --prepare-cached and --chart-provider openseamap or noaa");
     }
     if (options.prepareCached && (hasSources(options.sources) || options.view || options.prepareOnly ||
         options.portrayal == Portrayal::noaa || options.sources.refresh || options.prepareCatalogue ||
@@ -1371,25 +1358,6 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     for (const auto& error : cached.errors) std::cerr << error << '\n';
 
     std::vector<std::pair<std::string, std::uintmax_t>> archiveSizes;
-    if (options.prepareRadius) {
-        // Downloading one OSEA pack can install hundreds of unrelated slices.
-        // Reuse the spherical download selection before scheduling any work.
-        std::vector<chart::ChartInventoryCell> regional;
-        if (sources.providerCatalogue) {
-            for (const auto& [id, cell] : *sources.providerCatalogue) {
-                if (cell.osea) regional.push_back(cell.inventoryCell(sources.cacheDirectory));
-            }
-        }
-        const auto& area = *options.prepareRadius;
-        auto selected = chart::chartCellsWithinRadius(area.center, area.nauticalMiles, regional,
-            sources.cacheDirectory, sources.enableNoaa, false, true);
-        std::ranges::sort(selected);
-        std::clog << "Filtering " << cached.archives.size() << " cached cells to " << area.nauticalMiles << " NM\n";
-        std::erase_if(cached.archives, [&](const auto& item) {
-            return !std::ranges::binary_search(selected, item.first);
-        });
-        if (cached.archives.empty()) throw std::runtime_error("No cached chart cells within the requested radius");
-    }
     archiveSizes.reserve(cached.archives.size());
     for (const auto& [id, archive] : cached.archives) {
         std::error_code error;
@@ -1684,10 +1652,8 @@ int main(int argc, char** argv) {
         if (options.prepareCached) {
             std::exception_ptr basemapFailure;
             try {
-                if (!options.prepareRadius) {
-                    const auto sources = chart::installedBasemapSources(options.sources.cacheDirectory);
-                    prepareBasemapSources(options, preparation, sources);
-                }
+                const auto sources = chart::installedBasemapSources(options.sources.cacheDirectory);
+                prepareBasemapSources(options, preparation, sources);
             } catch (...) {
                 basemapFailure = std::current_exception();
             }

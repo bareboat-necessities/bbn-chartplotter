@@ -144,12 +144,6 @@ def run_suite(args, work):
     remote = ["--cache-dir", remote_cache, *noaa, *offline]
     cli("cached radius download", *remote, "--download-radius=-71.04,42.35,1",
         "--download-jobs", "2", "--no-relief", expect="Cached sources checked")
-    cli("reject standalone preparation radius", *remote, "--prepare-radius=0,0,1",
-        status=1, expect="requires --prepare-cached")
-    cli("skip distant cached charts", *remote, "--prepare-cached", "--prepare-radius=0,0,1",
-        status=1, expect="No cached chart cells")
-    cli("prepare cached radius", *remote, "--prepare-cached", "--prepare-radius=-71.04,42.35,1",
-        expect="Cached ENC meshes ready: 1/1")
     cli("check the NOAA catalogue", "--cache-dir", remote_cache, *offline, "--download-noaa-usa",
         expect="NOAA USA [1/1] US5TESTA: cached")
     cli("fail on absent European catalogue", *empty, *offline, "--download-osea-europe",

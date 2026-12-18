@@ -5,7 +5,6 @@ plotter=$1
 region=$2
 providers=()
 radius=
-prepare=()
 case "$region" in
     noaa-liberty)
         providers=(--chart-provider noaa --no-relief)
@@ -20,7 +19,6 @@ case "$region" in
 esac
 if [[ -n $radius ]]; then
     download=("--download-radius=$radius" "${providers[@]}")
-    prepare=("--prepare-radius=$radius" "${providers[@]}")
 fi
 cache=$(mktemp -d "$PWD/region.XXXXXXXX")
 trap 'rm -rf -- "$cache"' EXIT
@@ -58,7 +56,7 @@ if [[ -n $radius ]]; then
     run coverage --offline "${download[@]}"
 fi
 for phase in cold warm; do
-    run "$phase" --offline --prepare-cached --prepare-jobs 4 "${prepare[@]}"
+    run "$phase" --offline --prepare-cached --prepare-jobs 4 "${providers[@]}"
     # Worker diagnostics can share a line with a progress message. Use
     # the published inventory for identity checks after each timed run.
     python3 - "$cache" > "$report/$phase.cells" <<'PYTHON'
@@ -79,7 +77,6 @@ PYTHON
 done
 python3 - "$cache" "$report" "$region" "$radius" <<'PYTHON'
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -95,26 +92,17 @@ if radius:
     if not selected or len(selected) != len(set(selected)):
         sys.exit("Missing or duplicate radius coverage")
 
-def intersects(bounds):
-    # Independent check against catalogue rectangles in Japan (no dateline crossing).
-    lon, lat, nm = map(float, radius.split(","))
-    west, south, east, north = bounds
-    gap = math.radians(max(west - lon, lon - east, 0))
-    phi = math.radians(lat)
-    nearest = math.atan2(math.sin(phi), math.cos(phi) * math.cos(gap))
-    theta = min(max(nearest, math.radians(south)), math.radians(north))
-    return (math.sin(phi) * math.sin(theta) + math.cos(phi) * math.cos(theta) * math.cos(gap)
-            >= math.cos(nm * 1852 / 6371008.8))
-
-
 if region.startswith("osea-"):
     name = region.removeprefix("osea-")
     catalog = json.loads((cache / "providers/openseamap" / f"{name}-catalog-v5-shared.json").read_bytes())
     if not catalog.get("progress", {}).get("complete", True):
         sys.exit("Incomplete OSEA release")
+    # A radius selects entire packs. Normal --prepare-cached imports every
+    # active band in each downloaded pack, including neighbouring slices.
+    downloaded = {p.name for p in (cache / "providers/openseamap/packages").glob("*.pack")}
     packs = {}
     for tile in catalog["tiles"]:
-        if radius and not intersects(tile["bounds"]):
+        if radius and tile["pack"] not in downloaded:
             continue
         cell = tile["id"].removesuffix(".osea")
         for offset in range(len(tile["features"])):
@@ -122,8 +110,7 @@ if region.startswith("osea-"):
             expected.add(identity)
             packs[identity] = tile["pack"]
     if radius:
-        downloaded = {p.name for p in (cache / "providers/openseamap/packages").glob("*.pack")}
-        if set(packs.values()) != downloaded or {packs.get(i) for i in selected} != downloaded:
+        if len(selected) != len(downloaded) or {packs.get(i) for i in selected} != downloaded:
             sys.exit("OSEA radius selection and downloaded packs differ")
 else:
     expected = {p.stem for p in (cache / "noaa").glob("*.zip")}

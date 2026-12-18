@@ -36,7 +36,6 @@ struct Options {
     std::optional<chart::NoaaArea> reliefRadiusArea;
     std::vector<std::pair<ChartProvider, OseaRegion>> downloadProviders;
     std::optional<RadiusSelection> downloadRadius;
-    std::optional<RadiusSelection> prepareRadius;
     std::optional<ReliefCommand> reliefCommand;
     std::optional<chart::WorldReliefResolution> worldResolution;
     std::optional<chart::ReliefProvider> reliefProviderInfo;
