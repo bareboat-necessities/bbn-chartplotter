@@ -71,6 +71,9 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
         }
     }
 
+#ifdef BBN_HAS_FEATURE_DATABASE
+    if (!joinMap && geoInput(event, size)) return Action::redraw;
+#endif
     if (!joinMap && vesselInput(event, size)) return Action::redraw;
     // A pinch or drag that started on the map remains a map gesture,
     // even if its next finger lands on a piano key.
@@ -178,6 +181,9 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
                       frame, community);
     indicators(frame, plan);
     drawVessel(frame);
+#ifdef BBN_HAS_FEATURE_DATABASE
+    drawGeography(frame);
+#endif
     crosshair_.draw(renderer_, inspector_);
     layerMenu_.setViewport(frame.logical, statusHeight());
     layerMenu_.draw(renderer_, !frame.batchMode);

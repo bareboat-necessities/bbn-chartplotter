@@ -4,6 +4,9 @@
 
 #pragma once
 
+#ifdef BBN_HAS_FEATURE_DATABASE
+#include "navigation/contexts.hpp"
+#endif
 #include "navigation/orientation.hpp"
 #include "navigation/indicators.hpp"
 #include "ui/chart_piano.hpp"
@@ -47,6 +50,14 @@ public:
         return crosshair_.enabled() ? std::string_view{} : std::string_view{inspector_.label()};
     }
 
+#ifdef BBN_HAS_FEATURE_DATABASE
+    std::unique_ptr<navigation::Contexts> contexts;
+    Uint32 geoEvent{};
+    bool geoPainted{};
+    navigation::Context tab{};
+    void drawGeography(const UiFrame&);
+    bool geoInput(const SDL_Event&, Point);
+#endif
     navigation::Snapshot vessel{};
     navigation::Fix fix{};
     navigation::Orientation orientation{};

@@ -220,7 +220,7 @@ if(TERRAIN_HDF5_FOUND)
 endif()
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
-    add_library(chart-feature-store STATIC src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
+    add_library(chart-feature-store STATIC src/navigation/geography.cpp src/navigation/contexts.cpp src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
     target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads chart-sqlite PkgConfig::CHART_DATA)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
@@ -252,6 +252,7 @@ target_link_libraries(chart-ui PUBLIC chart-renderer)
 if(TARGET chart-feature-store)
     # SelectionInspector's public header depends on the same feature configuration in every consumer.
     target_link_libraries(chart-ui PUBLIC chart-feature-store)
+    target_sources(chart-ui PRIVATE src/ui/geography.cpp)
     target_compile_definitions(chart-ui PUBLIC BBN_HAS_FEATURE_DATABASE)
 endif()
 

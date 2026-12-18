@@ -281,6 +281,16 @@ struct ViewerState {
             dirty = true;
             return;
         }
+#ifdef BBN_HAS_FEATURE_DATABASE
+        if (event.type == SDL_MOUSEMOTION && ui.contexts && !options.touchCrosshair && !event.motion.state) {
+            const auto view = chart::presentationView(interaction.view(), status.layers.display);
+            if (size.x > 0 && size.y > 0) {
+                const auto p = ChartCoordinates(view, size, size).projectedAtScreen({double(event.motion.x), double(event.motion.y)});
+                ui.contexts->submit(navigation::Context::cursor, std::abs(p.y) <= worldWidth / 2 ?
+                    std::optional{toGeographic(p)} : std::nullopt);
+            }
+        }
+#endif
         if (!ui.menuOpen() && handleSafetyInput(event)) return;
         if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) dirty = true;
         const auto input = ui.handle(event, size, interaction);
@@ -1113,6 +1123,18 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     ViewerState state{options, preparation, window, frameCaptureDirectory, startup, interaction, charts,
                       activation, bounds, renderer, basemapEnabled, basemap, ui, status,
                       loader, cacheCoverage, terrain, noaa, feed};
+#ifdef BBN_HAS_FEATURE_DATABASE
+    if (!startup.batchMode) {
+        ui.geoEvent = SDL_RegisterEvents(1);
+        const auto path = options.sources.featureDatabase.empty() ?
+            options.sources.cacheDirectory / "features.sqlite" : options.sources.featureDatabase;
+        if (ui.geoEvent != Uint32(-1)) ui.contexts = std::make_unique<navigation::Contexts>(path, [type = ui.geoEvent] {
+            SDL_Event e{};
+            e.type = type;
+            SDL_PushEvent(&e);
+        });
+    }
+#endif
     if (interaction.view().rotation != 0) ui.orientation.mode = navigation::Mode::manual;
     state.run();
 }
