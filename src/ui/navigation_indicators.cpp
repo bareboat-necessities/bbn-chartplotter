@@ -45,10 +45,12 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
     const bool gps = controls && layers_.gps;
     const unsigned flags = unsigned(fix) | unsigned(orientation.mode) << 3 | orientation.unavailable << 5 |
         gps << 6 | compass << 7 | following() << 8 | unsigned(zoom_) << 9;
-    auto layout = std::tuple{size, frame.palette, ui::tr(units.label()), warning, flags,
+    const NavigationLayout box(size.x, gps, compass);
+    auto layout = std::tuple{size, frame.palette,
+                             box.unitsTop()+32 <= size.y-statusHeight()-piano_.height() ?
+                                 ui::tr(units.label()) : std::string{}, warning, flags,
                              compass ? frame.view.rotation : 0.};
     if (indicators_ == layout) return;
-    const NavigationLayout box(size.x, gps, compass);
     constexpr auto first = std::numeric_limits<OverlayId>::max() - 5000;
     OverlayBatch batch;
     const bool night = frame.palette == ChartPalette::night;
@@ -123,7 +125,7 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
             (orientation.mode == Mode::course ? "NO COURSE" : "NO HEADING") : modes[int(orientation.mode)];
         label({c.x,box.top+55},ui::tr(mode),98,14,orientation.unavailable ? amber : ink);
     }
-    if (units.first && box.unitsTop()+32 <= size.y-statusHeight()-piano_.height()) {
+    if (!std::get<2>(layout).empty()) {
         const auto& text = std::get<2>(layout);
         const double w = std::clamp(46.+11*text.size(),104.,190.);
         const double x = box.right-w+19, y = box.unitsTop()+16;
@@ -141,18 +143,19 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
         const auto title = ui::tr(extreme ? "EXTREME OVERZOOM" : alert ?
             (ui::language()=="en" ? "OVERZOOM" : "Overzoom") : (ui::language()=="en" ? "SCALE" : "Scale"));
         const double w = std::min({size.x-20,270.,116.+9*title.size()});
-        panel(10,10,w,40,tint);
+        // The geographic tabs start at y=40, even when both overlays are open.
+        panel(10,6,w,30,tint);
         if (alert) {
-            path({{31,18},{43,40},{19,40}},tint,tint,1);
-            path({{31,25},{31,33}},base,0,3,95);
-            path({{31,35},{31,38}},base,0,3,95);
+            path({{31,10},{42,30},{20,30}},tint,tint,1);
+            path({{31,16},{31,23}},base,0,3,95);
+            path({{31,25},{31,28}},base,0,3,95);
         } else {
-            disc({28,27},7,tint,base,93);
-            path({{33,32},{40,39}},tint,0,3);
+            disc({28,18},7,tint,base,93);
+            path({{33,23},{40,30}},tint,0,3);
         }
-        label({46+(w-112)/2,30},title,w-112,14,ink);
-        path({{w-62,18},{w-62,42}},rim,0,1);
-        label({w-26,30},warning,64,17,tint);
+        label({46+(w-112)/2,21},title,w-112,14,ink);
+        path({{w-62,11},{w-62,31}},rim,0,1);
+        label({w-26,21},warning,64,17,tint);
     }
     for (auto i=batch.upsert.size(); i<40; ++i) batch.remove.push_back(first+i);
     if (renderer_.applyUiBatch(std::move(batch)).rejected.empty()) indicators_ = std::move(layout);

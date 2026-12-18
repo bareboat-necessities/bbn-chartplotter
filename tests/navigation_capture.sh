@@ -17,6 +17,14 @@ run_view() {
         if [ "${GITHUB_REF_NAME:-}" = nav/readability ]; then
             sleep 2
             import -window root -crop "$size+0+0" "evidence/$name.png"
+            if [ "$name" = extreme ]; then
+                xdotool key ctrl+t
+                sleep 2
+                import -window root -crop "$size+0+0" evidence/notice.png
+                xdotool key ctrl+g
+                sleep 2
+                import -window root -crop "$size+0+0" evidence/panel.png
+            fi
             if [ "$name" = day ]; then
                 xdotool key n space
                 sleep 4
@@ -67,7 +75,7 @@ if [ "${GITHUB_REF_NAME:-}" = nav/readability ]; then
     BBN_ENHANCED=1 run_view zoom 800x480 -74.016,40.698,-74.012,40.702 --chart-provider noaa --rotation 30 --tilt 25
     BBN_WEAK=1 run_view warning 800x480 -74.015,40.699,-74.013,40.701 --chart-provider noaa
     run_view extreme 800x480 -74.0144,40.6996,-74.0136,40.7004 --chart-provider noaa
-    for name in day lost stale absent zoom warning extreme course heading units; do test -s "evidence/$name.png"; done
+    for name in day lost stale absent zoom warning extreme course heading units notice panel; do test -s "evidence/$name.png"; done
     exit 0
 fi
 timeout 90 build/chartplotter --cache-dir cache --download-tides --download-currents --hydro-region=-74.04,40.66,-73.98,40.74 || true
