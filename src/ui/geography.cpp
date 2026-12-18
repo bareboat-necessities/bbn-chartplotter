@@ -39,6 +39,7 @@ void ViewerUi::drawGeography(const UiFrame& f) {
     const auto size = f.logical;
     const ChartCoordinates camera(f.view, size, size);
     const auto center = toGeographic(f.view.center);
+    if (water) contexts->stations(water->read());
     contexts->submit(Context::center, center);
     int x{}, y{};
     SDL_GetMouseState(&x, &y);
@@ -71,7 +72,7 @@ void ViewerUi::drawGeography(const UiFrame& f) {
         add(OverlayScreenPath{{camera.screenAtGeo(shore->origin), camera.screenAtGeo(shore->land->point)}, false},
             {color(238, 130, 43), 0, 2});
     if (allow && layers_.geoPanel && size.x >= 360 && size.y >= 240) {
-        const double bottom = std::min(408., size.y - statusHeight() - piano_.height() - 8);
+        const double bottom = std::min(500., size.y - statusHeight() - piano_.height() - 8);
         add(OverlayScreenPath{{{8,40}, {290,40}, {290,bottom}, {8,bottom}}, true}, {ink,dark,1});
         constexpr const char* names[]{"CENTER", "CURSOR", "BOAT"};
         for (int i = 0; i < 3; ++i)
@@ -90,19 +91,23 @@ void ViewerUi::drawGeography(const UiFrame& f) {
                 auto bearing = geodesicInverse(*boat, p);
                 if (bearing.distanceMetres >= 1) line(std::format("From boat {:.2f} NM {:.0f} T", bearing.distanceMetres/1852, bearing.initialBearingDegrees));
             }
-            if (auto scene = water ? water->read() : nullptr) {
-                const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
-                const hydro::Series* best{};
-                double nearest = 50000;
-                for (const auto& s : scene->tides.stations) {
-                    const auto d = geodesicInverse(p,s.station.position).distanceMetres;
-                    if (d < nearest && s.at(now)) { nearest = d; best = &s; }
+            if (const auto& w = result.water) {
+                if (w->prediction && w->applicable) {
+                    const auto& ref = *w->applicable;
+                    line(std::format("{} {:.2f} NM",ref.series->station.name,ref.fromQuery.distanceMetres/1852));
+                    const auto& t = *w->prediction;
+                    line(std::format("Station {:.2f} m {}{}",t.now.value,t.rising ? "rising" : "falling",
+                        ref.connection==Connection::unknown ? " (?)" : ""));
+                    if (t.nextHigh && t.nextLow)
+                        line(std::format("H {:%H:%M}   L {:%H:%M} UTC",t.nextHigh->utc,t.nextLow->utc));
                 }
-                if (best) {
-                    line(std::format("{} {:.2f} NM",best->station.name,nearest/1852));
-                    if (auto t = hydro::tide(*best,now))
-                        line(std::format("Station prediction {:.2f} m {}",t->now.value,t->rising ? "rising" : "falling"));
-                }
+                const auto& v = w->current;
+                if (v.speed) {
+                    const auto label = v.quality==hydro::Quality::direct ? "Station" :
+                        v.quality==hydro::Quality::reference ? "Nearby" : "Estimate";
+                    line(std::format("{} {:.2f} kn {}",label,*v.speed*3600/1852,
+                        v.towardsTrue ? std::format("{:.0f} T",*v.towardsTrue) : "slack"));
+                } else if (v.quality==hydro::Quality::conflicting) line("Currents disagree");
             }
             if (!result.details) line(result.unavailable ? "No chart index" : "Chart lookup pending");
             else if (result.details->incomplete) line("Partial or uncertain coverage");

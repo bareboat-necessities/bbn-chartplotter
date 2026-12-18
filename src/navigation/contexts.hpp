@@ -1,5 +1,5 @@
 #pragma once
-#include "navigation/geography.hpp"
+#include "navigation/water.hpp"
 #include "navigation/state.hpp"
 #include <array>
 #include <condition_variable>
@@ -15,6 +15,7 @@ struct ContextResult {
     std::shared_ptr<const Geography> details;
     std::shared_ptr<const ShoreResult> shore;
     bool unavailable{};
+    std::shared_ptr<const Water> water;
 };
 
 // One pending position per context. The shoreline clock belongs to the
@@ -24,6 +25,7 @@ public:
     Contexts(std::filesystem::path database, std::function<void()> wake);
     ~Contexts();
     void submit(Context, std::optional<GeoPoint>);
+    void stations(std::shared_ptr<const hydro::Scene> scene);
     ContextResult read(Context) const;
 
 private:
@@ -38,6 +40,8 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable_any ready_;
     std::array<Slot, 3> slots_{};
+    std::shared_ptr<const hydro::Scene> stations_;
+    Clock::time_point refresh_{};
     std::jthread worker_;
 };
 }
