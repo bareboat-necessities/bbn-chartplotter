@@ -44,6 +44,7 @@ void Contexts::submit(Context context, std::optional<GeoPoint> p) {
 
 void Contexts::run(std::stop_token stop) {
     std::unique_ptr<FeatureStore> store;
+    std::optional<GeographicCache> cache;
     std::unique_lock lock(mutex_);
     while (!stop.stop_requested()) {
         auto deadline = Clock::time_point::max();
@@ -79,11 +80,15 @@ void Contexts::run(std::stop_token stop) {
         }
         lock.unlock();
         try {
-            if (!store) store = std::make_unique<FeatureStore>(database_, FeatureStore::Mode::readOnly);
-            if (!details) details = std::make_shared<Geography>(geography(*store, p, 250, stop));
+            if (!store) {
+                store = std::make_unique<FeatureStore>(database_, FeatureStore::Mode::readOnly);
+                cache.emplace(*store);
+            }
+            if (!details) details = cache->depth(p,stop);
             if (landDue && !shore && !stop.stop_requested())
-                shore = std::make_shared<ShoreResult>(nearestLand(*store, p, stop));
+                shore = cache->shore(p,stop);
         } catch (const std::exception&) {
+            cache.reset();
             store.reset();
         }
         try {

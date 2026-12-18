@@ -1160,6 +1160,13 @@ struct FeatureStore::Impl {
         attached = true;
     }
 
+    FeatureStore::Revision revision() const {
+        auto* db = database.get();
+        return {scalar(db, "PRAGMA main.data_version"),
+            attached ? scalar(db, "PRAGMA generation_inventory.data_version") : -1,
+            sqlite3_total_changes64(db)};
+    }
+
     // Keep the feature snapshot that established that there was no binding.
     // Otherwise a writer could bind and stage rows between this check and
     // the lookup through the standalone view.
@@ -2012,6 +2019,11 @@ std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double r
     return nearby;
 }
 
+FeatureStore::Revision FeatureStore::revision() const {
+    const std::lock_guard lock(impl_->mutex);
+    return impl_->revision();
+}
+
 SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent extent, std::string_view type,
     const std::optional<SpatialQueryCursor>& cursor, std::size_t candidateLimit,
     const std::function<void(const IndexedFeature&)>& coverageVisitor,
@@ -2037,9 +2049,8 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
     SpatialCandidateScan result;
     try {
         const auto version = [&] {
-            return SpatialQueryCursor{impl_->connectionId, scalar(db, "PRAGMA main.data_version"),
-                impl_->attached ? scalar(db, "PRAGMA generation_inventory.data_version") : 0,
-                sqlite3_total_changes64(db), 0, scope};
+            const auto rev = impl_->revision();
+            return SpatialQueryCursor{impl_->connectionId, rev.data, rev.inventory, rev.writes, 0, scope};
         };
         const auto sameCatalogue = [](const SpatialQueryCursor& a, const SpatialQueryCursor& b) {
             return a.connection == b.connection && a.databaseRevision == b.databaseRevision &&

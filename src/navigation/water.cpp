@@ -6,17 +6,12 @@ Connection connection(const FeatureStore* store, GeoPoint from, GeoPoint to, std
     if (!store) return Connection::unknown;
     NavigationQuery q;
     q.kind = NavigationQueryKind::polyline;
+    q.subset = NavigationSubset::waterPath;
     q.points = {from,to};
     q.candidateLimit = 1024;
     q.limit = 64;
     const auto path = queryNavigation(*store,q,stop);
-    for (const auto& m : path.matches) {
-        const auto& type = m.feature.sourceType;
-        if (type=="COALNE" || type=="LNDARE" || type=="LOKBSN" || type=="DAMCON" ||
-            type=="GATCON" || type=="SLCONS" || m.feature.type=="Coastline" ||
-            m.feature.type=="LandArea" || m.feature.type=="LockBasin" ||
-            std::ranges::find(m.roles,NavigationFeatureRole::land)!=m.roles.end()) return Connection::blocked;
-    }
+    if (!path.matches.empty()) return Connection::blocked;
     if (path.coverage!=NavigationCoverageStatus::covered || !path.complete()) return Connection::unknown;
     return Connection::clear;
 }
