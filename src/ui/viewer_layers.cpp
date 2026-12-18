@@ -22,7 +22,7 @@ constexpr Switch switches[]{
     {"Own vessel", &ViewerLayers::ownship}, {"Follow vessel", &ViewerLayers::follow},
     {"6 minute course", &ViewerLayers::predictor}, {"Heading line", &ViewerLayers::headingLine},
     {"Accuracy circle", &ViewerLayers::accuracy}, {"Vessel outline", &ViewerLayers::outline},
-    {"Look ahead 30 s", &ViewerLayers::lookAhead}};
+    {"Look ahead", &ViewerLayers::lookAhead}};
 constexpr auto unitsId = nauticalLayerId - 1;
 constexpr auto zoomId = nauticalLayerId - 2;
 

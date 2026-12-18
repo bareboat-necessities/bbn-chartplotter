@@ -3,7 +3,6 @@
 #include <algorithm>
 
 namespace chart::navigation {
-enum class Mode { north, course, heading, manual };
 
 struct Orientation {
     Mode mode{};

@@ -91,6 +91,8 @@ private:
     void drawVessel(const UiFrame&);
     bool inspectFix_{};
     bool consumedTap_{};
+    navigation::DisplayRequests applied_{};
+    double lookAheadSeconds_{30};
     navigation::Clock::time_point lastTick_{};
     navigation::Clock::time_point lastInfo_{};
     std::optional<std::tuple<Point, View, ChartPalette, std::uint64_t, unsigned>> vesselLayout_;

@@ -115,8 +115,8 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         if (layers_.currents) for (const auto& s : scene->currents.stations) draw(s);
         if (layers_.tides) for (const auto& s : scene->tides.stations) draw(s);
     }
-    if (allowed && hydroPainted && markers.empty())
-        label({10,36},!scene ? "Stations pending" : "No prepared stations in view",240);
+    if (allowed && hydroPainted && markers.empty() && !layers_.geoPanel)
+        label({10,49},!scene ? "Stations pending" : "No prepared stations in view",240);
     if (allowed && !selected) { selectedStation.reset(); timeMinutes = 0; }
     if (selected && !layers_.geoPanel && size.y-statusHeight()-piano_.height()>330) {
         const double width = std::min(460.,size.x-24);
