@@ -80,6 +80,9 @@ struct Options {
     bool overlayDemo{};
     bool overlayBenchmark{};
     bool help{};
+    bool hydroTides{}, hydroCurrents{}, noTides{}, noCurrents{};
+    unsigned hydroDays{3};
+    std::optional<chart::NoaaArea> hydroRegion{};
     bool explicitSize{};
     bool showSoundings{true};
 

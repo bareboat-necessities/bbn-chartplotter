@@ -138,6 +138,12 @@ def run_suite(args, work):
     noaa_cache = remote_cache / "noaa"
     noaa_cache.mkdir(parents=True)
     (noaa_cache / "US5TESTA.zip").write_bytes(archive.read_bytes())
+    cli("offline hydrographic cache", *empty, *offline, "--prepare-tides", "--prepare-currents",
+        "--hydro-region=-74.1,40.5,-73.9,40.8", "--hydro-days", "3", "--hydro-provider", "noaa",
+        status=1, expect="Tides catalogue 0")
+    cli("reject contradictory hydrographic flags", *empty, *offline, "--download-tides", "--download-currents",
+        "--no-tides", "--no-currents", "--hydro-region=-74.1,40.5,-73.9,40.8",
+        status=1, expect="Conflicting hydrographic options")
     coverage = "NOAA-ENC-COVERAGE-1 1\nUS5TESTA -71.10 42.30 -70.90 42.45\n"
     (noaa_cache / "catalog-v1.txt").write_text(coverage)
     remote = ["--cache-dir", remote_cache, *noaa, *offline]
