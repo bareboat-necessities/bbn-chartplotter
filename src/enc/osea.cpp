@@ -181,7 +181,7 @@ void emitFeature(osea::Feature& f, Classes& classes, const osea::Bounds& bounds,
     }
     record.sourceId = std::move(f.id);
     record.attributes.reserve(f.attributes.size() + f.ownsSymbol);
-    record.sourceAttributes.reserve(f.source.size() + !f.provenance.empty() +
+    record.sourceAttributes.reserve(f.source.size() + f.provenance.is_number_unsigned() +
                                     f.anchor.has_value());
     record.links.reserve(f.associations.size());
     record.scaleMinimum = f.attributes.value(spelling(Attribute::KScaleMinimum), 0u);
@@ -189,7 +189,7 @@ void emitFeature(osea::Feature& f, Classes& classes, const osea::Bounds& bounds,
     for (const auto& [key, value] : f.source.items()) {
         record.sourceAttributes.emplace_back(key, value.get<std::string>());
     }
-    if (!f.provenance.empty()) record.sourceAttributes.emplace_back("osea:provenance", f.provenance.dump());
+    if (f.provenance.is_number_unsigned()) record.sourceAttributes.emplace_back("osea:timestamp", f.provenance.get<std::int64_t>());
     for (const auto& link : f.associations) {
         const bool info = link.code == Association::KAdditionalInformation;
         const bool structure = link.code == Association::KStructureEquipment && f.type.starts_with("Light");

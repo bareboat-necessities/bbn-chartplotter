@@ -634,7 +634,7 @@ void testCachedEncDiscovery(const fs::path& cache) {
     constexpr std::array inland{ChartProvider::usace};
     expect(discoverCachedEncSources(cache, true, inland, {}, {}).errors.empty(),
            "A disabled community provider must not fail preparation");
-    install(community.front(), "openseamap:b5_2500000_0", "current-osea", "osea-v5-harbor");
+    install(community.front(), "openseamap:b5_2500000_0", "current-osea", "osea-v5-shared");
     const auto current = discoverCommunity();
     expect(current.errors.empty() && current.archives.size() == 1 &&
            current.archives.contains("openseamap:b5_2500000_0"),

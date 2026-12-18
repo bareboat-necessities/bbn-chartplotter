@@ -29,6 +29,8 @@ struct Association {
 };
 struct Feature {
   std::string id, type;
+  // Public provenance is UTC Unix seconds or null. Private working rows retain
+  // input metadata.
   Json attributes, source, provenance;
   std::vector<Association> associations;
   std::vector<Path> geometry, realEdges;

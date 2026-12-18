@@ -509,7 +509,7 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
     parent.sourceType = "osea:LandArea";
     parent.type = "LandArea";
     parent.sourceAttributes.emplace_back("national:Ω", std::string("quartzite"));
-    parent.sourceAttributes.emplace_back("osea:provenance", std::string("[3,0,1704067200,[]]"));
+    parent.sourceAttributes.emplace_back("osea:timestamp", std::int64_t{1704067200});
     parent.scaleMaximum = -0.0;
     parent.bounds->minX = -0.0;
     auto coast = parent;
@@ -1009,7 +1009,7 @@ void testManagedPublication(const std::filesystem::path& root) {
             reader.search({}).front().datasetVersion() == third &&
             !reader.metadata(tile.source, tile.member), "obsolete OSEA entered search or offline selection");
     tile.fingerprint.assign(64, 'e');
-    revision.standard = "osea-v5-harbor";
+    revision.standard = "osea-v5-shared";
     revision.generationManifest = "dataset-generations/current.manifest";
     stage(tile);
     require(inventory.activateGeneration(revision, 0) && community().size() == 1 &&

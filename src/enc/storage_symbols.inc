@@ -57,7 +57,7 @@
     {56, "featureName.language"},
     {57, "featureName/name"},
     {58, "name"},
-    {59, "osea:provenance"},
+    {59, "osea:timestamp"},
     {61, "osea:anchor"},
     {62, "building"},
     {63, "highway"},

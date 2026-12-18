@@ -53,7 +53,7 @@ inline constexpr auto spellings(osea::Producer) {
 }
 // The five-band catalog reuses Harbor IDs with different content. Bind
 // installed revisions to this layout as well as the public OSEA version.
-inline constexpr std::string_view oseaProduct = "osea-v5-harbor";
+inline constexpr std::string_view oseaProduct = "osea-v5-shared";
 inline constexpr auto spellings(osea::Product) {
     return std::array<std::string_view, 2>{"", oseaProduct};
 }
