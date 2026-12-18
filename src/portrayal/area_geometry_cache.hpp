@@ -53,6 +53,10 @@ public:
 
 private:
     struct State;
+    void openIfNeeded();
+    std::filesystem::path file_;
+    std::stop_token stop_;
+    const ResourceManager* resources_;
     std::unique_ptr<State> state_;
 };
 

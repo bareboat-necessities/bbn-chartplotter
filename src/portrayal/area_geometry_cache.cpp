@@ -146,7 +146,15 @@ struct AreaGeometryCache::State {
 
 AreaGeometryCache::AreaGeometryCache(const std::filesystem::path& file, std::stop_token stop,
                                      const ResourceManager* resources)
-    : state_(std::make_unique<State>(file, stop, resources)) {}
+    : file_(file), stop_(stop), resources_(resources) {
+    // Validate existing caches immediately. For a new cell, create a database
+    // only when the first reusable triangle actually arrives.
+    if (std::filesystem::exists(file_)) openIfNeeded();
+}
+
+void AreaGeometryCache::openIfNeeded() {
+    if (!state_) state_ = std::make_unique<State>(file_, stop_, resources_);
+}
 
 AreaGeometryCache::~AreaGeometryCache() = default;
 
@@ -161,6 +169,7 @@ AreaGeometryCache::Digest AreaGeometryCache::digest(std::span<const std::uint8_t
 }
 
 bool AreaGeometryCache::replay(const Digest& digest, EncOrigin origin, std::size_t component, const Sink& sink) {
+    if (!state_) return false;
     auto& state = *state_;
     bool present = false;
     sqlite3_int64 expected{};
@@ -212,6 +221,7 @@ void AreaGeometryCache::append(const Digest& digest, EncOrigin origin, std::size
     if (vertices.empty() || vertices.size() > chunkVertices || vertices.size() % 3) {
         throw std::logic_error("Invalid ENC area triangle batch");
     }
+    openIfNeeded();
     auto& positions = state_->positions;
     for (std::size_t i = 0; i < vertices.size(); ++i) positions[i] = {vertices[i].x, vertices[i].y};
     const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(positions.data()),
@@ -237,6 +247,7 @@ void AreaGeometryCache::append(const Digest& digest, EncOrigin origin, std::size
 }
 
 void AreaGeometryCache::complete(const Digest& digest, EncOrigin origin, std::size_t component, std::size_t chunks) {
+    openIfNeeded();
     state_->run([&] {
         state_->insertArea->run(std::span<const std::uint8_t>(digest), origin.longitude, origin.latitude, component, chunks);
     });
@@ -244,10 +255,10 @@ void AreaGeometryCache::complete(const Digest& digest, EncOrigin origin, std::si
 }
 
 void AreaGeometryCache::commit() {
-    state_->run([&] { execute(state_->db.get(), "COMMIT;"); });
+    if (state_) state_->run([&] { execute(state_->db.get(), "COMMIT;"); });
 }
 
-std::size_t AreaGeometryCache::hits() const { return state_->hits; }
-std::size_t AreaGeometryCache::writes() const { return state_->writes; }
+std::size_t AreaGeometryCache::hits() const { return state_ ? state_->hits : 0; }
+std::size_t AreaGeometryCache::writes() const { return state_ ? state_->writes : 0; }
 
 } // namespace chart

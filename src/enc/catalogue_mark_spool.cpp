@@ -146,7 +146,9 @@ EncPoint decode(std::span<const std::uint8_t> input) {
 struct CatalogueMarkSpool::Impl {
     Impl(const std::filesystem::path& directory, std::stop_token stop)
         : database(directory / "marks.sqlite", stop,
-                  "CREATE TABLE points (ordinal INTEGER PRIMARY KEY, x INTEGER, y INTEGER,"
+                  // All passes share this disposable database. Keep the schema
+                  // and data together until close, including label placement.
+                  "BEGIN;CREATE TABLE points (ordinal INTEGER PRIMARY KEY, x INTEGER, y INTEGER,"
                                 " topmark INTEGER, support INTEGER, shape INTEGER, sector TEXT, scamin TEXT,"
                                 " source_record INTEGER, payload BLOB, motif INTEGER);"
                                 "CREATE INDEX anchors ON points(motif,x,y,ordinal);"
@@ -167,8 +169,7 @@ struct CatalogueMarkSpool::Impl {
                                 "CREATE INDEX chart1LayoutOrder ON chart1Labels(movable,kind,rank,paper,source,id);"
                                 "CREATE TABLE exactLabelBounds (id INTEGER PRIMARY KEY, w REAL, e REAL, s REAL, n REAL,"
                                 " offsetY REAL);"
-                                "CREATE VIRTUAL TABLE placedLabels USING rtree(id,w,e,s,n);"
-                  "BEGIN;"),
+                                "CREATE VIRTUAL TABLE placedLabels USING rtree(id,w,e,s,n);"),
           points(database.get(), "INSERT INTO points VALUES(?,?,?,?,?,?,?,?,?,?,?)"),
           ids(database.get(), "INSERT OR IGNORE INTO ids VALUES(?,?)"),
           refs(database.get(), "INSERT INTO refs VALUES(?,?,?)"),
@@ -347,7 +348,6 @@ void CatalogueMarkSpool::forEachBatch(float scale, const std::function<void(EncS
     }
     finishAnchor();
     if (!batch.points.empty() || !batch.soundings.empty()) portray(batch);
-    execute(database, "COMMIT");
 }
 
 std::int64_t CatalogueMarkSpool::appendChartOneLabel(const ChartOneLabel& label) {
@@ -361,7 +361,6 @@ std::int64_t CatalogueMarkSpool::appendChartOneLabel(const ChartOneLabel& label)
 void CatalogueMarkSpool::placeChartOneLabels(float scale, std::stop_token stop) {
     if (!impl_->hasChartOneLabels) return;
     auto* database = impl_->database.get();
-    execute(database, "BEGIN");
     Statement labels(database, "SELECT id,payload FROM chart1Labels ORDER BY movable,kind,rank,paper,source,id");
     Statement overlaps(database, R"sql(
         SELECT 1 FROM placedLabels r JOIN exactLabelBounds p ON p.id=r.id
@@ -386,7 +385,6 @@ void CatalogueMarkSpool::placeChartOneLabels(float scale, std::stop_token stop) 
         exact.run(id, w, e, s, n, placed.offsetY);
         index.run(id, w, e, s, n);
     }
-    execute(database, "COMMIT");
 }
 
 void CatalogueMarkSpool::appendLightQuads(std::uint64_t source, std::span<const ChartVertex> vertices,

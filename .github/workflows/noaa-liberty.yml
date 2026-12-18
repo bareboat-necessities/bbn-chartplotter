@@ -15,3 +15,9 @@ jobs:
     uses: ./.github/workflows/vector-preparation.yml
     with:
       region: ${{ matrix.region }}
+  arm:
+    if: github.event_name == 'pull_request' && github.head_ref == 'perf/radius80' && github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/vector-preparation.yml
+    with:
+      region: osea-japan
+      arm: true
