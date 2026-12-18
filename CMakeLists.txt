@@ -70,6 +70,7 @@ if(NOT WIN32)
     pkg_check_modules(TERRAIN_HDF5 QUIET IMPORTED_TARGET hdf5-serial)
 endif()
 
+option(BBN_TCD "Enable local XTide reference tide calculations with libtcd" OFF)
 option(BBN_FEATURE_DATABASE "Build the SQLite chart feature database when SQLite3 is available" ON)
 option(BBN_CLI_SMOKE_TESTS "Enable the chartplotter CLI smoke test with Python and Xvfb" OFF)
 
@@ -179,6 +180,7 @@ target_include_directories(chart-cache INTERFACE src)
 target_link_libraries(chart-cache PRIVATE OpenSSL::Crypto Threads::Threads)
 
 add_library(chart-data STATIC
+    src/hydro/canada.cpp src/hydro/harmonics.cpp
     src/hydro/noaa.cpp src/hydro/store.cpp src/hydro/worker.cpp
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
@@ -207,6 +209,13 @@ add_library(chart-data STATIC
     src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
     src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp src/relief/ibcao_relief.cpp
     src/relief/relief_cache.cpp)
+if(BBN_TCD)
+    find_path(TCD_INCLUDE_DIR tcd.h REQUIRED)
+    find_library(TCD_LIBRARY tcd REQUIRED)
+    target_include_directories(chart-data PRIVATE "${TCD_INCLUDE_DIR}")
+    target_compile_definitions(chart-data PRIVATE BBN_TCD)
+    target_link_libraries(chart-data PRIVATE "${TCD_LIBRARY}")
+endif()
 target_include_directories(chart-data PUBLIC src PRIVATE src/third_party "${NLOHMANN_INCLUDE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
 target_compile_definitions(chart-data PRIVATE

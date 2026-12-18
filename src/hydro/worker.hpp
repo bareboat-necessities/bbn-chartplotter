@@ -12,7 +12,7 @@ struct Scene {
 };
 class Worker {
 public:
-    Worker(std::filesystem::path cache, bool offline, unsigned days, std::function<void()> wake);
+    Worker(std::filesystem::path cache, bool offline, unsigned days, Provider provider, std::function<void()> wake);
     ~Worker();
     void request(GeoPoint center, bool tides, bool currents, bool idle);
     std::shared_ptr<const Scene> read() const;
@@ -21,6 +21,7 @@ private:
     std::filesystem::path cache_;
     bool offline_;
     unsigned days_;
+    Provider provider_;
     std::function<void()> wake_;
     mutable std::mutex mutex_;
     std::condition_variable ready_;

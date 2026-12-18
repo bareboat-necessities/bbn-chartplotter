@@ -82,6 +82,8 @@ struct Options {
     bool help{};
     bool hydroTides{}, hydroCurrents{}, noTides{}, noCurrents{};
     unsigned hydroDays{3};
+    std::string hydroProvider{"noaa"};
+    std::filesystem::path harmonicsFile{};
     std::optional<chart::NoaaArea> hydroRegion{};
     bool explicitSize{};
     bool showSoundings{true};

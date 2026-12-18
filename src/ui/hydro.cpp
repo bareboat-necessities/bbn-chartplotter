@@ -114,7 +114,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         const auto& s = *selected;
         const bool tide = s.station.product == hydro::Product::tide;
         add(OverlayScreenPath{{{12,112},{12+width,112},{12+width,320},{12,320}},true},{ink,dark,1},95);
-        label({23,131},"NOAA  " + s.station.name,width-60,96);
+        label({23,131},(s.kind == hydro::Kind::harmonic ? "TCD  " : "NOAA  ") + s.station.name,width-60,96);
         label({width-20,131},"X",24,96);
         auto value = [tide](hydro::Sample v) { return tide ? double(v.value) : std::hypot(double(v.value),double(v.north))*3600/1852; };
         auto v = s.at(when);
