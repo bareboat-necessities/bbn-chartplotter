@@ -1422,8 +1422,15 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     const auto baseName = member.empty() ? input.filename() : fs::path(member).filename();
     const auto configuration = compiler.configurationFor(baseName, stop);
     const auto configName = CHART_CACHE_VERSION "/" + configuration;
-    const auto observe = [&](InventoryObservation state) { observeLifecycle(compiler.inventory(), lifecycle, state); };
     bool publishing = needsPublication && !preserveActive;
+    // During a headless import this worker holds the cell lock through publication.
+    // Commit its lifecycle with the head instead of syncing the WAL at every step.
+    const bool batch = publishing && warmOnly && request.verifyFrames && provider == ChartProvider::openseamap;
+    std::vector<InventoryObservation> pending;
+    const auto observe = [&](InventoryObservation state) {
+        if (batch) pending.push_back(std::move(state));
+        else observeLifecycle(compiler.inventory(), lifecycle, state);
+    };
     bool ingesting = false;
     bool portraying = false;
     try {
@@ -1616,7 +1623,12 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                             : compiler.compileToCache(base, *dataset, workspace->path(), mesh, areaGeometry, indexedRecords, stop);
         }
         if (!cached && !publishing) syncGenerationArtifact(mesh, compiler.cacheDirectory());
-        try {
+        if (batch) {
+            std::error_code error;
+            const auto bytes = fs::file_size(mesh, error);
+            observe({PortrayalState::prepared, configName, {}, mesh.lexically_relative(compiler.cacheDirectory()),
+                     error ? 0 : bytes});
+        } else try {
             compiler.inventory().recordPreparedPortrayal(lifecycle, configName,
                                                           mesh.lexically_relative(compiler.cacheDirectory()));
         } catch (const std::exception& failure) {
@@ -1626,20 +1638,30 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         const auto update = dataset ? updateNumber(dataset->metadata.update) : updateNumber(installed->cell.update);
         std::optional<InventoryRevision> revision;
         std::optional<portrayal_sqlite::Database> coverage;
+        // OSEA generates one small rectangular DataCoverage per cell. Keep it
+        // inline and spill additional or large parts to the bounded spool.
+        std::optional<CoveragePolygon> firstPart;
         if (publishing) {
-            coverage.emplace(workspace->path() / "inventory-coverage", stop,
-                "CREATE TABLE part(west REAL,south REAL,east REAL,north REAL,wkb BLOB,excluded INTEGER); BEGIN;");
-            auto* database = coverage->get();
-            {
-                portrayal_sqlite::Statement part(database, "INSERT INTO part VALUES(?,?,?,?,?,?)");
-                revision.emplace(preparedRevision(provider, identity, input, featureMember, key, *dataset,
-                    result, archiveIndex, [&](Bounds bounds, std::span<const std::uint8_t> wkb, bool exclusion) {
-                        const auto [west, south, east, north] = bounds;
-                        part.run(west, south, east, north, wkb, exclusion);
-                    }));
+            std::optional<portrayal_sqlite::Statement> part;
+            revision.emplace(preparedRevision(provider, identity, input, featureMember, key, *dataset,
+                result, archiveIndex, [&](Bounds bounds, std::span<const std::uint8_t> wkb, bool exclusion) {
+                    if (!firstPart && !coverage && wkb.size() <= 1024) {
+                        firstPart.emplace(CoveragePolygon{bounds, {wkb.begin(), wkb.end()}, exclusion});
+                        return;
+                    }
+                    if (!coverage) {
+                        coverage.emplace(workspace->path() / "inventory-coverage", stop,
+                            "CREATE TABLE part(west REAL,south REAL,east REAL,north REAL,wkb BLOB,excluded INTEGER); BEGIN;");
+                        part.emplace(coverage->get(), "INSERT INTO part VALUES(?,?,?,?,?,?)");
+                    }
+                    const auto [west, south, east, north] = bounds;
+                    part->run(west, south, east, north, wkb, exclusion);
+                }));
+            if (coverage) {
+                part.reset();
+                portrayal_sqlite::execute(coverage->get(), "COMMIT;");
+                sqlite3_db_release_memory(coverage->get());
             }
-            portrayal_sqlite::execute(database, "COMMIT;");
-            sqlite3_db_release_memory(database);
             revision->cell.source = origin;
             if (advertised) {
                 revision->producer = advertised->producer;
@@ -1685,6 +1707,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             revision->generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
             observe({ActivationState::validated, {}, {}, revision->generationManifest});
             const CoveragePartSource replayCoverage = [&](const CoveragePartConsumer& consume) {
+                if (firstPart) consume(firstPart->envelope, firstPart->wkb, firstPart->exclusion);
+                if (!coverage) return;
                 portrayal_sqlite::Statement parts(coverage->get(),
                     "SELECT west,south,east,north,wkb,excluded FROM part ORDER BY rowid");
                 while (parts.next()) {
@@ -1694,7 +1718,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 }
             };
             if (!compiler.inventory().activateGeneration(*revision, installed ? installed->publication : 0, stop,
-                                                         replayCoverage)) {
+                                                         replayCoverage, pending)) {
                 throw std::runtime_error("A newer chart generation superseded " + origin.string());
             }
             publishing = false;
@@ -1707,6 +1731,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (portraying) observe({stop.stop_requested() ? PortrayalState::invalidated : PortrayalState::failed,
                                  configName, failure.what()});
         if (publishing) observe({ActivationState::failed, {}, failure.what()});
+        for (const auto& state : pending) observeLifecycle(compiler.inventory(), lifecycle, state);
         throw;
     }
 }
