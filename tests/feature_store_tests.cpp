@@ -1352,7 +1352,7 @@ void testManagedAdoption(const std::filesystem::path& root) {
             "collection missed the adopted row or deleted an unrelated legacy row");
 }
 
-void writeArchiveCell(const std::filesystem::path& path, double longitude, const char* update = "S57_UPDN=0") {
+void writeArchiveCell(const std::filesystem::path& path, double longitude, const char* update = "S57_UPDN=0", int nodes = 1) {
     auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
     require(driver, "S-57 fixture driver is unavailable");
     const char* const options[]{"S57_CSCL=14000", update, nullptr};
@@ -1378,9 +1378,32 @@ void writeArchiveCell(const std::filesystem::path& path, double longitude, const
         require(layer->CreateFeature(record.get()) == OGRERR_NONE, "could not write archive ENC fixture record");
     };
     const OGRPoint position(longitude, 40.5);
-    write("IsolatedNode", {{"RCNM", 110}, {"RCID", 1}, {"RVER", 1}, {"RUIN", 1}}, &position);
+    for (int id = 1; id <= nodes; ++id) {
+        write("IsolatedNode", {{"RCNM", 110}, {"RCID", id}, {"RVER", 1}, {"RUIN", 1}}, &position);
+    }
     write("BOYLAT", {{"RCID", 1}, {"PRIM", 1}, {"GRUP", 2}, {"OBJL", 17}, {"RVER", 1}, {"FIDN", 1},
                      {"FIDS", 1}, {"AGEN", 540}, {"BOYSHP", 1}, {"CATLAM", 1}});
+}
+
+void testRecordOverflow(const std::filesystem::path& root) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    registerGdalDrivers();
+    fs::create_directories(root / "spill");
+    const auto file = root / "US5SPOOL.000";
+    writeArchiveCell(file, -72, "S57_UPDN=0", 2048);
+    const auto expected = readChartDataset(file);
+    const auto records = spoolChartDataset(file, root / "spill");
+    require(!fs::is_empty(root / "spill"), "Fixture did not overflow the record buffer");
+    ChartDataset actual{records.metadata, {}};
+    records.replay([&](const auto& row) { actual.features.push_back(row); });
+    requireSameDataset(expected, actual);
+    std::size_t nodes{};
+    records.replayKind(RecordKind::spatial, [&](const auto& row, std::size_t ordinal) {
+        ++nodes;
+        require(expected.features.at(ordinal - 1).sourceId == row.sourceId, "Record ordinal changed at spill");
+    });
+    require(nodes == 2048, "Filtered spill replay lost S-57 nodes");
 }
 
 void testNoaaInitialImport(const std::filesystem::path& root) {
@@ -1808,6 +1831,7 @@ int main() {
         testManagedPublication(root / "generation-test");
         testInitialImport(root / "initial-import");
         testStreamedGeneration(root / "streamed-generation-test");
+        testRecordOverflow(root / "overflow");
         testNoaaInitialImport(root / "noaa-initial");
         testParallelIndexFailure(root / "parallel-index-failure");
         testReissuedPickReplay(root / "reissued-pick-replay");
