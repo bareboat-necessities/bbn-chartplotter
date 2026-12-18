@@ -82,7 +82,6 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::size_t preparationWorkspaceBytes = 8 * 1024 * 1024;
-constexpr std::size_t wholeCellDecoderOverhead = 4 * 1024 * 1024;
 constexpr std::size_t smallS57DecoderLimit = 64 * 1024 * 1024;
 constexpr std::size_t s57SpoolOverhead = 2 * 1024 * 1024;
 
@@ -755,7 +754,7 @@ struct VectorPortrayal {
 
 class ChartCompiler {
     struct VectorResources {
-        bool bulkScratch{};
+        std::size_t scratchLimit{};
         fs::path featureDatabase;
 #ifdef BBN_HAS_FEATURE_DATABASE
         std::optional<FeatureStore> featureStore;
@@ -785,10 +784,13 @@ public:
         FeatureStore::Options writer{.resources = resources_, .inventory = cacheDirectory_ / "chart-inventory.sqlite"};
         // Keep more R-tree and FTS pages resident while loading a regional collection.
         // The manager charges the entire cache up front. Leave small budgets alone.
-        if (parallelIndexReads && purpose == ChartLoader::Purpose::preparation && resources_) {
+        if (parallelIndexReads && resources_) {
             const auto budget = resources_->snapshot().budget;
-            vector->bulkScratch = budget.temporaryBytes >= (128ULL << 20);
-            if (budget.cpuBytes > budget.temporaryBytes &&
+            const bool bulk = purpose == ChartLoader::Purpose::preparation;
+            // Idle builds use the smaller in-memory portrayal buffer. Their
+            // reservations still compete at optional priority and can spill.
+            if (budget.temporaryBytes >= (128ULL << 20)) vector->scratchLimit = (bulk ? 28ULL : 12ULL) << 20;
+            if (bulk && budget.cpuBytes > budget.temporaryBytes &&
                 budget.cpuBytes - budget.temporaryBytes >= (256ULL << 20)) {
                 writer.pageCacheKiB = 16 * 1024;
             }
@@ -877,7 +879,7 @@ public:
     const ResourceManager* resources() const { return resources_.get(); }
 
     ResourceReservation bulkScratch(std::size_t bytes) const {
-        if (vector_->bulkScratch) {
+        if (bytes <= vector_->scratchLimit) {
             if (auto charge = resources_->tryReserve(ResourceKind::preparation, bytes)) return std::move(*charge);
         }
         return {};
@@ -2806,7 +2808,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
         // Full-cell display (including offline snapshots) spools the same
         // decoder frames as a viewport request and must share its budget.
         if (budget && provider && provider->osea) {
-            bytes = oseaDecoderReservation(wholeCellDecoderOverhead + 6ULL * provider->osea->length);
+            bytes = oseaSliceReservation(provider->osea->length);
             const auto busy = decoding.load();
             if (busy && bytes > budget - std::min(busy, budget)) return false;
         }
@@ -3070,8 +3072,9 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
                              const std::function<void(const std::string&, std::exception_ptr)>& onFinished,
                              std::stop_token stop, Priority priority) {
     if ((local.empty() && remote.empty()) || stop.stop_requested()) return;
-    const bool parallelIndexReads = sources.meshRequest.verifyFrames && priority == Priority::visibleChart &&
-                                    impl_->pool.size() > 1;
+    const bool parallelIndexReads = impl_->pool.size() > 1 &&
+        ((sources.meshRequest.verifyFrames && priority == Priority::visibleChart) ||
+         (priority == Priority::nearbyChart && impl_->purpose == Purpose::display));
 #ifdef BBN_HAS_FEATURE_DATABASE
     const bool initial = parallelIndexReads && impl_->purpose == Purpose::preparation && local.empty() &&
         remote.size() >= 64 && sources.featureDatabase.empty() &&

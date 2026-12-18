@@ -110,6 +110,8 @@ Plan for several gigabytes per collection and additional space for preparation. 
 
 The last command checks both collections against the saved catalogs without network access. A missing or invalid package, or an OSEA release still being published, results in a nonzero exit code. To prepare downloaded charts before leaving the network, run `chartplotter --prepare-catalogue` followed by `chartplotter --offline --prepare-cached`.
 
+After a second without a pan or zoom, the viewer starts preparing cached charts for enabled providers, including other tiles in downloaded OSEA packs. It can prepare two cells at once after three seconds and up to four after six seconds, subject to worker and memory limits. A new view cancels unfinished background work and gives visible charts priority. This sweep uses only local files. The nearby download radius still controls speculative transfers.
+
 ### Check installed charts
 
 ```sh

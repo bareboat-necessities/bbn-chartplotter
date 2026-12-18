@@ -1217,7 +1217,16 @@ void testIdlePreparesCachedEnc(const std::filesystem::path& base, chart::Bounds 
     loader.requestViewport(noaaViewport({mercator(100.01, -24.997), 5}, {800, 600}));
     await(loader, "US5DIST1", [] { return true; }, "A blocked background cache job stalled a prepared distant view");
     require(fs::equivalent(distantMesh, witness), "The cached mesh changed after the in-session jump");
+    // The obsolete job must leave the pool even with its lock still held.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(750);
+    while (concurrent.snapshot().running && std::chrono::steady_clock::now() < deadline) SDL_Delay(5);
+    require(!concurrent.snapshot().running, "A viewport change left cached work blocked in the pool");
     held.reset();
+    const auto resumed = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (preparedMesh("US5AWAIT").empty()) {
+        require(std::chrono::steady_clock::now() < resumed, "Interrupted cached preparation did not resume");
+        SDL_Delay(20);
+    }
 }
 
 void testGeometryScale(bool safetyBenchmark = false) {

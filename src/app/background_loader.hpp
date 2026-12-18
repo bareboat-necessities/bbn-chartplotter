@@ -120,6 +120,7 @@ private:
     bool watchingReadAhead_{};
     Activity activity_{Activity::visible};
     std::stop_source viewportStop_;
+    std::stop_source meshStop_{std::nostopstate};
     std::uint64_t generation_{};
     std::optional<LoadUpdate> updates_;
     std::jthread worker_;
