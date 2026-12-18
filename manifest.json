@@ -1,6 +1,6 @@
 {
-  "revision": "f1ee2ba3e71101b620eccbd311252b44f9131e36",
-  "plotter_sha256": "94b3c67b3321b72394233ea28212d62f08b9298ecc2a1c61b26d88e94759df86",
+  "revision": "016e6298b3115f384ef13331134d1281f63c276f",
+  "plotter_sha256": "c94c7cad0faa15ad4e8d91187a30e6de5ff52f7133dd669565069d8dd23e3c23",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "noaa_comparisons": [
     {
@@ -47,7 +47,7 @@
       "noaa_identify_datasets_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/MapServer/identifyDatasets?mapExtent=-7897720.5777523033%2C5209731.5422940161%2C-7887160.5777523033%2C5216771.5422940161&insr=3857&imageDisplay=1200%2C800%2C96&returnGeometry=false&full=true&outFields=dsnm%2Cedtn%2Cupdn%2Cisdt%2Cuadt%2Ccscl&f=json",
       "noaa_datasets": "noaa/boston-outer-harbor-datasets.json",
       "noaa_getmap_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/WMSServer?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=0%2C1%2C2%2C3%2C4%2C5%2C6%2C7&STYLES=&CRS=EPSG%3A3857&FORMAT=image%2Fpng&BBOX=-7897720.5777523033%2C5209731.5422940161%2C-7887160.5777523033%2C5216771.5422940161&WIDTH=1200&HEIGHT=800",
-      "retrieved_utc": "2026-12-18T21:13:40.719592+00:00",
+      "retrieved_utc": "2026-12-18T21:22:20.087375+00:00",
       "native": {
         "path": "noaa/boston-outer-harbor-native.png",
         "sha256": "de415a1e542fde6932087e4d6b24afce8c579ca27fa4539a0c69b797df35f923"
@@ -114,14 +114,14 @@
       "noaa_identify_datasets_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/MapServer/identifyDatasets?mapExtent=-8242971.3474996975%2C4965537.7904193494%2C-8237211.3474996975%2C4969377.7904193494&insr=3857&imageDisplay=1200%2C800%2C96&returnGeometry=false&full=true&outFields=dsnm%2Cedtn%2Cupdn%2Cisdt%2Cuadt%2Ccscl&f=json",
       "noaa_datasets": "noaa/new-york-harbor-datasets.json",
       "noaa_getmap_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/WMSServer?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=0%2C1%2C2%2C3%2C4%2C5%2C6%2C7&STYLES=&CRS=EPSG%3A3857&FORMAT=image%2Fpng&BBOX=-8242971.3474996984%2C4965537.7904193504%2C-8237211.3474996984%2C4969377.7904193504&WIDTH=1200&HEIGHT=800",
-      "retrieved_utc": "2026-12-18T21:13:43.905168+00:00",
+      "retrieved_utc": "2026-12-18T21:22:22.451974+00:00",
       "native": {
         "path": "noaa/new-york-harbor-native.png",
         "sha256": "863555aacb553712ce6b7a645eb6384222478790ab066125c9e5705e317d7437"
       },
       "noaa": {
         "path": "noaa/new-york-harbor-noaa.png",
-        "sha256": "1f021add39612dbddbc5dfea47d8dcc51975affdbf894767b08762cdd678c975"
+        "sha256": "9823687435ce99b3409eb077479ddc06eb58c193365a1899efe4b15a97989a65"
       },
       "comparison": "noaa/new-york-harbor-comparison.png",
       "cells": [
@@ -191,7 +191,7 @@
       "noaa_identify_datasets_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/MapServer/identifyDatasets?mapExtent=-13636059.564581107%2C4550726.2081421111%2C-13627419.564581107%2C4556486.2081421111&insr=3857&imageDisplay=1200%2C800%2C96&returnGeometry=false&full=true&outFields=dsnm%2Cedtn%2Cupdn%2Cisdt%2Cuadt%2Ccscl&f=json",
       "noaa_datasets": "noaa/golden-gate-datasets.json",
       "noaa_getmap_url": "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/MapServer/exts/MaritimeChartService/WMSServer?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=0%2C1%2C2%2C3%2C4%2C5%2C6%2C7&STYLES=&CRS=EPSG%3A3857&FORMAT=image%2Fpng&BBOX=-13636059.564581107%2C4550726.2081421111%2C-13627419.564581107%2C4556486.2081421129&WIDTH=1200&HEIGHT=800",
-      "retrieved_utc": "2026-12-18T21:13:46.831002+00:00",
+      "retrieved_utc": "2026-12-18T21:22:24.676343+00:00",
       "native": {
         "path": "noaa/golden-gate-native.png",
         "sha256": "7a036bf4a49ccbd97b89613b40e677af0a2f89d249d9d308405ba43ccd713677"
