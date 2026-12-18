@@ -320,6 +320,49 @@ void writeObservation(sqlite3* database, const InventoryGenerationKey& key, cons
     row.row();
 }
 
+void applyObservation(sqlite3* database, const InventoryGenerationKey& key,
+                      const InventoryObservation& next, bool observedRelief = false) {
+    const auto dimension = next.state.index();
+    const bool portrayal = std::holds_alternative<PortrayalState>(next.state);
+    const bool relief = std::holds_alternative<ReliefState>(next.state);
+    if (key.collection.empty() || key.identity.empty() || (key.fingerprint.empty() && dimension > 1) ||
+        (portrayal && next.configuration.empty()) || (!portrayal && !relief && !next.configuration.empty()) ||
+        next.artifact.is_absolute() || std::ranges::find(next.artifact, std::filesystem::path("..")) != next.artifact.end() ||
+        next.bytes > static_cast<std::uint64_t>(std::numeric_limits<sqlite3_int64>::max()) || next.retryAfter < 0) {
+        throw std::invalid_argument("Invalid chart inventory lifecycle observation");
+    }
+    if (const auto* activation = std::get_if<ActivationState>(&next.state);
+        activation && oneOf(*activation, {ActivationState::active, ActivationState::retired, ActivationState::collectible})) {
+        throw std::invalid_argument("Activation and collection follow the inventory head");
+    }
+    static_cast<void>(lifecycleStateName(next.state));
+    const auto old = observation(database, key, dimension, next.configuration);
+    // The relief loader reports what has actually happened to a pinned
+    // generation. Its asynchronous queue can coalesce the preceding pending
+    // event into an observed result before either event reaches SQLite.
+    if (!(observedRelief && !old && next.state != LifecycleState{ReliefState::notRequested}) &&
+        !allowed(old ? old->state : decodeState(dimension, 0), next.state)) {
+        throw std::invalid_argument("Illegal chart inventory " + std::string(lifecycleDimension(next.state)) + " transition");
+    }
+    if (old && old->state == next.state && old->detail == next.detail && old->artifact == next.artifact &&
+        old->bytes == next.bytes && old->retryAfter == next.retryAfter) return;
+    writeObservation(database, key, next);
+    if ((portrayal || relief) && !transient(next.state)) {
+        const Statement trim(database, R"sql(
+            DELETE FROM lifecycle WHERE collection=?1 AND identity=?2 AND fingerprint=?3 AND dimension=?4
+            AND configuration IN (
+                SELECT configuration FROM lifecycle WHERE collection=?1 AND identity=?2 AND fingerprint=?3
+                AND dimension=?4 AND owner='' AND configuration<>?5
+                ORDER BY changed DESC,configuration LIMIT -1 OFFSET 63
+            )
+        )sql");
+        bindKey(trim, key);
+        trim.bind(4, static_cast<sqlite3_int64>(dimension));
+        trim.bind(5, next.configuration);
+        trim.row();
+    }
+}
+
 bool referencedBundle(sqlite3* database, std::string_view fingerprint) {
     const Statement row(database, "SELECT 1 FROM revision r JOIN head h ON (r.id=h.active OR r.id=h.previous) "
                                  "WHERE h.collection='installed' AND r.fingerprint=? AND r.generation_manifest<>'' LIMIT 1");
@@ -342,6 +385,15 @@ void setHead(sqlite3* database, std::string_view collection, const InventoryRevi
         writeObservation(database, published, {ActivationState::active, {}, {}, revision.generationManifest});
         writeObservation(database, published, {SourceAvailability::local, {}, {}, {}, revision.sourceBytes});
     }
+    // Publishing one cell can orphan only its former rollback revision.
+    // A full inventory sweep here makes regional imports quadratic.
+    sqlite3_int64 displaced{};
+    {
+        const Statement previous(database, "SELECT previous FROM head WHERE collection=? AND identity=?");
+        previous.bind(1, collection);
+        previous.bind(2, revision.identity);
+        if (previous.row()) displaced = previous.integer(0);
+    }
     const auto id = RevisionWriter(database).insert(revision, coverage);
     const Statement write(database, "INSERT INTO head(collection,identity,active) VALUES(?,?,?) "
                                     "ON CONFLICT(collection,identity) DO UPDATE SET previous=active,active=excluded.active");
@@ -349,7 +401,13 @@ void setHead(sqlite3* database, std::string_view collection, const InventoryRevi
     write.bind(2, revision.identity);
     write.bind(3, id);
     write.row();
-    removeUnreferenced(database);
+    if (displaced) {
+        const Statement retire(database, "DELETE FROM revision WHERE id=?1 "
+            "AND NOT EXISTS(SELECT 1 FROM head WHERE active=?1) "
+            "AND NOT EXISTS(SELECT 1 FROM head WHERE previous=?1)");
+        retire.bind(1, displaced);
+        retire.row();
+    }
 }
 
 } // namespace
@@ -377,7 +435,10 @@ struct InventoryStore::Impl {
             const Statement read(handle, "PRAGMA user_version");
             return read.row() ? read.integer(0) : 0;
         };
-        if (schemaVersion() == 4) return;
+        if (schemaVersion() == 4) {
+            execute(handle, "CREATE INDEX IF NOT EXISTS head_previous ON head(previous) WHERE previous IS NOT NULL");
+            return;
+        }
         Transaction schema(handle);
         const auto version = schemaVersion();
         if (version == 4) return;
@@ -401,6 +462,7 @@ struct InventoryStore::Impl {
                 active INTEGER NOT NULL REFERENCES revision(id), previous INTEGER REFERENCES revision(id),
                 PRIMARY KEY(collection,identity));
             CREATE INDEX IF NOT EXISTS head_active ON head(active,collection);
+            CREATE INDEX IF NOT EXISTS head_previous ON head(previous) WHERE previous IS NOT NULL;
             CREATE TABLE IF NOT EXISTS catalogue(collection TEXT PRIMARY KEY, fingerprint TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS part(
                 id INTEGER PRIMARY KEY, revision INTEGER NOT NULL REFERENCES revision(id) ON DELETE CASCADE,
@@ -614,7 +676,8 @@ bool InventoryStore::activate(std::string_view collection, const InventoryRevisi
 }
 
 bool InventoryStore::activateGeneration(const InventoryRevision& revision, std::int64_t expectedPublication,
-                                        std::stop_token stop, const CoveragePartSource& coverage) {
+                                        std::stop_token stop, const CoveragePartSource& coverage,
+                                        std::span<const InventoryObservation> pending) {
     if (revision.generationManifest.empty() || revision.status != InventoryStatus::prepared ||
         revision.generationManifest.is_absolute()) {
         throw std::invalid_argument("A prepared generation requires a relative publication manifest");
@@ -630,6 +693,7 @@ bool InventoryStore::activateGeneration(const InventoryRevision& revision, std::
     checkStop(stop);
     if (exists && current.text(1) == revision.cell.fingerprint && !current.text(2).empty()) return true;
     const InventoryGenerationKey key{"installed", revision.identity, revision.cell.fingerprint};
+    for (const auto& next : pending) applyObservation(database, key, next);
     if (const auto state = observation(database, key, LifecycleState{ActivationState::staged}.index(), {});
         state && state->state != LifecycleState{ActivationState::validated}) {
         throw std::logic_error("A staged chart generation must be validated before activation");
@@ -726,48 +790,10 @@ void InventoryStore::recordState(const InventoryGenerationKey& key, const Invent
 
 void InventoryStore::recordState(const InventoryGenerationKey& key, const InventoryObservation& next,
                                  bool observedRelief) {
-    const auto dimension = next.state.index();
-    const bool portrayal = std::holds_alternative<PortrayalState>(next.state);
-    const bool relief = std::holds_alternative<ReliefState>(next.state);
-    if (key.collection.empty() || key.identity.empty() || (key.fingerprint.empty() && dimension > 1) ||
-        (portrayal && next.configuration.empty()) || (!portrayal && !relief && !next.configuration.empty()) ||
-        next.artifact.is_absolute() || std::ranges::find(next.artifact, std::filesystem::path("..")) != next.artifact.end() ||
-        next.bytes > static_cast<std::uint64_t>(std::numeric_limits<sqlite3_int64>::max()) || next.retryAfter < 0) {
-        throw std::invalid_argument("Invalid chart inventory lifecycle observation");
-    }
-    if (const auto* activation = std::get_if<ActivationState>(&next.state);
-        activation && oneOf(*activation, {ActivationState::active, ActivationState::retired, ActivationState::collectible})) {
-        throw std::invalid_argument("Activation and collection follow the inventory head");
-    }
-    static_cast<void>(lifecycleStateName(next.state));
     const std::scoped_lock lock(impl_->mutex);
     auto* database = impl_->database.get();
     Transaction update(database);
-    const auto old = observation(database, key, dimension, next.configuration);
-    // The relief loader reports what has actually happened to a pinned
-    // generation. Its asynchronous queue can coalesce the preceding pending
-    // event into an observed result before either event reaches SQLite.
-    if (!(observedRelief && !old && next.state != LifecycleState{ReliefState::notRequested}) &&
-        !allowed(old ? old->state : decodeState(dimension, 0), next.state)) {
-        throw std::invalid_argument("Illegal chart inventory " + std::string(lifecycleDimension(next.state)) + " transition");
-    }
-    if (old && old->state == next.state && old->detail == next.detail && old->artifact == next.artifact &&
-        old->bytes == next.bytes && old->retryAfter == next.retryAfter) return;
-    writeObservation(database, key, next);
-    if ((portrayal || relief) && !transient(next.state)) {
-        const Statement trim(database, R"sql(
-            DELETE FROM lifecycle WHERE collection=?1 AND identity=?2 AND fingerprint=?3 AND dimension=?4
-            AND configuration IN (
-                SELECT configuration FROM lifecycle WHERE collection=?1 AND identity=?2 AND fingerprint=?3
-                AND dimension=?4 AND owner='' AND configuration<>?5
-                ORDER BY changed DESC,configuration LIMIT -1 OFFSET 63
-            )
-        )sql");
-        bindKey(trim, key);
-        trim.bind(4, static_cast<sqlite3_int64>(dimension));
-        trim.bind(5, next.configuration);
-        trim.row();
-    }
+    applyObservation(database, key, next, observedRelief);
     update.commit();
 }
 

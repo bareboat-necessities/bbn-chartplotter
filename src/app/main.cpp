@@ -14,6 +14,7 @@
 #endif
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
+#include "downloader/osea_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal_dates.hpp"
 #include "raster/brazil_chart_import.hpp"
@@ -1360,6 +1361,15 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     archiveSizes.reserve(cached.archives.size());
     for (const auto& [id, archive] : cached.archives) {
         std::error_code error;
+        // A regional pack can supply thousands of cells. Schedule the
+        // actual slice size and avoid a stat of the same pack per cell.
+        if (sources.providerCatalogue) {
+            const auto row = sources.providerCatalogue->find(id);
+            if (row != sources.providerCatalogue->end() && row->second.osea) {
+                archiveSizes.emplace_back(id, row->second.osea->length);
+                continue;
+            }
+        }
         const auto bytes = std::filesystem::file_size(archive, error);
         archiveSizes.emplace_back(id, error ? 0 : bytes);
     }

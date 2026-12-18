@@ -395,6 +395,46 @@ bool has(const InventoryLifecycle& result, const LifecycleState& state, std::str
     });
 }
 
+void testBulkPublication(const std::filesystem::path& root) {
+    InventoryStore store(root / "bulk.sqlite");
+    InventoryRevision cell;
+    cell.identity = cell.cell.cell = "bulk";
+    cell.cell.fingerprint.assign(64, 'a');
+    cell.status = InventoryStatus::prepared;
+    cell.generationManifest = "bulk.manifest";
+    std::ofstream(root / "bulk.mesh") << "chart";
+    const std::array<InventoryObservation, 9> states{{
+        {ActivationState::staged}, {SourceAvailability::local}, {IngestionState::queued},
+        {IngestionState::running}, {IngestionState::indexed}, {PortrayalState::queued, "day"},
+        {PortrayalState::preparing, "day"}, {PortrayalState::prepared, "day", {}, "bulk.mesh", 5},
+        {ActivationState::validated, {}, {}, cell.generationManifest}}};
+    bool interrupted = false;
+    try {
+        (void)store.activateGeneration(cell, 0, {}, [](const CoveragePartConsumer&) {
+            throw std::runtime_error("interrupted coverage");
+        }, states);
+    } catch (const std::runtime_error&) {
+        interrupted = true;
+    }
+    expect(interrupted && store.lifecycle("installed", cell.identity).empty(),
+           "A failed publication must roll back its observations");
+    expect(store.activateGeneration(cell, 0, {}, {}, states), "Retry a complete publication");
+    const auto status = store.lifecycle("installed", cell.identity);
+    expect(status.size() == 1 && has(status.front(), ActivationState::active) &&
+           has(status.front(), IngestionState::indexed) && has(status.front(), PortrayalState::prepared, "day"),
+           "Publish completed work with the head");
+    for (const char version : {'b', 'c'}) {
+        const auto previous = store.active("installed", cell.identity)->publication;
+        cell.cell.fingerprint.assign(64, version);
+        expect(!store.activateGeneration(cell, 0, {}, {}, states), "Reject a stale bulk publication");
+        expect(store.activateGeneration(cell, previous, {}, {}, states), "Rotate bulk publication");
+    }
+    expect(!store.generationProtected(std::string(64, 'a')) && store.generationProtected(std::string(64, 'b')) &&
+           store.rollback("installed", cell.identity, cell.cell.fingerprint) &&
+           store.active("installed", cell.identity)->cell.fingerprint == std::string(64, 'b'),
+           "Keep the immediate rollback after displacing an older generation");
+}
+
 void testUnknownPublisherCurrency(const std::filesystem::path& root) {
     const auto path = root / "raster-lifecycle.sqlite";
     const InventoryGenerationKey request{"installed", "peru:2235", {}};
@@ -573,6 +613,7 @@ int main() {
         testFreshness(directory);
         testUnknownPublisherCurrency(directory);
         testLifecycle(directory);
+        testBulkPublication(directory);
     } catch (const std::exception& failure) {
         std::cerr << failure.what() << '\n';
         status = 1;
