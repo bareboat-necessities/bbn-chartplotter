@@ -1,3 +1,4 @@
+#include "hydro/hydro.hpp"
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
 */
@@ -162,6 +163,15 @@ Headless chart and cache commands
   --download-osea-australia       Cache all Australian OSEA packs across all bands.
   --download-osea-japan           Cache all Japanese OSEA packs across all bands.
   --download-osea-europe          Cache all European OSEA packs across all bands.
+  --download-tides                Cache nearby NOAA tide predictions.
+  --download-currents             Cache nearby NOAA tidal currents.
+  --prepare-tides                 Prepare cached or online tide stations.
+  --prepare-currents              Prepare cached or online current stations.
+  --hydro-provider noaa           Select NOAA CO-OPS.
+  --hydro-region W,S,E,N          Use the center of this bounding box.
+  --hydro-days N                  Cache 1 to 28 days (default 3).
+  --no-tides                      Disable tide preparation.
+  --no-currents                   Disable current preparation.
   --download-noaa-usa             Cache every active US NOAA ENC archive.
                                   Use --offline to verify cached packages.
   --prepare-only                  Prepare the selected charts without a window.
@@ -653,6 +663,20 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--catalogue-max-age") {
             explicitCatalogueAge = true;
             options.sources.catalogueRefresh.maxAge = std::chrono::hours(integer(next(), argument, 0, 8760));
+        } else if (argument == "--download-tides" || argument == "--prepare-tides") {
+            options.hydroTides = true;
+        } else if (argument == "--download-currents" || argument == "--prepare-currents") {
+            options.hydroCurrents = true;
+        } else if (argument == "--no-tides") {
+            options.noTides = true;
+        } else if (argument == "--no-currents") {
+            options.noCurrents = true;
+        } else if (argument == "--hydro-days") {
+            options.hydroDays = integer(next(), argument, 1, 28);
+        } else if (argument == "--hydro-provider") {
+            if (next() != "noaa") throw std::invalid_argument("--hydro-provider requires noaa");
+        } else if (argument == "--hydro-region") {
+            options.hydroRegion = chart::parseNoaaArea(next(), argument);
         } else if (argument == "--offline") {
             options.sources.offline = true;
         } else if (argument == "--prepare-only") {
@@ -777,6 +801,13 @@ Options parse(int argc, char** argv) {
     }
 
     if (options.help) return options;
+    if (options.hydroTides || options.hydroCurrents) {
+        if (!options.hydroRegion) throw std::invalid_argument("Specify --hydro-region W,S,E,N");
+        if ((options.hydroTides && options.noTides) || (options.hydroCurrents && options.noCurrents))
+            throw std::invalid_argument("Conflicting hydrographic options");
+        if (options.sources.cacheDirectory.empty()) options.sources.cacheDirectory = chart::defaultCacheDirectory();
+        return options;
+    }
 
     if (options.reliefRadiusArea) {
         if (options.view || options.sources.area) {
@@ -1516,6 +1547,23 @@ int main(int argc, char** argv) {
         if (options.help) {
             std::cout << usage;
             return 0;
+        }
+        if (options.hydroTides || options.hydroCurrents) {
+            using namespace chart::hydro;
+            const auto area = *options.hydroRegion;
+            const double width = area.east - area.west;
+            const chart::GeoPoint center{std::remainder(area.west + (width < 0 ? width + 360 : width) / 2, 360.),
+                (area.south + area.north) / 2};
+            int result{};
+            for (auto product : {Product::tide, Product::current}) {
+                if (!(product == Product::tide ? options.hydroTides : options.hydroCurrents)) continue;
+                auto report = chart::hydro::prepare(options.sources.cacheDirectory,
+                    {product, center, options.hydroDays, options.sources.offline});
+                std::cout << (product == Product::tide ? "Tides" : "Currents") << " catalogue " << report.catalogue
+                          << ", cached " << report.stations.size() << ", downloaded " << report.downloaded << std::endl;
+                if (report.stations.empty()) result = 1;
+            }
+            return result;
         }
         if (options.listChartProviders) {
             for (const auto provider : chart::activeChartProviders) {

@@ -179,6 +179,7 @@ target_include_directories(chart-cache INTERFACE src)
 target_link_libraries(chart-cache PRIVATE OpenSSL::Crypto Threads::Threads)
 
 add_library(chart-data STATIC
+    src/hydro/noaa.cpp src/hydro/store.cpp
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
     src/core/navigation.cpp src/core/coordinates.cpp
@@ -365,6 +366,9 @@ if(BUILD_TESTING)
     add_executable(sqlite-tests tests/sqlite_tests.cpp)
     target_link_libraries(sqlite-tests PRIVATE chart-sqlite)
     add_test(NAME sqlite-tests COMMAND sqlite-tests)
+    add_executable(hydro-tests tests/hydro_tests.cpp)
+    target_link_libraries(hydro-tests PRIVATE chart-data)
+    add_test(NAME hydro-tests COMMAND hydro-tests)
     add_executable(cache-tests tests/cache_tests.cpp)
     target_link_libraries(cache-tests PRIVATE chart-cache)
     add_test(NAME cache-tests COMMAND cache-tests)
