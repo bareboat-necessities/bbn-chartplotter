@@ -2026,6 +2026,15 @@ void testCoverageSubdivision(const std::filesystem::path& scratch) {
         coverage.add(included, ctx, rectangle.get());
     };
     addRectangle(true, 0, 0, 32, 32);
+    double singleArea{};
+    std::size_t blocks{};
+    coverage.replay(15, [&](auto partContext, const auto* shape) {
+        double value{};
+        require(GEOSArea_r(partContext, shape, &value) == 1, "Invalid rectangular coverage block");
+        singleArea += value;
+        ++blocks;
+    });
+    require(blocks == 9 && singleArea == 1024, "Single coverage lost partial edge blocks");
     addRectangle(true, 16, 0, 48, 32);
     // Place enough independent holes in the first block to exceed the
     // coordinate limit before triangulation, even though each input is small.

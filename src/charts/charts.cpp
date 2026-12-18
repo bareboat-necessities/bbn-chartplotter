@@ -1729,7 +1729,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             }
             auto manifest = mesh;
             manifest.replace_extension(".manifest");
-            writeGenerationManifest(manifest, *generation, source, mesh, member, compiler.cacheDirectory());
+            // The ledger barrier already made the bundle's name durable.
+            writeGenerationManifest(manifest, *generation, source, mesh, member,
+                                    syncWithLedger ? generation->bundle() : compiler.cacheDirectory());
             revision->generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
             observe({ActivationState::validated, {}, {}, revision->generationManifest});
             const CoveragePartSource replayCoverage = [&](const CoveragePartConsumer& consume) {

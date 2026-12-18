@@ -32,14 +32,7 @@ class CoverageSpool {
 
 public:
     CoverageSpool(const std::filesystem::path& directory, std::stop_token stop)
-        : stop_(stop), context_(GEOS_init_r(), GEOS_finish_r),
-          db_(directory / "coverage.sqlite", stop, R"sql(
-              BEGIN;
-              CREATE TABLE coverage(id INTEGER PRIMARY KEY, included INTEGER, w REAL, s REAL, e REAL, n REAL, geometry BLOB);
-              CREATE VIRTUAL TABLE coverageBounds USING rtree(id,w,e,s,n);
-          )sql"),
-          insert_(db_.get(), "INSERT INTO coverage(included,w,s,e,n,geometry) VALUES(?,?,?,?,?,?)"),
-          index_(db_.get(), "INSERT INTO coverageBounds VALUES(?,?,?,?,?)") {
+        : stop_(stop), context_(GEOS_init_r(), GEOS_finish_r), path_(directory / "coverage.sqlite") {
         if (!context_) throw std::runtime_error("Cannot initialize ENC coverage geometry");
     }
 
@@ -61,44 +54,94 @@ public:
             !bounds.valid()) {
             throw std::runtime_error("Cannot read ENC coverage bounds");
         }
-        std::size_t bytes{};
-        const auto free = [context](std::uint8_t* data) { GEOSFree_r(context, data); };
-        const std::unique_ptr<std::uint8_t, decltype(free)> encoded(GEOSGeomToWKB_buf_r(context, geometry, &bytes), free);
-        if (!encoded) throw std::runtime_error("Cannot stage ENC coverage geometry");
-        const auto [w, s, e, n] = bounds;
-        insert_.run(included, w, s, e, n, std::span<const std::uint8_t>(encoded.get(), bytes));
-        index_.run(sqlite3_last_insert_rowid(db_.get()), w, e, s, n);
+        // OSEA has one rectangular coverage. Keep that case out of SQLite
+        // and preserve its insertion order if a second part arrives.
+        if (!db_ && !rectangle_ && included && GEOSGeomTypeId_r(context, geometry) == GEOS_POLYGON &&
+            GEOSGetNumCoordinates_r(context, geometry) == 5) {
+            const auto box = rectangle(bounds);
+            if (GEOSEquals_r(context, geometry, box.get()) == 1) {
+                rectangle_ = bounds;
+                return;
+            }
+        }
+        if (!db_) {
+            db_.emplace(path_, stop_, R"sql(
+                BEGIN;
+                CREATE TABLE coverage(id INTEGER PRIMARY KEY, included INTEGER, w REAL, s REAL, e REAL, n REAL, geometry BLOB);
+                CREATE VIRTUAL TABLE coverageBounds USING rtree(id,w,e,s,n);
+            )sql");
+            insert_.emplace(db_->get(), "INSERT INTO coverage(included,w,s,e,n,geometry) VALUES(?,?,?,?,?,?)");
+            index_.emplace(db_->get(), "INSERT INTO coverageBounds VALUES(?,?,?,?,?)");
+            if (rectangle_) {
+                store(true, context_.get(), rectangle(*rectangle_).get(), *rectangle_);
+                rectangle_.reset();
+            }
+        }
+        store(included, context, geometry, bounds);
     }
 
     void replay(double span, const std::function<void(GEOSContextHandle_t, const GEOSGeometry*)>& consume) const {
         if (!(span > 0) || !std::isfinite(span)) throw std::invalid_argument("Invalid ENC coverage block size");
-        Statement included(db_.get(), "SELECT id,w,s,e,n,geometry FROM coverage WHERE included=1 ORDER BY id");
-        Statement overlaps(db_.get(), R"sql(
+        checkStop();
+        if (rectangle_) {
+            blocks(*rectangle_, span, [&](Bounds block) {
+                const auto box = rectangle(block);
+                consume(context_.get(), box.get());
+            });
+            checkStop();
+            return;
+        }
+        if (!db_) return;
+        Statement included(db_->get(), "SELECT id,w,s,e,n,geometry FROM coverage WHERE included=1 ORDER BY id");
+        Statement overlaps(db_->get(), R"sql(
             SELECT p.id FROM coverageBounds AS r JOIN coverage AS p ON p.id=r.id
             WHERE (p.included=0 OR p.id<?) AND r.e>=? AND r.w<=? AND r.n>=? AND r.s<=?
             ORDER BY p.id
         )sql");
-        Statement readCut(db_.get(), "SELECT geometry FROM coverage WHERE id=?");
+        Statement readCut(db_->get(), "SELECT geometry FROM coverage WHERE id=?");
         while (included.next()) {
             checkStop();
             const Bounds bounds{included.real(1), included.real(2), included.real(3), included.real(4)};
             const auto area = decode(included.blob(5));
-            for (double y = bounds.south; y < bounds.north;) {
-                const auto north = std::min(y + span, bounds.north);
-                if (north <= y) throw ResourcePressure("ENC coverage block cannot be subdivided");
-                for (double x = bounds.west; x < bounds.east;) {
-                    const auto east = std::min(x + span, bounds.east);
-                    if (east <= x) throw ResourcePressure("ENC coverage block cannot be subdivided");
-                    replayBlock(area.get(), included.integer(0), {x, y, east, north}, overlaps, readCut, consume, 0);
-                    x = east;
-                }
-                y = north;
-            }
+            blocks(bounds, span, [&](Bounds block) {
+                replayBlock(area.get(), included.integer(0), block, overlaps, readCut, consume, 0);
+            });
         }
         checkStop();
     }
 
 private:
+    [[nodiscard]] Geometry rectangle(Bounds bounds) const {
+        auto result = handle(GEOSGeom_createRectangle_r(context_.get(), bounds.west, bounds.south, bounds.east, bounds.north));
+        if (!result) throw std::runtime_error("Cannot create ENC coverage block");
+        return result;
+    }
+
+    void blocks(Bounds bounds, double span, const auto& visit) const {
+        for (double y = bounds.south; y < bounds.north;) {
+            const auto north = std::min(y + span, bounds.north);
+            if (north <= y) throw ResourcePressure("ENC coverage block cannot be subdivided");
+            for (double x = bounds.west; x < bounds.east;) {
+                const auto east = std::min(x + span, bounds.east);
+                if (east <= x) throw ResourcePressure("ENC coverage block cannot be subdivided");
+                checkStop();
+                visit(Bounds{x, y, east, north});
+                x = east;
+            }
+            y = north;
+        }
+    }
+
+    void store(bool included, GEOSContextHandle_t context, const GEOSGeometry* geometry, Bounds bounds) {
+        std::size_t bytes{};
+        const auto free = [context](std::uint8_t* data) { GEOSFree_r(context, data); };
+        const std::unique_ptr<std::uint8_t, decltype(free)> encoded(GEOSGeomToWKB_buf_r(context, geometry, &bytes), free);
+        if (!encoded) throw std::runtime_error("Cannot stage ENC coverage geometry");
+        const auto [w, s, e, n] = bounds;
+        insert_->run(included, w, s, e, n, std::span<const std::uint8_t>(encoded.get(), bytes));
+        index_->run(sqlite3_last_insert_rowid(db_->get()), w, e, s, n);
+    }
+
     // GEOS allocates additional topology and triangulation geometry for each
     // coordinate. Cap both the retained part and the possible pairwise work
     // of a difference before running it.
@@ -126,9 +169,8 @@ private:
     [[nodiscard]] std::optional<Geometry> blockPart(const GEOSGeometry* area, sqlite3_int64 id, Bounds block,
                                                       Statement& overlaps, Statement& readCut) const {
         const auto ctx = context_.get();
-        const auto rectangle = handle(GEOSGeom_createRectangle_r(ctx, block.west, block.south, block.east, block.north));
-        if (!rectangle) throw std::runtime_error("Cannot create ENC coverage block");
-        auto part = clip(area, rectangle.get());
+        const auto box = rectangle(block);
+        auto part = clip(area, box.get());
         auto partCount = coordinateCount(part.get());
         if (partCount > maxBlockCoordinates) return {};
         overlaps.bind(id, block.west, block.east, block.south, block.north);
@@ -141,7 +183,7 @@ private:
                 return count <= maxBlockCoordinates && count <= maxOverlayPairs / partCount;
             };
             if (!cutFits(coordinateCount(cut.get()))) {
-                cut = clip(cut.get(), rectangle.get());
+                cut = clip(cut.get(), box.get());
                 if (!cutFits(coordinateCount(cut.get()))) return {};
             }
             checkStop();
@@ -191,9 +233,10 @@ private:
 
     std::stop_token stop_;
     std::unique_ptr<std::remove_pointer_t<GEOSContextHandle_t>, decltype(&GEOS_finish_r)> context_;
-    portrayal_sqlite::Database db_;
-    Statement insert_;
-    Statement index_;
+    std::filesystem::path path_;
+    std::optional<Bounds> rectangle_;
+    std::optional<portrayal_sqlite::Database> db_;
+    std::optional<Statement> insert_, index_;
 };
 
 } // namespace chart
