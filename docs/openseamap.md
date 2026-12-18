@@ -1,17 +1,22 @@
-# European OpenSeaMap community charts
+# OpenSeaMap community charts
 
 **For evaluation only. Unsafe for navigation.** The staggered blue dashes
 mark water with unknown depth. Community coverage cannot establish hydrographic survey coverage in a
 navigation query. These tiles contain no official soundings. The source model
 uses S-101 feature names and has provisional mappings.
 
-The `openseamap` provider reads the
-[European catalog](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v5/catalog.json)
-from [osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles).
+The `openseamap` provider reads three independent OSEA v5 catalogs. Choose a region for a full download, or combine the options. Add `--offline` to check the saved catalogs and packs.
+
+| Catalog | Download option |
+| --- | --- |
+| [Europe](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v5/catalog.json) | `--download-osea-europe` |
+| [Australia](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-australia-catalog-v5/catalog.json) | `--download-osea-australia` |
+| [Japan](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-japan-catalog-v5/catalog.json) | `--download-osea-japan` |
+
+The viewer combines available regions. Each catalog has independent refresh state.
 Each pack belongs to one 15° by 15° area. The downloader checks its release
 tag against the tile location and its filename against the pack digest. For
-example, Amsterdam uses `tiles-europe-v5-n45-e0`. Crossing into another area
-uses the same catalog and the same cache.
+example, Amsterdam uses `tiles-europe-v5-n45-e0`. Sydney uses `tiles-australia-v5-s45-e150` and Tokyo uses `tiles-japan-v5-n30-e135`.
 The catalog determines coverage. The European coastal plan includes areas that
 may have no published tiles yet. Even a complete shoreline in a tile does not
 guarantee complete nautical data.
@@ -28,7 +33,7 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 4 Approach | > 65,000 to 200,000 | 0.25° |
 | 5 Harbor | ≤ 65,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Farther inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/28ced6db978968b007449f5c1d4e29cec4c626e1/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/5e6ae8de43168d3955187afc6ceeef5fde13c700/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -52,6 +57,8 @@ detailed packs arrive. The preview stays visible if detail fails to load or
 exceeds the memory budget. It disappears once the requested tiles are ready
 and never counts toward complete coverage.
 
+Europe, Australia and Japan share the same background download, decoding and mesh preparation queues. Regional download flags are optional.
+
 After visible work finishes, the viewer can prepare up to four nearby tiles
 within the prefetch radius. A pan favors the next grid step in the direction
 of travel. Zooming favors the adjacent band over the current view. At rest,
@@ -61,7 +68,7 @@ the preview and read-ahead.
 
 ## Cache and updates
 
-For offline use, [download a radius and prepare the cache](../README.md#openseamap-community-tiles-for-europe).
+For offline use, [download a radius and prepare the cache](../README.md#openseamap-community-tiles).
 Each download is a complete pack. The command counts distinct packs, so two
 tiles can result in a single transfer. The catalog records which byte ranges
 are active. The radius download includes every intersecting band. A pack can contain additional tiles outside the requested radius. `--prepare-cached` prepares all active tiles in downloaded packs.
@@ -111,7 +118,7 @@ and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
 are omitted unless there is boating or nautical evidence. From one to five
 hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/28ced6db978968b007449f5c1d4e29cec4c626e1/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/5e6ae8de43168d3955187afc6ceeef5fde13c700/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
@@ -140,7 +147,7 @@ own portrayal rules.
 
 ## Vulkan examples
 
-These screenshots and the [README gallery](../README.md#openseamap-community-tiles-for-europe)
+These screenshots and the [README gallery](../README.md#openseamap-community-tiles)
 use OSEA v5 tiles generated locally with [osm-chart-tiles #44](https://github.com/bareboat-necessities/osm-chart-tiles/pull/44).
 The source extracts cover Uusimaa and Veneto (December 17, 2026), the Balearic
 Islands (December 16) and Amsterdam (December 12). The published European

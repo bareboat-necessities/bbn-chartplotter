@@ -50,7 +50,11 @@ std::vector<fs::file_time_type> cacheStamp(const fs::path& cache) {
     note(cache / "noaa" / "catalog-v1.txt");
     for (const auto provider : activeChartProviders) {
         if (provider == ChartProvider::noaa) continue;
-        note(providerCataloguePath(cache, provider));
+        if (provider == ChartProvider::openseamap) {
+            for (auto region : oseaRegions) note(oseaCataloguePath(cache, region));
+        } else {
+            note(providerCataloguePath(cache, provider));
+        }
         note(cache / "providers" / chartProvider(provider).id / "packages");
     }
     return stamp;

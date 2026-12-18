@@ -148,6 +148,9 @@ def run_suite(args, work):
         expect="NOAA USA [1/1] US5TESTA: cached")
     cli("fail on absent European catalogue", *empty, *offline, "--download-osea-europe",
         status=1, expect="No active chart packages")
+    for region in ("australia", "japan"):
+        cli(f"check only the {region} catalogue", *empty, *offline, f"--download-osea-{region}",
+            status=1, expect=f"{region}-catalog-v5-shared.json")
     cli("reject a mixed download and prepare command", *offline, "--download-noaa-usa", "--prepare-cached",
         status=1, expect="headless")
     cli("reject overlapping area selection", *offline, "--download-osea-europe", "--download-radius=0,0,5",

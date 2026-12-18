@@ -16,6 +16,9 @@
 
 namespace chart {
 
+enum class OseaRegion { europe, australia, japan };
+inline constexpr std::array oseaRegions{OseaRegion::europe, OseaRegion::australia, OseaRegion::japan};
+
 enum class ProductProfile { marineS57, inlandEnc24, rasterBsb, osea };
 enum class DeliveryProtection { none, s63 };
 enum class PackageSource { provider, brazilSnapshot, brazilBlocks, cachedArchive };
@@ -116,12 +119,20 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
 [[nodiscard]] std::shared_ptr<ProviderCatalogue> openProviderCatalogue(
     ChartProvider provider, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,
     std::stop_token stop, const ResourceManager* resources = nullptr);
+[[nodiscard]] std::shared_ptr<ProviderCatalogue> openOseaRegions(
+    const std::filesystem::path& cache, RefreshPolicy policy, bool offline, std::stop_token stop,
+    const ResourceManager* resources, const ProviderCatalogue* previous = nullptr);
 // Keep the publisher catalogue in the normal cache without indexing installed datasets.
 [[nodiscard]] std::shared_ptr<ProviderCatalogue> openProviderDownloadCatalogue(
     ChartProvider provider, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,
     std::stop_token stop, const ResourceManager* resources = nullptr);
 [[nodiscard]] std::shared_ptr<ProviderCatalogue> openInstalledBrazilRasterCatalogue(
     const std::filesystem::path& cache, std::stop_token stop = {});
+[[nodiscard]] ProviderDescriptor oseaProvider(OseaRegion region);
+[[nodiscard]] std::filesystem::path oseaCataloguePath(const std::filesystem::path& cache, OseaRegion region);
+[[nodiscard]] std::shared_ptr<ProviderCatalogue> openOseaRegion(
+    OseaRegion region, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,
+    std::stop_token stop, const ResourceManager* resources);
 [[nodiscard]] std::filesystem::path providerCataloguePath(const std::filesystem::path& cache, ChartProvider provider);
 
 // Discover local archives and installed generations without opening any network sources.

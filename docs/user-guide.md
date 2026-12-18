@@ -96,10 +96,12 @@ Windows and Linux now use the same short filenames for prepared meshes. After up
 
 ### Download a whole chart collection
 
-Use either flag or both together. European OSEA includes every published zoom band and downloads each shared pack once. NOAA includes every active US ENC in its catalog, including Alaska, Hawaiʻi and US territories. Inland providers and relief have separate downloads.
+Choose any combination of regions. Each OSEA option downloads a separate catalog and every published scale in that region. Each shared pack is downloaded once. NOAA includes every active US ENC in its catalog, including Alaska, Hawaiʻi and US territories. Inland providers and relief have separate downloads.
 
 ```sh
 chartplotter --download-osea-europe
+chartplotter --download-osea-australia
+chartplotter --download-osea-japan
 chartplotter --download-noaa-usa
 chartplotter --offline --download-osea-europe --download-noaa-usa
 ```

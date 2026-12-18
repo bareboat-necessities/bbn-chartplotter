@@ -435,6 +435,66 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                     {"assets", {{name, asset}}}, {"tiles", Json::array({entry})}};
     std::ofstream(index) << catalog;
     std::ofstream(path, std::ios::binary) << pack;
+    {
+        const auto regional = cache / "regions";
+        const auto au = oseaCataloguePath(regional, OseaRegion::australia);
+        const auto jp = oseaCataloguePath(regional, OseaRegion::japan);
+        fs::create_directories(au.parent_path());
+        auto sample = catalog;
+        sample["tiles"][0]["id"] = "b4_1510000000_-340000000.osea";
+        sample["tiles"][0]["display"] = {151, -34, 151.25, -33.75};
+        sample["assets"][name]["url"] = base + "tiles-australia-v5-s45-e150/" + name;
+        std::ofstream(au) << sample;
+        std::ofstream(jp) << sample;
+        rejects([&] { (void)openOseaRegion(OseaRegion::japan, regional, {}, true, {}, nullptr); });
+        sample["tiles"][0]["id"] = "b4_1397500000_355000000.osea";
+        sample["tiles"][0]["display"] = {139.75, 35.5, 140, 35.75};
+        sample["assets"][name]["url"] = base + "tiles-japan-v5-n30-e135/" + name;
+        std::ofstream(jp) << sample;
+        const auto merged = openProviderCatalogue(ChartProvider::openseamap, regional, {}, true, {});
+        require(merged->size() == 4 && merged->contains("openseamap:b5_1510000000_-340000000") &&
+                merged->contains("openseamap:b4_1397500000_355000000"), "Missing independent Pacific charts");
+        const auto downloads = openProviderDownloadCatalogue(ChartProvider::openseamap, regional, {}, true, {});
+        require(downloads->size() == merged->size(), "Missing Pacific background downloads");
+        const std::array enabled{ChartProvider::openseamap};
+        for (const auto& [id, tile] : *merged) {
+            if (tile.usage != 5) continue;
+            const auto& box = tile.coverage.front();
+            const ChartViewport nearby{{box.west - .12, box.south + .1, box.west - .09, box.south + .12}, 6};
+            require(!chartProvidersForView(enabled, nearby).empty(), "Pacific viewport skipped discovery");
+            const auto ahead = oseaReadAhead(*downloads, regional, nearby, 50, {}, {.east = 1}, true);
+            require(ahead.downloadPack == tile.archiveId() && ahead.cells.size() == 1 && ahead.cells.front() == id,
+                    "Missing Pacific predictive download");
+            const auto saved = providerPackagePath(regional, tile);
+            fs::create_directories(saved.parent_path());
+            fs::copy_file(path, saved);
+            const auto warm = oseaReadAhead(*merged, regional, nearby, 50, {});
+            require(warm.downloadPack.empty() && warm.cells == ahead.cells, "Missing Pacific cached preparation");
+            fs::remove(saved);
+        }
+        require(openOseaRegion(OseaRegion::europe, regional, {}, true, {}, nullptr)->empty() &&
+                openOseaRegion(OseaRegion::japan, regional, {}, true, {}, nullptr)->size() == 2,
+                "Bulk selection must stay in the requested region");
+        std::ofstream(au) << "invalid";
+        const auto retained = openOseaRegions(regional, {}, true, {}, nullptr, merged.get());
+        require(retained->size() == 4 && retained->contains("openseamap:b5_1510000000_-340000000"),
+                "Failed Australian refresh discarded previous rows");
+        fs::remove(au);
+        const auto missing = openOseaRegions(regional, {}, true, {}, nullptr, merged.get());
+        require(missing->size() == 4 && missing->contains("openseamap:b5_1510000000_-340000000") &&
+                missing->contains("openseamap:b4_1397500000_355000000"),
+                "Missing offline catalogue discarded Australian or Japanese rows");
+        require(openOseaRegions(regional, {}, true, {}, nullptr)->size() == 2,
+                "An offline startup without a snapshot should only see Japan");
+        ChartSources radius;
+        radius.cacheDirectory = regional;
+        radius.providers = {ChartProvider::openseamap};
+        radius.enableNoaa = false;
+        radius.offline = true;
+        rejects([&] {
+            downloadChartsForRadius(radius, {2.35, 48.85}, {2.3, 48.8, 2.4, 48.9}, 2, {}, {});
+        });
+    }
     const auto cells = readOseaCatalogue(index, {});
     require(cells.size() == 2 && cells.back().id() == "openseamap:b5_0_500000000", "Tile identity lost");
     const auto& cell = cells.back();

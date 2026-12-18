@@ -175,7 +175,8 @@ void downloadChartsForRadius(const ChartSources& sources, Point longitudeLatitud
 // Download or verify all published packages without selecting a viewport or
 // preparing meshes. Shared OSEA packs are transferred only once.
 void downloadProviderCharts(const ChartSources& sources, ChartProvider provider,
-                            const std::function<void(LoadProgress)>& onProgress = {}, std::stop_token stop = {});
+                            const std::function<void(LoadProgress)>& onProgress = {}, std::stop_token stop = {},
+                            OseaRegion region = OseaRegion::europe);
 
 class ChartLoader {
 public:

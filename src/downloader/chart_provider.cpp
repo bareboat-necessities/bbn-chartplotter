@@ -79,7 +79,9 @@ constexpr auto sehinav = [] {
 // The coastal plan envelope only gates discovery. The grid coordinates
 // of the released catalogue determine which cells actually exist.
 bool oseaRegion(Bounds view) {
-    return providerCoverageIntersects({-32, 27, 74, 83}, view);
+    return providerCoverageIntersects({-45, 15, 75, 75}, view) ||
+           providerCoverageIntersects({90, -60, 180, 0}, view) ||
+           providerCoverageIntersects({120, 15, 165, 60}, view);
 }
 
 constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", oseaProduct,
@@ -115,6 +117,13 @@ std::shared_ptr<ProviderCatalogue> readCatalogue(const ProviderDescriptor& provi
                                                  std::stop_token stop) {
     auto result = std::make_shared<ProviderCatalogue>();
     auto cells = provider.readCatalogue(path, stop);
+    if (provider.provider == ChartProvider::openseamap) {
+        const auto prefix = provider.catalogUrl.substr(0, provider.catalogUrl.find("-catalog-v5/"));
+        for (const auto& cell : cells) {
+            if (!cell.downloadUrl().starts_with(prefix))
+                throw std::runtime_error("Wrong regional OSEA pack in " + std::string(provider.title));
+        }
+    }
     result->reserve(cells.size());
     for (auto& cell : cells) {
         if (stop.stop_requested()) throw std::runtime_error("Chart catalogue read canceled");
@@ -527,6 +536,70 @@ static std::shared_ptr<ProviderCatalogue> openPeruCatalogue(const fs::path& cach
     return result;
 }
 
+ProviderDescriptor oseaProvider(OseaRegion region) {
+    auto descriptor = openseamap;
+    switch (region) {
+    case OseaRegion::europe:
+        descriptor.title = "OSEA Europe";
+        descriptor.overlapsCoverageHint = [](Bounds area) { return providerCoverageIntersects({-45, 15, 75, 75}, area); };
+        break;
+    case OseaRegion::australia:
+        descriptor.title = "OSEA Australia";
+        descriptor.overlapsCoverageHint = [](Bounds area) { return providerCoverageIntersects({90, -60, 180, 0}, area); };
+        descriptor.catalogUrl = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-australia-catalog-v5/catalog.json";
+        descriptor.catalogueFile = "australia-catalog-v5-shared.json";
+        break;
+    case OseaRegion::japan:
+        descriptor.title = "OSEA Japan";
+        descriptor.overlapsCoverageHint = [](Bounds area) { return providerCoverageIntersects({120, 15, 165, 60}, area); };
+        descriptor.catalogUrl = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-japan-catalog-v5/catalog.json";
+        descriptor.catalogueFile = "japan-catalog-v5-shared.json";
+        break;
+    }
+    return descriptor;
+}
+
+fs::path oseaCataloguePath(const fs::path& cache, OseaRegion region) {
+    return cache / "providers" / openseamap.id / oseaProvider(region).catalogueFile;
+}
+
+std::shared_ptr<ProviderCatalogue> openOseaRegion(OseaRegion region, const fs::path& cache,
+        RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
+    return openRemoteProviderCatalogue(oseaProvider(region), cache, policy, offline, stop, resources, false);
+}
+
+// Regional catalogs have disjoint 15-degree squares and independent refresh
+// state. A missing region should not hide other installed charts.
+std::shared_ptr<ProviderCatalogue> openOseaRegions(const fs::path& cache, RefreshPolicy policy,
+        bool offline, std::stop_token stop, const ResourceManager* resources, const ProviderCatalogue* previous) {
+    auto result = std::make_shared<ProviderCatalogue>();
+    std::exception_ptr failure;
+    for (const auto region : oseaRegions) {
+        try {
+            auto catalogue = openOseaRegion(region, cache, policy, offline, stop, resources);
+            if (!offline || !catalogue->empty()) {
+                result->merge(*catalogue);
+                continue;
+            }
+        } catch (const std::exception&) {
+            if (stop.stop_requested()) throw;
+            failure = std::current_exception();
+        }
+        // Offline discovery returns an empty catalogue for a missing file.
+        // Keep the last verified rows for that region just as on a read error.
+        if (!previous) continue;
+        const auto descriptor = oseaProvider(region);
+        const auto prefix = descriptor.catalogUrl.substr(0, descriptor.catalogUrl.find("-catalog-v5/"));
+        for (const auto& [id, cell] : *previous) {
+            if (stop.stop_requested()) throw std::runtime_error("Chart catalogue read canceled");
+            if (cell.provider == ChartProvider::openseamap && cell.downloadUrl().starts_with(prefix))
+                result->emplace(id, cell);
+        }
+    }
+    if (result->empty() && failure) std::rethrow_exception(failure);
+    return result;
+}
+
 std::shared_ptr<ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     if (provider == ChartProvider::brasil) {
@@ -534,6 +607,7 @@ std::shared_ptr<ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider p
         addBrazilRasterSources(*catalogue, cache, true, stop);
         return catalogue;
     }
+    if (provider == ChartProvider::openseamap) return openOseaRegions(cache, policy, offline, stop, resources);
     if (provider == ChartProvider::peru) return openPeruCatalogue(cache, policy, offline, stop, resources, true);
     return openRemoteProviderCatalogue(chartProvider(provider), cache, policy, offline, stop, resources, false);
 }
@@ -547,14 +621,10 @@ std::shared_ptr<ProviderCatalogue> openProviderCatalogue(ChartProvider provider,
         return installed;
     }
     if (provider == ChartProvider::peru) return openPeruCatalogue(cache, policy, offline, stop, resources, false);
+    if (provider == ChartProvider::openseamap) return openOseaRegions(cache, policy, offline, stop, resources);
     const bool installedFallback = chartProvider(provider).profile == ProductProfile::inlandEnc24;
     if (!installedFallback) {
-        // OSEA selection and withdrawal are driven by the validated, versioned
-        // JSON catalog. Mirroring every European tile into SQLite before the
-        // first pack request adds no lookup capability. Installed generations
-        // still go through the normal inventory transaction.
-        return openRemoteProviderCatalogue(chartProvider(provider), cache, policy, offline, stop, resources,
-                                           provider != ChartProvider::openseamap);
+        return openRemoteProviderCatalogue(chartProvider(provider), cache, policy, offline, stop, resources, true);
     }
     auto installed = offline ? openInstalledProviderCatalogue(provider, cache, stop) : nullptr;
     try {
