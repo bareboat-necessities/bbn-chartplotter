@@ -109,19 +109,16 @@ if region.startswith("osea-"):
             identity = f"openseamap:b{int(cell[1]) + offset}{cell[2:]}"
             expected.add(identity)
             packs[identity] = tile["pack"]
-    if radius:
-        if len(selected) != len(downloaded) or {packs.get(i) for i in selected} != downloaded:
-            sys.exit("OSEA radius selection and downloaded packs differ")
+    if radius and (len(selected) != len(downloaded) or {packs.get(i) for i in selected} != downloaded):
+        sys.exit("OSEA radius selection and downloaded packs differ")
 else:
     expected = {p.stem for p in (cache / "noaa").glob("*.zip")}
-
-if region == "noaa-liberty":
-    if set(selected) != expected:
+    if radius and set(selected) != expected:
         sys.exit("NOAA radius selection and downloaded ZIPs differ")
 
 limits = {
-    "osea-japan": {"cold": 60, "warm": 1},
-    "noaa-liberty": {"cold": 60, "warm": 1},
+    "osea-japan": {"cold": 35, "warm": 1},
+    "noaa-liberty": {"cold": 50, "warm": 1},
 }.get(region, {})
 summary = [f"### {region} · {len(expected)} cells", "", "| Pass | Wall seconds | Limit |", "|---|---:|---:|"]
 failed = False

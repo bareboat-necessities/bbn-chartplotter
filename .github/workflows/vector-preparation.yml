@@ -10,6 +10,10 @@ on:
         required: true
   workflow_dispatch:
     inputs:
+      arm:
+        description: Use a hosted ARM64 runner
+        type: boolean
+        default: false
       region:
         description: Japan (Tokyo Bay, 80 NM) or full Europe/USA
         type: choice
