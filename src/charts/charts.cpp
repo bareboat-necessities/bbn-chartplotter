@@ -875,6 +875,13 @@ public:
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
     const fs::path& featureDatabase() const { return vector_->featureDatabase; }
     const ResourceManager* resources() const { return resources_.get(); }
+
+    ResourceReservation bulkScratch(std::size_t bytes) const {
+        if (vector_->bulkScratch) {
+            if (auto charge = resources_->tryReserve(ResourceKind::preparation, bytes)) return std::move(*charge);
+        }
+        return {};
+    }
     WorkerPool& workers() const { return workers_; }
     InventoryStore& inventory() const { return inventory_; }
     RasterTileCache& rasterCache() const { return rasterCache_; }
@@ -959,13 +966,14 @@ public:
             const auto emit = [&](const Tile& tile) { writer.append(tile); };
             // Optional space for projected primitives and tiled copies. Under pressure
             // use the normal spill path without waiting for other compilers.
-            std::optional<ResourceReservation> scratch;
-            if (catalogue && vector_->bulkScratch && path.extension() == ".osea") {
-                scratch = resources_->tryReserve(ResourceKind::preparation, 16ULL << 20);
+            ResourceReservation scratch;
+            if (catalogue && path.extension() == ".osea") {
+                scratch = bulkScratch(28ULL << 20);
+                if (!scratch.bytes()) scratch = bulkScratch(12ULL << 20);
             }
             auto result = catalogue
                 ? catalogue->compileStreamed(path, settings, stop, portrayal_, dataset, staging, emit, geometry,
-                                             scratch ? scratch->bytes() : 0)
+                                             scratch.bytes())
                 : compileEnc(path, dataset, emit, staging, stop, settings);
             if (geometry) geometry->commit();
             writer.finish(result);
@@ -1525,6 +1533,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         bool overlapIndex = false;
         std::size_t workspaceBytes{};
         std::optional<TemporaryDirectory> workspace;
+        ResourceReservation recordBuffer;
         std::optional<ChartRecordSource> dataset;
         bool indexedRecords = false;
         if (!cached || needsPublication) {
@@ -1543,7 +1552,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             workspace.emplace(generation->bundle());
             if (!dataset && community) {
                 std::size_t largestGeometry{};
-                dataset = spoolOseaDataset(base, workspace->path(), stop, {}, &largestGeometry);
+                // Both concurrent readers share one immutable normalized stream.
+                recordBuffer = compiler.bulkScratch(4ULL << 20);
+                dataset = spoolOseaDataset(base, workspace->path(), stop, {}, &largestGeometry, recordBuffer.bytes());
                 const auto writerBytes = needsIndex && !generation->featureDatabase().empty()
                     ? oseaWriterBytes(compiler, decoderBytes, largestGeometry) : 0;
                 overlapIndex = writerBytes != 0;
@@ -1705,6 +1716,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             }
         }
         dataset.reset();
+        recordBuffer.reset();
         if (!coverage) workspace.reset();
         const auto handoff = !cached && !warmOnly && !readRequest.metadataOnly && !readRequest.viewport;
         if (!handoff) work.reset();

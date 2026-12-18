@@ -1859,8 +1859,8 @@ void testLargePolygonHoles() {
     };
     const auto geometryPath = workspace.path / "areas.sqlite";
     std::vector<chart::AreaGeometryCache::Position> originalTriangles;
-    // Keep one complete batch in RAM, then spill. Replay below uses disk only.
-    consumer.vertexBufferBytes = chart::AreaGeometryCache::chunkVertices * sizeof(chart::ChartVertex);
+    // Retain one provisional batch and four paint batches, then spill. Replay uses disk only.
+    consumer.vertexBufferBytes = 5 * chart::AreaGeometryCache::chunkVertices * sizeof(chart::ChartVertex);
     const auto verifyLand = std::move(consumer.triangles);
     consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
         verifyLand(vertices);

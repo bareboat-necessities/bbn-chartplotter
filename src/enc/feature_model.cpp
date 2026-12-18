@@ -569,7 +569,8 @@ class NormalizedSpool {
         std::uint32_t fields, geometry;
     };
 public:
-    explicit NormalizedSpool(const std::filesystem::path& workspace) : path_(workspace / "records") {}
+    explicit NormalizedSpool(const std::filesystem::path& workspace, std::size_t recordBufferBytes = 0)
+        : path_(workspace / "records"), capacity_(std::max(bufferSize, recordBufferBytes)) {}
     std::size_t largestGeometry() const { return largest_.geometry; }
 
     template<class Read>
@@ -581,7 +582,7 @@ public:
         const auto append = [&](const void* bytes, std::size_t size) {
             const auto* data = static_cast<const char*>(bytes);
             if (!file_) {
-                if (size <= bufferSize - used_) {
+                if (size <= capacity_ - used_) {
                     std::memcpy(buffer_.get() + used_, data, size);
                     used_ += size;
                     return;
@@ -708,7 +709,8 @@ private:
     static constexpr std::size_t bufferSize = 64 * 1024;
     std::filesystem::path path_;
     std::optional<StagedFile> file_;
-    std::unique_ptr<char[]> buffer_ = std::make_unique_for_overwrite<char[]>(bufferSize);
+    const std::size_t capacity_;
+    std::unique_ptr<char[]> buffer_ = std::make_unique_for_overwrite<char[]>(capacity_);
     std::size_t used_{};
     Lengths largest_{};
     std::size_t count_{};
@@ -896,8 +898,8 @@ ChartDataset readChartDataset(const std::filesystem::path& path, std::stop_token
 
 ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
                                   std::stop_token stop, std::optional<OseaWindow> window,
-                                  std::size_t* largestGeometry) {
-    auto spool = std::make_shared<NormalizedSpool>(workspace);
+                                  std::size_t* largestGeometry, std::size_t recordBufferBytes) {
+    auto spool = std::make_shared<NormalizedSpool>(workspace, recordBufferBytes);
     auto metadata = spool->write([&](const auto& append) { return readOseaRecords(path, append, stop, window); });
     if (largestGeometry) *largestGeometry = spool->largestGeometry();
     return spoolSource(std::move(metadata), std::move(spool), stop);

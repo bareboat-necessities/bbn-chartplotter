@@ -25,6 +25,6 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
                                 std::stop_token stop, std::optional<OseaWindow> window = {});
 ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
                                   std::stop_token stop, std::optional<OseaWindow> window = {},
-                                  std::size_t* largestGeometry = nullptr);
+                                  std::size_t* largestGeometry = nullptr, std::size_t recordBufferBytes = 0);
 
 } // namespace chart

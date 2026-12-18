@@ -211,8 +211,14 @@ struct CatalogueMarkSpool::Impl {
     bool hasChartOneLabels{};
 };
 
-CatalogueMarkSpool::CatalogueMarkSpool(const std::filesystem::path& directory, std::stop_token stop)
-    : impl_(std::make_unique<Impl>(directory, stop)) {}
+CatalogueMarkSpool::CatalogueMarkSpool(const std::filesystem::path& directory, std::stop_token stop,
+                                       std::size_t extraKiB)
+    : impl_(std::make_unique<Impl>(directory, stop)) {
+    if (extraKiB) {
+        const auto pragma = "PRAGMA cache_size=-" + std::to_string(512 + extraKiB);
+        portrayal_sqlite::execute(impl_->database.get(), pragma.c_str());
+    }
+}
 
 CatalogueMarkSpool::~CatalogueMarkSpool() = default;
 

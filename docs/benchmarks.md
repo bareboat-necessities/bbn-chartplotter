@@ -69,6 +69,10 @@ Each command downloads all of Europe into a separate temporary cache under the w
 
 Verify the printed board model and mount before comparing results. The argument selects the time limit. It does not move the cache or select hardware. The script deletes the temporary cache on exit and keeps logs and timings under `preparation-report/osea-europe-<storage>/`. On Linux, `fs_outputs` counts 512-byte units charged to the process, including temporary writes. Physical device traffic can differ.
 
+For comparisons on flash storage, record cold `fs_outputs`, elapsed time, peak resident memory and the number of cells together. A warm pass can reuse the final meshes even if building them required extensive temporary writes. The [full Europe comparison](https://github.com/bareboat-necessities/bbn-chartplotter/pull/177) separates regular Release timings from file-level tracing.
+
+Bulk OSEA preparation can reserve up to 32 MiB per active worker inside the existing preparation budget. The record buffer is shared by indexing and portrayal. Large polygons reuse one spill file per reader, and large tile vertex blocks use lossless compression when they would overflow the memory buffer. Under memory pressure more data goes to disk. The bulk feature index writer checkpoints after 65,536 WAL pages (256 MiB at 4 KiB per page). A long-lived reader can allow the WAL to grow beyond this threshold. SQLite still uses full synchronization at commit.
+
 ## Dynamic overlays
 
 ```sh
