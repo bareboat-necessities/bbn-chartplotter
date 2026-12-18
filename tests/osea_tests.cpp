@@ -479,6 +479,13 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         const auto retained = openOseaRegions(regional, {}, true, {}, nullptr, merged.get());
         require(retained->size() == 4 && retained->contains("openseamap:b5_1510000000_-340000000"),
                 "Failed Australian refresh discarded previous rows");
+        fs::remove(au);
+        const auto missing = openOseaRegions(regional, {}, true, {}, nullptr, merged.get());
+        require(missing->size() == 4 && missing->contains("openseamap:b5_1510000000_-340000000") &&
+                missing->contains("openseamap:b4_1397500000_355000000"),
+                "Missing offline catalogue discarded Australian or Japanese rows");
+        require(openOseaRegions(regional, {}, true, {}, nullptr)->size() == 2,
+                "An offline startup without a snapshot should only see Japan");
         ChartSources radius;
         radius.cacheDirectory = regional;
         radius.providers = {ChartProvider::openseamap};

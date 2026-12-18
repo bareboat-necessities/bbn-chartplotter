@@ -577,18 +577,23 @@ std::shared_ptr<ProviderCatalogue> openOseaRegions(const fs::path& cache, Refres
     for (const auto region : oseaRegions) {
         try {
             auto catalogue = openOseaRegion(region, cache, policy, offline, stop, resources);
-            result->merge(*catalogue);
+            if (!offline || !catalogue->empty()) {
+                result->merge(*catalogue);
+                continue;
+            }
         } catch (const std::exception&) {
             if (stop.stop_requested()) throw;
             failure = std::current_exception();
-            if (!previous) continue;
-            const auto descriptor = oseaProvider(region);
-            const auto prefix = descriptor.catalogUrl.substr(0, descriptor.catalogUrl.find("-catalog-v5/"));
-            for (const auto& [id, cell] : *previous) {
-                if (stop.stop_requested()) throw;
-                if (cell.provider == ChartProvider::openseamap && cell.downloadUrl().starts_with(prefix))
-                    result->emplace(id, cell);
-            }
+        }
+        // Offline discovery returns an empty catalogue for a missing file.
+        // Keep the last verified rows for that region just as on a read error.
+        if (!previous) continue;
+        const auto descriptor = oseaProvider(region);
+        const auto prefix = descriptor.catalogUrl.substr(0, descriptor.catalogUrl.find("-catalog-v5/"));
+        for (const auto& [id, cell] : *previous) {
+            if (stop.stop_requested()) throw std::runtime_error("Chart catalogue read canceled");
+            if (cell.provider == ChartProvider::openseamap && cell.downloadUrl().starts_with(prefix))
+                result->emplace(id, cell);
         }
     }
     if (result->empty() && failure) std::rethrow_exception(failure);
