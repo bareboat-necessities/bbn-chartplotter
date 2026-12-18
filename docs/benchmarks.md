@@ -56,6 +56,19 @@ Regional vector preparation also offers full Europe OSEA and NOAA USA downloads 
 | Europe OSEA | 19,281 / 19,281 | 31.68 s | 522.69 s | 19.23 s | 27 GiB |
 | NOAA USA ENC | 7,114 / 7,114 | 61.92 s | 497.41 s | 8.06 s | 19 GiB |
 
+### Raspberry Pi 5 storage targets
+
+Run one command from a working directory on the device being tested. Substitute the absolute paths to the script and Release executable. Allow at least 35 GiB free for the collection and temporary files. The script requires GNU time and Python 3.
+
+```sh
+bash /path/to/tools/storage/regional-preparation.sh /path/to/chartplotter osea-europe nvme
+bash /path/to/tools/storage/regional-preparation.sh /path/to/chartplotter osea-europe microsd
+```
+
+Each command downloads all of Europe into a separate temporary cache under the working directory. Only the first offline four-worker preparation counts toward the limit. NVMe must finish in less than 600 seconds and microSD in less than 1,500 seconds. Both passes must publish all cells and the warm pass must reuse the meshes. Omitting the storage argument keeps the full Europe run untimed for pass/fail purposes.
+
+Verify the printed board model and mount before comparing results. The argument selects the time limit. It does not move the cache or select hardware. The script deletes the temporary cache on exit and keeps logs and timings under `preparation-report/osea-europe-<storage>/`. On Linux, `fs_outputs` counts 512-byte units charged to the process, including temporary writes. Physical device traffic can differ.
+
 ## Dynamic overlays
 
 ```sh
