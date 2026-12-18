@@ -50,10 +50,7 @@ void ViewerUi::drawGeography(const UiFrame& f) {
         if (std::abs(world.y) <= worldWidth / 2) cursor = toGeographic(world);
     }
     contexts->submit(Context::cursor, cursor);
-    std::optional<GeoPoint> boat;
-    if (auto p = vessel.state.position; p && fix != Fix::lost && fix != Fix::stale)
-        boat = GeoPoint{p->longitude, p->latitude};
-    contexts->submit(Context::boat, boat);
+    contexts->boat(vessel);
     if (!geoPainted && !layers_.geoPanel && !layers_.landLine) return;
     geoPainted = layers_.geoPanel || layers_.landLine;
     const auto result = contexts->read(tab);
@@ -83,12 +80,15 @@ void ViewerUi::drawGeography(const UiFrame& f) {
             if (row + 10 < bottom) add(OverlayAnnotation{{16,row}, std::move(value), true, 266}, {ink,0,1,14});
             row += 20;
         };
-        if (!result.position) line("Position unavailable");
+        if (!result.position && result.lastKnown) {
+            line(result.fix==Fix::lost ? "Fix lost - last known" : "Stale - last known");
+            line(std::format("{:.5f}, {:.5f}",result.lastKnown->latitude,result.lastKnown->longitude));
+        } else if (!result.position) line("Position unavailable");
         else {
             auto p = *result.position;
             line(std::format("{:.5f}, {:.5f}", p.latitude, p.longitude));
-            if (boat && p != *boat) {
-                auto bearing = geodesicInverse(*boat, p);
+            if (result.fromBoat) {
+                auto bearing = *result.fromBoat;
                 if (bearing.distanceMetres >= 1) line(std::format("From boat {:.2f} NM {:.0f} T", bearing.distanceMetres/1852, bearing.initialBearingDegrees));
             }
             if (const auto& w = result.water) {

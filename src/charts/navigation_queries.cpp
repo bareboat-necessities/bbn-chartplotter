@@ -130,7 +130,10 @@ std::uint64_t navigationScope(const NavigationQuery& query) {
 }
 
 double alignedLongitude(double longitude, double reference) {
-    return reference + std::remainder(longitude - reference, 360.0);
+    // Avoid rounding the same vertex differently at the two ends of a ring.
+    // A nonzero gap, even below survey precision, invalidates GEOS polygons.
+    if (std::abs(longitude-reference) <= 180.) return longitude;
+    return longitude + 360.*std::nearbyint((reference-longitude)/360.);
 }
 
 double canonicalLongitude(double longitude) {
