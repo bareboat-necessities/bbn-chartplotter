@@ -28,6 +28,7 @@
 #include <geos_c.h>
 #include <ogrsf_frmts.h>
 #include <sqlite3.h>
+#include <zstd.h>
 
 #include <algorithm>
 #include <array>
@@ -839,9 +840,20 @@ public:
         input.exceptions(std::ios::badbit | std::ios::failbit);
         const auto written = size_ - vertices_.size() - prefix_.size() * batchSize;
         std::vector<ChartVertex> batch(batchSize);
+        auto packed = std::make_unique_for_overwrite<char[]>(batchBytes);
         for (std::size_t offset = 0; offset < written; offset += batchSize) {
             checkPortrayalStop(stop);
-            input.read(reinterpret_cast<char*>(batch.data()), batch.size() * sizeof(ChartVertex));
+            std::uint32_t length{};
+            input.read(reinterpret_cast<char*>(&length), sizeof(length));
+            if (!length) {
+                input.read(reinterpret_cast<char*>(batch.data()), batchBytes);
+            } else {
+                if (length >= batchBytes) throw std::runtime_error("Invalid ENC vertex block length");
+                input.read(packed.get(), length);
+                if (ZSTD_decompress(batch.data(), batchBytes, packed.get(), length) != batchBytes) {
+                    throw std::runtime_error("Invalid compressed ENC vertex block");
+                }
+            }
             publish(batch);
         }
         if (!vertices_.empty()) publish(vertices_);
@@ -864,12 +876,20 @@ private:
             stream_.exceptions(std::ios::badbit | std::ios::failbit);
             stream_.open(path_, std::ios::binary | std::ios::trunc);
         }
-        stream_.write(reinterpret_cast<const char*>(vertices_.data()), vertices_.size() * sizeof(ChartVertex));
+        // Only full batches reach disk. Store a raw block if compression
+        // cannot shrink it. The bounded in-memory prefix needs no encoding.
+        auto packed = std::make_unique_for_overwrite<char[]>(batchBytes);
+        const auto size = ZSTD_compress(packed.get(), batchBytes, vertices_.data(), batchBytes, -3);
+        const std::uint32_t length = size < batchBytes ? static_cast<std::uint32_t>(size) : 0;
+        stream_.write(reinterpret_cast<const char*>(&length), sizeof(length));
+        if (length) stream_.write(packed.get(), length);
+        else stream_.write(reinterpret_cast<const char*>(vertices_.data()), batchBytes);
         vertices_.clear();
     }
 
     // Both triangle and line batches must end at primitive boundaries.
     static constexpr std::size_t batchSize = AreaGeometryCache::chunkVertices;
+    static constexpr std::size_t batchBytes = batchSize * sizeof(ChartVertex);
     std::size_t* remaining_{};
     std::optional<StagedFile>* spill_{};
     std::vector<std::vector<ChartVertex>> prefix_;

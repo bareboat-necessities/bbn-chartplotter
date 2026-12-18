@@ -969,8 +969,9 @@ public:
             // Optional space for projected primitives and tiled copies. Under pressure
             // use the normal spill path without waiting for other compilers.
             ResourceReservation scratch;
-            if (catalogue && path.extension() == ".osea") {
-                scratch = bulkScratch(28ULL << 20);
+            if (catalogue) {
+                // S-57 also needs space for topology and the GDAL decoder.
+                scratch = bulkScratch((path.extension() == ".osea" ? 28ULL : 16ULL) << 20);
                 if (!scratch.bytes()) scratch = bulkScratch(12ULL << 20);
             }
             auto result = catalogue
@@ -1061,10 +1062,11 @@ private:
 };
 
 // Keep the generation and cell leases until the corresponding feature
-// transaction is durable. Only OSEA's single inline coverage part is queued.
+// transaction is durable. Coverage may include multiple exclusions.
 struct InitialCell {
     std::optional<CacheLock> lock;
     std::shared_ptr<DatasetGeneration> generation;
+    CoveragePartSource coverage;
     InventoryRevision revision;
     std::vector<InventoryObservation> observations;
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -1349,7 +1351,7 @@ std::vector<unsigned> updateFiles(const fs::path& base) {
 
 ChartRecordSource readGenerationDataset(const fs::path& base, const std::vector<unsigned>& updates,
                                         const fs::path& workspace, std::stop_token stop, bool s101,
-                                        std::size_t decoderBytes, bool wholeCellFits) {
+                                        std::size_t decoderBytes, bool wholeCellFits, std::size_t bufferBytes) {
     struct ReadErrors {
         bool incomplete{};
         bool missingAttributeField{};
@@ -1381,8 +1383,8 @@ ChartRecordSource readGenerationDataset(const fs::path& base, const std::vector<
     }
     // A fitting cell can go straight through GDAL into the normalized spool.
     // Large cells still use the bounded topology index and independent slices.
-    auto dataset = wholeCellFits ? spoolChartDataset(base, workspace, stop)
-                                 : spoolS57ChartDataset(base, workspace, decoderBytes - s57SpoolOverhead, stop);
+    auto dataset = wholeCellFits ? spoolChartDataset(base, workspace, stop, bufferBytes)
+                                 : spoolS57ChartDataset(base, workspace, decoderBytes - s57SpoolOverhead, stop, bufferBytes);
     const auto reported = updateNumber(dataset.metadata.update);
     const bool inland24 = !s101 && inlandEncProfileVersion(dataset.metadata) == "2.4";
     if (errors.incomplete || (errors.missingAttributeField && !inland24) ||
@@ -1601,9 +1603,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                         if (wholeCellFits) work.shrink(required);
                     }
                 }
+                recordBuffer = compiler.bulkScratch(4ULL << 20);
                 try {
                     dataset = readGenerationDataset(base, updates, workspace->path(), stop, s101, decoderBytes,
-                                                    wholeCellFits);
+                                                    wholeCellFits, recordBuffer.bytes());
                 } catch (const ResourcePressure&) {
                     throw;
                 } catch (const std::exception&) {
@@ -1612,7 +1615,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                     const TemporaryDirectory driverStaging(workspace->path());
                     const auto driverPath = reissuedDriverPath(base, updates, driverStaging.path(), stop);
                     dataset = readGenerationDataset(driverPath, updates, workspace->path(), stop, false, decoderBytes,
-                                                    wholeCellFits);
+                                                    wholeCellFits, recordBuffer.bytes());
                 }
                 work.shrink(workspaceBytes);
             }
@@ -1707,20 +1710,22 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         portraying = false;
         const auto update = dataset ? updateNumber(dataset->metadata.update) : updateNumber(installed->cell.update);
         std::optional<InventoryRevision> revision;
-        std::optional<portrayal_sqlite::Database> coverage;
-        // OSEA generates one small rectangular DataCoverage per cell. Keep it
-        // inline and spill additional or large parts to the bounded spool.
-        std::optional<CoveragePolygon> firstPart;
+        // Preserve order and exclusions until activation. Keep common small
+        // coverage sets inline and spill the rest outside the decoder workspace.
+        std::shared_ptr<portrayal_sqlite::Database> coverage;
+        std::vector<CoveragePolygon> inlineParts;
+        std::size_t remainingCoverage = 16 * 1024;
         if (publishing) {
             std::optional<portrayal_sqlite::Statement> part;
             revision.emplace(preparedRevision(provider, identity, input, featureMember, key, *dataset,
                 result, archiveIndex, [&](Bounds bounds, std::span<const std::uint8_t> wkb, bool exclusion) {
-                    if (!firstPart && !coverage && wkb.size() <= 1024) {
-                        firstPart.emplace(CoveragePolygon{bounds, {wkb.begin(), wkb.end()}, exclusion});
+                    if (!coverage && inlineParts.size() < 16 && wkb.size() <= remainingCoverage) {
+                        remainingCoverage -= wkb.size();
+                        inlineParts.push_back({bounds, {wkb.begin(), wkb.end()}, exclusion});
                         return;
                     }
                     if (!coverage) {
-                        coverage.emplace(workspace->path() / "inventory-coverage", stop,
+                        coverage = std::make_shared<portrayal_sqlite::Database>(generation->bundle() / "inventory-coverage", stop,
                             "CREATE TABLE part(west REAL,south REAL,east REAL,north REAL,wkb BLOB,excluded INTEGER); BEGIN;");
                         part.emplace(coverage->get(), "INSERT INTO part VALUES(?,?,?,?,?,?)");
                     }
@@ -1741,7 +1746,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         }
         dataset.reset();
         recordBuffer.reset();
-        if (!coverage) workspace.reset();
+        workspace.reset();
         const auto handoff = !cached && !warmOnly && !readRequest.metadataOnly && !readRequest.viewport;
         if (!handoff) work.reset();
         if (!cached && !warmOnly) {
@@ -1779,16 +1784,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                     syncWithLedger ? generation->bundle() : compiler.cacheDirectory());
             revision->generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
             observe({ActivationState::validated, {}, {}, revision->generationManifest});
-            if (initial) {
-                if (coverage || !firstPart) throw std::runtime_error("Expected one inline OSEA coverage polygon");
-                revision->polygons.push_back(std::move(*firstPart));
-                initial->revision = std::move(*revision);
-                initial->observations = std::move(pending);
-                initial->generation = std::move(generation);
-                return std::nullopt;
-            }
-            const CoveragePartSource replayCoverage = [&](const CoveragePartConsumer& consume) {
-                if (firstPart) consume(firstPart->envelope, firstPart->wkb, firstPart->exclusion);
+            CoveragePartSource replayCoverage = [polygons = std::move(inlineParts), coverage = std::move(coverage), stop]
+                (const CoveragePartConsumer& consume) {
+                for (const auto& part : polygons) consume(part.envelope, part.wkb, part.exclusion);
                 if (!coverage) return;
                 portrayal_sqlite::Statement parts(coverage->get(),
                     "SELECT west,south,east,north,wkb,excluded FROM part ORDER BY rowid");
@@ -1798,6 +1796,13 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                             parts.integer(5) != 0);
                 }
             };
+            if (initial) {
+                initial->coverage = std::move(replayCoverage);
+                initial->revision = std::move(*revision);
+                initial->observations = std::move(pending);
+                initial->generation = std::move(generation);
+                return std::nullopt;
+            }
             if (!compiler.inventory().activateGeneration(*revision, installed ? installed->publication : 0, stop,
                                                          replayCoverage, pending)) {
                 throw std::runtime_error("A newer chart generation superseded " + origin.string());
@@ -1843,7 +1848,7 @@ std::optional<Chart> loadPublished(const ChartCompiler& compiler, const Inventor
 std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& compiler, const std::string& cell,
                               std::stop_token stop, std::string& refreshFailure,
                               const StagedNoaaCell* staged = nullptr, bool warmOnly = false,
-                              bool downloadedAlias = false) {
+                              bool downloadedAlias = false, InitialCell* initial = nullptr) {
     const auto saved = compiler.cacheDirectory() / "noaa" / (cell + ".zip");
     std::optional<CacheLock> lock;
     const auto trace = [&](std::string_view stage) {
@@ -1851,9 +1856,11 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
             std::osyncstream(std::cerr) << "NOAA preparation " << cell << " | " << stage << std::endl;
     };
     trace("waiting for source lock");
-    if (!staged) lock.emplace(saved.string() + ".lock", stop);
+    if (initial) initial->lock.emplace(saved.string() + ".lock", stop, LOCK_EX | LOCK_NB);
+    else if (!staged) lock.emplace(saved.string() + ".lock", stop);
     trace("source lock acquired");
     const auto installed = compiler.inventory().active("installed", cell, /*includeCoverage=*/false);
+    if (initial && installed) throw std::runtime_error("NOAA cell already installed");
     const bool refresh = staged && fs::weakly_canonical(fs::absolute(staged->archive)) != saved;
     std::string key;
     if (!refresh && !downloadedAlias && installed && !installed->generationManifest.empty()) {
@@ -1888,7 +1895,7 @@ std::optional<Chart> loadNoaa(const ChartSources& sources, const ChartCompiler& 
     const auto member = base->lexically_relative(archive).generic_string();
     trace("archive and fingerprint verified");
     auto result = prepareGeneration(compiler, ChartProvider::noaa, cell, saved, input, member, {}, key,
-                                    installed, stop, sources.meshRequest, warmOnly);
+                                    installed, stop, sources.meshRequest, warmOnly, false, nullptr, {}, initial);
     trace("generation ready");
     if (refresh) {
         // The reusable download and its HTTP validators are a convenience
@@ -3039,7 +3046,7 @@ void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std:
 }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
-static void importOseaGroup(const ChartCompiler& compiler, const ChartSources& cached,
+static void importInitialGroup(const ChartCompiler& compiler, const ChartSources& cached,
                             std::span<const std::string> group, std::stop_token stop, Priority priority) {
     std::vector<InitialCell> cells(group.size());
     compiler.featureStore()->stageGroup([&](const FeatureStore::GroupWriter& write) {
@@ -3048,8 +3055,11 @@ static void importOseaGroup(const ChartCompiler& compiler, const ChartSources& c
             jobs.post(i, priority, [&, i] {
                 std::string failure;
                 cells[i].write = &write;
-                const auto* cell = remoteProviderCell(cached, group[i]);
-                loadProviderCell(cached, compiler, *cell, stop, true, failure, true, {}, &cells[i]);
+                if (const auto* cell = remoteProviderCell(cached, group[i])) {
+                    loadProviderCell(cached, compiler, *cell, stop, true, failure, true, {}, &cells[i]);
+                } else {
+                    loadNoaa(cached, compiler, normalizeNoaaCell(group[i]), stop, failure, nullptr, true, false, &cells[i]);
+                }
                 if (!cells[i].generation) throw std::runtime_error("Incomplete initial chart");
                 return PreparationResult{};
             });
@@ -3060,7 +3070,7 @@ static void importOseaGroup(const ChartCompiler& compiler, const ChartSources& c
         });
     }, stop);
     for (const auto& cell : cells) {
-        if (!compiler.inventory().activateGeneration(cell.revision, 0, stop, {}, cell.observations)) {
+        if (!compiler.inventory().activateGeneration(cell.revision, 0, stop, cell.coverage, cell.observations)) {
             throw std::runtime_error("Superseded initial chart");
         }
     }
@@ -3081,7 +3091,8 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
         !fs::exists(sources.cacheDirectory / "features.sqlite") &&
         std::ranges::all_of(remote, [&](const auto& id) {
             const auto* cell = remoteProviderCell(sources, id);
-            return cell && cell->provider == ChartProvider::openseamap && cell->osea;
+            return cell ? cell->provider == ChartProvider::openseamap && cell->osea
+                        : id.starts_with("US") && id.size() == 8;
         });
 #endif
     const auto& compiler = impl_->prepareCompiler(sources, stop, priority, true, parallelIndexReads);
@@ -3093,13 +3104,15 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
     if (initial) {
         // Keep callbacks outside the retry boundary. A failed group can have
         // durable feature rows, but only activated cells may report success.
+        // NOAA archives can contain many coverage parts and larger records.
+        const std::size_t groupSize = std::ranges::all_of(remote, isCommunityChart) ? 128 : 32;
         bool importing = false;
         do {
-            const auto group = remote.first(std::min<std::size_t>(128, remote.size()));
+            const auto group = remote.first(std::min(groupSize, remote.size()));
             try {
                 if (!importing && !compiler.beginInitialImport()) break;
                 importing = true;
-                importOseaGroup(compiler, cached, group, stop, priority);
+                importInitialGroup(compiler, cached, group, stop, priority);
             } catch (const std::exception& error) {
                 if (!stop.stop_requested()) {
                     std::osyncstream(std::clog) << "Resuming individual preparation after " << error.what() << '\n';
