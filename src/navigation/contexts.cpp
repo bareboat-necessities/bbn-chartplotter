@@ -11,12 +11,18 @@ Contexts::Contexts(std::filesystem::path database, std::function<void()> wake)
 Contexts::~Contexts() {
     std::lock_guard lock(mutex_);
     worker_.request_stop();
+    for (auto& s : slots_) s.obsolete.request_stop();
     ready_.notify_all();
 }
 
 ContextResult Contexts::read(Context context) const {
-    std::lock_guard lock(mutex_);
-    return slots_[static_cast<unsigned>(context)].result;
+    std::unique_lock lock(mutex_);
+    auto result = slots_.at(static_cast<unsigned>(context)).result;
+    const auto boat = slots_[static_cast<unsigned>(Context::boat)].result.position;
+    lock.unlock();
+    if (boat && result.position && *boat != *result.position)
+        result.fromBoat = geodesicInverse(*boat,*result.position);
+    return result;
 }
 
 void Contexts::stations(std::shared_ptr<const hydro::Scene> scene) {
@@ -31,8 +37,35 @@ void Contexts::stations(std::shared_ptr<const hydro::Scene> scene) {
 
 void Contexts::submit(Context context, std::optional<GeoPoint> p) {
     std::lock_guard lock(mutex_);
-    auto& slot = slots_[static_cast<unsigned>(context)];
+    auto& slot = slots_.at(static_cast<unsigned>(context));
+    slot.result.lastKnown.reset();
+    slot.result.fix = Fix::absent;
+    setPosition(slot,p);
+}
+
+void Contexts::boat(const Snapshot& sample, Clock::time_point now) {
+    std::lock_guard lock(mutex_);
+    auto& slot = slots_[static_cast<unsigned>(Context::boat)];
+    auto& result = slot.result;
+    result.fix = sample.fix(now);
+    const auto& p = sample.state.position;
+    std::optional<GeoPoint> active;
+    if (result.fix == Fix::absent) result.lastKnown.reset();
+    else if (result.fix == Fix::lost || result.fix == Fix::stale) {
+        if (result.position) result.lastKnown = result.position;
+        else if (!result.lastKnown && p) result.lastKnown = GeoPoint{p->longitude,p->latitude};
+    } else if (p) {
+        active = GeoPoint{p->longitude,p->latitude};
+        result.lastKnown.reset();
+    }
+    setPosition(slot,active);
+}
+
+void Contexts::setPosition(Slot& slot, std::optional<GeoPoint> p) {
+    if (p && !(std::abs(p->latitude)<=90 && std::abs(p->longitude)<=180)) p.reset();
+    if (p && p->longitude==180) p->longitude=-180;
     if (p == slot.result.position) return;
+    slot.obsolete.request_stop();
     slot.result.position = p;
     slot.result.sampled = std::chrono::system_clock::now();
     slot.result.details.reset();
@@ -63,9 +96,11 @@ void Contexts::run(std::stop_token stop) {
         }
         const auto p = *job->result.position;
         const auto scene = stations_;
+        job->obsolete = std::stop_source{};
+        const auto request = job->obsolete.get_token();
         const bool landDue = now >= job->nextShore;
         job->nextQuery = now + (job == &slots_[1] ? 100ms : 200ms);
-        if (landDue) job->nextShore = now + 2min;
+
         std::shared_ptr<const Geography> details;
         std::shared_ptr<const ShoreResult> shore;
         std::shared_ptr<const Water> water;
@@ -84,25 +119,28 @@ void Contexts::run(std::stop_token stop) {
                 store = std::make_unique<FeatureStore>(database_, FeatureStore::Mode::readOnly);
                 cache.emplace(*store);
             }
-            if (!details) details = cache->depth(p,stop);
+            if (!details) details = cache->depth(p,request);
             if (landDue && !shore && !stop.stop_requested())
-                shore = cache->shore(p,stop);
+                shore = std::make_shared<ShoreResult>(nearestLand(*store,p,stop));
         } catch (const std::exception&) {
             cache.reset();
             store.reset();
         }
         try {
-            if (scene && !water && !stop.stop_requested())
+            if (scene && !water && !request.stop_requested())
                 water = std::make_shared<Water>(waterAt(store.get(),scene,p,
-                    std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()),stop));
+                    std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()),request));
             if (landDue && (!shore || !shore->land) && (!details || details->charts.empty()) && !stop.stop_requested())
                 shore = std::make_shared<ShoreResult>(coarseShore(p,worldCoastline()));
         } catch (const std::exception&) {
             // Retain any independent chart observations when a fallback is unavailable.
         }
         lock.lock();
-        if (landDue && shore) job->result.shore = std::move(shore);
-        if (job->result.position == p && stations_==scene) {
+        if (landDue) {
+            job->nextShore = Clock::now()+2min;
+            if (shore) job->result.shore = std::move(shore);
+        }
+        if (!request.stop_requested() && job->result.position == p && stations_==scene) {
             job->result.water = std::move(water);
             job->result.details = std::move(details);
             job->result.unavailable = !job->result.details;
