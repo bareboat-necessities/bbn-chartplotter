@@ -1,4 +1,4 @@
-#include "hydro/hydro.hpp"
+#include "hydro/supplement.hpp"
 #include "cache/cache_file.hpp"
 #include "downloader/http_fetch.hpp"
 #include <nlohmann/json.hpp>
@@ -61,6 +61,40 @@ std::vector<Station> parseCatalogue(std::string_view json, Product product) {
     return stations;
 }
 
+std::vector<Event> parseEvents(std::string_view json, Product product) {
+    const auto data = Json::parse(json);
+    const bool tide = product == Product::tide;
+    const auto& rows = tide ? data.at("predictions") : data.at("current_predictions").at("cp");
+    std::vector<Event> events;
+    for (const auto& row : rows) {
+        const auto utc = timestamp(row.at(tide ? "t" : "Time").get<std::string>());
+        const auto& tag = row.at(tide ? "type" : "Type");
+        EventType type;
+        if (tide && tag == "H") type = EventType::high;
+        else if (tide && tag == "L") type = EventType::low;
+        else if (!tide && tag == "slack") type = EventType::slack;
+        else if (!tide && tag == "flood") type = EventType::flood;
+        else if (!tide && tag == "ebb") type = EventType::ebb;
+        else throw std::runtime_error("Unknown NOAA event");
+        const auto value = number(row.at(tide ? "v" : "Velocity_Major")) * (tide ? 1. : 1852./3600.);
+        if (std::abs(value)>50 || (!events.empty() && utc<=events.back().utc))
+            throw std::runtime_error("Invalid NOAA event sequence");
+        events.push_back({utc,type,float(value)});
+    }
+    if (events.empty()) throw std::runtime_error("No events");
+    return events;
+}
+
+ObservedLevel parseObservation(std::string_view json, std::string_view station) {
+    const auto data = Json::parse(json);
+    if (data.at("metadata").at("id") != station) throw std::runtime_error("Wrong observation station");
+    const auto& row = data.at("data").at(0);
+    auto height = number(row.at("v"));
+    if (std::abs(height)>50) throw std::runtime_error("Invalid observed height");
+    return {timestamp(row.at("t").get<std::string>()),float(height),
+            row.at("q").get<std::string>(),row.at("f").get<std::string>()};
+}
+
 std::vector<Sample> parsePredictions(std::string_view json, Product product) {
     auto data = Json::parse(json);
     const bool tide = product == Product::tide;
@@ -100,6 +134,10 @@ std::string retrieve(const std::filesystem::path& dir, Product product, const St
         url += tide ? "predictions&datum=MLLW&units=metric" :
             std::format("currents_predictions&units=english&vel_type=speed_dir&bin={}", station->bin);
     }
+    return fetchProduct(dir,url,stop);
+}
+
+std::string fetchProduct(const std::filesystem::path& dir, const std::string& url, std::stop_token stop) {
     constexpr auto limit = 12u << 20;
     StagedFile file(dir / "response.json");
     for (int attempt = 0; ; ++attempt) {

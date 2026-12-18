@@ -1,3 +1,6 @@
+#include "hydro/civil_time.hpp"
+#include "hydro/norway.hpp"
+#include "hydro/supplement.hpp"
 #include "hydro/hydro.hpp"
 #include "cache/cache_file.hpp"
 #include "cache/cache_lock.hpp"
@@ -17,6 +20,13 @@ using sqlite::Statement;
 std::string retrieve(const Path&, Product, const Station*, Time, unsigned, std::stop_token);
 
 namespace {
+constexpr int productId(Provider provider, Product product) {
+    return static_cast<int>(provider)*2 + static_cast<int>(product);
+}
+std::string filename(Provider provider, std::uint64_t key) {
+    return std::format("{}/{:016x}.bin", provider == Provider::xtide ? "xtide" :
+        provider == Provider::norway ? "norway" : "noaa",key);
+}
 sqlite::Connection openStore(const Path& cache) {
     auto dir = cache / "hydro";
     std::filesystem::create_directories(dir / "noaa");
@@ -34,6 +44,8 @@ sqlite::Connection openStore(const Path& cache) {
         CREATE VIRTUAL TABLE IF NOT EXISTS bounds USING rtree_i32(id,x0,x1,y0,y1);
         CREATE TABLE IF NOT EXISTS files(
           path TEXT PRIMARY KEY, bytes INTEGER, checksum INTEGER, start INTEGER, end INTEGER);
+        CREATE TABLE IF NOT EXISTS supplemental(
+          station INTEGER, kind INTEGER, checked INTEGER, checksum INTEGER, PRIMARY KEY(station,kind)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS products(
           station INTEGER, kind INTEGER, path TEXT, PRIMARY KEY(station,kind)) WITHOUT ROWID;
     )");
@@ -46,14 +58,15 @@ std::uint64_t checksum(serde::View bytes) {
     return hash.value();
 }
 
-std::vector<Sample> load(sqlite3* db, const Path& cache, std::int64_t id, Time now) {
+std::vector<Sample> load(sqlite3* db, const Path& cache, std::int64_t id, Time now, Provider provider) {
     Statement q(db, "SELECT path, bytes, checksum, start, end FROM products JOIN files USING(path) "
-                    "WHERE station=? AND kind=0 AND start<=?2 AND end>=?2");
+                    "WHERE station=? AND kind=?3 AND start<=?2 AND end>=?2");
     q.bind(1,id);
     q.bind(2,now.time_since_epoch().count());
+    q.bind(3,int(provider == Provider::xtide ? Kind::harmonic : Kind::prediction));
     if (!q.row()) return {};
     const auto key = std::uint64_t(q.integer(2));
-    const auto name = std::format("noaa/{:016x}.bin", key);
+    const auto name = filename(provider,key);
     if (q.textView(0) != name) return {};
     auto bytes = readWholeFile(cache / "hydro" / name, 2<<20);
     if (bytes.size()!=std::size_t(q.integer(1)) || checksum(bytes)!=key || bytes.size()%16) return {};
@@ -74,13 +87,14 @@ std::vector<Candidate> candidates(sqlite3* db, const Request& r) {
     const double dy = r.radiusMetres / 110000.;
     const auto lat = std::abs(p.latitude)+dy;
     const double dx = lat >= 89.9 ? 180 : std::min(180.,dy/std::cos(lat*std::numbers::pi/180));
+    // Keep the R-tree outermost. The product index alone scans the whole regional catalog.
     Statement q(db, "SELECT id,external,name,lon,lat,bin,depth,subordinate,reference FROM bounds "
-        "JOIN stations USING(id) WHERE x1>=? AND x0<=? AND y1>=? AND y0<=? AND product=?");
+        "CROSS JOIN stations USING(id) WHERE x1>=? AND x0<=? AND y1>=? AND y0<=? AND product=?");
     for (double x : {p.longitude, p.longitude-360, p.longitude+360}) {
         if (x+dx < -180 || x-dx > 180) continue;
         q.bind(1,(x-dx)*1e7); q.bind(2,(x+dx)*1e7);
         q.bind(3,(p.latitude-dy)*1e7); q.bind(4,(p.latitude+dy)*1e7);
-        q.bind(5,int(r.product));
+        q.bind(5,productId(r.provider,r.product));
         while (q.row()) {
             Station s{};
             s.position = {q.integer(3)/1e7,q.integer(4)/1e7};
@@ -88,7 +102,7 @@ std::vector<Candidate> candidates(sqlite3* db, const Request& r) {
             if (g.distanceMetres > r.radiusMetres) continue;
             s.distance = g.distanceMetres;
             s.bearing = g.initialBearingDegrees;
-            s.id = q.text(1); s.name = q.text(2); s.product = r.product;
+            s.id = q.text(1); s.name = q.text(2); s.product = r.product; s.provider = r.provider;
             s.bin = int(q.integer(5));
             if (!q.null(6)) s.depthMetres = q.real(6);
             s.subordinate = q.integer(7);
@@ -102,22 +116,41 @@ std::vector<Candidate> candidates(sqlite3* db, const Request& r) {
 }
 }
 
+struct StationIndex::Impl {
+    sqlite::Connection db;
+    explicit Impl(const Path& cache) : db(openStore(cache)) {}
+};
+StationIndex::StationIndex(const Path& cache) : impl_(std::make_unique<Impl>(cache)) {}
+StationIndex::~StationIndex() = default;
+std::vector<Station> StationIndex::nearby(Request r) const {
+    if (!(r.radiusMetres > 0 && r.radiusMetres <= 100000 &&
+        std::abs(r.position.latitude)<=90 && std::abs(r.position.longitude)<=180))
+        throw std::invalid_argument("Invalid station query");
+    std::vector<Station> out;
+    for (auto& entry : candidates(impl_->db.get(),r)) {
+        if (out.size() >= r.limit) break;
+        out.push_back(std::move(entry.second));
+    }
+    return out;
+}
+
 void ingest(const Path& cache, Product product, const std::vector<Station>& stations) {
     if (stations.empty()) throw std::invalid_argument("Empty catalogue");
+    const auto provider = stations.front().provider;
     auto db = openStore(cache);
     sqlite::Transaction tx(db.get());
     Statement mark(db.get(), "UPDATE stations SET checked=0 WHERE product=?");
-    mark.bind(1,int(product)); mark.run();
+    mark.bind(1,productId(provider,product)); mark.run();
     Statement put(db.get(), "INSERT INTO stations(product,external,bin,name,lon,lat,depth,subordinate,reference,checked)"
         " VALUES(?,?,?,?,?,?,?,?,?,unixepoch()) ON CONFLICT(product,external,bin) DO UPDATE SET "
         "name=excluded.name,lon=excluded.lon,lat=excluded.lat,depth=excluded.depth,subordinate=excluded.subordinate,"
         "reference=excluded.reference,checked=excluded.checked RETURNING id");
     Statement index(db.get(),"INSERT OR REPLACE INTO bounds VALUES(?1,?2,?2,?3,?3)");
     for (const auto& s : stations) {
-        if (s.product != product || s.id.empty() || !(std::abs(s.position.latitude)<=90 &&
+        if (s.provider != provider || s.product != product || s.id.empty() || !(std::abs(s.position.latitude)<=90 &&
             std::abs(s.position.longitude)<=180)) throw std::invalid_argument("Invalid station");
         const auto x = std::llround(s.position.longitude*1e7), y = std::llround(s.position.latitude*1e7);
-        put.bind(1,int(product)); put.bind(2,s.id); put.bind(3,s.bin); put.bind(4,s.name);
+        put.bind(1,productId(provider,product)); put.bind(2,s.id); put.bind(3,s.bin); put.bind(4,s.name);
         put.bind(5,x); put.bind(6,y);
         if (s.depthMetres) put.bind(7,*s.depthMetres); else put.bindNull(7);
         put.bind(8,int(s.subordinate)); put.bind(9,s.reference);
@@ -126,6 +159,7 @@ void ingest(const Path& cache, Product product, const std::vector<Station>& stat
         put.reset(); index.run(); index.reset();
     }
     sqlite::execute(db.get(),"DELETE FROM bounds WHERE id IN (SELECT id FROM stations WHERE checked=0);"
+        "DELETE FROM supplemental WHERE station IN (SELECT id FROM stations WHERE checked=0);"
         "DELETE FROM products WHERE station IN (SELECT id FROM stations WHERE checked=0);"
         "DELETE FROM stations WHERE checked=0;");
     tx.commit();
@@ -144,7 +178,8 @@ void save(const Path& cache, const Series& series) {
         previous = s.utc;
     }
     auto hash = checksum(writer.data());
-    auto name = std::format("noaa/{:016x}.bin", hash);
+    auto name = filename(series.station.provider,hash);
+    std::filesystem::create_directories((cache / "hydro" / name).parent_path());
     publishFile(cache / "hydro" / name, {writer.data()}, true);
     sqlite::Transaction tx(db.get());
     Statement file(db.get(),"INSERT OR REPLACE INTO files VALUES(?,?,?,?,?)");
@@ -154,7 +189,7 @@ void save(const Path& cache, const Series& series) {
     file.run();
     Statement link(db.get(),"INSERT OR REPLACE INTO products SELECT id,?,? FROM stations "
                            "WHERE product=? AND external=? AND bin=?");
-    link.bind(1,int(series.kind)); link.bind(2,name); link.bind(3,int(series.station.product));
+    link.bind(1,int(series.kind)); link.bind(2,name); link.bind(3,productId(series.station.provider,series.station.product));
     link.bind(4,series.station.id); link.bind(5,series.station.bin); link.run();
     if (!sqlite3_changes(db.get())) throw std::runtime_error("Unknown hydrographic station");
     tx.commit();
@@ -184,30 +219,35 @@ Report prepare(const Path& cache, Request request, std::stop_token stop) {
     const auto start = floor<days>(now);
     Report report;
     Statement count(db.get(),"SELECT count(*),min(checked) FROM stations WHERE product=?");
-    count.bind(1,int(request.product));
+    count.bind(1,productId(request.provider,request.product));
     if (!count.row()) throw std::runtime_error("Missing station inventory");
     report.catalogue = unsigned(count.integer(0));
     bool refresh = !report.catalogue || Time(seconds(count.integer(1))) + days(7) < now;
     count.reset();
+    const bool norwegian = request.provider == Provider::norway && request.product == Product::tide;
+    if (request.provider != Provider::noaa && !norwegian) request.offline = true;
     if (!request.offline && refresh) {
-        auto rows = parseCatalogue(retrieve(dir,request.product,nullptr,start,0,stop),request.product);
+        auto rows = norwegian ? norwegianStations(kartverket(dir,nullptr,start,0,stop)) :
+            parseCatalogue(retrieve(dir,request.product,nullptr,start,0,stop),request.product);
         ingest(cache,request.product,rows);
         report.catalogue = unsigned(rows.size());
     }
     unsigned attempts{};
     for (auto& [id,station] : candidates(db.get(),request)) {
         if (stop.stop_requested() || report.stations.size()>=request.limit) break;
-        Series series{station,Kind::prediction,{}};
-        try { series.samples = load(db.get(),cache,id,now); }
+        Series series{station,request.provider == Provider::xtide ? Kind::harmonic : Kind::prediction,{}};
+        try { series.samples = load(db.get(),cache,id,now,request.provider); }
         catch (const std::runtime_error&) { series.samples.clear(); }
         if (!request.offline && !station.subordinate && attempts < request.limit &&
             (series.samples.empty() || series.samples.back().utc < start + days(request.days))) {
             ++attempts;
             try {
                 std::this_thread::sleep_for(250ms);
-                auto samples = parsePredictions(retrieve(dir,request.product,&station,start,request.days,stop),request.product);
+                auto samples = norwegian ?
+                    norwegianLevels(kartverket(dir,&station,start,request.days,stop),station.id) :
+                    parsePredictions(retrieve(dir,request.product,&station,start,request.days,stop),request.product);
                 if (samples.front().utc > now || samples.back().utc < start + days(request.days))
-                    throw std::runtime_error("Truncated NOAA predictions");
+                    throw std::runtime_error("Truncated station predictions");
                 series.samples = std::move(samples);
                 save(cache,series);
                 ++report.downloaded;
@@ -215,6 +255,9 @@ Report prepare(const Path& cache, Request request, std::stop_token stop) {
                 if (stop.stop_requested()) break;
             }
         }
+        if (request.provider == Provider::noaa && !series.samples.empty() && !stop.stop_requested())
+            supplement(db.get(),dir,id,series,request,now,stop);
+        if (!series.samples.empty()) prepareCivilTime(series,stationZone(station));
         if (!series.samples.empty()) report.stations.push_back(std::move(series));
     }
     return report;

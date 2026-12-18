@@ -70,6 +70,7 @@ if(NOT WIN32)
     pkg_check_modules(TERRAIN_HDF5 QUIET IMPORTED_TARGET hdf5-serial)
 endif()
 
+option(BBN_TCD "Enable local XTide reference tide calculations with libtcd" OFF)
 option(BBN_FEATURE_DATABASE "Build the SQLite chart feature database when SQLite3 is available" ON)
 option(BBN_CLI_SMOKE_TESTS "Enable the chartplotter CLI smoke test with Python and Xvfb" OFF)
 
@@ -179,7 +180,8 @@ target_include_directories(chart-cache INTERFACE src)
 target_link_libraries(chart-cache PRIVATE OpenSSL::Crypto Threads::Threads)
 
 add_library(chart-data STATIC
-    src/hydro/noaa.cpp src/hydro/store.cpp src/hydro/worker.cpp
+    src/hydro/norway.cpp src/hydro/canada.cpp src/hydro/harmonics.cpp
+    src/hydro/noaa.cpp src/hydro/supplement.cpp src/hydro/store.cpp src/hydro/worker.cpp
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
     src/core/navigation.cpp src/core/coordinates.cpp
@@ -207,6 +209,13 @@ add_library(chart-data STATIC
     src/relief/relief_providers.cpp src/relief/regional_relief.cpp src/relief/auxiliary_relief.cpp
     src/relief/pacific_relief.cpp src/relief/noaa_crm_relief.cpp src/relief/ibcao_relief.cpp
     src/relief/relief_cache.cpp)
+if(BBN_TCD)
+    find_path(TCD_INCLUDE_DIR tcd.h REQUIRED)
+    find_library(TCD_LIBRARY tcd REQUIRED)
+    target_include_directories(chart-data PRIVATE "${TCD_INCLUDE_DIR}")
+    target_compile_definitions(chart-data PRIVATE BBN_TCD)
+    target_link_libraries(chart-data PRIVATE "${TCD_LIBRARY}")
+endif()
 target_include_directories(chart-data PUBLIC src PRIVATE src/third_party "${NLOHMANN_INCLUDE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
 target_compile_definitions(chart-data PRIVATE
@@ -221,12 +230,15 @@ if(TERRAIN_HDF5_FOUND)
 endif()
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
-    add_library(chart-feature-store STATIC src/navigation/geography.cpp src/navigation/contexts.cpp src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
+    add_library(chart-feature-store STATIC src/navigation/geography.cpp src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
     target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads chart-sqlite PkgConfig::CHART_DATA)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
-    target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp)
+    target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp src/navigation/contexts.cpp
+        src/navigation/coarse_shore.cpp src/navigation/water.cpp)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
+    add_executable(navigation-example examples/navigation.cpp)
+    target_link_libraries(navigation-example PRIVATE chart-feature-store chart-data)
     add_executable(chart-query src/app/chart_query.cpp)
     target_link_libraries(chart-query PRIVATE chart-feature-store chart-data)
     install(TARGETS chart-query RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
@@ -369,9 +381,14 @@ if(BUILD_TESTING)
     add_executable(sqlite-tests tests/sqlite_tests.cpp)
     target_link_libraries(sqlite-tests PRIVATE chart-sqlite)
     add_test(NAME sqlite-tests COMMAND sqlite-tests)
+    add_executable(norway-tests tests/norway_tests.cpp)
+    target_link_libraries(norway-tests PRIVATE chart-data)
+    add_test(NAME norway-tests COMMAND norway-tests)
     add_executable(hydro-tests tests/hydro_tests.cpp)
     target_link_libraries(hydro-tests PRIVATE chart-data)
     add_test(NAME hydro-tests COMMAND hydro-tests)
+    add_executable(navigation-benchmark EXCLUDE_FROM_ALL tests/navigation_benchmark.cpp)
+    target_link_libraries(navigation-benchmark PRIVATE chart-data)
     add_executable(current-tests tests/current_tests.cpp)
     target_link_libraries(current-tests PRIVATE chart-data)
     add_test(NAME current-tests COMMAND current-tests)
@@ -431,6 +448,9 @@ if(BUILD_TESTING)
         add_executable(feature-store-tests tests/feature_store_tests.cpp)
         target_link_libraries(feature-store-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA SQLite::SQLite3)
         add_test(NAME feature-store-tests COMMAND feature-store-tests)
+        add_executable(shore-tests tests/shore_tests.cpp)
+        target_link_libraries(shore-tests PRIVATE chart-data)
+        add_test(NAME shore-tests COMMAND shore-tests)
         add_executable(navigation-query-tests tests/navigation_query_tests.cpp)
         target_link_libraries(navigation-query-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA)
         add_test(NAME navigation-query-tests COMMAND navigation-query-tests)

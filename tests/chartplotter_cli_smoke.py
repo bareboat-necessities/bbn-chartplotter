@@ -140,6 +140,8 @@ def run_suite(args, work):
     noaa_cache = remote_cache / "noaa"
     noaa_cache.mkdir(parents=True)
     (noaa_cache / "US5TESTA.zip").write_bytes(archive.read_bytes())
+    cli("reject unsupported station provider", *empty, *offline, "--hydro-tcd", "fixture.tcd",
+        "--hydro-provider", "invalid", status=1, expect="Unknown --hydro-provider")
     cli("offline hydrographic cache", *empty, *offline, "--prepare-tides", "--prepare-currents",
         "--hydro-region=-74.1,40.5,-73.9,40.8", "--hydro-days", "3", "--hydro-provider", "noaa",
         status=1, expect="Tides catalogue 0")

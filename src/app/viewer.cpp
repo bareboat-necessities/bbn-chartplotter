@@ -972,10 +972,13 @@ struct ViewerState {
             const auto camera = updateView();
             if (ui.water) {
                 const bool broad = !options.sources.offline && options.sources.prefetchNm > 0;
+                std::optional<GeoPoint> boat;
+                if (auto pos = ui.vessel.state.position; pos && ui.fix != navigation::Fix::lost &&
+                    ui.fix != navigation::Fix::stale) boat = GeoPoint{pos->longitude,pos->latitude};
                 ui.water->request(toGeographic(camera.view.center),
                     !options.noTides && (broad || status.layers.tides || status.layers.geoPanel),
                     !options.noCurrents && (broad || status.layers.currents || status.layers.geoPanel),
-                    !interaction.navigating() && transferMayRun(Activity::background, loader.activity()));
+                    !interaction.navigating() && transferMayRun(Activity::background, loader.activity()), boat);
             }
             updateNoaa(camera);
             if (options.autoInstallBasemap()) {
@@ -1145,7 +1148,10 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     if (!startup.batchMode && (!options.noTides || !options.noCurrents)) {
         ui.waterEvent = SDL_RegisterEvents(1);
         if (ui.waterEvent != Uint32(-1)) ui.water = std::make_unique<hydro::Worker>(
-            options.sources.cacheDirectory, options.sources.offline, options.hydroDays, [type = ui.waterEvent] {
+            options.sources.cacheDirectory, options.sources.offline, options.hydroDays,
+            options.hydroProvider == "norway" ? hydro::Provider::norway :
+            options.hydroProvider == "xtide" ? hydro::Provider::xtide :
+            options.hydroProvider == "canada" ? hydro::Provider::canada : hydro::Provider::noaa, [type = ui.waterEvent] {
                 SDL_Event e{};
                 e.type = type;
                 SDL_PushEvent(&e);

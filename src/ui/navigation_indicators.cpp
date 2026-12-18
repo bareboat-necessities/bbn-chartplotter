@@ -47,13 +47,22 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
     const auto ink = frame.palette == ChartPalette::night ? color(231, 130, 110) :
         frame.palette == ChartPalette::dusk ? color(229, 202, 159) : color(250, 251, 252);
     auto label = [&](OverlayId element, Point at, std::string value, double width, bool alert) {
-        if (value.empty()) batch.remove.push_back(element);
-        else batch.upsert.push_back({element, OverlayAnnotation{at, std::move(value), true, width},
+        if (value.empty()) {
+            batch.remove.push_back(element);
+            batch.remove.push_back(element+2);
+            return;
+        }
+        const auto left = at.x-5;
+        const auto right = std::min(size.x-3,at.x+std::min(width,10.*value.size())+5);
+        const auto y = at.y;
+        batch.upsert.push_back({element+2,OverlayScreenPath{{{left,y-11},{right,y-11},{right,y+11},{left,y+11}},true},
+            {0,color(13,30,48,211),0}, {.pickable=false,.zOrder=89}});
+        batch.upsert.push_back({element, OverlayAnnotation{at, std::move(value), true, width},
             {alert ? color(255, 155, 77) : ink, color(14, 24, 33, 230), 1, 15},
             {.pickable = false, .zOrder = 90}});
     };
     label(id, {10, 21}, warning, size.x - 20, zoom_ >= ZoomLevel::warning);
-    label(id + 1, {size.x - 145, 97}, ui::tr(units.label()), 137, false);
+    label(id + 1, {size.x - 145, 100}, ui::tr(units.label()), 137, false);
     if (renderer_.applyUiBatch(std::move(batch)).rejected.empty()) indicators_ = std::move(layout);
 }
 }

@@ -1,0 +1,22 @@
+name: Kartverket tide integration
+on:
+  workflow_dispatch:
+  push:
+    branches: [nav/norway]
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libxml2-dev libsqlite3-dev libproj-dev libcurl4-openssl-dev nlohmann-json3-dev
+          g++-14 -std=c++20 -O2 -Isrc tests/norway_tests.cpp src/hydro/{norway,noaa,store,supplement}.cpp src/core/geodesics.cpp src/cache/cache_file.cpp src/platform/files.cpp src/downloader/http_fetch.cpp $(pkg-config --cflags --libs libxml-2.0) -lsqlite3 -lcurl -lproj -o live
+          /usr/bin/time -v ./live live-cache
+      - if: always()
+        run: du -ab live-cache | tail -20
