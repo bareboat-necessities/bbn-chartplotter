@@ -8,6 +8,7 @@
 #include "navigation/contexts.hpp"
 #endif
 #include "navigation/orientation.hpp"
+#include "hydro/worker.hpp"
 #include "navigation/indicators.hpp"
 #include "ui/chart_piano.hpp"
 #include "ui/selection_inspector.hpp"
@@ -58,6 +59,15 @@ public:
     void drawGeography(const UiFrame&);
     bool geoInput(const SDL_Event&, Point);
 #endif
+    std::unique_ptr<hydro::Worker> water;
+    Uint32 waterEvent{};
+    void drawHydro(const UiFrame&);
+    bool hydroInput(const SDL_Event&, Point);
+    struct Marker { Point point; std::string id; int bin; hydro::Product product; };
+    std::vector<Marker> markers;
+    std::optional<Marker> selectedStation;
+    int timeMinutes{}, hoursShown{24};
+    bool hydroPainted{};
     navigation::Snapshot vessel{};
     navigation::Fix fix{};
     navigation::Orientation orientation{};

@@ -179,7 +179,7 @@ target_include_directories(chart-cache INTERFACE src)
 target_link_libraries(chart-cache PRIVATE OpenSSL::Crypto Threads::Threads)
 
 add_library(chart-data STATIC
-    src/hydro/noaa.cpp src/hydro/store.cpp
+    src/hydro/noaa.cpp src/hydro/store.cpp src/hydro/worker.cpp
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
     src/core/navigation.cpp src/core/coordinates.cpp
@@ -247,7 +247,7 @@ target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::
     PRIVATE PkgConfig::CHART_DATA PkgConfig::SCREEN_TEXT)
 
 add_library(chart-ui STATIC
-    src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
+    src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
     src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
 target_link_libraries(chart-ui PUBLIC chart-renderer)
 if(TARGET chart-feature-store)
@@ -369,6 +369,9 @@ if(BUILD_TESTING)
     add_executable(hydro-tests tests/hydro_tests.cpp)
     target_link_libraries(hydro-tests PRIVATE chart-data)
     add_test(NAME hydro-tests COMMAND hydro-tests)
+    add_executable(current-tests tests/current_tests.cpp)
+    target_link_libraries(current-tests PRIVATE chart-data)
+    add_test(NAME current-tests COMMAND current-tests)
     add_executable(cache-tests tests/cache_tests.cpp)
     target_link_libraries(cache-tests PRIVATE chart-cache)
     add_test(NAME cache-tests COMMAND cache-tests)
