@@ -906,11 +906,11 @@ ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std:
 }
 
 ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
-                                   std::stop_token stop) {
+                                   std::stop_token stop, std::size_t recordBufferBytes) {
     if (stop.stop_requested()) throw std::runtime_error("ENC ingestion canceled");
     const auto standard = isS101Cell(path) ? EncStandard::s101 : EncStandard::s57;
     auto input = openChartDataset(path, standard);
-    auto spool = std::make_shared<NormalizedSpool>(workspace);
+    auto spool = std::make_shared<NormalizedSpool>(workspace, recordBufferBytes);
     auto metadata = spool->write([&](const auto& append) {
         return readDatasetRecords(*input, path, standard, stop, append);
     });
@@ -918,9 +918,9 @@ ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std
 }
 
 ChartRecordSource spoolS57ChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
-                                      std::size_t workingBytes, std::stop_token stop) {
+                                      std::size_t workingBytes, std::stop_token stop, std::size_t recordBufferBytes) {
     registerGdalDrivers();
-    auto spool = std::make_shared<NormalizedSpool>(workspace);
+    auto spool = std::make_shared<NormalizedSpool>(workspace, recordBufferBytes);
     auto metadata = spool->write([&](const auto& append) {
         std::optional<DatasetMetadata> metadata;
         visitS57Slices(path, workspace, workingBytes, stop,

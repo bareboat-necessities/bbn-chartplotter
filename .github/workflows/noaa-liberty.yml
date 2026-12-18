@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        region: [noaa-liberty]
+        region: [noaa-liberty, noaa-usa]
     uses: ./.github/workflows/vector-preparation.yml
     with:
       region: ${{ matrix.region }}
