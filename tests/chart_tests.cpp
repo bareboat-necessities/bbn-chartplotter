@@ -871,6 +871,28 @@ void testMeshPaging(const fs::path& path) {
            "An obsolete mesh cache signature must be rejected before decoding");
 }
 
+void testMeshBlocks(const fs::path& path) {
+    const chart::Bounds bounds{0, 0, 10, 10};
+    for (const unsigned count : {513U, 65538U}) {
+        chart::Tile tile{.origin = {0, 0}, .bounds = bounds, .order = 1, .vertices = {}};
+        for (unsigned i = 0; i < count; ++i) {
+            tile.vertices.push_back({.x = static_cast<float>(i) / 8192, .y = i % 3 ? -0.0F : 1.0F,
+                                     .offsetX = i % 2 ? -1.25F : 0.0F, .rgba = i * 2654435761U});
+        }
+        // Duplicate a triangle in reverse to force backward index deltas.
+        for (unsigned i : {2U, 1U, 0U}) tile.vertices.push_back(tile.vertices[i]);
+        chart::writeCache(path, {.name = "BLOCKS", .bounds = bounds, .tiles = {tile}});
+        const auto loaded = chart::readCache(path);
+        const auto& vertices = loaded.tiles.at(0).vertices;
+        expect(vertices.size() == tile.vertices.size(), "Mesh index count changed");
+        using Bits = std::array<std::uint32_t, 8>;
+        for (std::size_t i = 0; i < vertices.size(); ++i) {
+            expect(std::bit_cast<Bits>(vertices[i]) == std::bit_cast<Bits>(tile.vertices[i]),
+                   "Mesh block changed vertex bits or triangle order");
+        }
+    }
+}
+
 void testStreamedMeshVerification(const fs::path& path) {
     const chart::Bounds bounds{0, 0, 10, 10};
     chart::Tile tile{.origin = {0, 0}, .bounds = bounds, .order = 1, .vertices = {}};
@@ -2084,6 +2106,7 @@ int main(int argc, char** argv) {
         testNonregularCache(fs::path(temp) / "nonregular.mesh");
         testCache(fs::path(temp) / "cache" / "cache.mesh");
         testMeshPaging(fs::path(temp) / "cache" / "paged.mesh");
+        testMeshBlocks(fs::path(temp) / "cache" / "blocks.mesh");
         testStreamedMeshVerification(fs::path(temp) / "cache" / "verified.mesh");
         testStreamedMeshPublication(fs::path(temp) / "cache" / "streamed.mesh");
         testTileSpoolCoalescing(fs::path(temp) / "cache");

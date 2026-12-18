@@ -54,7 +54,7 @@ jobs:
           REGION: ${{ inputs.region }}
         run: |
           sed -i '/^run catalogue/i if [[ -d snapshot ]]; then cp -a snapshot/. "$cache/"; else' tools/storage/regional-preparation.sh
-          sed -i '65i cp -a "$cache" snapshot; fi' tools/storage/regional-preparation.sh
+          sed -i '66i cp -a "$cache" snapshot; fi' tools/storage/regional-preparation.sh
           cat >> tools/storage/regional-preparation.sh <<'EOF'
           grep -m1 'Resuming individual' "$report/cold.log" || true
           du -h "$cache/features.sqlite"
