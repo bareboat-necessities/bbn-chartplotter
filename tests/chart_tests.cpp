@@ -951,6 +951,14 @@ void testStreamedMeshPublication(const fs::path& path) {
     }
     expect(canceled && resources.snapshot().diskBytes == 0 && chart::readCache(path).tiles.size() == 1,
            "Canceling mesh publication must preserve the previous cache");
+    // Cross the 64 KiB inline directory limit and check both sides of the spill.
+    chart::ChartCacheWriter many(path, {});
+    for (unsigned i = 0; i < 600; ++i) many.append(tile);
+    many.finish(metadata);
+    const auto spilled = chart::readCache(path);
+    expect(spilled.tiles.size() == 600 && spilled.tiles.front().featureRanges[0].record == 7 &&
+           spilled.tiles.back().featureRanges[1].soundingDepth == 9.75F,
+           "Directory spill must preserve early and late frame metadata");
 }
 
 void testTileSpoolCoalescing(const fs::path& directory) {

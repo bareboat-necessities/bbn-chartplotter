@@ -94,6 +94,17 @@ void syncPath(const fs::path& path, int flags) {
 
 } // namespace
 
+void syncGenerationDirectory(const fs::path& directory, const fs::path& cacheRoot) {
+    const auto relative = directory.lexically_normal().lexically_relative(cacheRoot.lexically_normal());
+    if (relative.empty() || *relative.begin() == "..") {
+        throw std::invalid_argument("Generation directory outside chart cache");
+    }
+    for (auto path = relative; !path.empty() && path != "."; path = path.parent_path()) {
+        syncPath(cacheRoot / path, O_DIRECTORY);
+    }
+    syncPath(cacheRoot, O_DIRECTORY);
+}
+
 void syncGenerationArtifact(const fs::path& artifact, const fs::path& cacheRoot) {
     syncGenerationArtifacts(std::span(&artifact, 1), cacheRoot);
 }

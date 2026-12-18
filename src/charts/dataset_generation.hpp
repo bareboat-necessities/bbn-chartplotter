@@ -59,6 +59,9 @@ inline constexpr std::string_view preparedOrderDigits = "0123456789abcdef";
 [[nodiscard]] std::filesystem::path datasetGenerationLock(const std::filesystem::path& bundle);
 // Open a regular lease file. The caller owns the descriptor or receives -1 and errno.
 [[nodiscard]] int openDatasetGenerationLease(const std::filesystem::path& bundle, bool create = false);
+// After a file has been synchronized before rename, only the directory
+// entries between its final location and the cache root need a barrier.
+void syncGenerationDirectory(const std::filesystem::path& directory, const std::filesystem::path& cacheRoot);
 // Flush the artifact and its directories through the cache root before any
 // SQLite transaction can make a reference to it visible.
 void syncGenerationArtifact(const std::filesystem::path& artifact, const std::filesystem::path& cacheRoot);

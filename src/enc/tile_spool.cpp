@@ -16,6 +16,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -106,14 +107,12 @@ void transferPayload(std::span<chart::platform::IoVec> buffers, const Transfer& 
 }
 
 // Keep large geometry out of SQLite overflow pages. The index stores offsets
-// into this private append-only file and reads each chunk in its paint order.
+// into a bounded prefix and a private spill file. Each chunk lives wholly
+// in one or the other, so paint-order replay never has to join fragments.
 class TilePayload {
 public:
-    explicit TilePayload(const std::filesystem::path& path)
-        : staging_(path), file_(chart::platform::open(staging_.path(), O_RDWR | O_CLOEXEC)) {
-        if (file_ < 0) throw std::system_error(errno, std::generic_category(), "Open staged ENC tile payload");
-    }
-    ~TilePayload() { chart::platform::close(file_); }
+    explicit TilePayload(const std::filesystem::path& path) : path_(path) {}
+    ~TilePayload() { if (file_ >= 0) chart::platform::close(file_); }
     TilePayload(const TilePayload&) = delete;
     TilePayload& operator=(const TilePayload&) = delete;
 
@@ -129,7 +128,21 @@ public:
             }
             bytes += buffer.iov_len;
         }
-        transferPayload(buffers, [&](const chart::platform::IoVec* parts, int count) { return chart::platform::writev(file_, parts, count); });
+        if (!staging_ && bytes <= capacity - used_) {
+            for (const auto& buffer : buffers) {
+                if (buffer.iov_len) std::memcpy(prefix_.get() + used_, buffer.iov_base, buffer.iov_len);
+                used_ += buffer.iov_len;
+            }
+        } else {
+            if (!staging_) {
+                staging_.emplace(path_);
+                file_ = chart::platform::open(staging_->path(), O_RDWR | O_CLOEXEC);
+                if (file_ < 0) throw std::system_error(errno, std::generic_category(), "Open staged ENC tile payload");
+            }
+            transferPayload(buffers, [&](const chart::platform::IoVec* parts, int count) {
+                return chart::platform::writev(file_, parts, count);
+            });
+        }
         const auto offset = size_;
         size_ += static_cast<chart::platform::Offset>(bytes);
         largestChunk_ = std::max(largestChunk_, bytes);
@@ -148,7 +161,16 @@ public:
         if (tile.vertices.empty() || tile.vertices.size() % 3 != 0) {
             throw std::runtime_error("Invalid staged ENC triangle count");
         }
-        auto position = static_cast<chart::platform::Offset>(offset);
+        if (offset < static_cast<sqlite3_int64>(used_)) {
+            auto pos = static_cast<std::size_t>(offset);
+            for (const auto& buffer : buffers) {
+                if (buffer.iov_len > used_ - pos) throw std::runtime_error("Truncated staged ENC tile");
+                if (buffer.iov_len) std::memcpy(buffer.iov_base, prefix_.get() + pos, buffer.iov_len);
+                pos += buffer.iov_len;
+            }
+            return;
+        }
+        auto position = static_cast<chart::platform::Offset>(offset) - static_cast<chart::platform::Offset>(used_);
         transferPayload(buffers, [&](const chart::platform::IoVec* parts, int count) {
             const auto read = chart::platform::preadv(file_, parts, count, position);
             if (read > 0) position += read;
@@ -157,8 +179,12 @@ public:
     }
 
 private:
-    StagedFile staging_;
-    int file_;
+    static constexpr std::size_t capacity = 128 * 1024;
+    std::unique_ptr<char[]> prefix_ = std::make_unique_for_overwrite<char[]>(capacity);
+    std::size_t used_{};
+    std::filesystem::path path_;
+    std::optional<StagedFile> staging_;
+    int file_{-1};
     chart::platform::Offset size_{};
     std::size_t largestChunk_{};
 };

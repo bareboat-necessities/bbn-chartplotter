@@ -2540,7 +2540,10 @@ private:
         }
     }
 
-    static constexpr int min_certified_coordinates = 32;
+    // Try the exact directed-edge certificate before recursively clipping a
+    // medium shoreline. Keep the smaller bound for the GEOS fallback.
+    static constexpr int min_certified_coordinates = 4;
+    static constexpr int max_certified_coordinates = 4096;
     static constexpr int max_area_part_coordinates = 512;
 
     bool append_area_triangles(const GEOSGeometry* area, Color color, float max_scale, VertexBatch& output,
@@ -2661,15 +2664,13 @@ private:
             } while (i < edges.size() && edges[i] / 2 == key);
             if (winding) return false;
         }
-        std::vector<ChartVertex> part;
-        part.reserve(indices.size());
+        // No provisional vertex array is needed after all edges cancel.
         for (const auto index : indices) {
             const auto& [x, y] = vertices[index];
             const XY position{x, y};
-            part.push_back(vertex(position, color, max_scale));
+            output.push_back(vertex(position, color, max_scale));
             geometry_bounds_.include(position);
         }
-        output.append(part);
         return true;
     }
 
@@ -2696,11 +2697,11 @@ private:
         if (type != GEOS_POLYGON || GEOSisEmpty_r(ctx, area) == 1) return true;
         const auto count = GEOSGetNumCoordinates_r(ctx, area);
         if (count < 0) return false;
+        if (count >= min_certified_coordinates && count <= max_certified_coordinates &&
+            append_certified_area(area, static_cast<unsigned>(count), color, max_scale, output)) {
+            return true;
+        }
         if (count <= max_area_part_coordinates) {
-            if (count >= min_certified_coordinates &&
-                append_certified_area(area, static_cast<unsigned>(count), color, max_scale, output)) {
-                return true;
-            }
             const GeosGeometry triangles(GEOSConstrainedDelaunayTriangulation_r(ctx, area), GeosDeleter{ctx});
             if (!triangles) return false;
             const auto start = output.size();

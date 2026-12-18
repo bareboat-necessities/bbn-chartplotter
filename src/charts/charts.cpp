@@ -1182,7 +1182,9 @@ void writeGenerationManifest(const fs::path& path, const DatasetGeneration& gene
              << std::quoted(std::string(member)) << '\n';
     const auto bytes = std::move(manifest).str();
     publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size())}, true);
-    syncGenerationArtifacts(std::array{mesh, path}, cacheRoot);
+    // publishFile already flushed the manifest. The mesh shares its parent,
+    // so syncing the mesh and its ancestry also commits the manifest rename.
+    syncGenerationArtifact(mesh, cacheRoot);
 }
 
 void copyGenerationInput(const fs::path& source, const fs::path& target, std::stop_token stop) {
@@ -1239,7 +1241,7 @@ bool linkOseaSource(const fs::path& verified, const fs::path& output,
 
 fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGeneration& generation,
                                const fs::path& input, std::span<const fs::path> files, std::string_view context,
-                               std::stop_token stop, const ProviderCell* advertised) {
+                               std::stop_token stop, const ProviderCell* advertised, bool syncWithLedger) {
     const auto directory = generation.bundle() / "source";
     const auto path = directory / input.filename();
     if (fs::is_regular_file(path)) return path;
@@ -1266,9 +1268,13 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
         !fs::is_regular_file(temporary.path() / input.filename())) {
         throw std::runtime_error("Chart source changed while copying " + input.string());
     }
-    syncGenerationArtifacts(staged, compiler.cacheDirectory());
+    // Persist all files and their immediate directory before moving it.
+    // The rename is within the bundle. Only its parent chain changed.
+    syncGenerationArtifacts(staged, temporary.path());
     fs::rename(temporary.path(), directory);
-    syncGenerationArtifact(path, compiler.cacheDirectory());
+    // On first publication the ledger barrier below includes this bundle
+    // and every ancestor before SQLite can reference the staged source.
+    if (!syncWithLedger) syncGenerationDirectory(generation.bundle(), compiler.cacheDirectory());
     return path;
 }
 
@@ -1458,7 +1464,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         auto files = encSourceFiles({input, archiveIndex, key});
         if (files.empty()) throw std::runtime_error("Missing chart inputs for " + origin.string());
         const auto context = provider == ChartProvider::openseamap ? oseaNormalization : std::string_view{};
-        const auto source = stageGenerationInputs(compiler, *generation, input, files, context, stop, advertised);
+        const bool syncWithLedger = needsPublication && !generation->featureDatabase().empty();
+        const auto source = stageGenerationInputs(compiler, *generation, input, files, context, stop, advertised,
+                                                  syncWithLedger);
         if (publishing) observe({SourceAvailability::local});
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
         const auto selector = fingerprintSources({}, stop, context.empty() ? std::string_view(member) : context);
@@ -1579,14 +1587,16 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 throw std::runtime_error("Superseded ENC edition or update for " + origin.string());
             }
         }
-        if ((needsIndex || needsPublication) && !generation->featureDatabase().empty()) {
+        if (syncWithLedger || (needsIndex && !generation->featureDatabase().empty())) {
             const auto database = generation->featureDatabase().string();
             const auto ledger = generation->bundle() / "feature-stores" / fingerprintSources({}, stop, database);
             if (!fs::is_regular_file(ledger)) {
                 publishFile(ledger, {std::span(reinterpret_cast<const std::uint8_t*>(database.data()), database.size())}, true);
+                syncGenerationDirectory(ledger.parent_path(), compiler.cacheDirectory());
+            } else {
+                // A retry may encounter an incomplete earlier sync.
+                syncGenerationArtifact(ledger, compiler.cacheDirectory());
             }
-            // A retried publication can reuse files whose previous sync did not finish.
-            syncGenerationArtifact(ledger, compiler.cacheDirectory());
             // SQLite commits the staged index with WAL and synchronous=FULL.
             // Opening and closing the database directly would release process locks.
             if (needsIndex && provider != ChartProvider::openseamap &&
