@@ -367,6 +367,8 @@ void testCompactCodec() {
     for (auto [a, b] : s57::geometry_codes) { check(a); check(b); }
     for (auto item : s57::attributes) { check(item.source); check(item.target); }
     for (auto description : Conversion::descriptions) check(description);
+    require(storage::symbol("osea:provenance") == 59 && storage::symbol("osea:timestamp") == 60,
+            "OSEA timestamps must have a distinct persistent ID");
     require(storage::symbol("RCID") == 1 && storage::symbol("Point3D") == 117,
             "stable storage IDs changed");
     ModelWriter names;
