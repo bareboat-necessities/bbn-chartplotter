@@ -1,4 +1,5 @@
 #include "hydro/civil_time.hpp"
+#include "hydro/norway.hpp"
 #include "hydro/supplement.hpp"
 #include "hydro/hydro.hpp"
 #include "cache/cache_file.hpp"
@@ -23,7 +24,8 @@ constexpr int productId(Provider provider, Product product) {
     return static_cast<int>(provider)*2 + static_cast<int>(product);
 }
 std::string filename(Provider provider, std::uint64_t key) {
-    return std::format("{}/{:016x}.bin", provider == Provider::xtide ? "xtide" : "noaa",key);
+    return std::format("{}/{:016x}.bin", provider == Provider::xtide ? "xtide" :
+        provider == Provider::norway ? "norway" : "noaa",key);
 }
 sqlite::Connection openStore(const Path& cache) {
     auto dir = cache / "hydro";
@@ -222,9 +224,11 @@ Report prepare(const Path& cache, Request request, std::stop_token stop) {
     report.catalogue = unsigned(count.integer(0));
     bool refresh = !report.catalogue || Time(seconds(count.integer(1))) + days(7) < now;
     count.reset();
-    if (request.provider != Provider::noaa) request.offline = true;
+    const bool norwegian = request.provider == Provider::norway && request.product == Product::tide;
+    if (request.provider != Provider::noaa && !norwegian) request.offline = true;
     if (!request.offline && refresh) {
-        auto rows = parseCatalogue(retrieve(dir,request.product,nullptr,start,0,stop),request.product);
+        auto rows = norwegian ? norwegianStations(kartverket(dir,nullptr,start,0,stop)) :
+            parseCatalogue(retrieve(dir,request.product,nullptr,start,0,stop),request.product);
         ingest(cache,request.product,rows);
         report.catalogue = unsigned(rows.size());
     }
@@ -239,9 +243,11 @@ Report prepare(const Path& cache, Request request, std::stop_token stop) {
             ++attempts;
             try {
                 std::this_thread::sleep_for(250ms);
-                auto samples = parsePredictions(retrieve(dir,request.product,&station,start,request.days,stop),request.product);
+                auto samples = norwegian ?
+                    norwegianLevels(kartverket(dir,&station,start,request.days,stop),station.id) :
+                    parsePredictions(retrieve(dir,request.product,&station,start,request.days,stop),request.product);
                 if (samples.front().utc > now || samples.back().utc < start + days(request.days))
-                    throw std::runtime_error("Truncated NOAA predictions");
+                    throw std::runtime_error("Truncated station predictions");
                 series.samples = std::move(samples);
                 save(cache,series);
                 ++report.downloaded;

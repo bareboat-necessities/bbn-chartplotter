@@ -125,11 +125,12 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         const auto clock = [&](hydro::Time t) { return hydro::stationClock(s,t,stationLocal); };
         const auto bottom = std::min(370.,size.y-statusHeight()-piano_.height()-4);
         add(OverlayScreenPath{{{12,112},{12+width,112},{12+width,bottom},{12,bottom}},true},{ink,dark,1},95);
-        label({23,131},(s.kind == hydro::Kind::harmonic ? "TCD  " : "NOAA  ") + s.station.name,width-60,96);
+        const bool norway = s.station.provider == hydro::Provider::norway;
+        label({23,131},(norway ? "Kartverket  " : s.kind == hydro::Kind::harmonic ? "TCD  " : "NOAA  ") + s.station.name,width-60,96);
         label({width-20,131},"X",24,96);
         auto value = [tide](hydro::Sample v) { return tide ? double(v.value) : std::hypot(double(v.value),double(v.north))*3600/1852; };
         auto v = s.at(when);
-        auto unit = tide ? std::string("m MLLW") : std::format("kn bin {}",s.station.bin);
+        auto unit = tide ? std::string(norway ? "m CD" : "m MLLW") : std::format("kn bin {}",s.station.bin);
         label({23,155},std::format("Prediction {}  {}",clock(when),
             v ? std::format("{:.2f} {}",value(*v),unit) : "unavailable"),width-20,96);
         std::vector<Point> curve;
@@ -157,7 +158,8 @@ void ViewerUi::drawHydro(const UiFrame& f) {
                 next(hydro::EventType::flood),next(hydro::EventType::ebb)),width-20,96);
         }
         if (bottom>=340) {
-            if (tide && s.observed && s.observed->recent(now)) {
+            if (norway) label({23,326},"Kartverket, Hydrographic Service · CC BY 4.0",width-20,96);
+            else if (tide && s.observed && s.observed->recent(now)) {
                 const auto& o = *s.observed;
                 label({23,326},std::format("Observed {:.2f} m {} {} [{}]",o.metres,clock(o.utc),
                     o.quality=="v" ? "verified" : "preliminary",o.flags),width-20,96);

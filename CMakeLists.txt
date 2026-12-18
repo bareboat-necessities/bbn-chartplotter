@@ -180,7 +180,7 @@ target_include_directories(chart-cache INTERFACE src)
 target_link_libraries(chart-cache PRIVATE OpenSSL::Crypto Threads::Threads)
 
 add_library(chart-data STATIC
-    src/hydro/canada.cpp src/hydro/harmonics.cpp
+    src/hydro/norway.cpp src/hydro/canada.cpp src/hydro/harmonics.cpp
     src/hydro/noaa.cpp src/hydro/supplement.cpp src/hydro/store.cpp src/hydro/worker.cpp
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
@@ -378,6 +378,9 @@ if(BUILD_TESTING)
     add_executable(sqlite-tests tests/sqlite_tests.cpp)
     target_link_libraries(sqlite-tests PRIVATE chart-sqlite)
     add_test(NAME sqlite-tests COMMAND sqlite-tests)
+    add_executable(norway-tests tests/norway_tests.cpp)
+    target_link_libraries(norway-tests PRIVATE chart-data)
+    add_test(NAME norway-tests COMMAND norway-tests)
     add_executable(hydro-tests tests/hydro_tests.cpp)
     target_link_libraries(hydro-tests PRIVATE chart-data)
     add_test(NAME hydro-tests COMMAND hydro-tests)
