@@ -25,6 +25,14 @@ bool navigationVector(std::string_view id) {
     return id.find(':') == id.npos || isCommunityChart(id);
 }
 
+unsigned idleMeshJobs(unsigned workers, std::chrono::steady_clock::duration quiet) {
+    using namespace std::chrono_literals;
+    // Keep the pool's visible lane free. A single worker is interruptible.
+    if (quiet < 1s) return 0;
+    const unsigned target = quiet < 3s ? 1 : quiet < 6s ? 2 : 4;
+    return std::min(target, workers > 1 ? workers - 1 : 1);
+}
+
 bool canWarmOsea(const OseaSlice& slice, std::size_t budget) {
     // The streaming decoder reserves one frame. An optional whole-cell
     // build stages a feature index and a mesh as well. Estimate 1 KiB per

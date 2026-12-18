@@ -732,9 +732,12 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
         for (auto& installed : InventoryStore(database).installedGenerations(stop, &obsoleteOsea)) {
             checkCacheDiscoveryStop(stop);
             if (!enabled(installed.provider) || installed.manifest.is_absolute()) continue;
+            // A present archive takes precedence. Avoid a manifest stat per
+            // installed cell in a downloaded regional collection.
+            if (result.archives.contains(installed.identity)) continue;
             const auto manifest = cache / installed.manifest;
             if (fs::is_regular_file(manifest, error)) result.archives.try_emplace(std::move(installed.identity), manifest);
-            else if (!result.archives.contains(installed.identity)) {
+            else {
                 result.errors.push_back(installed.identity + ": missing generation manifest " + manifest.string());
             }
         }

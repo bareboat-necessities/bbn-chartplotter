@@ -6,6 +6,7 @@
 #include "app/loader_selection.hpp"
 #include "charts/dataset_generation.hpp"
 #include "core/raster.hpp"
+#include "enc/osea.hpp"
 #include "downloader/osea_catalog.hpp"
 #include "downloader/provider_viewport.hpp"
 #include "downloader/peru_raster_catalog.hpp"
@@ -19,7 +20,6 @@
 #include <SDL.h>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <deque>
 #include <exception>
@@ -131,6 +131,7 @@ bool BackgroundLoader::requestViewport(NoaaViewport viewport, std::optional<Char
     std::unique_lock lock(mutex_);
     if (viewport_) stabilizeViewportBand(viewport, viewport_->viewport);
     if (!providers && viewport_ && viewport_->viewport == viewport) return false;
+    meshStop_.request_stop();
     const bool tracking = !providers && !starting_ && viewport_ &&
         overlapsViewport(viewport_->viewport.area, viewport.area) &&
         std::ranges::any_of(desiredCells_, loader_detail::navigationVector);
@@ -158,6 +159,7 @@ void BackgroundLoader::requestSafety(SafetyConfiguration configuration, NoaaView
     if (!followViewport_) return;
     const std::lock_guard lock(mutex_);
     if (configuration.revision <= safety_.revision) return;
+    meshStop_.request_stop();
     safety_ = std::move(configuration);
     if (viewport_) stabilizeViewportBand(viewport, viewport_->viewport);
     if (!viewport_ || viewport_->viewport != viewport) viewport_ = {std::move(viewport), Clock::now()};
@@ -569,6 +571,7 @@ struct ProviderInventory {
     std::map<ChartProvider, Clock::time_point> providerPoll;
     std::optional<std::vector<Bounds>> peruHints;
     ChartProviderSelection selection;
+    std::uint64_t oseaRevision{};
 
     explicit ProviderInventory(ChartSources& inputs) : sources(inputs), selection(inputs.selectedProviders()) {}
 
@@ -590,6 +593,8 @@ struct ProviderInventory {
         if (providers.empty()) return;
         auto catalogues = loadProviderCatalogues(sources, providers, token);
         if (token.stop_requested()) return;
+        if (sources.providerCatalogue != catalogues &&
+            std::ranges::find(providers, ChartProvider::openseamap) != providers.end()) ++oseaRevision;
         sources.providerCatalogue = std::move(catalogues);
         if (!sources.offline && std::ranges::find(providers, ChartProvider::peru) != providers.end()) {
             peruHints = peruRasterHints(*sources.providerCatalogue);
@@ -654,12 +659,15 @@ struct BackgroundLoader::CachedMeshSweep {
         std::uint64_t revision;
         std::exception_ptr failure{};
         bool finished{};
+        bool prediction{};
     };
+    using Results = std::vector<CachedMeshResult>;
     std::deque<CachedMeshJob> cachedMeshJobs;
     std::unordered_map<std::string, CachedMeshSource> preparedMeshSources;
     std::shared_ptr<const ProviderCatalogue> cachedMeshCatalogue;
+    std::uint64_t scannedOseaRevision{};
     Clock::time_point nextMeshScan = Clock::time_point::min();
-    std::optional<CachedMeshResult> cachedMeshResult;
+    std::optional<Results> cachedMeshResult;
     // Use a separate compiler snapshot because the viewport loader can switch
     // portrayal profiles while the cache job finishes writing an older one.
     ChartLoader cacheLoader;
@@ -671,20 +679,20 @@ struct BackgroundLoader::CachedMeshSweep {
           stop(shutdown), cacheLoader(pool) {}
 
     void scanCachedMeshes(std::stop_token token) {
-        // A downloaded OSEA pack can contain many remote harbours. Only
-        // explicit --prepare-cached should warm its off-screen tiles.
-        auto sweep = sources.providers;
-        std::erase(sweep, ChartProvider::openseamap);
-        auto found = discoverCachedEncSources(sources.cacheDirectory, providers.selection.contains(ChartProvider::noaa), sweep,
-                                              sources.providerCatalogue, token, sources.resources.get());
+        auto found = discoverCachedEncSources(sources.cacheDirectory, providers.selection.contains(ChartProvider::noaa),
+                                              sources.providers, sources.providerCatalogue, token, sources.resources.get());
         if (token.stop_requested()) return;
         std::deque<CachedMeshJob> jobs;
+        // Many OSEA cells share one immutable package. Stat it once per scan.
+        std::unordered_map<std::filesystem::path, std::optional<CachedMeshSource>> packages;
         const auto add = [&](std::string id, const std::filesystem::path& path) {
             if (!providers.selection.includesCell(id)) return;
-            if (auto source = cachedMeshSource(path)) {
+            const auto [entry, inserted] = packages.try_emplace(path);
+            if (inserted) entry->second = cachedMeshSource(path);
+            if (const auto& source = entry->second) {
                 const auto prior = preparedMeshSources.find(id);
                 if (prior == preparedMeshSources.end() || prior->second != *source) {
-                    jobs.push_back({std::move(id), std::move(*source)});
+                    jobs.push_back({std::move(id), *source});
                 }
             }
         };
@@ -701,6 +709,7 @@ struct BackgroundLoader::CachedMeshSweep {
         });
         cachedMeshJobs = std::move(jobs);
         cachedMeshCatalogue = std::move(found.providerCatalogue);
+        scannedOseaRevision = providers.oseaRevision;
         nextMeshScan = Clock::now() + cachedMeshRescanDelay;
     }
 
@@ -708,7 +717,7 @@ struct BackgroundLoader::CachedMeshSweep {
         if (result.revision != sources.portrayalRevision || !providers.selection.includesCell(result.job.cell)) return;
         if (!result.failure) {
             if (result.finished) preparedMeshSources.insert_or_assign(result.job.cell, std::move(result.job.source));
-            else if (!isCommunityChart(result.job.cell)) cachedMeshJobs.push_front(std::move(result.job));
+            else if (!result.prediction) cachedMeshJobs.push_front(std::move(result.job));
             return;
         }
         try {
@@ -718,58 +727,87 @@ struct BackgroundLoader::CachedMeshSweep {
         } catch (const std::exception& error) {
             std::osyncstream(std::cerr) << "Cached ENC " << result.job.cell << ": " << error.what() << '\n';
         }
-        if (!result.finished && !isCommunityChart(result.job.cell)) {
-            cachedMeshJobs.clear();
-            nextMeshScan = Clock::now() + cachedMeshRescanDelay;
-        }
+        // Retry failures on the next scan without losing the remaining queue.
     }
 
     void prepareCachedMesh(std::stop_token token, std::optional<CachedMeshJob> prediction = {}) {
         std::unique_lock guard(owner.mutex_);
         if (owner.viewportPending_ || token.stop_requested()) return;
-        auto job = prediction ? std::move(*prediction) : std::move(cachedMeshJobs.front());
-        if (!prediction) cachedMeshJobs.pop_front();
-        std::optional<ChartInventoryCell> local;
-        if (const auto found = providers.localById.find(job.cell); found != providers.localById.end()) local = *found->second;
+        const auto quiet = owner.viewport_ ? Clock::now() - owner.viewport_->requested : Clock::duration::max();
+        const unsigned limit = loader_detail::idleMeshJobs(preparation.size(), quiet);
+        Results jobs;
+        if (prediction) {
+            jobs.push_back({std::move(*prediction), sources.portrayalRevision, {}, false, true});
+        } else {
+            // Bound simultaneous decoder reservations just as for viewport loads.
+            auto available = sources.resources
+                ? ResourceSnapshot::optionalCapacity(sources.resources->snapshot().budget.temporaryBytes)
+                : vectorReadAheadBytes;
+            while (jobs.size() < limit && !cachedMeshJobs.empty()) {
+                auto& job = cachedMeshJobs.front();
+                const auto prior = preparedMeshSources.find(job.cell);
+                if (prior != preparedMeshSources.end() && prior->second == job.source) {
+                    cachedMeshJobs.pop_front(); // Already prepared by prediction.
+                    continue;
+                }
+                if (cachedMeshCatalogue) {
+                    const auto it = cachedMeshCatalogue->find(job.cell);
+                    if (it != cachedMeshCatalogue->end() && it->second.osea) {
+                        const auto bytes = oseaSliceReservation(it->second.osea->length);
+                        if (!jobs.empty() && bytes > available) break;
+                        available -= std::min(available, bytes);
+                    }
+                }
+                jobs.push_back({std::move(job), sources.portrayalRevision});
+                cachedMeshJobs.pop_front();
+            }
+        }
+        if (jobs.empty()) return;
+        std::vector<ChartInventoryCell> local;
+        std::vector<std::string> remote;
+        for (const auto& result : jobs) {
+            const auto& id = result.job.cell;
+            if (const auto it = providers.localById.find(id); it != providers.localById.end()) local.push_back(*it->second);
+            else remote.push_back(id);
+        }
         auto cached = sources;
-        if (!isCommunityChart(job.cell)) cached.providerCatalogue = cachedMeshCatalogue;
+        if (!prediction) cached.providerCatalogue = cachedMeshCatalogue;
+        cached.offline = true;
+        cached.refresh = cached.refreshCachedCells = false;
         cached.refreshStatus = {};
         cached.resourceLimited = {};
-        auto prepare = [cached = std::move(cached), job = std::move(job), local = std::move(local)]
-            (ChartLoader& warmer, std::stop_token workStop) mutable {
-            CachedMeshResult result{std::move(job), cached.portrayalRevision};
-            const auto done = [&](const std::string&, std::exception_ptr failure) {
-                result.failure = std::move(failure);
-                result.finished = true;
+        auto prepare = [cached = std::move(cached), jobs = std::move(jobs), local = std::move(local),
+                        remote = std::move(remote)](ChartLoader& warmer, std::stop_token workStop) mutable {
+            const auto done = [&](const std::string& id, std::exception_ptr failure) {
+                for (auto& result : jobs) {
+                    if (result.job.cell != id) continue;
+                    result.failure = std::move(failure);
+                    result.finished = true;
+                    break;
+                }
             };
             try {
-                if (isCommunityChart(result.job.cell)) {
-                    // Keep the normal optional decoder ceiling, even on the
-                    // independent worker. A very large pack can stay on disk.
-                    cached.offline = true;
-                    cached.refresh = cached.refreshCachedCells = false;
-                    warmer.warmRemote(cached, {result.job.cell}, [&](const auto&) { result.finished = true; }, workStop);
-                } else if (local) {
-                    const std::array<const ChartInventoryCell*, 1> input{&*local};
-                    warmer.warmCached(cached, input, {}, done, workStop);
-                } else {
-                    warmer.warmCached(cached, {}, std::span(&result.job.cell, 1), done, workStop);
-                }
+                std::vector<const ChartInventoryCell*> input;
+                for (const auto& cell : local) input.push_back(&cell);
+                warmer.warmCached(cached, input, remote, done, workStop);
             } catch (const std::exception&) {
-                if (!workStop.stop_requested()) result.failure = std::current_exception();
+                if (!workStop.stop_requested()) {
+                    for (auto& result : jobs) if (!result.finished) result.failure = std::current_exception();
+                }
             }
-            return result;
+            return std::move(jobs);
         };
         if (preparation.size() <= 1) {
             guard.unlock();
-            recordCachedMesh(prepare(loader, token));
+            for (auto& result : prepare(loader, token)) recordCachedMesh(std::move(result));
             return;
         }
-        // The pool reserves a worker for visible charts. A running disk-only
-        // build can commit once while the next viewport loads on that lane.
+        // The viewport token can change while other idle tasks run. Keep a
+        // separate cancellation source until this batch has drained.
         cacheLoader.reusePortrayal(loader);
-        cachedMeshWorker = std::jthread([this, prepare = std::move(prepare)](std::stop_token done) mutable {
-            std::stop_source cancellation;
+        owner.meshStop_ = std::stop_source{};
+        cachedMeshWorker = std::jthread([this, prepare = std::move(prepare), cancellation = owner.meshStop_]
+                                        (std::stop_token done) mutable {
             const auto cancel = [&] { cancellation.request_stop(); };
             const std::stop_callback shutdown(stop, cancel);
             const std::stop_callback workerStop(done, cancel);
@@ -786,7 +824,7 @@ struct BackgroundLoader::CachedMeshSweep {
             // Completion is published once the worker has released its work.
             cachedMeshWorker.join();
             owner.warmingCachedMesh_ = false;
-            recordCachedMesh(std::move(*cachedMeshResult));
+            for (auto& result : *cachedMeshResult) recordCachedMesh(std::move(result));
             cachedMeshResult.reset();
             owner.wake();
         }
@@ -1259,6 +1297,7 @@ struct BackgroundLoader::Session {
                 // full mesh. Only this one predicted pack may use the network.
                 predictedPack.clear();
                 warmBatch(background, {id}, token, WarmMode::archive);
+                sweep.nextMeshScan = Clock::time_point::min();
             }
             if (token.stop_requested()) return;
             if (cell.osea) {
@@ -1292,9 +1331,8 @@ struct BackgroundLoader::Session {
         const auto inventoryAt = providers.inventory.deferred.empty() ? Clock::time_point::max() : retryInventoryAt;
         auto meshAt = !owner.warmCachedMeshes_ || owner.warmingCachedMesh_ ? Clock::time_point::max() : sweep.cachedMeshJobs.empty()
             ? sweep.nextMeshScan : now;
-        // A single worker cancels its optional mesh when the viewport moves.
-        // Only resume once the camera has settled long enough to make progress.
-        if (preparation.size() == 1 && owner.viewport_) {
+        // Even with spare workers, keep disk and decoder bandwidth free during navigation.
+        if (owner.viewport_) {
             meshAt = std::max(meshAt, owner.viewport_->requested + optionalPreparationSettle);
         }
         auto nearbyAt = nearbyToWarm.empty() ? Clock::time_point::max() : now;
@@ -1341,11 +1379,17 @@ struct BackgroundLoader::Session {
         } else if (runMeshSweep) {
             preferCachedMeshes = false;
             try {
-                if (sweep.cachedMeshJobs.empty()) sweep.scanCachedMeshes(token);
+                // A foreground refresh may have replaced a pack while the
+                // sweep was paused. Rebuild the queue from live slices before
+                // dispatch, keeping completions whose sources are unchanged.
+                if (sweep.cachedMeshJobs.empty() || sweep.scannedOseaRevision != providers.oseaRevision) {
+                    sweep.scanCachedMeshes(token);
+                }
                 if (!sweep.cachedMeshJobs.empty() && !token.stop_requested()) sweep.prepareCachedMesh(token);
             } catch (const std::exception& failure) {
                 if (!token.stop_requested()) {
                     std::osyncstream(std::cerr) << "Cached ENC discovery: " << failure.what() << '\n';
+                    sweep.cachedMeshJobs.clear();
                     sweep.nextMeshScan = Clock::now() + cachedMeshRescanDelay;
                 }
             }
@@ -1676,7 +1720,7 @@ struct BackgroundLoader::Session {
         if (!owner.viewportPending_) owner.wake();
     }
 
-    void updateViewport(std::unique_lock<std::mutex>& lock) {
+    void updateViewport(std::unique_lock<std::mutex>& lock, CachedMeshSweep& sweep) {
         const auto initial = *owner.viewport_;
         // Home can jump back to a chart already in memory. Select its
         // current page promptly. Transfers still wait for networkSettle.
@@ -1788,6 +1832,15 @@ struct BackgroundLoader::Session {
                 --sources.downloadJobs;
             }
         }
+        // Pick up siblings of newly fetched packs without waiting for the
+        // periodic scan. Resident pans do not require another inventory walk.
+        if (!sources.offline && sources.providerCatalogue && std::ranges::any_of(needed, [&](const auto& id) {
+            if (!isCommunityChart(id)) return false;
+            if (!sweep.cachedMeshCatalogue || !sweep.cachedMeshCatalogue->contains(id)) return true;
+            const auto cell = sources.providerCatalogue->find(id);
+            return cell != sources.providerCatalogue->end() &&
+                   cell->second.archiveId() != sweep.cachedMeshCatalogue->at(id).archiveId();
+        })) sweep.nextMeshScan = Clock::time_point::min();
         if (!finished) loadVisible(view, token, selection, needed, error);
         if (inland.worker.joinable()) {
             inland.worker.request_stop();
@@ -1822,7 +1875,7 @@ struct BackgroundLoader::Session {
             } else if (!owner.viewportPending_) {
                 idle(lock, sweep);
             } else {
-                updateViewport(lock);
+                updateViewport(lock, sweep);
             }
         }
     }

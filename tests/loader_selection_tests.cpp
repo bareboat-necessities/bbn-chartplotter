@@ -26,6 +26,12 @@ void expect(bool value, const char* message) {
 }
 
 void vectorTransitions() {
+    using namespace std::chrono_literals;
+    expect(idleMeshJobs(8, 999ms) == 0 && idleMeshJobs(8, 1s) == 1 &&
+           idleMeshJobs(8, 3s) == 2 && idleMeshJobs(8, 6s) == 4,
+           "Idle preparation should ramp up only after the viewport settles");
+    expect(idleMeshJobs(1, 10s) == 1 && idleMeshJobs(2, 10s) == 1 && idleMeshJobs(3, 10s) == 2,
+           "Leave capacity for visible charts on small pools");
     constexpr auto budget = 96U * 1024 * 1024;
     OseaSlice slice{};
     slice.length = 4'508'251;

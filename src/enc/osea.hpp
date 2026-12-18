@@ -17,6 +17,11 @@ inline constexpr bool oseaPointEquipment(std::string_view type) {
 }
 
 std::size_t oseaDecoderReservation(std::size_t wholeCellEstimate);
+inline constexpr std::size_t wholeCellDecoderOverhead = 4 * 1024 * 1024;
+inline std::size_t oseaSliceReservation(std::uint32_t length) {
+    return oseaDecoderReservation(wholeCellDecoderOverhead + 6ULL * length);
+}
+
 struct OseaWindow {
     FeatureBounds bounds;
     unsigned scale{};

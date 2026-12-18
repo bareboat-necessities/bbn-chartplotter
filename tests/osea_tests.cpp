@@ -2,7 +2,10 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "app/background_loader.hpp"
+#include "charts/inventory_store.hpp"
 #include "platform/files.hpp"
+#include <SDL.h>
 #include "cache/cache_lock.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
@@ -592,6 +595,43 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         require(loaded == cells.size() && stats.peakTemporaryBytes >= 4 * mib &&
                 stats.peakPending == 0 && stats.rejected == 0,
                 "Full-cell OSEA decoders competed for the same workspace");
+
+        // A distant stationary camera cannot select either band by prediction.
+        // The pack is the only input and must produce both full meshes on disk.
+        sources.cacheDirectory = cache / "idle";
+        sources.remoteCells.clear();
+        sources.prefetchNm = 0;
+        sources.resources = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 128 * mib});
+        const auto packPath = providerPackagePath(sources.cacheDirectory, cell);
+        fs::create_directories(packPath.parent_path());
+        fs::copy_file(path, packPath);
+        std::ofstream(providerCataloguePath(sources.cacheDirectory, ChartProvider::openseamap)) << catalog;
+        sources.areaView = noaaViewport({mercator(-74, 40), 5}, {800, 600});
+        sources.area = sources.areaView->area;
+        sources.optionalAreaCoverage = true;
+        require(SDL_InitSubSystem(SDL_INIT_EVENTS) == 0, "Cannot initialize loader events");
+        {
+            WorkerPool pool(3, sources.resources);
+            InventoryStore inventory(sources.cacheDirectory / "chart-inventory.sqlite");
+            BackgroundLoader loader(pool, sources, true, false, 16);
+            const auto ready = [&](const ProviderCell& item) {
+                const auto head = inventory.active("installed", item.id(), false);
+                if (!head || head->generationManifest.empty()) return false;
+                auto mesh = sources.cacheDirectory / head->generationManifest;
+                return fs::is_regular_file(mesh.replace_extension(".mesh"));
+            };
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+            while (!std::ranges::all_of(cells, ready)) {
+                require(std::chrono::steady_clock::now() < deadline, "Idle sweep missed a downloaded OSEA band");
+                if (auto update = loader.take()) {
+                    require(update->error.empty(), update->error.c_str());
+                    require(update->charts.empty(), "Offscreen OSEA mesh reached the viewer");
+                }
+                SDL_Event event{};
+                SDL_WaitEventTimeout(&event, 20);
+            }
+        }
+        SDL_QuitSubSystem(SDL_INIT_EVENTS);
     }
     for (const auto& view : cells) {
         const auto local = cache / (view.cell + ".osea");
