@@ -961,7 +961,8 @@ public:
             // use the normal spill path without waiting for other compilers.
             std::optional<ResourceReservation> scratch;
             if (catalogue && vector_->bulkScratch && path.extension() == ".osea") {
-                scratch = resources_->tryReserve(ResourceKind::preparation, 16ULL << 20);
+                scratch = resources_->tryReserve(ResourceKind::preparation, 32ULL << 20);
+                if (!scratch) scratch = resources_->tryReserve(ResourceKind::preparation, 16ULL << 20);
             }
             auto result = catalogue
                 ? catalogue->compileStreamed(path, settings, stop, portrayal_, dataset, staging, emit, geometry,

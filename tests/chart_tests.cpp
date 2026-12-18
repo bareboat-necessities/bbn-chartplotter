@@ -1037,6 +1037,37 @@ void testTileSpoolCoalescing(const fs::path& directory) {
                "Every staged ray fragment must keep its own controlling light");
     }, {});
     expect(frames == 2, "A dense tile must occupy just the number of bounded frames its vertices require");
+
+    // Replay compressed chunks from both sides of the RAM limit, interleaved
+    // with raw chunks. Sorting must use the stored offsets, not decoded sizes.
+    chart::TileSpool packed(directory);
+    chart::Tile sample{.origin = {}, .bounds = {0, 0, 1, 1}};
+    for (unsigned order = 12; order > 0; --order) {
+        sample.order = order;
+        const auto count = order % 2 ? frameLimit : 3;
+        sample.vertices.resize(count);
+        for (std::size_t j = 0; j < count; ++j) {
+            sample.vertices.expanded()[j] = {.x = static_cast<float>(j), .y = static_cast<float>(order),
+                                             .rgba = order, .u = -1};
+        }
+        sample.featureRanges = {{order, 0, static_cast<std::uint32_t>(count), 7.25F}};
+        packed.append(sample, 0, 0);
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        unsigned next = 1;
+        packed.replay([&](const chart::Tile& tile) {
+            expect(tile.order == next && tile.vertices.size() == (next % 2 ? frameLimit : 3) &&
+                       tile.featureRanges.size() == 1 && tile.featureRanges.front().vertexCount == tile.vertices.size(),
+                   "Packed and raw spills must preserve paint order and attribution");
+            for (std::size_t j = 0; j < tile.vertices.size(); ++j) {
+                const auto v = tile.vertices[j];
+                expect(v.x == static_cast<float>(j) && v.y == static_cast<float>(next) && v.rgba == next,
+                       "Spilling a compressed tile changed a vertex");
+            }
+            ++next;
+        }, {});
+        expect(next == 13, "A replay lost a staged tile");
+    }
 }
 
 void testStagedCatalogueAttribution(const fs::path& directory) {

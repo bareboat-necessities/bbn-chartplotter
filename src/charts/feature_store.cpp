@@ -1134,7 +1134,9 @@ struct FeatureStore::Impl {
         // pages. Let one checkpoint cover more versions of these hot pages.
         // The WAL remains FULL synchronous at every transaction commit.
         if (mode == Mode::readWrite && options.pageCacheKiB >= 16 * 1024) {
-            execute(handle, "PRAGMA wal_autocheckpoint = 8192");
+            // At the default 4 KiB page size allow up to 256 MiB between
+            // checkpoints. Reuse the WAL, without expanding the pager cache.
+            execute(handle, "PRAGMA wal_autocheckpoint = 65536");
         }
         execute(handle, "PRAGMA temp_store = FILE");
         if (exactVersionsOnly) return;

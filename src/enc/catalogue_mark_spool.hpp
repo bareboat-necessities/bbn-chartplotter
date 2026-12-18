@@ -20,7 +20,7 @@ struct ChartOneLabel;
 // light sectors, duplicate names, and topmarks in the same portrayal context.
 class CatalogueMarkSpool {
 public:
-    CatalogueMarkSpool(const std::filesystem::path& directory, std::stop_token stop);
+    CatalogueMarkSpool(const std::filesystem::path& directory, std::stop_token stop, std::size_t extraKiB = 0);
     ~CatalogueMarkSpool();
 
     void append(EncPoint point, bool deferred = false);

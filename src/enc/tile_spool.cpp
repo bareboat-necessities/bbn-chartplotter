@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include "sqlite/sqlite.hpp"
 #include <unistd.h>
+#include <zstd.h>
 
 #include <algorithm>
 #include <array>
@@ -23,6 +24,7 @@
 #include <system_error>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 
 namespace chart {
 namespace {
@@ -117,7 +119,7 @@ public:
     TilePayload(const TilePayload&) = delete;
     TilePayload& operator=(const TilePayload&) = delete;
 
-    chart::platform::Offset append(const Tile& tile) {
+    std::pair<chart::platform::Offset, std::size_t> append(const Tile& tile) {
         std::array buffers{payloadBytes(std::span(tile.vertices.expanded())), payloadBytes(std::span(tile.reliefRanges)),
                            payloadBytes(std::span(tile.layoutRanges)), payloadBytes(std::span(tile.featureRanges)),
                            payloadBytes(std::span(tile.visibilityControllers))};
@@ -128,6 +130,25 @@ public:
                 throw std::runtime_error("Staged ENC tile payload exceeds the file size limit");
             }
             bytes += buffer.iov_len;
+        }
+        // Keep small cells uncompressed. Once the raw prefix fills,
+        // compress large vertex arrays directly, preserving the range buffers.
+        // A zero stored length denotes an uncompressed chunk.
+        largestChunk_ = std::max(largestChunk_, bytes);
+        std::size_t stored{};
+        auto& vertices = buffers.front();
+        if ((staging_ || bytes > capacity - used_) && vertices.iov_len >= 2048 &&
+            vertices.iov_len <= maxVertexBytes) {
+            if (!encoder_) encoder_.reset(ZSTD_createCCtx());
+            if (!encoder_) throw std::runtime_error("Cannot allocate tile spool encoder");
+            packed_.resize(vertices.iov_len);
+            const auto count = ZSTD_compressCCtx(encoder_.get(), packed_.data(), packed_.size(),
+                                                 vertices.iov_base, vertices.iov_len, -3);
+            if (!ZSTD_isError(count) && count < vertices.iov_len) {
+                stored = count;
+                bytes -= vertices.iov_len - count;
+                vertices = {packed_.data(), count};
+            }
         }
         if (!staging_ && bytes <= capacity - used_) {
             for (const auto& buffer : buffers) {
@@ -146,14 +167,18 @@ public:
         }
         const auto offset = size_;
         size_ += static_cast<chart::platform::Offset>(bytes);
-        largestChunk_ = std::max(largestChunk_, bytes);
-        return offset;
+        return {offset, stored};
     }
 
-    void read(sqlite3_stmt* row, Tile& tile) const {
+    void read(sqlite3_stmt* row, Tile& tile) {
         const auto offset = sqlite3_column_int64(row, 6);
         if (offset < 0 || offset >= size_) throw std::runtime_error("Invalid staged ENC tile payload offset");
-        auto remaining = static_cast<std::size_t>(std::min<std::uint64_t>(largestChunk_, size_ - offset));
+        const auto stored = sqlite3_column_int64(row, 14);
+        if (stored < 0 || stored > static_cast<sqlite3_int64>(maxVertexBytes)) {
+            throw std::runtime_error("Invalid compressed tile length");
+        }
+        auto remaining = stored ? largestChunk_ :
+            static_cast<std::size_t>(std::min<std::uint64_t>(largestChunk_, size_ - offset));
         std::array buffers{resizePayload(tile.vertices.expanded(), sqlite3_column_int64(row, 7), remaining),
                            resizePayload(tile.reliefRanges, sqlite3_column_int64(row, 8), remaining),
                            resizePayload(tile.layoutRanges, sqlite3_column_int64(row, 9), remaining),
@@ -162,6 +187,24 @@ public:
         if (tile.vertices.empty() || tile.vertices.size() % 3 != 0) {
             throw std::runtime_error("Invalid staged ENC triangle count");
         }
+        const auto vertices = buffers.front();
+        if (stored) {
+            if (static_cast<std::uint64_t>(stored) >= vertices.iov_len ||
+                vertices.iov_len > maxVertexBytes) throw std::runtime_error("Invalid compressed tile length");
+            packed_.resize(static_cast<std::size_t>(stored));
+            buffers.front() = {packed_.data(), packed_.size()};
+        }
+        readBuffers(buffers, offset);
+        if (stored) {
+            const auto count = ZSTD_decompress(vertices.iov_base, vertices.iov_len, packed_.data(), packed_.size());
+            if (ZSTD_isError(count) || count != vertices.iov_len) {
+                throw std::runtime_error("Invalid compressed tile vertices");
+            }
+        }
+    }
+
+private:
+    void readBuffers(std::span<chart::platform::IoVec> buffers, sqlite3_int64 offset) const {
         if (offset < static_cast<sqlite3_int64>(used_)) {
             auto pos = static_cast<std::size_t>(offset);
             for (const auto& buffer : buffers) {
@@ -179,7 +222,9 @@ public:
         });
     }
 
-private:
+    static constexpr std::size_t maxVertexBytes = maxFrameVertices * sizeof(Vertex);
+    std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> encoder_{nullptr, ZSTD_freeCCtx};
+    std::vector<char> packed_;
     const std::size_t capacity;
     std::unique_ptr<char[]> prefix_ = std::make_unique_for_overwrite<char[]>(capacity);
     std::size_t used_{};
@@ -236,10 +281,10 @@ struct TileSpool::Impl {
                                 "BEGIN;CREATE TABLE tiles (paint INTEGER, cutoff REAL, layer INTEGER, unit INTEGER,"
                                 " x INTEGER, y INTEGER, sequence INTEGER, origin BLOB, bounds BLOB,"
                                " offset INTEGER, vertices INTEGER, relief INTEGER, layout INTEGER, features INTEGER,"
-                               " controllers INTEGER,"
+                               " controllers INTEGER, packed INTEGER,"
                                 " PRIMARY KEY (" + keys + ")) WITHOUT ROWID;");
         insert = prepare(database.get(),
-                         "INSERT INTO tiles VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)");
+                         "INSERT INTO tiles VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)");
     }
 
     StagedFile staging;
@@ -271,12 +316,14 @@ void TileSpool::append(const Tile& tile, std::int64_t x, std::int64_t y) {
     integer(7, impl_->sequence++);
     bindBytes(statement, 8, std::span(&tile.origin, 1));
     bindBytes(statement, 9, std::span(&tile.bounds, 1));
-    integer(10, impl_->payload.append(tile));
+    const auto [offset, packed] = impl_->payload.append(tile);
+    integer(10, offset);
     integer(11, tile.vertices.size());
     integer(12, tile.reliefRanges.size());
     integer(13, tile.layoutRanges.size());
     integer(14, tile.featureRanges.size());
     integer(15, tile.visibilityControllers.size());
+    integer(16, packed);
     const auto status = sqlite3_step(statement);
     sqlite3_reset(statement);
     sqlite3_clear_bindings(statement);
@@ -287,7 +334,7 @@ void TileSpool::replay(const TileSink& sink, std::stop_token stop) {
     auto* const database = impl_->database.get();
     // Replay on the writer connection without flushing a disposable index.
     const auto selected = prepare(database, "SELECT paint,cutoff,layer,unit,origin,bounds,offset,vertices,relief,layout,"
-                                            "features,controllers,x,y FROM tiles ORDER BY " + impl_->keys);
+                                            "features,controllers,x,y,packed FROM tiles ORDER BY " + impl_->keys);
     using Key = std::tuple<std::uint32_t, float, ChartLayer, SoundingUnit, Point, std::int64_t, std::int64_t>;
     std::optional<Key> active;
     Tile frame;

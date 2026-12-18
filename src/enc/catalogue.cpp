@@ -605,7 +605,12 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
     result.atlas = atlas();
     EncCellLayout layout;
     std::optional<Tiles> tiles;
-    CatalogueMarkSpool marks(stagingDirectory, stop);
+    // Retain the bounded projected passes first. Expanded tiles and mark
+    // sorting account for most of the scratch output on dense cells.
+    const auto vertexBytes = std::min<std::size_t>(scratchBytes / 2, 8ULL << 20);
+    const auto markKiB = (scratchBytes - vertexBytes) / (6 * 1024);
+    const auto tileBytes = scratchBytes - vertexBytes - markKiB * 1024;
+    CatalogueMarkSpool marks(stagingDirectory, stop, markKiB);
     CoverageSpool coverage(stagingDirectory, stop);
     const ChartOneLabelSink chartOneLabels = [&](const ChartOneLabel& label) { return marks.appendChartOneLabel(label); };
     MappingStats stats{};
@@ -618,7 +623,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
             compilationScale = static_cast<float>(metresPerMm * 1000);
             result.compilationScale = static_cast<std::uint32_t>(
                 std::clamp(static_cast<double>(compilationScale), 1.0, 1'000'000'000.0));
-            tiles.emplace(result, origin, stop, stagingDirectory, sink, scratchBytes / 2);
+            tiles.emplace(result, origin, stop, stagingDirectory, sink, tileBytes);
         },
         .triangles = [&](auto vertices) { impl_->geometry(*tiles, vertices); },
         .strokes = [&](std::span<const ChartVertex> vertices) {
@@ -706,7 +711,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
         .sounding = [&](Sounding sounding) { marks.append(sounding); },
         .coverage = [&](bool included, auto geometry) { coverage.add(included, geometry); },
         .deferredPoint = [&](EncPoint point) { marks.append(std::move(point), true); },
-        .vertexBufferBytes = scratchBytes / 2,
+        .vertexBufferBytes = vertexBytes,
     };
     const auto scene = read_enc_streamed(base, &layout, &patterns, settings, records, stagingDirectory, consumer, stop, areaGeometry);
     if (!tiles) throw std::runtime_error("The catalogue compiler did not establish an ENC projection");
