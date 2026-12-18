@@ -3,7 +3,16 @@
 set -euo pipefail
 plotter=$1
 region=$2
-case "$region" in osea-europe|osea-japan|noaa-usa) ;; *) exit 2 ;; esac
+providers=()
+case "$region" in
+    noaa-liberty)
+        providers=(--chart-provider noaa --no-relief)
+        # Longitude, latitude and nautical miles from the Statue of Liberty.
+        download=(--download-radius=-74.0445,40.6892,150 "${providers[@]}")
+        ;;
+    osea-europe|osea-japan|noaa-usa) download=("--download-$region") ;;
+    *) exit 2 ;;
+esac
 cache=$(mktemp -d "$PWD/region.XXXXXXXX")
 trap 'rm -rf -- "$cache"' EXIT
 report=preparation-report/$region
@@ -31,12 +40,16 @@ run() {
 }
 run catalogue --prepare-catalogue
 for attempt in 1 2 3; do
-    if run "download-$attempt" "--download-$region"; then break; fi
+    if run "download-$attempt" "${download[@]}"; then break; fi
     if (( attempt == 3 )); then exit 1; fi
     sleep 10
 done
+if [[ $region == noaa-liberty ]]; then
+    # Confirm the selected coverage before starting either preparation timer.
+    run coverage --offline "${download[@]}"
+fi
 for phase in cold warm; do
-    run "$phase" --offline --prepare-cached --prepare-jobs 4
+    run "$phase" --offline --prepare-cached --prepare-jobs 4 "${providers[@]}"
     # Worker diagnostics can share a line with a progress message. Use
     # the published inventory for identity checks after each timed run.
     python3 - "$cache" > "$report/$phase.cells" <<'PYTHON'
@@ -77,7 +90,16 @@ if region.startswith("osea-"):
 else:
     expected = {p.stem for p in (cache / "noaa").glob("*.zip")}
 
-limits = {"cold": 120, "warm": 5} if region == "osea-japan" else {}
+if region == "noaa-liberty":
+    coverage = (report / "coverage.log").read_text()
+    selected = re.findall(r"^Charts \[\d+/\d+\] (\S+): cached$", coverage, re.M)
+    if not selected or len(selected) != len(expected) or set(selected) != expected:
+        sys.exit("NOAA radius selection and downloaded ZIPs differ")
+
+limits = {
+    "osea-japan": {"cold": 120, "warm": 5},
+    "noaa-liberty": {"cold": 90, "warm": 5},
+}.get(region, {})
 summary = [f"### {region} · {len(expected)} cells", "", "| Pass | Wall seconds | Limit |", "|---|---:|---:|"]
 failed = False
 for phase in ("cold", "warm"):
@@ -97,5 +119,5 @@ if "GITHUB_STEP_SUMMARY" in os.environ:
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
         print("\n".join(summary), file=out)
 if failed:
-    sys.exit("Japan OSEA preparation exceeded its time budget")
+    sys.exit(f"{region} preparation exceeded its time budget")
 PYTHON

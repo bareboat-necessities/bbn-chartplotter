@@ -1,5 +1,10 @@
 name: Regional vector preparation
 on:
+  workflow_call:
+    inputs:
+      region:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       region:
