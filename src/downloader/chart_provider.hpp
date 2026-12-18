@@ -119,6 +119,9 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
 [[nodiscard]] std::shared_ptr<ProviderCatalogue> openProviderCatalogue(
     ChartProvider provider, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,
     std::stop_token stop, const ResourceManager* resources = nullptr);
+[[nodiscard]] std::shared_ptr<ProviderCatalogue> openOseaRegions(
+    const std::filesystem::path& cache, RefreshPolicy policy, bool offline, std::stop_token stop,
+    const ResourceManager* resources, const ProviderCatalogue* previous = nullptr);
 // Keep the publisher catalogue in the normal cache without indexing installed datasets.
 [[nodiscard]] std::shared_ptr<ProviderCatalogue> openProviderDownloadCatalogue(
     ChartProvider provider, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,

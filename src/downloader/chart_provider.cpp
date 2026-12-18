@@ -541,14 +541,17 @@ ProviderDescriptor oseaProvider(OseaRegion region) {
     switch (region) {
     case OseaRegion::europe:
         descriptor.title = "OSEA Europe";
+        descriptor.overlapsCoverageHint = [](Bounds area) { return providerCoverageIntersects({-45, 15, 75, 75}, area); };
         break;
     case OseaRegion::australia:
         descriptor.title = "OSEA Australia";
+        descriptor.overlapsCoverageHint = [](Bounds area) { return providerCoverageIntersects({90, -60, 180, 0}, area); };
         descriptor.catalogUrl = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-australia-catalog-v5/catalog.json";
         descriptor.catalogueFile = "australia-catalog-v5-shared.json";
         break;
     case OseaRegion::japan:
         descriptor.title = "OSEA Japan";
+        descriptor.overlapsCoverageHint = [](Bounds area) { return providerCoverageIntersects({120, 15, 165, 60}, area); };
         descriptor.catalogUrl = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-japan-catalog-v5/catalog.json";
         descriptor.catalogueFile = "japan-catalog-v5-shared.json";
         break;
@@ -567,8 +570,8 @@ std::shared_ptr<ProviderCatalogue> openOseaRegion(OseaRegion region, const fs::p
 
 // Regional catalogs have disjoint 15-degree squares and independent refresh
 // state. A missing region should not hide other installed charts.
-static std::shared_ptr<ProviderCatalogue> openOseaRegions(const fs::path& cache, RefreshPolicy policy,
-        bool offline, std::stop_token stop, const ResourceManager* resources) {
+std::shared_ptr<ProviderCatalogue> openOseaRegions(const fs::path& cache, RefreshPolicy policy,
+        bool offline, std::stop_token stop, const ResourceManager* resources, const ProviderCatalogue* previous) {
     auto result = std::make_shared<ProviderCatalogue>();
     std::exception_ptr failure;
     for (const auto region : oseaRegions) {
@@ -578,6 +581,14 @@ static std::shared_ptr<ProviderCatalogue> openOseaRegions(const fs::path& cache,
         } catch (const std::exception&) {
             if (stop.stop_requested()) throw;
             failure = std::current_exception();
+            if (!previous) continue;
+            const auto descriptor = oseaProvider(region);
+            const auto prefix = descriptor.catalogUrl.substr(0, descriptor.catalogUrl.find("-catalog-v5/"));
+            for (const auto& [id, cell] : *previous) {
+                if (stop.stop_requested()) throw;
+                if (cell.provider == ChartProvider::openseamap && cell.downloadUrl().starts_with(prefix))
+                    result->emplace(id, cell);
+            }
         }
     }
     if (result->empty() && failure) std::rethrow_exception(failure);

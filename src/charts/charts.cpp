@@ -2194,8 +2194,11 @@ std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSourc
         if (stop.stop_requested()) return sources.providerCatalogue;
         const auto& descriptor = chartProvider(provider);
         try {
-            auto catalogue = openProviderCatalogue(provider, sources.cacheDirectory, sources.catalogueRefresh,
-                                                   sources.offline, stop, sources.resources.get());
+            auto catalogue = provider == ChartProvider::openseamap
+                ? openOseaRegions(sources.cacheDirectory, sources.catalogueRefresh, sources.offline,
+                                  stop, sources.resources.get(), sources.providerCatalogue.get())
+                : openProviderCatalogue(provider, sources.cacheDirectory, sources.catalogueRefresh,
+                                        sources.offline, stop, sources.resources.get());
             if (stop.stop_requested()) return sources.providerCatalogue;
             if (!result) {
                 result = std::move(catalogue);
@@ -2392,13 +2395,26 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
         for (const auto provider : providers) {
             if (stop.stop_requested()) return;
             const auto& descriptor = chartProvider(provider);
+            if (provider == ChartProvider::openseamap) {
+                for (auto region : oseaRegions) {
+                    const auto market = oseaProvider(region);
+                    if (!market.overlapsCoverageHint(area)) continue;
+                    try {
+                        auto rows = openOseaRegion(region, sources.cacheDirectory, sources.catalogueRefresh,
+                                                   sources.offline, stop, sources.resources.get());
+                        if (rows->empty()) throw std::runtime_error("regional catalogue unavailable");
+                        catalogues->merge(*rows);
+                    } catch (const std::exception& failure) {
+                        if (stop.stop_requested()) return;
+                        ++failures;
+                        progress(0, 0, std::string(market.title) + ": " + failure.what());
+                    }
+                }
+                continue;
+            }
             try {
                 if (sources.offline && provider != ChartProvider::peru && descriptor.readCatalogue &&
-                    !(provider == ChartProvider::openseamap
-                      ? std::ranges::any_of(oseaRegions, [&](auto region) {
-                            return fs::is_regular_file(oseaCataloguePath(sources.cacheDirectory, region));
-                        })
-                      : fs::is_regular_file(providerCataloguePath(sources.cacheDirectory, provider)))) {
+                    !fs::is_regular_file(providerCataloguePath(sources.cacheDirectory, provider))) {
                     if (sources.automaticRegionalProviders) continue;
                     throw std::runtime_error("catalogue is not cached");
                 }

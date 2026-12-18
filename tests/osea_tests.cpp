@@ -475,6 +475,18 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         require(openOseaRegion(OseaRegion::europe, regional, {}, true, {}, nullptr)->empty() &&
                 openOseaRegion(OseaRegion::japan, regional, {}, true, {}, nullptr)->size() == 2,
                 "Bulk selection must stay in the requested region");
+        std::ofstream(au) << "invalid";
+        const auto retained = openOseaRegions(regional, {}, true, {}, nullptr, merged.get());
+        require(retained->size() == 4 && retained->contains("openseamap:b5_1510000000_-340000000"),
+                "Failed Australian refresh discarded previous rows");
+        ChartSources radius;
+        radius.cacheDirectory = regional;
+        radius.providers = {ChartProvider::openseamap};
+        radius.enableNoaa = false;
+        radius.offline = true;
+        rejects([&] {
+            downloadChartsForRadius(radius, {2.35, 48.85}, {2.3, 48.8, 2.4, 48.9}, 2, {}, {});
+        });
     }
     const auto cells = readOseaCatalogue(index, {});
     require(cells.size() == 2 && cells.back().id() == "openseamap:b5_0_500000000", "Tile identity lost");
