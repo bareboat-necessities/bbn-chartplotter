@@ -1,3 +1,4 @@
+#include "ui/language.hpp"
 #include "ui/viewer_ui.hpp"
 #include "core/coordinates.hpp"
 #include <format>
@@ -132,10 +133,10 @@ void ViewerUi::drawVessel(const UiFrame& f) {
             };
             if (auto p = s.position) {
                 line(std::format("{:.5f}, {:.5f}", p->latitude, p->longitude));
-                line(std::format("Age {:.1f} s", vessel.age(Clock::now())->count()));
+                line(std::format("{} {:.1f} s", ui::tr("Age"), vessel.age(Clock::now())->count()));
                 if (p->utc) line(std::format("{:%F %R} UTC", *p->utc));
             }
-            if (s.accuracyMetres) line(std::format("Accuracy {:.1f} m", *s.accuracyMetres));
+            if (s.accuracyMetres) line(std::format("{} {:.1f} m", ui::tr("Accuracy"), *s.accuracyMetres));
             if (s.speedMetresPerSecond) line(std::format("SOG {:.2f} m/s", *s.speedMetresPerSecond));
             if (s.courseTrue) line(std::format("COG {:.1f} T", *s.courseTrue));
             if (s.heading()) line(std::format("HDG {:.1f} T", *s.heading()));

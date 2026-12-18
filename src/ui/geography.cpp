@@ -1,3 +1,4 @@
+#include "ui/language.hpp"
 #include "ui/viewer_ui.hpp"
 #include "hydro/prediction.hpp"
 #include <format>
@@ -75,14 +76,14 @@ void ViewerUi::drawGeography(const UiFrame& f) {
         add(OverlayScreenPath{{{8,40}, {290,40}, {290,bottom}, {8,bottom}}, true}, {ink,dark,1});
         constexpr const char* names[]{"CENTER", "CURSOR", "BOAT"};
         for (int i = 0; i < 3; ++i)
-            add(OverlayAnnotation{{17 + i * 94., 60}, names[i], true, 84},
+            add(OverlayAnnotation{{17 + i * 94., 60}, ui::language() == "en" ? names[i] : ui::tr(i == 0 ? "Center" : i == 1 ? "Cursor" : "Boat"), true, 84},
                 {i == int(tab) ? color(250, 186, 80) : ink, 0, 1, 14});
         double row = 88;
         auto line = [&](std::string value) {
             if (row + 10 < bottom) add(OverlayAnnotation{{16,row}, std::move(value), true, 266}, {ink,0,1,14});
             row += 20;
         };
-        if (!result.position) line("Position unavailable");
+        if (!result.position) line(ui::tr("Position unavailable"));
         else {
             auto p = *result.position;
             line(std::format("{:.5f}, {:.5f}", p.latitude, p.longitude));

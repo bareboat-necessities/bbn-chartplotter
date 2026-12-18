@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "ui/language.hpp"
 #include "ui/viewer_ui.hpp"
 
 #include <algorithm>
@@ -147,8 +148,8 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
         ? chart::color(28, 45, 56) : chart::color(246, 249, 252);
     auto result = renderer_.applyUiBatch({{{attributionId,
         chart::OverlayAnnotation{position, community && logical.x >= 520 ?
-                                 "© OpenStreetMap contributors · ODbL · OpenSeaMap · Depths unknown" :
-                                 community ? "© OpenStreetMap · ODbL · Depths unknown" :
+                                 "© OpenStreetMap contributors · ODbL · OpenSeaMap · " + ui::tr("Depths unknown") :
+                                 community ? "© OpenStreetMap · ODbL · " + ui::tr("Depths unknown") :
                                  logical.x >= 240 ? "© OpenStreetMap contributors · ODbL" :
                                  "© OpenStreetMap · ODbL", true, maxWidth},
         {ink, chart::color(8, 18, 24, 232), 1, 11},

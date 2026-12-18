@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "ui/language.hpp"
 #include "ui/layer_menu.hpp"
 #include "render/renderer.hpp"
 
@@ -464,12 +465,12 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
         box(layout.panel, panel, 200);
         const auto headingX = layout.body.west + 4 * scaling;
         const auto headingWidth = layout.body.east - headingX - 4 * scaling;
-        label({headingX, layout.panel.south + 14 * scaling}, "Layers", headingWidth, 18, true);
+        label({headingX, layout.panel.south + 14 * scaling}, ui::tr("Layers"), headingWidth, 18, true);
         const bool suppressesComposites = std::ranges::any_of(entries, [&](const LayerMenuEntry& entry) {
             return entry.suppressesCompositesWhenHidden && !model_.visible(&entry - entries.data());
         });
-        const auto message = suppressesComposites ? "Filtering disables composite chart images" :
-            "Changes take effect with Apply";
+        const auto message = suppressesComposites ? ui::tr("Filtering disables composite chart images") :
+            ui::tr("Changes take effect with Apply");
         label({headingX, layout.panel.south + 34 * scaling}, message, headingWidth, 13, true);
         for (auto index = layout.first; index < std::min(layout.first + layout.rows, count); ++index) {
             const auto area = layout.row(index);
@@ -493,7 +494,7 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
             const auto centerY = area.center().y;
             const Bounds check{area.west + padding, centerY - checkSize / 2,
                                area.west + padding + checkSize, centerY + checkSize / 2};
-            const auto stateWidth = std::min(54 * scaling, (area.east - area.west) / 3);
+            const auto stateWidth = std::min((ui::language() == "en" ? 54 : 82) * scaling, (area.east - area.west) / 3);
             box(check, enabled ? primary : panel, 202);
             if (enabled) {
                 add(OverlayScreenPath{{{check.west + 3 * scaling, centerY},
@@ -503,26 +504,26 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
             }
             label({check.east + padding, centerY}, entries[index].label,
                   area.east - check.east - stateWidth - 2 * padding, 15, true);
-            const auto state = entries[index].exclusiveGroup ? (enabled ? "Active" : "") :
-                (enabled ? "Shown" : "Hidden");
+            const auto state = entries[index].exclusiveGroup ? (enabled ? ui::tr("Active") : "") :
+                (enabled ? ui::tr("Shown") : ui::tr("Hidden"));
             label({area.east - stateWidth / 2 - padding, centerY}, state,
                   stateWidth, 13, false, enabled ? shownColour : hiddenColour);
         }
         if (entries.empty()) {
-            label(layout.body.center(), "No chart layers registered", headingWidth, 14);
+            label(layout.body.center(), ui::tr("No chart layers registered"), headingWidth, 14);
         }
         if (layout.pageCount > 1) {
-            if (page_ > 0) button(layout.back, "Back", row);
-            if (page_ + 1 < layout.pageCount) button(layout.more, "More", row);
+            if (page_ > 0) button(layout.back, ui::tr("Back"), row);
+            if (page_ + 1 < layout.pageCount) button(layout.more, ui::tr("More"), row);
             label({layout.panel.center().x, layout.more.center().y},
                   std::to_string(page_ + 1) + " / " + std::to_string(layout.pageCount),
                   layout.controls.front().east - layout.controls.front().west, 13);
         }
-        button(layout.controls[0], "Show all", focus_ == actions.showAll ? focus : row);
-        button(layout.controls[1], "Cancel", focus_ == actions.cancel ? focus : row);
-        button(layout.controls[2], "Apply", focus_ == actions.apply ? focus : primary);
+        button(layout.controls[0], ui::tr("Show all"), focus_ == actions.showAll ? focus : row);
+        button(layout.controls[1], ui::tr("Cancel"), focus_ == actions.cancel ? focus : row);
+        button(layout.controls[2], ui::tr("Apply"), focus_ == actions.apply ? focus : primary);
     } else if (showBadge) {
-        button(layout.badge, "Layers hidden · Shift+L", panel);
+        button(layout.badge, ui::tr("Layers hidden") + " · Shift+L", panel);
     }
     for (const auto id : previous) {
         if (id >= firstId + overlays_.size()) batch.remove.push_back(id);

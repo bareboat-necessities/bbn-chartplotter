@@ -1,3 +1,4 @@
+#include "ui/language.hpp"
 #include "ui/viewer_ui.hpp"
 #include "hydro/prediction.hpp"
 #include <format>
@@ -107,7 +108,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         if (layers_.currents) for (const auto& s : scene->currents.stations) draw(s);
     }
     if (allowed && hydroPainted && markers.empty())
-        label({10,36},!scene ? "Stations pending" : "No prepared stations in view",240);
+        label({10,36},!scene ? ui::tr("Stations pending") : ui::tr("No prepared stations in view"),240);
     if (allowed && !selected) { selectedStation.reset(); timeMinutes = 0; }
     if (selected && !layers_.geoPanel && size.y-statusHeight()-piano_.height()>330) {
         const double width = std::min(460.,size.x-24);
@@ -119,8 +120,8 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         auto value = [tide](hydro::Sample v) { return tide ? double(v.value) : std::hypot(double(v.value),double(v.north))*3600/1852; };
         auto v = s.at(when);
         auto unit = tide ? std::string("m MLLW") : std::format("kn bin {}",s.station.bin);
-        label({23,155},std::format("Prediction {:%H:%M} UTC  {}",when,
-            v ? std::format("{:.2f} {}",value(*v),unit) : "unavailable"),width-20,96);
+        label({23,155},std::format("{} {:%H:%M} UTC  {}",ui::tr("Prediction"),when,
+            v ? std::format("{:.2f} {}",value(*v),unit) : (ui::language() == "en" ? "unavailable" : ui::tr("Unavailable"))),width-20,96);
         std::vector<Point> curve;
         double low = 0, high = .01;
         for (int m=0;m<=60*hoursShown;m+=10) {
@@ -136,7 +137,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         add(OverlayScreenPath{{{x,172},{x,268}},false},{ink,0,1},97);
         label({23,286},std::format("Now to +{} h    Tap for {} h",hoursShown,72-hoursShown),width-20,96);
         if (auto t = hydro::tide(s,when); t && t->nextHigh && t->nextLow)
-            label({23,305},std::format("High {:%H:%M}   Low {:%H:%M} UTC",t->nextHigh->utc,t->nextLow->utc),width-20,96);
+            label({23,305},std::format("{} {:%H:%M}   {} {:%H:%M} UTC",ui::tr("High"),t->nextHigh->utc,ui::tr("Low"),t->nextLow->utc),width-20,96);
         else label({23,305},std::format("Through {:%F %R} UTC",s.samples.back().utc),width-20,96);
     }
     for (auto i=batch.upsert.size(); i<80; ++i) batch.remove.push_back(first+i);

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "ui/language.hpp"
 #include "ui/chart_piano.hpp"
 #include "downloader/chart_provider.hpp"
 
@@ -28,7 +29,7 @@ std::string chartName(const ChartStackEntry& key) {
 
 std::string scaleText(const ChartStackEntry& key) {
     if (key.scale) return "1:" + std::to_string(key.scale);
-    return key.band ? "Band " + std::to_string(key.band) : "Scale unknown";
+    return key.band ? ui::tr("Band") + " " + std::to_string(key.band) : ui::tr("Scale unknown");
 }
 
 OverlayScreenPath box(Bounds b, double r = 0) {
@@ -344,7 +345,7 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
     strip_ = {left, y - 4, size_.x - left, bottom_};
     add(box(strip_, 6), {base, base, 1}, 95);
     const bool automatic = quilt_->hidden.empty() && quilt_->reference.empty();
-    control({left + 2, y, left + reset - 2, y + 48}, {Action::reset}, automatic ? "Auto" : "Reset");
+    control({left + 2, y, left + reset - 2, y + 48}, {Action::reset}, automatic ? ui::tr("Auto") : ui::tr("Reset"));
     double x = left + reset;
     if (arrow) {
         control({x + 2, y, x + arrow - 2, y + 48}, {Action::previous}, "◀", first_ != 0);
@@ -372,7 +373,7 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
         if (focused) anchor = cx;
         add(box(b, quilt_->single ? 0 : 6), {border, fill, selected || focused ? 3. : 1.}, 96);
         text({cx, y + 15}, chartName(key), stride - 16, 14, foreground);
-        text({cx, y + 34}, !key.available ? "Unavailable" : hidden ? "Hidden" : scaleText(key), stride - 16, 13, foreground);
+        text({cx, y + 34}, !key.available ? ui::tr("Unavailable") : hidden ? ui::tr("Hidden") : scaleText(key), stride - 16, 13, foreground);
         if (hidden) {
             const auto red = color(235, 79, 74);
             add(OverlayScreenPath{{{b.east - 16, y}, {b.east, y}, {b.east, y + 16}}, true}, {red, red, 1}, 97);
@@ -390,23 +391,23 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
         const double top = y - (menu_.empty() || compactMenu ? 60 : 96);
         const double mid = start + width * .5;
         const bool hidden = quilt_->hidden.contains(key->id);
-        const auto type = rasterIdentity(key->id) ? "Raster" : isCommunityChart(key->id) ? "OSEA" : "Vector";
+        const auto type = rasterIdentity(key->id) ? ui::tr("Raster") : isCommunityChart(key->id) ? "OSEA" : ui::tr("Vector");
         add(box({start, top, start + width, y - 7}, 6), {edge, base, 1}, 95);
         if (!compactMenu) text({mid, top + 16}, chartName(*key) + "  ·  " + type + "  ·  " + scaleText(*key), width - 16, 15, ink);
         if (!key->available) {
-            text({mid, top + 36}, "Unavailable  ·  Pick another chart or Reset", width - 14, 13, ink);
+            text({mid, top + 36}, ui::tr("Unavailable") + "  ·  " + ui::tr("Pick another chart or Reset"), width - 14, 13, ink);
         } else if (menu_.empty()) {
-            const auto state = hidden ? "Hidden" : key->id == top_ ? "In view" : "Available";
-            text({mid, top + 36}, std::string(state) + "  ·  Hold or right-click for options", width - 14, 13, ink);
+            const auto state = hidden ? ui::tr("Hidden") : key->id == top_ ? ui::tr("In view") : ui::tr("Available");
+            text({mid, top + 36}, std::string(state) + "  ·  " + ui::tr("Hold or right-click for options"), width - 14, 13, ink);
         } else {
             const auto option = [&](int index, Action action, std::string label) {
                 const auto x = start + width * index / 3;
                 const auto buttonTop = top + (compactMenu ? 2 : 35);
                 control({x + 2, buttonTop, x + width / 3 - 2, buttonTop + 48}, {action, key->id}, std::move(label));
             };
-            option(0, Action::use, "Quilt");
-            option(1, Action::single, "Only");
-            option(2, Action::visibility, hidden ? "Show" : "Hide");
+            option(0, Action::use, ui::tr("Quilt"));
+            option(1, Action::single, ui::tr("Only"));
+            option(2, Action::visibility, hidden ? ui::tr("Show") : ui::tr("Hide"));
         }
     }
     for (auto id : previous) if (id >= firstOverlay + overlays_.size()) batch.remove.push_back(id);

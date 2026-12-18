@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "ui/language.hpp"
 #include "ui/viewer_layers.hpp"
 #include "core/navigation.hpp"
 
@@ -93,6 +94,7 @@ std::vector<LayerMenuEntry> ViewerLayers::entries(const LayerMenuOptions& option
     for (std::size_t i = 0; i < std::size(switches); ++i)
         entries.push_back({.id = vesselId + i, .label = switches[i].name,
             .visible = this->*switches[i].field, .notifyWhenHidden = false});
+    for (auto& entry : entries) entry.label = ui::tr(entry.label);
     return entries;
 }
 

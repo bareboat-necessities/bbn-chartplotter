@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "ui/language.hpp"
 #include "ui/selection_inspector.hpp"
 #include "core/raster.hpp"
 
@@ -27,7 +28,7 @@ std::string_view clippedDetails(std::string_view input, std::size_t limit) {
 }
 
 std::string known(std::string_view value, std::size_t limit = 240) {
-    if (value.empty()) return "unknown";
+    if (value.empty()) return ui::tr("unknown");
     std::string printable(clippedDetails(value, limit));
     for (auto& c : printable) {
         if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
@@ -96,7 +97,7 @@ std::string formatInspection(const InspectionResult& result, bool profile) {
                 out << *result.sounding->encodedDepth;
                 if (units) out << ' ' << known(attributeText(*units));
             }
-            else out << "unknown";
+            else out << ui::tr("unknown");
             if (result.soundingUnresolved) out << " (displayed value)";
             else if (result.sounding->encodedDepth && !result.selection.sounding->encodedDepth) {
                 out << " (depth suppressed in portrayal)";
@@ -341,15 +342,15 @@ void SelectionInspector::describe(Renderer& renderer, bool full) {
         if (selection_.rasterChart && selection_.rasterChart->rasterPage) {
             const auto& chart = *selection_.rasterChart;
             const auto& page = *chart.rasterPage;
-            label_ = "Raster " + chart.id() + " | " + page.producer;
-            if (!page.edition.empty()) label_ += " | Edition " + page.edition;
+            label_ = ui::tr("Raster") + " " + chart.id() + " | " + page.producer;
+            if (!page.edition.empty()) label_ += " | " + ui::tr("Edition") + " " + page.edition;
             if (!page.revision.empty()) label_ += " rev " + page.revision;
             if (!page.publicationDate.empty()) label_ += " | Edition date " + page.publicationDate;
-            if (!page.notice.empty()) label_ += " | Notice " + page.notice;
+            if (!page.notice.empty()) label_ += " | " + ui::tr("Notice") + " " + page.notice;
             label_ += " | Vector queries unavailable";
             return;
         }
-        label_ = "Chart plane " + location(*selection_.chartPlane);
+        label_ = ui::tr("Chart plane") + " " + location(*selection_.chartPlane);
         if (selection_.rasterCoversChart) label_ += " | NOAA raster covering ENC objects";
         if (selection_.truncated) label_ += " | ENC pick incomplete";
         return;
@@ -358,14 +359,14 @@ void SelectionInspector::describe(Renderer& renderer, bool full) {
         (selection_.truncated ? "+)" : ")");
     if (index_ < selection_.overlays.size()) {
         const auto& hit = selection_.overlays[index_];
-        label_ = "Overlay " + std::to_string(hit.id) + position;
+        label_ = ui::tr("Overlay") + " " + std::to_string(hit.id) + position;
         return;
     }
     const auto& hit = selection_.chartFeatures[index_ - selection_.overlays.size()];
-    label_ = "ENC selected" + position;
+    label_ = ui::tr("ENC selected") + position;
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (inspection_) {
-        if (full) label_ += " | Inspecting…";
+        if (full) label_ += " | " + ui::tr("Inspecting…");
         selectionPosition_ = position;
     }
 #endif

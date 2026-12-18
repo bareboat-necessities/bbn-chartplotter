@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "ui/language.hpp"
 #include "ui/touch_crosshair.hpp"
 #include "ui/selection_inspector.hpp"
 #include "render/renderer.hpp"
@@ -386,13 +387,13 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
     }
     if (!detailsOpen_ || !layout.detailsCoverToolbar()) {
         add(rectangle({0, layout.bottom - 96, size_.x, layout.bottom}), dark, 100);
-        button(layout.inspect, "Inspect");
-        button(layout.next, "Next object", inspector.count() > 1 && !pending_);
+        button(layout.inspect, ui::tr("Inspect"));
+        button(layout.next, ui::tr("Next object"), inspector.count() > 1 && !pending_);
     }
     if (!detailsOpen_ || layout.panel.north <= layout.bottom - 96) {
         auto status = inspector.label();
-        if (status.empty() && pending_) status = "Center cursor: moving...";
-        if (status.empty()) status = "Pan the chart to place an object under the center cursor";
+        if (status.empty() && pending_) status = ui::tr("Center cursor: moving...");
+        if (status.empty()) status = ui::tr("Pan the chart to place an object under the center cursor");
         const auto statusPage = crosshairTextPage(status, static_cast<std::size_t>(std::max(12., (size_.x - 24) / 8.5)), 2, 0);
         for (std::size_t i = 0; i < statusPage.lines.size(); ++i) {
             text({12, layout.bottom - 86 + 17 * i}, statusPage.lines[i], true, 14, size_.x - 24);
@@ -405,15 +406,15 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
         page_ = page.page;
         pages_ = page.pages;
         text({layout.panel.west + 12, layout.panel.south + 10},
-             "Details " + std::to_string(page.page + 1) + '/' + std::to_string(page.pages), true, 14,
+             ui::tr("Details") + " " + std::to_string(page.page + 1) + '/' + std::to_string(page.pages), true, 14,
              layout.panel.east - layout.panel.west - 24);
         for (std::size_t i = 0; i < page.lines.size(); ++i) {
             text({layout.panel.west + 12, layout.panel.south + 28 + 20 * i}, page.lines[i], true, 15,
                  layout.panel.east - layout.panel.west - 24);
         }
-        button(layout.previousPage, "Back", page.page > 0);
-        button(layout.nextPage, "More", page.page + 1 < page.pages || inspector.hasMoreAssociations());
-        button(layout.close, "Close");
+        button(layout.previousPage, ui::tr("Back"), page.page > 0);
+        button(layout.nextPage, ui::tr("More"), page.page + 1 < page.pages || inspector.hasMoreAssociations());
+        button(layout.close, ui::tr("Close"));
     }
     for (const auto id : previous) {
         if (std::ranges::find(overlays_, id) == overlays_.end()) batch.remove.push_back(id);

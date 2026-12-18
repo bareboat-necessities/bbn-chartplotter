@@ -186,6 +186,24 @@ chartplotter --download-osea-japan
 chartplotter --download-noaa-usa
 ```
 
+## Viewer language
+
+The viewer follows `LC_ALL`, `LC_MESSAGES`, then `LANG`. On Windows it also
+checks the system UI language when these variables are unset. Unsupported
+system languages fall back to English. Override the selection at startup
+with `chartplotter --language es` or `chartplotter --language=pt-BR`.
+
+Supported languages include English (`en`), Spanish (`es`), French (`fr`),
+Russian (`ru`), German (`de`), Portuguese (`pt`), Italian (`it`), Dutch (`nl`),
+Norwegian Bokmål (`nb` or `no`), Swedish (`sv`), Finnish (`fi`), Japanese (`ja`),
+Korean (`ko`), Polish (`pl`), Ukrainian (`uk`), Turkish (`tr`), Arabic (`ar`),
+Greek (`el`), Simplified Chinese (`zh`), Persian (`fa`), Serbian Cyrillic (`sr`),
+Czech (`cs`), Romanian (`ro`) and Hungarian (`hu`).
+
+The language setting covers viewer controls and common status messages.
+Chart names and source records retain their original text. Command-line
+help, technical diagnostics and some detailed notices remain in English.
+
 ## Viewer controls
 
 | Action | Touch, mouse or keyboard |
