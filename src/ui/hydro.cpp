@@ -1,5 +1,6 @@
 #include "ui/viewer_ui.hpp"
 #include "hydro/prediction.hpp"
+#include "hydro/civil_time.hpp"
 #include <format>
 
 namespace chart::app {
@@ -23,8 +24,9 @@ bool ViewerUi::hydroInput(const SDL_Event& e, Point size) {
         p = {double(e.button.x), double(e.button.y)};
     else return false;
     const auto width = std::min(460.,size.x-24);
-    if (selectedStation && p.x >= 12 && p.x < 12+width && p.y >= 112 && p.y < 320) {
+    if (selectedStation && p.x >= 12 && p.x < 12+width && p.y >= 112 && p.y < 370) {
         if (p.y < 154 && p.x > width-36) { selectedStation.reset(); timeMinutes = 0; }
+        else if (p.y < 165) stationLocal = !stationLocal;
         else if (p.y > 275) { hoursShown = 72-hoursShown; timeMinutes = 0; }
         else timeMinutes = int(std::clamp((p.x-24)/(width-24),0.,1.) * hoursShown * 60);
     } else {
@@ -120,13 +122,15 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         const double width = std::min(460.,size.x-24);
         const auto& s = *selected;
         const bool tide = s.station.product == hydro::Product::tide;
-        add(OverlayScreenPath{{{12,112},{12+width,112},{12+width,320},{12,320}},true},{ink,dark,1},95);
+        const auto clock = [&](hydro::Time t) { return hydro::stationClock(s,t,stationLocal); };
+        const auto bottom = std::min(370.,size.y-statusHeight()-piano_.height()-4);
+        add(OverlayScreenPath{{{12,112},{12+width,112},{12+width,bottom},{12,bottom}},true},{ink,dark,1},95);
         label({23,131},(s.kind == hydro::Kind::harmonic ? "TCD  " : "NOAA  ") + s.station.name,width-60,96);
         label({width-20,131},"X",24,96);
         auto value = [tide](hydro::Sample v) { return tide ? double(v.value) : std::hypot(double(v.value),double(v.north))*3600/1852; };
         auto v = s.at(when);
         auto unit = tide ? std::string("m MLLW") : std::format("kn bin {}",s.station.bin);
-        label({23,155},std::format("Prediction {:%H:%M} UTC  {}",when,
+        label({23,155},std::format("Prediction {}  {}",clock(when),
             v ? std::format("{:.2f} {}",value(*v),unit) : "unavailable"),width-20,96);
         std::vector<Point> curve;
         double low = 0, high = .01;
@@ -143,8 +147,30 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         add(OverlayScreenPath{{{x,172},{x,268}},false},{ink,0,1},97);
         label({23,286},std::format("Now to +{} h    Tap for {} h",hoursShown,72-hoursShown),width-20,96);
         if (auto t = hydro::tide(s,when); t && t->nextHigh && t->nextLow)
-            label({23,305},std::format("High {:%H:%M}   Low {:%H:%M} UTC",t->nextHigh->utc,t->nextLow->utc),width-20,96);
-        else label({23,305},std::format("Through {:%F %R} UTC",s.samples.back().utc),width-20,96);
+            label({23,305},std::format("High {}   Low {}",clock(t->nextHigh->utc),clock(t->nextLow->utc)),width-20,96);
+        else if (!tide) {
+            auto next = [&](hydro::EventType type) {
+                for (const auto& e : s.events) if (e.type == type && e.utc>when) return clock(e.utc);
+                return std::string("--");
+            };
+            label({23,305},std::format("Slack {}   Flood {}   Ebb {}",next(hydro::EventType::slack),
+                next(hydro::EventType::flood),next(hydro::EventType::ebb)),width-20,96);
+        }
+        if (bottom>=340) {
+            if (tide && s.observed && s.observed->recent(now)) {
+                const auto& o = *s.observed;
+                label({23,326},std::format("Observed {:.2f} m {} {} [{}]",o.metres,clock(o.utc),
+                    o.quality=="v" ? "verified" : "preliminary",o.flags),width-20,96);
+            } else if (!tide && v) {
+                const auto speed = std::hypot(v->value,v->north);
+                const auto bearing = std::fmod(std::atan2(v->value,v->north)*180/std::numbers::pi+360.,360.);
+                label({23,326},std::format("{}   {}",speed<.025 ? std::string("Slack") : std::format("Flow {:.0f} T",bearing),
+                    s.station.depthMetres ? std::format("Depth {:.1f} m",*s.station.depthMetres) : "Depth unknown"),width-20,96);
+            }
+        }
+        if (bottom>=360)
+            label({23,348},std::format("{:.4f}, {:.4f}    Ends {:%F %R} UTC",s.station.position.latitude,
+                s.station.position.longitude,s.samples.back().utc),width-20,96);
     }
     for (auto i=batch.upsert.size(); i<80; ++i) batch.remove.push_back(first+i);
     renderer_.applyUiBatch(std::move(batch));

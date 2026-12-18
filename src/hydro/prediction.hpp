@@ -87,6 +87,15 @@ inline std::optional<Tide> tide(const Series& s, Time time) {
     auto before = s.at(time-std::chrono::minutes(5));
     auto after = s.at(time+std::chrono::minutes(5));
     t.rising = after.value_or(*value).value > before.value_or(*value).value;
+    if (!s.events.empty()) {
+        for (auto e : s.events) {
+            const bool high = e.type == EventType::high;
+            if (!high && e.type != EventType::low) continue;
+            auto& target = e.utc <= time ? (high ? t.previousHigh : t.previousLow) : (high ? t.nextHigh : t.nextLow);
+            if (!target || e.utc <= time) target = Sample{e.utc,e.value};
+        }
+        return t;
+    }
     for (std::size_t i=1; i+1<s.samples.size(); ++i) {
         auto v = s.samples[i];
         const float left = s.samples[i-1].value, right = s.samples[i+1].value;

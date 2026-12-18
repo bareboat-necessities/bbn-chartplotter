@@ -10,10 +10,15 @@ int main() {
             std::cout << "Catalogue " << result.catalogue << " downloads " << result.downloaded << '\n';
             r.offline = true;
             auto local = prepare("live-cache",r);
-            for (const auto& series : local.stations)
+            bool observed{}, events{};
+            for (const auto& series : local.stations) {
+                observed |= series.observed.has_value();
+                events |= !series.events.empty();
+                std::cout << "Events " << series.events.size() << " observation " << series.observed.has_value() << " ";
                 std::cout << series.station.id << ' ' << series.station.name << " bin " << series.station.bin
                           << " samples " << series.samples.size() << '\n';
-            if (local.stations.empty()) status = 1;
+            }
+            if (local.stations.empty() || !events || (!observed && product==Product::tide)) status = 1;
         } catch (const std::exception& e) {
             std::cerr << e.what() << '\n';
             status = 1;
