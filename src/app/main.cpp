@@ -1357,28 +1357,41 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     sources.meshRequest.verifyFrames = true;
     for (const auto& error : cached.errors) std::cerr << error << '\n';
 
-    std::vector<std::pair<std::string, std::uintmax_t>> archiveSizes;
+    struct Archive {
+        std::string id;
+        std::uintmax_t bytes;
+        const chart::OseaSlice* slice{};
+    };
+    std::vector<Archive> archiveSizes;
     archiveSizes.reserve(cached.archives.size());
     for (const auto& [id, archive] : cached.archives) {
         std::error_code error;
-        // A regional pack can supply thousands of cells. Schedule the
-        // actual slice size and avoid a stat of the same pack per cell.
+        // OSEA slices have known sizes and offsets within immutable packs.
         if (sources.providerCatalogue) {
             const auto row = sources.providerCatalogue->find(id);
             if (row != sources.providerCatalogue->end() && row->second.osea) {
-                archiveSizes.emplace_back(id, row->second.osea->length);
+                archiveSizes.push_back({id, row->second.osea->length, row->second.osea.get()});
                 continue;
             }
         }
         const auto bytes = std::filesystem::file_size(archive, error);
-        archiveSizes.emplace_back(id, error ? 0 : bytes);
+        archiveSizes.push_back({id, error ? 0 : bytes});
     }
-    // Give larger archives a head start so the last worker does not get
-    // stuck with an expensive cell after the other workers have gone idle.
-    std::ranges::stable_sort(archiveSizes, std::greater{}, &decltype(archiveSizes)::value_type::second);
+    // Read neighbouring OSEA slices together for sequential pack I/O and
+    // locality in the feature R-tree. Start large packs and outliers early.
+    std::ranges::stable_sort(archiveSizes, [](const Archive& a, const Archive& b) {
+        if (std::max(a.bytes, b.bytes) >= (1U << 20)) return a.bytes > b.bytes;
+        const auto rank = [](const Archive& entry) {
+            return entry.slice ? entry.slice->pack->bytes : entry.bytes;
+        };
+        if (rank(a) != rank(b)) return rank(a) > rank(b);
+        if (!a.slice || !b.slice) return a.slice && !b.slice;
+        if (a.slice->pack->id != b.slice->pack->id) return a.slice->pack->id < b.slice->pack->id;
+        return a.slice->offset < b.slice->offset;
+    });
     std::vector<std::string> cells;
     cells.reserve(archiveSizes.size());
-    for (auto& [id, bytes] : archiveSizes) cells.push_back(std::move(id));
+    for (auto& archive : archiveSizes) cells.push_back(std::move(archive.id));
 #ifdef BBN_HAS_FEATURE_DATABASE
     // With only retired generations left, warmCached never opens a writer.
     // Only an existing index bound to this cache is eligible for a reset.

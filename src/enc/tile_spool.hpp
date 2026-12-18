@@ -22,7 +22,7 @@ using TileSink = std::function<void(const Tile&)>;
 // insertion order, retaining their feature and portrayal ranges.
 class TileSpool {
 public:
-    explicit TileSpool(const std::filesystem::path& directory, bool basicOrder = false);
+    explicit TileSpool(const std::filesystem::path& directory, bool basicOrder = false, std::size_t extraBytes = 0);
     ~TileSpool();
 
     void append(const Tile& tile, std::int64_t x, std::int64_t y);

@@ -24,6 +24,7 @@
 #include <fstream>
 #include <iomanip>
 #include <locale>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -315,6 +316,7 @@ struct BitsHash {
 
 class Payload {
 public:
+    void clear() { bytes_.clear(); }
     void put(const void* data, std::size_t size) {
         const auto* bytes = static_cast<const std::uint8_t*>(data);
         bytes_.raw({bytes, size});
@@ -432,20 +434,32 @@ private:
     bool ended_{};
 };
 
-TileHeader encodeTile(Payload& payload, const Tile& geometry, std::stop_token stop) {
+// Reuse allocation capacity across the bounded frames emitted by TileSpool.
+struct TileEncoding {
+    Payload payload;
+    std::vector<std::uint32_t> slots, colors, indices;
+    std::vector<float> xs, ys;
+    std::vector<Vertex> full;
+    std::vector<std::uint16_t> narrow;
+};
+
+TileHeader encodeTile(TileEncoding& scratch, const Tile& geometry, std::stop_token stop) {
+    auto& [payload, slots, colors, indices, xs, ys, full, narrow] = scratch;
+    payload.clear();
+    xs.clear();
+    ys.clear();
+    colors.clear();
+    full.clear();
+    indices.clear();
     // Each slot points back into the immutable tile. This avoids copying each
     // distinct vertex into a separately allocated hash node. The payload still
     // numbers plain and textured vertices in first-occurrence order.
     constexpr auto empty = std::numeric_limits<std::uint32_t>::max();
     const auto vertexCount = geometry.vertices.size();
     const auto capacity = std::bit_ceil(vertexCount + vertexCount / 2 + 1);
-    std::vector<std::uint32_t> slots(capacity, empty);
-    std::vector<float> xs, ys;
-    std::vector<std::uint32_t> colors;
-    std::vector<Vertex> full;
+    slots.assign(capacity, empty);
     // Full vertices are numbered after all plain ones; mark them until the count is known.
     constexpr std::uint32_t fullBit = 1U << 31U;
-    std::vector<std::uint32_t> indices;
     indices.reserve(geometry.vertices.size());
     for (const auto& vertex : geometry.vertices.range(0, vertexCount)) {
         if (indices.size() % 4096 == 0 && stop.stop_requested()) {
@@ -485,7 +499,7 @@ TileHeader encodeTile(Payload& payload, const Tile& geometry, std::stop_token st
     payload.putAll(colors);
     payload.putAll(full);
     if (plainCount + full.size() <= 0x10000U) {
-        std::vector<std::uint16_t> narrow(indices.begin(), indices.end());
+        narrow.assign(indices.begin(), indices.end());
         payload.putAll(narrow);
     } else {
         payload.putAll(indices);
@@ -964,8 +978,7 @@ Chart readCache(const fs::path& path, const ResourceManager* resources, std::sto
 
 struct ChartCacheWriter::Impl {
     Impl(const fs::path& path, std::stop_token token, const ResourceManager* resources)
-        : stop(token), directoryFile(path), mesh(path),
-          directory(directoryFile.path(), std::ios::binary), output(mesh.path(), std::ios::binary) {
+        : stop(token), mesh(path), output(mesh.path(), std::ios::binary) {
         checkCacheCancellation(stop);
         directory.exceptions(std::ios::failbit | std::ios::badbit);
         output.exceptions(std::ios::failbit | std::ios::badbit);
@@ -984,16 +997,22 @@ struct ChartCacheWriter::Impl {
     }
 
     void appendDirectory(std::size_t size, Xxh64& checksum) {
-        std::ifstream input(directoryFile.path(), std::ios::binary);
+        if (!directoryFile) {
+            const auto bytes = std::span(directoryBuffer).first(size);
+            write(output, bytes);
+            checksum.add(bytes.data(), size);
+            return;
+        }
+        directory.close();
+        std::ifstream input(directoryFile->path(), std::ios::binary);
         input.exceptions(std::ios::failbit | std::ios::badbit);
         serde::StreamReader reader(input, size);
-        std::array<std::uint8_t, 64 * 1024> buffer;
         while (size) {
             checkCacheCancellation(stop);
-            const auto count = std::min(buffer.size(), size);
-            reader.read(std::span(buffer).first(count));
-            write(output, std::span(buffer).first(count));
-            checksum.add(buffer.data(), count);
+            const auto count = std::min(directoryBuffer.size(), size);
+            reader.read(std::span(directoryBuffer).first(count));
+            write(output, std::span(directoryBuffer).first(count));
+            checksum.add(directoryBuffer.data(), count);
             size -= count;
         }
         reader.finish();
@@ -1004,9 +1023,8 @@ struct ChartCacheWriter::Impl {
         if (!output.is_open()) throw std::logic_error("Cannot append to a finished ENC mesh");
         if (tileCount == maxTiles) throw std::runtime_error("ENC render cache has too many tiles");
         validateTileForWrite(geometry);
-        Payload payload;
-        const auto tile = encodeTile(payload, geometry, stop);
-        const auto data = payload.bytes();
+        const auto tile = encodeTile(encoding, geometry, stop);
+        const auto data = encoding.payload.bytes();
         const auto recordBytes = data.size() + sizeof(tile);
         if (recordBytes > maxCacheBytes - payloadBytes) {
             throw std::runtime_error("ENC render cache exceeds 512 MiB per cell");
@@ -1014,7 +1032,7 @@ struct ChartCacheWriter::Impl {
         if (!encoder) throw std::runtime_error("Cannot allocate ENC cache encoder");
         compressed.resize(ZSTD_compressBound(data.size()));
         const auto bytes = ZSTD_compressCCtx(encoder.get(), compressed.data(), compressed.size(),
-                                             data.data(), data.size(), 3);
+                                             data.data(), data.size(), 1);
         if (ZSTD_isError(bytes)) {
             throw std::runtime_error(std::string("Cannot compress ENC tile: ") + ZSTD_getErrorName(bytes));
         }
@@ -1029,7 +1047,19 @@ struct ChartCacheWriter::Impl {
         Xxh64 checksum;
         checksum.add(&entry, sizeof(entry));
         checksum.add(frame.data(), frame.size());
-        write(directory, asBytes(entry));
+        // Most cells fit in the same 64 KiB used for copying the directory.
+        // Spill once for larger cells without changing the on-disk format.
+        const auto offset = static_cast<std::size_t>(tileCount) * sizeof(entry);
+        if (offset + sizeof(entry) <= directoryBuffer.size()) {
+            std::memcpy(directoryBuffer.data() + offset, &entry, sizeof(entry));
+        } else {
+            if (!directoryFile) {
+                directoryFile.emplace(mesh.path());
+                directory.open(directoryFile->path(), std::ios::binary);
+                write(directory, std::span(directoryBuffer).first(offset));
+            }
+            write(directory, asBytes(entry));
+        }
         write(output, frame);
         write(output, asBytes(checksum.value()));
         payloadBytes += recordBytes;
@@ -1056,7 +1086,6 @@ struct ChartCacheWriter::Impl {
         if (!disk.tryGrow(directorySize(header))) {
             throw ResourcePressure("ENC mesh publication disk space");
         }
-        directory.close();
         Xxh64 checksum;
         const auto writeDirectory = [&](std::span<const std::uint8_t> bytes) {
             write(output, bytes);
@@ -1080,7 +1109,10 @@ struct ChartCacheWriter::Impl {
     ResourceReservation disk;
     std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> encoder{ZSTD_createCCtx(), ZSTD_freeCCtx};
     std::vector<std::uint8_t> compressed;
-    StagedFile directoryFile, mesh;
+    TileEncoding encoding;
+    std::array<std::uint8_t, 64 * 1024> directoryBuffer;
+    std::optional<StagedFile> directoryFile;
+    StagedFile mesh;
     std::ofstream directory, output;
     std::size_t payloadBytes{};
     std::size_t frameBytes{};

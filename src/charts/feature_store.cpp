@@ -1130,6 +1130,12 @@ struct FeatureStore::Impl {
         }
         initialize(handle, mode, options.inventory.empty() ? options.inventory : std::filesystem::canonical(options.inventory));
         execute(handle, ("PRAGMA cache_size = -" + std::to_string(options.pageCacheKiB)).c_str());
+        // During bulk imports many cells update the same R-tree and FTS
+        // pages. Let one checkpoint cover more versions of these hot pages.
+        // The WAL remains FULL synchronous at every transaction commit.
+        if (mode == Mode::readWrite && options.pageCacheKiB >= 16 * 1024) {
+            execute(handle, "PRAGMA wal_autocheckpoint = 8192");
+        }
         execute(handle, "PRAGMA temp_store = FILE");
         if (exactVersionsOnly) return;
         {

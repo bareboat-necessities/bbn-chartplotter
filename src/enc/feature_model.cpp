@@ -19,6 +19,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -568,16 +569,30 @@ class NormalizedSpool {
         std::uint32_t fields, geometry;
     };
 public:
-    explicit NormalizedSpool(const std::filesystem::path& workspace) : file_(workspace / "records") {}
+    explicit NormalizedSpool(const std::filesystem::path& workspace) : path_(workspace / "records") {}
     std::size_t largestGeometry() const { return largest_.geometry; }
 
     template<class Read>
     DatasetMetadata write(const Read& read) {
-        std::array<char, bufferSize> buffer;
+        // Small cells fit entirely in the existing stream buffer. Once it
+        // fills, write the prefix once and release the allocation.
         std::ofstream output;
-        output.rdbuf()->pubsetbuf(buffer.data(), buffer.size());
         output.exceptions(std::ios::badbit | std::ios::failbit);
-        output.open(file_.path(), std::ios::binary);
+        const auto append = [&](const void* bytes, std::size_t size) {
+            const auto* data = static_cast<const char*>(bytes);
+            if (!file_) {
+                if (size <= bufferSize - used_) {
+                    std::memcpy(buffer_.get() + used_, data, size);
+                    used_ += size;
+                    return;
+                }
+                file_.emplace(path_);
+                output.open(file_->path(), std::ios::binary);
+                output.write(buffer_.get(), used_);
+                buffer_.reset();
+            }
+            output.write(data, size);
+        };
         using namespace feature_model_codec;
         ModelWriter writer;
         auto metadata = read([&](const ChartFeature& record) {
@@ -600,14 +615,14 @@ public:
             if (payload.size() > std::numeric_limits<std::uint32_t>::max()) invalidModel();
             const Lengths length{static_cast<std::uint32_t>(payload.size()),
                                  static_cast<std::uint32_t>(record.geometry.size())};
-            output.write(reinterpret_cast<const char*>(&length), sizeof(length));
-            output.write(reinterpret_cast<const char*>(payload.data()), payload.size());
-            if (length.geometry) output.write(reinterpret_cast<const char*>(record.geometry.data()), length.geometry);
+            append(&length, sizeof(length));
+            append(payload.data(), payload.size());
+            if (length.geometry) append(record.geometry.data(), length.geometry);
             largest_.fields = std::max(largest_.fields, length.fields);
             largest_.geometry = std::max(largest_.geometry, length.geometry);
             ++count_;
         });
-        output.close();
+        if (file_) output.close();
         return metadata;
     }
 
@@ -615,10 +630,21 @@ public:
     void read(const Consume& consume, std::stop_token stop, std::optional<RecordKind> selected = {},
               const ChartClassFilter& select = {}, std::stop_token replayStop = {}) const {
         std::array<char, bufferSize> buffer;
-        std::ifstream input;
-        input.rdbuf()->pubsetbuf(buffer.data(), buffer.size());
-        input.open(file_.path(), std::ios::binary);
-        if (!input) throw std::runtime_error("Cannot open the normalized ENC record file");
+        // Indexing and portrayal can replay concurrently. Only the immutable
+        // byte range is shared, each reader has its own cursor.
+        struct Cursor : std::streambuf {
+            Cursor(char* data, std::size_t size) {
+                if (data) setg(data, data, data + size);
+            }
+        } cursor(buffer_.get(), used_);
+        std::filebuf disk;
+        if (file_) {
+            disk.pubsetbuf(buffer.data(), buffer.size());
+            if (!disk.open(file_->path(), std::ios::in | std::ios::binary)) {
+                throw std::runtime_error("Cannot open the normalized ENC record file");
+            }
+        }
+        std::istream input(file_ ? static_cast<std::streambuf*>(&disk) : &cursor);
         using namespace feature_model_codec;
         FeatureVocabulary vocabulary;
         Bytes payload;
@@ -680,7 +706,10 @@ public:
 
 private:
     static constexpr std::size_t bufferSize = 64 * 1024;
-    StagedFile file_;
+    std::filesystem::path path_;
+    std::optional<StagedFile> file_;
+    std::unique_ptr<char[]> buffer_ = std::make_unique_for_overwrite<char[]>(bufferSize);
+    std::size_t used_{};
     Lengths largest_{};
     std::size_t count_{};
 };

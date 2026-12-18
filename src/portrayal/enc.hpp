@@ -61,6 +61,7 @@ struct EncSceneConsumer {
     std::function<void(bool included, std::span<const std::uint8_t>)> coverage;
     // Marks emitted by deferred hazard rules follow ordinary source marks.
     std::function<void(EncPoint)> deferredPoint;
+    std::size_t vertexBufferBytes{};
 };
 
 // Replay the source records and drain projected primitives in bounded batches.

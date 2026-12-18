@@ -357,6 +357,14 @@ void testArtifactPath(const std::filesystem::path& root) {
         rejected = true;
     }
     expect(rejected, "A generation artifact must not escape its cache root");
+    syncGenerationDirectory(root, root);
+    rejected = false;
+    try {
+        syncGenerationDirectory(root / "child/../..", root);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    expect(rejected, "A generation directory must not escape its cache root");
 }
 
 void testInvalidGenerationFiles(const std::filesystem::path& root) {

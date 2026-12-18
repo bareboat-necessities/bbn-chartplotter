@@ -1859,6 +1859,8 @@ void testLargePolygonHoles() {
     };
     const auto geometryPath = workspace.path / "areas.sqlite";
     std::vector<chart::AreaGeometryCache::Position> originalTriangles;
+    // Keep one complete batch in RAM, then spill. Replay below uses disk only.
+    consumer.vertexBufferBytes = chart::AreaGeometryCache::chunkVertices * sizeof(chart::ChartVertex);
     const auto verifyLand = std::move(consumer.triangles);
     consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
         verifyLand(vertices);
@@ -1895,6 +1897,7 @@ void testLargePolygonHoles() {
     settings.safety_contour = 10;
     settings.two_shades = false;
     std::size_t cursor{};
+    consumer.vertexBufferBytes = 0;
     consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
         for (const auto& vertex : vertices) {
             require(vertex.source_record == 3 && vertex.max_scale == replayScaleLimit &&
@@ -2026,6 +2029,15 @@ void testCoverageSubdivision(const std::filesystem::path& scratch) {
         coverage.add(included, ctx, rectangle.get());
     };
     addRectangle(true, 0, 0, 32, 32);
+    double singleArea{};
+    std::size_t blocks{};
+    coverage.replay(15, [&](auto partContext, const auto* shape) {
+        double value{};
+        require(GEOSArea_r(partContext, shape, &value) == 1, "Invalid rectangular coverage block");
+        singleArea += value;
+        ++blocks;
+    });
+    require(blocks == 9 && singleArea == 1024, "Single coverage lost partial edge blocks");
     addRectangle(true, 16, 0, 48, 32);
     // Place enough independent holes in the first block to exceed the
     // coordinate limit before triangulation, even though each input is small.
