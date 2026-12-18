@@ -1018,6 +1018,10 @@ public:
     }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
+    bool beginInitialImport() const {
+        vector_->featureReader.reset();
+        return featureStore()->beginInitialImport();
+    }
     FeatureStore* featureStore() const { return vector_->featureStore ? &*vector_->featureStore : nullptr; }
     const FeatureStore* featureReader() const {
         return vector_->featureReader ? &*vector_->featureReader : featureStore();
@@ -1054,11 +1058,24 @@ private:
     std::uint64_t portrayalRevision_{};
 };
 
+// Keep the generation and cell leases until the corresponding feature
+// transaction is durable. Only OSEA's single inline coverage part is queued.
+struct InitialCell {
+    std::optional<CacheLock> lock;
+    std::shared_ptr<DatasetGeneration> generation;
+    InventoryRevision revision;
+    std::vector<InventoryObservation> observations;
+#ifdef BBN_HAS_FEATURE_DATABASE
+    const FeatureStore::GroupWriter* write{};
+#endif
+};
+
 struct ChartIndex {
     const ChartCompiler& compiler;
     std::string source;
     std::string member;
     const std::string& fingerprint;
+    InitialCell* initial{};
 
     [[nodiscard]] std::optional<std::string> meshVersion() const {
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -1072,6 +1089,10 @@ struct ChartIndex {
 
     [[nodiscard]] bool write(const ChartRecordSource& dataset, std::stop_token stop) const {
 #ifdef BBN_HAS_FEATURE_DATABASE
+        if (initial) {
+            (*initial->write)({source, member, fingerprint}, dataset, stop);
+            return true;
+        }
         return compiler.featureStore()->stage({source, member, fingerprint}, dataset, stop) ==
             FeatureStore::StageResult::written;
 #else
@@ -1449,7 +1470,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                       const std::optional<InventoryRevision>& installed, std::stop_token stop,
                                       const ChartMeshRequest& request, bool warmOnly = false, bool preserveActive = false,
                                       const ProviderCell* advertised = nullptr,
-                                      const std::function<void(std::size_t)>& decoderFinished = {}) {
+                                      const std::function<void(std::size_t)>& decoderFinished = {},
+                                      InitialCell* initial = nullptr) {
     // NOAA's stable cell ID is its inventory identity, while ZIP member paths
     // stay private to the source manifest.
     const InventoryGenerationKey lifecycle{"installed", identity, key};
@@ -1493,8 +1515,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         // InventoryStore persists generic path spelling. Use the same key
         // for feature rows and mesh record orders, even when the native path
         // contains backslashes and an inventory round trip returns slashes.
-        const ChartIndex index{compiler, generation->version().source, featureMember, key};
-        const auto version = index.meshVersion();
+        const ChartIndex index{compiler, generation->version().source, featureMember, key, initial};
+        const auto version = initial ? std::nullopt : index.meshVersion();
         const auto needsIndex = !version;
         if (request.preparedOnly && needsIndex) return {};
         // A crash can leave the old meshes in place after the index commits.
@@ -1755,6 +1777,14 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                     syncWithLedger ? generation->bundle() : compiler.cacheDirectory());
             revision->generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
             observe({ActivationState::validated, {}, {}, revision->generationManifest});
+            if (initial) {
+                if (coverage || !firstPart) throw std::runtime_error("Expected one inline OSEA coverage polygon");
+                revision->polygons.push_back(std::move(*firstPart));
+                initial->revision = std::move(*revision);
+                initial->observations = std::move(pending);
+                initial->generation = std::move(generation);
+                return std::nullopt;
+            }
             const CoveragePartSource replayCoverage = [&](const CoveragePartConsumer& consume) {
                 if (firstPart) consume(firstPart->envelope, firstPart->wkb, firstPart->exclusion);
                 if (!coverage) return;
@@ -1980,14 +2010,18 @@ std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCom
 std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCompiler& compiler,
                                       const ProviderCell& cell, std::stop_token stop, bool warmOnly,
                                       std::string& refreshFailure, bool useCachedArchive = false,
-                                      const std::function<void(std::size_t)>& decoderFinished = {}) {
+                                      const std::function<void(std::size_t)>& decoderFinished = {},
+                                      InitialCell* initial = nullptr) {
     const auto saved = providerPackagePath(compiler.cacheDirectory(), cell);
     fs::create_directories(saved.parent_path());
     if (cell.snapshotOnly() && sources.offline && !warmOnly && !fs::is_regular_file(saved)) {
         installBrazilRasterSnapshotSheet(compiler.cacheDirectory(), cell.cell, compiler.resources(), stop, true);
     }
-    const CacheLock cellLock(providerCellLockPath(saved, cell), stop);
+    std::optional<CacheLock> cellLock;
+    if (initial) initial->lock.emplace(providerCellLockPath(saved, cell), stop, LOCK_EX | LOCK_NB);
+    else cellLock.emplace(providerCellLockPath(saved, cell), stop);
     const auto installed = compiler.inventory().active("installed", cell.id(), /*includeCoverage=*/false);
+    if (initial && installed) throw std::runtime_error("OSEA cell already installed");
     if (!useCachedArchive && cell.installedOnly() && (!installed || installed->generationManifest.empty())) {
         throw std::runtime_error("No installed chart for " + cell.id());
     }
@@ -2055,7 +2089,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
                 }
             }
             return prepareGeneration(compiler, cell.provider, cell.id(), saved, tile, {}, {}, key,
-                                     installed, stop, sources.meshRequest, warmOnly, false, &cell, decoderFinished);
+                                     installed, stop, sources.meshRequest, warmOnly, false, &cell, decoderFinished, initial);
         }
         const auto key = fingerprintSources({saved}, stop, {}, compiler.cacheDirectory());
         auto available = cell;
@@ -3002,6 +3036,35 @@ void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std:
         }, cancellation);
 }
 
+#ifdef BBN_HAS_FEATURE_DATABASE
+static void importOseaGroup(const ChartCompiler& compiler, const ChartSources& cached,
+                            std::span<const std::string> group, std::stop_token stop, Priority priority) {
+    std::vector<InitialCell> cells(group.size());
+    compiler.featureStore()->stageGroup([&](const FeatureStore::GroupWriter& write) {
+        PreparationBatch jobs(compiler.workers());
+        jobs.run(group.size(), stop, [&](std::size_t i) {
+            jobs.post(i, priority, [&, i] {
+                std::string failure;
+                cells[i].write = &write;
+                const auto* cell = remoteProviderCell(cached, group[i]);
+                loadProviderCell(cached, compiler, *cell, stop, true, failure, true, {}, &cells[i]);
+                if (!cells[i].generation) throw std::runtime_error("Incomplete initial chart");
+                return PreparationResult{};
+            });
+            return true;
+        }, [](std::size_t, PreparationResult result) {
+            if (result.error) std::rethrow_exception(result.error);
+            return true;
+        });
+    }, stop);
+    for (const auto& cell : cells) {
+        if (!compiler.inventory().activateGeneration(cell.revision, 0, stop, {}, cell.observations)) {
+            throw std::runtime_error("Superseded initial chart");
+        }
+    }
+}
+#endif
+
 void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartInventoryCell* const> local,
                              std::span<const std::string> remote,
                              const std::function<void(const std::string&, std::exception_ptr)>& onFinished,
@@ -3009,11 +3072,49 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
     if ((local.empty() && remote.empty()) || stop.stop_requested()) return;
     const bool parallelIndexReads = sources.meshRequest.verifyFrames && priority == Priority::visibleChart &&
                                     impl_->pool.size() > 1;
+#ifdef BBN_HAS_FEATURE_DATABASE
+    const bool initial = parallelIndexReads && impl_->purpose == Purpose::preparation && local.empty() &&
+        remote.size() >= 64 && sources.featureDatabase.empty() &&
+        !fs::exists(sources.cacheDirectory / "features.sqlite") &&
+        std::ranges::all_of(remote, [&](const auto& id) {
+            const auto* cell = remoteProviderCell(sources, id);
+            return cell && cell->provider == ChartProvider::openseamap && cell->osea;
+        });
+#endif
     const auto& compiler = impl_->prepareCompiler(sources, stop, priority, true, parallelIndexReads);
     auto cached = sources;
     cached.offline = true;
     cached.meshRequest = {};
     cached.meshRequest.verifyFrames = sources.meshRequest.verifyFrames;
+#ifdef BBN_HAS_FEATURE_DATABASE
+    if (initial) {
+        // Keep callbacks outside the retry boundary. A failed group can have
+        // durable feature rows, but only activated cells may report success.
+        bool importing = false;
+        do {
+            const auto group = remote.first(std::min<std::size_t>(128, remote.size()));
+            try {
+                if (!importing && !compiler.beginInitialImport()) break;
+                importing = true;
+                importOseaGroup(compiler, cached, group, stop, priority);
+            } catch (const std::exception& error) {
+                if (!stop.stop_requested()) {
+                    std::osyncstream(std::clog) << "Resuming individual preparation after " << error.what() << '\n';
+                }
+                break;
+            }
+            remote = remote.subspan(group.size());
+            try {
+                for (const auto& id : group) onFinished(id, {});
+            } catch (...) {
+                compiler.featureStore()->endInitialImport();
+                throw;
+            }
+        } while (!remote.empty() && !stop.stop_requested());
+        if (importing) compiler.featureStore()->endInitialImport();
+        if (remote.empty() || stop.stop_requested()) return;
+    }
+#endif
     const auto warmRemoteCell = [&](const std::string& id) {
         std::string failure;
         if (const auto* provider = remoteProviderCell(cached, id); provider &&

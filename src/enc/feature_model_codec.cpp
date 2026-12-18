@@ -1,7 +1,13 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
 #include "enc/feature_model_codec.hpp"
 
+#include <cmath>
+
 namespace chart::feature_model_codec {
+
+static constexpr bool directString(unsigned id) {
+    return id >= static_cast<unsigned>(AttributeTag::firstString) && id <= static_cast<unsigned>(AttributeTag::lastString);
+}
 
 storage::Symbol Extensions::intern(std::string_view name) {
     if (name.empty() || name.size() > 255) return 0;
@@ -85,14 +91,23 @@ void ModelWriter::attribute(const AttributeValue& field) {
             tag(AttributeTag::integer);
             integer(value);
         } else if constexpr (std::is_same_v<T, double>) {
-            tag(AttributeTag::number);
-            number(value);
+            if (std::abs(value) <= std::numeric_limits<float>::max() &&
+                static_cast<double>(static_cast<float>(value)) == value) {
+                tag(AttributeTag::single);
+                fixed(static_cast<float>(value));
+            } else {
+                tag(AttributeTag::number);
+                number(value);
+            }
         } else if constexpr (std::is_same_v<T, std::string>) {
             const auto id = value.size() <= 32 ? storage::symbol(value) : 0;
             if (id) {
                 charge(value.size());
-                tag(AttributeTag::symbol);
-                count(id);
+                if (directString(id)) byte(static_cast<std::uint8_t>(id));
+                else {
+                    tag(AttributeTag::symbol);
+                    count(id);
+                }
             } else {
                 tag(AttributeTag::text);
                 string(value);
@@ -136,10 +151,16 @@ std::vector<FeatureAttribute> ModelReader::attributes(std::span<FeatureAttribute
 }
 
 AttributeValue ModelReader::attribute(AttributeTag tag) {
+    if (directString(static_cast<unsigned>(tag))) {
+        const auto text = storage::spelling(static_cast<storage::Symbol>(tag));
+        charge(text.size());
+        return std::string(text);
+    }
     switch (tag) {
         case AttributeTag::absent: return std::monostate{};
         case AttributeTag::integer: return integer();
         case AttributeTag::number: return number();
+        case AttributeTag::single: return static_cast<double>(fixed<float>());
         case AttributeTag::yes: return true;
         case AttributeTag::no: return false;
         case AttributeTag::text: return string();
