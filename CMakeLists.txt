@@ -237,6 +237,8 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp src/navigation/contexts.cpp
         src/navigation/coarse_shore.cpp src/navigation/water.cpp)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
+    add_executable(navigation-example examples/navigation.cpp)
+    target_link_libraries(navigation-example PRIVATE chart-feature-store chart-data)
     add_executable(chart-query src/app/chart_query.cpp)
     target_link_libraries(chart-query PRIVATE chart-feature-store chart-data)
     install(TARGETS chart-query RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")

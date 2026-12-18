@@ -45,3 +45,27 @@ BBN_LOST=1 run_view night 800x480 -74.04,40.66,-73.98,40.74 --chart-provider noa
 run_view currents 1280x800 -74.08,40.59,-73.94,40.77 --chart-provider noaa
 run_view overview 1280x800 -74.05,40.64,-73.96,40.76 --basemap-only --no-basemap
 test -f evidence/overview.png
+/usr/bin/time -v build/navigation-example cache/features.sqlite --benchmark 2>&1 | tee evidence/queries.log
+run_view warning 800x480 -74.015,40.699,-74.013,40.701 --chart-provider noaa
+run_view extreme 800x480 -74.0144,40.6996,-74.0136,40.7004 --chart-provider noaa
+region() {
+    local name=$1 provider=$2 box=$3
+    shift 3
+    timeout 70 build/chartplotter --cache-dir cache --prefetch-nm 0 --chart-provider "$provider" --area="$box" --prepare-only --no-relief "$@" >"evidence/$name-prepare.log" 2>&1 || tail -3 "evidence/$name-prepare.log"
+    if [ "$provider" = noaa ]; then
+        timeout 50 build/chartplotter --cache-dir cache --download-tides --download-currents --hydro-region="$box" || true
+    fi
+    run_view "$name" 1280x800 "$box" --chart-provider "$provider" "$@"
+}
+region hellgate noaa -73.944,40.770,-73.917,40.794
+region bay noaa -122.49,37.79,-122.37,37.87
+region chesapeake noaa -76.52,38.92,-76.39,39.00
+region brasil brasil -46.36,-23.966,-46.27,-23.91 --chart-cell brasil:1712
+region peru peru -77.175,-12.062,-77.137,-12.038 --chart-cell peru:2235
+region rhine elwis 7.59805,50.29752,7.65195,50.32047
+region amsterdam openseamap 4.893,52.374,4.920,52.385
+region venice openseamap 12.328,45.421,12.356,45.434
+region helsinki openseamap 24.935,60.134,24.995,60.154
+region tokyo openseamap 139.74,35.57,139.85,35.65
+region sydney openseamap 151.19,-33.87,151.26,-33.83
+run_view fiji 800x480 179.8,-16.95,180,-16.65 --basemap-only --no-basemap
