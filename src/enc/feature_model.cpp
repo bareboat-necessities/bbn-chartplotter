@@ -575,24 +575,17 @@ public:
 
     template<class Read>
     DatasetMetadata write(const Read& read) {
-        // Small cells fit entirely in the existing stream buffer. Once it
-        // fills, write the prefix once and release the allocation.
+        // The reservation lives through both replays. Keep whole records in
+        // the prefix so a dense chart only writes its overflow to disk.
         std::ofstream output;
         output.exceptions(std::ios::badbit | std::ios::failbit);
         const auto append = [&](const void* bytes, std::size_t size) {
             const auto* data = static_cast<const char*>(bytes);
-            if (!file_) {
-                if (size <= capacity_ - used_) {
-                    std::memcpy(buffer_.get() + used_, data, size);
-                    used_ += size;
-                    return;
-                }
-                file_.emplace(path_);
-                output.open(file_->path(), std::ios::binary);
-                output.write(buffer_.get(), used_);
-                buffer_.reset();
+            if (file_) output.write(data, size);
+            else {
+                std::memcpy(buffer_.get() + used_, data, size);
+                used_ += size;
             }
-            output.write(data, size);
         };
         using namespace feature_model_codec;
         ModelWriter writer;
@@ -616,6 +609,11 @@ public:
             if (payload.size() > std::numeric_limits<std::uint32_t>::max()) invalidModel();
             const Lengths length{static_cast<std::uint32_t>(payload.size()),
                                  static_cast<std::uint32_t>(record.geometry.size())};
+            if (!file_ && sizeof(length) + payload.size() + record.geometry.size() > capacity_ - used_) {
+                memoryRecords_ = count_;
+                file_.emplace(path_);
+                output.open(file_->path(), std::ios::binary);
+            }
             append(&length, sizeof(length));
             append(payload.data(), payload.size());
             if (length.geometry) append(record.geometry.data(), length.geometry);
@@ -645,7 +643,7 @@ public:
                 throw std::runtime_error("Cannot open the normalized ENC record file");
             }
         }
-        std::istream input(file_ ? static_cast<std::streambuf*>(&disk) : &cursor);
+        std::istream input(&cursor);
         using namespace feature_model_codec;
         FeatureVocabulary vocabulary;
         Bytes payload;
@@ -661,6 +659,7 @@ public:
         };
         for (std::size_t index = 0; index < count_; ++index) {
             if (stop.stop_requested() || replayStop.stop_requested()) throw std::runtime_error("ENC record replay canceled");
+            if (file_ && index == memoryRecords_) input.rdbuf(&disk);
             Lengths length{};
             if (!input.read(reinterpret_cast<char*>(&length), sizeof(length)) || !length.fields ||
                 length.fields > largest_.fields || length.geometry > largest_.geometry) {
@@ -712,6 +711,7 @@ private:
     const std::size_t capacity_;
     std::unique_ptr<char[]> buffer_ = std::make_unique_for_overwrite<char[]>(capacity_);
     std::size_t used_{};
+    std::size_t memoryRecords_{};
     Lengths largest_{};
     std::size_t count_{};
 };
@@ -906,11 +906,11 @@ ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std:
 }
 
 ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
-                                   std::stop_token stop) {
+                                   std::stop_token stop, std::size_t recordBufferBytes) {
     if (stop.stop_requested()) throw std::runtime_error("ENC ingestion canceled");
     const auto standard = isS101Cell(path) ? EncStandard::s101 : EncStandard::s57;
     auto input = openChartDataset(path, standard);
-    auto spool = std::make_shared<NormalizedSpool>(workspace);
+    auto spool = std::make_shared<NormalizedSpool>(workspace, recordBufferBytes);
     auto metadata = spool->write([&](const auto& append) {
         return readDatasetRecords(*input, path, standard, stop, append);
     });
@@ -918,9 +918,9 @@ ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std
 }
 
 ChartRecordSource spoolS57ChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
-                                      std::size_t workingBytes, std::stop_token stop) {
+                                      std::size_t workingBytes, std::stop_token stop, std::size_t recordBufferBytes) {
     registerGdalDrivers();
-    auto spool = std::make_shared<NormalizedSpool>(workspace);
+    auto spool = std::make_shared<NormalizedSpool>(workspace, recordBufferBytes);
     auto metadata = spool->write([&](const auto& append) {
         std::optional<DatasetMetadata> metadata;
         visitS57Slices(path, workspace, workingBytes, stop,

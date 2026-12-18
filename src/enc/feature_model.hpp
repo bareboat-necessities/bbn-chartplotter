@@ -229,10 +229,10 @@ bool isS101Cell(const std::filesystem::path& path);
 ChartDataset readChartDataset(const std::filesystem::path& path, std::stop_token stop = {});
 
 // Spool normalized features in source order. The returned replay owns the
-// temporary file and keeps only the current record in memory.
+// bounded buffer and spills to a temporary file when it fills.
 ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
-                                   std::stop_token stop = {});
+                                   std::stop_token stop = {}, std::size_t recordBufferBytes = 0);
 ChartRecordSource spoolS57ChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
-                                      std::size_t workingBytes, std::stop_token stop = {});
+                                      std::size_t workingBytes, std::stop_token stop = {}, std::size_t recordBufferBytes = 0);
 
 } // namespace chart
