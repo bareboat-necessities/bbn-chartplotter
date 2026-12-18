@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       region:
-        description: Full collection to download and prepare
+        description: Japan (Tokyo Bay, 80 NM) or full Europe/USA
         type: choice
         options: [osea-japan, osea-europe, noaa-usa]
         default: osea-japan

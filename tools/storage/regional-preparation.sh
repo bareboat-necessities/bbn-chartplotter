@@ -4,15 +4,24 @@ set -euo pipefail
 plotter=$1
 region=$2
 providers=()
+radius=
+prepare=()
 case "$region" in
     noaa-liberty)
         providers=(--chart-provider noaa --no-relief)
-        # Longitude, latitude and nautical miles from the Statue of Liberty.
-        download=(--download-radius=-74.0445,40.6892,150 "${providers[@]}")
+        radius=-74.0445,40.6892,80
         ;;
-    osea-europe|osea-japan|noaa-usa) download=("--download-$region") ;;
+    osea-japan)
+        providers=(--chart-provider openseamap --no-relief)
+        radius=139.8,35.5,80
+        ;;
+    osea-europe|noaa-usa) download=("--download-$region") ;;
     *) exit 2 ;;
 esac
+if [[ -n $radius ]]; then
+    download=("--download-radius=$radius" "${providers[@]}")
+    prepare=("--prepare-radius=$radius" "${providers[@]}")
+fi
 cache=$(mktemp -d "$PWD/region.XXXXXXXX")
 trap 'rm -rf -- "$cache"' EXIT
 report=preparation-report/$region
@@ -44,12 +53,12 @@ for attempt in 1 2 3; do
     if (( attempt == 3 )); then exit 1; fi
     sleep 10
 done
-if [[ $region == noaa-liberty ]]; then
+if [[ -n $radius ]]; then
     # Confirm the selected coverage before starting either preparation timer.
     run coverage --offline "${download[@]}"
 fi
 for phase in cold warm; do
-    run "$phase" --offline --prepare-cached --prepare-jobs 4 "${providers[@]}"
+    run "$phase" --offline --prepare-cached --prepare-jobs 4 "${prepare[@]}"
     # Worker diagnostics can share a line with a progress message. Use
     # the published inventory for identity checks after each timed run.
     python3 - "$cache" > "$report/$phase.cells" <<'PYTHON'
@@ -68,8 +77,9 @@ with sqlite3.connect((cache / "chart-inventory.sqlite").as_uri() + "?mode=ro", u
         print(cell)
 PYTHON
 done
-python3 - "$cache" "$report" "$region" <<'PYTHON'
+python3 - "$cache" "$report" "$region" "$radius" <<'PYTHON'
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -78,27 +88,53 @@ import sys
 cache, report = map(Path, sys.argv[1:3])
 region = sys.argv[3]
 expected = set()
+radius = sys.argv[4]
+if radius:
+    coverage = (report / "coverage.log").read_text()
+    selected = re.findall(r"^Charts \[\d+/\d+\] (\S+): cached$", coverage, re.M)
+    if not selected or len(selected) != len(set(selected)):
+        sys.exit("Missing or duplicate radius coverage")
+
+def intersects(bounds):
+    # Independent check against catalogue rectangles in Japan (no dateline crossing).
+    lon, lat, nm = map(float, radius.split(","))
+    west, south, east, north = bounds
+    gap = math.radians(max(west - lon, lon - east, 0))
+    phi = math.radians(lat)
+    nearest = math.atan2(math.sin(phi), math.cos(phi) * math.cos(gap))
+    theta = min(max(nearest, math.radians(south)), math.radians(north))
+    return (math.sin(phi) * math.sin(theta) + math.cos(phi) * math.cos(theta) * math.cos(gap)
+            >= math.cos(nm * 1852 / 6371008.8))
+
+
 if region.startswith("osea-"):
     name = region.removeprefix("osea-")
     catalog = json.loads((cache / "providers/openseamap" / f"{name}-catalog-v5-shared.json").read_bytes())
     if not catalog.get("progress", {}).get("complete", True):
         sys.exit("Incomplete OSEA release")
+    packs = {}
     for tile in catalog["tiles"]:
+        if radius and not intersects(tile["bounds"]):
+            continue
         cell = tile["id"].removesuffix(".osea")
         for offset in range(len(tile["features"])):
-            expected.add(f"openseamap:b{int(cell[1]) + offset}{cell[2:]}")
+            identity = f"openseamap:b{int(cell[1]) + offset}{cell[2:]}"
+            expected.add(identity)
+            packs[identity] = tile["pack"]
+    if radius:
+        downloaded = {p.name for p in (cache / "providers/openseamap/packages").glob("*.pack")}
+        if set(packs.values()) != downloaded or {packs.get(i) for i in selected} != downloaded:
+            sys.exit("OSEA radius selection and downloaded packs differ")
 else:
     expected = {p.stem for p in (cache / "noaa").glob("*.zip")}
 
 if region == "noaa-liberty":
-    coverage = (report / "coverage.log").read_text()
-    selected = re.findall(r"^Charts \[\d+/\d+\] (\S+): cached$", coverage, re.M)
-    if not selected or len(selected) != len(expected) or set(selected) != expected:
+    if set(selected) != expected:
         sys.exit("NOAA radius selection and downloaded ZIPs differ")
 
 limits = {
-    "osea-japan": {"cold": 120, "warm": 5},
-    "noaa-liberty": {"cold": 90, "warm": 2},
+    "osea-japan": {"cold": 60, "warm": 1},
+    "noaa-liberty": {"cold": 60, "warm": 1},
 }.get(region, {})
 summary = [f"### {region} · {len(expected)} cells", "", "| Pass | Wall seconds | Limit |", "|---|---:|---:|"]
 failed = False
