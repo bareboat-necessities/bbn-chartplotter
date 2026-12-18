@@ -142,6 +142,7 @@ public:
         return Action::none;
     }
 
+    void track(View view) { navigation_.restore(view, navigation_.viewport()); }
     chart::View view() const { return navigation_.view(); }
     void useChartScale(std::uint32_t denominator) {
         if (denominator == 0) return;

@@ -246,7 +246,7 @@ target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::
     PRIVATE PkgConfig::CHART_DATA PkgConfig::SCREEN_TEXT)
 
 add_library(chart-ui STATIC
-    src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
+    src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
     src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
 target_link_libraries(chart-ui PUBLIC chart-renderer)
 if(TARGET chart-feature-store)
@@ -357,6 +357,9 @@ if(BUILD_TESTING)
     target_include_directories(navigation-state-tests PRIVATE src)
     target_link_libraries(navigation-state-tests PRIVATE Threads::Threads)
     add_test(NAME navigation-state-tests COMMAND navigation-state-tests)
+    add_executable(orientation-tests tests/orientation_tests.cpp)
+    target_include_directories(orientation-tests PRIVATE src)
+    add_test(NAME orientation-tests COMMAND orientation-tests)
     add_test(NAME serde-tests COMMAND serde-tests)
     add_executable(sqlite-tests tests/sqlite_tests.cpp)
     target_link_libraries(sqlite-tests PRIVATE chart-sqlite)

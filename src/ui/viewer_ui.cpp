@@ -71,6 +71,7 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
         }
     }
 
+    if (!joinMap && vesselInput(event, size)) return Action::redraw;
     // A pinch or drag that started on the map remains a map gesture,
     // even if its next finger lands on a piano key.
     if (!joinMap) {
@@ -176,6 +177,7 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
                       frame, community);
     indicators(frame, plan);
+    drawVessel(frame);
     crosshair_.draw(renderer_, inspector_);
     layerMenu_.setViewport(frame.logical, statusHeight());
     layerMenu_.draw(renderer_, !frame.batchMode);
