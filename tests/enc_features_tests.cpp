@@ -1646,6 +1646,32 @@ void testNonblockingCacheLockReportsContention() {
     const chart::CacheLock acquired(path, {}, LOCK_EX | LOCK_NB);
 }
 
+void testAreaGeometryInterruptedCreation() {
+    const ScratchDirectory workspace("area-geometry-interrupted");
+    const auto path = workspace.path / "areas.sqlite";
+    const chart::AreaGeometryCache::Digest digest{};
+    std::array<chart::ChartVertex, 3> triangle{};
+    triangle[1].x = 1;
+    triangle[2].y = 1;
+    {
+        chart::AreaGeometryCache cache(path, {});
+        cache.append(digest, {}, 0, 0, triangle);
+        cache.complete(digest, {}, 0, 1);
+        // Simulate cancellation before the first commit.
+    }
+    {
+        chart::AreaGeometryCache cache(path, {});
+        require(!cache.replay(digest, {}, 0, [](auto) {}), "Uncommitted triangles must not survive cancellation");
+        cache.append(digest, {}, 0, 0, triangle);
+        cache.complete(digest, {}, 0, 1);
+        cache.commit();
+    }
+    chart::AreaGeometryCache reopened(path, {});
+    require(reopened.replay(digest, {}, 0, [](auto points) {
+        require(points.size() == 3 && points[1][0] == 1 && points[2][1] == 1, "Changed triangle after retry");
+    }), "The retried geometry cache must be reusable");
+}
+
 void testAreaGeometryCacheRejectsIncompatibleSchema() {
     const ScratchDirectory workspace("area-geometry-schema");
     const auto path = workspace.path / "areas.sqlite";
@@ -2237,6 +2263,7 @@ int main(int argc, char** argv) {
         testCommunityPlaceName(ScratchDirectory("osea-geography").path);
         testGeometryScale();
         testAreaGeometryLockRejectsFifo();
+        testAreaGeometryInterruptedCreation();
         testAreaGeometryCacheRejectsIncompatibleSchema();
         testNonblockingCacheLockReportsContention();
         testLargePolygonHoles();

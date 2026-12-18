@@ -23,6 +23,25 @@ chartplotter --offline --prepare-cached-relief --prepare-jobs 8 --profile
 
 Compare the requested worker count with peak simultaneous jobs and waits for memory. Summed job time includes waits and can exceed elapsed time when jobs overlap. Use process CPU time to assess CPU utilization. For object inspection, run the interactive viewer with `--profile` and select the same objects in each trial.
 
+## Full vector collections
+
+In GitHub Actions, open [Regional vector preparation](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/vector-preparation.yml), choose **Run workflow**, and select a region. The workflow runs only on request. The default is Japan OSEA. Europe OSEA and NOAA USA are also available.
+
+The job builds Release, creates an empty cache, prepares the IHO catalogue and downloads one entire collection. It times two separate offline processes with four preparation workers. The cold pass builds the index and meshes. The warm pass verifies the same cache without rebuilding meshes. Download and catalogue setup times appear separately. The test compares the installed cell IDs and manifests with the expected collection after each pass. The job summary gives wall time and the artifact retains logs, IDs and memory figures for seven days.
+
+Japan must finish within **120 seconds cold** and **5 seconds warm** on the hosted Linux runner. The other regions report times without a performance limit. To repeat locally with Bash, Python 3 and GNU time, run from the repository root with sufficient free space. The script removes its temporary cache on exit.
+
+```sh
+bash tools/storage/regional-preparation.sh build/chartplotter osea-japan
+```
+
+[18 December 2026 measurements](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50341702838) from commit `10e12c4` used separate four-core x86-64 runners with Debian Trixie. Each row represents one run, before geometry schema creation was combined with the first write. Cache sizes include source packages. These runs used fresh application caches without flushing the OS page cache.
+
+| Collection | Cells ready | Download | Cold | Warm | Final cache |
+|---|---:|---:|---:|---:|---:|
+| Europe OSEA | 19,281 / 19,281 | 31.68 s | 522.69 s | 19.23 s | 27 GiB |
+| NOAA USA ENC | 7,114 / 7,114 | 61.92 s | 497.41 s | 8.06 s | 19 GiB |
+
 ## Dynamic overlays
 
 ```sh
