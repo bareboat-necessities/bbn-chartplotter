@@ -16,8 +16,11 @@ int main() {
         selectLanguage(code);
         check(language() == code);
         check((tr("Layers") == "Layers") == (language() == "en"));
+        check((tr("Look ahead") == "Look ahead") == (language() == "en"));
         check(tr("US5PORT1") == "US5PORT1" && tr("").empty());
     }
+    selectLanguage("de");
+    check(tr("Back") == "Zurück" && tr("Reset") == "Zurücksetzen");
     selectLanguage("PT-br");
     check(tr("Layers") == "Camadas");
     selectLanguage("no_NO.UTF-8");

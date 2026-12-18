@@ -2,7 +2,8 @@
 set -euo pipefail
 
 plotter=$(realpath "${1:?usage: layer_menu_cli.sh PLOTTER}")
-export BBN_STATUS_TRACE=1
+# Status assertions below match English viewer labels.
+export LC_ALL=C.UTF-8 BBN_STATUS_TRACE=1
 work=$(mktemp -d)
 log="$work/plotter.log"
 plotter_pid=

@@ -11,7 +11,8 @@ elif [[ $# -gt 2 ]]; then
     exit 1
 fi
 
-export BBN_STATUS_TRACE=1
+# Status assertions below match English viewer labels.
+export LC_ALL=C.UTF-8 BBN_STATUS_TRACE=1
 work=$(mktemp -d)
 cache="$work/cache"
 log="$work/plotter.log"

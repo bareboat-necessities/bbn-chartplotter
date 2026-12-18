@@ -2212,30 +2212,30 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Helyi ENC fájlok"sv, // hu
     },
     {
-        "Look ahead 30 s"sv, // en
-        "Anticipar 30 s"sv, // es
-        "Anticiper de 30 s"sv, // fr
-        "Упреждение 30 с"sv, // ru
-        "30 s voraus"sv, // de
-        "Antecipar 30 s"sv, // pt
-        "Anticipo 30 s"sv, // it
-        "30 s vooruit"sv, // nl
-        "Se 30 s frem"sv, // nb
-        "Se 30 s framåt"sv, // sv
-        "Ennakointi 30 s"sv, // fi
-        "30秒先を表示"sv, // ja
-        "30초 앞 보기"sv, // ko
-        "Wyprzedzenie 30 s"sv, // pl
-        "Випередження 30 с"sv, // uk
-        "30 sn ileri"sv, // tr
-        "استباق ٣٠ ثانية"sv, // ar
-        "Προβολή 30 δευτ."sv, // el
-        "前瞻 30 秒"sv, // zh
-        "۳۰ ثانیه جلوتر"sv, // fa
-        "Поглед 30 с унапред"sv, // sr
-        "Výhled 30 s"sv, // cs
-        "Avans 30 s"sv, // ro
-        "30 mp előretekintés"sv, // hu
+        "Look ahead"sv, // en
+        "Anticipar"sv, // es
+        "Anticipation"sv, // fr
+        "Упреждение"sv, // ru
+        "Vorausschau"sv, // de
+        "Antecipar"sv, // pt
+        "Anticipo"sv, // it
+        "Vooruitkijken"sv, // nl
+        "Se frem"sv, // nb
+        "Se framåt"sv, // sv
+        "Ennakointi"sv, // fi
+        "前方を表示"sv, // ja
+        "앞 보기"sv, // ko
+        "Wyprzedzenie"sv, // pl
+        "Випередження"sv, // uk
+        "İleri bakış"sv, // tr
+        "استباق"sv, // ar
+        "Προβολή εμπρός"sv, // el
+        "前瞻"sv, // zh
+        "نگاه به جلو"sv, // fa
+        "Поглед унапред"sv, // sr
+        "Výhled vpřed"sv, // cs
+        "Avans"sv, // ro
+        "Előretekintés"sv, // hu
     },
     {
         "Low"sv, // en
@@ -3074,7 +3074,7 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Reiniciar"sv, // es
         "Réinit."sv, // fr
         "Сброс"sv, // ru
-        "Zurück"sv, // de
+        "Zurücksetzen"sv, // de
         "Repor"sv, // pt
         "Azzera"sv, // it
         "Herstel"sv, // nl
