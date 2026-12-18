@@ -1,6 +1,7 @@
 #pragma once
 #include "core/coordinates.hpp"
 #include <chrono>
+#include <algorithm>
 #include <stop_token>
 #include <string>
 
@@ -47,6 +48,10 @@ struct Series {
     std::optional<ObservedLevel> observed{};
     std::vector<Event> events{};
     std::vector<CivilOffset> offsets{};
+    const Event* nextEvent(Time t) const {
+        auto e=std::ranges::upper_bound(events,t,{},&Event::utc);
+        return e==events.end() ? nullptr : &*e;
+    }
     std::optional<Sample> at(Time utc) const;
 };
 struct Request {

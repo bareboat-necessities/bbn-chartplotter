@@ -15,6 +15,11 @@ int main() {
     check(observation.quality=="p" && observation.recent(observation.utc+15min) && !observation.recent(observation.utc+31min));
     auto events = parseEvents(R"({"current_predictions":{"cp":[{"Time":"2026-01-01 00:00","Type":"slack","Velocity_Major":0},{"Time":"2026-01-01 01:50","Type":"ebb","Velocity_Major":-2}]}})",Product::current);
     check(events[0].type==EventType::slack && events[1].type==EventType::ebb && events[1].value < -1);
+    Series subordinate{};
+    subordinate.kind=Kind::events;
+    subordinate.events=events;
+    check(!subordinate.at(events.front().utc) && subordinate.nextEvent(events.front().utc)==&subordinate.events[1]);
+    check(!subordinate.nextEvent(events.back().utc));
     Series data{stations.front(),Kind::prediction,tide};
     check(data.at(tide[0].utc + 5min)->value == .5 && !data.at(tide[1].utc+1s));
     prepareCivilTime(data,"America/New_York");

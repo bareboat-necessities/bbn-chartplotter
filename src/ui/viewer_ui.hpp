@@ -63,7 +63,7 @@ public:
     Uint32 waterEvent{};
     void drawHydro(const UiFrame&);
     bool hydroInput(const SDL_Event&, Point);
-    struct Marker { Point point; std::string id; int bin; hydro::Product product; };
+    struct Marker { Point point; std::string id; int bin; hydro::Product product; bool eventsOnly{}; };
     std::vector<Marker> markers;
     std::optional<Marker> selectedStation;
     int timeMinutes{}, hoursShown{24};
