@@ -48,7 +48,7 @@ int main() {
     constexpr auto japan = U"東京湾 横浜港 瀬戸内海 石垣市 フェリー みなと";
     require(chart1_label_codes("東京湾 横浜港 瀬戸内海 石垣市 フェリー みなと") == japan,
             "Japanese chart names were replaced before atlas lookup");
-    require(chart1_label_codes("横\u200b浜・カ\u3099") == U"横浜・ガ", "Japanese name normalization");
+    require(chart1_label_codes("横\u200b浜・カ\u3099•港") == U"横浜・ガ•港", "Japanese name normalization");
     const auto glyphs = make_chart1_glyphs(8, 0, 0xff00ff);
     require(glyphs.size() == chart1_glyph_count, "glyph count mismatch");
     std::set<std::pair<char32_t, bool>> unique;
