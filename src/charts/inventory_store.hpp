@@ -70,7 +70,7 @@ struct InventoryRevision {
     std::uint64_t sourceBytes{};
     InventoryStatus status{InventoryStatus::advertised};
     CoverageQuality quality{CoverageQuality::extent};
-    // Relative to the cache root. A legacy revision has no durable manifest.
+    // Relative to the cache root. Empty for entries without a published generation.
     std::filesystem::path generationManifest;
     std::int64_t publication{};
 };
@@ -93,6 +93,7 @@ enum class InventoryCoverage { polygons, bounds, none };
 
 class InventoryStore {
 public:
+    static constexpr int schemaVersion = 4;
     explicit InventoryStore(const std::filesystem::path& database);
     ~InventoryStore();
 

@@ -111,8 +111,7 @@ def run_suite(args, work):
         if features.read_bytes()[:16] != b"SQLite format 3\x00":
             raise AssertionError(f"No SQLite chart feature database at {features}")
 
-        # No live cells will open a writer. Preparation must still rebuild
-        # the obsolete default index, preserving its inventory ownership.
+        # Even an empty cache must reject an incompatible bound index unchanged.
         retired = work / "retired"
         retired.mkdir()
         inventory = retired / "chart-inventory.sqlite"
@@ -123,17 +122,17 @@ def run_suite(args, work):
             db.commit()
         with closing(sqlite3.connect(features)) as src, closing(sqlite3.connect(default_index)) as db:
             src.backup(db)
-            version = db.execute("PRAGMA user_version").fetchone()
+            records = db.execute("SELECT count(*) FROM dataset_record").fetchone()
             db.execute("UPDATE generation_inventory_path SET path=?", (str(inventory.resolve()),))
             db.execute("PRAGMA user_version=1")
             db.commit()
-        cli("rebuild default index after last retirement", "--cache-dir", retired, *offline, "--prepare-cached",
-            expect="Cached ENC meshes ready: 0/0")
+        cli("reject obsolete index after last retirement", "--cache-dir", retired, *offline, "--prepare-cached",
+            status=1, expect="Incompatible chart feature index")
         with closing(sqlite3.connect(default_index)) as db:
-            if (db.execute("PRAGMA user_version").fetchone() != version or
+            if (db.execute("PRAGMA user_version").fetchone() != (1,) or
                     db.execute("SELECT path FROM generation_inventory_path").fetchall() != [(str(inventory.resolve()),)] or
-                    db.execute("SELECT count(*) FROM dataset_record").fetchone() != (0,)):
-                raise AssertionError("Empty preparation did not rebuild the bound default feature index")
+                    db.execute("SELECT count(*) FROM dataset_record").fetchone() != records):
+                raise AssertionError("Empty preparation changed an incompatible index")
 
     remote_cache = work / "remote-cache"
     noaa_cache = remote_cache / "noaa"

@@ -4,6 +4,7 @@
 
 #include "platform/files.hpp"
 #include "charts/feature_store.hpp"
+#include "charts/inventory_store.hpp"
 #include "charts/osea_product.hpp"
 #include "charts/spatial_partition.hpp"
 #include "enc/feature_model_codec.hpp"
@@ -207,27 +208,26 @@ void verifyInventory(sqlite3* db, const std::filesystem::path& expected, bool re
     }
 }
 
-void discardIndex(sqlite3* db) {
-    // Enumerate top-level objects only. SQLite drops the shadow tables of
-    // virtual indexes itself. Keep ownership metadata throughout the reset.
-    std::vector<std::string> drop;
-    {
-        const Statement objects(db, R"sql(
-            SELECT 'DROP ' || CASE WHEN type='view' THEN 'VIEW' ELSE 'TABLE' END
-                   || ' main."' || replace(name, '"', '""') || '"'
-            FROM pragma_table_list WHERE schema='main' AND type IN ('view','table','virtual')
-            AND name NOT GLOB 'sqlite_*' AND name <> 'generation_inventory_path'
-        )sql");
-        while (objects.row()) drop.push_back(objects.text(0));
+void checkInventoryVersion(sqlite3* db, const char* query) {
+    if (scalar(db, query) != InventoryStore::schemaVersion) {
+        throw std::runtime_error("Unsupported chart inventory version. Use a fresh cache directory.");
     }
-    for (const auto& sql : drop) execute(db, sql.c_str());
+}
+
+void checkInventoryFile(const std::filesystem::path& path) {
+    auto inventory = sqlite::open(platform::narrow(path).c_str(), SQLITE_OPEN_READONLY);
+    checkInventoryVersion(inventory.get(), "PRAGMA user_version");
 }
 
 void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::path& inventory) {
-    const auto owned = [&] { return scalar(db, "PRAGMA application_id") == applicationId; };
-    const auto version = [&] { return scalar(db, "PRAGMA user_version"); };
-    if (mode == FeatureStore::Mode::readOnly || mode == FeatureStore::Mode::maintenance) {
-        if (!owned() || version() != schemaVersion) throw std::runtime_error("Incompatible chart feature index");
+    const auto requireCurrent = [&] {
+        if (scalar(db, "PRAGMA application_id") != applicationId || scalar(db, "PRAGMA user_version") != schemaVersion) {
+            throw std::runtime_error("Incompatible chart feature index " + std::string(sqlite3_db_filename(db, "main")) +
+                                     ". Use a new --feature-db path and run --offline --prepare-cached.");
+        }
+    };
+    if (mode != FeatureStore::Mode::readWrite) {
+        requireCurrent();
         if (!inventory.empty()) verifyInventory(db, inventory, true);
         if (mode == FeatureStore::Mode::maintenance) {
             execute(db, "PRAGMA foreign_keys = ON");
@@ -235,31 +235,12 @@ void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::pat
         }
         return;
     }
-    // Serialize the ownership check, reset and schema creation with SQLite's
-    // writer lock. A crash leaves either the old index or a bound fresh one.
-    execute(db, "PRAGMA foreign_keys = OFF");
-    bool reset = false;
+    // Recheck under the writer lock in case another process created the index.
+    execute(db, "PRAGMA foreign_keys = ON");
     {
         Transaction transaction(db);
-        if (mode == FeatureStore::Mode::rebuildBound) {
-            if (!owned() || version() > schemaVersion) throw std::runtime_error("Incompatible chart feature index");
-            verifyInventory(db, inventory, true);
-        }
-        // A metadata-only addition keeps existing geometry, FTS rows and
-        // mesh ordinals intact. Newly inserted records can use packed WKB.
-        if (owned() && version() == 8) {
-            verifyInventory(db, inventory);
-            execute(db, "ALTER TABLE dataset_record ADD COLUMN wkb_bytes INTEGER; PRAGMA user_version=9");
-        }
-        reset = owned() && version() < schemaVersion;
-        if (reset) {
-            if (scalar(db, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='generation_inventory_path'")) {
-                verifyInventory(db, inventory);
-            }
-            discardIndex(db);
-        }
-        if (reset || (scalar(db, "PRAGMA application_id") == 0 && version() == 0 &&
-                      scalar(db, "SELECT count(*) FROM sqlite_schema") == 0)) {
+        if (scalar(db, "PRAGMA application_id") == 0 && scalar(db, "PRAGMA user_version") == 0 &&
+            scalar(db, "SELECT count(*) FROM sqlite_schema") == 0) {
             // Symbol and identity columns deliberately have no affinity.
             // SQLite distinguishes an integer code from literal text, even
             // for extensions spelled like decimal numbers.
@@ -274,7 +255,7 @@ void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::pat
                     extensions BLOB, record_order INTEGER NOT NULL DEFAULT 0, search_digest INTEGER NOT NULL DEFAULT 0,
                     UNIQUE (source, member, fingerprint)
                 );
-                CREATE TABLE IF NOT EXISTS generation_inventory_path (path TEXT NOT NULL);
+                CREATE TABLE generation_inventory_path (path TEXT NOT NULL);
                 CREATE TABLE dataset_record (
                     id INTEGER PRIMARY KEY, dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
                     ordinal INTEGER NOT NULL, record_kind INTEGER NOT NULL CHECK (record_kind IN (0, 1, 2)),
@@ -301,9 +282,10 @@ void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::pat
             execute(db, ("PRAGMA application_id = " + std::to_string(applicationId)).c_str());
             execute(db, ("PRAGMA user_version = " + std::to_string(schemaVersion)).c_str());
         }
-        if (!owned() || version() != schemaVersion) throw std::runtime_error("Unrecognized chart feature database or schema version");
+        requireCurrent();
         if (!inventory.empty()) {
             verifyInventory(db, inventory);
+            checkInventoryFile(inventory);
             const Statement bind(db, "INSERT INTO generation_inventory_path SELECT ?1 "
                                      "WHERE NOT EXISTS (SELECT 1 FROM generation_inventory_path)");
             bind.bind(1, inventory.string());
@@ -311,8 +293,6 @@ void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::pat
         }
         transaction.commit();
     }
-    execute(db, "PRAGMA foreign_keys = ON");
-    if (reset) execute(db, "VACUUM");
     execute(db, "PRAGMA journal_mode = WAL");
     execute(db, "PRAGMA synchronous = FULL");
 }
@@ -1134,9 +1114,7 @@ struct FeatureStore::Impl {
         database = sqlite::open(chart::platform::narrow(path).c_str(), flags | SQLITE_OPEN_NOMUTEX, "Open chart feature database " + path.string());
         auto* handle = database.get();
         sqlite3_busy_timeout(handle, 2000);
-        // initialize() can replace an obsolete index. Admit the attached
-        // inventory before committing that change to a managed writer.
-        if (!options.inventory.empty() && (mode == Mode::readWrite || mode == Mode::rebuildBound)) {
+        if (!options.inventory.empty() && mode == Mode::readWrite) {
             reserveInventoryCache();
         }
         initialize(handle, mode, options.inventory.empty() ? options.inventory : std::filesystem::canonical(options.inventory));
@@ -1176,6 +1154,7 @@ struct FeatureStore::Impl {
         const Statement attach(db, "ATTACH DATABASE ?1 AS generation_inventory");
         attach.bind(1, inventoryPath.string());
         attach.run();
+        checkInventoryVersion(db, "PRAGMA generation_inventory.user_version");
         execute(db, "PRAGMA generation_inventory.cache_size=-256");
         setDatasetView(db, true);
         attached = true;
@@ -1245,6 +1224,7 @@ void FeatureStore::bindInventory(const std::filesystem::path& inventory) {
         }
         return;
     }
+    checkInventoryFile(path);
     auto* db = impl_->database.get();
     {
         Transaction transaction(db);

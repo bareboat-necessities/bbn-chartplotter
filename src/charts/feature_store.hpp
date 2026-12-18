@@ -155,9 +155,7 @@ struct SpatialCandidateScan {
 class FeatureStore {
 public:
     // Maintenance may delete retired rows but must never create or reset an index.
-    // Rebuilding with no installed cells requires a pre-existing matching
-    // binding. This mode cannot create or take ownership of a standalone store.
-    enum class Mode { readOnly, readWrite, maintenance, rebuildBound };
+    enum class Mode { readOnly, readWrite, maintenance };
     enum class StageResult { written, retained };
 
     struct Options {

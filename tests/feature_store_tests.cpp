@@ -651,41 +651,51 @@ void testBoundariesAndSearch(const std::filesystem::path& path) {
             "an unreadable surviving row committed an incomplete FTS reconstruction");
 }
 
-void testDisposableIndex(const std::filesystem::path& path) {
+void testSchemaRejection(const std::filesystem::path& root) {
     using namespace chart;
-    {
-        sqlite3* raw{};
-        require(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "cannot create obsolete cache");
-        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
-        require(sqlite3_exec(raw, "PRAGMA journal_mode=WAL; PRAGMA application_id=0x42424e46;"
-            "PRAGMA user_version=1; CREATE TABLE dataset(obsolete);", nullptr, nullptr, nullptr) == SQLITE_OK,
-            "cannot mark disposable cache");
+    std::filesystem::create_directories(root);
+    const auto rejected = [](auto open) {
+        try { open(); } catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    const auto mark = [](const auto& file, int version) {
+        auto db = sqlite::open(file.c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+        sqlite::execute(db.get(), ("PRAGMA user_version=" + std::to_string(version)).c_str());
+        sqlite::execute(db.get(), "CREATE TABLE sentinel(value); INSERT INTO sentinel VALUES(42)");
+    };
+    const auto preserved = [](const auto& file, int version) {
+        auto db = sqlite::open(file.c_str(), SQLITE_OPEN_READONLY);
+        sqlite::Statement row(db.get(), "SELECT user_version,value FROM pragma_user_version,sentinel");
+        require(row.row() && row.integer(0) == version && row.integer(1) == 42,
+                "Rejected database was reset or migrated");
+    };
+    for (const int version : {0, 1, 7, 8, 10}) {
+        const auto file = root / ("features-" + std::to_string(version));
+        { FeatureStore fresh(file); }
+        mark(file, version);
+        for (const auto mode : {FeatureStore::Mode::readOnly, FeatureStore::Mode::readWrite,
+                                FeatureStore::Mode::maintenance}) {
+            require(rejected([&] { FeatureStore index(file, mode); }), "Incompatible feature schema accepted");
+        }
+        preserved(file, version);
     }
-    bool rejected = false;
-    try { const FeatureStore reader(path, FeatureStore::Mode::readOnly); }
-    catch (const std::runtime_error&) { rejected = true; }
-    require(rejected, "read-only handle accepted an incompatible cache");
-    rejected = false;
-    try { const FeatureStore collector(path, FeatureStore::Mode::maintenance); }
-    catch (const std::runtime_error&) { rejected = true; }
-    require(rejected, "maintenance reset an obsolete feature cache");
-    rejected = false;
-    try { const FeatureStore empty(path, FeatureStore::Mode::rebuildBound); }
-    catch (const std::runtime_error&) { rejected = true; }
-    require(rejected, "empty-cache preparation claimed an unbound index");
-    {
-        sqlite3* raw{};
-        require(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK, "check old cache");
-        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
-        require(sqlite3_exec(raw, "SELECT obsolete FROM dataset", nullptr, nullptr, nullptr) == SQLITE_OK,
-                "maintenance discarded a different index schema");
+    for (const int version : {0, 1, 2, 3, 5}) {
+        const auto file = root / ("inventory-" + std::to_string(version));
+        const auto index = root / ("bound-" + std::to_string(version));
+        if (version) {
+            InventoryStore fresh(file);
+            FeatureStore writer(index, FeatureStore::Mode::readWrite, {.inventory = file});
+        }
+        mark(file, version);
+        require(rejected([&] { InventoryStore inventory(file); }), "Incompatible inventory accepted");
+        if (version) {
+            require(rejected([&] { FeatureStore reader(index, FeatureStore::Mode::readOnly); }),
+                    "Feature query attached an incompatible inventory");
+        }
+        FeatureStore standalone(root / "standalone");
+        require(rejected([&] { standalone.bindInventory(file); }), "Bound an incompatible inventory");
+        preserved(file, version);
     }
-    const auto original = completeDataset();
-    FeatureStore store(path);
-    store.replace("charts", "test.000", "fresh", original);
-    const auto restored = store.dataset("charts", "test.000");
-    require(restored.has_value(), "unable to rebuild the disposable feature index");
-    requireSameDataset(original, *restored);
 }
 
 void testExactSpatialGeometry(const std::filesystem::path& path) {
@@ -1089,26 +1099,6 @@ void testPackedRecords() {
     }
     require(!packed_geometry::pack(line(-0.0), packed) && !packed_geometry::pack(line(1.00000001), packed),
             "Packing would have rounded binary64 coordinates");
-}
-
-void testIndexUpgrade(const std::filesystem::path& file) {
-    using namespace chart;
-    ChartDataset cell;
-    cell.metadata.cell = "INDEX8";
-    const OGRPoint point(4, 52, 1);
-    cell.features.push_back(feature("original", "Harbour", &point));
-    {
-        FeatureStore original(file);
-        original.replace("source", "", "original", cell);
-    }
-    {
-        auto db = sqlite::open(file.c_str(), SQLITE_OPEN_READWRITE);
-        sqlite::execute(db.get(), "ALTER TABLE dataset_record DROP COLUMN wkb_bytes; PRAGMA user_version=8;");
-    }
-    FeatureStore upgraded(file);
-    const auto found = upgraded.dataset("source", "");
-    require(found && upgraded.search({"Harbour", {}, {}}).size() == 1, "Schema upgrade lost indexed rows");
-    requireSameDataset(cell, *found);
 }
 
 void testInitialImport(const std::filesystem::path& root) {
@@ -1560,20 +1550,20 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
                 fs::canonical(authority) == reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)) &&
                 sqlite3_column_int(stmt, 2) == 2, "rejected rebuild modified the original index");
     };
-    for (const auto& requested : {other, fs::path{}}) {
+    for (const auto& requested : {authority, other, fs::path{}}) {
         bool rejected = false;
         try {
             FeatureStore unexpected(sources.featureDatabase, FeatureStore::Mode::readWrite, {.inventory = requested});
         } catch (const std::runtime_error&) { rejected = true; }
-        require(rejected, "obsolete bound index was reset without its owning inventory");
+        require(rejected, "obsolete bound index was accepted");
         checkOriginal();
     }
-    for (const auto mode : {FeatureStore::Mode::readWrite, FeatureStore::Mode::rebuildBound}) {
+    {
         // Admit the 432 KiB writer but deny its additional 256 KiB inventory.
         auto limited = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 600 * 1024, .temporaryBytes = 0});
         bool denied = false;
         try {
-            FeatureStore writer(sources.featureDatabase, mode,
+            FeatureStore writer(sources.featureDatabase, FeatureStore::Mode::readWrite,
                                 {.pageCacheKiB = 128, .resources = limited, .inventory = authority});
         } catch (const ResourcePressure&) { denied = true; }
         require(denied && limited->snapshot().peakCpuBytes == 432 * 1024 && limited->snapshot().cpuBytes == 0,
@@ -1581,8 +1571,10 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
         checkOriginal();
     }
     {
+        // A fresh index is an explicit operation. Keep the rejected file intact.
+        fs::rename(sources.featureDatabase, root / "obsolete.sqlite");
         auto exact = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 688 * 1024, .temporaryBytes = 0});
-        FeatureStore writer(sources.featureDatabase, FeatureStore::Mode::rebuildBound,
+        FeatureStore writer(sources.featureDatabase, FeatureStore::Mode::readWrite,
                             {.pageCacheKiB = 128, .resources = exact, .inventory = authority});
         require(exact->snapshot().cpuBytes == 688 * 1024 && !writer.containsManaged(version),
                 "bound rebuild did not reuse the inventory reservation");
@@ -1762,11 +1754,10 @@ int main() {
         testSemanticReads(root / "semantic.sqlite");
         testExactSpatialGeometry(root / "exact.sqlite");
         testSharedS57FeatureName(root / "shared-s57-name.sqlite");
-        testDisposableIndex(root / "discard.sqlite");
+        testSchemaRejection(root / "schema");
         testReplayBudget(root / "replay-budget.sqlite");
         testManagedPublication(root / "generation-test");
         testInitialImport(root / "initial-import");
-        testIndexUpgrade(root / "upgrade.sqlite");
         testStreamedGeneration(root / "streamed-generation-test");
         testParallelIndexFailure(root / "parallel-index-failure");
         testReissuedPickReplay(root / "reissued-pick-replay");

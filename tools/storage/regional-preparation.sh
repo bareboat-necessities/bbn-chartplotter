@@ -19,7 +19,8 @@ case "$region" in
         providers=(--chart-provider openseamap --no-relief)
         radius=139.8,35.5,80
         ;;
-    osea-europe|noaa-usa) download=("--download-$region") ;;
+    osea-japan-full) download=(--download-osea-japan) ;;
+    osea-europe|osea-australia|noaa-usa) download=("--download-$region") ;;
     *) exit 2 ;;
 esac
 if [[ -n $radius ]]; then
@@ -103,7 +104,7 @@ if radius:
         sys.exit("Missing or duplicate radius coverage")
 
 if region.startswith("osea-"):
-    name = region.removeprefix("osea-")
+    name = region.removeprefix("osea-").removesuffix("-full")
     catalog = json.loads((cache / "providers/openseamap" / f"{name}-catalog-v5-shared.json").read_bytes())
     if not catalog.get("progress", {}).get("complete", True):
         sys.exit("Incomplete OSEA release")
@@ -127,8 +128,8 @@ else:
         sys.exit("NOAA radius selection and downloaded ZIPs differ")
 
 limits = {
-    "osea-japan": {"cold": 35, "warm": 1},
-    "noaa-liberty": {"cold": 50, "warm": 1},
+    "osea-japan": {"cold": 24, "warm": 0.5},
+    "noaa-liberty": {"cold": 40, "warm": 0.5},
 }.get(region, {})
 storage = sys.argv[5]
 if storage:

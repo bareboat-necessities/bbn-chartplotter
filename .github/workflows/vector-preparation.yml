@@ -15,9 +15,9 @@ on:
         type: boolean
         default: false
       region:
-        description: Japan (Tokyo Bay, 80 NM) or full Europe/USA
+        description: Tokyo Bay (80 NM) or full Japan, Australia, Europe or USA
         type: choice
-        options: [osea-japan, osea-europe, noaa-usa]
+        options: [osea-japan, osea-japan-full, osea-australia, osea-europe, noaa-usa]
         default: osea-japan
         required: true
 permissions:

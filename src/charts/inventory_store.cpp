@@ -430,25 +430,26 @@ struct InventoryStore::Impl {
         database = sqlite::open(chart::platform::narrow(path).c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "Open chart inventory");
         auto* handle = database.get();
         sqlite3_busy_timeout(handle, 5000);
-        execute(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-2048");
-        const auto schemaVersion = [&] {
+        const auto current = [&] {
             const Statement read(handle, "PRAGMA user_version");
-            return read.row() ? read.integer(0) : 0;
+            if (!read.row()) throw std::runtime_error("Cannot read chart inventory version");
+            const auto version = read.integer(0);
+            if (version == schemaVersion) return true;
+            if (version == 0) {
+                const Statement objects(handle, "SELECT 1 FROM sqlite_schema LIMIT 1");
+                const Statement app(handle, "PRAGMA application_id");
+                if (!objects.row() && app.row() && app.integer(0) == 0) return false;
+            }
+            throw std::runtime_error("Unsupported chart inventory version in " + path.string() +
+                                     ". Use a fresh cache directory and prepare current chart sources.");
         };
-        if (schemaVersion() == 4) {
-            execute(handle, "CREATE INDEX IF NOT EXISTS head_previous ON head(previous) WHERE previous IS NOT NULL");
-            return;
-        }
+        const bool ready = current();
+        execute(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-2048");
+        if (ready) return;
         Transaction schema(handle);
-        const auto version = schemaVersion();
-        if (version == 4) return;
-        if (version < 0 || version > 4) throw std::runtime_error("Unsupported chart inventory version");
-        const bool hasLifecycle = [&] {
-            const Statement table(handle, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lifecycle'");
-            return table.row();
-        }();
+        if (current()) return; // Another opener initialized the empty file.
         execute(handle, R"sql(
-            CREATE TABLE IF NOT EXISTS revision(
+            CREATE TABLE revision(
                 id INTEGER PRIMARY KEY, identity TEXT NOT NULL, provider INTEGER NOT NULL, source TEXT NOT NULL,
                 member TEXT NOT NULL, cell TEXT NOT NULL, edition TEXT NOT NULL, update_no TEXT NOT NULL,
                 fingerprint TEXT NOT NULL, scale INTEGER NOT NULL, band INTEGER NOT NULL, archive_index INTEGER NOT NULL,
@@ -457,47 +458,40 @@ struct InventoryStore::Impl {
                 sounding TEXT NOT NULL, elevation TEXT NOT NULL, sounding_units TEXT NOT NULL,
                 elevation_units TEXT NOT NULL, source_bytes INTEGER NOT NULL, generation_manifest TEXT NOT NULL DEFAULT '',
                 update_date TEXT NOT NULL DEFAULT '', quality_summary TEXT NOT NULL DEFAULT '');
-            CREATE TABLE IF NOT EXISTS head(
+            CREATE TABLE head(
                 collection TEXT NOT NULL, identity TEXT NOT NULL,
                 active INTEGER NOT NULL REFERENCES revision(id), previous INTEGER REFERENCES revision(id),
                 PRIMARY KEY(collection,identity));
-            CREATE INDEX IF NOT EXISTS head_active ON head(active,collection);
-            CREATE INDEX IF NOT EXISTS head_previous ON head(previous) WHERE previous IS NOT NULL;
-            CREATE TABLE IF NOT EXISTS catalogue(collection TEXT PRIMARY KEY, fingerprint TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS part(
+            CREATE INDEX head_active ON head(active,collection);
+            CREATE INDEX head_previous ON head(previous) WHERE previous IS NOT NULL;
+            CREATE TABLE catalogue(collection TEXT PRIMARY KEY, fingerprint TEXT NOT NULL);
+            CREATE TABLE part(
                 id INTEGER PRIMARY KEY, revision INTEGER NOT NULL REFERENCES revision(id) ON DELETE CASCADE,
                 west REAL NOT NULL, south REAL NOT NULL, east REAL NOT NULL, north REAL NOT NULL, wkb BLOB,
                 excluded INTEGER NOT NULL);
-            CREATE INDEX IF NOT EXISTS part_revision ON part(revision);
-            CREATE VIRTUAL TABLE IF NOT EXISTS spatial_parts USING rtree(id,west,east,south,north);
-            CREATE TRIGGER IF NOT EXISTS index_part AFTER INSERT ON part WHEN new.excluded=0 BEGIN
+            CREATE INDEX part_revision ON part(revision);
+            CREATE VIRTUAL TABLE spatial_parts USING rtree(id,west,east,south,north);
+            CREATE TRIGGER index_part AFTER INSERT ON part WHEN new.excluded=0 BEGIN
                 INSERT INTO spatial_parts VALUES(new.id,new.west,new.east,new.south,new.north);
             END;
-            CREATE TRIGGER IF NOT EXISTS unindex_part AFTER DELETE ON part BEGIN
+            CREATE TRIGGER unindex_part AFTER DELETE ON part BEGIN
                 DELETE FROM spatial_parts WHERE id=old.id;
             END;
-        )sql");
-        if (version == 1) execute(handle, "ALTER TABLE revision ADD COLUMN generation_manifest TEXT NOT NULL DEFAULT ''");
-        if (version > 0 && !hasLifecycle) execute(handle, R"sql(
-            ALTER TABLE revision ADD COLUMN update_date TEXT NOT NULL DEFAULT '';
-            ALTER TABLE revision ADD COLUMN quality_summary TEXT NOT NULL DEFAULT '';
-        )sql");
-        execute(handle, R"sql(
-            CREATE INDEX IF NOT EXISTS revision_source_version ON revision(source,member,fingerprint);
-            CREATE INDEX IF NOT EXISTS revision_fingerprint ON revision(fingerprint);
-            CREATE TABLE IF NOT EXISTS lifecycle(
+            CREATE INDEX revision_source_version ON revision(source,member,fingerprint);
+            CREATE INDEX revision_fingerprint ON revision(fingerprint);
+            CREATE TABLE lifecycle(
                 collection TEXT NOT NULL, identity TEXT NOT NULL, fingerprint TEXT NOT NULL,
                 dimension INTEGER NOT NULL CHECK(dimension BETWEEN 0 AND 6), configuration TEXT NOT NULL,
                 value INTEGER NOT NULL CHECK(value BETWEEN 0 AND 7), detail TEXT NOT NULL,
                 artifact TEXT NOT NULL, bytes INTEGER NOT NULL CHECK(bytes>=0),
                 retry_after INTEGER NOT NULL, changed INTEGER NOT NULL, owner TEXT NOT NULL,
                 PRIMARY KEY(collection,identity,fingerprint,dimension,configuration)) WITHOUT ROWID;
-            CREATE INDEX IF NOT EXISTS lifecycle_generation ON lifecycle(fingerprint);
-            CREATE TABLE IF NOT EXISTS publication_sequence(
+            CREATE INDEX lifecycle_generation ON lifecycle(fingerprint);
+            CREATE TABLE publication_sequence(
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_id INTEGER NOT NULL);
-            INSERT OR IGNORE INTO publication_sequence SELECT 1,coalesce(max(id),0) FROM revision;
-            PRAGMA user_version=4;
+            INSERT INTO publication_sequence VALUES(1,0);
         )sql");
+        execute(handle, ("PRAGMA user_version=" + std::to_string(schemaVersion)).c_str());
         schema.commit();
     }
 
