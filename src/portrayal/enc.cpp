@@ -910,7 +910,9 @@ public:
         sqlite3_progress_handler(database_.get(), 1'000, [](void* context) -> int {
             return static_cast<const std::stop_token*>(context)->stop_requested();
         }, &stop_);
-        execute("PRAGMA cache_size=-512; PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF;"
+        // The same connection reads these private rows. Only spill pages
+        // beyond the cache budget and discard the transaction on close.
+        execute("PRAGMA cache_size=-512; PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF; BEGIN;"
                 "CREATE TABLE depths(id INTEGER PRIMARY KEY, depth REAL, wkb BLOB);"
                 "CREATE VIRTUAL TABLE extents USING rtree(id, west, east, south, north);");
         writeShape_ = prepare("INSERT INTO depths(depth, wkb) VALUES(?, ?)");
@@ -918,7 +920,6 @@ public:
         query_ = prepare("SELECT depths.id, depths.depth FROM extents JOIN depths USING(id)"
                          " WHERE west<=? AND east>=? AND south<=? AND north>=? ORDER BY depths.depth DESC");
         readShape_ = prepare("SELECT wkb FROM depths WHERE id=?");
-        execute("BEGIN");
     }
 
     void add(const GEOSGeometry* shape, double depth) {
@@ -940,8 +941,6 @@ public:
         }
         complete(extentSql);
     }
-
-    void completeIndex() { execute("COMMIT"); }
 
     std::optional<double> deepest(const GEOSGeometry* hazard) {
         checkPortrayalStop(stop_);
@@ -1042,8 +1041,11 @@ public:
     void area(GeosGeometry shape, double minimum) {
         // A non-finite DRVAL1 cannot rank a depth band.
         if (std::isfinite(minimum)) {
-            if (spool_) {
-                if (!indexed_) spool_->add(shape.get(), minimum);
+            if (!spoolPath_.empty()) {
+                if (indexed_) return;
+                // Community charts commonly have no measured depth bands.
+                if (!spool_) spool_ = std::make_unique<DepthSpool>(spoolPath_, context_, stop_);
+                spool_->add(shape.get(), minimum);
             } else {
                 areas_.emplace_back(std::move(shape), minimum);
             }
@@ -1051,15 +1053,16 @@ public:
     }
 
     void spillTo(const std::filesystem::path& path, std::stop_token stop) {
-        spool_ = std::make_unique<DepthSpool>(path, context_, stop);
+        spoolPath_ = path;
+        stop_ = stop;
     }
 
     void completeIndex() {
-        spool_->completeIndex();
         indexed_ = true;
     }
 
     void annotateSpilled(EncPoint& point, const GEOSGeometry* shape) {
+        if (!spool_) return;
         if (const auto depth = spool_->deepest(shape)) annotate(point, *depth);
     }
 
@@ -1068,9 +1071,9 @@ public:
     }
 
     void apply(std::vector<EncPoint>& points) {
-        if (spool_) {
+        if (!spoolPath_.empty()) {
             for (const auto& hazard : hazards_) {
-                if (const auto depth = spool_->deepest(hazard.shape.get())) annotate(points[hazard.symbol], *depth);
+                annotateSpilled(points[hazard.symbol], hazard.shape.get());
             }
             hazards_.clear();
             return;
@@ -1124,6 +1127,8 @@ private:
     GEOSContextHandle_t context_;
     std::vector<DepthArea> areas_;
     std::vector<Hazard> hazards_;
+    std::filesystem::path spoolPath_;
+    std::stop_token stop_;
     std::unique_ptr<DepthSpool> spool_;
     bool indexed_{};
 };
@@ -3179,7 +3184,6 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     const bool data_quality = settings.data_quality.value_or(quality_examples);
     auto* systems = input && s57 && settings.chart_one ? input->GetLayerByName("M_NSYS") : nullptr;
     if (output) {
-        if (topology) topology->beginSectorOwners();
         records.replayKind(RecordKind::feature, [&](const ChartFeature& object, std::size_t) {
             if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
             const auto acronym = portrayalAcronym(object, standard, inland24);
@@ -3196,7 +3200,6 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
                             SectorLightRelationships::considers(source);
             return s101FeatureAcronym(type) == "DEPARE";
         });
-        if (topology) topology->finishSectorOwners();
         reader.completeDepthIndex();
     }
     const bool chart1Metadata = settings.chart_one &&

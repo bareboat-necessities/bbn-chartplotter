@@ -1,4 +1,4 @@
-name: NOAA ENC preparation – Statue of Liberty (150 NM)
+name: NOAA ENC preparation – Statue of Liberty (80 NM)
 on:
   workflow_dispatch:
 permissions:

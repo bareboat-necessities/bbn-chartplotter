@@ -23,17 +23,31 @@ chartplotter --offline --prepare-cached-relief --prepare-jobs 8 --profile
 
 Compare the requested worker count with peak simultaneous jobs and waits for memory. Summed job time includes waits and can exceed elapsed time when jobs overlap. Use process CPU time to assess CPU utilization. For object inspection, run the interactive viewer with `--profile` and select the same objects in each trial.
 
-## Full vector collections
+## 80 NM preparation benchmarks
 
-In GitHub Actions, open [Regional vector preparation](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/vector-preparation.yml), choose **Run workflow**, and select a region. The workflow runs only on request. The default is Japan OSEA. Europe OSEA and NOAA USA are also available.
+Choose **Run workflow** in either manual test.
 
-The job builds Release, creates an empty cache, prepares the IHO catalogue and downloads one entire collection. It times two separate offline processes with four preparation workers. The cold pass builds the index and meshes. The warm pass verifies the same cache without rebuilding meshes. Download and catalogue setup times appear separately. The test compares the installed cell IDs and manifests with the expected collection after each pass. The job summary gives wall time and the artifact retains logs, IDs and memory figures for seven days.
+- [Regional vector preparation](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/vector-preparation.yml) defaults to Japan OSEA around Tokyo Bay (139.8° E, 35.5° N). Select ARM64 to run on a hosted ARM machine.
+- [NOAA ENC preparation – Statue of Liberty](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/noaa-liberty.yml) covers NYC (74.0445° W, 40.6892° N) independently.
 
-Japan must finish within **120 seconds cold** and **5 seconds warm** on the hosted Linux runner. The other regions report times without a performance limit. To repeat locally with Bash, Python 3 and GNU time, run from the repository root with sufficient free space. The script removes its temporary cache on exit.
+Each job builds Release, prepares the IHO catalogue and downloads chart packages with `--download-radius` and relief disabled into an empty cache. The radius applies only to downloads. Every cell in the downloaded packs is included, even when an OSEA pack extends outside the circle. Two offline `--prepare-cached` processes use four workers. The cold pass builds the index and meshes. The warm pass must reuse them. Both passes must publish the expected cells with valid manifest paths. Catalogue setup, download and coverage checks are timed separately. Logs and resource measurements are retained for seven days.
+
+| [Calibration run](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50351515819) | Cells | Download | Cold | Cold limit | Warm | Warm limit |
+|---|---:|---:|---:|---:|---:|---:|
+| Tokyo Bay OSEA x86-64 | 716 | 1.00 s | 18.12 s | 35 s | 0.20 s | 1 s |
+| Tokyo Bay OSEA ARM64 | 716 | 0.88 s | 24.72 s | 35 s | 0.26 s | 1 s |
+| NYC NOAA ENC x86-64 | 350 | 2.67 s | 35.66 s | 50 s | 0.25 s | 1 s |
+
+These are single runs on hosted Linux runners. Raspberry Pi storage and CPU performance can differ. Live catalogue contents can change. To repeat locally with Bash, Python 3 and GNU time, run either command from the repository root. The script removes its temporary cache on exit.
 
 ```sh
 bash tools/storage/regional-preparation.sh build/chartplotter osea-japan
+bash tools/storage/regional-preparation.sh build/chartplotter noaa-liberty
 ```
+
+## Full vector collections
+
+Regional vector preparation also offers full Europe OSEA and NOAA USA downloads without performance limits.
 
 [18 December 2026 measurements](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50341702838) from commit `10e12c4` used separate four-core x86-64 runners with Debian Trixie. Each row represents one run, before geometry schema creation was combined with the first write. Cache sizes include source packages. These runs used fresh application caches without flushing the OS page cache.
 
@@ -41,18 +55,6 @@ bash tools/storage/regional-preparation.sh build/chartplotter osea-japan
 |---|---:|---:|---:|---:|---:|
 | Europe OSEA | 19,281 / 19,281 | 31.68 s | 522.69 s | 19.23 s | 27 GiB |
 | NOAA USA ENC | 7,114 / 7,114 | 61.92 s | 497.41 s | 8.06 s | 19 GiB |
-
-## NOAA ENC within 150 NM of the Statue of Liberty
-
-Open [NOAA ENC preparation – Statue of Liberty](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/noaa-liberty.yml) and choose **Run workflow**. This manual job runs independently of Japan. To run it locally, use the same prerequisites as above.
-
-```sh
-bash tools/storage/regional-preparation.sh build/chartplotter noaa-liberty
-```
-
-The job downloads NOAA ENCs within 150 NM of 40.6892° N, 74.0445° W into an empty cache with relief disabled. It checks the radius selection against the downloaded ZIPs and verifies all installed cells and manifests after each offline `--prepare-cached` pass. With four workers, the cold pass must finish within **90 seconds** and the warm pass within **2 seconds**. A warm mesh rebuild also fails the job. Catalogue setup, download and coverage checks are timed separately.
-
-The [calibration run](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50346948791) downloaded 737 cells in 7.81 seconds and prepared all 737 in 47.99 seconds cold and 0.23 seconds warm. The live NOAA selection can change.
 
 ## Dynamic overlays
 

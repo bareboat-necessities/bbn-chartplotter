@@ -2,13 +2,20 @@ name: Regional vector preparation
 on:
   workflow_call:
     inputs:
+      arm:
+        type: boolean
+        default: false
       region:
         type: string
         required: true
   workflow_dispatch:
     inputs:
+      arm:
+        description: Use a hosted ARM64 runner
+        type: boolean
+        default: false
       region:
-        description: Full collection to download and prepare
+        description: Japan (Tokyo Bay, 80 NM) or full Europe/USA
         type: choice
         options: [osea-japan, osea-europe, noaa-usa]
         default: osea-japan
@@ -17,7 +24,7 @@ permissions:
   contents: read
 jobs:
   measure:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.arm && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 180
     defaults:
@@ -49,6 +56,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: preparation-${{ inputs.region }}
+          name: preparation-${{ inputs.region }}-${{ runner.arch }}
           path: preparation-report/
           retention-days: 7

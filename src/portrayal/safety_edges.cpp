@@ -246,7 +246,9 @@ public:
                                             nullptr);
         data_.reset(database);
         check(status);
-        execute("PRAGMA cache_size=-512; PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF;"
+        // Private to one portrayal. Read through the same transaction until
+        // close so small topology indexes never have to reach storage.
+        execute("PRAGMA cache_size=-512; PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF; BEGIN;"
                 "CREATE TABLE nodes(id INTEGER PRIMARY KEY, x REAL, y REAL);"
                 "CREATE TABLE quality(id INTEGER PRIMARY KEY, value INTEGER);"
                 "CREATE TABLE edges(ordinal INTEGER PRIMARY KEY, id INTEGER UNIQUE, start INTEGER, finish INTEGER,"
@@ -400,7 +402,6 @@ EncTopology::EncTopology(const ChartRecordSource& records, const std::filesystem
     auto insertRole = database.prepare("INSERT INTO roles VALUES(?, ?) ON CONFLICT(id) DO UPDATE SET role="
                                        " role|excluded.role|CASE WHEN (role&3)!=0 AND (excluded.role&3)!=0 THEN 64 ELSE 0 END");
     auto insertBuoyage = database.prepare("INSERT INTO buoyage VALUES(?, ?, ?, ?, ?, ?)");
-    database.execute("BEGIN");
     // Topology reads NAME_RCID and NAME_RCNM from the original attributes.
     records.replaySourceTypes(topologySources, ChartRecordLinks::optional, [&](const ChartFeature& record, std::size_t) {
         if (stop.stop_requested()) throw std::runtime_error("ENC topology indexing canceled");
@@ -457,7 +458,6 @@ EncTopology::EncTopology(const ChartRecordSource& records, const std::filesystem
             });
         }
     }, stop);
-    database.execute("COMMIT");
 }
 
 EncTopology::~EncTopology() = default;
@@ -491,8 +491,6 @@ void EncTopology::safetyBoundaries(const std::function<void(const OGRLineString&
     data_->database.reset(statement);
 }
 
-void EncTopology::beginSectorOwners() { data_->database.execute("BEGIN"); }
-
 void EncTopology::addSectorOwner(bool range, std::string_view member, std::string_view owner) {
     auto* statement = data_->storeOwner.get();
     data_->database.bind(statement, 1, range ? 1 : 0);
@@ -500,8 +498,6 @@ void EncTopology::addSectorOwner(bool range, std::string_view member, std::strin
     data_->database.bind(statement, 3, owner);
     data_->database.write(statement);
 }
-
-void EncTopology::finishSectorOwners() { data_->database.execute("COMMIT"); }
 
 std::optional<std::string> EncTopology::sectorOwner(bool range, std::string_view member) const {
     if (member.empty()) return {};

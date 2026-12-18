@@ -206,12 +206,11 @@ struct TileSpool::Impl {
         // A small spillable page cache keeps its RAM use independent of the cell.
         execute(database.get(), "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; "
                                 "PRAGMA cache_size=-512; PRAGMA cache_spill=ON; PRAGMA mmap_size=0;"
-                                "CREATE TABLE tiles (paint INTEGER, cutoff REAL, layer INTEGER, unit INTEGER,"
+                                "BEGIN;CREATE TABLE tiles (paint INTEGER, cutoff REAL, layer INTEGER, unit INTEGER,"
                                 " x INTEGER, y INTEGER, sequence INTEGER, origin BLOB, bounds BLOB,"
                                " offset INTEGER, vertices INTEGER, relief INTEGER, layout INTEGER, features INTEGER,"
                                " controllers INTEGER,"
-                                " PRIMARY KEY (" + keys + ")) WITHOUT ROWID;"
-                                "BEGIN;");
+                                " PRIMARY KEY (" + keys + ")) WITHOUT ROWID;");
         insert = prepare(database.get(),
                          "INSERT INTO tiles VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)");
     }
@@ -259,7 +258,7 @@ void TileSpool::append(const Tile& tile, std::int64_t x, std::int64_t y) {
 
 void TileSpool::replay(const TileSink& sink, std::stop_token stop) {
     auto* const database = impl_->database.get();
-    execute(database, "COMMIT");
+    // Replay on the writer connection without flushing a disposable index.
     const auto selected = prepare(database, "SELECT paint,cutoff,layer,unit,origin,bounds,offset,vertices,relief,layout,"
                                             "features,controllers,x,y FROM tiles ORDER BY " + impl_->keys);
     using Key = std::tuple<std::uint32_t, float, ChartLayer, SoundingUnit, Point, std::int64_t, std::int64_t>;

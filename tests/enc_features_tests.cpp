@@ -1646,6 +1646,16 @@ void testNonblockingCacheLockReportsContention() {
     const chart::CacheLock acquired(path, {}, LOCK_EX | LOCK_NB);
 }
 
+void testNoEmptyGeometryDatabase() {
+    const ScratchDirectory workspace("no-empty-geometry");
+    const auto path = workspace.path / "areas.sqlite";
+    chart::AreaGeometryCache cache(path, {});
+    require(!cache.replay({}, {}, 0, [](auto) {}), "New geometry unexpectedly had triangles");
+    cache.commit();
+    require(!cache.hits() && !cache.writes() && !std::filesystem::exists(path),
+            "Empty geometry created a persistent database");
+}
+
 void testAreaGeometryInterruptedCreation() {
     const ScratchDirectory workspace("area-geometry-interrupted");
     const auto path = workspace.path / "areas.sqlite";
@@ -1858,6 +1868,8 @@ void testLargePolygonHoles() {
         chart::AreaGeometryCache geometry(geometryPath, {});
         const auto scene = chart::read_enc_streamed("POLYGON.000", &layout, nullptr, {},
             chart::chartRecords(dataset), workspace.path, consumer, {}, &geometry);
+        require(!std::filesystem::exists(workspace.path / "depth-areas.sqlite"),
+                "Land-only portrayal created a depth database");
         require(scene.origin == origin && filledLand && !filledHole &&
                 std::abs(filledArea - expectedArea) <= expectedArea * 1e-6,
                 "Triangulating a large ENC polygon changed its projected fill or closed an interior hole");
@@ -2263,6 +2275,7 @@ int main(int argc, char** argv) {
         testCommunityPlaceName(ScratchDirectory("osea-geography").path);
         testGeometryScale();
         testAreaGeometryLockRejectsFifo();
+        testNoEmptyGeometryDatabase();
         testAreaGeometryInterruptedCreation();
         testAreaGeometryCacheRejectsIncompatibleSchema();
         testNonblockingCacheLockReportsContention();

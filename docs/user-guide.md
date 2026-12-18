@@ -131,6 +131,16 @@ chartplotter --chart-provider openseamap --offline --prepare-cached --prepare-jo
 chartplotter --chart-provider openseamap --offline --view=24.935,60.134,24.995,60.154
 ```
 
+On a Raspberry Pi, use a separate cache for a short trip if you already have a whole region downloaded. A radius selects complete OSEA packs. The offline command prepares all cells in those packs, plus any other cached cells from the selected provider. To reuse the results, open the viewer with the same cache directory.
+
+```sh
+cache="$HOME/.cache/chartplotter-tokyo"
+chartplotter --cache-dir "$cache" --prepare-catalogue
+chartplotter --cache-dir "$cache" --chart-provider openseamap --no-relief --download-radius=139.8,35.5,80
+chartplotter --cache-dir "$cache" --chart-provider openseamap --offline --prepare-cached --prepare-jobs 4
+chartplotter --cache-dir "$cache" --chart-provider openseamap --offline --view=139.6,35.3,140.0,35.7
+```
+
 Use `--chart-cell openseamap:b5_247500000_600000000` with `--chart-provider openseamap` to select a specific Helsinki tile. See [European coverage, zoom bands and cache checks](openseamap.md).
 
 ## Chart portrayal

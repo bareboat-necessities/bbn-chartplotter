@@ -43,9 +43,7 @@ public:
     void approximateEdge(int edge, const std::function<void(const OGRLineString&)>& emit) const;
     void safetyBoundaries(const std::function<void(const OGRLineString&, bool dashed)>& emit,
                           std::stop_token stop) const;
-    void beginSectorOwners();
     void addSectorOwner(bool range, std::string_view member, std::string_view owner);
-    void finishSectorOwners();
     [[nodiscard]] std::optional<std::string> sectorOwner(bool range, std::string_view member) const;
     [[nodiscard]] std::size_t buoyageAreaCount() const;
     [[nodiscard]] std::optional<int> buoyageSystem(const OGRPoint& point) const;
