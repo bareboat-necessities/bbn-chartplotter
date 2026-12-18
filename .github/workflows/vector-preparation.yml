@@ -37,7 +37,7 @@ jobs:
         run: |
           apt-get -o Acquire::Retries=3 update -qq
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            build-essential ca-certificates cmake fonts-dejavu-core fonts-noto-cjk git glslang-tools ninja-build pkg-config time python3 \
+            build-essential ca-certificates cmake fonts-dejavu-core fonts-noto-cjk git glslang-tools ninja-build pkg-config time python3 google-perftools libgoogle-perftools-dev \
             libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev liblua5.4-dev \
             libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev \
             libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev zlib1g-dev
@@ -52,7 +52,32 @@ jobs:
       - name: Download and time cold and warm preparation
         env:
           REGION: ${{ inputs.region }}
-        run: bash tools/storage/regional-preparation.sh build/chartplotter "$REGION"
+        run: |
+          cat > /tmp/count.c <<'EOF'
+          #define _GNU_SOURCE
+          #include <dlfcn.h>
+          #include <stdio.h>
+          #include <stdatomic.h>
+          static atomic_long syncs, ds;
+          int fsync(int fd){atomic_fetch_add(&syncs,1); return ((int(*)(int))dlsym(RTLD_NEXT,"fsync"))(fd);}
+          int fdatasync(int fd){atomic_fetch_add(&ds,1); return ((int(*)(int))dlsym(RTLD_NEXT,"fdatasync"))(fd);}
+          __attribute__((destructor)) static void report(void){fprintf(stderr,"syncs=%ld fdatasyncs=%ld\n",(long)syncs,(long)ds);}
+          EOF
+          cc -O2 -shared -fPIC /tmp/count.c -o /tmp/count.so -ldl
+          cat > /tmp/profile <<'EOF'
+          #!/bin/bash
+          export LD_PRELOAD=/tmp/count.so
+          if [[ "$REGION" == osea-japan && "$*" == *--prepare-cached* && ! -f /tmp/cpu.prof ]]; then
+            export CPUPROFILE=/tmp/cpu.prof LD_PRELOAD=/tmp/count.so:libprofiler.so
+          fi
+          exec build/chartplotter "$@"
+          EOF
+          chmod +x /tmp/profile
+          bash tools/storage/regional-preparation.sh /tmp/profile "$REGION"
+      - if: always() && inputs.region == 'osea-japan'
+        run: |
+          google-pprof --text --cum build/chartplotter /tmp/cpu.prof > /tmp/summary || true
+          head -70 /tmp/summary
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

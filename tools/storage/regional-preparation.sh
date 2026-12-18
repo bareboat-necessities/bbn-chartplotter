@@ -34,7 +34,7 @@ run() {
     echo "Starting $phase at $(date -u)"
     (while sleep 30; do tail -c 300 "$log" || true; df -h .; done) &
     local monitor=$!
-    /usr/bin/time -f "$phase wall=%e user=%U system=%S peak_KiB=%M status=%x" -o "$report/$phase.time" \
+    /usr/bin/time -f "$phase wall=%e user=%U system=%S peak_KiB=%M fs_outputs=%O status=%x" -o "$report/$phase.time" \
         "$plotter" --cache-dir "$cache" "$@" >"$log" 2>&1 || status=$?
     kill "$monitor" 2>/dev/null || true
     cat "$report/$phase.time"
