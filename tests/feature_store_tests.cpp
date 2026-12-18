@@ -1415,6 +1415,15 @@ void testRecordOverflow(const std::filesystem::path& root) {
         require(expected.features.at(ordinal - 1).sourceId == row.sourceId, "Record ordinal changed at spill");
     });
     require(nodes == 2048, "Filtered spill replay lost S-57 nodes");
+    const auto spill = fs::directory_iterator(root / "spill")->path();
+    const auto bytes = fs::file_size(spill);
+    require(bytes > 8, "Missing normalized spill block");
+    fs::resize_file(spill, bytes - 1);
+    bool rejected = false;
+    try {
+        records.replay([](const auto&) {});
+    } catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "Truncated record spill was accepted");
 }
 
 void testNoaaInitialImport(const std::filesystem::path& root) {

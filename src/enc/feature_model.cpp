@@ -611,7 +611,7 @@ class NormalizedSpool {
             input.exceptions(std::ios::badbit | std::ios::failbit);
         }
         int_type underflow() override {
-            if (input.peek() == traits_type::eof()) return traits_type::eof();
+            if (input.eof() || input.peek() == traits_type::eof()) return traits_type::eof();
             std::uint32_t length{}, decoded{};
             input.read(reinterpret_cast<char*>(&length), sizeof(length));
             input.read(reinterpret_cast<char*>(&decoded), sizeof(decoded));
