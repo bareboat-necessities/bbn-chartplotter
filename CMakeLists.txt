@@ -246,7 +246,7 @@ target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::
     PRIVATE PkgConfig::CHART_DATA PkgConfig::SCREEN_TEXT)
 
 add_library(chart-ui STATIC
-    src/ui/chart_piano.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
+    src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
     src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
 target_link_libraries(chart-ui PUBLIC chart-renderer)
 if(TARGET chart-feature-store)
@@ -347,6 +347,9 @@ target_link_libraries(platform-tests PRIVATE chart-cache)
 
 if(BUILD_TESTING)
     set_property(TARGET platform-tests PROPERTY EXCLUDE_FROM_ALL FALSE)
+    add_executable(indicator-tests tests/indicator_tests.cpp)
+    target_include_directories(indicator-tests PRIVATE src)
+    add_test(NAME indicator-tests COMMAND indicator-tests)
     add_test(NAME platform-tests COMMAND platform-tests)
     add_executable(serde-tests tests/serde_tests.cpp)
     target_link_libraries(serde-tests PRIVATE chart-serde)

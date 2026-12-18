@@ -1,0 +1,24 @@
+#include "navigation/indicators.hpp"
+#include <stdexcept>
+
+int main() {
+    using namespace chart::navigation;
+    auto check = [](bool ok) { if (!ok) throw std::runtime_error("indicator regression"); };
+    check(!magnification(0, 100) && !magnification(10, 0));
+    check(magnification(40000, 8000)->factor == 5);
+    check(magnification(2, 1)->level == ZoomLevel::normal);
+    check(magnification(201, 100)->level == ZoomLevel::enlarged);
+    check(magnification(4, 1)->level == ZoomLevel::warning);
+    check(magnification(10, 1)->level == ZoomLevel::extreme);
+    check(magnification(399, 100, ZoomLevel::warning)->level == ZoomLevel::warning);
+    check(magnification(380, 100, ZoomLevel::warning)->level == ZoomLevel::enlarged);
+    Units u;
+    check(u.label().empty());
+    u.add(printedUnit("METROS"));
+    check(u.label() == "METERS");
+    u.add(printedUnit("FEET"));
+    check(u.label() == "MIXED UNITS");
+    Units unknown;
+    unknown.add(printedUnit(""));
+    check(unknown.label() == "UNITS UNKNOWN");
+}

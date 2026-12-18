@@ -33,6 +33,7 @@ struct BsbMetadata {
     std::string horizontalDatum;
     std::string projection;
     unsigned compilationScale{};
+    std::string depthUnits{};
     std::uint32_t columns{}, rows{};
     CoveragePolygon coverage;
     // A conservative lower bound for useful Web Mercator sampling, or zero

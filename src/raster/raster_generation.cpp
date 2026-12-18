@@ -42,7 +42,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr std::string_view manifestVersion = "BBN-RASTER-1";
+constexpr std::string_view manifestVersion = "BBN-RASTER-2";
 constexpr std::string_view manifestName = "raster.manifest";
 constexpr std::string_view samplingFloorName = "raster-sampling-floor.v1";
 constexpr std::string_view importedVersionPrefix = "local-raster:";
@@ -61,6 +61,7 @@ struct Panel {
     Bounds bounds;
     unsigned scale{};
     std::string number, title, edition, revision, publicationDate, notice, noticeDate;
+    std::string depthUnits{};
 };
 
 struct Sheet {
@@ -217,7 +218,7 @@ Sheet readManifest(const DatasetGeneration& generation, const ResourceManager* r
         auto& panel = sheet.panels.emplace_back();
         std::string member;
         auto& b = panel.bounds;
-        if (!(input >> std::quoted(member) >> b.west >> b.south >> b.east >> b.north >> panel.scale >>
+        if (!(input >> std::quoted(member) >> b.west >> b.south >> b.east >> b.north >> panel.scale >> std::quoted(panel.depthUnits) >>
               std::quoted(panel.number) >> std::quoted(panel.title) >> std::quoted(panel.edition) >>
               std::quoted(panel.revision) >> std::quoted(panel.publicationDate) >> std::quoted(panel.notice))) {
             throw std::runtime_error("Incomplete raster generation manifest");
@@ -247,7 +248,7 @@ void writeManifest(const DatasetGeneration& generation, const Sheet& sheet, cons
     for (const auto& panel : sheet.panels) {
         const auto& b = panel.bounds;
         out << std::quoted(panel.member.generic_string()) << ' ' << b.west << ' ' << b.south << ' ' << b.east <<
-            ' ' << b.north << ' ' << panel.scale << ' ' << std::quoted(panel.number) << ' ' <<
+            ' ' << b.north << ' ' << panel.scale << ' ' << std::quoted(panel.depthUnits) << ' ' << std::quoted(panel.number) << ' ' <<
             std::quoted(panel.title) << ' ' << std::quoted(panel.edition) << ' ' << std::quoted(panel.revision) <<
             ' ' << std::quoted(panel.publicationDate) << ' ' << std::quoted(panel.notice) << '\n';
     }
@@ -326,7 +327,7 @@ Sheet inspectSheet(const ProviderCell& advertised, const fs::path& source, std::
         }
         sheet.panels.push_back({member, bounds, metadata.compilationScale, metadata.chartNumber, metadata.title,
                                 metadata.edition, metadata.revision, metadata.editionDate, std::move(notice),
-                                metadata.noticeDate});
+                                metadata.noticeDate, metadata.depthUnits});
         decodedScale = std::max(decodedScale, metadata.compilationScale);
         if (revision.soundingDatum.empty()) revision.soundingDatum = metadata.soundingDatum;
         revision.cell.coverage.push_back(metadata.coverage.envelope);
@@ -665,6 +666,8 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
         if (!panel.revision.empty()) page->revision = panel.revision;
         if (!panel.publicationDate.empty()) page->publicationDate = panel.publicationDate;
         page->notice = panel.notice;
+        page->depthUnits = panel.depthUnits;
+        page->panelScale = panel.scale;
     }
 
     const auto overhead = residentBytes(chart);

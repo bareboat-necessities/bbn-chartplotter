@@ -39,6 +39,8 @@ struct ChartRasterTile {
 
 // Visible tiles of an immutable chart generation, with chart inspection metadata.
 struct ChartRasterPage {
+    std::string depthUnits{};
+    unsigned panelScale{};
     Raster raster;
     std::vector<std::shared_ptr<const ChartRasterTile>> tiles;
     // Original tiles stay available for inspection. Filtered pages have

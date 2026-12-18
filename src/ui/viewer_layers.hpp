@@ -114,6 +114,8 @@ struct ViewerLayers {
     ChartDisplay display;
     ProviderLayers providers;
     ReliefStyle reliefStyle;
+    bool showUnits{true};
+    bool showZoom{true};
 
     [[nodiscard]] std::vector<LayerMenuEntry> entries(const LayerMenuOptions& options) const;
     void apply(std::span<const LayerVisibilityChange> changes, const View& view);
