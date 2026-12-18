@@ -1383,6 +1383,55 @@ void writeArchiveCell(const std::filesystem::path& path, double longitude, const
                      {"FIDS", 1}, {"AGEN", 540}, {"BOYSHP", 1}, {"CATLAM", 1}});
 }
 
+void testNoaaInitialImport(const std::filesystem::path& root) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    registerGdalDrivers();
+    ChartSources sources;
+    sources.offline = true;
+    sources.cacheDirectory = root;
+    sources.meshRequest.verifyFrames = true;
+    sources.resources = std::make_shared<ResourceManager>();
+    fs::create_directories(root / "noaa");
+    std::vector<std::string> cells;
+    // Omit one archive from the second group. The first group must publish
+    // before reporting success and the remaining good cells must recover.
+    for (int i = 0; i < 64; ++i) {
+        const auto& id = cells.emplace_back("US5A" + std::to_string(1000 + i));
+        if (i == 48) continue;
+        const auto base = root / (id + ".000");
+        writeArchiveCell(base, -72);
+        std::ifstream input(base, std::ios::binary);
+        const std::string bytes(std::istreambuf_iterator<char>(input), {});
+        const auto path = root / "noaa" / (id + ".zip");
+        std::unique_ptr<void, decltype(&CPLCloseZip)> zip(CPLCreateZip(path.c_str(), nullptr), CPLCloseZip);
+        require(zip && !bytes.empty() && CPLCreateFileInZip(zip.get(), base.filename().c_str(), nullptr) == CE_None &&
+                CPLWriteFileInZip(zip.get(), bytes.data(), static_cast<int>(bytes.size())) == CE_None &&
+                CPLCloseFileInZip(zip.get()) == CE_None && CPLCloseZip(zip.release()) == CE_None, "Create NOAA fixture");
+    }
+    InventoryStore inventory(root / "chart-inventory.sqlite");
+    WorkerPool pool(2, sources.resources, WorkerPool::CountPolicy::headless);
+    ChartLoader loader(pool, ChartLoader::Purpose::preparation);
+    std::vector<std::string> completed;
+    loader.warmCached(sources, {}, cells, [&](const auto& id, auto error) {
+        if (completed.empty()) {
+            for (const auto& entry : std::span(cells).first(32)) {
+                require(inventory.active("installed", entry, false).has_value(), "Incomplete first group at handoff");
+            }
+        }
+        require(static_cast<bool>(error) == (id == cells[48]), "Unexpected NOAA preparation result");
+        const auto head = inventory.active("installed", id, false);
+        if (error) require(!head, "Published a missing NOAA cell");
+        else require(head && fs::is_regular_file(root / head->generationManifest), "Missing NOAA publication");
+        completed.push_back(id);
+    }, {}, Priority::visibleChart);
+    std::ranges::sort(completed);
+    require(completed == cells, "Missing or repeated completion after NOAA group rollback");
+    auto db = sqlite::open((root / "features.sqlite").c_str(), SQLITE_OPEN_READONLY);
+    sqlite::Statement check(db.get(), "SELECT journal_mode,(SELECT count(*) FROM dataset) FROM pragma_journal_mode");
+    require(check.row() && check.text(0) == "wal" && check.integer(1) == 63, "Failed to restore the NOAA feature store");
+}
+
 void testParallelIndexFailure(const std::filesystem::path& root) {
     using namespace chart;
     namespace fs = std::filesystem;
@@ -1759,6 +1808,7 @@ int main() {
         testManagedPublication(root / "generation-test");
         testInitialImport(root / "initial-import");
         testStreamedGeneration(root / "streamed-generation-test");
+        testNoaaInitialImport(root / "noaa-initial");
         testParallelIndexFailure(root / "parallel-index-failure");
         testReissuedPickReplay(root / "reissued-pick-replay");
         testArchiveReconciliation(root / "archive-reconciliation");
