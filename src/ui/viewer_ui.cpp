@@ -28,6 +28,8 @@ ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
     if (layers_ == previous) return Action::redraw;
 
     layerMenu_.setEntries(layers_.entries(options_));
+    if (layers_.providers == previous.providers && layers_.display == previous.display &&
+        layers_.reliefStyle == previous.reliefStyle) return Action::redraw;
     renderer_.setChartDisplay(layers_.display);
     if (layers_.reliefStyle != previous.reliefStyle) interaction.setReliefStyle(layers_.reliefStyle);
     const bool providersChanged = layers_.providers.charts != previous.providers.charts;
@@ -56,6 +58,17 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
             piano_.cancel();
         }
         return applyLayers(interaction);
+    }
+
+    if (event.type == SDL_KEYDOWN) {
+        const auto key = event.key.keysym;
+        if ((key.mod & KMOD_CTRL) && !(key.mod & (KMOD_SHIFT | KMOD_GUI | KMOD_ALT)) &&
+            (key.sym == SDLK_u || key.sym == SDLK_o)) {
+            auto& visible = key.sym == SDLK_u ? layers_.showUnits : layers_.showZoom;
+            if (!event.key.repeat) visible = !visible;
+            layerMenu_.setEntries(layers_.entries(options_));
+            return Action::redraw;
+        }
     }
 
     // A pinch or drag that started on the map remains a map gesture,
@@ -162,6 +175,7 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
         [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
                       frame, community);
+    indicators(frame, plan);
     crosshair_.draw(renderer_, inspector_);
     layerMenu_.setViewport(frame.logical, statusHeight());
     layerMenu_.draw(renderer_, !frame.batchMode);

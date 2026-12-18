@@ -716,7 +716,7 @@ struct ViewerState {
             });
         }
         if (!dirty) return false;
-        ui.draw({.logical = camera.logical, .palette = status.palette, .batchMode = startup.batchMode,
+        ui.draw({.logical = camera.logical, .view = camera.view, .palette = status.palette, .batchMode = startup.batchMode,
                  .worldOverview = camera.worldOverview, .official = status.official, .osmBasemap = basemap.usingOsm(),
                  .status = std::move(content)}, activation.plan());
         return true;

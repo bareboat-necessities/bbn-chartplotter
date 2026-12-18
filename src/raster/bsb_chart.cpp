@@ -189,6 +189,7 @@ void readRecord(std::string_view record, Header& header) {
         m.horizontalDatum = field(record.substr(4), "GD");
         m.projection = field(record.substr(4), "PR");
         m.soundingDatum = headerText(field(record.substr(4), "SD"));
+        m.depthUnits = field(record.substr(4), "UN");
     } else if (record.starts_with("CED/")) {
         m.edition = field(record.substr(4), "SE");
         m.revision = field(record.substr(4), "RE");

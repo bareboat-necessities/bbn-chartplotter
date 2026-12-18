@@ -10,6 +10,8 @@
 
 namespace chart::app {
 namespace {
+constexpr auto unitsId = nauticalLayerId - 1;
+constexpr auto zoomId = nauticalLayerId - 2;
 
 struct TerrainSettingOption {
     float chart::ReliefStyle::*value;
@@ -73,11 +75,15 @@ std::vector<LayerMenuEntry> ViewerLayers::entries(const LayerMenuOptions& option
                                                 setting.step, setting.precision, std::string(setting.unit)}});
         }
     }
+    entries.push_back({.id = unitsId, .label = "Sounding units", .visible = showUnits, .notifyWhenHidden = false});
+    entries.push_back({.id = zoomId, .label = "Overzoom", .visible = showZoom, .notifyWhenHidden = false});
     return entries;
 }
 
 void ViewerLayers::apply(std::span<const LayerVisibilityChange> changes, const View& view) {
     for (const auto& change : changes) {
+        if (change.id == unitsId) { showUnits = change.visible; continue; }
+        if (change.id == zoomId) { showZoom = change.visible; continue; }
         if (change.id == noaaTilesLayerId) {
             providers.noaaTiles = change.visible;
             continue;

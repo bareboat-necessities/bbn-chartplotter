@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "navigation/indicators.hpp"
 #include "ui/chart_piano.hpp"
 #include "ui/selection_inspector.hpp"
 #include "ui/status_bar.hpp"
@@ -18,6 +19,7 @@ namespace chart::app {
 
 struct UiFrame {
     Point logical;
+    View view{};
     ChartPalette palette;
     bool batchMode{};
     bool worldOverview{};
@@ -56,6 +58,10 @@ public:
 private:
     Action applyLayers(Interaction& interaction);
     void resetInspection();
+    void indicators(const UiFrame&, const ActivePlan&);
+    navigation::ZoomLevel zoom_{};
+    std::string reference_;
+    std::optional<std::tuple<Point, ChartPalette, std::string, std::string>> indicators_;
     void updateAttribution(bool visible, const UiFrame& frame, bool community);
 
     Renderer& renderer_;
