@@ -32,11 +32,10 @@ Choose **Run workflow** in either manual test.
 
 Each job builds Release, prepares the IHO catalogue and downloads chart packages with `--download-radius` and relief disabled into an empty cache. The radius applies only to downloads. Every cell in the downloaded packs is included, even when an OSEA pack extends outside the circle. Two offline `--prepare-cached` processes use four workers. The cold pass builds the index and meshes. The warm pass must reuse them. Both passes must publish the expected cells with valid manifest paths. Catalogue setup, download and coverage checks are timed separately. Logs and resource measurements are retained for seven days.
 
-| [Calibration run](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50351515819) | Cells | Download | Cold | Cold limit | Warm | Warm limit |
-|---|---:|---:|---:|---:|---:|---:|
-| Tokyo Bay OSEA x86-64 | 716 | 1.00 s | 18.12 s | 35 s | 0.20 s | 1 s |
-| Tokyo Bay OSEA ARM64 | 716 | 0.88 s | 24.72 s | 35 s | 0.26 s | 1 s |
-| NYC NOAA ENC x86-64 | 350 | 2.67 s | 35.66 s | 50 s | 0.25 s | 1 s |
+| [ARM64 calibration](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50380101587) | Cells | Cold | Cold limit | Warm | Warm limit |
+|---|---:|---:|---:|---:|---:|
+| Tokyo Bay OSEA | 716 | 15.62 s | 24 s | 0.16 s | 0.50 s |
+| NYC NOAA ENC | 350 | 25.61 s | 40 s | 0.21 s | 0.50 s |
 
 These are single runs on hosted Linux runners. Raspberry Pi storage and CPU performance can differ. Live catalogue contents can change. To repeat locally with Bash, Python 3 and GNU time, run either command from the repository root. The script removes its temporary cache on exit.
 
@@ -46,6 +45,10 @@ bash tools/storage/regional-preparation.sh build/chartplotter noaa-liberty
 ```
 
 ## Full vector collections
+
+Select `osea-japan-full`, `osea-australia`, `osea-europe` or `noaa-usa` in Regional vector preparation or pass that name to the same script. These runs verify coverage and warm reuse without applying the radius time limits. The `osea-japan` option still selects the Tokyo Bay radius.
+
+[Paired four-worker ARM64 run](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50380101587/job/155430141933) over all 19,281 European OSEA cells compared the same download on a hosted Linux runner. Cold preparation fell from 569.79 to 505.87 seconds and warm verification from 28.55 to 25.84 seconds. Cold process output fell from 72.3 to 39.9 GiB. The two runs matched on mesh hashes, 7,496,953 records, spatial counts and six text searches.
 
 Regional vector preparation also offers full Europe OSEA and NOAA USA downloads without performance limits.
 

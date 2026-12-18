@@ -1394,13 +1394,13 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     for (auto& archive : archiveSizes) cells.push_back(std::move(archive.id));
 #ifdef BBN_HAS_FEATURE_DATABASE
     // With only retired generations left, warmCached never opens a writer.
-    // Only an existing index bound to this cache is eligible for a reset.
+    // Check the schema and binding without opening a writer.
     if (cells.empty() && cached.errors.empty()) {
         const auto database = sources.featureDatabase.empty() ? sources.cacheDirectory / "features.sqlite"
                                                                : sources.featureDatabase;
         const auto inventory = sources.cacheDirectory / "chart-inventory.sqlite";
         if (std::filesystem::is_regular_file(database) && std::filesystem::is_regular_file(inventory)) {
-            const chart::FeatureStore index(database, chart::FeatureStore::Mode::rebuildBound,
+            const chart::FeatureStore index(database, chart::FeatureStore::Mode::readOnly,
                 {.resources = sources.resources, .inventory = inventory});
         }
     }

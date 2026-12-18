@@ -90,7 +90,7 @@ reader to stream its band-specific surface and thematic records into the feature
 store and prepared mesh. This avoids raw OSM imports and a second shoreline
 download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain nautical tags and UTC Unix timestamps. Each tile carries its own shared shoreline coordinates. Overview, General and Coastal use OpenCPN Crude, Low and Medium respectively. Scale limits are numeric and object details omit the generator’s visibility explanations. Minor roads and small isolated lakes may be omitted. The five-band OSEA 5 catalog requires a fresh download of each area. Earlier catalog files,
 tile packs and installed generations cannot supply offline selection,
-search results or rendering. Run `chartplotter --offline --prepare-cached` to upgrade a schema 8 feature index to schema 9 in place. Earlier feature schemas rebuild from downloaded chart files.
+search results or rendering. For an incompatible feature index or inventory, follow the [fresh database instructions](feature-storage.md#format-and-rebuild).
 
 Stop older Chartplotter processes before using this cache with OSEA 5.
 Installed tile identities share one inventory across versions. If you run

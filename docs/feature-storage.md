@@ -4,14 +4,15 @@ The 61-cell workload used **152.24 MiB**, down from **353.16 MiB**. All 219,562 
 
 ## Format and rebuild
 
-Keep the chart sources, updates and signed portrayal catalogue. Run `chartplotter --offline --prepare-cached` with the original cache and feature database paths before using read-only queries or pruning. Schema 9 adds a nullable decoded length to schema 8 on the first writable open. This preserves the existing index and does not repack its rows. Newly inserted records use the compact format. Older BBN-owned schemas require a rebuild from the retained sources. Prepare local files again if they are outside the inventory. Foreign databases and newer versions are rejected.
+Chartplotter requires feature schema 9 and inventory schema 4. It creates empty databases in those formats. It rejects other versions without migrating or clearing them.
 
-For a custom index, repeat the following pair with the original paths for **each** registered database. Rebuilding only the default database leaves custom indexes untouched. A cache that has retired all its cells still checks its default `features.sqlite` or the index selected with `--feature-db`. Only an existing index bound to that inventory is eligible for an empty rebuild. An index owned by another cache is rejected before any reset. Library callers opening a managed writer should pass the inventory path in `FeatureStore::Options::inventory`.
+If only the feature index is incompatible, close all viewers and chart tools. Keep the current inventory, downloaded sources, updates, installed generations and signed portrayal catalogue. Choose an unused database path and use that same path for preparation, viewing and queries. To keep the default path instead, back up the old `features.sqlite` and any matching `-wal`, `-shm` and `-journal` files together outside the cache before rebuilding. Repeat for each custom index.
 
 ```sh
-chartplotter --offline --cache-dir "$CACHE" --feature-db "$DATABASE" --prepare-cached
-chartplotter --offline --cache-dir "$CACHE" --prune-cache
+chartplotter --offline --cache-dir "$CACHE" --feature-db "$NEW_DATABASE" --prepare-cached
 ```
+
+If the inventory is incompatible, keep the old cache intact. Start with a fresh `--cache-dir`, download current chart packages and the portrayal catalogue, then run `--offline --prepare-cached` in that directory. Prepare local files again from their original paths. Verify coverage before pruning or retiring the old cache. Library callers opening a managed writer should pass the inventory path in `FeatureStore::Options::inventory`.
 
 Pruning requires an exclusive lease on the generation. For a chart still in use, repeat the prune after closing the viewer. A superseded mesh can be reclaimed once a current mesh exists for the same configuration and selector. The collector keeps the sources, publication manifests, unmatched variants and record orders used by other registered indexes. Retired bundles remain subject to the normal age and active/rollback checks.
 

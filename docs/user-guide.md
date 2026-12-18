@@ -90,7 +90,7 @@ chartplotter --cell US5BOSCD --offline
 
 The default cache is `$XDG_CACHE_HOME/chartplotter` or `~/.cache/chartplotter`. Keep the same `--cache-dir DIR`, `--feature-db FILE` and portrayal settings during preparation and viewing. Use `--catalogue /path/to/Signed101_PC_2.1.0.zip` to prepare a local copy of the IHO portrayal catalogue.
 
-`--prepare-cached` prepares cached vector charts, including inland ENCs, and installed basemaps. Use [view-specific preparation](#raster-sheets) for raster charts. Keep source files, updates and the catalogue. To rebuild a feature index, run `chartplotter --offline --prepare-cached` with the original paths and prepare any unregistered local files again. Repeat for each custom index before using `--prune-cache`. See [rebuild instructions](feature-storage.md#format-and-rebuild).
+`--prepare-cached` prepares cached vector charts, including inland ENCs, and installed basemaps. Use [view-specific preparation](#raster-sheets) for raster charts. Keep source files, updates and the catalogue. For an incompatible feature index, select a fresh `--feature-db` path before running `chartplotter --offline --prepare-cached` and prepare any unregistered local files again. Repeat for each custom index before using `--prune-cache`. See [rebuild instructions](feature-storage.md#format-and-rebuild).
 
 Windows and Linux now use the same short filenames for prepared meshes. After upgrading, run `chartplotter --offline --prepare-cached` to rebuild them from existing downloads or let the viewer rebuild them as needed.
 
