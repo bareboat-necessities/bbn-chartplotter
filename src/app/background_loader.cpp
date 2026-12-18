@@ -571,6 +571,7 @@ struct ProviderInventory {
     std::map<ChartProvider, Clock::time_point> providerPoll;
     std::optional<std::vector<Bounds>> peruHints;
     ChartProviderSelection selection;
+    std::uint64_t oseaRevision{};
 
     explicit ProviderInventory(ChartSources& inputs) : sources(inputs), selection(inputs.selectedProviders()) {}
 
@@ -592,6 +593,8 @@ struct ProviderInventory {
         if (providers.empty()) return;
         auto catalogues = loadProviderCatalogues(sources, providers, token);
         if (token.stop_requested()) return;
+        if (sources.providerCatalogue != catalogues &&
+            std::ranges::find(providers, ChartProvider::openseamap) != providers.end()) ++oseaRevision;
         sources.providerCatalogue = std::move(catalogues);
         if (!sources.offline && std::ranges::find(providers, ChartProvider::peru) != providers.end()) {
             peruHints = peruRasterHints(*sources.providerCatalogue);
@@ -662,6 +665,7 @@ struct BackgroundLoader::CachedMeshSweep {
     std::deque<CachedMeshJob> cachedMeshJobs;
     std::unordered_map<std::string, CachedMeshSource> preparedMeshSources;
     std::shared_ptr<const ProviderCatalogue> cachedMeshCatalogue;
+    std::uint64_t scannedOseaRevision{};
     Clock::time_point nextMeshScan = Clock::time_point::min();
     std::optional<Results> cachedMeshResult;
     // Use a separate compiler snapshot because the viewport loader can switch
@@ -705,6 +709,7 @@ struct BackgroundLoader::CachedMeshSweep {
         });
         cachedMeshJobs = std::move(jobs);
         cachedMeshCatalogue = std::move(found.providerCatalogue);
+        scannedOseaRevision = providers.oseaRevision;
         nextMeshScan = Clock::now() + cachedMeshRescanDelay;
     }
 
@@ -1374,11 +1379,17 @@ struct BackgroundLoader::Session {
         } else if (runMeshSweep) {
             preferCachedMeshes = false;
             try {
-                if (sweep.cachedMeshJobs.empty()) sweep.scanCachedMeshes(token);
+                // A foreground refresh may have replaced a pack while the
+                // sweep was paused. Rebuild the queue from live slices before
+                // dispatch, keeping completions whose sources are unchanged.
+                if (sweep.cachedMeshJobs.empty() || sweep.scannedOseaRevision != providers.oseaRevision) {
+                    sweep.scanCachedMeshes(token);
+                }
                 if (!sweep.cachedMeshJobs.empty() && !token.stop_requested()) sweep.prepareCachedMesh(token);
             } catch (const std::exception& failure) {
                 if (!token.stop_requested()) {
                     std::osyncstream(std::cerr) << "Cached ENC discovery: " << failure.what() << '\n';
+                    sweep.cachedMeshJobs.clear();
                     sweep.nextMeshScan = Clock::now() + cachedMeshRescanDelay;
                 }
             }
