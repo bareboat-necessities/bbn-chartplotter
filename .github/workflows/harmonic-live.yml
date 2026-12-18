@@ -16,7 +16,7 @@ jobs:
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y libtcd-dev libsqlite3-dev libproj-dev libcurl4-openssl-dev nlohmann-json3-dev
-          g++-14 -std=c++20 -O2 -Isrc -DBBN_TCD tests/harmonic_live.cpp src/hydro/{noaa,store,canada,harmonics}.cpp src/core/geodesics.cpp src/cache/cache_file.cpp src/platform/files.cpp src/downloader/http_fetch.cpp -ltcd -lsqlite3 -lcurl -lproj -o live
+          g++-14 -std=c++20 -O2 -Isrc -DBBN_TCD tests/harmonic_live.cpp src/hydro/{noaa,store,supplement,canada,harmonics}.cpp src/core/geodesics.cpp src/cache/cache_file.cpp src/platform/files.cpp src/downloader/http_fetch.cpp -ltcd -lsqlite3 -lcurl -lproj -o live
           curl -fsSL https://flaterco.com/files/xtide/harmonics-dwf-20251228-free.tar.xz -o free.tar.xz
           tar xf free.tar.xz
           /usr/bin/time -v ./live "$(find . -name '*.tcd' -print -quit)"

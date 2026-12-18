@@ -181,7 +181,7 @@ target_link_libraries(chart-cache PRIVATE OpenSSL::Crypto Threads::Threads)
 
 add_library(chart-data STATIC
     src/hydro/canada.cpp src/hydro/harmonics.cpp
-    src/hydro/noaa.cpp src/hydro/store.cpp src/hydro/worker.cpp
+    src/hydro/noaa.cpp src/hydro/supplement.cpp src/hydro/store.cpp src/hydro/worker.cpp
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
     src/core/navigation.cpp src/core/coordinates.cpp

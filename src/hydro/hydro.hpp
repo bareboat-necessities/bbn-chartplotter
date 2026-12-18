@@ -7,7 +7,7 @@
 namespace chart::hydro {
 enum class Product { tide, current };
 enum class Provider { noaa, canada, xtide };
-enum class Kind { prediction, observation, harmonic };
+enum class Kind { prediction, observation, harmonic, events };
 using Time = std::chrono::sys_seconds;
 
 struct Station {
@@ -27,10 +27,26 @@ struct Sample {
     float value; // metres MLLW for tide, east m/s for currents
     float north{};
 };
+struct ObservedLevel {
+    Time utc;
+    float metres;
+    std::string quality, flags;
+    bool recent(Time time) const { return time >= utc && time - utc <= std::chrono::minutes(30); }
+};
+enum class EventType { high, low, slack, flood, ebb };
+struct Event {
+    Time utc;
+    EventType type;
+    float value; // metres or signed major-axis m/s
+};
+struct CivilOffset { Time begin, end; std::chrono::seconds offset; std::string label; };
 struct Series {
     Station station;
     Kind kind{};
     std::vector<Sample> samples;
+    std::optional<ObservedLevel> observed{};
+    std::vector<Event> events{};
+    std::vector<CivilOffset> offsets{};
     std::optional<Sample> at(Time utc) const;
 };
 struct Request {
@@ -61,6 +77,8 @@ unsigned prepareCanada(const std::filesystem::path& cache, std::stop_token stop 
 std::vector<Station> canadianStations(std::string_view csv);
 unsigned prepareHarmonics(const std::filesystem::path& cache, const std::filesystem::path& tcd, Request);
 std::vector<Station> parseCatalogue(std::string_view json, Product);
+ObservedLevel parseObservation(std::string_view json, std::string_view station);
+std::vector<Event> parseEvents(std::string_view json, Product);
 std::vector<Sample> parsePredictions(std::string_view json, Product);
 Report prepare(const std::filesystem::path& cache, Request, std::stop_token = {});
 void ingest(const std::filesystem::path& cache, Product product, const std::vector<Station>&);

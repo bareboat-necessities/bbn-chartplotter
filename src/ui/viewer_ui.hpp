@@ -68,6 +68,7 @@ public:
     std::optional<Marker> selectedStation;
     int timeMinutes{}, hoursShown{24};
     bool hydroPainted{};
+    bool stationLocal{};
     navigation::Snapshot vessel{};
     navigation::Fix fix{};
     navigation::Orientation orientation{};

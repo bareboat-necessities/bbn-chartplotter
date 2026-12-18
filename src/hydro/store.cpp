@@ -1,3 +1,5 @@
+#include "hydro/civil_time.hpp"
+#include "hydro/supplement.hpp"
 #include "hydro/hydro.hpp"
 #include "cache/cache_file.hpp"
 #include "cache/cache_lock.hpp"
@@ -40,6 +42,8 @@ sqlite::Connection openStore(const Path& cache) {
         CREATE VIRTUAL TABLE IF NOT EXISTS bounds USING rtree_i32(id,x0,x1,y0,y1);
         CREATE TABLE IF NOT EXISTS files(
           path TEXT PRIMARY KEY, bytes INTEGER, checksum INTEGER, start INTEGER, end INTEGER);
+        CREATE TABLE IF NOT EXISTS supplemental(
+          station INTEGER, kind INTEGER, checked INTEGER, checksum INTEGER, PRIMARY KEY(station,kind)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS products(
           station INTEGER, kind INTEGER, path TEXT, PRIMARY KEY(station,kind)) WITHOUT ROWID;
     )");
@@ -153,6 +157,7 @@ void ingest(const Path& cache, Product product, const std::vector<Station>& stat
         put.reset(); index.run(); index.reset();
     }
     sqlite::execute(db.get(),"DELETE FROM bounds WHERE id IN (SELECT id FROM stations WHERE checked=0);"
+        "DELETE FROM supplemental WHERE station IN (SELECT id FROM stations WHERE checked=0);"
         "DELETE FROM products WHERE station IN (SELECT id FROM stations WHERE checked=0);"
         "DELETE FROM stations WHERE checked=0;");
     tx.commit();
@@ -244,6 +249,9 @@ Report prepare(const Path& cache, Request request, std::stop_token stop) {
                 if (stop.stop_requested()) break;
             }
         }
+        if (request.provider == Provider::noaa && !series.samples.empty() && !stop.stop_requested())
+            supplement(db.get(),dir,id,series,request,now,stop);
+        if (!series.samples.empty()) prepareCivilTime(series,stationZone(station));
         if (!series.samples.empty()) report.stations.push_back(std::move(series));
     }
     return report;
