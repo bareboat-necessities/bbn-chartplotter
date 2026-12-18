@@ -46,7 +46,6 @@ jobs:
           persist-credentials: false
       - name: Build release executable
         run: |
-          sed -i 's/std::string(stagedFilePrefix) + "XXXXXX"/std::string(stagedFilePrefix) + destination.filename().string().substr(0, 120) + "-XXXXXX"/' src/cache/cache_file.cpp
           df -h .
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
           cmake --build build --parallel 4 --target chartplotter
@@ -54,42 +53,53 @@ jobs:
         env:
           REGION: ${{ inputs.region }}
         run: |
-          cat >/tmp/trace.c <<'EOF'
-          #define _GNU_SOURCE
-          #include <unistd.h>
-          #include <sys/uio.h>
-          #include <sys/resource.h>
-          #include <string.h>
-          #include <stdio.h>
-          #include <stdatomic.h>
-          #include <errno.h>
-          #include <sys/syscall.h>
-          static const char *labels[]={"features.sqlite-wal","features.sqlite-journal","features.sqlite","chart-inventory.sqlite-wal","chart-inventory.sqlite","tile-payload","tiles.sqlite","marks.sqlite","area-triangles","triangle-pass","line-pass","strokes","areas.sqlite","geometry","coverage","depth-areas","normalized",".mesh",".osea","manifest","records","index.sqlite",".zip",".000","topology","spool","other"};
-          static _Atomic long blocks[40],bytes[40],calls[40];
-          static _Atomic int ids[8192];
-          int close(int fd){if((unsigned)fd<8192)ids[fd]=0;return syscall(SYS_close,fd);}
-          static int group(int fd){
-           int i=(unsigned)fd<8192?ids[fd]:0;if(i)return i-1;
-           char name[80],path[4096];snprintf(name,sizeof(name),"/proc/self/fd/%d",fd);
-           int n=readlink(name,path,4095);path[n<0?0:n]=0;
-           if(strstr(path,"/enc-areas-1/"))return 13;char *base=strrchr(path,'/');if(!base)base=path;
-           for(i=0;strcmp(labels[i],"other")&&!strstr(base,labels[i]);i++);
-           if((unsigned)fd<8192)ids[fd]=i+1;return i;
-          }
-          static long out(void){struct rusage r;getrusage(RUSAGE_THREAD,&r);return r.ru_oublock;}
-          #define MEASURE(expr) do{int i=group(fd);long a=out();ssize_t n=(expr);int e=errno;if(n>0){blocks[i]+=out()-a;bytes[i]+=n;calls[i]++;}errno=e;return n;}while(0)
-          ssize_t write(int fd,const void*p,size_t nbytes){MEASURE(syscall(SYS_write,fd,p,nbytes));}
-          ssize_t writev(int fd,const struct iovec*p,int count){MEASURE(syscall(SYS_writev,fd,p,count));}
-          ssize_t pwrite64(int fd,const void*p,size_t nbytes,off64_t off){MEASURE(syscall(SYS_pwrite64,fd,p,nbytes,off));}
-          ssize_t pwrite(int fd,const void*p,size_t nbytes,off_t off){MEASURE(syscall(SYS_pwrite64,fd,p,nbytes,off));}
-          __attribute__((destructor)) static void report(void){for(int i=0;i<27;i++)if(calls[i])fprintf(stderr,"IOCLASS %s blocks=%ld bytes=%ld calls=%ld\n",labels[i],blocks[i],bytes[i],calls[i]);}
+          sed -i '/^run catalogue/i if [[ -d snapshot ]]; then cp -a snapshot/. "$cache/"; else' tools/storage/regional-preparation.sh
+          sed -i '65i cp -a "$cache" snapshot; fi' tools/storage/regional-preparation.sh
+          cat >> tools/storage/regional-preparation.sh <<'EOF'
+          grep -m1 'Resuming individual' "$report/cold.log" || true
+          du -h "$cache/features.sqlite"
+          find "$cache" -name '*.mesh' -printf '%s\n' | awk '{n+=$1}END{printf "MESH %.0f\n",n}'
+          find "$cache" -name '*.mesh' -type f -print0 | xargs -0 -r sha256sum | cut -d' ' -f1 | LC_ALL=C sort > "$report/mesh.sha256"
+          wc -l "$report/mesh.sha256"
+          test -s "$report/mesh.sha256"
+          python3 - "$cache/features.sqlite" "$report/search.txt" <<'DB'
+          import sys,sqlite3
+          db=sqlite3.connect(sys.argv[1])
+          assert db.execute("PRAGMA journal_mode").fetchone()[0]=='wal'
+          with open(sys.argv[2],'w') as out:
+              for q in ['select count(*),sum(record_count) from dataset','select count(*) from feature_extent', 'select count(*) from feature_extent where west<-73 and east>-75 and north>40 and south<41']+["select count(*) from feature_text where feature_text match '"+t+"'" for t in ['Marina','Brooklyn','Harbour','Lighthouse','Hudson','Liberty']]:
+                  r=db.execute(q).fetchone()
+                  print("AUDIT",q,r,flush=True)
+                  print(q,r,file=out)
+          print('AUDIT record column totals',db.execute('select count(*),sum(length(payload)),sum(length(geometry)),sum(length(source_id)),sum(typeof(type)="integer"),sum(typeof(source_type)="integer") from dataset_record').fetchone(),flush=True)
+          if db.execute("pragma user_version").fetchone()[0]==9:
+              print('AUDIT packed count, raw and stored geometry, payload',db.execute('select count(wkb_bytes),sum(coalesce(wkb_bytes,length(geometry))),sum(length(geometry)),sum(length(payload)) from dataset_record').fetchone(),flush=True)
+          import hashlib
+          inv=sqlite3.connect(sys.argv[1].replace('features.sqlite','chart-inventory.sqlite'))
+          digest=hashlib.sha256()
+          for row in inv.execute("SELECT h.identity,r.fingerprint,p.west,p.south,p.east,p.north,p.wkb,p.excluded FROM head h JOIN revision r ON h.active=r.id LEFT JOIN part p ON r.id=p.revision WHERE h.collection='installed' ORDER BY h.identity,p.id"):
+              digest.update(repr(row).encode())
+          print("AUDIT coverage",digest.hexdigest())
+          with open(sys.argv[2],'a') as out: print(digest.hexdigest(),file=out)
+          DB
           EOF
-          gcc -O2 -shared -fPIC /tmp/trace.c -o /tmp/trace.so
-          printf '%s\n' '#!/bin/bash' 'LD_PRELOAD=/tmp/trace.so exec build/chartplotter "$@"' > /tmp/plotter
-          chmod +x /tmp/plotter
-          trap 'grep IOCLASS preparation-report/"$REGION"/cold.log || :' EXIT
-          bash tools/storage/regional-preparation.sh /tmp/plotter "$REGION"
-          grep -E 'Resuming individual|Cached ENC meshes ready' preparation-report/"$REGION"/cold.log
+          bash tools/storage/regional-preparation.sh build/chartplotter "$REGION"
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+          ref: 46b928a1b8c1342566103009ee6d116dd6eadf08
+          path: baseline
+      - name: Measure reference and check matching meshes and search counts
+        env:
+          REGION: ${{ inputs.region }}
+        run: |
+          cp -a baseline/src/. src/ && cp baseline/CMakeLists.txt .
+          cmake --build build --parallel 4 --target chartplotter
+          mv preparation-report/"$REGION" preparation-report/candidate
+          bash tools/storage/regional-preparation.sh build/chartplotter "$REGION"
+          mv preparation-report/"$REGION" preparation-report/reference
+          cmp preparation-report/reference/cold.cells preparation-report/candidate/cold.cells
+          cmp preparation-report/reference/search.txt preparation-report/candidate/search.txt
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

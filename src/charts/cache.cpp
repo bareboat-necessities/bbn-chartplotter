@@ -35,7 +35,7 @@ namespace {
 namespace fs = std::filesystem;
 
 // Advance the little-endian format signature whenever this layout changes.
-constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', '1', '3'};
+constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', '1', '4'};
 constexpr std::size_t maxCacheBytes = 512ULL * 1024 * 1024;
 constexpr std::size_t maxNameBytes = 1024;
 constexpr std::size_t maxTiles = 250'000;
@@ -314,6 +314,18 @@ struct BitsHash {
     }
 };
 
+// Group bytes of equal significance before Zstd. Adjacent triangle indices
+// and nearby coordinates have small differences. Arithmetic on unsigned bit
+// patterns preserves all float bits (including signed zero and NaN payloads).
+// Each block restarts independently and needs at most 8 KiB of scratch.
+constexpr std::size_t meshBlock = 256;
+
+template<typename T>
+using MeshWord = std::conditional_t<sizeof(T) == 2, std::uint16_t, std::uint32_t>;
+
+template<typename T>
+using MeshWords = std::array<MeshWord<T>, sizeof(T) / sizeof(MeshWord<T>)>;
+
 class Payload {
 public:
     void clear() { bytes_.clear(); }
@@ -331,7 +343,23 @@ public:
     template<typename T>
     void putAll(const std::vector<T>& values) {
         static_assert(std::is_trivially_copyable_v<T>);
-        if (!values.empty()) put(values.data(), values.size() * sizeof(T));
+        using Word = MeshWord<T>;
+        std::array<std::uint8_t, meshBlock * sizeof(T)> block;
+        for (std::size_t base = 0; base < values.size(); base += meshBlock) {
+            const auto count = std::min(meshBlock, values.size() - base);
+            MeshWords<T> previous{};
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto words = std::bit_cast<MeshWords<T>>(values[base + i]);
+                for (std::size_t w = 0; w < words.size(); ++w) {
+                    const auto delta = static_cast<Word>(words[w] - previous[w]);
+                    for (std::size_t b = 0; b < sizeof(Word); ++b) {
+                        block[(w * sizeof(Word) + b) * count + i] = static_cast<std::uint8_t>(delta >> (8 * b));
+                    }
+                }
+                previous = words;
+            }
+            put(block.data(), count * sizeof(T));
+        }
     }
 
     [[nodiscard]] std::span<const std::uint8_t> bytes() const { return bytes_.data(); }
@@ -378,10 +406,31 @@ public:
     }
 
     template<typename T>
+    void takeBlocks(T* values, std::size_t size) {
+        using Word = MeshWord<T>;
+        std::array<std::uint8_t, meshBlock * sizeof(T)> block;
+        for (std::size_t base = 0; base < size; base += meshBlock) {
+            const auto count = std::min(meshBlock, size - base);
+            take(block.data(), count * sizeof(T));
+            MeshWords<T> words{};
+            for (std::size_t i = 0; i < count; ++i) {
+                for (std::size_t w = 0; w < words.size(); ++w) {
+                    Word delta{};
+                    for (std::size_t b = 0; b < sizeof(Word); ++b) {
+                        delta |= static_cast<Word>(block[(w * sizeof(Word) + b) * count + i]) << (8 * b);
+                    }
+                    words[w] += delta;
+                }
+                values[base + i] = std::bit_cast<T>(words);
+            }
+        }
+    }
+
+    template<typename T>
     std::vector<T> takeArray(std::size_t count) {
         if (count > remaining_ / sizeof(T)) fail();
         std::vector<T> values(count);
-        take(values.data(), count * sizeof(T));
+        takeBlocks(values.data(), count);
         return values;
     }
 
@@ -596,7 +645,7 @@ void decodeTile(Cursor& cursor, const TileHeader& tile, Tile& geometry) {
     std::vector<Vertex> full;
     if (tile.fullCount) {
         full.resize(distinct);
-        cursor.take(full.data() + tile.plainCount, tile.fullCount * sizeof(Vertex));
+        cursor.takeBlocks(full.data() + tile.plainCount, tile.fullCount);
         for (std::size_t i = 0; i < tile.plainCount; ++i) full[i] = {xs[i], ys[i], 0, 0, colors[i]};
     }
     const auto load = [&]<class I>() {
