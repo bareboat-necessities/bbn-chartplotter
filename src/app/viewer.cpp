@@ -1145,7 +1145,9 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     if (!startup.batchMode && (!options.noTides || !options.noCurrents)) {
         ui.waterEvent = SDL_RegisterEvents(1);
         if (ui.waterEvent != Uint32(-1)) ui.water = std::make_unique<hydro::Worker>(
-            options.sources.cacheDirectory, options.sources.offline, options.hydroDays, [type = ui.waterEvent] {
+            options.sources.cacheDirectory, options.sources.offline, options.hydroDays,
+            options.hydroProvider == "xtide" ? hydro::Provider::xtide :
+            options.hydroProvider == "canada" ? hydro::Provider::canada : hydro::Provider::noaa, [type = ui.waterEvent] {
                 SDL_Event e{};
                 e.type = type;
                 SDL_PushEvent(&e);

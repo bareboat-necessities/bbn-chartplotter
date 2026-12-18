@@ -6,6 +6,7 @@
 
 namespace chart::hydro {
 enum class Product { tide, current };
+enum class Provider { noaa, canada, xtide };
 enum class Kind { prediction, observation, harmonic };
 using Time = std::chrono::sys_seconds;
 
@@ -19,6 +20,7 @@ struct Station {
     double distance{};
     double bearing{};
     std::string reference{};
+    Provider provider{};
 };
 struct Sample {
     Time utc;
@@ -38,12 +40,26 @@ struct Request {
     bool offline{};
     unsigned limit{4};
     double radiusMetres{50000};
+    Provider provider{};
 };
 struct Report {
     unsigned catalogue{}, downloaded{};
     std::vector<Series> stations;
 };
 
+class StationIndex {
+public:
+    explicit StationIndex(const std::filesystem::path& cache);
+    ~StationIndex();
+    std::vector<Station> nearby(Request) const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+unsigned prepareCanada(const std::filesystem::path& cache, std::stop_token stop = {});
+std::vector<Station> canadianStations(std::string_view csv);
+unsigned prepareHarmonics(const std::filesystem::path& cache, const std::filesystem::path& tcd, Request);
 std::vector<Station> parseCatalogue(std::string_view json, Product);
 std::vector<Sample> parsePredictions(std::string_view json, Product);
 Report prepare(const std::filesystem::path& cache, Request, std::stop_token = {});

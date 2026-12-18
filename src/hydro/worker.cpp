@@ -2,8 +2,8 @@
 namespace chart::hydro {
 using namespace std::chrono_literals;
 
-Worker::Worker(std::filesystem::path cache, bool offline, unsigned days, std::function<void()> wake)
-    : cache_(std::move(cache)), offline_(offline), days_(days), wake_(std::move(wake)),
+Worker::Worker(std::filesystem::path cache, bool offline, unsigned days, Provider provider, std::function<void()> wake)
+    : cache_(std::move(cache)), offline_(offline), days_(days), provider_(provider), wake_(std::move(wake)),
       thread_([this](std::stop_token stop) { run(stop); }) {}
 Worker::~Worker() {
     std::lock_guard guard(mutex_);
@@ -44,7 +44,11 @@ void Worker::run(std::stop_token stop) {
         auto next = std::make_shared<Scene>();
         auto fetch = [&](Product product, Report& report) {
             if (token.stop_requested()) return;
-            try { report = prepare(cache_,{product,p,days_,offline_},token); }
+            try {
+                Request request{product,p,days_,offline_};
+                request.provider = provider_;
+                report = prepare(cache_,request,token);
+            }
             catch (const std::exception& e) { next->error = e.what(); }
         };
         if (tides) fetch(Product::tide,next->tides);
