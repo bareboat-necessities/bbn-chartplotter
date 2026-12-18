@@ -259,6 +259,14 @@ public:
     [[nodiscard]] std::vector<NearbyFeature> nearby(double lon, double lat, double radiusNm,
                                                     std::string_view type = {}, std::size_t limit = 50) const;
 
+    // Comparable only on this store. Includes externally published inventory
+    // changes and writes made on this connection.
+    struct Revision {
+        std::int64_t data, inventory, writes;
+        bool operator==(const Revision&) const = default;
+    };
+    [[nodiscard]] Revision revision() const;
+
     // Scan coverage records and candidates within a single read snapshot. A
     // visitor returns false to leave its current candidate for the next page.
     // Reuse a cursor only for the same extent and feature class. If the scope

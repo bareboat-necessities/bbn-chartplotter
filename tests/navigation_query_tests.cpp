@@ -552,6 +552,17 @@ void run(const std::filesystem::path& path) {
     require(std::ranges::any_of(info.charts, [](const auto& chart) {
         return chart.soundings.size() == 1 && chart.nearbyMinimum == 5.85 && !chart.areas.empty();
     }), "Geographic summary lost a multipoint sounding or containing area");
+    navigation::GeographicCache cached(*store);
+    const GeoPoint sample{179.975, 0.056};
+    const auto cachedDepth = cached.depth(sample);
+    require(cachedDepth == cached.depth(sample) && cachedDepth->charts.size()==info.charts.size(),
+            "A repeated position lost its cached depth");
+    const auto shore = cached.shore(sample);
+    require(shore == cached.shore(sample), "A repeated position lost its cached shore");
+    writer->replace("fine", "fine.000", "f-new", fineCell());
+    require(cachedDepth != cached.depth(sample) && shore != cached.shore(sample),
+            "A published chart replacement did not invalidate the geography cache");
+    writer->replace("fine", "fine.000", "f-3-9", fineCell());
     const auto seam = queryNavigation(*store, query);
     require(seam.coverage == NavigationCoverageStatus::covered && seam.coverageSources.size() == 2 &&
         seam.coverageSources.front().metadata.cell == "FINE" && match(seam, "depth").dataset.version.fingerprint == "c-3-9",

@@ -4,10 +4,10 @@
 
 namespace chart::navigation {
 namespace {
-NavigationQuery search(GeoPoint p, double radius, std::string type = {}) {
+NavigationQuery search(GeoPoint p, double radius, NavigationSubset subset) {
     NavigationQuery q;
     q.points = {p};
-    q.featureClass = std::move(type);
+    q.subset = subset;
     q.radiusMetres = radius;
     q.kind = radius ? NavigationQueryKind::nearest : NavigationQueryKind::point;
     q.limit = 128;
@@ -17,21 +17,18 @@ NavigationQuery search(GeoPoint p, double radius, std::string type = {}) {
 
 bool barrier(const FeatureStore& store, GeoPoint a, GeoPoint b, std::stop_token stop) {
     if (a == b) return false;
-    for (auto type : {"LandArea", "Coastline", "LockBasin"}) {
-        auto q = search(a, 0, type);
-        q.points.push_back(b);
-        q.kind = NavigationQueryKind::polyline;
-        auto route = queryNavigation(store, q, stop);
-        if (!route.matches.empty() || stop.stop_requested()) return true;
-    }
-    return false;
+    auto q = search(a, 0, NavigationSubset::barriers);
+    q.points.push_back(b);
+    q.kind = NavigationQueryKind::polyline;
+    auto route = queryNavigation(store, q, stop);
+    return !route.matches.empty() || !route.complete() || stop.stop_requested();
 }
 }
 
 Geography geography(const FeatureStore& store, GeoPoint p, double radius, std::stop_token stop) {
     Geography out;
     out.origin = p;
-    const auto point = queryNavigation(store, search(p, 0), stop);
+    const auto point = queryNavigation(store, search(p, 0, NavigationSubset::areas), stop);
     out.coverage = point.coverage;
     out.incomplete = !point.complete() || point.coverage != NavigationCoverageStatus::covered;
     for (const auto& source : point.coverageSources) {
@@ -46,7 +43,7 @@ Geography geography(const FeatureStore& store, GeoPoint p, double radius, std::s
                 if (v.kind == ChartedValueKind::depthAreaLimits) d.areas.push_back(v);
         }
     }
-    const auto nearby = queryNavigation(store, search(p, radius), stop);
+    const auto nearby = queryNavigation(store, search(p, radius, NavigationSubset::nearbyDepth), stop);
     out.incomplete |= !nearby.complete();
     for (const auto& m : nearby.matches) {
         for (auto& d : out.charts) {
@@ -89,7 +86,7 @@ Geography geography(const FeatureStore& store, GeoPoint p, double radius, std::s
 ShoreResult nearestLand(const FeatureStore& store, GeoPoint p, std::stop_token stop) {
     ShoreResult out;
     out.origin = p;
-    const auto center = queryNavigation(store, search(p, 0), stop);
+    const auto center = queryNavigation(store, search(p, 0, NavigationSubset::coverage), stop);
     out.incomplete = !center.complete() || center.coverage != NavigationCoverageStatus::covered;
     const auto rank = [&](const StoredDatasetMetadata& source) {
         const auto scale = source.metadata.compilationScale;
@@ -100,19 +97,17 @@ ShoreResult nearestLand(const FeatureStore& store, GeoPoint p, std::stop_token s
     };
     for (double radius : {250., 1000., 4000., 16000., 64000.}) {
         if (stop.stop_requested()) break;
-        for (auto type : {"LandArea", "Coastline"}) {
-            auto result = queryNavigation(store, search(p, radius, type), stop);
-            out.incomplete |= !result.complete();
-            for (const auto& m : result.matches) {
-                if (!m.nearestPoint || !m.distanceMetres) continue;
-                const auto distance = geodesicInverse(p, *m.nearestPoint);
-                if (out.land && std::pair{rank(out.land->source), out.land->metres} <=
-                    std::pair{rank(m.dataset), distance.distanceMetres}) continue;
-                Land land{*m.nearestPoint, distance.distanceMetres, {}, m.dataset,
-                          *m.distanceMetres == 0 && m.feature.type == "LandArea"};
-                if (land.metres > 0.001) land.bearingTrue = distance.initialBearingDegrees;
-                out.land = std::move(land);
-            }
+        auto result = queryNavigation(store, search(p, radius, NavigationSubset::shore), stop);
+        out.incomplete |= !result.complete();
+        for (const auto& m : result.matches) {
+            if (!m.nearestPoint || !m.distanceMetres) continue;
+            const auto distance = geodesicInverse(p, *m.nearestPoint);
+            if (out.land && std::pair{rank(out.land->source), out.land->metres} <=
+                std::pair{rank(m.dataset), distance.distanceMetres}) continue;
+            Land land{*m.nearestPoint, distance.distanceMetres, {}, m.dataset,
+                      *m.distanceMetres == 0 && m.feature.type == "LandArea"};
+            if (land.metres > 0.001) land.bearingTrue = distance.initialBearingDegrees;
+            out.land = std::move(land);
         }
         if (out.land && (center.coverageSources.empty() ||
             std::ranges::none_of(center.coverageSources, [&](const auto& s) {

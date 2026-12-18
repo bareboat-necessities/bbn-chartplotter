@@ -50,6 +50,11 @@ int main(int argc, char** argv) try {
     const auto shore = query("shore",[&]{ return nearestLand(store,p); });
     if (shore.land) std::cout << "Land " << shore.land->metres << " m, incomplete " << shore.incomplete << '\n';
     else std::cout << "Land unavailable\n";
+    if (benchmark) {
+        GeographicCache cache(store);
+        query("cached depth",[&]{ return cache.depth(p); });
+        query("cached shore",[&]{ return cache.shore(p); });
+    }
     feed.update([](State& s){ s.valid = false; });
     return 0;
 } catch (const std::exception& e) {
