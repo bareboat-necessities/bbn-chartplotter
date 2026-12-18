@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "navigation/state.hpp"
 #include "app/viewer_options.hpp"
 #include "charts/cache.hpp"
 
@@ -11,7 +12,7 @@
 
 namespace chart::app {
 
-void show(const Options& options, chart::WorkerPool& preparation);
+void show(const Options& options, chart::WorkerPool& preparation, navigation::NavigationState* feed = nullptr);
 void showOverlayDemo(const Options& options);
 void reportResources(const chart::ResourceManager& resources, const chart::WorkerPool& preparation);
 

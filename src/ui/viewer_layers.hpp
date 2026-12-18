@@ -116,6 +116,7 @@ struct ViewerLayers {
     ReliefStyle reliefStyle;
     bool showUnits{true};
     bool showZoom{true};
+    bool compass{true}, gps{true}, ownship{true}, follow{}, predictor{}, headingLine{}, accuracy{}, outline{}, lookAhead{};
 
     [[nodiscard]] std::vector<LayerMenuEntry> entries(const LayerMenuOptions& options) const;
     void apply(std::span<const LayerVisibilityChange> changes, const View& view);

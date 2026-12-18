@@ -10,6 +10,14 @@
 
 namespace chart::app {
 namespace {
+constexpr auto vesselId = nauticalLayerId - 100;
+struct Switch { const char* name; bool ViewerLayers::*field; };
+constexpr Switch switches[]{
+    {"Compass", &ViewerLayers::compass}, {"GPS status", &ViewerLayers::gps},
+    {"Own vessel", &ViewerLayers::ownship}, {"Follow vessel", &ViewerLayers::follow},
+    {"6 minute course", &ViewerLayers::predictor}, {"Heading line", &ViewerLayers::headingLine},
+    {"Accuracy circle", &ViewerLayers::accuracy}, {"Vessel outline", &ViewerLayers::outline},
+    {"Look ahead 30 s", &ViewerLayers::lookAhead}};
 constexpr auto unitsId = nauticalLayerId - 1;
 constexpr auto zoomId = nauticalLayerId - 2;
 
@@ -77,11 +85,18 @@ std::vector<LayerMenuEntry> ViewerLayers::entries(const LayerMenuOptions& option
     }
     entries.push_back({.id = unitsId, .label = "Sounding units", .visible = showUnits, .notifyWhenHidden = false});
     entries.push_back({.id = zoomId, .label = "Overzoom", .visible = showZoom, .notifyWhenHidden = false});
+    for (std::size_t i = 0; i < std::size(switches); ++i)
+        entries.push_back({.id = vesselId + i, .label = switches[i].name,
+            .visible = this->*switches[i].field, .notifyWhenHidden = false});
     return entries;
 }
 
 void ViewerLayers::apply(std::span<const LayerVisibilityChange> changes, const View& view) {
     for (const auto& change : changes) {
+        if (change.id >= vesselId && change.id < vesselId + std::size(switches)) {
+            this->*switches[change.id - vesselId].field = change.visible;
+            continue;
+        }
         if (change.id == unitsId) { showUnits = change.visible; continue; }
         if (change.id == zoomId) { showZoom = change.visible; continue; }
         if (change.id == noaaTilesLayerId) {

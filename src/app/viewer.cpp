@@ -79,6 +79,7 @@ struct ViewerState {
     std::optional<chart::TerrainCanvas>& terrain;
     std::optional<chart::NoaaViewLoader>& noaa;
 
+    navigation::NavigationState* feed{};
     std::optional<Point> stackCenter{};
     bool rasterKeys{true};
     bool running = true;
@@ -302,6 +303,7 @@ struct ViewerState {
             ui.invalidate(false);
             return;
         }
+        const auto previousView = interaction.view();
         const auto previousScale = interaction.view().metersPerPixel;
         switch (const auto action = interaction.handle(event); action) {
         case Interaction::Action::quit:
@@ -317,6 +319,10 @@ struct ViewerState {
             dirty = true;
             break;
         case Interaction::Action::navigate:
+            if (previousView.center != interaction.view().center) ui.suspendFollow();
+            if (previousView.rotation != interaction.view().rotation ||
+                (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_r))
+                ui.orientation.mode = interaction.view().rotation == 0 ? navigation::Mode::north : navigation::Mode::manual;
             ui.piano().cancel();
             if ((previousScale != interaction.view().metersPerPixel ||
                  (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_HOME)) &&
@@ -353,7 +359,9 @@ struct ViewerState {
         if (!dirty || !visible) {
             const chart::terrain_trace::Scope trace("canvas_event_wait");
             const bool basemapPending = !basemap.settled();
-            if (ui.waiting() || !status.finished || status.rasterPending || status.reliefLimited || !draftSettled ||
+            if (visible && (feed || ui.orientation.moving)) {
+                if (SDL_WaitEventTimeout(&event, ui.orientation.moving ? 16 : 40)) handle(event);
+            } else if (ui.waiting() || !status.finished || status.rasterPending || status.reliefLimited || !draftSettled ||
                 terrainTransitionPending ||
                 chartGeometryBlocked || rasterUploadBlocked ||
                 basemapPending || (visible && ((basemapEnabled && !renderer.basemapViewReady()) || status.gpuLimitedRelief)) ||
@@ -946,6 +954,7 @@ struct ViewerState {
             const auto uploads = pumpEvents();
             if (!running) break;
             dirty |= ui.updateInspection();
+            if (!startup.batchMode) dirty |= ui.tick(interaction, feed, moved);
             if (auto update = loader.take()) applyLoadUpdate(*update);
             updatePalette();
             if (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) continue;
@@ -985,7 +994,7 @@ struct ViewerState {
 
 } // namespace
 
-void show(const Options& options, chart::WorkerPool& preparation) {
+void show(const Options& options, chart::WorkerPool& preparation, navigation::NavigationState* feed) {
     const Sdl sdl;
     int width = options.width;
     int height = options.height;
@@ -1103,7 +1112,8 @@ void show(const Options& options, chart::WorkerPool& preparation) {
                            0, 0, {}, {}, {}};
     ViewerState state{options, preparation, window, frameCaptureDirectory, startup, interaction, charts,
                       activation, bounds, renderer, basemapEnabled, basemap, ui, status,
-                      loader, cacheCoverage, terrain, noaa};
+                      loader, cacheCoverage, terrain, noaa, feed};
+    if (interaction.view().rotation != 0) ui.orientation.mode = navigation::Mode::manual;
     state.run();
 }
 

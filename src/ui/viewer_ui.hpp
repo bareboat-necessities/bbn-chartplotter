@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "navigation/orientation.hpp"
 #include "navigation/indicators.hpp"
 #include "ui/chart_piano.hpp"
 #include "ui/selection_inspector.hpp"
@@ -46,6 +47,12 @@ public:
         return crosshair_.enabled() ? std::string_view{} : std::string_view{inspector_.label()};
     }
 
+    navigation::Snapshot vessel{};
+    navigation::Fix fix{};
+    navigation::Orientation orientation{};
+    bool following() const { return layers_.follow; }
+    void suspendFollow();
+    bool tick(Interaction&, const navigation::NavigationState*, bool& moved);
     enum class Action { none, redraw, providersChanged, quiltChanged };
     [[nodiscard]] Action handle(const SDL_Event& event, Point size, Interaction& interaction);
     void handlePick(Interaction::Action action, Point position);
@@ -58,6 +65,13 @@ public:
 private:
     Action applyLayers(Interaction& interaction);
     void resetInspection();
+    bool vesselInput(const SDL_Event&, Point);
+    void drawVessel(const UiFrame&);
+    bool inspectFix_{};
+    bool consumedTap_{};
+    navigation::Clock::time_point lastTick_{};
+    navigation::Clock::time_point lastInfo_{};
+    std::optional<std::tuple<Point, View, ChartPalette, std::uint64_t, unsigned>> vesselLayout_;
     void indicators(const UiFrame&, const ActivePlan&);
     navigation::ZoomLevel zoom_{};
     std::string reference_;
