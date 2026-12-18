@@ -185,6 +185,8 @@ public:
     [[nodiscard]] std::vector<std::uint64_t> managedRecordOrders(std::string_view fingerprint) const;
     void replace(std::string_view source, std::string_view member, std::string_view fingerprint,
                  const ChartDataset& dataset, std::stop_token stop = {});
+    void removeOlderMembers(std::string_view source, std::string_view fingerprint);
+
     // A dedicated, initially empty writer can commit groups before their
     // inventory heads are published. Join all staging work inside the callback.
     using GroupWriter = std::function<void(const DatasetVersionRef&, const ChartRecordSource&, std::stop_token)>;
@@ -192,7 +194,6 @@ public:
     void stageGroup(const std::function<void(const GroupWriter&)>& prepare, std::stop_token stop = {});
     void endInitialImport();
 
-    void removeOlderMembers(std::string_view source, std::string_view fingerprint);
     // Staged rows are durable and addressable by version. Unversioned reads
     // see them only after the inventory publishes the corresponding revision.
     void bindInventory(const std::filesystem::path& inventory);

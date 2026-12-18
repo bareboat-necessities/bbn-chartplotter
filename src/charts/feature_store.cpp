@@ -1451,7 +1451,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         // can own a boundary's fields. Keep geometry and bounds independent.
         if (edge && parentId && previous == recordPayload.data()) insertRecord.bind(17, parentId);
         else insertRecord.bind(18, recordPayload.data());
-        if (record.sourceType.starts_with("osea:") && packed_geometry::pack(record.geometry, packed)) {
+        if (packed_geometry::pack(record.geometry, packed)) {
             insertRecord.bind(20, static_cast<sqlite3_int64>(record.geometry.size()));
             insertRecord.runWithGeometry(19, packed.data());
         } else {

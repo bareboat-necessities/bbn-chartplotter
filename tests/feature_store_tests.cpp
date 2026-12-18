@@ -1091,6 +1091,26 @@ void testPackedRecords() {
             "Packing would have rounded binary64 coordinates");
 }
 
+void testIndexUpgrade(const std::filesystem::path& file) {
+    using namespace chart;
+    ChartDataset cell;
+    cell.metadata.cell = "INDEX8";
+    const OGRPoint point(4, 52, 1);
+    cell.features.push_back(feature("original", "Harbour", &point));
+    {
+        FeatureStore original(file);
+        original.replace("source", "", "original", cell);
+    }
+    {
+        auto db = sqlite::open(file.c_str(), SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(), "ALTER TABLE dataset_record DROP COLUMN wkb_bytes; PRAGMA user_version=8;");
+    }
+    FeatureStore upgraded(file);
+    const auto found = upgraded.dataset("source", "");
+    require(found && upgraded.search({"Harbour", {}, {}}).size() == 1, "Schema upgrade lost indexed rows");
+    requireSameDataset(cell, *found);
+}
+
 void testInitialImport(const std::filesystem::path& root) {
     using namespace chart;
     const auto authority = root / "chart-inventory.sqlite";
@@ -1117,6 +1137,14 @@ void testInitialImport(const std::filesystem::path& root) {
             }, stop.get_token());
         } catch (const std::runtime_error&) { cancelled = true; }
         require(cancelled && !writer.containsManaged(a), "Interrupted group exposed staged rows");
+        bool rolledBack = false;
+        try {
+            writer.stageGroup([&](const auto& stage) {
+                stage(a, chartRecords(cell), {});
+                stage(a, chartRecords(cell), {});
+            });
+        } catch (const std::runtime_error&) { rolledBack = true; }
+        require(rolledBack && !writer.containsManaged(a), "Duplicate key left a partial initial index");
         writer.stageGroup([&](const auto& stage) {
             stage(a, chartRecords(cell), {});
             stage(b, chartRecords(cell), {});
@@ -1738,6 +1766,7 @@ int main() {
         testReplayBudget(root / "replay-budget.sqlite");
         testManagedPublication(root / "generation-test");
         testInitialImport(root / "initial-import");
+        testIndexUpgrade(root / "upgrade.sqlite");
         testStreamedGeneration(root / "streamed-generation-test");
         testParallelIndexFailure(root / "parallel-index-failure");
         testReissuedPickReplay(root / "reissued-pick-replay");

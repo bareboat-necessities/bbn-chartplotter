@@ -68,6 +68,7 @@ jobs:
                   r=db.execute(q).fetchone()
                   print("AUDIT",q,r,flush=True)
                   print(q,r,file=out)
+          print('AUDIT record column totals',db.execute('select count(*),sum(length(payload)),sum(length(geometry)),sum(length(source_id)),sum(typeof(type)="integer"),sum(typeof(source_type)="integer") from dataset_record').fetchone(),flush=True)
           if db.execute("pragma user_version").fetchone()[0]==9:
               print('AUDIT packed count, raw and stored geometry, payload',db.execute('select count(wkb_bytes),sum(coalesce(wkb_bytes,length(geometry))),sum(length(geometry)),sum(length(payload)) from dataset_record').fetchone(),flush=True)
           DB
@@ -78,13 +79,15 @@ jobs:
           persist-credentials: false
           ref: a32ece549481f5f84b31b9cd88952fabc1e137dd
           path: baseline
-      - name: Build reference and measure full Europe
+      - name: Measure reference and check matching meshes and search counts
+        env:
+          REGION: ${{ inputs.region }}
         run: |
           cmake -S baseline -B baseline/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
           cmake --build baseline/build --parallel 4 --target chartplotter
-          mv preparation-report/osea-europe preparation-report/candidate
-          bash tools/storage/regional-preparation.sh baseline/build/chartplotter osea-europe
-          mv preparation-report/osea-europe preparation-report/reference
+          mv preparation-report/"$REGION" preparation-report/candidate
+          bash tools/storage/regional-preparation.sh baseline/build/chartplotter "$REGION"
+          mv preparation-report/"$REGION" preparation-report/reference
           cmp preparation-report/reference/mesh.sha256 preparation-report/candidate/mesh.sha256
           cmp preparation-report/reference/search.txt preparation-report/candidate/search.txt
       - if: always()
