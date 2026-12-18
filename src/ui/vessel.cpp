@@ -47,9 +47,31 @@ bool ViewerUi::vesselInput(const SDL_Event& e, Point size) {
 bool ViewerUi::tick(Interaction& input, const NavigationState* feed, bool& moved) {
     const auto now = Clock::now();
     const auto generation = vessel.generation;
-    if (feed) feed->tryRead(vessel);
+    bool controlsChanged{};
+    DisplayRequests pending;
+    if (feed && feed->tryRead(vessel,&pending) && !menuOpen()) {
+        constexpr bool ViewerLayers::* flags[]{
+            &ViewerLayers::showUnits, &ViewerLayers::showZoom, &ViewerLayers::compass,
+            &ViewerLayers::gps, &ViewerLayers::ownship, &ViewerLayers::predictor,
+            &ViewerLayers::headingLine, &ViewerLayers::accuracy, &ViewerLayers::outline,
+            &ViewerLayers::tides, &ViewerLayers::currents, &ViewerLayers::geoPanel,
+            &ViewerLayers::landLine, &ViewerLayers::depths
+        };
+        static_assert(std::size(flags)==static_cast<unsigned>(navigation::Overlay::count));
+        for (std::size_t i=0;i<std::size(flags);++i)
+            controlsChanged |= applied_.visible[i].consume(pending.visible[i],layers_.*flags[i]);
+        controlsChanged |= applied_.follow.consume(pending.follow,layers_.follow);
+        controlsChanged |= applied_.orientation.consume(pending.orientation,orientation.mode);
+        controlsChanged |= applied_.smoothingSeconds.consume(pending.smoothingSeconds,orientation.smoothingSeconds);
+        if (applied_.lookAheadSeconds.consume(pending.lookAheadSeconds,lookAheadSeconds_)) {
+            layers_.lookAhead = lookAheadSeconds_>0;
+            if (!layers_.lookAhead) lookAheadSeconds_=30;
+            controlsChanged = true;
+        }
+        if (controlsChanged) layerMenu_.setEntries(layers_.entries(options_));
+    }
     const auto previous = std::exchange(fix, vessel.fix(now));
-    bool changed = previous != fix || generation != vessel.generation;
+    bool changed = controlsChanged || previous != fix || generation != vessel.generation;
     if (inspectFix_ && now - lastInfo_ >= Seconds{1}) {
         lastInfo_ = now;
         vesselLayout_.reset();
@@ -64,7 +86,7 @@ bool ViewerUi::tick(Interaction& input, const NavigationState* feed, bool& moved
     if (following() && s.position && fix != Fix::lost && fix != Fix::stale) {
         GeoPoint point{s.position->longitude, s.position->latitude};
         if (layers_.lookAhead && s.courseTrue && s.speedMetresPerSecond)
-            point = geodesicDirect(point, *s.courseTrue, *s.speedMetresPerSecond * 30.);
+            point = geodesicDirect(point, *s.courseTrue, *s.speedMetresPerSecond * lookAheadSeconds_);
         view.center = nearestWorldCopy(toProjected(point), view.center.x);
     }
     if (view != input.view()) {
@@ -81,7 +103,7 @@ Point offset(Point p, double angle, double r) {
 }
 std::vector<Point> disc(Point p, double r) {
     std::vector<Point> points;
-    for (int i = 0; i < 40; ++i) points.push_back(offset(p, 15 * i, r));
+    for (int i = 0; i < 40; ++i) points.push_back(offset(p, 9 * i, r));
     return points;
 }
 }
