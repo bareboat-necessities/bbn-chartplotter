@@ -88,7 +88,12 @@ search results or rendering. The shared feature index is rebuilt once for schema
 Stop older Chartplotter processes before using this cache with OSEA 5.
 Installed tile identities share one inventory across versions. If you run
 an older binary again, give it a separate `--cache-dir` so it cannot
-replace the active charts in the OSEA 5 cache. When only incompatible
+replace the active charts in the OSEA 5 cache. The live URL now serves
+shared-shoreline tiles. Earlier OSEA 5 builds need a matching archived
+catalog and its packs to work offline. An empty cache cannot restore
+the earlier data from the live URL.
+
+When only incompatible
 installations or unmatched packs remain, `--prepare-cached` reports a
 download requirement and exits with an error. Download the desired areas
 online before preparing them offline.
