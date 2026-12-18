@@ -1,3 +1,4 @@
+#include "navigation/geography.hpp"
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
 */
@@ -547,6 +548,10 @@ void run(const std::filesystem::path& path) {
         "An explicit no-coverage area remained in the available coverage");
 
     query.points = {{180, 0.057}};
+    const auto info = navigation::geography(*store, {179.975, 0.056});
+    require(std::ranges::any_of(info.charts, [](const auto& chart) {
+        return chart.soundings.size() == 1 && chart.nearbyMinimum == 5.85 && !chart.areas.empty();
+    }), "Geographic summary lost a multipoint sounding or containing area");
     const auto seam = queryNavigation(*store, query);
     require(seam.coverage == NavigationCoverageStatus::covered && seam.coverageSources.size() == 2 &&
         seam.coverageSources.front().metadata.cell == "FINE" && match(seam, "depth").dataset.version.fingerprint == "c-3-9",
