@@ -3,7 +3,8 @@ set -euo pipefail
 
 plotter=$(realpath "${1:?usage: native_orientation.sh PLOTTER SEED_CACHE}")
 seed=$(realpath "${2:?pass a cache with US5BOSCD.zip and the IHO catalogue}")
-export BBN_STATUS_TRACE=1
+# Status assertions below match English viewer labels.
+export LC_ALL=C.UTF-8 BBN_STATUS_TRACE=1
 work=$(mktemp -d)
 cache="$work/cache"
 plotter_pid=

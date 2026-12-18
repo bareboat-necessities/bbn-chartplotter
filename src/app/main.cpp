@@ -3,6 +3,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "ui/language.hpp"
 #include "app/background_loader.hpp"
 #include "app/viewer.hpp"
 #include "charts/basemap_mesh.hpp"
@@ -146,6 +147,7 @@ Chart selection and access
                                   Defaults are NOAA, USACE, ELWIS, Brazil, Peru and OpenSeaMap.
                                   OpenSeaMap covers Europe, Australia and Japan.
   --list-chart-providers          List providers and cached access status.
+  --language CODE                 Viewer language (auto or ISO 639-1 code).
   --cache-dir DIR                 Store charts, terrain and settings in DIR.
                                   Default is $XDG_CACHE_HOME/chartplotter or
                                   ~/.cache/chartplotter.
@@ -486,6 +488,8 @@ Options parse(int argc, char** argv) {
             positional = true;
         } else if (argument == "--help" || argument == "-h") {
             options.help = true;
+        } else if (argument == "--language") {
+            chart::ui::selectLanguage(next());
         } else if (argument == "--cache-dir") {
             options.sources.cacheDirectory = next();
         } else if (argument == "--chart-provider") {
@@ -1550,6 +1554,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
         SDL_SetMainReady();
 #endif
+        chart::ui::selectLanguage();
         auto options = parse(argc, argv);
         if (options.help) {
             std::cout << usage;

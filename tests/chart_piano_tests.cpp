@@ -3,6 +3,7 @@
 */
 
 #include "ui/chart_piano.hpp"
+#include "ui/language.hpp"
 #include "render/overlay_scene.hpp"
 
 #include <array>
@@ -275,6 +276,13 @@ int main() {
         controls();
         movingView();
         gestures();
+        ui::selectLanguage("ja");
+        ChartPiano localized;
+        localized.setStack({{"Layers", 10000, 5, {-1,-1,1,1}}}, {});
+        localized.layout({800, 480}, 0, ChartPalette::day, true);
+        const auto drawing = localized.draw();
+        expect(drawing && label(drawing->ui, "自動") && label(drawing->ui, "Layers"),
+               "Translate the piano controls while preserving chart identifiers");
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

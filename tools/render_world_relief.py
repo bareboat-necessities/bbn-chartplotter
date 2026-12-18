@@ -326,7 +326,8 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resou
     with log_path.open("w", encoding="utf-8") as log:
         print(shlex.join(map(str, command)), file=log, flush=True)
         started = time.monotonic()
-        environment = dict(os.environ, BBN_STATUS_TRACE="1")
+        # Match English status fields on both the baseline and current viewer.
+        environment = dict(os.environ, LC_ALL="C.UTF-8", BBN_STATUS_TRACE="1")
         if trace_path:
             environment["BBN_TERRAIN_TRACE"] = str(trace_path)
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=environment)

@@ -1,3 +1,4 @@
+#include "ui/language.hpp"
 #include "ui/viewer_ui.hpp"
 #include <format>
 #include <limits>
@@ -34,11 +35,12 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
             zoom_ = ratio ? ratio->level : ZoomLevel::normal;
             if (zoom_ == ZoomLevel::normal) continue;
             const bool approximate = page || isCommunityChart(chart.id()) || !chart.compilationScale;
-            warning = std::format("{}{}{:.1f}x", zoom_ == ZoomLevel::extreme ? "EXTREME OVERZOOM " :
-                zoom_ == ZoomLevel::warning ? "OVERZOOM " : "SCALE ", approximate ? "~" : "", ratio->factor);
+            warning = std::format("{} {}{:.1f}x", ui::tr(zoom_ == ZoomLevel::extreme ? "EXTREME OVERZOOM" :
+                zoom_ == ZoomLevel::warning ? (ui::language() == "en" ? "OVERZOOM" : "Overzoom") :
+                (ui::language() == "en" ? "SCALE" : "Scale")), approximate ? "~" : "", ratio->factor);
         }
     }
-    auto layout = std::tuple{size, frame.palette, std::string(units.label()), warning};
+    auto layout = std::tuple{size, frame.palette, ui::tr(units.label()), warning};
     if (indicators_ == layout) return;
     constexpr auto id = std::numeric_limits<OverlayId>::max() - 5000;
     OverlayBatch batch;
@@ -60,7 +62,7 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
             {.pickable = false, .zOrder = 90}});
     };
     label(id, {10, 21}, warning, size.x - 20, zoom_ >= ZoomLevel::warning);
-    label(id + 1, {size.x - 145, 100}, std::string(units.label()), 137, false);
+    label(id + 1, {size.x - 145, 100}, ui::tr(units.label()), 137, false);
     if (renderer_.applyUiBatch(std::move(batch)).rejected.empty()) indicators_ = std::move(layout);
 }
 }

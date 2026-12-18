@@ -1,3 +1,4 @@
+#include "ui/language.hpp"
 #include "ui/viewer_ui.hpp"
 #include "hydro/prediction.hpp"
 #include "hydro/civil_time.hpp"
@@ -138,7 +139,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         if (layers_.tides) for (const auto& s : scene->tides.stations) draw(s);
     }
     if (allowed && hydroPainted && markers.empty() && !layers_.geoPanel)
-        label({10,49},!scene ? "Stations pending" : "No prepared stations in view",240);
+        label({10,49},!scene ? ui::tr("Stations pending") : ui::tr("No prepared stations in view"),240);
     if (allowed && !selected) { selectedStation.reset(); timeMinutes = 0; }
     if (selected && !layers_.geoPanel && size.y-statusHeight()-piano_.height()>330) {
         const double width = std::min(460.,size.x-24);
@@ -167,8 +168,8 @@ void ViewerUi::drawHydro(const UiFrame& f) {
             label({23,286},std::format("Now to +{} h    Tap for {} h",hoursShown,72-hoursShown),width-20,96);
             label({23,306},"NOAA subordinate station",width-20,96);
         } else {
-            label({23,155},std::format("Prediction {}  {}",clock(when),
-                v ? std::format("{:.2f} {}",value(*v),unit) : "unavailable"),width-20,96);
+            label({23,155},std::format("{} {}  {}",ui::tr("Prediction"),clock(when),
+                v ? std::format("{:.2f} {}",value(*v),unit) : (ui::language() == "en" ? "unavailable" : ui::tr("Unavailable"))),width-20,96);
             std::vector<Point> curve;
             double low = 0, high = .01;
             for (int m=0;m<=60*hoursShown;m+=10) {
@@ -184,7 +185,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
             add(OverlayScreenPath{{{x,172},{x,268}},false},{ink,0,1},97);
             label({23,286},std::format("Now to +{} h    Tap for {} h",hoursShown,72-hoursShown),width-20,96);
             if (auto t = hydro::tide(s,when); t && t->nextHigh && t->nextLow)
-                label({23,305},std::format("High {}   Low {}",clock(t->nextHigh->utc),clock(t->nextLow->utc)),width-20,96);
+                label({23,305},std::format("{} {}   {} {}",ui::tr("High"),clock(t->nextHigh->utc),ui::tr("Low"),clock(t->nextLow->utc)),width-20,96);
             else if (!tide) {
                 auto next = [&](hydro::EventType type) {
                     for (const auto& e : s.events) if (e.type == type && e.utc>when) return clock(e.utc);

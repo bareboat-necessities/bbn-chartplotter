@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "ui/language.hpp"
 #include "ui/status_bar.hpp"
 #include "ui/touch_crosshair.hpp"
 #include "render/screen_overlay.hpp"
@@ -312,8 +313,8 @@ std::optional<OverlayBatch> StatusBar::draw(Point size, ChartPalette palette, St
         for (std::size_t i = 0; i < detail.lines.size(); ++i) {
             drawing.label(inset, size.y - height_ + 14 + 18 * i, width, detail.lines[i], ink.text);
         }
-        const auto footer = pages_ == 1 ? "Status" : std::format("Status {}/{}  ·  {}", page_, pages_,
-            page_ < pages_ ? "More" : "Close");
+        const auto footer = pages_ == 1 ? ui::tr("Status") : std::format("{} {}/{}  ·  {}", ui::tr("Status"), page_, pages_,
+            page_ < pages_ ? ui::tr("More") : ui::tr("Close"));
         drawing.label(inset, mid, width - 26, footer, ink.accent);
     } else {
         pages_ = 1;

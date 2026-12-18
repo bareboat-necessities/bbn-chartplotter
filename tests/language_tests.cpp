@@ -1,0 +1,51 @@
+#include "ui/language.hpp"
+
+#include <cstdlib>
+#include <stdexcept>
+
+using namespace chart::ui;
+
+void check(bool ok) {
+    if (!ok) throw std::runtime_error("Viewer language check failed");
+}
+
+int main() {
+    check(language() == "en");
+    for (auto code : {"en", "es", "fr", "ru", "de", "pt", "it", "nl", "nb", "sv", "fi", "ja",
+                      "ko", "pl", "uk", "tr", "ar", "el", "zh", "fa", "sr", "cs", "ro", "hu"}) {
+        selectLanguage(code);
+        check(language() == code);
+        check((tr("Layers") == "Layers") == (language() == "en"));
+        check((tr("Look ahead") == "Look ahead") == (language() == "en"));
+        check(tr("US5PORT1") == "US5PORT1" && tr("").empty());
+    }
+    selectLanguage("de");
+    check(tr("Back") == "Zurück" && tr("Reset") == "Zurücksetzen");
+    selectLanguage("PT-br");
+    check(tr("Layers") == "Camadas");
+    selectLanguage("no_NO.UTF-8");
+    check(language() == "nb");
+    selectLanguage("fa_IR");
+    check(tr("Layers") == "لایه‌ها");
+    selectLanguage("zh-Hans-CN");
+    check(tr("Layers") == "图层");
+    try {
+        selectLanguage("xx");
+        return 1;
+    } catch (const std::invalid_argument&) {
+        check(language() == "zh");
+    }
+#ifndef _WIN32
+    setenv("LANG", "es_ES.UTF-8", 1);
+    setenv("LC_MESSAGES", "ja_JP", 1);
+    setenv("LC_ALL", "C.UTF-8", 1);
+    selectLanguage();
+    check(language() == "en");
+    unsetenv("LC_ALL");
+    selectLanguage();
+    check(tr("Apply") == "適用");
+    unsetenv("LC_MESSAGES");
+    selectLanguage();
+    check(tr("Apply") == "Aplicar");
+#endif
+}

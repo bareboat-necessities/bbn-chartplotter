@@ -1,0 +1,13 @@
+#pragma once
+
+#include <string>
+#include <string_view>
+
+namespace chart::ui {
+
+// Select once at startup, before starting any viewer workers.
+void selectLanguage(std::string_view requested = "auto");
+std::string_view language();
+std::string tr(std::string_view english);
+
+} // namespace chart::ui

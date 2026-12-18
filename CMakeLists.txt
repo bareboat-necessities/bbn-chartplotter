@@ -258,10 +258,13 @@ target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
 target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL
     PRIVATE PkgConfig::CHART_DATA PkgConfig::SCREEN_TEXT)
 
+add_library(chart-language STATIC src/ui/language.cpp)
+target_include_directories(chart-language PUBLIC src)
+
 add_library(chart-ui STATIC
     src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
     src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
-target_link_libraries(chart-ui PUBLIC chart-renderer)
+target_link_libraries(chart-ui PUBLIC chart-renderer chart-language)
 if(TARGET chart-feature-store)
     # SelectionInspector's public header depends on the same feature configuration in every consumer.
     target_link_libraries(chart-ui PUBLIC chart-feature-store)
@@ -498,8 +501,11 @@ if(BUILD_TESTING)
     target_link_libraries(loader-selection-tests PRIVATE chart-data)
     add_test(NAME loader-selection-tests COMMAND loader-selection-tests)
     set_tests_properties(loader-selection-tests PROPERTIES TIMEOUT 10)
+    add_executable(language-tests tests/language_tests.cpp)
+    target_link_libraries(language-tests PRIVATE chart-language)
+    add_test(NAME language-tests COMMAND language-tests)
     add_executable(viewer-tests tests/viewer_tests.cpp ${VIEWER_MODEL_SOURCES})
-    target_link_libraries(viewer-tests PRIVATE chart-data)
+    target_link_libraries(viewer-tests PRIVATE chart-data chart-language)
     add_test(NAME viewer-tests COMMAND viewer-tests)
     set_tests_properties(viewer-tests PROPERTIES TIMEOUT 10)
     add_executable(world-relief-tests tests/world_relief_tests.cpp)
