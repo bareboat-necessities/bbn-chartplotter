@@ -970,7 +970,8 @@ public:
             // use the normal spill path without waiting for other compilers.
             ResourceReservation scratch;
             if (catalogue) {
-                scratch = bulkScratch(28ULL << 20);
+                // S-57 also needs space for topology and the GDAL decoder.
+                scratch = bulkScratch((path.extension() == ".osea" ? 28ULL : 16ULL) << 20);
                 if (!scratch.bytes()) scratch = bulkScratch(12ULL << 20);
             }
             auto result = catalogue
