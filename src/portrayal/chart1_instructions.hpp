@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -35,18 +36,26 @@ inline constexpr Chart1Range chart1_ranges[]{
     {0x1e40, 0x1e41},
     {0x1e56, 0x1e57}, {0x1e60, 0x1e61}, {0x1e6a, 0x1e6b}, {0x1e80, 0x1e85},
     {0x1e9e, 0x1e9e}, {0x1ef2, 0x1ef3},
-    {0x2010, 0x2015}, {0x2018, 0x201f}, {0x2026, 0x2026}, {0x2032, 0x2033},
+    {0x2010, 0x2015}, {0x2018, 0x201f}, {0x2022, 0x2022}, {0x2026, 0x2026}, {0x2032, 0x2033},
     {U'€', U'€'}, {0x2116, 0x2116}, {U'↔', U'↔'}, {U'∞', U'∞'},
     {0xfe80, 0xfefc}                      // Arabic joining forms and lam-alef ligatures
 };
 
+// Index only the required CJK glyphs. A dense Han range in two ink
+// colors would exceed the texture budget on small devices.
+inline constexpr std::u32string_view japanese_glyphs =
+#include "portrayal/japanese_glyphs.inc"
+;
+inline constexpr float japanese_raster_scale = 0.6F;
 inline constexpr std::size_t chart1_glyph_count = [] {
-    std::size_t count = 0;
+    std::size_t count = japanese_glyphs.size();
     for (auto range : chart1_ranges) count += range.last - range.first + 1;
     return 2 * count;
 }();
 
 constexpr bool chart1_glyph_supported(char32_t code) {
+    if (code >= japanese_glyphs.front() && code <= japanese_glyphs.back() &&
+        std::binary_search(japanese_glyphs.begin(), japanese_glyphs.end(), code)) return true;
     for (auto range : chart1_ranges) {
         if (code < range.first) return false;
         if (code <= range.last) return true;
@@ -90,6 +99,7 @@ struct Chart1Glyph {
     float advance;
     bool magenta;
     std::vector<std::uint8_t> rgba;
+    float raster_scale{1};
 };
 
 std::vector<Chart1Glyph> make_chart1_glyphs(int raster_pixels_per_mm, std::uint32_t normal_color,

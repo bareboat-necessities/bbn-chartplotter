@@ -3,6 +3,9 @@
 */
 
 #include "portrayal/chart1_instructions.hpp"
+#ifdef _WIN32
+#include "platform/files.hpp"
+#endif
 
 #include <algorithm>
 #include <iostream>
@@ -17,6 +20,9 @@ void require(bool ok, const char* message) {
 
 int main() {
     using namespace chart;
+#ifdef _WIN32
+    platform::initializeRuntime();
+#endif
     const auto label = chart1_label_codes(
         "Ладожское озеро Нева Київ Ўж Гданьск Łódź Gdańsk Șț Øresund Βόλος İzmir Åland ბათუმი Սևան "
         "Luarca / Ḷḷuarca ↔ Viḷḷanuova Ḥḥ €");
@@ -39,6 +45,10 @@ int main() {
             "Right-to-left label reversed numbers or parentheses");
     require(chart1_label_codes("برج ١٢") == U"١٢ \ufe9d\ufeae\ufe91", "Arabic-Indic digits out of order");
 
+    constexpr auto japan = U"東京湾 横浜港 瀬戸内海 石垣市 フェリー みなと";
+    require(chart1_label_codes("東京湾 横浜港 瀬戸内海 石垣市 フェリー みなと") == japan,
+            "Japanese chart names were replaced before atlas lookup");
+    require(chart1_label_codes("横\u200b浜・カ\u3099•港") == U"横浜・ガ•港", "Japanese name normalization");
     const auto glyphs = make_chart1_glyphs(8, 0, 0xff00ff);
     require(glyphs.size() == chart1_glyph_count, "glyph count mismatch");
     std::set<std::pair<char32_t, bool>> unique;
@@ -54,6 +64,22 @@ int main() {
     }
     for (const auto code : label) {
         require(unique.contains({code, true}) && unique.contains({code, false}), "missing ink variant");
+    }
+    // Distinct masks catch missing fonts even when Cairo draws a visible
+    // replacement box. Exercise the same two ink variants as the GPU atlas.
+    for (const bool magenta : {false, true}) {
+        std::set<std::vector<std::uint8_t>> masks;
+        for (const auto code : std::u32string_view(japan)) {
+            if (code == U' ') continue;
+            const auto found = std::ranges::find_if(glyphs, [&](const auto& glyph) {
+                return glyph.code == code && glyph.magenta == magenta;
+            });
+            require(found != glyphs.end() && found->advance > 0, "Missing Japanese atlas entry");
+            std::vector<std::uint8_t> alpha;
+            for (std::size_t i = 3; i < found->rgba.size(); i += 4) alpha.push_back(found->rgba[i]);
+            require(std::ranges::any_of(alpha, [](auto a) { return a != 0; }) &&
+                    masks.insert(std::move(alpha)).second, "Blank or repeated Japanese glyph, check fonts-noto-cjk");
+        }
     }
     std::cout << glyphs.size() << " glyphs, " << bytes << " raster bytes\n";
 }
