@@ -1,10 +1,23 @@
 name: NOAA ENC preparation – Statue of Liberty (80 NM)
 on:
   workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize]
 permissions:
   contents: read
 jobs:
+  profile:
+    if: github.event_name == 'pull_request' && github.head_ref == 'perf/noaa-writes' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        region: [noaa-liberty]
+    uses: ./.github/workflows/vector-preparation.yml
+    with:
+      region: ${{ matrix.region }}
+      arm: true
   liberty:
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/vector-preparation.yml
     with:
       region: noaa-liberty

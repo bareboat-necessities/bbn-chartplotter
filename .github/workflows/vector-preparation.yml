@@ -52,7 +52,43 @@ jobs:
       - name: Download and time cold and warm preparation
         env:
           REGION: ${{ inputs.region }}
-        run: bash tools/storage/regional-preparation.sh build/chartplotter "$REGION"
+        run: |
+          cat >/tmp/trace.c <<'EOF'
+          #define _GNU_SOURCE
+          #include <unistd.h>
+          #include <sys/uio.h>
+          #include <sys/resource.h>
+          #include <string.h>
+          #include <stdio.h>
+          #include <stdatomic.h>
+          #include <errno.h>
+          #include <sys/syscall.h>
+          static const char *labels[]={"features.sqlite-wal","features.sqlite","chart-inventory.sqlite-wal","chart-inventory.sqlite","tile-payload","tiles.sqlite","marks.sqlite","area-triangles","triangle-pass","line-pass","strokes","areas.sqlite","geometry","coverage","depth-areas","normalized",".mesh",".osea","manifest","records","index.sqlite",".zip",".000","cache","spool","other"};
+          static _Atomic long blocks[40],bytes[40],calls[40];
+          static _Atomic int ids[8192];
+          int close(int fd){if((unsigned)fd<8192)ids[fd]=0;return syscall(SYS_close,fd);}
+          static int group(int fd){
+           int i=(unsigned)fd<8192?ids[fd]:0;if(i)return i-1;
+           char name[80],path[4096];snprintf(name,sizeof(name),"/proc/self/fd/%d",fd);
+           int n=readlink(name,path,4095);path[n<0?0:n]=0;
+           if(strstr(path,"/enc-areas-1/"))return 12;char *base=strrchr(path,'/');if(!base)base=path;
+           for(i=0;strcmp(labels[i],"other")&&!strstr(base,labels[i]);i++);
+           if((unsigned)fd<8192)ids[fd]=i+1;return i;
+          }
+          static long out(void){struct rusage r;getrusage(RUSAGE_THREAD,&r);return r.ru_oublock;}
+          #define MEASURE(expr) do{int i=group(fd);long a=out();ssize_t n=(expr);int e=errno;if(n>0){blocks[i]+=out()-a;bytes[i]+=n;calls[i]++;}errno=e;return n;}while(0)
+          ssize_t write(int fd,const void*p,size_t nbytes){MEASURE(syscall(SYS_write,fd,p,nbytes));}
+          ssize_t writev(int fd,const struct iovec*p,int count){MEASURE(syscall(SYS_writev,fd,p,count));}
+          ssize_t pwrite64(int fd,const void*p,size_t nbytes,off64_t off){MEASURE(syscall(SYS_pwrite64,fd,p,nbytes,off));}
+          ssize_t pwrite(int fd,const void*p,size_t nbytes,off_t off){MEASURE(syscall(SYS_pwrite64,fd,p,nbytes,off));}
+          __attribute__((destructor)) static void report(void){for(int i=0;i<26;i++)if(calls[i])fprintf(stderr,"IOCLASS %s blocks=%ld bytes=%ld calls=%ld\n",labels[i],blocks[i],bytes[i],calls[i]);}
+          EOF
+          gcc -O2 -shared -fPIC /tmp/trace.c -o /tmp/trace.so
+          printf '%s\n' '#!/bin/bash' 'LD_PRELOAD=/tmp/trace.so exec build/chartplotter "$@"' > /tmp/plotter
+          chmod +x /tmp/plotter
+          trap 'grep IOCLASS preparation-report/"$REGION"/cold.log || :' EXIT
+          bash tools/storage/regional-preparation.sh /tmp/plotter "$REGION"
+          grep -E 'IOCLASS|Cached ENC meshes ready' preparation-report/"$REGION"/cold.log
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
