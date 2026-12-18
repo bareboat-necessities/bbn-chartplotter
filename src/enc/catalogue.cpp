@@ -607,7 +607,7 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
     std::optional<Tiles> tiles;
     // Retain the bounded projected passes first. Expanded tiles and mark
     // sorting account for most of the scratch output on dense cells.
-    const auto vertexBytes = std::min<std::size_t>(scratchBytes / 2, 8ULL << 20);
+    const auto vertexBytes = std::min<std::size_t>(scratchBytes / 2, 10ULL << 20);
     const auto markKiB = (scratchBytes - vertexBytes) / (6 * 1024);
     const auto tileBytes = scratchBytes - vertexBytes - markKiB * 1024;
     CatalogueMarkSpool marks(stagingDirectory, stop, markKiB);

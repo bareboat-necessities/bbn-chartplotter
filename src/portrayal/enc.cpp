@@ -791,9 +791,10 @@ void checkPortrayalStop(std::stop_token stop) {
 
 class VertexBatch {
 public:
-    void spillTo(std::filesystem::path path, std::size_t* remaining = nullptr) {
+    void spillTo(std::filesystem::path path, std::size_t* remaining, std::optional<StagedFile>* spill = nullptr) {
         path_ = std::move(path);
         remaining_ = remaining;
+        spill_ = spill;
     }
 
     void push_back(ChartVertex vertex) {
@@ -856,6 +857,10 @@ private:
                 vertices_.clear();
                 return;
             }
+            if (spill_) {
+                if (!*spill_) spill_->emplace(path_);
+                path_ = (*spill_)->path();
+            }
             stream_.exceptions(std::ios::badbit | std::ios::failbit);
             stream_.open(path_, std::ios::binary | std::ios::trunc);
         }
@@ -866,6 +871,7 @@ private:
     // Both triangle and line batches must end at primitive boundaries.
     static constexpr std::size_t batchSize = AreaGeometryCache::chunkVertices;
     std::size_t* remaining_{};
+    std::optional<StagedFile>* spill_{};
     std::vector<std::vector<ChartVertex>> prefix_;
     std::vector<ChartVertex> vertices_;
     std::filesystem::path path_;
@@ -1163,7 +1169,8 @@ public:
           node_qualities_(node_qualities), consumer_(consumer), topology_(topology), stop_(stop),
           areaGeometry_(areaGeometry), origin_(origin) {
         if (consumer_) {
-            remainingBatchBytes_ = consumer_->vertexBufferBytes;
+            areaBufferBytes_ = std::min<std::size_t>(consumer_->vertexBufferBytes / 5, 2ULL << 20);
+            remainingBatchBytes_ = consumer_->vertexBufferBytes - areaBufferBytes_;
             area_triangle_file_ = workspace / "area-triangles";
             for (std::size_t i = 0; i < triangles_.size(); ++i) {
                 triangles_[i].spillTo(workspace / ("triangle-pass-" + std::to_string(i)), &remainingBatchBytes_);
@@ -2569,13 +2576,12 @@ private:
         const bool small = count <= max_area_part_coordinates;
         if (small && !digest) return append_certified_area(area, static_cast<unsigned>(count), color, max_scale, output);
 
-        // Commit a complete area at once. Stream its provisional triangles to
-        // disk during native preparation so a large ring cannot grow RAM use.
-        std::optional<StagedFile> file;
+        // Commit a complete area at once. Provisional batches live only
+        // until this polygon is accepted. Reuse one spill file across rings.
+        auto available = areaBufferBytes_;
         VertexBatch staged;
         if (!small && !area_triangle_file_.empty()) {
-            file.emplace(area_triangle_file_);
-            staged.spillTo(file->path());
+            staged.spillTo(area_triangle_file_, &available, &areaSpill_);
         }
         const auto previous_bounds = geometry_bounds_;
         const auto accepted = small ? append_certified_area(area, static_cast<unsigned>(count), color, max_scale, staged)
@@ -2982,6 +2988,8 @@ private:
     std::optional<AreaGeometryCache::Digest> areaDigest_;
     std::size_t polygonComponent_{};
     std::filesystem::path area_triangle_file_;
+    std::optional<StagedFile> areaSpill_;
+    std::size_t areaBufferBytes_{};
     bool bufferPoints_{};
     bool deferredPaint_{};
     std::unordered_set<std::string> unsupported_geometry_rules_;

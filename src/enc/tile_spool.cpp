@@ -189,8 +189,9 @@ public:
         }
         const auto vertices = buffers.front();
         if (stored) {
-            if (static_cast<std::uint64_t>(stored) >= vertices.iov_len ||
-                vertices.iov_len > maxVertexBytes) throw std::runtime_error("Invalid compressed tile length");
+            if (static_cast<std::uint64_t>(stored) >= vertices.iov_len || vertices.iov_len > maxVertexBytes) {
+                throw std::runtime_error("Invalid compressed tile length");
+            }
             packed_.resize(static_cast<std::size_t>(stored));
             buffers.front() = {packed_.data(), packed_.size()};
         }
