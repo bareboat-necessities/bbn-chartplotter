@@ -78,6 +78,8 @@ def run_suite(args, work):
             raise AssertionError(f"Unexpected PNG header or dimensions in {path}")
 
     help_text = cli("long help", "--help", expect="\nUsage\n")
+    cli("regional viewer language", "--language=pt-BR", "--help", expect="--language CODE")
+    cli("unsupported viewer language", "--language", "xx", status=1, expect="Unsupported --language")
     if cli("short help", "-h", expect="\nUsage\n") != help_text:
         raise AssertionError("The help aliases returned different text")
 
