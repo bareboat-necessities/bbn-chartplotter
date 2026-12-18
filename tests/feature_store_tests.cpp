@@ -9,6 +9,7 @@
 #include "charts/inventory_store.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/feature_model_codec.hpp"
+#include "enc/packed_geometry.hpp"
 #include "enc/s57_vocabulary.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
@@ -1049,6 +1050,93 @@ void testReplayBudget(const std::filesystem::path& path) {
             "replay did not charge and release one capped reader");
 }
 
+void testPackedRecords() {
+    using namespace chart;
+    using namespace chart::feature_model_codec;
+    ChartFeature input;
+    for (storage::Symbol id = 128; id <= 190; ++id) {
+        input.attributes.emplace_back("name", std::string(storage::spelling(id)));
+    }
+    input.attributes.emplace_back("height", 2.5);
+    input.attributes.emplace_back("depth", std::nextafter(2.5, 3.0));
+    const auto payload = encode(input);
+    ChartFeature output;
+    decode(output, payload);
+    require(std::ranges::equal(output.attributes, input.attributes, [](const auto& a, const auto& b) {
+        return a.value() == b.value();
+    }), "Direct symbol or exact floating-point attribute changed");
+
+    serde::Writer packed(packed_geometry::maxBytes);
+    const auto line = [](double first) {
+        serde::Writer wkb(1024);
+        wkb.byte(1);
+        wkb.fixed(std::uint32_t{2});
+        wkb.fixed(std::uint32_t{3});
+        for (double lon : {first, -179.9999999, -179.9999998}) {
+            wkb.fixed(lon);
+            wkb.fixed(35.1234567);
+        }
+        return std::move(wkb).take();
+    };
+    const auto wkb = line(179.9999999);
+    require(packed_geometry::pack(wkb, packed) && packed_geometry::unpack(packed.data(), wkb.size()) == wkb,
+            "Date line E7 deltas changed WKB bits");
+    for (std::size_t n = 0; n < packed.data().size(); ++n) {
+        bool rejected = false;
+        try { (void)packed_geometry::unpack(serde::View(packed.data()).first(n), wkb.size()); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "Truncated E7 coordinates accepted");
+    }
+    require(!packed_geometry::pack(line(-0.0), packed) && !packed_geometry::pack(line(1.00000001), packed),
+            "Packing would have rounded binary64 coordinates");
+}
+
+void testInitialImport(const std::filesystem::path& root) {
+    using namespace chart;
+    const auto authority = root / "chart-inventory.sqlite";
+    InventoryStore inventory(authority);
+    const auto file = root / "features.sqlite";
+    const DatasetVersionRef a{"pack", "a.osea", std::string(64, 'a')};
+    const DatasetVersionRef b{"pack", "b.osea", std::string(64, 'b')};
+    ChartDataset cell;
+    cell.metadata.cell = "TEST";
+    OGRLineString line;
+    for (int i = 0; i < 100; ++i) line.addPoint((10000000 + i) / 1e7, 2.);
+    cell.features.push_back(feature("1", "Harbour", &line));
+    cell.features.back().sourceType = "osea:AnchorageArea";
+    {
+        FeatureStore writer(file);
+        writer.bindInventory(authority);
+        require(writer.beginInitialImport(), "Fresh writer rejected initial import");
+        std::stop_source stop;
+        bool cancelled = false;
+        try {
+            writer.stageGroup([&](const auto& stage) {
+                stage(a, chartRecords(cell), {});
+                stop.request_stop();
+            }, stop.get_token());
+        } catch (const std::runtime_error&) { cancelled = true; }
+        require(cancelled && !writer.containsManaged(a), "Interrupted group exposed staged rows");
+        writer.stageGroup([&](const auto& stage) {
+            stage(a, chartRecords(cell), {});
+            stage(b, chartRecords(cell), {});
+        });
+        writer.endInitialImport();
+        require(!writer.beginInitialImport(), "Existing index entered initial import");
+    }
+    FeatureStore read(file, FeatureStore::Mode::readOnly);
+    for (const auto& version : {a, b}) {
+        const auto restored = read.recordAtOrdinal(version, 0);
+        require(restored && restored->geometry == cell.features.front().geometry && read.search({}).empty(),
+                "Staged coordinates changed or became visible before activation");
+    }
+    auto db = sqlite::open(file.c_str(), SQLITE_OPEN_READONLY);
+    const sqlite::Statement compact(db.get(), "SELECT count(*) FROM dataset_record WHERE length(geometry)<wkb_bytes");
+    const sqlite::Statement mode(db.get(), "PRAGMA journal_mode");
+    require(compact.row() && compact.integer(0) == 2 && mode.row() && mode.text(0) == "wal",
+            "Grouped import missed packed geometry or left the index outside WAL mode");
+}
+
 void testStreamedGeneration(const std::filesystem::path& root) {
     using namespace chart;
     const auto authority = root / "chart-inventory.sqlite";
@@ -1638,6 +1726,7 @@ int main() {
         const std::filesystem::path root(directory);
         testVocabularyOwnership();
         testCompactCodec();
+        testPackedRecords();
         testBoundariesAndSearch(root / "boundary.sqlite");
         testNewDatabaseDirectory(root / "new" / "nested" / "features.sqlite");
         run(root / "features.sqlite");
@@ -1648,6 +1737,7 @@ int main() {
         testDisposableIndex(root / "discard.sqlite");
         testReplayBudget(root / "replay-budget.sqlite");
         testManagedPublication(root / "generation-test");
+        testInitialImport(root / "initial-import");
         testStreamedGeneration(root / "streamed-generation-test");
         testParallelIndexFailure(root / "parallel-index-failure");
         testReissuedPickReplay(root / "reissued-pick-replay");
