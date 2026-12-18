@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        region: [osea-europe]
+        region: [osea-japan]
     uses: ./.github/workflows/vector-preparation.yml
     with:
       region: ${{ matrix.region }}

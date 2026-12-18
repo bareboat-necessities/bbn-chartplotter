@@ -44,14 +44,9 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
-          ref: d623a86e07e444488ae6116a0c8eae668711c2cf
-          path: baseline
       - name: Prepare file accounting
         run: |
-          for src in . baseline; do
+          for src in .; do
             sed -i 's/std::string(stagedFilePrefix) + "XXXXXX"/std::string(stagedFilePrefix) + destination.filename().string() + "-XXXXXX"/' "$src/src/cache/cache_file.cpp"
           done
           cat >/tmp/trace.c <<'EOF'
@@ -87,21 +82,27 @@ jobs:
           gcc -O2 -shared -fPIC /tmp/trace.c -o /tmp/trace.so
           printf '%s\n' '#!/bin/bash' 'LD_PRELOAD=/tmp/trace.so exec build/chartplotter "$@"' > /tmp/plotter
           chmod +x /tmp/plotter
-      - name: Build and measure reference
-        run: |
-          cd baseline
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-          cmake --build build --parallel 4 --target chartplotter
-          bash tools/storage/regional-preparation.sh /tmp/plotter osea-europe
-          grep -E 'IOCLASS|Cached ENC meshes ready' preparation-report/osea-europe/cold.log
-          mv preparation-report ../preparation-report
-          mv ../preparation-report/osea-europe ../preparation-report/reference
-      - name: Build and measure candidate
+      - name: Compare SQLite page sizes
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
           cmake --build build --parallel 4 --target chartplotter
-          bash tools/storage/regional-preparation.sh /tmp/plotter osea-europe
-          grep -E 'IOCLASS|Cached ENC meshes ready' preparation-report/osea-europe/cold.log
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("tools/storage/regional-preparation.sh")
+          s=p.read_text().replace('run catalogue --prepare-catalogue', """python3 - "$cache/features.sqlite" <<'DB'
+          import sqlite3,os,sys
+          with sqlite3.connect(sys.argv[1]) as db:
+              db.execute("PRAGMA page_size="+os.environ["PAGES"])
+              db.execute("VACUUM")
+              print("Testing page size", db.execute("pragma page_size").fetchone())
+          DB
+          run catalogue --prepare-catalogue""")
+          p.write_text(s.replace('"cold": 35', '"cold": 100'))
+          PY
+          for size in 4096 2048 1024 4096; do
+            PAGES="$size" bash tools/storage/regional-preparation.sh /tmp/plotter osea-japan
+            grep 'IOCLASS' preparation-report/osea-japan/cold.log
+          done
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
