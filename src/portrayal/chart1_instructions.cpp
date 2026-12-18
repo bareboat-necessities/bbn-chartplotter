@@ -5,6 +5,11 @@
 #include "portrayal/chart1_instructions.hpp"
 
 #include <cairo.h>
+#ifdef _WIN32
+#include "platform/files.hpp"
+#include "cache/cache_file.hpp"
+#include <cairo-ft.h>
+#endif
 #include <fribidi.h>
 #include <glib.h>
 
@@ -151,6 +156,44 @@ void check_cairo(cairo_status_t status) {
     if (status != CAIRO_STATUS_SUCCESS) {
         throw std::runtime_error(std::string("Rasterizing Chart 1 text: ") + cairo_status_to_string(status));
     }
+}
+
+void selectJapaneseFont(cairo_t* context) {
+#ifdef _WIN32
+    // The portable ZIP must work without installed East Asian language packs.
+    // Cairo can cache a scaled font beyond the life of the drawing context.
+    // Keep its FreeType face and underlying bytes attached until the last use.
+    const auto path = platform::executablePath().parent_path().parent_path() /
+                      "share/fonts/NotoSansCJKjp-Regular.otf";
+    if (std::filesystem::is_regular_file(path)) {
+        struct Font {
+            std::vector<std::uint8_t> bytes;
+            FT_Library library{};
+            FT_Face face{};
+            ~Font() {
+                if (face) FT_Done_Face(face);
+                if (library) FT_Done_FreeType(library);
+            }
+        };
+        auto font = std::make_unique<Font>();
+        font->bytes = readWholeFile(path, 32U << 20);
+        if (FT_Init_FreeType(&font->library) ||
+            FT_New_Memory_Face(font->library, font->bytes.data(), static_cast<FT_Long>(font->bytes.size()),
+                               0, &font->face)) {
+            throw std::runtime_error("Cannot load bundled Japanese chart font");
+        }
+        const std::unique_ptr<cairo_font_face_t, decltype(&cairo_font_face_destroy)> face(
+            cairo_ft_font_face_create_for_ft_face(font->face, 0), cairo_font_face_destroy);
+        check_cairo(cairo_font_face_status(face.get()));
+        static cairo_user_data_key_t key{};
+        check_cairo(cairo_font_face_set_user_data(face.get(), &key, font.get(),
+                    [](void* data) { delete static_cast<Font*>(data); }));
+        font.release();
+        cairo_set_font_face(context, face.get());
+        return;
+    }
+#endif
+    cairo_select_font_face(context, "Noto Sans CJK JP", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
 }
 
 } // namespace
@@ -317,7 +360,7 @@ std::vector<Chart1Glyph> make_chart1_glyphs(int raster_pixels_per_mm, std::uint3
         for (auto code = range.first; code <= range.last; ++code) rasterize(code);
     }
     // Keep the on-screen em size identical while limiting atlas memory.
-    cairo_select_font_face(font_context.get(), "Noto Sans CJK JP", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    selectJapaneseFont(font_context.get());
     cairo_set_font_size(font_context.get(), chart1_reference_text_mm * raster_pixels_per_mm * japanese_raster_scale);
     for (const auto code : japanese_glyphs) rasterize(code, japanese_raster_scale);
     return glyphs;

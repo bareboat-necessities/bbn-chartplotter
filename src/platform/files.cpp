@@ -241,9 +241,6 @@ void initializeRuntime() {
     supply(L"SSL_CERT_FILE", "etc/ssl/certs/ca-bundle.crt");
     supply(L"CURL_CA_BUNDLE", "etc/ssl/certs/ca-bundle.crt");
     supply(L"FONTCONFIG_FILE", "etc/fonts/fonts.conf");
-    // Cairo builds using the Win32 font backend bypass Fontconfig.
-    const auto font = root / "share/fonts/NotoSansCJKjp-Regular.otf";
-    if (fs::is_regular_file(font)) ::AddFontResourceExW(font.c_str(), FR_PRIVATE, nullptr);
 }
 std::uint64_t physicalMemory() {
     MEMORYSTATUSEX info{};
