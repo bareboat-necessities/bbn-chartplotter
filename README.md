@@ -201,6 +201,9 @@ chartplotter --download-noaa-usa
 | Check chart visibility | `F9` prints chart status and effective contours in the terminal. |
 | [Status bar](docs/user-guide.md#status-bar) | `Ctrl+S` hides or shows the bottom row. Tap it or press `F10` for details. |
 | [Chart indicators](docs/navigation-overlays.md) | `Ctrl+U` toggles sounding units and `Ctrl+O` toggles scale warnings. |
+| [Vessel display](docs/navigation-api.md) | With an external position feed, press `Space` to follow and `N` to change orientation. |
+| [Geographic details](docs/geographical-queries.md) | `Ctrl+G` opens the panel, `Ctrl+D` expands depth and `Ctrl+L` shows the shoreline line. |
+| [Tides and currents](docs/tides-and-currents.md) | `Ctrl+T` and `Ctrl+C` toggle station markers. Tap a station to see its graph. [Providers](docs/hydrographic-providers.md) |
 | Manage the window | `F11` toggles fullscreen. `Esc` closes the panel or viewer. |
 
 Turn off **NOAA online tiles** in Layers to use **D**, **F7** and **F8**. If a chart lacks the requested safety contour, BBN uses the next deeper contour it contains. If neither exists, it reports the contour as unavailable. [Depth shading, symbols and display settings](docs/user-guide.md#chart-portrayal)

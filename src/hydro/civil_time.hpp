@@ -31,6 +31,7 @@ inline std::string_view stationZone(const Station& s) {
     // Restricted to known U.S. coastal areas. A fixed standard time offset
     // alone cannot identify a zone or its daylight-saving rules.
     const auto [x,y] = s.position;
+    if (s.provider == Provider::norway) return "Europe/Oslo";
     if (s.provider == Provider::canada) return {};
     if (x>=-76 && x<=-70 && y>=37 && y<=42) return "America/New_York";
     if (x>=-125 && x<=-117 && y>=32.55 && y<=42) return "America/Los_Angeles";

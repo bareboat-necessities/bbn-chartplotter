@@ -6,7 +6,7 @@
 
 namespace chart::hydro {
 enum class Product { tide, current };
-enum class Provider { noaa, canada, xtide };
+enum class Provider { noaa, canada, xtide, norway };
 enum class Kind { prediction, observation, harmonic, events };
 using Time = std::chrono::sys_seconds;
 
@@ -24,7 +24,7 @@ struct Station {
 };
 struct Sample {
     Time utc;
-    float value; // metres MLLW for tide, east m/s for currents
+    float value; // metres above station datum for tide, east m/s for currents
     float north{};
 };
 struct ObservedLevel {

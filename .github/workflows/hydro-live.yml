@@ -15,8 +15,8 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libsqlite3-dev libproj-dev libcurl4-openssl-dev nlohmann-json3-dev
-          g++-14 -std=c++20 -O2 -Isrc tests/hydro_live.cpp src/hydro/{noaa,store,supplement}.cpp src/core/geodesics.cpp src/cache/cache_file.cpp src/platform/files.cpp src/downloader/http_fetch.cpp -lsqlite3 -lcurl -lproj -o live
+          sudo apt-get install -y libxml2-dev libsqlite3-dev libproj-dev libcurl4-openssl-dev nlohmann-json3-dev
+          g++-14 -std=c++20 -O2 -Isrc tests/hydro_live.cpp src/hydro/{norway,noaa,store,supplement}.cpp src/core/geodesics.cpp src/cache/cache_file.cpp src/platform/files.cpp src/downloader/http_fetch.cpp $(pkg-config --cflags --libs libxml-2.0) -lsqlite3 -lcurl -lproj -o live
           /usr/bin/time -v ./live
       - if: always()
         run: du -ab live-cache | tail -20

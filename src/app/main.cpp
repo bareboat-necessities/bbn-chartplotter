@@ -167,7 +167,7 @@ Headless chart and cache commands
   --download-currents             Cache nearby NOAA tidal currents.
   --prepare-tides                 Prepare cached or online tide stations.
   --prepare-currents              Prepare cached or online current stations.
-  --hydro-provider ID             noaa, canada (inventory), xtide (MLLW tides).
+  --hydro-provider ID             noaa, norway, canada (inventory), xtide (MLLW tides).
   --hydro-tcd FILE                Local XTide harmonic database.
   --hydro-region W,S,E,N          Use the center of this bounding box.
   --hydro-days N                  Cache 1 to 28 days (default 3).
@@ -676,7 +676,8 @@ Options parse(int argc, char** argv) {
             options.hydroDays = integer(next(), argument, 1, 28);
         } else if (argument == "--hydro-provider") {
             options.hydroProvider = next();
-            if (options.hydroProvider != "noaa" && options.hydroProvider != "canada" && options.hydroProvider != "xtide")
+            if (options.hydroProvider != "noaa" && options.hydroProvider != "canada" && options.hydroProvider != "xtide" &&
+                options.hydroProvider != "norway")
                 throw std::invalid_argument("Unknown --hydro-provider");
         } else if (argument == "--hydro-tcd") {
             options.harmonicsFile = next();
@@ -1579,8 +1580,12 @@ int main(int argc, char** argv) {
             }
             for (auto product : {Product::tide, Product::current}) {
                 if (!(product == Product::tide ? options.hydroTides : options.hydroCurrents)) continue;
-                auto report = chart::hydro::prepare(options.sources.cacheDirectory,
-                    {product, center, options.hydroDays, options.sources.offline});
+                Request request{product,center,options.hydroDays,options.sources.offline};
+                if (options.hydroProvider == "norway") {
+                    request.provider = Provider::norway;
+                    std::cout << "Norwegian Mapping Authority, Hydrographic Service (CC BY 4.0), chart datum\n";
+                }
+                auto report = chart::hydro::prepare(options.sources.cacheDirectory,request);
                 std::cout << (product == Product::tide ? "Tides" : "Currents") << " catalogue " << report.catalogue
                           << ", cached " << report.stations.size() << ", downloaded " << report.downloaded << std::endl;
                 if (report.stations.empty()) result = 1;
