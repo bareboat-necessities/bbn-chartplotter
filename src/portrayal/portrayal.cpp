@@ -38,7 +38,7 @@ namespace chart {
 namespace {
 
 constexpr int atlas_width = 2048;
-constexpr int atlas_height_limit = 2048;
+constexpr int atlas_height_limit = 4096;
 constexpr int gutter = 2;
 constexpr std::size_t pixel_limit = atlas_width * atlas_height_limit * 4U;
 constexpr std::size_t archive_limit = 4U * 1024U * 1024U;
@@ -197,6 +197,7 @@ struct Raster {
     Bytes pixels;
     float advance{};
     int margin{gutter};
+    float raster_scale{1};
 };
 
 void extend_transparent_colors(Raster& raster) {
@@ -375,9 +376,10 @@ PortrayalAtlas pack_atlas(std::span<const std::uint8_t> archive, ChartPalette pa
     constexpr float screen_size = portrayal_pixels_per_mm / portrayal_raster_pixels_per_mm;
     for (auto& glyph : make_chart1_glyphs(portrayal_raster_pixels_per_mm,
                                          colors.color("CHBLK"), colors.color("CHMGD"))) {
+        const float glyph_size = screen_size / glyph.raster_scale;
         Raster raster{chart1_glyph_name(glyph.code, glyph.magenta), glyph.width, glyph.height,
-                      glyph.baseline_x * screen_size, glyph.baseline_y * screen_size,
-                      std::move(glyph.rgba), glyph.advance * screen_size, 0};
+                      glyph.baseline_x * glyph_size, glyph.baseline_y * glyph_size,
+                      std::move(glyph.rgba), glyph.advance * glyph_size, 0, glyph.raster_scale};
         extend_transparent_colors(raster);
         stage(std::move(raster));
     }
@@ -436,8 +438,8 @@ PortrayalAtlas pack_atlas(std::span<const std::uint8_t> archive, ChartPalette pa
             std::copy_n(begin, raster.width * 4, destination);
         }
         atlas.symbols.emplace(raster.name,
-            AtlasSymbol{static_cast<float>(raster.width) * screen_size,
-                        static_cast<float>(raster.height) * screen_size,
+            AtlasSymbol{static_cast<float>(raster.width) * screen_size / raster.raster_scale,
+                        static_cast<float>(raster.height) * screen_size / raster.raster_scale,
                         raster.anchor_x, raster.anchor_y,
                         uv_x(location.x), uv_y(location.y),
                         uv_x(location.x + raster.width), uv_y(location.y + raster.height),

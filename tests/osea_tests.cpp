@@ -13,6 +13,7 @@
 #include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "portrayal/osea_density.hpp"
+#include "portrayal/chart1_instructions.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 
@@ -371,6 +372,17 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     fs::create_directories(index.parent_path());
     require(index.filename() == "europe-catalog-v5-shared.json", "Regional catalog needs its own refresh state");
     const auto output = cache / "b5_0_500000000.osea";
+    {
+        std::ofstream(output, std::ios::binary) << tile("東京湾・横浜港");
+        const auto records = spoolOseaDataset(output, cache, {});
+        bool named = false;
+        records.replay([&](const ChartFeature& row) {
+            if (row.type != "LateralBuoy") return;
+            const auto* label = featureAttribute(row.attributes, "featureName.name");
+            named = label && chart1_label_codes(attributeText(*label)) == U"東京湾・横浜港";
+        });
+        require(named, "Lost Japanese seamark lettering between OSEA decoding and chart portrayal");
+    }
     {
         std::ofstream(output, std::ios::binary) << tile("B42", false, osea::detailViews, true);
         int collections = 0;

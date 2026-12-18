@@ -22,7 +22,7 @@ namespace chart {
 [[nodiscard]] VisibilityMetadata classifyPointVisibility(const EncPoint& point, float compilationScale,
                                                           unsigned usageBand, bool inland);
 
-inline constexpr std::string_view portrayal_cache_version = "s101-2.1.0-atlas-v10";
+inline constexpr std::string_view portrayal_cache_version = "s101-2.1.0-atlas-v11";
 inline constexpr std::string_view portrayal_catalogue_url =
     "https://registry.iho.int/cmm/downLoad.do?idx=1138";
 inline constexpr std::string_view portrayal_catalogue_sha256 =

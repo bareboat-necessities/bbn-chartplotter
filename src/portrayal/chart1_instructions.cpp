@@ -196,6 +196,7 @@ std::u32string chart1_label_codes(std::string_view text) {
             continue;
         }
         cursor = g_utf8_next_char(cursor);
+        if (code == 0x200b) continue; // zero-width break in OSM place names
         if (!bidi && code >= 0x0590) {
             const auto type = fribidi_get_bidi_type(code);
             bidi = FRIBIDI_IS_RTL(type) || FRIBIDI_IS_EXPLICIT_OR_BN(type) ||
@@ -266,7 +267,7 @@ std::vector<Chart1Glyph> make_chart1_glyphs(int raster_pixels_per_mm, std::uint3
 
     std::vector<Chart1Glyph> glyphs;
     glyphs.reserve(chart1_glyph_count);
-    const auto rasterize = [&](char32_t code) {
+    const auto rasterize = [&](char32_t code, float rasterScale = 1) {
         char text[7]{};
         g_unichar_to_utf8(code, text);
 
@@ -301,6 +302,7 @@ std::vector<Chart1Glyph> make_chart1_glyphs(int raster_pixels_per_mm, std::uint3
             }
         }
 
+        glyph.raster_scale = rasterScale;
         auto magenta = glyph;
         magenta.magenta = true;
         for (std::size_t pixel = 0; pixel < magenta.rgba.size(); pixel += 4) {
@@ -314,6 +316,10 @@ std::vector<Chart1Glyph> make_chart1_glyphs(int raster_pixels_per_mm, std::uint3
     for (auto range : chart1_ranges) {
         for (auto code = range.first; code <= range.last; ++code) rasterize(code);
     }
+    // Keep the on-screen em size identical while limiting atlas memory.
+    cairo_select_font_face(font_context.get(), "Noto Sans CJK JP", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(font_context.get(), chart1_reference_text_mm * raster_pixels_per_mm * japanese_raster_scale);
+    for (const auto code : japanese_glyphs) rasterize(code, japanese_raster_scale);
     return glyphs;
 }
 
