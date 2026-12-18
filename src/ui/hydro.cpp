@@ -94,7 +94,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         if (selectedStation && selectedStation->id == station.id && selectedStation->bin == station.bin &&
             selectedStation->product == station.product) selected = &s;
         if (p.x < 20 || p.x > size.x-20 || p.y < 45 || p.y > size.y-statusHeight()-piano_.height()-30 ||
-            (p.y < 115 && p.x > size.x-150) || markers.size()>=10) return;
+            (p.y < (size.x < 490 ? 184 : 134) && p.x > size.x-213) || markers.size()>=10) return;
         for (const auto& marker : markers)
             if (std::abs(marker.point.x-p.x)<125 && std::abs(marker.point.y-p.y)<54) return;
         markers.push_back({p,station.id,station.bin,station.product,s.kind==hydro::Kind::events});
@@ -139,7 +139,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         if (layers_.tides) for (const auto& s : scene->tides.stations) draw(s);
     }
     if (allowed && hydroPainted && markers.empty() && !layers_.geoPanel)
-        label({10,49},!scene ? ui::tr("Stations pending") : ui::tr("No prepared stations in view"),240);
+        label({10,52},!scene ? ui::tr("Stations pending") : ui::tr("No prepared stations in view"),240);
     if (allowed && !selected) { selectedStation.reset(); timeMinutes = 0; }
     if (selected && !layers_.geoPanel && size.y-statusHeight()-piano_.height()>330) {
         const double width = std::min(460.,size.x-24);

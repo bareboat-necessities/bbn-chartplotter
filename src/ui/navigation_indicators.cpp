@@ -1,3 +1,5 @@
+#include "ui/navigation_layout.hpp"
+#include <numbers>
 #include "ui/language.hpp"
 #include "ui/viewer_ui.hpp"
 #include <format>
@@ -9,9 +11,10 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
     using namespace navigation;
     const auto size = frame.logical;
     const auto* key = piano_.centerChart(frame.view.center);
-    const bool visible = !frame.batchMode && !frame.worldOverview && !frame.official &&
+    const bool controls = !frame.batchMode && !(layers_.geoPanel && size.x < 510) &&
         !menuOpen() && !crosshair_.detailsOpen() && !statusBar_.expanded() &&
-        layers_.display.showsNautical() && size.x >= 240 && size.y >= 160;
+        size.x >= 240 && size.y >= 160;
+    const bool visible = controls && !frame.worldOverview && !frame.official && layers_.display.showsNautical();
     Units units;
     std::string warning;
     if (visible && key) {
@@ -35,34 +38,126 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
             zoom_ = ratio ? ratio->level : ZoomLevel::normal;
             if (zoom_ == ZoomLevel::normal) continue;
             const bool approximate = page || isCommunityChart(chart.id()) || !chart.compilationScale;
-            warning = std::format("{} {}{:.1f}x", ui::tr(zoom_ == ZoomLevel::extreme ? "EXTREME OVERZOOM" :
-                zoom_ == ZoomLevel::warning ? (ui::language() == "en" ? "OVERZOOM" : "Overzoom") :
-                (ui::language() == "en" ? "SCALE" : "Scale")), approximate ? "~" : "", ratio->factor);
+            warning = std::format("{}{:.1f}x", approximate ? "~" : "", ratio->factor);
         }
     }
-    auto layout = std::tuple{size, frame.palette, ui::tr(units.label()), warning};
+    const bool compass = controls && layers_.compass;
+    const bool gps = controls && layers_.gps;
+    const unsigned flags = unsigned(fix) | unsigned(orientation.mode) << 3 | orientation.unavailable << 5 |
+        gps << 6 | compass << 7 | following() << 8 | unsigned(zoom_) << 9;
+    const NavigationLayout box(size.x, gps, compass);
+    auto layout = std::tuple{size, frame.palette,
+                             box.unitsTop()+32 <= size.y-statusHeight()-piano_.height() ?
+                                 ui::tr(units.label()) : std::string{}, warning, flags,
+                             compass ? frame.view.rotation : 0.};
     if (indicators_ == layout) return;
-    constexpr auto id = std::numeric_limits<OverlayId>::max() - 5000;
+    constexpr auto first = std::numeric_limits<OverlayId>::max() - 5000;
     OverlayBatch batch;
-    const auto ink = frame.palette == ChartPalette::night ? color(231, 130, 110) :
-        frame.palette == ChartPalette::dusk ? color(229, 202, 159) : color(250, 251, 252);
-    auto label = [&](OverlayId element, Point at, std::string value, double width, bool alert) {
-        if (value.empty()) {
-            batch.remove.push_back(element);
-            batch.remove.push_back(element+2);
-            return;
-        }
-        const auto left = at.x-5;
-        const auto right = std::min(size.x-3,at.x+std::min(width,10.*value.size())+5);
-        const auto y = at.y;
-        batch.upsert.push_back({element+2,OverlayScreenPath{{{left,y-11},{right,y-11},{right,y+11},{left,y+11}},true},
-            {0,color(13,30,48,211),0}, {.pickable=false,.zOrder=89}});
-        batch.upsert.push_back({element, OverlayAnnotation{at, std::move(value), true, width},
-            {alert ? color(255, 155, 77) : ink, color(14, 24, 33, 230), 1, 15},
-            {.pickable = false, .zOrder = 90}});
+    const bool night = frame.palette == ChartPalette::night;
+    const bool dusk = frame.palette == ChartPalette::dusk;
+    const auto ink = night ? color(246,148,123) : dusk ? color(246,219,183) : color(244,251,255);
+    const auto base = night ? color(35,16,22,246) : color(10,30,48,243);
+    const auto rim = night ? color(144,75,71) : color(119,154,171);
+    const auto cool = night ? color(229,137,107) : dusk ? color(132,203,204) : color(104,227,244);
+    const auto amber = night ? color(236,141,64) : color(255,195,72);
+    const auto red = night ? color(236,72,62) : color(255,100,92);
+    auto path = [&](std::vector<Point> pts, unsigned stroke, unsigned fill = 0, double width = 2, int z = 94) {
+        batch.upsert.push_back({first + batch.upsert.size(), OverlayScreenPath{std::move(pts),fill != 0},
+            {stroke,fill,width}, {.pickable=false,.zOrder=z}});
     };
-    label(id, {10, 21}, warning, size.x - 20, zoom_ >= ZoomLevel::warning);
-    label(id + 1, {size.x - 145, 100}, ui::tr(units.label()), 137, false);
+    auto label = [&](Point p, std::string value, double width, double height, unsigned tint) {
+        batch.upsert.push_back({first + batch.upsert.size(), OverlayAnnotation{p,std::move(value),false,width},
+            {tint,0,1,height}, {.pickable=false,.zOrder=96}});
+    };
+    auto polar = [](Point c, double degrees, double radius) {
+        const auto a = degrees * std::numbers::pi / 180.;
+        return Point{c.x + radius * std::sin(a), c.y - radius * std::cos(a)};
+    };
+    auto panel = [&](double x, double y, double w, double h, unsigned border) {
+        std::vector<Point> pts;
+        for (int i=0; i<4; ++i) {
+            Point c{x+(i<2 ? w-9 : 9), y+(i==1 || i==2 ? h-9 : 9)};
+            for (int j=0; j<=4; ++j) pts.push_back(polar(c,90*i+22.5*j,9));
+        }
+        path(std::move(pts),border,base,1.3,92);
+    };
+    auto disc = [&](Point c, double r, unsigned border, unsigned fill, int z) {
+        std::vector<Point> pts;
+        for (int i=0; i<32; ++i) pts.push_back(polar(c,i*11.25,r));
+        path(std::move(pts),border,fill,1.4,z);
+    };
+    if (gps || compass) panel(box.left,box.top,box.right-box.left,70,rim);
+    if (gps && compass) path({{box.divider,box.top+10},{box.divider,box.top+60}},rim,0,1);
+    if (gps) {
+        const double x = box.left+43, y = box.top+24;
+        const auto tint = fix == Fix::absent ? color(154,169,180) : fix == Fix::lost ? red :
+            fix == Fix::recent ? color(69,211,147) : fix == Fix::enhanced ? color(82,174,255) : amber;
+        disc({x,y},17,tint,base,93);
+        disc({x,y},14,tint,tint,94);
+        auto mark = [&](std::vector<Point> pts) { path(std::move(pts),color(9,24,37),0,3,95); };
+        switch (fix) {
+        case Fix::absent: mark({{x-7,y},{x+7,y}}); break;
+        case Fix::lost: mark({{x-6,y-6},{x+6,y+6}}); mark({{x-6,y+6},{x+6,y-6}}); break;
+        case Fix::stale: mark({{x,y-9},{x,y},{x+6,y+3}}); break;
+        case Fix::degraded: mark({{x,y-8},{x,y+2}}); mark({{x,y+5},{x,y+8}}); break;
+        case Fix::recent: mark({{x-8,y},{x-2,y+6},{x+9,y-6}}); break;
+        case Fix::enhanced: mark({{x-8,y},{x+8,y}}); mark({{x,y-8},{x,y+8}}); break;
+        }
+        constexpr const char* names[]{"NO GPS","FIX LOST","STALE","WEAK FIX","GPS FIX","GPS+"};
+        label({x,box.top+55},ui::tr(names[int(fix)]),78,14,ink);
+    }
+    if (compass) {
+        const Point c{box.right-52,box.top+24};
+        disc(c,18,rim,base,93);
+        for (int i=0; i<360; i+=90) path({polar(c,i,15),polar(c,i,18)},ink,0,1.5);
+        const auto a = frame.view.rotation;
+        const auto l = polar(c,a-90,5), r = polar(c,a+90,5);
+        path({polar(c,a,15),l,r},red,red,1);
+        path({polar(c,a+180,15),l,r},ink,ink,1);
+        disc(c,2.5,base,base,95);
+        if (following()) {
+            const Point lock{c.x+33,c.y};
+            disc(lock,6,cool,base,93);
+            disc(lock,2,cool,cool,94);
+        }
+        constexpr const char* modes[]{"NORTH UP","COURSE UP","HEADING UP","MANUAL"};
+        const auto mode = orientation.unavailable ?
+            (orientation.mode == Mode::course ? "NO COURSE" : "NO HEADING") : modes[int(orientation.mode)];
+        label({c.x,box.top+55},ui::tr(mode),98,14,orientation.unavailable ? amber : ink);
+    }
+    if (!std::get<2>(layout).empty()) {
+        const auto& text = std::get<2>(layout);
+        const double w = std::clamp(46.+11*text.size(),104.,190.);
+        const double x = box.right-w+19, y = box.unitsTop()+16;
+        const auto tint = units.mixed || *units.first == SoundingUnit::any ? amber : cool;
+        panel(box.right-w,y-16,w,32,rim);
+        path({{x-10,y-7},{x-5,y-9},{x,y-7},{x+5,y-9},{x+10,y-7}},tint);
+        path({{x,y-4},{x,y+8}},tint);
+        path({{x-5,y+3},{x,y+8},{x+5,y+3}},tint);
+        label({box.right-w/2+15,y},text,w-40,16,tint);
+    }
+    if (!warning.empty()) {
+        const bool extreme = zoom_ == ZoomLevel::extreme;
+        const bool alert = zoom_ >= ZoomLevel::warning;
+        const auto tint = extreme ? red : alert ? amber : cool;
+        const auto title = ui::tr(extreme ? "EXTREME OVERZOOM" : alert ?
+            (ui::language()=="en" ? "OVERZOOM" : "Overzoom") : (ui::language()=="en" ? "SCALE" : "Scale"));
+        const double w = std::min({size.x-20,270.,116.+9*title.size()});
+        // The geographic tabs start at y=40, even when both overlays are open.
+        panel(10,6,w,30,tint);
+        if (alert) {
+            path({{31,10},{42,30},{20,30}},tint,tint,1);
+            path({{31,16},{31,23}},base,0,3,95);
+            path({{31,25},{31,28}},base,0,3,95);
+        } else {
+            disc({28,18},7,tint,base,93);
+            path({{33,23},{40,30}},tint,0,3);
+        }
+        label({46+(w-112)/2,21},title,w-112,14,ink);
+        path({{w-62,11},{w-62,31}},rim,0,1);
+        label({w-26,21},warning,64,17,tint);
+    }
+    for (auto i=batch.upsert.size(); i<40; ++i) batch.remove.push_back(first+i);
     if (renderer_.applyUiBatch(std::move(batch)).rejected.empty()) indicators_ = std::move(layout);
 }
 }

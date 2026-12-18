@@ -99,7 +99,7 @@ private:
     void indicators(const UiFrame&, const ActivePlan&);
     navigation::ZoomLevel zoom_{};
     std::string reference_;
-    std::optional<std::tuple<Point, ChartPalette, std::string, std::string>> indicators_;
+    std::optional<std::tuple<Point, ChartPalette, std::string, std::string, unsigned, double>> indicators_;
     void updateAttribution(bool visible, const UiFrame& frame, bool community);
 
     Renderer& renderer_;
