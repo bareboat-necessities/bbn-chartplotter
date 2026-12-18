@@ -7,7 +7,7 @@ namespace chart::app {
 using namespace std::chrono;
 
 bool ViewerUi::hydroInput(const SDL_Event& e, Point size) {
-    if (e.type == waterEvent) return layers_.tides || layers_.currents || layers_.geoPanel;
+    if (e.type == waterEvent) return true;
     if (e.type == SDL_KEYDOWN) {
         const auto k = e.key.keysym;
         if (selectedStation && k.sym == SDLK_ESCAPE) { selectedStation.reset(); timeMinutes = 0; return true; }

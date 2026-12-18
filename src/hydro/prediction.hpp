@@ -10,6 +10,8 @@ struct Contribution {
     const Station* station{};
     double weight{};
     Time time{};
+    double distanceMetres{};
+    Kind kind{};
 };
 struct Velocity {
     Quality quality{};
@@ -52,13 +54,13 @@ inline Velocity estimate(std::span<const CandidateCurrent> candidates, Time utc,
     const auto u = *first->data->at(utc);
     double east = u.value, north = u.north;
     out.quality = first->distance == 0 ? Quality::direct : Quality::reference;
-    out.sources[0] = {&a,1,utc};
+    out.sources[0] = {&a,1,utc,first->distance,first->data->kind};
     if (second) {
         const double r = first->distance / second->distance;
         const double w = 1./(1.+r*r);
         const auto v = *second->data->at(utc);
         out.sources[0].weight = w;
-        out.sources[1] = {&second->data->station,1-w,utc};
+        out.sources[1] = {&second->data->station,1-w,utc,second->distance,second->data->kind};
         const auto s1 = std::hypot(east,north), s2 = std::hypot(double(v.value),double(v.north));
         if (std::min(s1,s2) > limits.slackMetresPerSecond && east*v.value+north*v.north < -0.5*s1*s2) {
             out.quality = Quality::conflicting;
