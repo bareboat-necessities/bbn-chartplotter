@@ -8,11 +8,12 @@ namespace chart::hydro {
 inline void prepareCivilTime(Series& series, std::string_view zone) {
     series.offsets.clear();
 #if defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L
-    if (series.samples.empty() || zone.empty()) return;
+    if ((series.samples.empty() && series.events.empty()) || zone.empty()) return;
     try {
         auto* tz = std::chrono::locate_zone(zone);
-        auto at = series.samples.front().utc;
-        for (int i=0; i<4 && at<=series.samples.back().utc; ++i) {
+        auto at = series.samples.empty() ? series.events.front().utc : series.samples.front().utc;
+        auto end = series.samples.empty() ? series.events.back().utc : series.samples.back().utc;
+        for (int i=0; i<4 && at<=end; ++i) {
             auto info = tz->get_info(at);
             series.offsets.push_back({info.begin,info.end,info.offset,info.abbrev});
             at = info.end;

@@ -2,7 +2,7 @@ name: NOAA hydrographic integration
 on:
   workflow_dispatch:
   push:
-    branches: [nav/events]
+    branches: [nav/subordinate]
 permissions:
   contents: read
 jobs:
