@@ -970,6 +970,13 @@ struct ViewerState {
             if (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) continue;
 
             const auto camera = updateView();
+            if (ui.water) {
+                const bool broad = !options.sources.offline && options.sources.prefetchNm > 0;
+                ui.water->request(toGeographic(camera.view.center),
+                    !options.noTides && (broad || status.layers.tides || status.layers.geoPanel),
+                    !options.noCurrents && (broad || status.layers.currents || status.layers.geoPanel),
+                    !interaction.navigating() && transferMayRun(Activity::background, loader.activity()));
+            }
             updateNoaa(camera);
             if (options.autoInstallBasemap()) {
                 basemap.updateInstallation(!status.rasterPending &&
@@ -1135,6 +1142,15 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
         });
     }
 #endif
+    if (!startup.batchMode && (!options.noTides || !options.noCurrents)) {
+        ui.waterEvent = SDL_RegisterEvents(1);
+        if (ui.waterEvent != Uint32(-1)) ui.water = std::make_unique<hydro::Worker>(
+            options.sources.cacheDirectory, options.sources.offline, options.hydroDays, [type = ui.waterEvent] {
+                SDL_Event e{};
+                e.type = type;
+                SDL_PushEvent(&e);
+            });
+    }
     if (interaction.view().rotation != 0) ui.orientation.mode = navigation::Mode::manual;
     state.run();
 }

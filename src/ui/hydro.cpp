@@ -1,0 +1,145 @@
+#include "ui/viewer_ui.hpp"
+#include "hydro/prediction.hpp"
+#include <format>
+
+namespace chart::app {
+using namespace std::chrono;
+
+bool ViewerUi::hydroInput(const SDL_Event& e, Point size) {
+    if (e.type == waterEvent) return layers_.tides || layers_.currents || layers_.geoPanel;
+    if (e.type == SDL_KEYDOWN) {
+        const auto k = e.key.keysym;
+        if (selectedStation && k.sym == SDLK_ESCAPE) { selectedStation.reset(); timeMinutes = 0; return true; }
+        if (!(k.mod & KMOD_CTRL) || k.mod & (KMOD_SHIFT | KMOD_GUI | KMOD_ALT)) return false;
+        if (k.sym != SDLK_t && k.sym != SDLK_c) return false;
+        auto& flag = k.sym == SDLK_t ? layers_.tides : layers_.currents;
+        if (!e.key.repeat) flag = !flag;
+        layerMenu_.setEntries(layers_.entries(options_));
+        return true;
+    }
+    Point p;
+    if (e.type == SDL_FINGERDOWN) p = {e.tfinger.x * size.x, e.tfinger.y * size.y};
+    else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.which != SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT)
+        p = {double(e.button.x), double(e.button.y)};
+    else return false;
+    const auto width = std::min(460.,size.x-24);
+    if (selectedStation && p.x >= 12 && p.x < 12+width && p.y >= 112 && p.y < 320) {
+        if (p.y < 154 && p.x > width-36) { selectedStation.reset(); timeMinutes = 0; }
+        else if (p.y > 275) { hoursShown = 72-hoursShown; timeMinutes = 0; }
+        else timeMinutes = int(std::clamp((p.x-24)/(width-24),0.,1.) * hoursShown * 60);
+    } else {
+        auto hit = std::ranges::find_if(markers, [&](const auto& m) {
+            return std::hypot(p.x-m.point.x,p.y-m.point.y) < 23;
+        });
+        if (hit == markers.end()) return false;
+        selectedStation = *hit;
+        layers_.geoPanel = false;
+        layerMenu_.setEntries(layers_.entries(options_));
+    }
+    consumedTap_ = true;
+    return true;
+}
+
+void ViewerUi::drawHydro(const UiFrame& f) {
+    if (!hydroPainted && !layers_.tides && !layers_.currents) return;
+    const auto size = f.logical;
+    const auto scene = water ? water->read() : nullptr;
+    const bool allowed = !menuOpen() && !statusBar_.expanded() && !crosshair_.detailsOpen() &&
+        !f.batchMode && size.x >= 280 && size.y >= 180;
+    hydroPainted = layers_.tides || layers_.currents;
+    markers.clear();
+    constexpr auto first = std::numeric_limits<OverlayId>::max()-8000;
+    OverlayBatch batch;
+    const auto ink = f.palette == ChartPalette::night ? color(248,150,122) : color(248,251,255);
+    const auto dark = color(12,30,44,235);
+    const auto sea = f.palette == ChartPalette::night ? color(210,112,82) : color(37,198,220);
+    auto add = [&](OverlayGeometry shape, OverlayStyle style, int z=85) {
+        batch.upsert.push_back({first+batch.upsert.size(),std::move(shape),style,{.pickable=false,.zOrder=z}});
+    };
+    auto label = [&](Point p,std::string value,double width,int z=86) {
+        add(OverlayAnnotation{p,std::move(value),true,width},{ink,dark,1,13},z);
+    };
+    const auto now = floor<seconds>(system_clock::now());
+    const auto when = now + minutes(timeMinutes);
+    const hydro::Series* selected{};
+    const ChartCoordinates camera(f.view,size,size);
+    auto draw = [&](const hydro::Series& s) {
+        const auto& station = s.station;
+        const auto p = camera.screenAtGeo(station.position);
+        if (selectedStation && selectedStation->id == station.id && selectedStation->bin == station.bin &&
+            selectedStation->product == station.product) selected = &s;
+        if (p.x < 20 || p.x > size.x-20 || p.y < 45 || p.y > size.y-statusHeight()-piano_.height()-30 ||
+            (p.y < 115 && p.x > size.x-150) || markers.size()>=16) return;
+        for (const auto& marker : markers)
+            if (std::abs(marker.point.x-p.x)<74 && std::abs(marker.point.y-p.y)<54) return;
+        markers.push_back({p,station.id,station.bin,station.product});
+        auto v = s.at(when);
+        if (!v) { label(p,"N/A",48); return; }
+        const bool detail = groundMetresPerPixel(f.view)<80;
+        if (station.product == hydro::Product::tide) {
+            const auto next = s.at(when+minutes(10));
+            const double level = std::clamp(double(v->value),-2.,2.)*5.;
+            add(OverlayScreenPath{{{p.x-6,p.y-14},{p.x+6,p.y-14},{p.x+6,p.y+14},{p.x-6,p.y+14}},true},
+                {ink,dark,1});
+            add(OverlayScreenPath{{{p.x,p.y+12},{p.x,p.y-level}},false},{sea,0,8});
+            if (detail) label({p.x+10,p.y},std::format("{:.2f} m {}",v->value,
+                !next ? "" : next->value>v->value ? "UP" : "DN"),100);
+        } else {
+            const double speed = std::hypot(v->value,v->north);
+            if (speed<.025) label(p,"Slack",60);
+            else {
+                const double bearing = std::atan2(v->value,v->north)*180/std::numbers::pi;
+                auto target = camera.screenAtGeo(geodesicDirect(station.position,bearing,100));
+                const double a = std::atan2(target.y-p.y,target.x-p.x);
+                auto at = [&](double x,double y) {
+                    return Point{p.x+x*std::cos(a)-y*std::sin(a),p.y+x*std::sin(a)+y*std::cos(a)};
+                };
+                double length = std::clamp(9.+speed*8,10.,26.);
+                add(OverlayScreenPath{{at(length,0),at(length-9,7),at(length-9,3),at(-length,3),
+                    at(-length,-3),at(length-9,-3),at(length-9,-7)},true},{dark,sea,1.5});
+                if (detail) label({p.x+12,p.y+15},std::format("{:.1f} kn",speed*3600/1852),80);
+            }
+        }
+        if (groundMetresPerPixel(f.view)<12) label({p.x-8,p.y-25},station.name,160);
+    };
+    if (allowed && scene) {
+        if (layers_.tides) for (const auto& s : scene->tides.stations) draw(s);
+        if (layers_.currents) for (const auto& s : scene->currents.stations) draw(s);
+    }
+    if (allowed && hydroPainted && markers.empty())
+        label({10,36},!scene ? "Stations pending" : "No prepared stations in view",240);
+    if (allowed && !selected) { selectedStation.reset(); timeMinutes = 0; }
+    if (selected && !layers_.geoPanel && size.y-statusHeight()-piano_.height()>330) {
+        const double width = std::min(460.,size.x-24);
+        const auto& s = *selected;
+        const bool tide = s.station.product == hydro::Product::tide;
+        add(OverlayScreenPath{{{12,112},{12+width,112},{12+width,320},{12,320}},true},{ink,dark,1},95);
+        label({23,131},"NOAA  " + s.station.name,width-60,96);
+        label({width-20,131},"X",24,96);
+        auto value = [tide](hydro::Sample v) { return tide ? double(v.value) : std::hypot(double(v.value),double(v.north))*3600/1852; };
+        auto v = s.at(when);
+        auto unit = tide ? std::string("m MLLW") : std::format("kn bin {}",s.station.bin);
+        label({23,155},std::format("Prediction {:%H:%M} UTC  {}",when,
+            v ? std::format("{:.2f} {}",value(*v),unit) : "unavailable"),width-20,96);
+        std::vector<Point> curve;
+        double low = 0, high = .01;
+        for (int m=0;m<=60*hoursShown;m+=10) {
+            auto point = s.at(now+minutes(m));
+            if (!point) break;
+            const auto y = value(*point);
+            low = std::min(low,y); high = std::max(high,y);
+            curve.push_back({24+(width-24)*m/(60*hoursShown),y});
+        }
+        for (auto& p : curve) p.y = 262-(p.y-low)*85/(high-low);
+        if (curve.size()>1) add(OverlayScreenPath{std::move(curve),false},{sea,0,2},96);
+        const double x = 24+(width-24)*timeMinutes/(60*hoursShown);
+        add(OverlayScreenPath{{{x,172},{x,268}},false},{ink,0,1},97);
+        label({23,286},std::format("Now to +{} h    Tap for {} h",hoursShown,72-hoursShown),width-20,96);
+        if (auto t = hydro::tide(s,when); t && t->nextHigh && t->nextLow)
+            label({23,305},std::format("High {:%H:%M}   Low {:%H:%M} UTC",t->nextHigh->utc,t->nextLow->utc),width-20,96);
+        else label({23,305},std::format("Through {:%F %R} UTC",s.samples.back().utc),width-20,96);
+    }
+    for (auto i=batch.upsert.size(); i<80; ++i) batch.remove.push_back(first+i);
+    renderer_.applyUiBatch(std::move(batch));
+}
+}

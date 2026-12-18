@@ -13,6 +13,7 @@ namespace {
 constexpr auto vesselId = nauticalLayerId - 100;
 struct Switch { const char* name; bool ViewerLayers::*field; };
 constexpr Switch switches[]{
+    {"Tide stations", &ViewerLayers::tides}, {"Current stations", &ViewerLayers::currents},
 #ifdef BBN_HAS_FEATURE_DATABASE
     {"Geographic information", &ViewerLayers::geoPanel}, {"Nearest land", &ViewerLayers::landLine},
     {"Chart depths", &ViewerLayers::depths},

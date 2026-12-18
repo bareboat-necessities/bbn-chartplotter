@@ -1,4 +1,5 @@
 #include "ui/viewer_ui.hpp"
+#include "hydro/prediction.hpp"
 #include <format>
 
 namespace chart::app {
@@ -88,6 +89,20 @@ void ViewerUi::drawGeography(const UiFrame& f) {
             if (boat && p != *boat) {
                 auto bearing = geodesicInverse(*boat, p);
                 line(std::format("From boat {:.2f} NM {:.0f} T", bearing.distanceMetres/1852, bearing.initialBearingDegrees));
+            }
+            if (auto scene = water ? water->read() : nullptr) {
+                const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+                const hydro::Series* best{};
+                double nearest = 50000;
+                for (const auto& s : scene->tides.stations) {
+                    const auto d = geodesicInverse(p,s.station.position).distanceMetres;
+                    if (d < nearest && s.at(now)) { nearest = d; best = &s; }
+                }
+                if (best) {
+                    line(std::format("{} {:.2f} NM",best->station.name,nearest/1852));
+                    if (auto t = hydro::tide(*best,now))
+                        line(std::format("Station prediction {:.2f} m {}",t->now.value,t->rising ? "rising" : "falling"));
+                }
             }
             if (!result.details) line(result.unavailable ? "No chart index" : "Chart lookup pending");
             else if (result.details->incomplete) line("Partial or uncertain coverage");

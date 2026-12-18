@@ -116,6 +116,7 @@ struct ViewerLayers {
     ReliefStyle reliefStyle;
     bool showUnits{true};
     bool showZoom{true};
+    bool tides{}, currents{};
     bool geoPanel{}, landLine{}, depths{};
     bool compass{true}, gps{true}, ownship{true}, follow{}, predictor{}, headingLine{}, accuracy{}, outline{}, lookAhead{};
 
