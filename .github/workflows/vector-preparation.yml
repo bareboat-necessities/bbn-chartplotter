@@ -52,7 +52,27 @@ jobs:
       - name: Download and time cold and warm preparation
         env:
           REGION: ${{ inputs.region }}
-        run: bash tools/storage/regional-preparation.sh build/chartplotter "$REGION"
+        run: |
+          cat >> tools/storage/regional-preparation.sh <<'EOF'
+          grep 'Resuming individual' "$report/cold.log" || true
+          python3 - "$cache/features.sqlite" <<'DB'
+          import sqlite3,sys
+          db=sqlite3.connect(sys.argv[1])
+          def q(sql):
+              print('AUDIT',sql,list(db.execute(sql)),flush=True)
+          q('pragma journal_mode')
+          q('select name,sum(pgsize),sum(unused) from dbstat group by name order by 2 desc limit 16')
+          q('select count(*),sum(length(payload)),sum(length(geometry)),sum(length(source_id)),sum(length(name)) from dataset_record')
+          for col in ['type','source_type','conversion','source_id']:
+              q(f"select typeof({col}),count(*),sum(length({col})) from dataset_record group by 1")
+              if col!='source_id': q(f"select {col},count(*) from dataset_record where typeof({col})='text' group by 1 order by 2 desc limit 25")
+          q('select source_id,source_type,type,conversion from dataset_record limit 12')
+          q('select count(*) from dataset_record where west is not null and west!=-180 and west!=0 and cast(west*10000000 as integer)/10000000.0=west')
+          q('select scale_minimum,scale_maximum,count(*) from dataset_record group by 1,2 order by 3 desc limit 8')
+          q('select count(*),sum(record_count) from dataset')
+          DB
+          EOF
+          bash tools/storage/regional-preparation.sh build/chartplotter "$REGION"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

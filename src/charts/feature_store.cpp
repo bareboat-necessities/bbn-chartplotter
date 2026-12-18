@@ -1097,6 +1097,7 @@ struct FeatureStore::Impl {
     mutable std::mutex mutex;
     std::filesystem::path inventoryPath;
     bool attached{};
+    bool initialImport{};
 
     Impl(const std::filesystem::path& path, Mode mode, const Options& options, bool exactVersionsOnly = false)
         : resources(options.resources), pageCacheKiB(options.pageCacheKiB) {
@@ -1260,17 +1261,70 @@ FeatureStore::StageResult FeatureStore::stage(const DatasetVersionRef& version, 
     return write(version, source, true, stop);
 }
 
+bool FeatureStore::beginInitialImport() {
+    const std::lock_guard lock(impl_->mutex);
+    auto* db = impl_->database.get();
+    if (!impl_->attached || impl_->initialImport || scalar(db, "SELECT EXISTS(SELECT 1 FROM dataset)")) return false;
+    // The first load mostly appends pages. A rollback journal only needs
+    // preimages of existing pages, while WAL would write every new page twice.
+    const Statement mode(db, "PRAGMA main.journal_mode=DELETE");
+    impl_->initialImport = mode.row() && mode.text(0) == "delete";
+    return impl_->initialImport;
+}
+
+void FeatureStore::endInitialImport() {
+    const std::lock_guard lock(impl_->mutex);
+    if (!impl_->initialImport) return;
+    execute(impl_->database.get(), "PRAGMA main.journal_mode=WAL");
+    impl_->initialImport = false;
+}
+
+void FeatureStore::stageGroup(const std::function<void(const GroupWriter&)>& prepare, std::stop_token stop) {
+    checkStop(stop);
+    std::unique_lock lock(impl_->mutex);
+    if (!impl_->initialImport) throw std::logic_error("Grouped staging requires a fresh feature index");
+    auto* db = impl_->database.get();
+    Transaction transaction(db, false);
+    // Do not take a write lock on the attached inventory.
+    execute(db, "UPDATE main.dataset SET managed=managed WHERE 0");
+    std::atomic<bool> failed{};
+    lock.unlock();
+    try {
+        prepare([&](const DatasetVersionRef& version, const ChartRecordSource& records, std::stop_token token) {
+            try {
+                if (write(version, records, true, token, true) != StageResult::written) {
+                    throw std::runtime_error("Chart already staged during initial import");
+                }
+            } catch (...) {
+                failed = true;
+                throw;
+            }
+        });
+    } catch (...) {
+        lock.lock();
+        throw;
+    }
+    lock.lock();
+    checkStop(stop);
+    if (failed) throw std::runtime_error("Incomplete chart feature group");
+    transaction.commit();
+}
+
 FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, const ChartRecordSource& records,
-                                             bool managed, std::stop_token stop) {
+                                             bool managed, std::stop_token stop, bool grouped) {
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     if (managed && !impl_->attached) throw std::logic_error("Bind a generation inventory before staging charts");
     const auto& [source, member, fingerprint] = version;
     auto* db = impl_->database.get();
-    Transaction transaction(db, false);
+    std::optional<Transaction> transaction;
+    if (!grouped) transaction.emplace(db, false);
+    else if (!impl_->initialImport || sqlite3_get_autocommit(db)) {
+        throw std::runtime_error("Initial feature transaction aborted");
+    }
     // Start the main WAL write before reading completeness. BEGIN IMMEDIATE
     // would also reserve a writer on the attached inventory during indexing.
-    execute(db, "UPDATE main.dataset SET managed=managed WHERE 0");
+    if (transaction) execute(db, "UPDATE main.dataset SET managed=managed WHERE 0");
     if (generationOrder(db, source, member, fingerprint)) {
         if (managed) {
             // Adopt standalone rows without hiding previously visible data
@@ -1282,7 +1336,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
             adopt.bind(3, fingerprint);
             adopt.run();
             checkStop(stop);
-            transaction.commit();
+            if (transaction) transaction->commit();
         }
         return StageResult::retained;
     }
@@ -1445,7 +1499,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     count.bind(4, std::bit_cast<sqlite3_int64>(order.value()));
     count.bind(5, std::bit_cast<sqlite3_int64>(search.value()));
     count.run();
-    transaction.commit();
+    if (transaction) transaction->commit();
     return StageResult::written;
 }
 
