@@ -11,6 +11,9 @@ enum class Context { center, cursor, boat };
 
 struct ContextResult {
     std::optional<GeoPoint> position;
+    std::optional<GeoPoint> lastKnown;
+    std::optional<Geodesic> fromBoat;
+    Fix fix{Fix::absent};
     Utc sampled{};
     std::shared_ptr<const Geography> details;
     std::shared_ptr<const ShoreResult> shore;
@@ -25,6 +28,7 @@ public:
     Contexts(std::filesystem::path database, std::function<void()> wake);
     ~Contexts();
     void submit(Context, std::optional<GeoPoint>);
+    void boat(const Snapshot&, Clock::time_point now = Clock::now());
     void stations(std::shared_ptr<const hydro::Scene> scene);
     ContextResult read(Context) const;
 
@@ -33,7 +37,9 @@ private:
         ContextResult result{};
         Clock::time_point nextShore{}, nextQuery{};
         bool pending{};
+        std::stop_source obsolete{std::nostopstate};
     };
+    void setPosition(Slot&, std::optional<GeoPoint>);
     void run(std::stop_token);
     std::filesystem::path database_;
     std::function<void()> wake_;

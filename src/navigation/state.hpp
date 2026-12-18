@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +13,32 @@ using Clock = std::chrono::steady_clock;
 using Seconds = std::chrono::duration<double>;
 enum class Quality { standard, degraded, differential, enhanced };
 enum class Fix { absent, lost, stale, degraded, recent, enhanced };
+
+enum class Mode { north, course, heading, manual };
+enum class Overlay {
+    units, overzoom, compass, gps, ownship, predictor, headingLine, accuracy, outline,
+    tides, currents, information, landLine, depths, count
+};
+
+// Each setting has its own revision. Reissuing a request after manual
+// interaction applies it again without resetting unrelated viewer settings.
+template<class T> struct RequestValue {
+    T value{};
+    std::uint64_t revision{};
+    void set(T v) { value = v; ++revision; }
+    bool consume(const RequestValue& next, T& destination) {
+        if (revision == next.revision) return false;
+        *this = next;
+        destination = value;
+        return true;
+    }
+};
+struct DisplayRequests {
+    std::array<RequestValue<bool>, static_cast<unsigned>(Overlay::count)> visible{};
+    RequestValue<bool> follow;
+    RequestValue<Mode> orientation;
+    RequestValue<double> smoothingSeconds, lookAheadSeconds;
+};
 
 struct Position {
     double latitude;
@@ -93,10 +120,36 @@ public:
         std::lock_guard lock(mutex_);
         return current_;
     }
-    bool tryRead(Snapshot& out) const {
+    void setFollowOwnship(bool follow) {
+        std::lock_guard lock(mutex_);
+        requests_.follow.set(follow);
+    }
+    bool setOrientationMode(Mode mode) {
+        if (static_cast<unsigned>(mode)>static_cast<unsigned>(Mode::manual)) return false;
+        std::lock_guard lock(mutex_);
+        requests_.orientation.set(mode);
+        return true;
+    }
+    bool setOverlayVisible(Overlay overlay, bool visible) {
+        auto i = static_cast<unsigned>(overlay);
+        if (i>=requests_.visible.size()) return false;
+        std::lock_guard lock(mutex_);
+        requests_.visible[i].set(visible);
+        return true;
+    }
+    bool setDisplayTiming(Seconds smoothing, Seconds lookAhead) {
+        if (!(smoothing.count()>=0 && smoothing.count()<=60 &&
+              lookAhead.count()>=0 && lookAhead.count()<=3600)) return false;
+        std::lock_guard lock(mutex_);
+        requests_.smoothingSeconds.set(smoothing.count());
+        requests_.lookAheadSeconds.set(lookAhead.count());
+        return true;
+    }
+    bool tryRead(Snapshot& out, DisplayRequests* requests = nullptr) const {
         std::unique_lock lock(mutex_, std::try_to_lock);
         if (!lock) return false;
         out = current_;
+        if (requests) *requests = requests_;
         return true;
     }
 
@@ -126,6 +179,7 @@ private:
 
     mutable std::mutex mutex_;
     Snapshot current_;
+    DisplayRequests requests_;
     std::optional<std::chrono::sys_time<std::chrono::milliseconds>> watermark_;
 };
 }

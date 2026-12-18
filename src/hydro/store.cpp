@@ -111,7 +111,10 @@ std::vector<Candidate> candidates(sqlite3* db, const Request& r) {
         }
         q.reset();
     }
-    std::ranges::sort(result, {}, [](const Candidate& c) { return c.second.distance; });
+    std::ranges::sort(result, {}, [](const Candidate& c) {
+        const auto& s = c.second;
+        return std::tuple{s.distance,std::string_view(s.id),s.depthMetres.value_or(std::numeric_limits<double>::infinity()),s.bin};
+    });
     return result;
 }
 }
@@ -233,12 +236,17 @@ Report prepare(const Path& cache, Request request, std::stop_token stop) {
         report.catalogue = unsigned(rows.size());
     }
     unsigned attempts{};
-    for (auto& [id,station] : candidates(db.get(),request)) {
+    auto nearby = candidates(db.get(),request);
+    for (auto& [id,station] : nearby) {
         if (stop.stop_requested() || report.stations.size()>=request.limit) break;
+        // Prefer independent sites over multiple depth bins at one site.
+        if (station.subordinate || std::ranges::any_of(report.stations,[&](const Series& s) {
+                return s.station.id==station.id;
+            })) continue;
         Series series{station,request.provider == Provider::xtide ? Kind::harmonic : Kind::prediction,{}};
         try { series.samples = load(db.get(),cache,id,now,request.provider); }
         catch (const std::runtime_error&) { series.samples.clear(); }
-        if (!request.offline && !station.subordinate && attempts < request.limit &&
+        if (!request.offline && attempts < request.limit &&
             (series.samples.empty() || series.samples.back().utc < start + days(request.days))) {
             ++attempts;
             try {
@@ -259,6 +267,23 @@ Report prepare(const Path& cache, Request request, std::stop_token stop) {
             supplement(db.get(),dir,id,series,request,now,stop);
         if (!series.samples.empty()) prepareCivilTime(series,stationZone(station));
         if (!series.samples.empty()) report.stations.push_back(std::move(series));
+    }
+    // Subordinate corrections are applied by NOAA. Only discrete extrema
+    // and slack predictions are available. Never synthesize a curve.
+    if (request.provider == Provider::noaa) {
+        unsigned remaining=std::min(2u,request.limit);
+        for (const auto& [id,station] : nearby) {
+            if (!remaining || stop.stop_requested()) break;
+            if (!station.subordinate || std::ranges::any_of(report.stations,[&](const Series& s) {
+                    return s.station.id==station.id;
+                })) continue;
+            --remaining;
+            Series events{station,Kind::events,{}};
+            supplement(db.get(),dir,id,events,request,now,stop);
+            if (!events.nextEvent(now)) continue;
+            prepareCivilTime(events,stationZone(station));
+            report.stations.push_back(std::move(events));
+        }
     }
     return report;
 }

@@ -116,6 +116,7 @@ std::uint64_t navigationScope(const NavigationQuery& query) {
         }
     };
     add(query.kind);
+    add(query.subset);
     addPoints(query.points);
     add(query.holes.size());
     for (const auto& hole : query.holes) addPoints(hole);
@@ -129,7 +130,10 @@ std::uint64_t navigationScope(const NavigationQuery& query) {
 }
 
 double alignedLongitude(double longitude, double reference) {
-    return reference + std::remainder(longitude - reference, 360.0);
+    // Avoid rounding the same vertex differently at the two ends of a ring.
+    // A nonzero gap, even below survey precision, invalidates GEOS polygons.
+    if (std::abs(longitude-reference) <= 180.) return longitude;
+    return longitude + 360.*std::nearbyint((reference-longitude)/360.);
 }
 
 double canonicalLongitude(double longitude) {
@@ -572,6 +576,23 @@ bool routeRelevant(const FeatureSearchResult& f) {
 
 bool bathymetricDanger(const FeatureSearchResult& f) {
     return hasType(f, {"UWTROC", "UnderwaterAwashRock", "WRECKS", "Wreck", "OBSTRN", "Obstruction"});
+}
+
+bool relevant(const FeatureSearchResult& f, NavigationSubset subset) {
+    using enum NavigationSubset;
+    switch (subset) {
+    case full: return true;
+    case coverage: return false;
+    case areas: return hasType(f, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"});
+    case nearbyDepth: return bathymetricDanger(f) || hasType(f, {"SOUNDG", "Sounding"});
+    case barriers:
+    case waterPath:
+        if (hasType(f, {"LOKBSN", "LockBasin", "DAMCON", "Dam", "GATCON", "Gate",
+                        "SLCONS", "ShorelineConstruction"})) return true;
+        [[fallthrough]];
+    case shore: return hasType(f, {"LNDARE", "LandArea", "COALNE", "Coastline"});
+    }
+    return false;
 }
 
 bool restrictionIncludesProhibition(const FeatureAttribute* restrictions, bool inland) {
@@ -1305,12 +1326,17 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
         return reserve(candidate.geometry.size() * 16 + (16U << 10));
     };
     const auto nearest = query.kind == NavigationQueryKind::nearest;
+    const bool needCoverage = query.subset == NavigationSubset::full ||
+        query.subset == NavigationSubset::coverage || query.subset == NavigationSubset::areas ||
+        query.subset == NavigationSubset::waterPath;
     const auto scan = store.visitSpatialCandidates(combinedExtent(parts), query.featureClass, query.cursor,
         query.candidateLimit, [&](const auto& candidate) {
+            if (!needCoverage) return;
             const auto memory = candidateMemory(candidate);
             if (memory) addCoverage(geos, parts, candidate, result, working, query.resources.get(), stop);
             else issue(result, NavigationQueryIssue::uncertainCoverage);
         }, [&](const IndexedFeature& candidate) {
+            if (!relevant(candidate.summary, query.subset)) return true;
             const auto memory = candidateMemory(candidate);
             if (!memory) return false;
             const auto& summary = candidate.summary;
@@ -1408,7 +1434,9 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
         result.next = scan.next;
         result.next->navigationScope = query.cursor ? query.cursor->navigationScope : navigationScope(query);
     }
-    applyMetadata(geos, store, parts, query, result, stop);
+    if (query.subset == NavigationSubset::full || query.subset == NavigationSubset::areas ||
+        query.subset == NavigationSubset::nearbyDepth)
+        applyMetadata(geos, store, parts, query, result, stop);
     bool haveDepth = false, missingDepth = false;
     for (const auto& match : result.matches) {
         for (const auto& observation : match.chartedValues) {
@@ -1422,7 +1450,7 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
     if (scan.coverageCandidateLimit || scan.catalogueChanged || scan.cursorScopeMismatch || scan.cancelled) {
         issue(result, NavigationQueryIssue::uncertainCoverage);
     }
-    if (!scan.catalogueChanged && !scan.cursorScopeMismatch && !scan.cancelled && !stop.stop_requested()) {
+    if (needCoverage && !scan.catalogueChanged && !scan.cursorScopeMismatch && !scan.cancelled && !stop.stop_requested()) {
         finishCoverage(geos, parts, result, stop);
     }
     if (stop.stop_requested()) {

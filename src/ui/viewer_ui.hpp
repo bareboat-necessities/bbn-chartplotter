@@ -63,7 +63,7 @@ public:
     Uint32 waterEvent{};
     void drawHydro(const UiFrame&);
     bool hydroInput(const SDL_Event&, Point);
-    struct Marker { Point point; std::string id; int bin; hydro::Product product; };
+    struct Marker { Point point; std::string id; int bin; hydro::Product product; bool eventsOnly{}; };
     std::vector<Marker> markers;
     std::optional<Marker> selectedStation;
     int timeMinutes{}, hoursShown{24};
@@ -91,6 +91,8 @@ private:
     void drawVessel(const UiFrame&);
     bool inspectFix_{};
     bool consumedTap_{};
+    navigation::DisplayRequests applied_{};
+    double lookAheadSeconds_{30};
     navigation::Clock::time_point lastTick_{};
     navigation::Clock::time_point lastInfo_{};
     std::optional<std::tuple<Point, View, ChartPalette, std::uint64_t, unsigned>> vesselLayout_;

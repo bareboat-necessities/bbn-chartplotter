@@ -524,6 +524,52 @@ void testStableSpatialPages(const std::filesystem::path& path) {
             "The coverage cap selected a different chart from the candidate scan");
 }
 
+void testGeographicSummary(const std::filesystem::path& path) {
+    FeatureStore writer(path);
+    ChartDataset chart;
+    chart.metadata = coarseCell().metadata;
+    chart.metadata.cell = "CHANNEL";
+    const auto area = rectangle(-.02,-.02,.02,.02);
+    chart.features.push_back(coverage("outer",area));
+    auto depth = feature("depth","DepthArea","DEPARE",area);
+    depth.sourceAttributes = {{"DRVAL1", -1.2},{"DRVAL2", 8.0}};
+    chart.features.push_back(std::move(depth));
+    auto island = rectangle(.0002,-.005,.005,.005);
+    auto lake = rectangle(.001,-.001,.003,.001);
+    island.addRing(lake.getExteriorRing());
+    chart.features.push_back(feature("island","LandArea","LNDARE",island));
+    const OGRPoint first(-.0003,0,8.0), second(-.0007,0,-.4), separated(.0004,0,.2);
+    OGRMultiPoint points;
+    points.addGeometry(&first);
+    points.addGeometry(&second);
+    points.addGeometry(&separated);
+    chart.features.push_back(feature("multi","Sounding","SOUNDG",points));
+    chart.features.push_back(feature("duplicate","Sounding","SOUNDG",first));
+    auto wreck = feature("danger","Wreck","WRECKS",OGRPoint(-.0001,0));
+    wreck.sourceAttributes = {{"VALSOU",-1.0}};
+    chart.features.push_back(std::move(wreck));
+    writer.replace("channel","test.000","one",chart);
+    const auto summary = navigation::geography(writer,{0,0});
+    require(summary.charts.size()==1,"Missing channel chart");
+    const auto& d = summary.charts.front();
+    require(d.soundings.size()==2 && d.soundings[0].depth==8 && d.soundings[1].depth==-.4 &&
+            d.nearbyMinimum==-.4 && !d.areas.empty() && !d.hazards.empty(),
+            "Duplicate or separated soundings changed the channel summary");
+    const auto bank = navigation::nearestLand(writer,{0,0});
+    require(bank.land && !bank.land->inside && std::abs(bank.land->metres-22.264)<.05 &&
+            bank.land->bearingTrue && std::abs(*bank.land->bearingTrue-90)<.01,
+            "Lost the nearest point on a shoreline segment");
+    const auto inside = navigation::nearestLand(writer,{.0005,0});
+    require(inside.land && inside.land->inside && inside.land->metres<.001 && !inside.land->bearingTrue,
+            "Incorrect inside-land distance");
+    const auto hole = navigation::nearestLand(writer,{.0012,0});
+    require(hole.land && !hole.land->inside && std::abs(hole.land->metres-22.264)<.05,
+            "Land polygon hole treated as solid");
+    const auto empty = navigation::geography(writer,{-.01,0});
+    require(empty.charts.size()==1 && !empty.charts.front().nearbyMinimum && !empty.charts.front().areas.empty(),
+            "Area bounds were substituted for a numeric sounding");
+}
+
 void run(const std::filesystem::path& path) {
     auto writer = std::make_shared<FeatureStore>(path);
     writer->replace("coarse", "coarse.000", "c-3-9", coarseCell());
@@ -552,6 +598,17 @@ void run(const std::filesystem::path& path) {
     require(std::ranges::any_of(info.charts, [](const auto& chart) {
         return chart.soundings.size() == 1 && chart.nearbyMinimum == 5.85 && !chart.areas.empty();
     }), "Geographic summary lost a multipoint sounding or containing area");
+    navigation::GeographicCache cached(*store);
+    const GeoPoint sample{179.975, 0.056};
+    const auto cachedDepth = cached.depth(sample);
+    require(cachedDepth == cached.depth(sample) && cachedDepth->charts.size()==info.charts.size(),
+            "A repeated position lost its cached depth");
+    const auto shore = cached.shore(sample);
+    require(shore == cached.shore(sample), "A repeated position lost its cached shore");
+    writer->replace("fine", "fine.000", "f-new", fineCell());
+    require(cachedDepth != cached.depth(sample) && shore != cached.shore(sample),
+            "A published chart replacement did not invalidate the geography cache");
+    writer->replace("fine", "fine.000", "f-3-9", fineCell());
     const auto seam = queryNavigation(*store, query);
     require(seam.coverage == NavigationCoverageStatus::covered && seam.coverageSources.size() == 2 &&
         seam.coverageSources.front().metadata.cell == "FINE" && match(seam, "depth").dataset.version.fingerprint == "c-3-9",
@@ -720,6 +777,7 @@ int main() {
     if (!mkdtemp(directory.data())) return 1;
     int code = 0;
     try {
+        testGeographicSummary(std::filesystem::path(directory) / "channel.sqlite");
         testStableSpatialPages(std::filesystem::path(directory) / "pages.sqlite");
         run(std::filesystem::path(directory) / "features.sqlite");
     } catch (const std::exception& error) {

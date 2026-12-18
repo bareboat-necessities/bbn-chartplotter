@@ -20,6 +20,11 @@ enum class NavigationQueryIssue {
     coverageCandidateLimit, queryQueueUnavailable, metricProjectionLimit, cursorScopeMismatch
 };
 
+// Targeted queries preserve the same geometry predicates. Only the full
+// query resolves every attribute. Nearby and shore searches use a separate
+// point query for coverage and leave their own coverage unknown.
+enum class NavigationSubset { full, coverage, areas, nearbyDepth, shore, barriers, waterPath };
+
 struct NavigationQuery {
     NavigationQueryKind kind{NavigationQueryKind::point};
     std::vector<GeoPoint> points;
@@ -36,6 +41,7 @@ struct NavigationQuery {
     // a scope or catalogue change. Page sizes may vary between requests.
     std::optional<SpatialQueryCursor> cursor;
     std::shared_ptr<ResourceManager> resources;
+    NavigationSubset subset{NavigationSubset::full};
 };
 
 enum class ChartedValueKind {
