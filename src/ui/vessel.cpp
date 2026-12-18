@@ -81,7 +81,7 @@ Point offset(Point p, double angle, double r) {
 }
 std::vector<Point> disc(Point p, double r) {
     std::vector<Point> points;
-    for (int i = 0; i < 24; ++i) points.push_back(offset(p, 15 * i, r));
+    for (int i = 0; i < 40; ++i) points.push_back(offset(p, 15 * i, r));
     return points;
 }
 }
@@ -105,6 +105,9 @@ void ViewerUi::drawVessel(const UiFrame& f) {
             {stroke, fill, 2}, {.pickable = false, .zOrder = 91}});
     };
     auto text = [&](Point p, std::string label, double width) {
+        const auto left = p.x-3, right = std::min(size.x-2,p.x+width);
+        const auto top = p.y-9, bottom = p.y+9;
+        path({{left,top},{right,top},{right,bottom},{left,bottom}},dark,dark);
         batch.upsert.push_back({first + batch.upsert.size(), OverlayAnnotation{p, std::move(label), true, width},
             {ink, dark, 1, 13}, {.pickable = false, .zOrder = 92}});
     };
@@ -175,7 +178,7 @@ void ViewerUi::drawVessel(const UiFrame& f) {
             }
         }
     }
-    for (auto i = batch.upsert.size(); i < 24; ++i) batch.remove.push_back(first + i);
+    for (auto i = batch.upsert.size(); i < 40; ++i) batch.remove.push_back(first + i);
     if (renderer_.applyUiBatch(std::move(batch)).rejected.empty()) vesselLayout_ = layout;
 }
 }

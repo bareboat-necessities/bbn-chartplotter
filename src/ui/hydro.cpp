@@ -57,6 +57,13 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         batch.upsert.push_back({first+batch.upsert.size(),std::move(shape),style,{.pickable=false,.zOrder=z}});
     };
     auto label = [&](Point p,std::string value,double width,int z=86) {
+        if (z == 86) {
+            width = std::min(width, 8.5*value.size());
+            p.x = std::clamp(p.x,5.,size.x-width-6);
+            const auto left = p.x-3, right = p.x+width+3;
+            add(OverlayScreenPath{{{left,p.y-9},{right,p.y-9},{right,p.y+9},{left,p.y+9}},true},
+                {0,color(13,30,48,205),0},z-1);
+        }
         add(OverlayAnnotation{p,std::move(value),true,width},{ink,dark,1,13},z);
     };
     const auto now = floor<seconds>(system_clock::now());
@@ -69,9 +76,9 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         if (selectedStation && selectedStation->id == station.id && selectedStation->bin == station.bin &&
             selectedStation->product == station.product) selected = &s;
         if (p.x < 20 || p.x > size.x-20 || p.y < 45 || p.y > size.y-statusHeight()-piano_.height()-30 ||
-            (p.y < 115 && p.x > size.x-150) || markers.size()>=16) return;
+            (p.y < 115 && p.x > size.x-150) || markers.size()>=10) return;
         for (const auto& marker : markers)
-            if (std::abs(marker.point.x-p.x)<74 && std::abs(marker.point.y-p.y)<54) return;
+            if (std::abs(marker.point.x-p.x)<125 && std::abs(marker.point.y-p.y)<54) return;
         markers.push_back({p,station.id,station.bin,station.product});
         auto v = s.at(when);
         if (!v) { label(p,"N/A",48); return; }
@@ -103,8 +110,8 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         if (groundMetresPerPixel(f.view)<12) label({p.x-8,p.y-25},station.name,160);
     };
     if (allowed && scene) {
-        if (layers_.tides) for (const auto& s : scene->tides.stations) draw(s);
         if (layers_.currents) for (const auto& s : scene->currents.stations) draw(s);
+        if (layers_.tides) for (const auto& s : scene->tides.stations) draw(s);
     }
     if (allowed && hydroPainted && markers.empty())
         label({10,36},!scene ? "Stations pending" : "No prepared stations in view",240);

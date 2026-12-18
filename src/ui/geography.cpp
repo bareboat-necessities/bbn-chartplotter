@@ -88,7 +88,7 @@ void ViewerUi::drawGeography(const UiFrame& f) {
             line(std::format("{:.5f}, {:.5f}", p.latitude, p.longitude));
             if (boat && p != *boat) {
                 auto bearing = geodesicInverse(*boat, p);
-                line(std::format("From boat {:.2f} NM {:.0f} T", bearing.distanceMetres/1852, bearing.initialBearingDegrees));
+                if (bearing.distanceMetres >= 1) line(std::format("From boat {:.2f} NM {:.0f} T", bearing.distanceMetres/1852, bearing.initialBearingDegrees));
             }
             if (auto scene = water ? water->read() : nullptr) {
                 const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
