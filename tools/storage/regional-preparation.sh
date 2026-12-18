@@ -3,7 +3,7 @@
 set -euo pipefail
 plotter=$1
 region=$2
-case "$region" in osea-europe|noaa-usa) ;; *) exit 2 ;; esac
+case "$region" in osea-europe|osea-japan|noaa-usa) ;; *) exit 2 ;; esac
 cache=$(mktemp -d "$PWD/region.XXXXXXXX")
 trap 'rm -rf -- "$cache"' EXIT
 report=preparation-report/$region
@@ -39,3 +39,45 @@ for phase in cold warm; do
     run "$phase" --offline --prepare-cached --prepare-jobs 4
     grep -E 'Cached ENC meshes ready: [1-9][0-9]*/' "$report/$phase.log"
 done
+python3 - "$cache" "$report" "$region" <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+cache, report = map(Path, sys.argv[1:3])
+region = sys.argv[3]
+expected = set()
+if region.startswith("osea-"):
+    name = region.removeprefix("osea-")
+    catalog = json.loads((cache / "providers/openseamap" / f"{name}-catalog-v5-shared.json").read_bytes())
+    if not catalog.get("progress", {}).get("complete", True):
+        sys.exit("Incomplete OSEA release")
+    for tile in catalog["tiles"]:
+        cell = tile["id"].removesuffix(".osea")
+        for offset in range(len(tile["features"])):
+            expected.add(f"openseamap:b{int(cell[1]) + offset}{cell[2:]}")
+else:
+    expected = {p.stem for p in (cache / "noaa").glob("*.zip")}
+
+limits = {"cold": 300, "warm": 30} if region == "osea-japan" else {}
+summary = [f"### {region} · {len(expected)} cells", "", "| Pass | Wall seconds | Limit |", "|---|---:|---:|"]
+failed = False
+for phase in ("cold", "warm"):
+    log = (report / f"{phase}.log").read_text(errors="replace")
+    ready = re.findall(r"^\[\d+/\d+\] (\S+) ready$", log, re.M)
+    if not expected or set(ready) != expected or len(ready) != len(expected):
+        sys.exit(f"{phase} coverage mismatch, expected {len(expected)}, prepared {len(ready)}, missing {sorted(expected-set(ready))[:5]}")
+    if phase == "warm" and re.search(r"^(Preprocessing |Preparing safety portrayal )", log, re.M):
+        sys.exit("Warm preparation unexpectedly rebuilt meshes")
+    seconds = float(re.search(r"wall=([0-9.]+)", (report / f"{phase}.time").read_text())[1])
+    summary.append(f"| {phase} | {seconds:.2f} | {limits.get(phase, '—')} |")
+    failed |= phase in limits and seconds > limits[phase]
+print("\n".join(summary))
+if "GITHUB_STEP_SUMMARY" in os.environ:
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+        print("\n".join(summary), file=out)
+if failed:
+    sys.exit("Japan OSEA preparation exceeded its time budget")
+PY

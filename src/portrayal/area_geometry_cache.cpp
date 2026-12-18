@@ -103,13 +103,15 @@ struct AreaGeometryCache::State {
         run([&] {
             execute(db.get(),
                 "PRAGMA page_size=4096; PRAGMA cache_size=-256; PRAGMA mmap_size=0; PRAGMA trusted_schema=OFF; "
+                // Publish a new schema and its triangle frames together. Otherwise
+                // every cold cell requires two extra durable schema transactions.
+                "BEGIN;"
                 "CREATE TABLE IF NOT EXISTS areas("
                 "digest BLOB,lon REAL,lat REAL,component INTEGER,count INTEGER,"
                 "PRIMARY KEY(digest,lon,lat,component)) WITHOUT ROWID; "
                 "CREATE TABLE IF NOT EXISTS chunks("
                 "digest BLOB,lon REAL,lat REAL,component INTEGER,sequence INTEGER,size INTEGER,checksum INTEGER,positions BLOB,"
-                "PRIMARY KEY(digest,lon,lat,component,sequence)) WITHOUT ROWID; "
-                "BEGIN;");
+                "PRIMARY KEY(digest,lon,lat,component,sequence)) WITHOUT ROWID;");
         });
         if (!run([&] {
                 return matchesSchema(db.get(), "PRAGMA table_info(areas)", areaColumns) &&
