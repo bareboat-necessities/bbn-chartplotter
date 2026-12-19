@@ -1,0 +1,17 @@
+name: Sharded regional runs 205
+on:
+  push:
+    branches: [bench/sharded-full-regions-205]
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        region: [osea-japan-full, osea-europe, noaa-usa]
+        arm: [true, false]
+    uses: ./.github/workflows/vector-preparation.yml
+    with:
+      arm: ${{ matrix.arm }}
+      region: ${{ matrix.region }}
