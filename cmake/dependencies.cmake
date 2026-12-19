@@ -43,7 +43,10 @@ if(MSVC)
     pkg_check_modules(WINDOWS_PDF REQUIRED IMPORTED_TARGET cairo-pdf)
     pkg_check_modules(WINDOWS_ZSTD REQUIRED IMPORTED_TARGET libzstd)
     # A few packaged .pc files still name an include directory on the machine
-    # that built them. CMake rejects missing include paths of imported targets.
+    # that built them, and conda-forge's Windows pkg-config also lists private
+    # libraries, as absolute paths that may not exist (fontconfig's expat.lib).
+    # CMake rejects missing include paths of imported targets, and the linker
+    # rejects missing libraries.
     foreach(module WINDOWS_CAIRO WINDOWS_CATALOGUE WINDOWS_SCREEN_TEXT WINDOWS_PDF WINDOWS_ZSTD)
         get_target_property(directories PkgConfig::${module} INTERFACE_INCLUDE_DIRECTORIES)
         if(directories)
@@ -54,6 +57,18 @@ if(MSVC)
                 endif()
             endforeach()
             set_property(TARGET PkgConfig::${module} PROPERTY INTERFACE_INCLUDE_DIRECTORIES "${existing}")
+        endif()
+        get_target_property(options PkgConfig::${module} INTERFACE_LINK_OPTIONS)
+        if(options)
+            set(kept)
+            foreach(option IN LISTS options)
+                if(option MATCHES "\\.[Ll][Ii][Bb]$" AND IS_ABSOLUTE "${option}" AND NOT EXISTS "${option}")
+                    message(STATUS "Ignoring missing library ${option} from ${module}")
+                else()
+                    list(APPEND kept "${option}")
+                endif()
+            endforeach()
+            set_property(TARGET PkgConfig::${module} PROPERTY INTERFACE_LINK_OPTIONS "${kept}")
         endif()
     endforeach()
 
