@@ -671,7 +671,7 @@ void testSchemaRejection(const std::filesystem::path& root) {
         require(row.row() && row.integer(0) == version && row.integer(1) == 42,
                 "Rejected database was reset or migrated");
     };
-    for (const int version : {0, 1, 7, 8, 10}) {
+    for (const int version : {0, 1, 7, 8, 11}) {
         const auto file = root / ("features-" + std::to_string(version));
         { FeatureStore fresh(file); }
         mark(file, version);
@@ -1216,6 +1216,176 @@ void testPackedRecords() {
     }
     require(!packed_geometry::pack(line(-0.0), packed) && !packed_geometry::pack(line(1.00000001), packed),
             "Packing would have rounded binary64 coordinates");
+}
+
+// OSEA boundaries repeat runs of their owner's rings. Schema 10 stores
+// them by ring and position. Every reader must return the original WKB.
+void testDerivedBoundaries(const std::filesystem::path& root) {
+    using namespace chart;
+    namespace packing = packed_geometry;
+    std::filesystem::create_directories(root);
+    using Points = std::initializer_list<std::pair<double, double>>;
+    const auto ring = [](Points points) {
+        OGRLinearRing result;
+        for (const auto& [x, y] : points) result.addPoint(x, y);
+        return result;
+    };
+    const auto line = [](Points points) {
+        OGRLineString result;
+        for (const auto& [x, y] : points) result.addPoint(x, y);
+        return result;
+    };
+    const auto wkb = [](const OGRGeometry& geometry) { return feature("wkb", {}, &geometry).geometry; };
+    const auto pack = [](const serde::Buffer& wkb) {
+        serde::Writer packed(packing::maxBytes);
+        require(packing::pack(wkb, packed), "test geometry did not pack");
+        return std::move(packed).take();
+    };
+    OGRPolygon island;
+    auto shore = ring({{3.1000001, 40.1}, {3.2, 40.1000002}, {3.2, 40.2}, {3.15, 40.25}, {3.1000001, 40.2},
+                       {3.1000001, 40.1}});
+    auto lake = ring({{3.12, 40.12}, {3.18, 40.12}, {3.18, 40.18}, {3.12, 40.12}});
+    island.addRing(&shore);
+    island.addRing(&lake);
+    OGRPolygon rock;
+    auto reef = ring({{4, 41}, {4.1, 41}, {4.1, 41.1}, {4, 41}});
+    rock.addRing(&reef);
+    OGRGeometryCollection owners;
+    owners.addGeometry(&island);
+    owners.addGeometry(&rock);
+    // Across the closing point, a reversed full lake and the second polygon.
+    auto across = line({{3.1000001, 40.2}, {3.1000001, 40.1}, {3.2, 40.1000002}});
+    auto reversed = line({{3.18, 40.18}, {3.18, 40.12}, {3.12, 40.12}, {3.18, 40.18}});
+    auto outlying = line({{4.1, 41.1}, {4, 41}});
+    OGRGeometryCollection edges;
+    edges.addGeometry(&across);
+    edges.addGeometry(&reversed);
+    edges.addGeometry(&outlying);
+    const auto ownerWkb = wkb(owners), edgeWkb = wkb(edges);
+    const auto ownerPacked = pack(ownerWkb), edgePacked = pack(edgeWkb);
+    serde::Writer derived(packing::maxBytes);
+    require(packing::derive(edgePacked, ownerPacked, derived) && derived.data().front() == packing::derivedMarker &&
+            derived.data().size() < edgePacked.size() / 2, "boundary runs were not derived from the owner rings");
+    const auto restored = packing::restore(derived.data(), ownerPacked);
+    require(restored == edgePacked && packing::unpack(restored, static_cast<std::int64_t>(edgeWkb.size())) == edgeWkb,
+            "derived boundary changed its coordinates");
+    for (std::size_t n = 0; n < derived.data().size(); ++n) {
+        bool rejected = false;
+        try { (void)packing::restore(serde::View(derived.data()).first(n), ownerPacked); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "truncated derived boundary accepted");
+    }
+    bool rejected = false;
+    try { (void)packing::restore(derived.data(), pack(wkb(rock))); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "derived boundary accepted an owner without its rings");
+    // Skipped vertices, a vertex off the rings and points are not runs.
+    for (const auto& stray : {wkb(line({{3.1000001, 40.1}, {3.2, 40.2}})), wkb(OGRPoint(3.2, 40.2)),
+                              wkb(line({{3.15, 40.25}, {3.2, 40.2}, {3.2, 40.1000002}, {3.1, 40.1}}))}) {
+        require(!packing::derive(pack(stray), ownerPacked, derived), "a line that is not a ring run was derived");
+    }
+
+    auto parent = feature("island", "Isla Derivada", &owners);
+    parent.sourceType = "osea:LandArea";
+    parent.type = "LandArea";
+    auto coast = parent;
+    coast.sourceId += "/boundary";
+    coast.sourceType = "osea:boundary";
+    coast.type = "Coastline";
+    const auto edgeRecord = feature("edge", {}, &edges);
+    coast.geometry = edgeRecord.geometry;
+    coast.bounds = edgeRecord.bounds;
+    auto other = feature("rock", "Roca", &rock);
+    other.sourceType = "osea:LandArea";
+    other.type = "LandArea";
+    auto unmatched = other;
+    unmatched.sourceId += "/boundary";
+    unmatched.sourceType = "osea:boundary";
+    unmatched.type = "Coastline";
+    // Shares the rock's fields but leaves its ring.
+    auto spur = line({{4.05, 41.05}, {4.1, 41.1}});
+    const auto strayRecord = feature("stray", {}, &spur);
+    unmatched.geometry = strayRecord.geometry;
+    unmatched.bounds = strayRecord.bounds;
+    auto reference = feature("reference", "Isla Derivada", &edges);
+    reference.type = "Reference";
+    ChartDataset cell;
+    cell.metadata.cell = "DERIVED";
+    cell.features = {parent, coast, other, unmatched, reference};
+
+    const auto authority = root / "chart-inventory.sqlite";
+    InventoryStore inventory(authority);
+    const auto derivedRows = [](const std::filesystem::path& file) {
+        auto db = sqlite::open(file.c_str(), SQLITE_OPEN_READONLY);
+        sqlite::Statement row(db.get(), "SELECT count(*) FILTER (WHERE wkb_bytes < 0), "
+                                        "(SELECT user_version FROM pragma_user_version) FROM dataset_record");
+        require(row.row(), "count derived boundaries");
+        return std::array{row.integer(0), row.integer(1)};
+    };
+    // Staged generations are not visible to the catalogue-wide lookups.
+    const auto check = [&](FeatureStore& store, const DatasetVersionRef& version, bool visible) {
+        requireSameDataset(cell, store.dataset(version).value());
+        const auto subset = store.subset(version, {3.11, 40.11, 3.19, 40.19});
+        require(subset && std::ranges::any_of(subset->features, [&](const ChartFeature& record) {
+            return record.sourceId == coast.sourceId && record.geometry == coast.geometry;
+        }), "exact spatial query missed a derived boundary");
+        std::size_t visited = 0;
+        require(store.visitVersionSpatialRecords(version, {3.11, 40.11, 3.19, 40.19}, {},
+            [&](std::size_t, const ChartFeature& record) {
+                visited += record.sourceId == coast.sourceId && record.geometry == coast.geometry;
+            }) && visited == 1, "version spatial scan changed a derived boundary");
+        if (!visible) return;
+        const auto stored = store.feature(version.source, version.member, coast.sourceId);
+        require(stored && stored->geometry == coast.geometry, "derived boundary feature lost its geometry");
+        std::size_t candidates = 0;
+        (void)store.visitSpatialCandidates({3.11, 40.11, 3.19, 40.19}, "Coastline", {}, 16, [](const auto&) {},
+            [&](const IndexedFeature& item) {
+                candidates += item.summary.sourceId == coast.sourceId && std::ranges::equal(item.geometry, coast.geometry);
+                return true;
+            });
+        require(candidates == 1, "spatial candidate scan changed a derived boundary");
+        const auto near = store.nearby(3.16, 40.16, 5, "Coastline");
+        const auto far = store.nearby(3.16, 40.16, 5, "Reference");
+        require(near.size() == 1 && far.size() == 1 && near.front().distanceNm == far.front().distanceNm,
+                "nearby distance changed for a derived boundary");
+    };
+
+    // Unmanaged writes stream, parallel managed writes queue encoded rows.
+    const DatasetVersionRef plain{"osea", "tile", "1"};
+    {
+        FeatureStore store(root / "stream.sqlite");
+        store.replace(plain.source, plain.member, plain.fingerprint, cell);
+        check(store, plain, true);
+    }
+    require(derivedRows(root / "stream.sqlite") == std::array<sqlite3_int64, 2>{1, 10},
+            "schema 10 did not derive exactly the matching boundary");
+    const DatasetVersionRef managed{"osea", "tile", std::string(64, 'd')};
+    std::optional<std::uint64_t> order;
+    {
+        FeatureStore writer(root / "queued.sqlite", FeatureStore::Mode::readWrite,
+                            {.inventory = authority, .parallelEncoding = true});
+        writer.bindInventory(authority);
+        require(writer.stage(managed, chartRecords(cell)) == FeatureStore::StageResult::written, "stage derived cell");
+        check(writer, managed, false);
+        order = writer.managedRecordOrder(managed);
+    }
+    require(derivedRows(root / "queued.sqlite")[0] == 1, "queued encoding did not derive the boundary");
+
+    // A schema 9 store stays readable by earlier releases.
+    const auto prior = root / "schema-9.sqlite";
+    { FeatureStore fresh(prior); }
+    {
+        auto db = sqlite::open(prior.c_str(), SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(), "PRAGMA user_version=9");
+    }
+    {
+        FeatureStore writer(prior, FeatureStore::Mode::readWrite, {.inventory = authority, .parallelEncoding = true});
+        writer.bindInventory(authority);
+        require(writer.stage(managed, chartRecords(cell)) == FeatureStore::StageResult::written, "stage schema 9 cell");
+        check(writer, managed, false);
+        require(writer.managedRecordOrder(managed) == order, "derived boundaries changed the record order");
+    }
+    require(derivedRows(prior) == std::array<sqlite3_int64, 2>{0, 9}, "schema 9 store gained derived rows");
 }
 
 void testParallelEncoding(const std::filesystem::path& root) {
@@ -2069,6 +2239,7 @@ int main() {
         testVocabularyOwnership();
         testCompactCodec();
         testPackedRecords();
+        testDerivedBoundaries(root / "derived-boundaries");
         testBoundariesAndSearch(root / "boundary.sqlite");
         testNewDatabaseDirectory(root / "new" / "nested" / "features.sqlite");
         run(root / "features.sqlite");
