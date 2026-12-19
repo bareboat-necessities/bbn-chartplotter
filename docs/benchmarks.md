@@ -76,11 +76,25 @@ Verify the printed board model and mount before comparing results. The argument 
 
 For comparisons on flash storage, record cold `fs_outputs`, elapsed time, peak resident memory and the number of cells together. A warm pass can reuse the final meshes even if building them required extensive temporary writes. The [full Europe comparison](https://github.com/bareboat-necessities/bbn-chartplotter/pull/177) separates regular Release timings from file-level tracing.
 
-Prepared vector meshes use `enc-pages-14`. After upgrading, run `chartplotter --prepare-cached` to rebuild meshes from the existing charts. The feature and inventory database formats are unchanged. Mesh blocks store differences between unsigned bit patterns in separate byte planes before Zstandard compression. This preserves the exact vertex positions, triangle order and feature references.
+Prepared vector meshes use `enc-pages-15`. After upgrading, run `chartplotter --prepare-cached` to rebuild meshes from the existing charts. The inventory format is unchanged. New feature databases use schema 10, which can store [OSEA boundaries as runs of their polygons](feature-storage.md#derived-boundaries). Existing schema 9 databases remain usable. Mesh blocks store differences between unsigned bit patterns in separate byte planes before Zstandard compression. This preserves the exact vertex positions, triangle order and feature references.
+
+Line and pen strokes are quads of six corners that repeat one colour, texture coordinate and width. In `enc-pages-15` such a quad is stored as one segment: its start, its direction and the residual of its side offset against four predicted widths. Other triangles keep the corner dictionary. Decoding restores the same four vertices and six indices bit for bit. In a grouped Japan preparation the meshes fell from 633 to 448 MB, and NOAA New York harbour meshes fell from 194 to 153 MB.
+
+Bulk preparation does not write the reusable area geometry database. Only a later recompilation reads it, and the viewer creates it then. In a Japan cache it held 13% of the bytes and needed several syncs per cell. A grouped preparation that previously made 6,719 syncs, 6,136 of them for that database, now makes 581. Nearly all of these are SQLite commits of the feature shards and the inventory. NOAA generations hard-link the cached archive instead of copying it when the archive is inside the cache directory.
+
+| Grouped preparation | Before | After |
+| --- | --- | --- |
+| Japan OSEA, 1,633 cells, final cache | 1.7 GB | 1.2 GB |
+| Japan bytes written | 2.22 GB | 1.67 GB |
+| Japan CPU time | 139 s | 80 s |
+| NOAA New York harbour, 350 cells, final cache | 679 MB | 566 MB |
+| Japan, modelled slow board and microSD | 183 s | 116 to 122 s |
+
+The modelled board limits the container to 1.2 CPUs, 20 MB/s and 400 write operations per second and adds 15 ms to every sync call. It is not a substitute for a run on a Raspberry Pi. The same model gives 440 s instead of 533 s when an existing feature database forces per-cell publication. That path still makes about 25,000 syncs.
 
 Bulk preparation can reserve up to 38 MiB of optional buffers per active OSEA worker and 34 MiB per S-57 worker within the existing preparation budget. This includes up to 8 MiB of normalized records shared by indexing and portrayal. Overflow uses independently compressed 64 KiB blocks. Dense S-57 cells use a larger share of the portrayal buffer for symbols and labels. Smaller reservations and spill files allow work to continue under memory pressure.
 
-The bulk feature writer requests a 32 MiB page cache when the CPU memory budget outside the temporary pool is at least 256 MiB. The bulk feature index writer in WAL mode checkpoints after 65,536 WAL pages (256 MiB at 4 KiB per page). A long-lived reader can allow the WAL to grow beyond this threshold. SQLite still uses full synchronization at commit.
+The bulk feature writer requests a 32 MiB page cache when the CPU memory budget outside the temporary pool is at least 256 MiB. Eight shards divide it. A 128 MiB cache reduced grouped Japan feature file writes from 801 to 714 MB and syncs from 581 to 499, but the modelled microSD run took 138 s instead of 122 s. The writes moved from spills during the group into its commit, which every worker waits for. The bulk feature index writer in WAL mode checkpoints after 65,536 WAL pages (256 MiB at 4 KiB per page). A long-lived reader can allow the WAL to grow beyond this threshold. SQLite still uses full synchronization at commit.
 
 For a fresh default feature database, multi-worker `--prepare-cached` runs with at least 64 cells, all NOAA ENC or OSEA, use the SQLite rollback journal for the initial load. A fully synchronized transaction covers up to 192 cells for OSEA alone or 64 cells when NOAA is included. The smaller groups bound the number of NOAA archive locks and coverage spools held through publication. After the feature commit, one inventory transaction publishes the group. Failed validation or a conflicting publication rolls the entire inventory transaction back. This avoids writing every newly allocated page to both the WAL and the database. On a group failure the loader retries individually. After interruption, rerun the same command to resume. Existing databases, custom paths, other providers and viewer updates keep the usual per-cell path. See [the paired storage measurements](https://github.com/bareboat-necessities/bbn-chartplotter/pull/178).
 
