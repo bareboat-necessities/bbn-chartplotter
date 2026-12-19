@@ -62,6 +62,8 @@ for attempt in 1 2 3; do
     if (( attempt == 3 )); then exit 1; fi
     sleep 10
 done
+sha256sum "$cache"/providers/openseamap/*json | cut -d" " -f1 >"$report/catalog.sha256"
+(cd "$cache"/providers/openseamap/packages && sha256sum *.pack) >"$report/packs.sha256"
 if [[ -n $radius ]]; then
     # Confirm the selected coverage before starting either preparation timer.
     run coverage --offline "${download[@]}"
