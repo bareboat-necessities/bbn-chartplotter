@@ -67,8 +67,11 @@ std::int64_t checksum(const AreaGeometryCache::Digest& digest, EncOrigin origin,
 
 [[noreturn]] void error(sqlite3* db, const char* message) {
     const auto code = sqlite3_errcode(db);
+    // Triangles are stored only after a lookup missed, so a duplicate key
+    // means that a power loss kept part of an unsynchronized commit.
     throw AreaGeometryCache::Error(std::string("ENC area geometry: ") + message,
-                                   code == SQLITE_NOTADB || code == SQLITE_CORRUPT || code == SQLITE_SCHEMA);
+                                   code == SQLITE_NOTADB || code == SQLITE_CORRUPT || code == SQLITE_SCHEMA ||
+                                   code == SQLITE_CONSTRAINT);
 }
 
 [[noreturn]] void corrupt() {
@@ -101,9 +104,9 @@ struct AreaGeometryCache::State {
             return static_cast<int>(static_cast<std::stop_token*>(token)->stop_requested());
         }, &this->stop);
         run([&] {
-            // The sidecar only saves triangulation work. Checksums and SQLite
-            // corruption errors make the caller delete and rebuild it, so its
-            // commits skip the four syncs of a rollback journal.
+            // The sidecar only saves triangulation work. Checksums, duplicate
+            // keys and SQLite corruption errors make the caller delete and
+            // rebuild it, so its commits skip the four syncs of a rollback journal.
             execute(db.get(),
                 "PRAGMA page_size=4096; PRAGMA cache_size=-256; PRAGMA mmap_size=0; PRAGMA trusted_schema=OFF; "
                 "PRAGMA synchronous=OFF; "

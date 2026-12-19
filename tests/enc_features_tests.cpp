@@ -1691,6 +1691,39 @@ void testAreaGeometryInterruptedCreation() {
     }), "The retried geometry cache must be reusable");
 }
 
+void testAreaGeometryCacheRejectsOrphanTriangles() {
+    // An unsynchronized commit cut by a power loss can keep triangles whose
+    // area row was lost. Storing that area again must discard the sidecar.
+    const ScratchDirectory workspace("area-geometry-orphans");
+    const auto path = workspace.path / "areas.sqlite";
+    const chart::AreaGeometryCache::Digest digest{};
+    std::array<chart::ChartVertex, 3> triangle{};
+    triangle[1].x = 1;
+    triangle[2].y = 1;
+    {
+        chart::AreaGeometryCache cache(path, {});
+        cache.append(digest, {}, 0, 0, triangle);
+        cache.complete(digest, {}, 0, 1);
+        cache.commit();
+    }
+    {
+        sqlite3* handle{};
+        const auto status = sqlite3_open(path.c_str(), &handle);
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(handle, sqlite3_close);
+        require(status == SQLITE_OK && sqlite3_exec(db.get(), "DELETE FROM areas;", nullptr, nullptr, nullptr) == SQLITE_OK,
+                "Cannot create an orphan geometry cache fixture");
+    }
+    chart::AreaGeometryCache cache(path, {});
+    require(!cache.replay(digest, {}, 0, [](auto) {}), "Orphan triangles must not replay");
+    bool corrupt = false;
+    try {
+        cache.append(digest, {}, 0, 0, triangle);
+    } catch (const chart::AreaGeometryCache::Error& error) {
+        corrupt = error.corrupt;
+    }
+    require(corrupt, "Orphan triangles must make the geometry cache disposable");
+}
+
 void testAreaGeometryCacheRejectsIncompatibleSchema() {
     const ScratchDirectory workspace("area-geometry-schema");
     const auto path = workspace.path / "areas.sqlite";
@@ -2299,6 +2332,7 @@ int main(int argc, char** argv) {
         testNoEmptyGeometryDatabase();
         testAreaGeometryInterruptedCreation();
         testAreaGeometryCacheRejectsIncompatibleSchema();
+        testAreaGeometryCacheRejectsOrphanTriangles();
         testNonblockingCacheLockReportsContention();
         testLargePolygonHoles();
         testDisconnectedAreaCuts();
