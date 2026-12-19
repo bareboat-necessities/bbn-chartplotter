@@ -9,6 +9,7 @@
 #include "charts/basemap_mesh.hpp"
 #include "charts/basemap_sources.hpp"
 #include "charts/cache.hpp"
+#include "charts/cached_preparation.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -40,6 +41,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -1390,7 +1392,11 @@ void prepareBasemapSources(const Options& options, chart::WorkerPool& preparatio
 
 void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     const auto started = std::chrono::steady_clock::now();
+#ifndef _WIN32
+    const auto cpuStart = std::clock();
+#endif
     auto sources = options.sources;
+    sources.profilePreparation = options.rendering.profile;
     std::clog << "Scanning cached ENC sources" << std::endl;
     auto cached = chart::discoverCachedEncSources(sources.cacheDirectory, sources.enableNoaa, sources.providers,
                                                  {}, {}, sources.resources.get());
@@ -1482,14 +1488,30 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
             progress(cell, "failed", failure.what());
         }
     };
+    const auto parallelStart = std::chrono::steady_clock::now();
     loader.warmCached(sources, {}, cells, [&](const auto& cell, auto error) { report(cell, error, true); },
                       {}, chart::Priority::visibleChart);
+    const auto retryStart = std::chrono::steady_clock::now();
     // Retry memory-limited cells individually after the parallel jobs have finished.
     for (const auto& cell : deferred) {
         loader.warmCached(sources, {}, std::span(&cell, 1),
             [&](const auto& id, auto error) { report(id, error, false); }, {}, chart::Priority::visibleChart);
     }
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
+    if (options.rendering.profile) {
+        const std::chrono::duration<double> scan = parallelStart - started;
+        const std::chrono::duration<double> parallel = retryStart - parallelStart;
+        std::clog << "Cached ENC profile | scan " << scan.count() << " s | parallel " << parallel.count()
+                  << " s | " << deferred.size() << " serial retries in " << (elapsed - scan - parallel).count() << " s";
+#ifndef _WIN32
+        // Windows clock() measures wall time. POSIX reports CPU time across threads.
+        const auto cpuEnd = std::clock();
+        if (cpuStart != std::clock_t(-1) && cpuEnd >= cpuStart && elapsed.count() > 0) {
+            std::clog << " | average CPU cores " << (double(cpuEnd) - cpuStart) / CLOCKS_PER_SEC / elapsed.count();
+        }
+#endif
+        std::clog << '\n';
+    }
     std::cout << "Cached ENC meshes ready: " << ready << '/' << cells.size() << " (" << elapsed.count() << " s)\n";
     if (ready != cells.size() || !cached.errors.empty()) {
         throw std::runtime_error("Some cached ENC sources could not be prepared");
@@ -1664,9 +1686,13 @@ int main(int argc, char** argv) {
         const bool parallelArchives = options.basemapInstall &&
             *options.basemapInstall >= chart::BasemapResolution::high &&
             options.preparationJobs.value_or(0) != 1 && !options.managedCpuMiB;
-        const auto automaticTemporary = parallelArchives
+        auto automaticTemporary = parallelArchives
             ? std::clamp(decoded, minimumTemporary, 352 * mebibyte)
             : std::clamp(decoded / 2, minimumTemporary, 192 * mebibyte);
+        if (options.prepareCached && !options.preparationMiB && !options.managedCpuMiB) {
+            automaticTemporary = chart::cachedPreparationBudget(automaticTemporary,
+                options.preparationJobs.value_or(chart::defaultWorkerCount() + 1), chart::platform::physicalMemory());
+        }
         const auto temporary = options.preparationMiB ? options.preparationMiB * mebibyte : automaticTemporary;
         const auto cpu = options.managedCpuMiB ? options.managedCpuMiB * mebibyte :
             decoded + temporary + 64 * mebibyte;
@@ -1734,6 +1760,10 @@ int main(int argc, char** argv) {
                                       options.sources.resources, workerPolicy);
         if (options.rendering.profile) {
             std::clog << "Preparation workers: " << preparation.size() << '\n';
+            if (options.prepareCached) {
+                std::clog << "Cached preparation budget: " << temporary / mebibyte << " MiB temporary, "
+                          << cpu / mebibyte << " MiB managed CPU memory\n";
+            }
             if (options.preparationJobs) {
                 std::clog << "Preparation worker request | " << *options.preparationJobs << " explicit";
                 if (*options.preparationJobs > preparation.size()) std::clog << " | limited by viewer CPU budget";

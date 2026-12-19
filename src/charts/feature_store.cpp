@@ -4,6 +4,7 @@
 
 #include "platform/files.hpp"
 #include "charts/feature_store.hpp"
+#include "charts/cached_preparation.hpp"
 #include "charts/inventory_store.hpp"
 #include "charts/osea_product.hpp"
 #include "charts/spatial_partition.hpp"
@@ -28,6 +29,11 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <future>
+#include <iostream>
+#include <syncstream>
 #include <initializer_list>
 #include <limits>
 #include <mutex>
@@ -1072,6 +1078,159 @@ private:
     OGRGeometryFactory::TransformWithOptionsCache wrapCache_;
 };
 
+// One queue per managed feature connection. Callers keep source leases and
+// reservations through completion. A task never waits for a chart-pool job.
+class FeatureWriter {
+    using Task = std::packaged_task<FeatureStore::StageResult()>;
+    struct Job { Priority priority; Task task; };
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::deque<Job> queue_;
+    bool closing_{};
+    std::thread thread_{[this] {
+        for (;;) {
+            std::unique_lock lock(mutex_);
+            changed_.wait(lock, [&] { return closing_ || !queue_.empty(); });
+            if (queue_.empty()) return;
+            auto job = std::move(queue_.front());
+            queue_.pop_front();
+            lock.unlock();
+            changed_.notify_all();
+            job.task();
+        }
+    }};
+
+public:
+    ~FeatureWriter() {
+        {
+            std::lock_guard lock(mutex_);
+            closing_ = true;
+        }
+        changed_.notify_all();
+        thread_.join();
+    }
+
+    FeatureStore::StageResult submit(Task task) {
+        const auto priority = currentJobPriority();
+        auto done = task.get_future();
+        {
+            std::unique_lock lock(mutex_);
+            changed_.wait(lock, [&] { return queue_.size() < 64; });
+            const auto at = std::ranges::find_if(queue_, [&](const Job& job) { return job.priority > priority; });
+            queue_.insert(at, Job{priority, std::move(task)});
+        }
+        changed_.notify_all();
+        return done.get();
+    }
+};
+
+struct EncodedRow {
+    ChartFeature header;
+    Bytes payload;
+    std::string name, text;
+    std::optional<FeatureQueryExtent> extent;
+    std::size_t workspace{}, wkbBytes{};
+    bool searchable{}, shared{};
+};
+
+// Callback views are only valid until the next replay step. Copy the compact
+// representation for queued writes. Streaming writes borrow the same views.
+struct RecordEncoder {
+    Extensions extensions;
+    ModelWriter metadata{&extensions}, payload{&extensions};
+    serde::Writer packed{packed_geometry::maxBytes};
+    Xxh64 order;
+    Bytes previous;
+    std::string text;
+    bool parent{};
+
+    explicit RecordEncoder(const DatasetMetadata& meta) {
+        metadata.byte(feature_model_codec::modelVersion);
+        metadata.attributes(meta.sourceAttributes);
+    }
+
+    void encode(const ChartFeature& record, const auto& consume) {
+        payload.clear();
+        feature_model_codec::writeFields(payload, record);
+        order.add(&record.kind, sizeof(record.kind));
+        hashPart(order, record.sourceType.text());
+        hashPart(order, record.sourceId);
+        hashPart(order, record.type.text());
+        hashPart(order, std::string_view(record.conversion));
+        hashPart(order, record.geometry);
+        hashPart(order, payload.data());
+        order.add(&record.scaleMinimum, sizeof(record.scaleMinimum));
+        order.add(&record.scaleMaximum, sizeof(record.scaleMaximum));
+        const std::uint64_t links = record.links.size();
+        order.add(&links, sizeof(links));
+        for (const auto& link : record.links) {
+            order.add(&link.kind, sizeof(link.kind));
+            hashPart(order, link.targetLayer.text());
+            hashPart(order, link.targetId);
+            hashPart(order, link.association.text());
+            hashPart(order, link.role.text());
+        }
+        const bool edge = record.sourceType == "osea:boundary";
+        const bool searchable = record.kind == RecordKind::feature && (!edge || record.type == "Coastline");
+        const bool shared = edge && parent && previous == payload.data();
+        parent = !edge && record.sourceType.starts_with("osea:") && payload.data().size() <= 64 * 1024;
+        if (parent) previous = payload.data();
+        const auto workspace = fieldWorkspace(record.sourceAttributes) + fieldWorkspace(record.attributes);
+        const auto name = searchable ? nameOf(record) : std::string_view{};
+        if (searchable) indexText(record, text);
+        else text.clear();
+        const auto extent = searchable ? extentOf(record) : std::nullopt;
+        const auto compressed = packed_geometry::pack(record.geometry, packed);
+        consume(record, payload.data(), compressed ? packed.data() : record.geometry,
+                compressed ? record.geometry.size() : 0, workspace, searchable, shared, name, text, extent);
+        if (text.capacity() > 64 * 1024) std::string{}.swap(text);
+    }
+};
+
+struct EncodedCell {
+    static constexpr std::size_t budget = encodedCellBytes;
+    struct Overflow {};
+    RecordEncoder encoder;
+    std::deque<EncodedRow> rows;
+    explicit EncodedCell(const ChartRecordSource& source, std::stop_token stop) : encoder(source.metadata) {
+        std::size_t remaining = budget - (256U << 10);
+        source.replay([&](const ChartFeature& record) {
+            checkStop(stop);
+            encoder.encode(record, [&](const ChartFeature& r, const Bytes& payload, const Bytes& geometry,
+                                       std::size_t wkb, std::size_t workspace, bool searchable, bool shared,
+                                       std::string_view name, const std::string& text, const auto& extent) {
+                auto bytes = sizeof(EncodedRow) + 128 + r.sourceId.size() + r.type.size() + r.sourceType.size() +
+                    std::string_view(r.conversion).size() + payload.size() + geometry.size() + name.size() + text.size();
+                for (const auto& link : r.links)
+                    bytes += sizeof(FeatureLink) + link.targetId.size() + link.targetLayer.size() +
+                             link.association.size() + link.role.size();
+                if (bytes > remaining) throw Overflow{};
+                remaining -= bytes;
+                auto& row = rows.emplace_back();
+                auto& h = row.header;
+                h.kind = r.kind;
+                h.sourceId = r.sourceId;
+                h.type = r.type;
+                h.sourceType = r.sourceType;
+                h.conversion = r.conversion;
+                h.links = r.links;
+                h.bounds = r.bounds;
+                h.scaleMinimum = r.scaleMinimum;
+                h.scaleMaximum = r.scaleMaximum;
+                h.geometry = geometry;
+                row.payload = payload;
+                row.name = name;
+                row.text = text;
+                row.extent = extent;
+                row.workspace = workspace;
+                row.wkbBytes = wkb;
+                row.searchable = searchable;
+                row.shared = shared;
+            });
+        });
+    }
+};
+
 } // namespace
 
 struct FeatureStore::Impl {
@@ -1088,6 +1247,18 @@ struct FeatureStore::Impl {
     std::filesystem::path inventoryPath;
     bool attached{};
     bool initialImport{};
+    std::unique_ptr<FeatureWriter> writer;
+    bool profile{};
+    std::atomic_uint64_t encoded{}, streamed{}, encodeNs{}, queueNs{}, writeNs{}, spatialNs{}, textNs{}, commitNs{};
+
+    ~Impl() {
+        if (profile && (encoded || streamed)) {
+            std::osyncstream(std::clog) << "Feature writer | " << encoded << " encoded, " << streamed
+                << " streamed | summed ms encoding " << encodeNs / 1000000 << " queue/lock " << queueNs / 1000000
+                << " SQL and streaming " << writeNs / 1000000 << " including R-tree " << spatialNs / 1000000
+                << " FTS " << textNs / 1000000 << " | commit " << commitNs / 1000000 << '\n';
+        }
+    }
 
     Impl(const std::filesystem::path& path, Mode mode, const Options& options, bool exactVersionsOnly = false)
         : resources(options.resources), pageCacheKiB(options.pageCacheKiB) {
@@ -1135,6 +1306,8 @@ struct FeatureStore::Impl {
         }
         if (inventoryPath.empty()) setDatasetView(handle, false);
         else attachInventory();
+        profile = options.profile;
+        if (options.parallelEncoding && mode == Mode::readWrite) writer = std::make_unique<FeatureWriter>();
     }
 
     void reserveInventoryCache() {
@@ -1304,206 +1477,221 @@ void FeatureStore::stageGroup(const std::function<void(const GroupWriter&)>& pre
     lock.lock();
     checkStop(stop);
     if (failed) throw std::runtime_error("Incomplete chart feature group");
+    const auto start = std::chrono::steady_clock::now();
     transaction.commit();
+    if (impl_->profile) impl_->commitNs += std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - start).count();
 }
 
 FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, const ChartRecordSource& records,
                                              bool managed, std::stop_token stop, bool grouped) {
     checkStop(stop);
-    const std::lock_guard lock(impl_->mutex);
-    if (managed && !impl_->attached) throw std::logic_error("Bind a generation inventory before staging charts");
-    const auto& [source, member, fingerprint] = version;
-    auto* db = impl_->database.get();
-    std::optional<Transaction> transaction;
-    if (!grouped) transaction.emplace(db, false);
-    else if (!impl_->initialImport || sqlite3_get_autocommit(db)) {
-        throw std::runtime_error("Initial feature transaction aborted");
-    }
-    // Start the main WAL write before reading completeness. BEGIN IMMEDIATE
-    // would also reserve a writer on the attached inventory during indexing.
-    if (transaction) execute(db, "UPDATE main.dataset SET managed=managed WHERE 0");
-    if (generationOrder(db, source, member, fingerprint)) {
-        if (managed) {
-            // Adopt standalone rows without hiding previously visible data
-            // while the first inventory head is being prepared.
-            const Statement adopt(db, "UPDATE dataset SET managed=2 WHERE managed=0 AND "
-                                      "source=?1 AND member=?2 AND fingerprint=?3");
-            adopt.bind(1, source);
-            adopt.bind(2, member);
-            adopt.bind(3, fingerprint);
-            adopt.run();
-            checkStop(stop);
-            if (transaction) transaction->commit();
-        }
-        return StageResult::retained;
-    }
-    if (!managed) {
-        if (impl_->attached) throw std::logic_error("Direct replacement is unavailable for a generation-managed index");
-        removeDatasets(db, "SELECT id FROM dataset WHERE source=?1 AND member=?2 AND managed=0", {source, member}, stop);
-    }
-    const Statement insertDataset(db, R"sql(
-        INSERT INTO dataset (source, member, fingerprint, cell, standard, edition, update_number, producer,
-            horizontal_crs, depth_units, elevation_units, depth_datum, elevation_datum, compilation_scale,
-            usage_band, source_attributes, managed, attribute_workspace)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
-    )sql");
-    const auto& meta = records.metadata;
-    insertDataset.bind(1, source);
-    insertDataset.bind(2, member);
-    insertDataset.bind(3, fingerprint);
-    insertDataset.bind(4, meta.cell);
-    insertDataset.bindSymbol(5, meta.standard == EncStandard::s101 ? "S-101" : "S-57");
-    insertDataset.bind(6, meta.edition);
-    insertDataset.bind(7, meta.update);
-    insertDataset.bind(8, meta.producer);
-    insertDataset.bindSymbol(9, meta.horizontalCrs);
-    insertDataset.bindSymbol(10, meta.depthUnits);
-    insertDataset.bindSymbol(11, meta.elevationUnits);
-    insertDataset.bindSymbol(12, meta.depthDatum);
-    insertDataset.bindSymbol(13, meta.elevationDatum);
-    insertDataset.bind(14, static_cast<sqlite3_int64>(meta.compilationScale));
-    insertDataset.bind(15, static_cast<sqlite3_int64>(meta.usageBand));
-    Extensions extensions;
-    ModelWriter metadata(&extensions);
-    metadata.byte(feature_model_codec::modelVersion);
-    metadata.attributes(meta.sourceAttributes);
-    insertDataset.bind(16, metadata.data());
-    insertDataset.bind(18, static_cast<sqlite3_int64>(fieldWorkspace(meta.sourceAttributes)));
-    insertDataset.bind(17, static_cast<sqlite3_int64>(managed));
-    insertDataset.run();
-    const auto datasetId = sqlite3_last_insert_rowid(db);
-    const Statement insertRecord(db, R"sql(
-        INSERT INTO dataset_record (dataset_id, ordinal, record_kind, source_id, source_type, type, conversion,
-            name, west, south, east, north, scale_minimum, scale_maximum, workspace, header_bytes, owner, payload, geometry, wkb_bytes)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
-    )sql");
-    const Statement insertLink(db, R"sql(
-        INSERT INTO dataset_link (dataset_id, record_ordinal, ordinal, target_kind, target_layer, target_id,
-            association, role) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-    )sql");
-    const Statement insertExtent(db, "INSERT INTO feature_extent VALUES (?1, ?2, ?3, ?4, ?5)");
-    const Statement insertText(db, "INSERT INTO feature_text(rowid, type, source_type, name, attributes) "
-                                   "VALUES (?1, ?2, ?3, ?4, ?5)");
-    ModelWriter recordPayload(&extensions);
-    serde::Writer packed(packed_geometry::maxBytes);
-    // Compute once in the staging pass. Lengths delimit arbitrary source
-    // identifiers, and geometry and fields distinguish repeated identifiers.
-    Xxh64 order, search;
-    const auto addPart = [&](const auto& part) { hashPart(order, part); };
-    Bytes previous;
-    std::string text;
-    sqlite3_int64 parentId = 0;
-    sqlite3_int64 ordinal = 0;
-    records.replay([&](const ChartFeature& record) {
-        checkStop(stop);
-        if (ordinal == std::numeric_limits<sqlite3_int64>::max()) invalidModel();
-        insertRecord.bind(1, datasetId);
-        insertRecord.bind(2, ordinal);
-        insertRecord.bind(3, static_cast<sqlite3_int64>(record.kind));
-        insertRecord.bindId(4, record.kind, record.sourceId);
-        insertRecord.bindSymbol(5, record.sourceType);
-        insertRecord.bindSymbol(6, record.type);
-        insertRecord.bindSymbol(7, record.conversion);
-
-        const bool edge = record.sourceType == "osea:boundary";
-        const bool searchable = record.kind == RecordKind::feature && (!edge || record.type == "Coastline");
-        const auto name = searchable ? nameOf(record) : std::string_view{};
-        if (searchable) insertRecord.bind(8, name);
-        if (record.bounds) {
-            insertRecord.bindExact(9, record.bounds->minX);
-            insertRecord.bindExact(10, record.bounds->minY);
-            insertRecord.bindExact(11, record.bounds->maxX);
-            insertRecord.bindExact(12, record.bounds->maxY);
-        }
-        insertRecord.bindExact(13, record.scaleMinimum);
-        insertRecord.bindExact(14, record.scaleMaximum);
-        const auto workspace = fieldWorkspace(record.sourceAttributes) + fieldWorkspace(record.attributes);
-        insertRecord.bind(15, static_cast<sqlite3_int64>(workspace));
-        insertRecord.bind(16, static_cast<sqlite3_int64>(record.sourceId.size() + record.sourceType.text().size() +
-            record.type.text().size() + std::string_view(record.conversion).size()));
-        recordPayload.clear();
-        feature_model_codec::writeFields(recordPayload, record);
-        order.add(&record.kind, sizeof(record.kind));
-        addPart(record.sourceType.text());
-        addPart(record.sourceId);
-        addPart(record.type.text());
-        addPart(std::string_view(record.conversion));
-        addPart(record.geometry);
-        addPart(recordPayload.data());
-        order.add(&record.scaleMinimum, sizeof(record.scaleMinimum));
-        order.add(&record.scaleMaximum, sizeof(record.scaleMaximum));
-        const std::uint64_t links = record.links.size();
-        order.add(&links, sizeof(links));
-        // Only a direct, immediately preceding, self-contained OSea row
-        // can own a boundary's fields. Keep geometry and bounds independent.
-        if (edge && parentId && previous == recordPayload.data()) insertRecord.bind(17, parentId);
-        else insertRecord.bind(18, recordPayload.data());
-        if (packed_geometry::pack(record.geometry, packed)) {
-            insertRecord.bind(20, static_cast<sqlite3_int64>(record.geometry.size()));
-            insertRecord.runWithGeometry(19, packed.data());
-        } else {
-            insertRecord.runWithGeometry(19, record.geometry);
-        }
-        const auto id = sqlite3_last_insert_rowid(db);
-        parentId = 0;
-        if (!edge && record.sourceType.starts_with("osea:") && recordPayload.data().size() <= 64 * 1024) {
-            previous = recordPayload.data();
-            parentId = id;
-        }
-        if (searchable) {
-            if (const auto extent = extentOf(record)) {
-                insertExtent.bind(1, id);
-                insertExtent.bind(2, extent->west);
-                insertExtent.bind(3, extent->east);
-                insertExtent.bind(4, extent->south);
-                insertExtent.bind(5, extent->north);
-                insertExtent.run();
+    using Clock = std::chrono::steady_clock;
+    const bool profile = impl_->profile;
+    const auto now = [profile] { return profile ? Clock::now() : Clock::time_point{}; };
+    const auto ns = [&](Clock::time_point start) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(now() - start).count();
+    };
+    std::optional<EncodedCell> prepared;
+    std::optional<ResourceReservation> reservation;
+    if (managed && impl_->writer) {
+        const auto start = now();
+        if (impl_->resources) reservation = impl_->resources->tryReserve(ResourceKind::preparation, EncodedCell::budget);
+        if (!impl_->resources || reservation) {
+            try {
+                prepared.emplace(records, stop);
+            } catch (const EncodedCell::Overflow&) {
+                reservation.reset();
             }
-            hashSearchRow(search, id, record.type, record.sourceType, name, recordPayload.data(), workspace);
-            insertText.bind(1, id);
-            insertText.bind(2, record.type);
-            insertText.bind(3, record.sourceType);
-            insertText.bind(4, name);
-            indexText(record, text);
-            insertText.bind(5, text);
-            insertText.run();
-            // Reuse ordinary FTS rows without retaining an outlier for the whole cell.
-            if (text.capacity() > 64 * 1024) std::string{}.swap(text);
         }
-        for (std::size_t linkOrdinal = 0; linkOrdinal < record.links.size(); ++linkOrdinal) {
+        if (profile) impl_->encodeNs += ns(start);
+    }
+    const auto queued = now();
+    const auto persist = [&]() -> StageResult {
+        const std::lock_guard lock(impl_->mutex);
+        checkStop(stop);
+        const auto started = now();
+        if (profile) impl_->queueNs += ns(queued);
+        if (managed && !impl_->attached) throw std::logic_error("Bind a generation inventory before staging charts");
+        const auto& [source, member, fingerprint] = version;
+        auto* db = impl_->database.get();
+        std::optional<Transaction> transaction;
+        if (!grouped) transaction.emplace(db, false);
+        else if (!impl_->initialImport || sqlite3_get_autocommit(db)) {
+            throw std::runtime_error("Initial feature transaction aborted");
+        }
+        // Start the main WAL write before reading completeness. BEGIN IMMEDIATE
+        // would also reserve a writer on the attached inventory during indexing.
+        if (transaction) execute(db, "UPDATE main.dataset SET managed=managed WHERE 0");
+        if (generationOrder(db, source, member, fingerprint)) {
+            if (managed) {
+                // Adopt standalone rows without hiding previously visible data
+                // while the first inventory head is being prepared.
+                const Statement adopt(db, "UPDATE dataset SET managed=2 WHERE managed=0 AND "
+                                          "source=?1 AND member=?2 AND fingerprint=?3");
+                adopt.bind(1, source);
+                adopt.bind(2, member);
+                adopt.bind(3, fingerprint);
+                adopt.run();
+                checkStop(stop);
+                if (transaction) transaction->commit();
+            }
+            return StageResult::retained;
+        }
+        if (!managed) {
+            if (impl_->attached) throw std::logic_error("Direct replacement is unavailable for a generation-managed index");
+            removeDatasets(db, "SELECT id FROM dataset WHERE source=?1 AND member=?2 AND managed=0", {source, member}, stop);
+        }
+        const Statement insertDataset(db, R"sql(
+            INSERT INTO dataset (source, member, fingerprint, cell, standard, edition, update_number, producer,
+                horizontal_crs, depth_units, elevation_units, depth_datum, elevation_datum, compilation_scale,
+                usage_band, source_attributes, managed, attribute_workspace)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+        )sql", &impl_->statements);
+        const auto& meta = records.metadata;
+        insertDataset.bind(1, source);
+        insertDataset.bind(2, member);
+        insertDataset.bind(3, fingerprint);
+        insertDataset.bind(4, meta.cell);
+        insertDataset.bindSymbol(5, meta.standard == EncStandard::s101 ? "S-101" : "S-57");
+        insertDataset.bind(6, meta.edition);
+        insertDataset.bind(7, meta.update);
+        insertDataset.bind(8, meta.producer);
+        insertDataset.bindSymbol(9, meta.horizontalCrs);
+        insertDataset.bindSymbol(10, meta.depthUnits);
+        insertDataset.bindSymbol(11, meta.elevationUnits);
+        insertDataset.bindSymbol(12, meta.depthDatum);
+        insertDataset.bindSymbol(13, meta.elevationDatum);
+        insertDataset.bind(14, static_cast<sqlite3_int64>(meta.compilationScale));
+        insertDataset.bind(15, static_cast<sqlite3_int64>(meta.usageBand));
+        std::optional<RecordEncoder> streaming;
+        if (!prepared) streaming.emplace(meta);
+        auto& encoder = prepared ? prepared->encoder : *streaming;
+        auto& extensions = encoder.extensions;
+        insertDataset.bind(16, encoder.metadata.data());
+        insertDataset.bind(18, static_cast<sqlite3_int64>(fieldWorkspace(meta.sourceAttributes)));
+        insertDataset.bind(17, static_cast<sqlite3_int64>(managed));
+        insertDataset.run();
+        const auto datasetId = sqlite3_last_insert_rowid(db);
+        const Statement insertRecord(db, R"sql(
+            INSERT INTO dataset_record (dataset_id, ordinal, record_kind, source_id, source_type, type, conversion,
+                name, west, south, east, north, scale_minimum, scale_maximum, workspace, header_bytes, owner, payload, geometry, wkb_bytes)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+        )sql", &impl_->statements);
+        const Statement insertLink(db, R"sql(
+            INSERT INTO dataset_link (dataset_id, record_ordinal, ordinal, target_kind, target_layer, target_id,
+                association, role) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        )sql", &impl_->statements);
+        const Statement insertExtent(db, "INSERT INTO feature_extent VALUES (?1, ?2, ?3, ?4, ?5)", &impl_->statements);
+        const Statement insertText(db, "INSERT INTO feature_text(rowid, type, source_type, name, attributes) "
+                                       "VALUES (?1, ?2, ?3, ?4, ?5)", &impl_->statements);
+        Xxh64 search;
+        sqlite3_int64 parentId = 0, ordinal = 0;
+        const auto insert = [&](const ChartFeature& record, const Bytes& payload, const Bytes& geometry,
+                                std::size_t wkb, std::size_t workspace, bool searchable, bool shared,
+                                std::string_view name, const std::string& text, const auto& extent) {
             checkStop(stop);
-            const auto& link = record.links[linkOrdinal];
-            order.add(&link.kind, sizeof(link.kind));
-            addPart(link.targetLayer.text());
-            addPart(link.targetId);
-            addPart(link.association.text());
-            addPart(link.role.text());
-            insertLink.bind(1, datasetId);
-            insertLink.bind(2, ordinal);
-            insertLink.bind(3, static_cast<sqlite3_int64>(linkOrdinal));
-            insertLink.bind(4, static_cast<sqlite3_int64>(link.kind));
-            insertLink.bindSymbol(5, link.targetLayer);
-            insertLink.bindId(6, link.kind, link.targetId);
-            insertLink.bindSymbol(7, link.association);
-            insertLink.bindSymbol(8, link.role);
-            insertLink.run();
+            if (ordinal == std::numeric_limits<sqlite3_int64>::max()) invalidModel();
+            insertRecord.bind(1, datasetId);
+            insertRecord.bind(2, ordinal);
+            insertRecord.bind(3, static_cast<sqlite3_int64>(record.kind));
+            insertRecord.bindId(4, record.kind, record.sourceId);
+            insertRecord.bindSymbol(5, record.sourceType);
+            insertRecord.bindSymbol(6, record.type);
+            insertRecord.bindSymbol(7, record.conversion);
+
+            if (searchable) insertRecord.bind(8, name);
+            if (record.bounds) {
+                insertRecord.bindExact(9, record.bounds->minX);
+                insertRecord.bindExact(10, record.bounds->minY);
+                insertRecord.bindExact(11, record.bounds->maxX);
+                insertRecord.bindExact(12, record.bounds->maxY);
+            }
+            insertRecord.bindExact(13, record.scaleMinimum);
+            insertRecord.bindExact(14, record.scaleMaximum);
+            insertRecord.bind(15, static_cast<sqlite3_int64>(workspace));
+            insertRecord.bind(16, static_cast<sqlite3_int64>(record.sourceId.size() + record.sourceType.text().size() +
+                record.type.text().size() + std::string_view(record.conversion).size()));
+            if (shared) insertRecord.bind(17, parentId);
+            else insertRecord.bind(18, payload);
+            if (wkb) insertRecord.bind(20, static_cast<sqlite3_int64>(wkb));
+            insertRecord.runWithGeometry(19, geometry);
+            const auto id = sqlite3_last_insert_rowid(db);
+            parentId = id;
+            if (searchable) {
+                if (extent) {
+                    const auto begin = now();
+                    insertExtent.bind(1, id);
+                    insertExtent.bind(2, extent->west);
+                    insertExtent.bind(3, extent->east);
+                    insertExtent.bind(4, extent->south);
+                    insertExtent.bind(5, extent->north);
+                    insertExtent.run();
+                    if (profile) impl_->spatialNs += ns(begin);
+                }
+                hashSearchRow(search, id, record.type, record.sourceType, name, payload, workspace);
+                const auto begin = now();
+                insertText.bind(1, id);
+                insertText.bind(2, record.type);
+                insertText.bind(3, record.sourceType);
+                insertText.bind(4, name);
+                insertText.bind(5, text);
+                insertText.run();
+                if (profile) impl_->textNs += ns(begin);
+            }
+            for (std::size_t linkOrdinal = 0; linkOrdinal < record.links.size(); ++linkOrdinal) {
+                checkStop(stop);
+                const auto& link = record.links[linkOrdinal];
+                insertLink.bind(1, datasetId);
+                insertLink.bind(2, ordinal);
+                insertLink.bind(3, static_cast<sqlite3_int64>(linkOrdinal));
+                insertLink.bind(4, static_cast<sqlite3_int64>(link.kind));
+                insertLink.bindSymbol(5, link.targetLayer);
+                insertLink.bindId(6, link.kind, link.targetId);
+                insertLink.bindSymbol(7, link.association);
+                insertLink.bindSymbol(8, link.role);
+                insertLink.run();
+            }
+            ++ordinal;
+        };
+        if (prepared) {
+            for (const auto& row : prepared->rows)
+                insert(row.header, row.payload, row.header.geometry, row.wkbBytes, row.workspace,
+                       row.searchable, row.shared, row.name, row.text, row.extent);
+        } else {
+            records.replay([&](const ChartFeature& record) {
+                checkStop(stop);
+                encoder.encode(record, insert);
+            });
         }
-        ++ordinal;
-    });
-    checkStop(stop);
-    addPart(extensions.data());
-    hashPart(search, extensions.data());
-    const Statement count(db, "UPDATE dataset SET record_count=?2, extensions=?3, record_order=?4, "
-                              "search_digest=?5 WHERE id=?1");
-    count.bind(1, datasetId);
-    count.bind(2, ordinal);
-    if (extensions.data().empty()) count.bindNull(3);
-    else count.bind(3, extensions.data());
-    count.bind(4, std::bit_cast<sqlite3_int64>(order.value()));
-    count.bind(5, std::bit_cast<sqlite3_int64>(search.value()));
-    count.run();
-    if (transaction) transaction->commit();
-    return StageResult::written;
+        checkStop(stop);
+        hashPart(encoder.order, extensions.data());
+        hashPart(search, extensions.data());
+        const Statement count(db, "UPDATE dataset SET record_count=?2, extensions=?3, record_order=?4, "
+                                  "search_digest=?5 WHERE id=?1", &impl_->statements);
+        count.bind(1, datasetId);
+        count.bind(2, ordinal);
+        if (extensions.data().empty()) count.bindNull(3);
+        else count.bind(3, extensions.data());
+        count.bind(4, std::bit_cast<sqlite3_int64>(encoder.order.value()));
+        count.bind(5, std::bit_cast<sqlite3_int64>(search.value()));
+        count.run();
+        if (profile) {
+            if (prepared) ++impl_->encoded;
+            else ++impl_->streamed;
+            impl_->writeNs += ns(started);
+        }
+        if (transaction) {
+            const auto start = now();
+            transaction->commit();
+            if (profile) impl_->commitNs += ns(start);
+        }
+        return StageResult::written;
+    };
+    // Future completion is the lifetime and error boundary for both group
+    // rollback and the caller's mesh publication.
+    if (prepared) return impl_->writer->submit(std::packaged_task<StageResult()>(persist));
+    return persist();
 }
 
 void FeatureStore::removeOlderMembers(std::string_view source, std::string_view fingerprint) {

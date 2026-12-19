@@ -165,6 +165,10 @@ public:
         // Managed writers supply this at open so an existing binding can be
         // checked before even an obsolete, disposable index is replaced.
         std::filesystem::path inventory{};
+        // Only enable for immutable, replayable chart spools. A cell that
+        // exceeds the queue allowance is replayed via the streaming path.
+        bool parallelEncoding{};
+        bool profile{};
     };
 
     explicit FeatureStore(const std::filesystem::path& database, Mode mode = Mode::readWrite);

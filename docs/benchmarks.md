@@ -21,6 +21,8 @@ chartplotter --offline --prepare-cached --prepare-jobs 8 --profile
 chartplotter --offline --prepare-cached-relief --prepare-jobs 8 --profile
 ```
 
+For `--prepare-cached`, automatic preparation memory grows toward 48 MiB per worker. Growth is limited to one eighth of physical RAM and 1 GiB. Explicit preparation or managed CPU limits disable this increase. The loader queues OSEA cells until their estimated decoder and buffer space fits. SQLite feature writes still share one writer. Use `--profile` to check the budget, scan time, parallel time, serial retries and, on POSIX, average CPU cores used during ENC preparation. Installed basemaps run separately before the ENC scan.
+
 Compare the requested worker count with peak simultaneous jobs and waits for memory. Summed job time includes waits and can exceed elapsed time when jobs overlap. Use process CPU time to assess CPU utilization. For object inspection, run the interactive viewer with `--profile` and select the same objects in each trial.
 
 ## 80 NM preparation benchmarks

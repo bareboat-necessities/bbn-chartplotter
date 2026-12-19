@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        workers: [4]
+        workers: [4, 8, 40]
         collection: [osea-japan-full, osea-europe]
     name: ${{ matrix.collection }} / ${{ matrix.workers }} workers
     runs-on: ${{ inputs.arm && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
