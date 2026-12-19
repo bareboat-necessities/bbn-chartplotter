@@ -2,7 +2,7 @@ name: Navigation viewer evidence
 on:
   workflow_dispatch:
   push:
-    branches: [nav/regional, nav/spatial, nav/readability]
+    branches: [nav/regional, nav/spatial, nav/readability, nav/imprint]
 permissions:
   contents: read
 jobs:

@@ -82,6 +82,24 @@ void fontCoverage() {
     expect(!empty.image, "Empty text allocated a visible screen image");
 }
 
+void embossedUnits() {
+    for (double dpi : {1., 1.5, 2.}) {
+        const auto raster = rasterizeScreenText({{100, 36}, "FATHOMS", false, 186, true},
+                                                36, {dpi, dpi}, nullptr, Priority::visibleChart);
+        expect(raster.image && raster.bounds.east - raster.bounds.west <= 188, "Units exceed panel width");
+        const auto& pixels = raster.image->rgba;
+        bool light = false, dark = false, face = false;
+        for (std::size_t i = 0; i < pixels.size(); i += 4) {
+            expect(pixels[i+3] < 255, "Opaque unit lettering");
+            if (!pixels[i+3]) continue;
+            light |= pixels[i] > 220;
+            dark |= pixels[i] < 50;
+            face |= pixels[i] == 144 && pixels[i+3] == 88;
+        }
+        expect(light && dark && face, "Missing unit bevel or translucent face");
+    }
+}
+
 void inspectionLanguages() {
     for (const auto scale : {Point{1, 1}, Point{1.25, 1.5}, Point{2, 2}}) {
         const auto render = [&](std::string text) {
@@ -308,6 +326,7 @@ void coveragePicking() {
 int main() {
     try {
         fontCoverage();
+        embossedUnits();
         inspectionLanguages();
         strokeCoverage();
         rasterBudgets();

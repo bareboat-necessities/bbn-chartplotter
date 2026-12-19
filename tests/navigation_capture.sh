@@ -14,7 +14,7 @@ run_view() {
         local win
         win=$(xdotool search --onlyvisible --pid "$pid" | head -1)
         xdotool windowmove "$win" 0 0
-        if [ "${GITHUB_REF_NAME:-}" = nav/readability ]; then
+        if [[ ${GITHUB_REF_NAME:-} == nav/readability || ${GITHUB_REF_NAME:-} == nav/imprint ]]; then
             sleep 2
             import -window root -crop "$size+0+0" "evidence/$name.png"
             if [ "$name" = extreme ]; then
@@ -65,7 +65,7 @@ run_view() {
     fi
     wait "$pid" || true
 }
-if [ "${GITHUB_REF_NAME:-}" = nav/readability ]; then
+if [[ ${GITHUB_REF_NAME:-} == nav/readability || ${GITHUB_REF_NAME:-} == nav/imprint ]]; then
     timeout 180 build/chartplotter --cache-dir cache --chart-provider noaa --area=-74.05,40.64,-73.96,40.76 --prepare-only --no-relief
     harbor=-74.04,40.66,-73.98,40.74
     run_view day 1280x800 "$harbor" --chart-provider noaa

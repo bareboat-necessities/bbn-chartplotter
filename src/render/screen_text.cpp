@@ -108,6 +108,7 @@ ScreenOverlayRaster rasterizeScreenText(const OverlayAnnotation& annotation, dou
     const double size = fontSizePixels * pixelsPerLogical.y;
     pango_font_description_set_family(font.get(), "DejaVu Sans");
     pango_font_description_set_absolute_size(font.get(), size * PANGO_SCALE);
+    if (annotation.embossed) pango_font_description_set_weight(font.get(), PANGO_WEIGHT_BOLD);
     pango_layout_set_font_description(layout.get(), font.get());
     std::unique_ptr<gchar, decltype(&g_free)> utf8(
         g_utf8_make_valid(annotation.text.data(), annotation.text.size()), g_free);
@@ -206,10 +207,23 @@ ScreenOverlayRaster rasterizeScreenText(const OverlayAnnotation& annotation, dou
     image->width = imageWidth;
     image->height = imageHeight;
     image->rgba.resize(bytes, 255);
+    // Sample the glyph mask at a fixed fraction of the em so the bevel scales with DPI.
+    const int bevel = std::max(1, static_cast<int>(std::round(size / 22)));
+    auto coverage = [&](int x, int y) -> int {
+        if (x < 0 || y < 0 || x >= widthPixels || y >= heightPixels) return 0;
+        return alpha[static_cast<std::size_t>(y) * stride + x];
+    };
     for (std::uint32_t y = 0; y < imageHeight; ++y) {
         for (std::uint32_t x = 0; x < imageWidth; ++x) {
-            image->rgba[(static_cast<std::size_t>(y) * imageWidth + x) * 4 + 3] =
-                alpha[(static_cast<std::size_t>(y) + y0) * stride + x + x0];
+            const int px = x0 + static_cast<int>(x), py = y0 + static_cast<int>(y);
+            auto* pixel = image->rgba.data() + (static_cast<std::size_t>(y) * imageWidth + x) * 4;
+            pixel[3] = static_cast<std::uint8_t>(coverage(px, py));
+            if (!annotation.embossed || !pixel[3]) continue;
+            // Light from the upper left. Keep the face translucent and the edges crisp.
+            const int slope = coverage(px + bevel, py + bevel) - coverage(px - bevel, py - bevel);
+            const int shade = 144 + (slope > 0 ? 111 : 134) * slope / 255;
+            pixel[0] = pixel[1] = pixel[2] = static_cast<std::uint8_t>(shade);
+            pixel[3] = static_cast<std::uint8_t>(pixel[3] * (88 + 125 * std::abs(slope) / 255) / 255);
         }
     }
     result.bounds = {(left + x0) / pixelsPerLogical.x, (top + y0) / pixelsPerLogical.y,

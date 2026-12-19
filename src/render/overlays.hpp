@@ -87,6 +87,7 @@ struct OverlayAnnotation {
     bool leftAligned{};
     // Zero uses the normal screen-label width; a positive logical width bounds the text.
     double maxWidthPixels{};
+    bool embossed{};
     bool operator==(const OverlayAnnotation&) const = default;
 };
 struct OverlayScreenPath {

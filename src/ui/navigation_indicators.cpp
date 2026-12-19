@@ -127,14 +127,18 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
     }
     if (!std::get<2>(layout).empty()) {
         const auto& text = std::get<2>(layout);
-        const double w = std::clamp(46.+11*text.size(),104.,190.);
-        const double x = box.right-w+19, y = box.unitsTop()+16;
-        const auto tint = units.mixed || *units.first == SoundingUnit::any ? amber : cool;
-        panel(box.right-w,y-16,w,32,rim);
-        path({{x-10,y-7},{x-5,y-9},{x,y-7},{x+5,y-9},{x+10,y-7}},tint);
-        path({{x,y-4},{x,y+8}},tint);
-        path({{x-5,y+3},{x,y+8},{x+5,y+3}},tint);
-        label({box.right-w/2+15,y},text,w-40,16,tint);
+        const double y = box.unitsTop()+16;
+        if (units.mixed || units.first == SoundingUnit::any) {
+            const double w = std::clamp(24.+11*text.size(),104.,190.);
+            panel(box.right-w,y-16,w,32,amber);
+            label({box.right-w/2,y},text,w-16,16,amber);
+        } else {
+            const auto light = night ? color(237,137,108) : dusk ? color(250,225,194) : color(255,255,255);
+            const double height = size.x < 490 ? 29. : 36.;
+            batch.upsert.push_back({first + batch.upsert.size(),
+                OverlayAnnotation{{box.right-95,y},text,false,186,true},
+                {light,0,1,height}, {.pickable=false,.zOrder=96}});
+        }
     }
     if (!warning.empty()) {
         const bool extreme = zoom_ == ZoomLevel::extreme;
