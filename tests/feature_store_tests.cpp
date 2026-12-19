@@ -1112,7 +1112,64 @@ void testPackedRecords() {
             "Packing would have rounded binary64 coordinates");
 }
 
-void testInitialImport(const std::filesystem::path& root) {
+void testParallelEncoding(const std::filesystem::path& root) {
+    using namespace chart;
+    const auto authority = root / "chart-inventory.sqlite";
+    InventoryStore inventory(authority);
+    auto resources = std::make_shared<ResourceManager>();
+    FeatureStore writer(root / "parallel.sqlite", FeatureStore::Mode::readWrite,
+                        {.resources = resources, .inventory = authority, .parallelEncoding = true});
+    writer.bindInventory(authority);
+    FeatureStore serial(root / "serial.sqlite");
+    serial.bindInventory(authority);
+    const DatasetVersionRef a{"pack", "a", std::string(64, 'a')};
+    const DatasetVersionRef b{"pack", "b", std::string(64, 'b')};
+    const DatasetVersionRef c{"pack", "c", std::string(64, 'c')};
+    const auto data = completeDataset();
+    serial.stage(a, data);
+
+    // A second producer must be able to complete while the first is in replay.
+    std::promise<void> entered, release;
+    auto gate = release.get_future();
+    const ChartRecordSource slow{data.metadata, [&](const ChartRecordConsumer& consume) {
+        entered.set_value();
+        gate.wait();
+        for (const auto& record : data.features) consume(record);
+    }};
+    auto first = std::async(std::launch::async, [&] { return writer.stage(a, slow); });
+    const auto enteredStatus = entered.get_future().wait_for(std::chrono::seconds(5));
+    auto second = std::async(std::launch::async, [&] { return writer.stage(b, chartRecords(data)); });
+    const auto status = second.wait_for(std::chrono::seconds(5));
+    release.set_value();
+    require(first.get() == FeatureStore::StageResult::written && second.get() == FeatureStore::StageResult::written &&
+            enteredStatus == std::future_status::ready && status == std::future_status::ready,
+            "Parallel feature encoding blocked behind another producer");
+    require(writer.managedRecordOrder(a) == serial.managedRecordOrder(a) &&
+            writer.managedRecordOrder(b) == serial.managedRecordOrder(a), "Queued write changed record order");
+    require(writer.stage(b, chartRecords(data)) == FeatureStore::StageResult::retained,
+            "Queued duplicate replaced the winning generation");
+    std::stop_source stop;
+    const ChartRecordSource interrupted{data.metadata, [&](const ChartRecordConsumer& consume) {
+        consume(data.features.front());
+        stop.request_stop();
+    }};
+    bool canceled = false;
+    try { writer.stage(c, interrupted, stop.get_token()); }
+    catch (const std::runtime_error&) { canceled = true; }
+    require(canceled && !writer.containsManaged(c), "Queued cancellation left a partial cell");
+
+    // Force the queue allowance to overflow with a replayable source.
+    const ChartRecordSource dense{data.metadata, [&](const ChartRecordConsumer& consume) {
+        for (int i = 0; i < 6000; ++i) consume(data.features.front());
+    }};
+    writer.stage(c, dense);
+    serial.stage(c, dense);
+    require(writer.managedRecordOrder(c) == serial.managedRecordOrder(c) &&
+            writer.metadata(c)->recordCount == 6000 && resources->snapshot().temporaryBytes == 0,
+            "Streaming fallback lost records or retained queue memory");
+}
+
+void testInitialImport(const std::filesystem::path& root, bool parallel = false) {
     using namespace chart;
     const auto authority = root / "chart-inventory.sqlite";
     InventoryStore inventory(authority);
@@ -1126,7 +1183,7 @@ void testInitialImport(const std::filesystem::path& root) {
     cell.features.push_back(feature("1", "Harbour", &line));
     cell.features.back().sourceType = "osea:AnchorageArea";
     {
-        FeatureStore writer(file);
+        FeatureStore writer(file, FeatureStore::Mode::readWrite, {.parallelEncoding = parallel});
         writer.bindInventory(authority);
         require(writer.beginInitialImport(), "Fresh writer rejected initial import");
         std::stop_source stop;
@@ -1850,6 +1907,8 @@ int main() {
         testReplayBudget(root / "replay-budget.sqlite");
         testManagedPublication(root / "generation-test");
         testInitialImport(root / "initial-import");
+        testInitialImport(root / "parallel-import", true);
+        testParallelEncoding(root / "parallel-encoding");
         testStreamedGeneration(root / "streamed-generation-test");
         testRecordOverflow(root / "overflow");
         testNoaaInitialImport(root / "noaa-initial");
