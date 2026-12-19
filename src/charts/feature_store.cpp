@@ -1213,20 +1213,39 @@ class FeatureWriter {
     std::condition_variable_any changed_;
     std::deque<Job> queue_;
     bool closing_{};
+    // Runs on the writer thread once no task arrived for a short while.
+    // A shared transaction can stay open across consecutive tasks until then.
+    std::function<void()> idle_;
     std::thread thread_{[this] {
+        bool settled = true;
         for (;;) {
             std::unique_lock lock(mutex_);
-            changed_.wait(lock, [&] { return closing_ || !queue_.empty(); });
-            if (queue_.empty()) return;
+            const auto ready = [&] { return closing_ || !queue_.empty(); };
+            if (settled) {
+                changed_.wait(lock, ready);
+            } else if (!changed_.wait_for(lock, lingerTime, ready)) {
+                lock.unlock();
+                idle_();
+                settled = true;
+                continue;
+            }
+            if (queue_.empty()) {
+                lock.unlock();
+                if (!settled) idle_();
+                return;
+            }
             auto job = std::move(queue_.front());
             queue_.pop_front();
             lock.unlock();
             changed_.notify_all();
             job.task();
+            settled = !idle_;
         }
     }};
 
 public:
+    static constexpr std::chrono::milliseconds lingerTime{200};
+    explicit FeatureWriter(std::function<void()> idle = {}) : idle_(std::move(idle)) {}
     ~FeatureWriter() {
         {
             std::lock_guard lock(mutex_);
@@ -1453,6 +1472,12 @@ struct FeatureStore::Impl {
     bool attached{};
     bool initialImport{};
     bool deriveBoundaries{};
+    // While deferred, commits skip the WAL sync and cells queued on the writer
+    // can share one transaction. Each cell writes inside its own savepoint.
+    bool deferred{}, shared{};
+    sqlite3_int64 autocheckpoint{};
+    std::chrono::steady_clock::time_point sharedSince;
+    std::exception_ptr sharedFailure;
     std::unique_ptr<FeatureWriter> writer;
     bool profile{};
     std::atomic_uint64_t encoded{}, streamed{}, encodeNs{}, queueNs{}, writeNs{}, spatialNs{}, textNs{}, commitNs{};
@@ -1514,7 +1539,32 @@ struct FeatureStore::Impl {
         if (inventoryPath.empty()) setDatasetView(handle, false);
         else attachInventory();
         profile = options.profile;
-        if (options.parallelEncoding && mode == Mode::readWrite) writer = std::make_unique<FeatureWriter>();
+        if (options.parallelEncoding && mode == Mode::readWrite)
+            writer = std::make_unique<FeatureWriter>([this] { settle(); });
+    }
+
+    // Requires mutex. Earlier cells already reported success, so a failed
+    // shared commit is also kept for commitDeferred().
+    void commitShared() {
+        if (!shared) return;
+        shared = false;
+        try {
+            if (sqlite3_get_autocommit(database.get()))
+                throw std::runtime_error("Shared chart feature transaction rolled back");
+            execute(database.get(), "COMMIT");
+        } catch (...) {
+            sqlite3_exec(database.get(), "ROLLBACK", nullptr, nullptr, nullptr);
+            if (!sharedFailure) sharedFailure = std::current_exception();
+            throw;
+        }
+    }
+
+    void settle() noexcept {
+        const std::lock_guard lock(mutex);
+        try {
+            commitShared();
+        } catch (...) {
+        }
     }
 
     void reserveInventoryCache() {
@@ -1760,6 +1810,44 @@ void FeatureStore::endInitialImport() {
     impl_->initialImport = false;
 }
 
+void FeatureStore::commitDeferred() {
+    for (auto& shard : shards_) shard->commitDeferred();
+    const std::lock_guard lock(impl_->mutex);
+    impl_->commitShared();
+    if (auto failure = std::exchange(impl_->sharedFailure, nullptr)) std::rethrow_exception(failure);
+}
+
+void FeatureStore::deferCommitSync(bool deferred) {
+    deferCommitSync(deferred, shards_.empty() ? 1 : static_cast<int>(shards_.size()));
+}
+
+void FeatureStore::deferCommitSync(bool deferred, int writers) {
+    for (auto& shard : shards_) shard->deferCommitSync(deferred, writers);
+    const std::lock_guard lock(impl_->mutex);
+    auto* db = impl_->database.get();
+    if (!deferred) {
+        impl_->commitShared();
+        impl_->sharedFailure = nullptr;
+    }
+    if (deferred != impl_->deferred) {
+        // Cells rewrite the same index pages. Allow 256 MiB of WAL in total
+        // between checkpoints, so each one copies fewer stale versions.
+        if (deferred) impl_->autocheckpoint = scalar(db, "PRAGMA wal_autocheckpoint");
+        const auto pages = deferred ? std::max<sqlite3_int64>(impl_->autocheckpoint, 65536 / writers)
+                                    : impl_->autocheckpoint;
+        execute(db, ("PRAGMA wal_autocheckpoint = " + std::to_string(pages)).c_str());
+    }
+    impl_->deferred = deferred;
+    execute(db, deferred ? "PRAGMA main.synchronous = NORMAL" : "PRAGMA main.synchronous = FULL");
+    if (deferred) return;
+    // Only this connection writes, so it opened the WAL for any frame.
+    sqlite3_file* wal{};
+    if (sqlite3_file_control(db, "main", SQLITE_FCNTL_JOURNAL_POINTER, &wal) != SQLITE_OK || !wal || !wal->pMethods)
+        return;
+    prep::Timer timer(prep::fileSync);
+    sqlite::check(db, wal->pMethods->xSync(wal, SQLITE_SYNC_NORMAL), "Sync chart feature WAL");
+}
+
 void FeatureStore::stageGroup(const std::function<void(const GroupWriter&)>& prepare, std::stop_token stop) {
     if (!shards_.empty()) {
         // Open all transactions before posting any work. Join the workers
@@ -1819,6 +1907,69 @@ void FeatureStore::stageGroup(const std::function<void(const GroupWriter&)>& pre
         std::chrono::steady_clock::now() - start).count();
 }
 
+namespace {
+// One cell inside a deferred shared transaction. Failures roll back only
+// this cell unless SQLite already abandoned the whole transaction. Only cells
+// on the writer thread leave it open, for the next queued cell or the linger.
+template <class Impl>
+class SharedCell {
+    Impl& impl_;
+    bool queued_, done_{};
+
+    [[nodiscard]] bool keep() const {
+        // Other writers wait for about a second at most, within their busy timeout.
+        return queued_ && std::chrono::steady_clock::now() - impl_.sharedSince < std::chrono::seconds(1);
+    }
+public:
+    SharedCell(Impl& impl, bool queued) : impl_(impl), queued_(queued) {
+        auto* db = impl_.database.get();
+        if (impl_.shared && sqlite3_get_autocommit(db)) {
+            // An earlier error made SQLite abandon the shared transaction.
+            impl_.shared = false;
+            if (!impl_.sharedFailure)
+                impl_.sharedFailure = std::make_exception_ptr(std::runtime_error("Shared chart feature transaction rolled back"));
+        }
+        if (!impl_.shared) {
+            execute(db, "BEGIN");
+            try {
+                // Take the main write lock without locking the attached inventory.
+                execute(db, "UPDATE main.dataset SET managed=managed WHERE 0");
+            } catch (...) {
+                sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+                throw;
+            }
+            impl_.shared = true;
+            impl_.sharedSince = std::chrono::steady_clock::now();
+        }
+        execute(db, "SAVEPOINT cell");
+    }
+    SharedCell(const SharedCell&) = delete;
+    SharedCell& operator=(const SharedCell&) = delete;
+    void release() {
+        execute(impl_.database.get(), "RELEASE cell");
+        done_ = true;
+        if (!keep()) impl_.commitShared();
+    }
+    ~SharedCell() {
+        if (done_) return;
+        auto* db = impl_.database.get();
+        if (!sqlite3_get_autocommit(db) &&
+            sqlite3_exec(db, "ROLLBACK TO cell; RELEASE cell", nullptr, nullptr, nullptr) == SQLITE_OK) {
+            if (keep()) return;
+            try {
+                impl_.commitShared();
+            } catch (...) {
+            }
+            return;
+        }
+        if (!sqlite3_get_autocommit(db)) sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        impl_.shared = false;
+        if (!impl_.sharedFailure)
+            impl_.sharedFailure = std::make_exception_ptr(std::runtime_error("Shared chart feature transaction rolled back"));
+    }
+};
+} // namespace
+
 FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, const ChartRecordSource& records,
                                              bool managed, std::stop_token stop, bool grouped, const WhileQueued& work) {
     checkStop(stop);
@@ -1855,9 +2006,18 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         const auto& [source, member, fingerprint] = version;
         auto* db = impl_->database.get();
         std::optional<Transaction> transaction;
-        if (!grouped) transaction.emplace(db, false);
-        else if (!impl_->initialImport || sqlite3_get_autocommit(db)) {
-            throw std::runtime_error("Initial feature transaction aborted");
+        std::optional<SharedCell<Impl>> cell;
+        const auto release = [&] {
+            if (transaction) transaction->commit();
+            if (cell) cell->release();
+        };
+        if (grouped) {
+            if (!impl_->initialImport || sqlite3_get_autocommit(db))
+                throw std::runtime_error("Initial feature transaction aborted");
+        } else if (impl_->deferred) {
+            cell.emplace(*impl_, prepared.has_value());
+        } else {
+            transaction.emplace(db, false);
         }
         // Start the main WAL write before reading completeness. BEGIN IMMEDIATE
         // would also reserve a writer on the attached inventory during indexing.
@@ -1873,7 +2033,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
                 adopt.bind(3, fingerprint);
                 adopt.run();
                 checkStop(stop);
-                if (transaction) transaction->commit();
+                release();
             }
             return StageResult::retained;
         }
@@ -2020,10 +2180,10 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
             else ++impl_->streamed;
             impl_->writeNs += ns(started);
         }
-        if (transaction) {
+        if (transaction || cell) {
             const auto start = now();
             prep::Timer commitTimer(prep::commit);
-            transaction->commit();
+            release();
             if (profile) impl_->commitNs += ns(start);
         }
         return StageResult::written;
@@ -2038,6 +2198,7 @@ void FeatureStore::removeOlderMembers(std::string_view source, std::string_view 
     for (auto& shard : shards_) shard->removeOlderMembers(source, fingerprint);
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
+    impl_->commitShared();
     Transaction transaction(db, false);
     removeDatasets(db, "SELECT id FROM dataset WHERE source=?1 AND fingerprint<>?2 AND managed=0", {source, fingerprint});
     transaction.commit();
@@ -2052,6 +2213,7 @@ bool FeatureStore::collectRetired(std::string_view fingerprint) {
     const std::lock_guard lock(impl_->mutex);
     if (!impl_->attached) throw std::logic_error("A generation inventory is required to collect indexed charts");
     auto* db = impl_->database.get();
+    impl_->commitShared();
     Transaction transaction(db, false);
     const Statement keep(db, R"sql(
         SELECT 1 FROM generation_inventory.head h JOIN generation_inventory.revision r

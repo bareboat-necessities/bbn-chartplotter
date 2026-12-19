@@ -1873,6 +1873,130 @@ void testNoaaInitialImport(const std::filesystem::path& root) {
     }
 }
 
+// An existing index groups only new cells with a cached archive. A failed group
+// retries individually without stopping the groups after it.
+void testNoaaBatchedImport(const std::filesystem::path& root) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    registerGdalDrivers();
+    ChartSources sources;
+    sources.offline = true;
+    sources.profilePreparation = true;
+    sources.cacheDirectory = root;
+    sources.meshRequest.verifyFrames = true;
+    sources.resources = std::make_shared<ResourceManager>();
+    fs::create_directories(root / "noaa");
+    // Cell 0 is installed first, 5 has no archive and 70 a corrupt one.
+    std::vector<std::string> cells;
+    for (int i = 0; i < 194; ++i) {
+        const auto& id = cells.emplace_back("US5B" + std::to_string(1000 + i));
+        const auto path = root / "noaa" / (id + ".zip");
+        if (i == 5) continue;
+        if (i == 70) {
+            std::ofstream(path, std::ios::binary) << "not a zip archive";
+            continue;
+        }
+        const auto base = root / (id + ".000");
+        writeArchiveCell(base, -72);
+        std::ifstream input(base, std::ios::binary);
+        const std::string bytes(std::istreambuf_iterator<char>(input), {});
+        std::unique_ptr<void, decltype(&CPLCloseZip)> zip(CPLCreateZip(path.c_str(), nullptr), CPLCloseZip);
+        require(zip && !bytes.empty() && CPLCreateFileInZip(zip.get(), base.filename().c_str(), nullptr) == CE_None &&
+                CPLWriteFileInZip(zip.get(), bytes.data(), static_cast<int>(bytes.size())) == CE_None &&
+                CPLCloseFileInZip(zip.get()) == CE_None && CPLCloseZip(zip.release()) == CE_None, "Create NOAA fixture");
+    }
+    InventoryStore inventory(root / "chart-inventory.sqlite");
+    WorkerPool pool(2, sources.resources, WorkerPool::CountPolicy::headless);
+    {
+        ChartLoader loader(pool, ChartLoader::Purpose::preparation);
+        loader.warmCached(sources, {}, std::span(cells).first(1), [&](const auto&, auto error) {
+            require(!error, "Initial NOAA cell failed");
+        }, {}, Priority::visibleChart);
+    }
+    require(fs::exists(root / "features.sqlite") && inventory.active("installed", cells[0], false),
+            "Missing existing feature index");
+    const auto failed = [&](const std::string& id) { return id == cells[5] || id == cells[70]; };
+    std::vector<std::string> completed;
+    bool grouped = false;
+    {
+        prep::Session session(true);
+        ChartLoader loader(pool, ChartLoader::Purpose::preparation);
+        loader.warmCached(sources, {}, cells, [&](const auto& id, auto error) {
+            if (completed.empty() && prep::groupSync.calls) {
+                // The first group shares one writeback and activation. Its
+                // feature commits wait for that writeback instead of a WAL sync.
+                grouped = true;
+                require(prep::groupSync.calls == 1 && prep::fileSync.calls == 0 && prep::activate.calls == 1,
+                        "Repeated or missing group writeback with an existing index");
+                for (const auto& entry : std::span(cells).subspan(1, 4))
+                    require(inventory.active("installed", entry, false).has_value(), "Incomplete group at handoff");
+            }
+            require(static_cast<bool>(error) == failed(id), "Unexpected batched NOAA result for " + id);
+            const auto head = inventory.active("installed", id, false);
+            require(static_cast<bool>(head) != failed(id), "Wrong NOAA publication for " + id);
+            completed.push_back(id);
+        }, {}, Priority::visibleChart);
+        // The corrupt archive fails the second of three groups. Its other
+        // cells activate individually.
+        if (grouped) {
+            require(prep::groupSync.calls == 2 && prep::activate.calls == 2 + 63, "Groups stopped after one failure");
+            require(prep::fileSync.calls > 0, "Restoring did not sync the feature WAL");
+        }
+    }
+    std::ranges::sort(completed);
+    require(completed == cells, "Missing or repeated completion in batched NOAA import");
+    const FeatureStore reopened(root / "features.sqlite", FeatureStore::Mode::readOnly);
+    for (const auto& id : cells) {
+        const auto head = inventory.active("installed", id, false);
+        if (head) require(reopened.containsManaged({head->cell.source.generic_string(), {}, head->cell.fingerprint}),
+                          "Batched NOAA generation not reachable after reopening");
+    }
+}
+
+// Deferred cells share a transaction, but one failing cell must not roll back
+// its neighbours, and restoring commits and keeps every staged cell.
+void testSharedDeferredCommits(const std::filesystem::path& root) {
+    using namespace chart;
+    std::filesystem::create_directories(root);
+    const auto authority = root / "chart-inventory.sqlite";
+    InventoryStore inventory(authority);
+    const auto file = root / "shared.sqlite";
+    const DatasetVersionRef a{"pack", "a", std::string(64, 'a')};
+    const DatasetVersionRef b{"pack", "b", std::string(64, 'b')};
+    const auto data = completeDataset();
+    auto huge = data.features.front();
+    huge.attributes.push_back({"huge", std::string(3U << 20, 'x')});
+    // Too large to queue, the cell streams on this thread and fails after one row.
+    int replays = 0;
+    const ChartRecordSource failing{data.metadata, [&](const ChartRecordConsumer& consume) {
+        consume(data.features.front());
+        if (replays++) throw std::runtime_error("injected feature failure");
+        consume(huge);
+    }};
+    {
+        FeatureStore writer(file, FeatureStore::Mode::readWrite, {.inventory = authority, .parallelEncoding = true});
+        writer.bindInventory(authority);
+        writer.deferCommitSync(true);
+        require(writer.stage(a, chartRecords(data)) == FeatureStore::StageResult::written, "stage shared cell");
+        bool rejected = false;
+        try {
+            writer.stage(b, failing);
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        require(rejected && replays == 2, "Failing cell did not stream inside the shared transaction");
+        writer.commitDeferred();
+        {
+            const FeatureStore reader(file, FeatureStore::Mode::readOnly);
+            require(reader.containsManaged(a) && !reader.containsManaged(b), "A failed cell rolled back its neighbour");
+        }
+        require(writer.stage(b, chartRecords(data)) == FeatureStore::StageResult::written, "Retry after shared failure");
+        writer.deferCommitSync(false);
+    }
+    const FeatureStore reopened(file, FeatureStore::Mode::readOnly);
+    require(reopened.containsManaged(a) && reopened.containsManaged(b), "Deferred commits lost after restore");
+}
+
 void testParallelIndexFailure(const std::filesystem::path& root) {
     using namespace chart;
     namespace fs = std::filesystem;
@@ -2261,6 +2385,8 @@ int main() {
         testStreamedGeneration(root / "streamed-generation-test");
         testRecordOverflow(root / "overflow");
         testNoaaInitialImport(root / "noaa-initial");
+        testNoaaBatchedImport(root / "noaa-batched");
+        testSharedDeferredCommits(root / "shared-deferred");
         testParallelIndexFailure(root / "parallel-index-failure");
         testReissuedPickReplay(root / "reissued-pick-replay");
         testArchiveReconciliation(root / "archive-reconciliation");
