@@ -69,7 +69,7 @@ if [[ -n $radius ]]; then
     run coverage --offline "${download[@]}"
 fi
 for phase in cold warm; do
-    run "$phase" --offline --prepare-cached --profile --prepare-jobs "${PREPARE_JOBS:-4}" "${providers[@]}"
+    run "$phase" --offline --prepare-cached --profile --prepare-memory-mib "${PREPARE_MIB:-192}" --managed-cpu-mib "${CPU_MIB:-768}" --prepare-jobs "${PREPARE_JOBS:-4}" "${providers[@]}"
     grep -E 'Cached ENC profile|Preparation utilization|Feature writer|Cached preparation budget|Resuming individual|Reservations .*pending' "$report/$phase.log" || true
     # Worker diagnostics can share a line with a progress message. Use
     # the published inventory for identity checks after each timed run.

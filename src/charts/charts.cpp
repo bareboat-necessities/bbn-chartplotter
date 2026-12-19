@@ -6,6 +6,7 @@
 #include "charts/charts.hpp"
 #include "charts/supporting_text.hpp"
 #include "charts/cache.hpp"
+#include "charts/cached_preparation.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
@@ -21,7 +22,6 @@
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/osea.hpp"
-#include "charts/cached_preparation.hpp"
 #include "enc/portrayal_sqlite.hpp"
 #include "noaa/catalogue_refresh.hpp"
 #include "noaa/noaa_cell.hpp"
@@ -73,9 +73,9 @@
 #include <syncstream>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
-#include <tuple>
 #include <utility>
 
 namespace chart {

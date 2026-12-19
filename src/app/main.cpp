@@ -1007,6 +1007,7 @@ Options parse(int argc, char** argv) {
         options.display.layers &= ~chart::layerBit(chart::ChartLayer::soundings);
     }
     options.sources.allowBasicPortrayal = options.portrayal != Portrayal::native;
+    options.sources.profilePreparation = options.rendering.profile;
     if (options.sources.cacheDirectory.empty()) {
         options.sources.cacheDirectory = chart::defaultCacheDirectory();
     }
@@ -1019,7 +1020,6 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     const bool steep = options.reliefEnabled && options.tilt.value_or(0) > options.reliefStyle.tiltThreshold;
     auto sources = options.sources;
     sources.meshRequest.metadataOnly = true;
-    sources.profilePreparation = options.rendering.profile;
     // The relief pass uses chart bounds for the initial view. Only 2D cache
     // preparation needs to confirm every prepared portrayal frame here.
     sources.meshRequest.verifyFrames = !steep;
@@ -1396,7 +1396,6 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     const auto cpuStart = std::clock();
 #endif
     auto sources = options.sources;
-    sources.profilePreparation = options.rendering.profile;
     std::clog << "Scanning cached ENC sources" << std::endl;
     auto cached = chart::discoverCachedEncSources(sources.cacheDirectory, sources.enableNoaa, sources.providers,
                                                  {}, {}, sources.resources.get());
