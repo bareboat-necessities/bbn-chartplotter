@@ -19,6 +19,7 @@ endfunction()
 if(MSVC)
     find_package(GDAL 3.10 CONFIG REQUIRED)
     find_package(GEOS 3.10 CONFIG REQUIRED)
+    find_package(PROJ CONFIG REQUIRED)
     find_package(CURL 7.68 REQUIRED)
     find_package(LibArchive REQUIRED)
     find_package(LibXml2 REQUIRED)
@@ -72,7 +73,7 @@ if(MSVC)
         endif()
     endforeach()
 
-    bbn_dependency_group(chart-data GDAL::GDAL GEOS::geos_c CURL::libcurl LibArchive::LibArchive
+    bbn_dependency_group(chart-data GDAL::GDAL GEOS::geos_c PROJ::proj CURL::libcurl LibArchive::LibArchive
         LibXml2::LibXml2 PkgConfig::WINDOWS_CAIRO PNG::PNG)
     bbn_dependency_group(sdl SDL2::SDL2)
     bbn_dependency_group(catalogue PkgConfig::WINDOWS_CATALOGUE deps::lua)
