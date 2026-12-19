@@ -42,7 +42,7 @@ void writeShard(const std::filesystem::path& directory, const std::vector<Cell>&
                 jobs.push_back(std::async(std::launch::async, [&] {
                     for (auto index = next.fetch_add(shards); index < last; index = next.fetch_add(shards)) {
                         const auto& cell = cells[index];
-                        stage(cell.version, cell.records, {});
+                        stage(cell.version, cell.records, {}, {});
                     }
                 }));
             }

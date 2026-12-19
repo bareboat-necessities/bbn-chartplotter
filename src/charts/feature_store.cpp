@@ -1110,7 +1110,7 @@ public:
         thread_.join();
     }
 
-    FeatureStore::StageResult submit(Task task) {
+    FeatureStore::StageResult submit(Task task, const FeatureStore::WhileQueued& work) {
         const auto priority = currentJobPriority();
         auto done = task.get_future();
         {
@@ -1120,6 +1120,14 @@ public:
             queue_.insert(at, Job{priority, std::move(task)});
         }
         changed_.notify_all();
+        // The task borrows the producer's encoded rows. Even failed
+        // portrayal must keep them alive until the last SQLite step.
+        try {
+            if (work) work();
+        } catch (...) {
+            done.wait();
+            throw;
+        }
         return done.get();
     }
 };
@@ -1427,8 +1435,8 @@ void FeatureStore::stage(const DatasetVersionRef& version, const ChartDataset& d
 }
 
 FeatureStore::StageResult FeatureStore::stage(const DatasetVersionRef& version, const ChartRecordSource& source,
-                                             std::stop_token stop) {
-    return write(version, source, true, stop);
+                                             std::stop_token stop, const WhileQueued& work) {
+    return write(version, source, true, stop, false, work);
 }
 
 bool FeatureStore::beginInitialImport() {
@@ -1460,9 +1468,10 @@ void FeatureStore::stageGroup(const std::function<void(const GroupWriter&)>& pre
     std::atomic<bool> failed{};
     lock.unlock();
     try {
-        prepare([&](const DatasetVersionRef& version, const ChartRecordSource& records, std::stop_token token) {
+        prepare([&](const DatasetVersionRef& version, const ChartRecordSource& records,
+                    std::stop_token token, const WhileQueued& work) {
             try {
-                if (write(version, records, true, token, true) != StageResult::written) {
+                if (write(version, records, true, token, true, work) != StageResult::written) {
                     throw std::runtime_error("Chart already staged during initial import");
                 }
             } catch (...) {
@@ -1484,7 +1493,7 @@ void FeatureStore::stageGroup(const std::function<void(const GroupWriter&)>& pre
 }
 
 FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, const ChartRecordSource& records,
-                                             bool managed, std::stop_token stop, bool grouped) {
+                                             bool managed, std::stop_token stop, bool grouped, const WhileQueued& work) {
     checkStop(stop);
     using Clock = std::chrono::steady_clock;
     const bool profile = impl_->profile;
@@ -1690,7 +1699,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     };
     // Future completion is the lifetime and error boundary for both group
     // rollback and the caller's mesh publication.
-    if (prepared) return impl_->writer->submit(std::packaged_task<StageResult()>(persist));
+    if (prepared) return impl_->writer->submit(std::packaged_task<StageResult()>(persist), work);
     return persist();
 }
 
