@@ -82,6 +82,43 @@ void fontCoverage() {
     expect(!empty.image, "Empty text allocated a visible screen image");
 }
 
+void openBridgeIcons() {
+    for (const char* name : {"sensor-gps-bad", "sensor-gps-full", "sensor-gps-medium", "sensor-gps-low",
+                             "satellite-off", "time", "heading-n-up-proposal", "heading-c-up-proposal",
+                             "heading-h-up-proposal", "rotate", "location-generic", "search", "warning-google"}) {
+        for (double dpi : {1., 2.}) {
+            const auto raster = rasterizeScreenText({{40,40}, name, false, 0, OverlayAnnotation::Style::openBridge},
+                                                    24, {dpi,dpi}, nullptr, Priority::visibleChart);
+            expect(raster.image && raster.image->width == 24 * dpi, "Missing OpenBridge icon");
+            const auto& pixels = raster.image->rgba;
+            bool clear = false, solid = false;
+            for (std::size_t i = 3; i < pixels.size(); i += 4) {
+                clear |= pixels[i] == 0;
+                solid |= pixels[i] > 200;
+            }
+            expect(clear && solid, "OpenBridge mask is blank or opaque");
+        }
+    }
+}
+
+void embossedUnits() {
+    for (double dpi : {1., 1.5, 2.}) {
+        const auto raster = rasterizeScreenText({{100, 36}, "FATHOMS", false, 186, OverlayAnnotation::Style::embossed},
+                                                36, {dpi, dpi}, nullptr, Priority::visibleChart);
+        expect(raster.image && raster.bounds.east - raster.bounds.west <= 188, "Units exceed panel width");
+        const auto& pixels = raster.image->rgba;
+        bool light = false, dark = false, face = false;
+        for (std::size_t i = 0; i < pixels.size(); i += 4) {
+            expect(pixels[i+3] < 255, "Opaque unit lettering");
+            if (!pixels[i+3]) continue;
+            light |= pixels[i] > 220;
+            dark |= pixels[i] < 50;
+            face |= pixels[i] == 144 && pixels[i+3] == 88;
+        }
+        expect(light && dark && face, "Missing unit bevel or translucent face");
+    }
+}
+
 void inspectionLanguages() {
     for (const auto scale : {Point{1, 1}, Point{1.25, 1.5}, Point{2, 2}}) {
         const auto render = [&](std::string text) {
@@ -308,6 +345,8 @@ void coveragePicking() {
 int main() {
     try {
         fontCoverage();
+        embossedUnits();
+        openBridgeIcons();
         inspectionLanguages();
         strokeCoverage();
         rasterBudgets();

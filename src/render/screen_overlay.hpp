@@ -11,7 +11,7 @@
 
 namespace chart {
 
-// A grayscale coverage mask in straight-alpha white RGBA. Bounds are aligned
+// Straight-alpha RGBA coverage, white except for embossed shading. Bounds are aligned
 // to framebuffer pixels and expressed in SDL logical pixels. The draw supplies
 // the ink color and opacity; the retained charge follows the immutable image.
 struct ScreenOverlayRaster {

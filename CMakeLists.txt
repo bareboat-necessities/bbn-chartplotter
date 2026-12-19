@@ -248,6 +248,19 @@ endif()
 set(CACHE_VERSION "enc-pages-14")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 
+# Embed the fixed OpenBridge subset. Runtime annotations cannot load arbitrary SVGs.
+set(OPENBRIDGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/third_party/openbridge")
+set(OPENBRIDGE_ENTRIES "")
+foreach(ICON sensor-gps-bad sensor-gps-full sensor-gps-medium sensor-gps-low satellite-off
+             time heading-n-up-proposal heading-c-up-proposal heading-h-up-proposal
+             rotate location-generic search warning-google)
+    set(SVG_PATH "${OPENBRIDGE_DIR}/${ICON}.svg")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SVG_PATH}")
+    file(READ "${SVG_PATH}" SVG_DATA)
+    string(APPEND OPENBRIDGE_ENTRIES "    {\"${ICON}\", R\"svg(${SVG_DATA})svg\"},\n")
+endforeach()
+configure_file(src/render/openbridge.hpp.in "${SHADER_DIR}/openbridge.hpp" @ONLY)
+
 add_library(chart-renderer STATIC
     src/render/overlay_scene.cpp src/render/screen_layout.cpp
     src/render/renderer.cpp src/render/renderer_device.cpp src/render/renderer_overlays.cpp
@@ -256,7 +269,7 @@ add_library(chart-renderer STATIC
     src/render/screen_text.cpp src/render/screen_stroke.cpp ${SHADER_HEADERS})
 target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
 target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL
-    PRIVATE PkgConfig::CHART_DATA PkgConfig::SCREEN_TEXT)
+    PRIVATE PkgConfig::CHART_DATA PkgConfig::SCREEN_TEXT PkgConfig::CATALOGUE)
 
 add_library(chart-language STATIC src/ui/language.cpp)
 target_include_directories(chart-language PUBLIC src)
@@ -315,6 +328,8 @@ target_compile_definitions(chart-pdf PRIVATE "CHART_SCENE_VERSION=\"${SCENE_VERS
 install(TARGETS chartplotter chart-pdf RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES COPYING DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES "${TERRAIN_GRID_ASSET}" assets/gebco-2026-bootstrap.sqlite3 DESTINATION "${TERRAIN_DATA_DESTINATION}")
+install(FILES "${OPENBRIDGE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.openbridge)
+install(FILES "${OPENBRIDGE_DIR}/OpenBridge-NOTICE.md" DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES assets/GEBCO-NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES src/third_party/osea/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.osea)
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)

@@ -69,6 +69,11 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
         batch.upsert.push_back({first + batch.upsert.size(), OverlayAnnotation{p,std::move(value),false,width},
             {tint,0,1,height}, {.pickable=false,.zOrder=96}});
     };
+    auto icon = [&](Point p, const char* name, double side, unsigned tint) {
+        batch.upsert.push_back({first + batch.upsert.size(),
+            OverlayAnnotation{p,name,false,0,OverlayAnnotation::Style::openBridge},
+            {tint,0,1,side}, {.pickable=false,.zOrder=95}});
+    };
     auto polar = [](Point c, double degrees, double radius) {
         const auto a = degrees * std::numbers::pi / 180.;
         return Point{c.x + radius * std::sin(a), c.y - radius * std::cos(a)};
@@ -94,15 +99,9 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
             fix == Fix::recent ? color(69,211,147) : fix == Fix::enhanced ? color(82,174,255) : amber;
         disc({x,y},17,tint,base,93);
         disc({x,y},14,tint,tint,94);
-        auto mark = [&](std::vector<Point> pts) { path(std::move(pts),color(9,24,37),0,3,95); };
-        switch (fix) {
-        case Fix::absent: mark({{x-7,y},{x+7,y}}); break;
-        case Fix::lost: mark({{x-6,y-6},{x+6,y+6}}); mark({{x-6,y+6},{x+6,y-6}}); break;
-        case Fix::stale: mark({{x,y-9},{x,y},{x+6,y+3}}); break;
-        case Fix::degraded: mark({{x,y-8},{x,y+2}}); mark({{x,y+5},{x,y+8}}); break;
-        case Fix::recent: mark({{x-8,y},{x-2,y+6},{x+9,y-6}}); break;
-        case Fix::enhanced: mark({{x-8,y},{x+8,y}}); mark({{x,y-8},{x,y+8}}); break;
-        }
+        constexpr const char* symbols[]{"satellite-off","sensor-gps-bad","time",
+                                        "sensor-gps-low","sensor-gps-medium","sensor-gps-full"};
+        icon({x,y},symbols[int(fix)],22,color(9,24,37));
         constexpr const char* names[]{"NO GPS","FIX LOST","STALE","WEAK FIX","GPS FIX","GPS+"};
         label({x,box.top+55},ui::tr(names[int(fix)]),78,14,ink);
     }
@@ -115,11 +114,10 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
         path({polar(c,a,15),l,r},red,red,1);
         path({polar(c,a+180,15),l,r},ink,ink,1);
         disc(c,2.5,base,base,95);
-        if (following()) {
-            const Point lock{c.x+33,c.y};
-            disc(lock,6,cool,base,93);
-            disc(lock,2,cool,cool,94);
-        }
+        constexpr const char* symbols[]{"heading-n-up-proposal","heading-c-up-proposal",
+                                        "heading-h-up-proposal","rotate"};
+        icon({c.x-33,c.y},symbols[int(orientation.mode)],22,orientation.unavailable ? amber : ink);
+        if (following()) icon({c.x+33,c.y},"location-generic",20,cool);
         constexpr const char* modes[]{"NORTH UP","COURSE UP","HEADING UP","MANUAL"};
         const auto mode = orientation.unavailable ?
             (orientation.mode == Mode::course ? "NO COURSE" : "NO HEADING") : modes[int(orientation.mode)];
@@ -127,14 +125,18 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
     }
     if (!std::get<2>(layout).empty()) {
         const auto& text = std::get<2>(layout);
-        const double w = std::clamp(46.+11*text.size(),104.,190.);
-        const double x = box.right-w+19, y = box.unitsTop()+16;
-        const auto tint = units.mixed || *units.first == SoundingUnit::any ? amber : cool;
-        panel(box.right-w,y-16,w,32,rim);
-        path({{x-10,y-7},{x-5,y-9},{x,y-7},{x+5,y-9},{x+10,y-7}},tint);
-        path({{x,y-4},{x,y+8}},tint);
-        path({{x-5,y+3},{x,y+8},{x+5,y+3}},tint);
-        label({box.right-w/2+15,y},text,w-40,16,tint);
+        const double y = box.unitsTop()+16;
+        if (units.mixed || units.first == SoundingUnit::any) {
+            const double w = std::clamp(24.+11*text.size(),104.,190.);
+            panel(box.right-w,y-16,w,32,amber);
+            label({box.right-w/2,y},text,w-16,16,amber);
+        } else {
+            const auto light = night ? color(237,137,108) : dusk ? color(250,225,194) : color(255,255,255);
+            const double height = size.x < 490 ? 29. : 36.;
+            batch.upsert.push_back({first + batch.upsert.size(),
+                OverlayAnnotation{{box.right-95,y},text,false,186,OverlayAnnotation::Style::embossed},
+                {light,0,1,height}, {.pickable=false,.zOrder=96}});
+        }
     }
     if (!warning.empty()) {
         const bool extreme = zoom_ == ZoomLevel::extreme;
@@ -145,14 +147,7 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
         const double w = std::min({size.x-20,270.,116.+9*title.size()});
         // The geographic tabs start at y=40, even when both overlays are open.
         panel(10,6,w,30,tint);
-        if (alert) {
-            path({{31,10},{42,30},{20,30}},tint,tint,1);
-            path({{31,16},{31,23}},base,0,3,95);
-            path({{31,25},{31,28}},base,0,3,95);
-        } else {
-            disc({28,18},7,tint,base,93);
-            path({{33,23},{40,30}},tint,0,3);
-        }
+        icon({31,21},alert ? "warning-google" : "search",26,tint);
         label({46+(w-112)/2,21},title,w-112,14,ink);
         path({{w-62,11},{w-62,31}},rim,0,1);
         label({w-26,21},warning,64,17,tint);

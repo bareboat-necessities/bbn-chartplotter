@@ -4,7 +4,9 @@
 
 #include "render/screen_overlay.hpp"
 
+#include "openbridge.hpp"
 #include <pango/pangocairo.h>
+#include <librsvg/rsvg.h>
 
 #include <algorithm>
 #include <cmath>
@@ -39,6 +41,45 @@ void check(cairo_status_t status) {
     if (status != CAIRO_STATUS_SUCCESS) {
         throw ResourcePressure("Screen text rasterization could not be completed");
     }
+}
+
+ScreenOverlayRaster iconRaster(std::string_view name, Point anchor, double size, Point scale,
+                               ResourceManager* resources, Priority priority) {
+    ScreenOverlayRaster result;
+    const auto icon = std::ranges::find(openBridgeIcons, name, &OpenBridgeIcon::name);
+    if (icon == std::end(openBridgeIcons)) return result;
+    const int w = std::max(1, static_cast<int>(std::round(size * scale.x)));
+    const int h = std::max(1, static_cast<int>(std::round(size * scale.y)));
+    const auto bytes = static_cast<std::size_t>(w) * h * 4;
+    auto working = reserve(resources, ResourceKind::preparation, 64 * 1024 + bytes, priority);
+    result.charge = reserve(resources, ResourceKind::overlayRaster, sizeof(OverlayImage) + bytes, priority);
+    std::unique_ptr<RsvgHandle, decltype(&g_object_unref)> handle(
+        rsvg_handle_new_from_data(reinterpret_cast<const guint8*>(icon->svg.data()), icon->svg.size(), nullptr),
+        g_object_unref);
+    if (!handle) throw std::runtime_error("Invalid embedded OpenBridge SVG");
+    Surface surface(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h), cairo_surface_destroy);
+    check(cairo_surface_status(surface.get()));
+    Context context(cairo_create(surface.get()), cairo_destroy);
+    const RsvgRectangle viewport{0, 0, static_cast<double>(w), static_cast<double>(h)};
+    if (!rsvg_handle_render_document(handle.get(), context.get(), &viewport, nullptr))
+        throw std::runtime_error("Cannot render OpenBridge icon");
+    check(cairo_status(context.get()));
+    cairo_surface_flush(surface.get());
+    auto image = std::make_shared<OverlayImage>();
+    image->width = w;
+    image->height = h;
+    image->rgba.resize(bytes, 255);
+    const auto* data = cairo_image_surface_get_data(surface.get());
+    const auto stride = cairo_image_surface_get_stride(surface.get());
+    for (int y = 0; y < h; ++y) {
+        const auto* row = reinterpret_cast<const std::uint32_t*>(data + y * stride);
+        for (int x = 0; x < w; ++x)
+            image->rgba[(static_cast<std::size_t>(y) * w + x) * 4 + 3] = static_cast<std::uint8_t>(row[x] >> 24);
+    }
+    const double left = std::round(anchor.x - w * .5), top = std::round(anchor.y - h * .5);
+    result.bounds = {left / scale.x, top / scale.y, (left + w) / scale.x, (top + h) / scale.y};
+    result.image = std::move(image);
+    return result;
 }
 
 struct Line {
@@ -84,6 +125,10 @@ ScreenOverlayRaster rasterizeScreenText(const OverlayAnnotation& annotation, dou
         throw std::invalid_argument("Screen text position exceeds framebuffer coordinates");
     }
 
+    if (annotation.style == OverlayAnnotation::Style::openBridge)
+        return iconRaster(annotation.text, anchor, fontSizePixels, pixelsPerLogical, resources, priority);
+    const bool embossed = annotation.style == OverlayAnnotation::Style::embossed;
+
     // Admit the bounded font/context and glyph working set before asking Cairo
     // to allocate it. The actual A8 surface is admitted separately below.
     auto workingCharge = reserve(resources, ResourceKind::preparation,
@@ -108,6 +153,7 @@ ScreenOverlayRaster rasterizeScreenText(const OverlayAnnotation& annotation, dou
     const double size = fontSizePixels * pixelsPerLogical.y;
     pango_font_description_set_family(font.get(), "DejaVu Sans");
     pango_font_description_set_absolute_size(font.get(), size * PANGO_SCALE);
+    if (embossed) pango_font_description_set_weight(font.get(), PANGO_WEIGHT_BOLD);
     pango_layout_set_font_description(layout.get(), font.get());
     std::unique_ptr<gchar, decltype(&g_free)> utf8(
         g_utf8_make_valid(annotation.text.data(), annotation.text.size()), g_free);
@@ -206,10 +252,23 @@ ScreenOverlayRaster rasterizeScreenText(const OverlayAnnotation& annotation, dou
     image->width = imageWidth;
     image->height = imageHeight;
     image->rgba.resize(bytes, 255);
+    // Sample the glyph mask at a fixed fraction of the em so the bevel scales with DPI.
+    const int bevel = std::max(1, static_cast<int>(std::round(size / 22)));
+    auto coverage = [&](int x, int y) -> int {
+        if (x < 0 || y < 0 || x >= widthPixels || y >= heightPixels) return 0;
+        return alpha[static_cast<std::size_t>(y) * stride + x];
+    };
     for (std::uint32_t y = 0; y < imageHeight; ++y) {
         for (std::uint32_t x = 0; x < imageWidth; ++x) {
-            image->rgba[(static_cast<std::size_t>(y) * imageWidth + x) * 4 + 3] =
-                alpha[(static_cast<std::size_t>(y) + y0) * stride + x + x0];
+            const int px = x0 + static_cast<int>(x), py = y0 + static_cast<int>(y);
+            auto* pixel = image->rgba.data() + (static_cast<std::size_t>(y) * imageWidth + x) * 4;
+            pixel[3] = static_cast<std::uint8_t>(coverage(px, py));
+            if (!embossed || !pixel[3]) continue;
+            // Light from the upper left. Keep the face translucent and the edges crisp.
+            const int slope = coverage(px + bevel, py + bevel) - coverage(px - bevel, py - bevel);
+            const int shade = 144 + (slope > 0 ? 111 : 134) * slope / 255;
+            pixel[0] = pixel[1] = pixel[2] = static_cast<std::uint8_t>(shade);
+            pixel[3] = static_cast<std::uint8_t>(pixel[3] * (88 + 125 * std::abs(slope) / 255) / 255);
         }
     }
     result.bounds = {(left + x0) / pixelsPerLogical.x, (top + y0) / pixelsPerLogical.y,

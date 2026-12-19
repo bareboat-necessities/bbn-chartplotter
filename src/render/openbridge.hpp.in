@@ -1,0 +1,8 @@
+#pragma once
+#include <string_view>
+
+namespace chart {
+struct OpenBridgeIcon { std::string_view name, svg; };
+inline constexpr OpenBridgeIcon openBridgeIcons[]{
+@OPENBRIDGE_ENTRIES@};
+}
