@@ -73,6 +73,47 @@ void zip(const fs::path& path, Entries entries) {
     require(archive_write_close(writer.get()) == ARCHIVE_OK, "Cannot finish ZIP fixture");
 }
 
+void zipCopy() {
+    const Scratch scratch;
+    const auto national = scratch.path / "All_ENCs.zip";
+    const std::string base(70000, 'b');
+    // libarchive defers deflated sizes to data descriptors. The copy must not.
+    zip(national, {{"ENC_ROOT/US5TEST1/US5TEST1.000", base}, {"ENC_ROOT/US5TEST1/US5TEST1.001", "update"},
+                   {"ENC_ROOT/US5TEST1/NOTE.TXT", "note"}, {"ENC_ROOT/US5OTHER/US5OTHER.000", "other"}});
+    const chart::ResourceManager resources;
+    {
+        const auto manifest = chart::readChartArchiveManifest(national, {}, chart::maxChartArchiveExpandedBytes,
+                                                              &resources);
+        require(manifest.files.size() == 4 && manifest.files[1].path == "ENC_ROOT/US5TEST1/NOTE.TXT",
+                "Unexpected national ZIP fixture manifest");
+        chart::ChartZipCopier copier(national, manifest, {}, &resources);
+        const auto cell = scratch.path / "US5TEST1.zip";
+        copier.copy({2, 3, 1}, cell);
+        chart::validateNoaaCellArchive(cell, "US5TEST1", {});
+        const auto copied = chart::readChartArchiveManifest(cell);
+        std::vector<std::pair<std::string, std::string>> contents;
+        chart::visitChartArchiveFiles(cell, copied, {}, [&](const chart::ChartArchiveFile& file,
+                                                            const chart::ChartArchiveRead& read) {
+            std::string data, buffer(4096, '\0');
+            for (auto count = read(buffer.data(), buffer.size()); count; count = read(buffer.data(), buffer.size())) {
+                data.append(buffer.data(), count);
+            }
+            contents.emplace_back(file.path.generic_string(), std::move(data));
+        });
+        require(contents == std::vector<std::pair<std::string, std::string>>{
+                    {"ENC_ROOT/US5TEST1/US5TEST1.000", base}, {"ENC_ROOT/US5TEST1/US5TEST1.001", "update"},
+                    {"ENC_ROOT/US5TEST1/NOTE.TXT", "note"}},
+                "Copied ZIP lost, reordered or changed cell members");
+        const auto other = scratch.path / "other.zip";
+        zip(other, {{"ENC_ROOT/US5OTHER/US5OTHER.000", "other"}});
+        bool mismatch{};
+        try { static_cast<void>(chart::ChartZipCopier(other, manifest)); }
+        catch (const std::runtime_error&) { mismatch = true; }
+        require(mismatch, "ZIP copier accepted a manifest from another archive");
+    }
+    require(resources.snapshot().cpuBytes == 0, "ZIP copy memory charge was not released");
+}
+
 void rarReaderContention() {
     using namespace std::chrono_literals;
     const Scratch scratch;
@@ -392,6 +433,7 @@ extern "C" locale_t __wrap_newlocale(int categories, const char* name, locale_t 
 int main(int argc, char** argv) {
     try {
         archiveManifest();
+        zipCopy();
         rarReaderContention();
         archiveText();
         invalidAndMissing();

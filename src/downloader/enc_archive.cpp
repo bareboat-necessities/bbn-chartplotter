@@ -58,6 +58,7 @@ std::uint64_t littleEndian(std::span<const char> bytes, std::size_t offset, std:
 struct ZipDirectory {
     std::uint64_t entries{};
     std::uint64_t bytes{};
+    std::uint64_t offset{};
     std::uint64_t end{};
 };
 
@@ -112,7 +113,7 @@ ZipDirectory zipDirectory(std::ifstream& input, std::uint64_t fileSize) {
             entries > bytes / 46 || offset > directoryEnd || bytes > directoryEnd - offset) {
             throw std::runtime_error("Chart ZIP directory exceeds archive limits or is invalid");
         }
-        return {entries, bytes, zipEnd};
+        return {entries, bytes, offset, zipEnd};
     }
     throw std::runtime_error("Chart ZIP end of central directory is missing");
 }
@@ -499,6 +500,221 @@ void extractChartArchiveFiles(const fs::path& package, const ChartArchiveManifes
         if (written != file.size) throw std::runtime_error("Chart archive entry is truncated");
         output.close();
     }, stop, resources);
+}
+
+namespace {
+
+constexpr std::uint32_t zipLocalSignature = 0x04034b50;
+constexpr std::uint32_t zipCentralSignature = 0x02014b50;
+constexpr std::uint32_t zipEndSignature = 0x06054b50;
+constexpr std::uint64_t zip32Limit = 0xffffffff;
+
+void putLittleEndian(std::string& out, std::uint64_t value, std::size_t width) {
+    for (std::size_t i = 0; i < width; ++i) out.push_back(static_cast<char>((value >> (8 * i)) & 0xff));
+}
+
+} // namespace
+
+struct ChartZipCopier::State {
+    struct Member {
+        std::uint64_t header{};
+        std::uint64_t compressed{};
+        std::uint32_t crc{};
+        std::uint16_t flags{}, method{}, time{}, date{};
+        bool listed{};
+    };
+
+    State(const ChartArchiveManifest& files, std::stop_token token, ResourceReservation reservation)
+        : manifest(files), stop(std::move(token)), working(std::move(reservation)) {}
+
+    const ChartArchiveManifest& manifest;
+    std::stop_token stop;
+    ResourceReservation working;
+    std::ifstream input;
+    // Member data precedes the central directory.
+    std::uint64_t dataEnd{};
+    std::vector<Member> members;
+    std::vector<char> buffer = std::vector<char>(readerBufferSize);
+};
+
+ChartZipCopier::ChartZipCopier(const fs::path& zip, const ChartArchiveManifest& manifest, std::stop_token stop,
+                               const ResourceManager* resources)
+    : state_(std::make_unique<State>(manifest, stop, reserveScan(resources))) {
+    auto& state = *state_;
+    checkStop(stop);
+    if (!fs::is_regular_file(fs::symlink_status(zip)) || fs::file_size(zip) > maxEncArchiveBytes) {
+        throw std::runtime_error("Chart exchange set must be a regular archive no larger than 1 GiB: " + zip.string());
+    }
+    state.input.open(zip, std::ios::binary);
+    std::array<char, 2> prefix{};
+    state.input.read(prefix.data(), prefix.size());
+    if (!state.input || std::string_view(prefix.data(), prefix.size()) != "PK") {
+        throw std::runtime_error("Copying chart archive members requires a ZIP: " + zip.string());
+    }
+    const auto directory = zipDirectory(state.input, fs::file_size(zip));
+    if (!state.working.tryGrow(directory.bytes + manifest.files.size() * sizeof(State::Member))) {
+        throw ResourcePressure("Chart ZIP directory exceeds the preparation memory budget");
+    }
+    state.dataEnd = directory.offset;
+    state.members.resize(manifest.files.size());
+    {
+        std::vector<char> records(directory.bytes);
+        state.input.clear();
+        state.input.seekg(static_cast<std::streamoff>(directory.offset));
+        state.input.read(records.data(), static_cast<std::streamsize>(records.size()));
+        if (!state.input) throw std::runtime_error("Cannot read chart ZIP directory: " + zip.string());
+        std::uint64_t copied{};
+        std::size_t at{};
+        for (std::uint64_t entry = 0; entry < directory.entries; ++entry) {
+            checkStop(stop);
+            if (records.size() - at < 46 || littleEndian(records, at, 4) != zipCentralSignature) {
+                throw std::runtime_error("Invalid chart ZIP directory entry");
+            }
+            const auto nameLength = littleEndian(records, at + 28, 2);
+            const auto extraLength = littleEndian(records, at + 30, 2);
+            const auto record = 46 + nameLength + extraLength + littleEndian(records, at + 32, 2);
+            if (records.size() - at < record) throw std::runtime_error("Truncated chart ZIP directory entry");
+            State::Member member{
+                littleEndian(records, at + 42, 4), littleEndian(records, at + 20, 4),
+                static_cast<std::uint32_t>(littleEndian(records, at + 16, 4)),
+                static_cast<std::uint16_t>(littleEndian(records, at + 8, 2)),
+                static_cast<std::uint16_t>(littleEndian(records, at + 10, 2)),
+                static_cast<std::uint16_t>(littleEndian(records, at + 12, 2)),
+                static_cast<std::uint16_t>(littleEndian(records, at + 14, 2)), true};
+            auto size = littleEndian(records, at + 24, 4);
+            // A ZIP64 field holds, in order, each value saturated in the fixed record.
+            for (auto extra = at + 46 + nameLength, end = extra + extraLength; end - extra >= 4;) {
+                const auto id = littleEndian(records, extra, 2);
+                const auto length = littleEndian(records, extra + 2, 2);
+                extra += 4;
+                if (length > end - extra) throw std::runtime_error("Invalid chart ZIP extra field");
+                if (id == 1) {
+                    auto field = extra;
+                    for (auto* value : {&size, &member.compressed, &member.header}) {
+                        if (*value != zip32Limit) continue;
+                        if (extra + length - field < 8) throw std::runtime_error("Invalid ZIP64 member field");
+                        *value = littleEndian(records, field, 8);
+                        field += 8;
+                    }
+                }
+                extra += length;
+            }
+            const std::string_view name(records.data() + at + 46, nameLength);
+            at += record;
+            const auto path = chartArchiveMemberPath(name);
+            const auto file = path ? std::ranges::lower_bound(manifest.files, *path, {}, &ChartArchiveFile::path)
+                                   : manifest.files.end();
+            if (file == manifest.files.end() || file->path != *path) {
+                // The manifest omits directories.
+                if (size == 0) continue;
+                throw std::runtime_error("Chart ZIP directory does not match its entries");
+            }
+            auto& slot = state.members[static_cast<std::size_t>(file - manifest.files.begin())];
+            if (slot.listed || size != file->size) {
+                throw std::runtime_error("Chart ZIP directory does not match its entries: " + file->path.string());
+            }
+            if (member.flags & 0x2041) throw std::runtime_error("Encrypted chart ZIP member: " + file->path.string());
+            if (member.method != 0 && member.method != 8) {
+                throw std::runtime_error("Unsupported compression in chart ZIP member: " + file->path.string());
+            }
+            // Members cannot overlap, so together they fit before the directory.
+            copied += member.compressed;
+            if ((member.method == 0 && member.compressed != size) || member.header >= state.dataEnd ||
+                member.compressed > state.dataEnd - member.header || copied > state.dataEnd) {
+                throw std::runtime_error("Invalid chart ZIP member bounds: " + file->path.string());
+            }
+            slot = member;
+        }
+        if (std::ranges::any_of(state.members, [](const State::Member& member) { return !member.listed; })) {
+            throw std::runtime_error("Chart ZIP directory does not match its entries");
+        }
+    }
+    if (state.working.bytes() > directory.bytes) state.working.shrink(state.working.bytes() - directory.bytes);
+}
+
+ChartZipCopier::~ChartZipCopier() = default;
+
+void ChartZipCopier::copy(const std::vector<std::size_t>& files, const fs::path& output) {
+    auto& state = *state_;
+    checkStop(state.stop);
+    if (files.size() >= 0xffff) throw std::runtime_error("Too many members for one chart ZIP");
+    std::ofstream out(output, std::ios::binary | std::ios::trunc);
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    std::string header;
+    std::string central;
+    std::uint64_t offset{};
+    for (const auto index : files) {
+        checkStop(state.stop);
+        const auto& member = state.members.at(index);
+        const auto& file = state.manifest.files[index];
+        // Local headers may add their own extra fields and defer sizes to a data descriptor.
+        std::array<char, 30> local{};
+        state.input.clear();
+        state.input.seekg(static_cast<std::streamoff>(member.header));
+        state.input.read(local.data(), local.size());
+        if (!state.input || littleEndian(local, 0, 4) != zipLocalSignature || littleEndian(local, 8, 2) != member.method) {
+            throw std::runtime_error("Invalid chart ZIP local header: " + file.path.string());
+        }
+        std::string localName(littleEndian(local, 26, 2), '\0');
+        state.input.read(localName.data(), static_cast<std::streamsize>(localName.size()));
+        const auto data = member.header + local.size() + localName.size() + littleEndian(local, 28, 2);
+        if (!state.input || chartArchiveMemberPath(localName) != file.path || data > state.dataEnd ||
+            member.compressed > state.dataEnd - data) {
+            throw std::runtime_error("Invalid chart ZIP local header: " + file.path.string());
+        }
+        if (offset >= zip32Limit) throw std::runtime_error("Chart ZIP copy exceeds 4 GiB");
+        const auto name = file.path.generic_u8string();
+        const bool utf8 = std::ranges::any_of(name, [](char8_t c) { return c >= 0x80; });
+        const auto flags = static_cast<std::uint16_t>((member.flags & 0x0006) | (utf8 ? 0x0800 : 0));
+        const auto version = member.method == 8 ? 20 : 10;
+        // Sizes and CRC come from the directory, so the copy needs no data descriptor.
+        const auto describe = [&](std::string& record) {
+            putLittleEndian(record, version, 2);
+            putLittleEndian(record, flags, 2);
+            putLittleEndian(record, member.method, 2);
+            putLittleEndian(record, member.time, 2);
+            putLittleEndian(record, member.date, 2);
+            putLittleEndian(record, member.crc, 4);
+            putLittleEndian(record, member.compressed, 4);
+            putLittleEndian(record, file.size, 4);
+            putLittleEndian(record, name.size(), 2);
+            putLittleEndian(record, 0, 2);
+        };
+        header.clear();
+        putLittleEndian(header, zipLocalSignature, 4);
+        describe(header);
+        header.append(reinterpret_cast<const char*>(name.data()), name.size());
+        out.write(header.data(), static_cast<std::streamsize>(header.size()));
+        state.input.seekg(static_cast<std::streamoff>(data));
+        for (auto remaining = member.compressed; remaining;) {
+            checkStop(state.stop);
+            const auto count = static_cast<std::streamsize>(std::min<std::uint64_t>(remaining, state.buffer.size()));
+            state.input.read(state.buffer.data(), count);
+            if (!state.input) throw std::runtime_error("Cannot read chart ZIP member: " + file.path.string());
+            out.write(state.buffer.data(), count);
+            remaining -= static_cast<std::uint64_t>(count);
+        }
+        putLittleEndian(central, zipCentralSignature, 4);
+        putLittleEndian(central, 0x031e, 2); // Unix, ZIP 3.0
+        describe(central);
+        putLittleEndian(central, 0, 2 + 2 + 2);
+        putLittleEndian(central, 0100644u << 16, 4);
+        putLittleEndian(central, offset, 4);
+        central.append(reinterpret_cast<const char*>(name.data()), name.size());
+        offset += header.size() + member.compressed;
+    }
+    if (offset + central.size() > zip32Limit) throw std::runtime_error("Chart ZIP copy exceeds 4 GiB");
+    header.clear();
+    putLittleEndian(header, zipEndSignature, 4);
+    putLittleEndian(header, 0, 4);
+    putLittleEndian(header, files.size(), 2);
+    putLittleEndian(header, files.size(), 2);
+    putLittleEndian(header, central.size(), 4);
+    putLittleEndian(header, offset, 4);
+    putLittleEndian(header, 0, 2);
+    out.write(central.data(), static_cast<std::streamsize>(central.size()));
+    out.write(header.data(), static_cast<std::streamsize>(header.size()));
+    out.close();
 }
 
 ChartArchiveManifest readNoaaNationalManifest(const fs::path& zip, std::stop_token stop, const ResourceManager* resources) {

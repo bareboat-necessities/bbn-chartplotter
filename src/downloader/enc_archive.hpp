@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -56,6 +57,24 @@ void extractChartArchiveFiles(const std::filesystem::path& package, const ChartA
                               const std::filesystem::path& staging,
                               const std::vector<std::filesystem::path>& members = {}, std::stop_token stop = {},
                               const ResourceManager* resources = nullptr);
+
+// Copies members of a validated ZIP into new ZIPs without expanding them.
+// Only stored and deflated members are accepted, as GDAL's /vsizip/ reads.
+class ChartZipCopier {
+public:
+    ChartZipCopier(const std::filesystem::path& zip, const ChartArchiveManifest& manifest, std::stop_token stop = {},
+                   const ResourceManager* resources = nullptr);
+    ~ChartZipCopier();
+    ChartZipCopier(const ChartZipCopier&) = delete;
+    ChartZipCopier& operator=(const ChartZipCopier&) = delete;
+
+    // Writes manifest.files[i] for each index, in order, to a new ZIP.
+    void copy(const std::vector<std::size_t>& files, const std::filesystem::path& output);
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
 
 ChartArchiveManifest readNoaaNationalManifest(const std::filesystem::path& zip, std::stop_token stop,
                                               const ResourceManager* resources);
