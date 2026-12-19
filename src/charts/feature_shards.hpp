@@ -12,7 +12,7 @@
 
 namespace chart {
 #if defined(__aarch64__) || defined(_M_ARM64)
-inline constexpr unsigned nativeFeatureShards = 4;
+inline constexpr unsigned nativeFeatureShards = 2;
 #elif defined(__x86_64__) || defined(_M_X64)
 inline constexpr unsigned nativeFeatureShards = 8;
 #else
