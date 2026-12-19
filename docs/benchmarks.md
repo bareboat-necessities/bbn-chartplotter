@@ -106,6 +106,8 @@ for shards in 1 4 8; do
 done
 ```
 
+To measure queries on a published Japan cache, run `build/feature-writers --query-japan "$cache/features.sqlite"`. The test discards five warmups and reports 30 timings per operation. It queries five windows around Tokyo Bay, searches for Tokyo and measures one-nautical-mile proximity queries. Index-only outputs lack the published inventory needed for these probes.
+
 Eight producers share the preparation queue. The index writers divide a 32 MiB page cache budget. Timing includes record replay, index creation, reopening and checking every managed record order. It excludes source downloads, mesh compilation and inventory publication. The output has no active inventory heads and cannot serve as a viewer cache.
 
 A local amd64 experiment used 1,633 Japan cells and 822,990 records from the same standalone input. Runs rotated the order of the layouts. Some runs shared the host with compilation. Four shards here simulate the arm64 layout on amd64.

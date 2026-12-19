@@ -24,9 +24,48 @@ struct Cell {
     ChartRecordSource records;
 };
 
+template<class Query>
+void measure(std::string_view name, Query query) {
+    using namespace std::chrono;
+    std::vector<double> ms;
+    std::size_t matches{};
+    for (int i = 0; i < 35; ++i) {
+        const auto start = steady_clock::now();
+        const auto count = query(i % 5);
+        if (i < 5) continue;
+        ms.push_back(duration<double, std::milli>(steady_clock::now() - start).count());
+        matches += count;
+    }
+    std::sort(ms.begin(), ms.end());
+    std::cout << name << " matches=" << matches << " median_ms=" << (ms[14] + ms[15]) / 2
+              << " p95_ms=" << ms[28] << std::endl;
+}
+
+void japanQueries(const std::filesystem::path& file) {
+    FeatureStore reader(file, FeatureStore::Mode::readOnly);
+    const auto extent = [](int k) {
+        const double x = 139.70 + k * .02;
+        return FeatureQueryExtent{x, 35.51, x + .04, 35.55};
+    };
+    measure("box", [&](int k) { return reader.search({{}, {}, extent(k), 50}).size(); });
+    measure("text", [&](int) { return reader.search({"Tokyo", {}, {}, 50}).size(); });
+    measure("scan", [&](int k) {
+        unsigned n{};
+        const auto result = reader.visitSpatialCandidates(extent(k), {}, {}, 50, [](const auto&) {},
+            [&](const auto&) { ++n; return true; });
+        if (result.cancelled || result.catalogueChanged) throw std::runtime_error("Unstable inventory");
+        return n;
+    });
+    measure("nearby", [&](int k) { return reader.nearby(extent(k).west, 35.53, 1., {}, 50).size(); });
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 3 && std::string_view(argv[1]) == "--query-japan") {
+        japanQueries(argv[2]);
+        return 0;
+    }
     if (argc != 7) throw std::invalid_argument("feature-writers INPUT.sqlite NEW_DIRECTORY SHARDS WORKERS parallel|stream REGIONS.tsv");
     const unsigned shards = std::stoul(argv[3]), workers = std::stoul(argv[4]);
     const std::string mode = argv[5];

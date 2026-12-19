@@ -317,14 +317,16 @@ void setDatasetView(sqlite3* db, bool attached) {
         execute(db, "CREATE TEMP VIEW visible_dataset AS SELECT * FROM main.dataset");
         return;
     }
+    // Probe revision_source_version first, then head_active. Without the
+    // join order SQLite can walk every installed head once per dataset.
     const auto view = R"sql(
         CREATE TEMP VIEW visible_dataset AS SELECT d.* FROM main.dataset d
         WHERE EXISTS (
-            SELECT 1 FROM generation_inventory.head h JOIN generation_inventory.revision r ON h.active = r.id
+            SELECT 1 FROM generation_inventory.revision r CROSS JOIN generation_inventory.head h ON h.active = r.id
             WHERE h.collection = 'installed' AND r.source = d.source AND r.member = d.member
               AND r.fingerprint = d.fingerprint)sql" + currentProductSql() + R"sql(
         ) OR (d.managed <> 1 AND NOT EXISTS (
-            SELECT 1 FROM generation_inventory.head h JOIN generation_inventory.revision r ON h.active = r.id
+            SELECT 1 FROM generation_inventory.revision r CROSS JOIN generation_inventory.head h ON h.active = r.id
             WHERE h.collection = 'installed' AND r.source = d.source AND r.member = d.member
         ) AND (d.member='' OR NOT EXISTS (
             SELECT 1 FROM generation_inventory.catalogue c WHERE c.collection='local-archive:' || d.source
