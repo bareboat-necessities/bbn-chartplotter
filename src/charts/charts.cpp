@@ -6,6 +6,7 @@
 #include "charts/charts.hpp"
 #include "charts/supporting_text.hpp"
 #include "charts/cache.hpp"
+#include "charts/cached_preparation.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
@@ -72,6 +73,7 @@
 #include <syncstream>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -781,7 +783,8 @@ public:
 #ifdef BBN_HAS_FEATURE_DATABASE
         vector->featureDatabase = sources.featureDatabase.empty() ? cacheDirectory_ / "features.sqlite" :
             fs::absolute(sources.featureDatabase).lexically_normal();
-        FeatureStore::Options writer{.resources = resources_, .inventory = cacheDirectory_ / "chart-inventory.sqlite"};
+        FeatureStore::Options writer{.resources = resources_, .inventory = cacheDirectory_ / "chart-inventory.sqlite",
+                                     .parallelEncoding = workers_.size() > 1, .profile = sources.profilePreparation};
         // Keep more R-tree and FTS pages resident while loading a regional collection.
         // The manager charges the entire cache up front. Leave small budgets alone.
         if (parallelIndexReads && resources_) {
@@ -971,7 +974,7 @@ public:
             ResourceReservation scratch;
             if (catalogue) {
                 // S-57 also needs space for topology and the GDAL decoder.
-                scratch = bulkScratch((path.extension() == ".osea" ? 28ULL : 24ULL) << 20);
+                scratch = bulkScratch(path.extension() == ".osea" ? oseaPortrayalBytes : (24ULL << 20));
                 if (!scratch.bytes()) scratch = bulkScratch(12ULL << 20);
             }
             auto result = catalogue
@@ -1091,16 +1094,18 @@ struct ChartIndex {
 #endif
     }
 
-    [[nodiscard]] bool write(const ChartRecordSource& dataset, std::stop_token stop) const {
+    [[nodiscard]] bool write(const ChartRecordSource& dataset, std::stop_token stop,
+                             const std::function<void()>& work = {}) const {
 #ifdef BBN_HAS_FEATURE_DATABASE
         if (initial) {
-            (*initial->write)({source, member, fingerprint}, dataset, stop);
+            (*initial->write)({source, member, fingerprint}, dataset, stop, work);
             return true;
         }
-        return compiler.featureStore()->stage({source, member, fingerprint}, dataset, stop) ==
+        return compiler.featureStore()->stage({source, member, fingerprint}, dataset, stop, work) ==
             FeatureStore::StageResult::written;
 #else
         static_cast<void>(dataset);
+        static_cast<void>(work);
         static_cast<void>(stop);
         return false;
 #endif
@@ -1577,18 +1582,14 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             if (ingesting) observe({IngestionState::running});
             workspace.emplace(generation->bundle());
             if (!dataset && community) {
-                std::size_t largestGeometry{};
-                // Both concurrent readers share one immutable normalized stream.
-                recordBuffer = compiler.bulkScratch(8ULL << 20);
+                recordBuffer = compiler.bulkScratch(recordBufferBytes);
                 if (!recordBuffer.bytes()) recordBuffer = compiler.bulkScratch(4ULL << 20);
-                dataset = spoolOseaDataset(base, workspace->path(), stop, {}, &largestGeometry, recordBuffer.bytes());
-                const auto writerBytes = needsIndex && !generation->featureDatabase().empty()
-                    ? oseaWriterBytes(compiler, decoderBytes, largestGeometry) : 0;
-                overlapIndex = writerBytes != 0;
-                // Keep the second cursor visible to the batch admitting the next tile.
-                const auto retained = workspaceBytes + writerBytes;
-                work.shrink(retained);
-                if (decoderFinished) decoderFinished(retained);
+                dataset = spoolOseaDataset(base, workspace->path(), stop, {}, nullptr, recordBuffer.bytes());
+                // The queued writer owns a compact copy, so portrayal
+                // never shares the spool cursor with a second worker.
+                overlapIndex = needsIndex && !generation->featureDatabase().empty() && compiler.workers().size() > 1;
+                work.shrink(workspaceBytes);
+                if (decoderFinished) decoderFinished(workspaceBytes);
             }
             if (!dataset) {
                 bool wholeCellFits = s101;
@@ -1604,7 +1605,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                         if (wholeCellFits) work.shrink(required);
                     }
                 }
-                recordBuffer = compiler.bulkScratch(8ULL << 20);
+                recordBuffer = compiler.bulkScratch(recordBufferBytes);
                 if (!recordBuffer.bytes()) recordBuffer = compiler.bulkScratch(4ULL << 20);
                 try {
                     dataset = readGenerationDataset(base, updates, workspace->path(), stop, s101, decoderBytes,
@@ -1674,10 +1675,30 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (overlapIndex) {
             const TemporaryDirectory staging(workspace->path());
             const auto provisional = staging.path() / "unpublished.mesh";
-            const auto [wrote, portrayalFailure] = compileWhileIndexing(compiler.workers(),
-                [&] { return index.write(*dataset, stop); }, [&] {
-                    result = compiler.compileToCache(base, *dataset, staging.path(), provisional, areaGeometry, indexedRecords, stop);
-                });
+            const auto compile = [&] {
+                result = compiler.compileToCache(base, *dataset, staging.path(), provisional, areaGeometry, indexedRecords, stop);
+            };
+            bool wrote;
+            std::exception_ptr portrayalFailure;
+            if (provider == ChartProvider::openseamap) {
+                // Even a saturated pool can portray this chart while the
+                // writer drains older cells. Only publish after both finish.
+                bool compiled = false;
+                const auto tryCompile = [&] {
+                    try {
+                        compile();
+                        compiled = true;
+                    } catch (...) {
+                        portrayalFailure = std::current_exception();
+                    }
+                };
+                wrote = index.write(*dataset, stop, tryCompile);
+                // Large or memory-limited cells were streamed synchronously.
+                if (wrote && !compiled && !portrayalFailure) tryCompile();
+            } else {
+                std::tie(wrote, portrayalFailure) = compileWhileIndexing(compiler.workers(),
+                    [&] { return index.write(*dataset, stop); }, compile);
+            }
             work.shrink(workspaceBytes);
             observe({IngestionState::indexed});
             ingesting = false;
@@ -3047,13 +3068,20 @@ void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std:
         }, cancellation);
 }
 
+static std::size_t cachedDecoderBytes(const ChartSources& sources, const std::string& id) {
+    const auto* cell = remoteProviderCell(sources, id);
+    return cell && cell->osea ? oseaSliceReservation(cell->osea->length) : 0;
+}
+
 #ifdef BBN_HAS_FEATURE_DATABASE
 static void importInitialGroup(const ChartCompiler& compiler, const ChartSources& cached,
                             std::span<const std::string> group, std::stop_token stop, Priority priority) {
     std::vector<InitialCell> cells(group.size());
     compiler.featureStore()->stageGroup([&](const FeatureStore::GroupWriter& write) {
+        CachedPreparationWindow memory(cached.resources ? cached.resources->snapshot().budget.temporaryBytes : 0);
         PreparationBatch jobs(compiler.workers());
         jobs.run(group.size(), stop, [&](std::size_t i) {
+            if (!memory.admit(cachedDecoderBytes(cached, group[i]))) return false;
             jobs.post(i, priority, [&, i] {
                 std::string failure;
                 cells[i].write = &write;
@@ -3066,7 +3094,8 @@ static void importInitialGroup(const ChartCompiler& compiler, const ChartSources
                 return PreparationResult{};
             });
             return true;
-        }, [](std::size_t, PreparationResult result) {
+        }, [&](std::size_t i, PreparationResult result) {
+            memory.release(cachedDecoderBytes(cached, group[i]));
             if (result.error) std::rethrow_exception(result.error);
             return true;
         });
@@ -3156,8 +3185,15 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
             loadNoaa(cached, compiler, normalizeNoaaCell(id), stop, failure, nullptr, true);
         }
     };
+    const bool limitDecoders = parallelIndexReads && cached.resources;
+    CachedPreparationWindow memory(limitDecoders ? cached.resources->snapshot().budget.temporaryBytes : 0,
+                                   priority == Priority::nearbyChart);
+    const auto decoder = [&](std::size_t index) {
+        return limitDecoders && index >= local.size() ? cachedDecoderBytes(cached, remote[index - local.size()]) : 0;
+    };
     PreparationBatch batch(impl_->pool);
     batch.run(local.size() + remote.size(), stop, [&](std::size_t index) {
+        if (!memory.admit(decoder(index))) return false;
         batch.post(index, priority, [&, index] {
             checkStop(stop);
             if (index < local.size()) {
@@ -3171,6 +3207,7 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
         });
         return true;
     }, [&](std::size_t index, PreparationResult result) {
+        memory.release(decoder(index));
         if (!stop.stop_requested()) {
             onFinished(index < local.size() ? local[index]->id() : remote[index - local.size()], result.error);
         }

@@ -165,6 +165,10 @@ public:
         // Managed writers supply this at open so an existing binding can be
         // checked before even an obsolete, disposable index is replaced.
         std::filesystem::path inventory{};
+        // Only enable for immutable, replayable chart spools. A cell that
+        // exceeds the queue allowance is replayed via the streaming path.
+        bool parallelEncoding{};
+        bool profile{};
     };
 
     explicit FeatureStore(const std::filesystem::path& database, Mode mode = Mode::readWrite);
@@ -187,7 +191,11 @@ public:
 
     // A dedicated, initially empty writer can commit groups before their
     // inventory heads are published. Join all staging work inside the callback.
-    using GroupWriter = std::function<void(const DatasetVersionRef&, const ChartRecordSource&, std::stop_token)>;
+    // Independent work runs on the calling thread only when all rows
+    // were copied and queued. Staging joins the writer before returning.
+    using WhileQueued = std::function<void()>;
+    using GroupWriter = std::function<void(const DatasetVersionRef&, const ChartRecordSource&,
+                                           std::stop_token, const WhileQueued&)>;
     bool beginInitialImport();
     void stageGroup(const std::function<void(const GroupWriter&)>& prepare, std::stop_token stop = {});
     void endInitialImport();
@@ -198,7 +206,8 @@ public:
     void stage(const DatasetVersionRef& version, const ChartDataset& dataset, std::stop_token stop = {});
     // `written` preserves the supplied record order. `retained` keeps the order
     // of the existing version, including when an unmanaged version was adopted.
-    StageResult stage(const DatasetVersionRef& version, const ChartRecordSource& source, std::stop_token stop = {});
+    StageResult stage(const DatasetVersionRef& version, const ChartRecordSource& source,
+                      std::stop_token stop = {}, const WhileQueued& work = {});
     // Called by the cache collector holding the exclusive bundle lease and
     // the inventory snapshot lock. Returns true when no managed rows still
     // need the collection ledger, including any retained standalone datasets.
@@ -279,7 +288,7 @@ public:
 
 private:
     StageResult write(const DatasetVersionRef& version, const ChartRecordSource& records, bool managed,
-                      std::stop_token stop, bool grouped = false);
+                      std::stop_token stop, bool grouped = false, const WhileQueued& work = {});
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

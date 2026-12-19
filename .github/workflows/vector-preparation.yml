@@ -10,6 +10,11 @@ on:
         required: true
   workflow_dispatch:
     inputs:
+      workers:
+        description: Headless preparation workers
+        type: choice
+        options: ['1', '2', '4', '8', '16', '40']
+        default: '4'
       arm:
         description: Use a hosted ARM64 runner
         type: boolean
@@ -52,6 +57,7 @@ jobs:
       - name: Download and time cold and warm preparation
         env:
           REGION: ${{ inputs.region }}
+          PREPARE_JOBS: ${{ inputs.workers || '4' }}
         run: bash tools/storage/regional-preparation.sh build/chartplotter "$REGION"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

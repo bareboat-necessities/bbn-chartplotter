@@ -30,6 +30,8 @@ prepare_cached() {
 
 prepare_cached --profile > "$work/cold.log" 2>&1
 grep -Eq '^Preparation workers: [12]$' "$work/cold.log"
+grep -Fq 'Cached preparation budget:' "$work/cold.log"
+grep -Fq '0 serial retries in' "$work/cold.log"
 grep -Fq 'Preprocessing US5BOSCD.000' "$work/cold.log"
 grep -Fxq '[1/1] US5BOSCD ready' "$work/cold.log"
 grep -Fq 'Cached ENC meshes ready: 1/1' "$work/cold.log"

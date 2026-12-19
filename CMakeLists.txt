@@ -460,6 +460,8 @@ if(BUILD_TESTING)
     set_tests_properties(spatial-partition-tests PROPERTIES TIMEOUT 5)
 
     if(TARGET chart-feature-store)
+        add_executable(feature-writers EXCLUDE_FROM_ALL tools/storage/feature_writers.cpp)
+        target_link_libraries(feature-writers PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA SQLite::SQLite3)
         add_executable(feature-store-tests tests/feature_store_tests.cpp)
         target_link_libraries(feature-store-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA SQLite::SQLite3)
         add_test(NAME feature-store-tests COMMAND feature-store-tests)
