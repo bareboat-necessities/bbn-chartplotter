@@ -22,6 +22,7 @@
 #include "sqlite/sqlite.hpp"
 
 #include <algorithm>
+#include <set>
 #include <array>
 #include <fstream>
 #include <future>
@@ -922,12 +923,116 @@ void run(const std::filesystem::path& path) {
             reopened.search({"East Anchorage", {}, {}}).empty(), "old feature index rows survived replacement");
 }
 
-void testManagedPublication(const std::filesystem::path& root) {
+void testNearbyProjection(const std::filesystem::path& path) {
+    using namespace chart;
+    // Identical 3D features take the unmodified projection path. The point
+    // distance operation is 2D in both cases.
+    ChartDataset dataset;
+    dataset.metadata.cell = "Nearby";
+    const auto add = [&](const std::string& id, OGRGeometry& geometry) {
+        dataset.features.push_back(feature(id, "test", &geometry));
+        geometry.set3D(true);
+        auto reference = feature(id + "-reference", "test", &geometry);
+        reference.type = "Reference";
+        reference.sourceType = "Reference";
+        dataset.features.push_back(std::move(reference));
+    };
+    OGRLineString coast;
+    for (int i = -200; i <= 200; ++i) coast.addPoint(i * .005, .001 + .0001 * std::sin(i));
+    add("coast", coast);
+    const auto square = [](double x, double radius) {
+        OGRLinearRing ring;
+        for (int i = 0; i < 50; ++i) ring.addPoint(x - radius + i * radius / 25, -radius);
+        ring.addPoint(x + radius, -radius);
+        ring.addPoint(x + radius, radius);
+        ring.addPoint(x - radius, radius);
+        ring.closeRings();
+        return ring;
+    };
+    OGRPolygon island;
+    auto outer = square(0, 1);
+    auto lake = square(0, .006);
+    auto distant = square(.5, .01);
+    island.addRing(&outer);
+    island.addRing(&lake);
+    island.addRing(&distant);
+    OGRPolygon neighbour;
+    auto shore = square(2, .1);
+    neighbour.addRing(&shore);
+    OGRMultiPolygon islands;
+    islands.addGeometry(&neighbour);
+    islands.addGeometry(&island);
+    add("islands", islands);
+    FeatureStore store(path);
+    store.replace("local", "nearby", "one", dataset);
+    for (const double x : {0., .005, .01, .5, .999, 1.5, 2.}) {
+        for (const double radius : {.05, .5, 5.}) {
+            const auto hits = store.nearby(x, 0, radius, "AnchorageArea");
+            const auto full = store.nearby(x, 0, radius, "Reference");
+            require(hits.size() == full.size(), "nearby projection changed membership");
+            for (std::size_t i = 0; i < hits.size(); ++i) {
+                require(hits[i].feature.sourceId + "-reference" == full[i].feature.sourceId &&
+                        std::abs(hits[i].distanceNm - full[i].distanceNm) < 1e-10,
+                        "nearby projection changed distance or order");
+            }
+        }
+    }
+}
+
+void testGeographicShards(const std::filesystem::path& root, unsigned count) {
+    using namespace chart;
+    std::vector<FeatureRegion> regions;
+    for (unsigned i = 0; i < count; ++i)
+        regions.push_back({"cell" + std::to_string(i), 139. + i * .01, 35., 100});
+    const auto file = root / "features.sqlite";
+    FeatureStore writer(file, FeatureStore::Mode::readWrite, {.shards = count, .regions = regions});
+    ChartDataset cell;
+    std::set<std::string> expected;
+    for (const auto& region : regions) {
+        cell.metadata.cell = region.key;
+        const OGRPoint point(region.longitude, region.latitude);
+        cell.features = {feature(region.key, "Harbour", &point)};
+        writer.replace("test", region.key + ".osea", "first", cell);
+        expected.insert(region.key);
+    }
+    auto rootDb = sqlite::open(file.string().c_str(), SQLITE_OPEN_READONLY);
+    const sqlite::Statement distinct(rootDb.get(), "SELECT count(DISTINCT shard) FROM feature_route");
+    require(distinct.row() && distinct.integer(0) == count, "unbalanced equal-weight regions");
+    const FeatureStore reader(file, FeatureStore::Mode::readOnly);
+    require(reader.search({"Harbour", {}, {}, 2}).size() == 2 &&
+            reader.nearby(139., 35., 20., {}, 3).size() == 3, "sharded result limit");
+    const FeatureQueryExtent box{138., 34., 140., 36.};
+    std::optional<SpatialQueryCursor> cursor;
+    std::optional<SpatialQueryCursor> first;
+    do {
+        const auto result = reader.visitSpatialCandidates(box, {}, cursor, 1, [](const auto&) {},
+            [&](const auto& item) {
+                require(expected.erase(item.summary.cell) == 1, "repeated candidate");
+                require(item.details().record.sourceId == item.summary.cell, "wrong shard details");
+                return true;
+            });
+        require(!result.catalogueChanged && !result.cancelled, "unstable spatial cursor");
+        cursor = result.next;
+        if (!first) first = cursor;
+    } while (cursor);
+    require(expected.empty() && first.has_value(), "missing cross-shard candidates");
+    std::reverse(regions.begin(), regions.end());
+    for (auto& c : regions) c.longitude *= -1;
+    FeatureStore update(file, FeatureStore::Mode::readWrite, {.shards = 2, .regions = regions});
+    update.replace("test", "cell0.osea", "second", cell);
+    require(reader.contains("test", "cell0.osea", "second") &&
+            !reader.contains("test", "cell0.osea", "first") && reader.search({}).size() == count,
+            "catalogue change rerouted an existing cell");
+    require(reader.visitSpatialCandidates(box, {}, first, 1, [](const auto&) {},
+        [](const auto&) { return true; }).catalogueChanged, "stale cross-shard cursor");
+}
+
+void testManagedPublication(const std::filesystem::path& root, unsigned shards = 1) {
     using namespace chart;
     const auto authority = root / "chart-inventory.sqlite";
     const auto index = root / "features.sqlite";
     InventoryStore inventory(authority);
-    FeatureStore writer(index);
+    FeatureStore writer(index, FeatureStore::Mode::readWrite, {.shards = shards});
     const FeatureStore beforeBind(index, FeatureStore::Mode::readOnly);
     writer.bindInventory(authority);
     const FeatureStore reader(index, FeatureStore::Mode::readOnly);
@@ -1183,7 +1288,7 @@ void testParallelEncoding(const std::filesystem::path& root) {
             "Streaming fallback lost records or retained queue memory");
 }
 
-void testInitialImport(const std::filesystem::path& root, bool parallel = false) {
+void testInitialImport(const std::filesystem::path& root, bool parallel = false, unsigned shards = 1) {
     using namespace chart;
     const auto authority = root / "chart-inventory.sqlite";
     InventoryStore inventory(authority);
@@ -1197,7 +1302,9 @@ void testInitialImport(const std::filesystem::path& root, bool parallel = false)
     cell.features.push_back(feature("1", "Harbour", &line));
     cell.features.back().sourceType = "osea:AnchorageArea";
     {
-        FeatureStore writer(file, FeatureStore::Mode::readWrite, {.parallelEncoding = parallel});
+        const FeatureRegion regions[]{{"a", 30., 40., 1}, {"b", 15., 45., 1}};
+        FeatureStore writer(file, FeatureStore::Mode::readWrite,
+                            {.parallelEncoding = parallel, .shards = shards, .regions = regions});
         writer.bindInventory(authority);
         require(writer.beginInitialImport(), "Fresh writer rejected initial import");
         std::stop_source stop;
@@ -1241,6 +1348,7 @@ void testInitialImport(const std::filesystem::path& root, bool parallel = false)
         require(restored && restored->geometry == cell.features.front().geometry && read.search({}).empty(),
                 "Staged coordinates changed or became visible before activation");
     }
+    if (shards > 1) return;
     auto db = sqlite::open(file.c_str(), SQLITE_OPEN_READONLY);
     const sqlite::Statement compact(db.get(), "SELECT count(*) FROM dataset_record WHERE length(geometry)<wkb_bytes");
     const sqlite::Statement mode(db.get(), "PRAGMA journal_mode");
@@ -1552,9 +1660,26 @@ void testNoaaInitialImport(const std::filesystem::path& root) {
     }, {}, Priority::visibleChart);
     std::ranges::sort(completed);
     require(completed == cells, "Missing or repeated completion after NOAA group rollback");
-    auto db = sqlite::open((root / "features.sqlite").c_str(), SQLITE_OPEN_READONLY);
-    sqlite::Statement check(db.get(), "SELECT journal_mode,(SELECT count(*) FROM dataset) FROM pragma_journal_mode");
-    require(check.row() && check.text(0) == "wal" && check.integer(1) == 127, "Failed to restore the NOAA feature store");
+    const auto file = root / "features.sqlite";
+    const auto datasets = [](const fs::path& file) {
+        auto db = sqlite::open(file.string().c_str(), SQLITE_OPEN_READONLY);
+        sqlite::Statement check(db.get(), "SELECT journal_mode,(SELECT count(*) FROM dataset) FROM pragma_journal_mode");
+        require(check.row() && check.text(0) == "wal", "NOAA index did not return to WAL after rollback");
+        return check.integer(1);
+    };
+    auto count = datasets(file);
+    if constexpr (nativeFeatureShards > 1) {
+        require(count == 0, "NOAA datasets leaked into the routing directory");
+        for (unsigned i = 0; i < nativeFeatureShards; ++i)
+            count += datasets(file.string() + ".part-" + std::to_string(i) + ".sqlite");
+    }
+    require(count == 127, "Failed to restore the NOAA feature store");
+    const FeatureStore reopened(file, FeatureStore::Mode::readOnly);
+    for (const auto& id : cells) {
+        const auto head = inventory.active("installed", id, false);
+        if (head) require(reopened.containsManaged({head->cell.source.generic_string(), {}, head->cell.fingerprint}),
+                          "Published NOAA generation not reachable after reopening shards");
+    }
 }
 
 void testParallelIndexFailure(const std::filesystem::path& root) {
@@ -1931,8 +2056,13 @@ int main() {
         testSchemaRejection(root / "schema");
         testReplayBudget(root / "replay-budget.sqlite");
         testManagedPublication(root / "generation-test");
+        testManagedPublication(root / "sharded-publication", 4);
+        testNearbyProjection(root / "nearby.sqlite");
+        testGeographicShards(root / "arm-layout", 4);
+        testGeographicShards(root / "x64-layout", 8);
         testInitialImport(root / "initial-import");
         testInitialImport(root / "parallel-import", true);
+        testInitialImport(root / "sharded-import", true, 8);
         testParallelEncoding(root / "parallel-encoding");
         testStreamedGeneration(root / "streamed-generation-test");
         testRecordOverflow(root / "overflow");

@@ -225,7 +225,7 @@ void checkInventoryFile(const std::filesystem::path& path) {
     checkInventoryVersion(inventory.get(), "PRAGMA user_version");
 }
 
-void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::path& inventory) {
+void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::path& inventory, unsigned shards) {
     const auto requireCurrent = [&] {
         if (scalar(db, "PRAGMA application_id") != applicationId || scalar(db, "PRAGMA user_version") != schemaVersion) {
             throw std::runtime_error("Incompatible chart feature index " + std::string(sqlite3_db_filename(db, "main")) +
@@ -285,6 +285,14 @@ void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::pat
                 CREATE VIRTUAL TABLE feature_extent USING rtree(id, west, east, south, north);
                 CREATE VIRTUAL TABLE feature_text USING fts5(type, source_type, name, attributes, content='');
             )sql");
+            // Readers opening the root must never see an empty standalone
+            // store between schema creation and layout publication.
+            if (shards > 1) {
+                execute(db, "CREATE TABLE feature_layout(count INTEGER NOT NULL);"
+                            "CREATE TABLE feature_route(cell TEXT PRIMARY KEY, shard INTEGER NOT NULL,"
+                            " weight INTEGER NOT NULL) WITHOUT ROWID");
+                execute(db, ("INSERT INTO feature_layout VALUES(" + std::to_string(shards) + ")").c_str());
+            }
             execute(db, ("PRAGMA application_id = " + std::to_string(applicationId)).c_str());
             execute(db, ("PRAGMA user_version = " + std::to_string(schemaVersion)).c_str());
         }
@@ -309,14 +317,16 @@ void setDatasetView(sqlite3* db, bool attached) {
         execute(db, "CREATE TEMP VIEW visible_dataset AS SELECT * FROM main.dataset");
         return;
     }
+    // Probe revision_source_version first, then head_active. Without the
+    // join order SQLite can walk every installed head once per dataset.
     const auto view = R"sql(
         CREATE TEMP VIEW visible_dataset AS SELECT d.* FROM main.dataset d
         WHERE EXISTS (
-            SELECT 1 FROM generation_inventory.head h JOIN generation_inventory.revision r ON h.active = r.id
+            SELECT 1 FROM generation_inventory.revision r CROSS JOIN generation_inventory.head h ON h.active = r.id
             WHERE h.collection = 'installed' AND r.source = d.source AND r.member = d.member
               AND r.fingerprint = d.fingerprint)sql" + currentProductSql() + R"sql(
         ) OR (d.managed <> 1 AND NOT EXISTS (
-            SELECT 1 FROM generation_inventory.head h JOIN generation_inventory.revision r ON h.active = r.id
+            SELECT 1 FROM generation_inventory.revision r CROSS JOIN generation_inventory.head h ON h.active = r.id
             WHERE h.collection = 'installed' AND r.source = d.source AND r.member = d.member
         ) AND (d.member='' OR NOT EXISTS (
             SELECT 1 FROM generation_inventory.catalogue c WHERE c.collection='local-archive:' || d.source
@@ -992,6 +1002,99 @@ private:
     Statement links_;
 };
 
+// Only the portion of the projected geometry inside the search disk can
+// affect a hit. Replace a run by its chord when all projected vertices
+// lie in one convex ball disjoint from that disk. This preserves both
+// distances inside the disk and ring winding there, including holes.
+// Work on the disposable query copy, never the stored geometry.
+class NearbyProjection {
+    double lon_, lat_, radius_;
+
+    bool local(double x, double y) const {
+        return std::abs(x - lon_) <= 20 && std::abs(y - lat_) <= 20 && std::abs(y) <= 85;
+    }
+
+    // A conservative L1 radius in degrees around a vertex. On the local
+    // patch, WGS84 length is >= 110 km per spherical degree. The longitude
+    // bound follows from haversine with the smaller endpoint cosine and
+    // sin(t)/t > 0.99 for t <= 10 degrees. Round down to 100 km.
+    double reach(double x, double y) const {
+        if (!local(x, y)) return 0;
+        const double lower = 100000 * std::max(std::abs(y - lat_), std::abs(x - lon_) *
+            std::cos(std::max(std::abs(y), std::abs(lat_)) * radians));
+        // A meridian + parallel path is < 4500 km from the origin.
+        // Azimuthal equidistant transverse scale is bounded by t/sin(t)
+        // with t = distance / 6300 km, hence < 2. Coordinate travel costs
+        // <= 112 km per degree. Leave a metre of numerical margin.
+        return (lower - radius_ - 1) / 224000;
+    }
+
+    bool outside(const OGRGeometry& geometry) const {
+        OGREnvelope b;
+        geometry.getEnvelope(&b);
+        if (!local(b.MinX, b.MinY) || !local(b.MaxX, b.MaxY)) return false;
+        const auto limit = reach((b.MinX + b.MaxX) * .5, (b.MinY + b.MaxY) * .5);
+        return (b.MaxX - b.MinX + b.MaxY - b.MinY) * .5 < limit;
+    }
+
+    void compact(OGRLineString& line) const {
+        const int n = line.getNumPoints();
+        if (n < 12) return;
+        int output = 1;
+        for (int i = 0; i < n - 1;) {
+            const auto x = line.getX(i), y = line.getY(i);
+            const double limit = reach(x, y);
+            int end = i + 1;
+            if (limit > 0) {
+                int j = end;
+                while (j < n && local(line.getX(j), line.getY(j)) &&
+                       std::abs(line.getX(j) - x) + std::abs(line.getY(j) - y) < limit) ++j;
+                end = std::max(end, j - 1);
+            }
+            // Leave enough coordinates for a closed linear ring.
+            if (output < 3) end = std::min(end, n - 4 + output);
+            if (output != end) line.setPoint(output, line.getX(end), line.getY(end));
+            ++output;
+            i = end;
+        }
+        if (output < n) line.setNumPoints(output);
+    }
+
+public:
+    NearbyProjection(double lon, double lat, double radius) : lon_(lon), lat_(lat), radius_(radius) {}
+
+    void compact(OGRGeometry& geometry) const {
+        if (geometry.IsMeasured() || geometry.Is3D()) return;
+        switch (wkbFlatten(geometry.getGeometryType())) {
+        case wkbLineString:
+            compact(*geometry.toLineString());
+            break;
+        case wkbPolygon: {
+            auto& polygon = *geometry.toPolygon();
+            for (int i = polygon.getNumInteriorRings(); i > 0; --i) {
+                auto& hole = *polygon.getInteriorRing(i - 1);
+                if (outside(hole)) polygon.removeRing(i);
+                else compact(hole);
+            }
+            if (auto* ring = polygon.getExteriorRing()) compact(*ring);
+            break;
+        }
+        case wkbGeometryCollection:
+        case wkbMultiPolygon:
+        case wkbMultiLineString: {
+            auto& collection = *geometry.toGeometryCollection();
+            for (int i = collection.getNumGeometries() - 1; i >= 0; --i) {
+                auto& part = *collection.getGeometryRef(i);
+                if (outside(part)) collection.removeGeometry(i);
+                else compact(part);
+            }
+            break;
+        }
+        default: break;
+        }
+    }
+};
+
 std::unique_ptr<OGRGeometry> readGeometry(std::span<const std::uint8_t> geometry) {
     if (geometry.empty()) return {};
     OGRGeometry* raw{};
@@ -1325,7 +1428,7 @@ struct FeatureStore::Impl {
         if (!options.inventory.empty() && mode == Mode::readWrite) {
             reserveInventoryCache();
         }
-        initialize(handle, mode, options.inventory.empty() ? options.inventory : std::filesystem::canonical(options.inventory));
+        initialize(handle, mode, options.inventory.empty() ? options.inventory : std::filesystem::canonical(options.inventory), options.shards);
         execute(handle, ("PRAGMA cache_size = -" + std::to_string(options.pageCacheKiB)).c_str());
         // During bulk imports many cells update the same R-tree and FTS
         // pages. Let one checkpoint cover more versions of these hot pages.
@@ -1399,12 +1502,89 @@ struct FeatureStore::Impl {
 FeatureStore::FeatureStore(const std::filesystem::path& database, Mode mode)
     : FeatureStore(database, mode, Options{}) {}
 
-FeatureStore::FeatureStore(const std::filesystem::path& database, Mode mode, Options options)
-    : impl_(std::make_unique<Impl>(database, mode, options)) {}
+FeatureStore::FeatureStore(const std::filesystem::path& database, Mode mode, Options options) {
+    if (!options.shards || options.shards > 8) throw std::invalid_argument("Invalid feature shard count");
+    auto root = options;
+    if (options.shards > 1 && !std::filesystem::exists(database)) {
+        root.pageCacheKiB = std::min<std::size_t>(128, options.pageCacheKiB);
+        root.parallelEncoding = false;
+    }
+    impl_ = std::make_unique<Impl>(database, mode, root);
+    auto* db = impl_->database.get();
+    if (!scalar(db, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='feature_layout')")) return;
+    const auto count = scalar(db, "SELECT count FROM feature_layout");
+    if (count < 2 || count > 8) throw std::runtime_error("Invalid feature layout");
+    if (mode == Mode::readWrite && !options.regions.empty()) {
+        Transaction lock(db, false);
+        execute(db, "UPDATE main.feature_layout SET count=count WHERE 0");
+        std::vector<double> load(count);
+        const Statement existing(db, "SELECT shard,sum(weight) FROM feature_route GROUP BY shard");
+        while (existing.row()) load.at(existing.integer(0)) = existing.integer(1);
+        std::vector<FeatureRegion> pending;
+        std::unordered_set<std::string> seen;
+        const Statement known(db, "SELECT 1 FROM feature_route WHERE cell=?1");
+        for (const auto& c : options.regions) {
+            if (!seen.insert(c.key).second) continue;
+            known.bind(1, c.key);
+            if (!known.row()) pending.push_back(c);
+            known.reset();
+        }
+        const Statement insert(db, "INSERT INTO feature_route VALUES(?1,?2,?3)");
+        partitionFeatures(std::move(pending), std::move(load), [&](const auto& c, unsigned shard) {
+            insert.bind(1, c.key);
+            insert.bind(2, static_cast<sqlite3_int64>(shard));
+            insert.bind(3, static_cast<sqlite3_int64>(c.weight));
+            insert.run();
+        });
+        lock.commit();
+    }
+    impl_->writer.reset();
+    execute(db, "PRAGMA cache_size=-128");
+    if (impl_->pageCacheKiB > 128 && impl_->pageCache.bytes()) {
+        impl_->pageCache.shrink(impl_->pageCache.bytes() - (impl_->pageCacheKiB - 128) * 1024);
+    }
+    options.pageCacheKiB = std::max<std::size_t>(1, options.pageCacheKiB / count);
+    options.shards = 1;
+    options.regions = {};
+    for (int i = 0; i < count; ++i) {
+        auto path = database;
+        path += ".part-" + std::to_string(i) + ".sqlite";
+        shards_.push_back(std::make_unique<FeatureStore>(path, mode, options));
+    }
+}
+
+// The directory has one immutable row per chart name, independent of edition,
+// archive, worker count and the architecture reopening the cache.
+FeatureStore& FeatureStore::route(std::string_view source, std::string_view member, bool writing) const {
+    auto key = member.empty() ? source : member;
+    key.remove_prefix(key.find_last_of("/\\") + 1);
+    key = key.substr(0, key.find_last_of('.'));
+    const std::lock_guard lock(impl_->mutex);
+    auto* db = impl_->database.get();
+    Xxh64 hash;
+    hash.add(key.data(), key.size());
+    const auto fallback = hash.value() % shards_.size();
+    const auto find = [&]() -> std::optional<std::size_t> {
+        const Statement row(db, "SELECT shard FROM feature_route WHERE cell=?1", &impl_->statements);
+        row.bind(1, key);
+        if (row.row()) return row.integer(0);
+        return {};
+    };
+    if (const auto id = find()) return *shards_.at(*id);
+    if (!writing) return *shards_[fallback];
+    // Pin cells with no catalogue geometry before staging, even when another
+    // process is adding a regional plan concurrently.
+    const Statement insert(db, "INSERT OR IGNORE INTO feature_route VALUES(?1,?2,1)");
+    insert.bind(1, key);
+    insert.bind(2, static_cast<sqlite3_int64>(fallback));
+    insert.run();
+    return *shards_.at(find().value());
+}
 
 FeatureStore::~FeatureStore() = default;
 
 bool FeatureStore::contains(std::string_view source, std::string_view member, std::string_view fingerprint) const {
+    if (!shards_.empty()) return route(source, member).contains(source, member, fingerprint);
     const std::lock_guard lock(impl_->mutex);
     return generationOrder(impl_->database.get(), source, member, fingerprint).has_value();
 }
@@ -1414,11 +1594,20 @@ bool FeatureStore::containsManaged(const DatasetVersionRef& version) const {
 }
 
 std::optional<std::uint64_t> FeatureStore::managedRecordOrder(const DatasetVersionRef& version) const {
+    if (!shards_.empty()) return route(version.source, version.member).managedRecordOrder(version);
     const std::lock_guard lock(impl_->mutex);
     return generationOrder(impl_->database.get(), version.source, version.member, version.fingerprint, true);
 }
 
 std::vector<std::uint64_t> FeatureStore::managedRecordOrders(std::string_view fingerprint) const {
+    if (!shards_.empty()) {
+        std::vector<std::uint64_t> all;
+        for (const auto& shard : shards_) {
+            const auto orders = shard->managedRecordOrders(fingerprint);
+            all.insert(all.end(), orders.begin(), orders.end());
+        }
+        return all;
+    }
     const std::lock_guard lock(impl_->mutex);
     const Statement rows(impl_->database.get(), "SELECT record_order FROM dataset WHERE fingerprint=?1 AND managed<>0");
     rows.bind(1, fingerprint);
@@ -1433,6 +1622,7 @@ void FeatureStore::replace(std::string_view source, std::string_view member, std
 }
 
 void FeatureStore::bindInventory(const std::filesystem::path& inventory) {
+    for (auto& shard : shards_) shard->bindInventory(inventory);
     const std::lock_guard lock(impl_->mutex);
     const auto path = std::filesystem::canonical(inventory);
     if (impl_->attached) {
@@ -1469,6 +1659,19 @@ FeatureStore::StageResult FeatureStore::stage(const DatasetVersionRef& version, 
 }
 
 bool FeatureStore::beginInitialImport() {
+    if (!shards_.empty()) {
+        try {
+            for (auto& shard : shards_) {
+                if (shard->beginInitialImport()) continue;
+                endInitialImport();
+                return false;
+            }
+            return true;
+        } catch (...) {
+            endInitialImport();
+            throw;
+        }
+    }
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
     if (!impl_->attached || impl_->initialImport || scalar(db, "SELECT EXISTS(SELECT 1 FROM dataset)")) return false;
@@ -1480,6 +1683,7 @@ bool FeatureStore::beginInitialImport() {
 }
 
 void FeatureStore::endInitialImport() {
+    for (auto& shard : shards_) shard->endInitialImport();
     const std::lock_guard lock(impl_->mutex);
     if (!impl_->initialImport) return;
     execute(impl_->database.get(), "PRAGMA main.journal_mode=WAL");
@@ -1487,6 +1691,29 @@ void FeatureStore::endInitialImport() {
 }
 
 void FeatureStore::stageGroup(const std::function<void(const GroupWriter&)>& prepare, std::stop_token stop) {
+    if (!shards_.empty()) {
+        // Open all transactions before posting any work. Join the workers
+        // before the first commit. Inventory publication follows every commit.
+        std::atomic<bool> failed{};
+        const auto open = [&](auto& self, std::size_t index) -> void {
+            if (index < shards_.size()) {
+                shards_[index]->stageGroup([&](const GroupWriter&) { self(self, index + 1); }, stop);
+                return;
+            }
+            prepare([&](const DatasetVersionRef& version, const ChartRecordSource& records,
+                        std::stop_token token, const WhileQueued& work) {
+                try {
+                    if (write(version, records, true, token, true, work) != StageResult::written)
+                        throw std::runtime_error("Chart already staged during initial import");
+                } catch (...) {
+                    failed = true;
+                    throw;
+                }
+            });
+            if (failed) throw std::runtime_error("Incomplete chart feature group");
+        };
+        return open(open, 0);
+    }
     checkStop(stop);
     std::unique_lock lock(impl_->mutex);
     if (!impl_->initialImport) throw std::logic_error("Grouped staging requires a fresh feature index");
@@ -1524,6 +1751,8 @@ void FeatureStore::stageGroup(const std::function<void(const GroupWriter&)>& pre
 FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, const ChartRecordSource& records,
                                              bool managed, std::stop_token stop, bool grouped, const WhileQueued& work) {
     checkStop(stop);
+    if (!shards_.empty())
+        return route(version.source, version.member, true).write(version, records, managed, stop, grouped, work);
     using Clock = std::chrono::steady_clock;
     const bool profile = impl_->profile;
     const auto now = [profile] { return profile ? Clock::now() : Clock::time_point{}; };
@@ -1733,6 +1962,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
 }
 
 void FeatureStore::removeOlderMembers(std::string_view source, std::string_view fingerprint) {
+    for (auto& shard : shards_) shard->removeOlderMembers(source, fingerprint);
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
     Transaction transaction(db, false);
@@ -1741,6 +1971,11 @@ void FeatureStore::removeOlderMembers(std::string_view source, std::string_view 
 }
 
 bool FeatureStore::collectRetired(std::string_view fingerprint) {
+    if (!shards_.empty()) {
+        bool complete = true;
+        for (auto& shard : shards_) complete &= shard->collectRetired(fingerprint);
+        return complete;
+    }
     const std::lock_guard lock(impl_->mutex);
     if (!impl_->attached) throw std::logic_error("A generation inventory is required to collect indexed charts");
     auto* db = impl_->database.get();
@@ -1769,23 +2004,59 @@ bool FeatureStore::collectRetired(std::string_view fingerprint) {
     return collected;
 }
 
+// Local top K is sufficient for global top K. Limit concurrency to one
+// task per physical file, and retry if publication straddled the reads.
+template<class Query, class Less>
+static auto queryShards(const std::vector<std::unique_ptr<FeatureStore>>& shards,
+                        std::size_t limit, Query query, Less less) {
+    using Rows = decltype(query(*shards.front()));
+    for (int attempt = 0; ; ++attempt) {
+        const auto before = shards.front()->revision().inventory;
+        std::vector<std::future<Rows>> jobs;
+        for (const auto& shard : shards)
+            jobs.push_back(std::async(std::launch::async, query, std::cref(*shard)));
+        Rows result;
+        for (auto& job : jobs) {
+            auto rows = job.get();
+            result.insert(result.end(), std::make_move_iterator(rows.begin()), std::make_move_iterator(rows.end()));
+        }
+        if (before == shards.front()->revision().inventory) {
+            std::stable_sort(result.begin(), result.end(), less);
+            if (result.size() > limit) result.resize(limit);
+            return result;
+        }
+        if (attempt == 2) throw std::runtime_error("Chart inventory changed during feature search");
+    }
+}
+
 std::vector<FeatureSearchResult> FeatureStore::search(const FeatureSearch& query) const {
+    if (!shards_.empty()) {
+        return queryShards(shards_, query.limit, [&](const FeatureStore& store) { return store.search(query); },
+            [](const FeatureSearchResult& a, const FeatureSearchResult& b) {
+                return std::tie(a.rank, a.cell, a.sourceId, a.source, a.member) <
+                       std::tie(b.rank, b.cell, b.sourceId, b.source, b.member);
+            });
+    }
     if (query.extent && !validExtent(*query.extent)) throw std::invalid_argument("Invalid feature search extent");
     const std::lock_guard lock(impl_->mutex);
     const auto active = impl_->beginVisibleRead();
     const auto order = query.text.empty() ? " ORDER BY d.cell, f.source_id, f.id" :
                                           " ORDER BY rank, d.cell, f.source_id, f.id";
-    const Statement rows(impl_->database.get(), "SELECT " + std::string(summaries) + matching(query) + order + " LIMIT ?7",
+    const Statement rows(impl_->database.get(), "SELECT " + std::string(summaries) + (query.text.empty() ? ",0" : ",rank") + matching(query) + order + " LIMIT ?7",
                          &impl_->statements);
     bindQuery(rows, query);
     rows.bind(7, static_cast<sqlite3_int64>(std::min<std::size_t>(query.limit, std::numeric_limits<sqlite3_int64>::max())));
     std::vector<FeatureSearchResult> result;
-    while (rows.row()) result.push_back(summary(rows));
+    while (rows.row()) {
+        result.push_back(summary(rows));
+        result.back().rank = rows.real(12);
+    }
     return result;
 }
 
 std::optional<StoredFeature> FeatureStore::feature(std::string_view source, std::string_view member,
                                                    std::string_view sourceId) const {
+    if (!shards_.empty()) return route(source, member).feature(source, member, sourceId);
     const std::lock_guard lock(impl_->mutex);
     const auto active = impl_->beginVisibleRead();
     const Statement row(impl_->database.get(), "SELECT " + std::string(summaries) +
@@ -1807,6 +2078,7 @@ std::optional<StoredFeature> FeatureStore::feature(std::string_view source, std:
 }
 
 std::optional<ChartDataset> FeatureStore::dataset(std::string_view source, std::string_view member) const {
+    if (!shards_.empty()) return route(source, member).dataset(source, member);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
     const auto active = impl_->beginVisibleRead();
@@ -1814,6 +2086,7 @@ std::optional<ChartDataset> FeatureStore::dataset(std::string_view source, std::
 }
 
 std::optional<StoredDatasetMetadata> FeatureStore::metadata(std::string_view source, std::string_view member) const {
+    if (!shards_.empty()) return route(source, member).metadata(source, member);
     const std::lock_guard lock(impl_->mutex);
     const auto active = impl_->beginVisibleRead();
     const DatasetSnapshot snapshot(impl_->database.get(), impl_->statements, source, member);
@@ -1822,6 +2095,7 @@ std::optional<StoredDatasetMetadata> FeatureStore::metadata(std::string_view sou
 }
 
 std::optional<StoredDatasetMetadata> FeatureStore::metadata(const DatasetVersionRef& version) const {
+    if (!shards_.empty()) return route(version.source, version.member).metadata(version);
     const std::lock_guard lock(impl_->mutex);
     const DatasetSnapshot snapshot(impl_->database.get(), impl_->statements, version.source, version.member,
                                    version.fingerprint);
@@ -1830,6 +2104,7 @@ std::optional<StoredDatasetMetadata> FeatureStore::metadata(const DatasetVersion
 }
 
 std::optional<ChartDataset> FeatureStore::dataset(const DatasetVersionRef& version) const {
+    if (!shards_.empty()) return route(version.source, version.member).dataset(version);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
     return loadDataset(db, DatasetSnapshot(db, impl_->statements, version.source, version.member,
@@ -1838,6 +2113,7 @@ std::optional<ChartDataset> FeatureStore::dataset(const DatasetVersionRef& versi
 
 std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& version, std::stop_token stop,
                                                       std::size_t cacheLimitKiB) const {
+    if (!shards_.empty()) return route(version.source, version.member).records(version, stop, cacheLimitKiB);
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
@@ -1877,6 +2153,7 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
 }
 
 std::optional<ChartFeature> FeatureStore::record(const DatasetVersionRef& version, const ChartRecordKey& key) const {
+    if (!shards_.empty()) return route(version.source, version.member).record(version, key);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
     const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
@@ -1889,6 +2166,7 @@ std::optional<ChartFeature> FeatureStore::record(const DatasetVersionRef& versio
 
 std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef& version,
     const ChartRecordKey& key, ResourceReservation& workspace, std::stop_token stop) const {
+    if (!shards_.empty()) return route(version.source, version.member).metadataRecord(version, key, workspace, stop);
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
@@ -1917,6 +2195,7 @@ std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef
 }
 
 std::optional<ChartFeature> FeatureStore::recordAtOrdinal(const DatasetVersionRef& version, std::size_t ordinal) const {
+    if (!shards_.empty()) return route(version.source, version.member).recordAtOrdinal(version, ordinal);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
     const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
@@ -1927,6 +2206,7 @@ std::optional<ChartFeature> FeatureStore::recordAtOrdinal(const DatasetVersionRe
 
 std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const DatasetVersionRef& version,
                                                                           const ChartRecordKey& key) const {
+    if (!shards_.empty()) return route(version.source, version.member).resolveLinks(version, key);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
     const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
@@ -1939,6 +2219,7 @@ std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const
 
 std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const DatasetVersionRef& version,
                                                                           std::size_t ordinal) const {
+    if (!shards_.empty()) return route(version.source, version.member).resolveLinks(version, ordinal);
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
     const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
@@ -1950,6 +2231,8 @@ std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const
 std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& version,
     std::size_t ordinal, std::optional<std::size_t> firstLink, std::size_t byteBudget, std::stop_token stop,
     InspectionLinkFilter filter, bool includeGeometry) const {
+    if (!shards_.empty())
+        return route(version.source, version.member).inspect(version, ordinal, firstLink, byteBudget, stop, filter, includeGeometry);
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
@@ -2059,6 +2342,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
 
 std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& version, FeatureQueryExtent extent,
                                                  std::size_t limit, std::stop_token stop) const {
+    if (!shards_.empty()) return route(version.source, version.member).subset(version, extent, limit, stop);
     if (!validExtent(extent)) throw std::invalid_argument("Invalid feature search extent");
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
@@ -2118,6 +2402,7 @@ std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& versio
 bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, FeatureQueryExtent extent,
     std::span<const std::string_view> types,
     const std::function<void(std::size_t, const ChartFeature&)>& visitor, std::stop_token stop) const {
+    if (!shards_.empty()) return route(version.source, version.member).visitVersionSpatialRecords(version, extent, types, visitor, stop);
     if (!validExtent(extent)) throw std::invalid_argument("Invalid feature search extent");
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);
@@ -2205,6 +2490,15 @@ std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double r
         throw std::invalid_argument("Invalid nearby feature position or radius");
     }
     if (limit == 0) return {};
+    const auto less = [](const NearbyFeature& left, const NearbyFeature& right) {
+        return std::tie(left.distanceNm, left.feature.source, left.feature.member, left.feature.sourceId) <
+               std::tie(right.distanceNm, right.feature.source, right.feature.member, right.feature.sourceId);
+    };
+    if (!shards_.empty()) {
+        return queryShards(shards_, limit, [&](const FeatureStore& store) {
+            return store.nearby(lon, lat, radiusNm, type, limit);
+        }, less);
+    }
     OGRSpatialReference wgs84;
     wgs84.SetWellKnownGeogCS("WGS84");
     wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
@@ -2220,15 +2514,14 @@ std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double r
     const FeatureSearch query{{}, std::string(type), searchExtent(lon, lat, radiusMetres)};
     const Statement rows(impl_->database.get(), "SELECT " + std::string(summaries) + ", f.geometry, f.wkb_bytes" + matching(query));
     bindQuery(rows, query);
+    const NearbyProjection projection(lon, lat, radiusMetres);
     const OGRPoint origin(0, 0);
-    const auto less = [](const NearbyFeature& left, const NearbyFeature& right) {
-        return std::tie(left.distanceNm, left.feature.source, left.feature.member, left.feature.sourceId) <
-               std::tie(right.distanceNm, right.feature.source, right.feature.member, right.feature.sourceId);
-    };
     std::vector<NearbyFeature> nearby;
     while (rows.row()) {
         const auto shape = readGeometry(rows.geometry(12, 13));
         if (!shape) continue;
+        projection.compact(*shape);
+        if (shape->IsEmpty()) continue;
         if (shape->transform(transform.get()) != OGRERR_NONE) continue;
         const auto distance = shape->Distance(&origin);
         if (distance < 0 || !std::isfinite(distance) || distance > radiusMetres) continue;
@@ -2246,6 +2539,16 @@ std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double r
 }
 
 FeatureStore::Revision FeatureStore::revision() const {
+    if (!shards_.empty()) {
+        Revision result{};
+        for (const auto& shard : shards_) {
+            const auto rev = shard->revision();
+            result.data += rev.data;
+            result.inventory += rev.inventory;
+            result.writes += rev.writes;
+        }
+        return result;
+    }
     const std::lock_guard lock(impl_->mutex);
     return impl_->revision();
 }
@@ -2268,15 +2571,22 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
     if (cursor && cursor->candidateScope != scope) {
         return {.next = {}, .cursorScopeMismatch = true};
     }
-    const std::lock_guard lock(impl_->mutex);
-    auto* db = impl_->database.get();
-
-    const sqlite::Progress progress(db, 512, stop);
+    std::vector<Impl*> parts;
+    if (shards_.empty()) parts.push_back(impl_.get());
+    for (const auto& shard : shards_) parts.push_back(shard->impl_.get());
+    std::vector<std::unique_lock<std::mutex>> locks;
+    for (auto* part : parts) locks.emplace_back(part->mutex);
     SpatialCandidateScan result;
     try {
         const auto version = [&] {
-            const auto rev = impl_->revision();
-            return SpatialQueryCursor{impl_->connectionId, rev.data, rev.inventory, rev.writes, 0, scope};
+            SpatialQueryCursor state{impl_->connectionId, 0, 0, 0, 0, scope};
+            for (auto* part : parts) {
+                const auto rev = part->revision();
+                state.databaseRevision += rev.data;
+                state.inventoryRevision += rev.inventory;
+                state.writes += rev.writes;
+            }
+            return state;
         };
         const auto sameCatalogue = [](const SpatialQueryCursor& a, const SpatialQueryCursor& b) {
             return a.connection == b.connection && a.databaseRevision == b.databaseRevision &&
@@ -2286,23 +2596,28 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
         // commit between BEGIN's first reads and data_version must not stamp
         // the old inventory rows with a cursor for the new inventory.
         auto before = version();
-        std::optional<ActiveRead> read;
+        std::vector<ActiveRead> reads;
         auto state = before;
         for (int attempt = 0; ; ++attempt) {
-            read.emplace(impl_->beginVisibleRead(stop));
+            for (auto* part : parts) reads.emplace_back(part->beginVisibleRead(stop));
             if (stop.stop_requested()) return {.next = {}, .cancelled = true};
             state = version();
             if (sameCatalogue(before, state)) break;
             if (cursor || attempt == 1) return {.next = {}, .catalogueChanged = true};
-            read.reset();
+            reads.clear();
             before = version();
         }
         if (cursor) {
             if (!sameCatalogue(*cursor, state)) return {.next = {}, .catalogueChanged = true};
+            if (cursor->shard >= parts.size()) return {.next = {}, .cursorScopeMismatch = true};
+            state.shard = cursor->shard;
             state.after = cursor->after;
         }
 
-        const auto scan = [&](std::string_view selectedType, std::int64_t after, bool coverageOnly, const auto& consume) {
+        const auto scan = [&](Impl& part, std::string_view selectedType, std::int64_t after,
+                              bool coverageOnly, std::size_t& count, const auto& consume) {
+            auto* db = part.database.get();
+            const sqlite::Progress progress(db, 512, stop);
             const FeatureSearch query{{}, std::string(selectedType), extent};
             const auto classes = coverageOnly
                 ? " AND (f.source_type = ?8 OR f.type = ?9)" : "";
@@ -2317,7 +2632,7 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                     FROM dataset_record r JOIN dataset p ON p.id = r.dataset_id WHERE r.id = ?7
                 ))
                 ORDER BY d.cell, d.source, d.member, d.fingerprint, f.ordinal LIMIT ?10
-            )sql", &impl_->statements);
+            )sql", &part.statements);
             bindQuery(keys, query);
             keys.bind(7, static_cast<sqlite3_int64>(after));
             if (coverageOnly) {
@@ -2327,8 +2642,8 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
             constexpr auto maxRows = std::numeric_limits<sqlite3_int64>::max();
             keys.bind(10, static_cast<sqlite3_int64>(std::min<std::uint64_t>(candidateLimit, maxRows - 1) + 1));
             const Statement rows(db, "SELECT " + std::string(summaries) + ", f.ordinal, f.geometry, f.wkb_bytes" +
-                std::string(features) + " WHERE f.id = ?1", &impl_->statements);
-            std::size_t count{};
+                std::string(features) + " WHERE f.id = ?1", &part.statements);
+
             while (keys.row()) {
                 if (stop.stop_requested()) {
                     result.cancelled = true;
@@ -2355,7 +2670,7 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                 IndexedFeature candidate{summary(rows), geometry, {}};
                 candidate.details = [&] {
                     const auto& summary = candidate.summary;
-                    const DatasetSnapshot snapshot(db, impl_->statements, summary.source, summary.member, summary.fingerprint);
+                    const DatasetSnapshot snapshot(db, part.statements, summary.source, summary.member, summary.fingerprint);
                     if (!snapshot.available()) invalidModel();
                     IndexedFeatureDetails details{snapshot.summary(), {}, {}};
                     const auto ordinal = rows.integer(12);
@@ -2375,11 +2690,22 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                 rows.reset();
             }
         };
-        scan({}, 0, true, [&](const IndexedFeature& candidate) {
-            coverageVisitor(candidate);
-            return true;
-        });
-        if (!result.cancelled) scan(type, state.after, false, visitor);
+        // Finish all coverage before the first object. Row IDs are local
+        // to a file, so resume with both the shard and its keyset cursor.
+        std::size_t coverage{}, candidates{};
+        for (auto* part : parts) {
+            scan(*part, {}, 0, true, coverage, [&](const IndexedFeature& candidate) {
+                coverageVisitor(candidate);
+                return true;
+            });
+            if (result.cancelled || result.coverageCandidateLimit) break;
+        }
+        while (!result.cancelled && state.shard < parts.size()) {
+            scan(*parts[state.shard], type, state.after, false, candidates, visitor);
+            if (result.next) break;
+            ++state.shard;
+            state.after = 0;
+        }
     } catch (const std::runtime_error&) {
         if (!stop.stop_requested()) throw;
         result.cancelled = true;

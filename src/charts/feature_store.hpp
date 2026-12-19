@@ -5,6 +5,7 @@
 #pragma once
 
 #include "enc/feature_model.hpp"
+#include "charts/feature_shards.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -48,6 +49,7 @@ struct FeatureSearchResult {
     std::string name;
     std::optional<FeatureQueryExtent> extent;
     std::string fingerprint;
+    double rank{};
 
     [[nodiscard]] DatasetVersionRef datasetVersion() const { return {source, member, fingerprint}; }
 };
@@ -126,6 +128,7 @@ struct SpatialQueryCursor {
     std::int64_t after{};
     std::uint64_t candidateScope{};
     std::uint64_t navigationScope{};
+    unsigned shard{};
 };
 
 struct IndexedFeatureDetails {
@@ -169,6 +172,8 @@ public:
         // exceeds the queue allowance is replayed via the streaming path.
         bool parallelEncoding{};
         bool profile{};
+        unsigned shards{1};
+        std::span<const FeatureRegion> regions{};
     };
 
     explicit FeatureStore(const std::filesystem::path& database, Mode mode = Mode::readWrite);
@@ -291,6 +296,8 @@ private:
                       std::stop_token stop, bool grouped = false, const WhileQueued& work = {});
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    std::vector<std::unique_ptr<FeatureStore>> shards_;
+    FeatureStore& route(std::string_view source, std::string_view member, bool writing = false) const;
 };
 
 } // namespace chart
