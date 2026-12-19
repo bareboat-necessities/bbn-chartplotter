@@ -36,7 +36,7 @@ public:
     bool admit(std::size_t decoder) {
         if (!budget_ || !decoder) return true;
         const auto bytes = estimate(decoder);
-        if (busy_ && bytes > budget_ - std::min(budget_, buffers_, busy_)) return false;
+        if (busy_ && bytes > budget_ - std::min(budget_, busy_)) return false;
         busy_ += bytes;
         return true;
     }

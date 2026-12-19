@@ -34,7 +34,7 @@ jobs:
         collection: [osea-japan-full, osea-europe]
     name: ${{ matrix.collection }} / ${{ matrix.workers }} workers
     runs-on: ${{ inputs.arm && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    container: public.ecr.aws/docker/library/debian:trixie
+    container: debian:trixie
     timeout-minutes: 180
     defaults:
       run:
