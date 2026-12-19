@@ -187,7 +187,7 @@ add_library(chart-data STATIC
     src/core/navigation.cpp src/core/coordinates.cpp
     src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/zstd_codec.cpp
     src/scheduler/worker_pool.cpp
-    src/downloader/downloads.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
+    src/downloader/downloads.cpp src/downloader/noaa_bulk.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
     src/downloader/http_fetch.cpp src/downloader/osea_catalog.cpp
     src/third_party/osea/reader.cpp src/enc/osea.cpp
     src/downloader/chart_provider.cpp src/downloader/usace_catalog.cpp src/downloader/elwis_catalog.cpp

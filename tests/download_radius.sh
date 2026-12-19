@@ -92,10 +92,29 @@ US5BOSCD 179 51 181 52 "2" "" "completed" 20000 0 -
 US1OLD01 143 11 147 16 "2" "" "withdrawn" 800000 0 -
 US5HOLE1 -72 41 -71 43 "2" "" "completed" 20000 1 -
 CATALOG
+# Resume a national import without fetching hundreds of MB in every CI job.
+python3 - "$work/downloaded.zip" "$usa/noaa/All_ENCs.incoming" <<'PYTHON'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") as national:
+    for name in source.namelist():
+        if name.startswith("ENC_ROOT/US5BOSCD/") and not name.endswith("/"):
+            national.writestr(name, source.read(name))
+    national.writestr("ENC_ROOT/US1OLD01/US1OLD01.000", b"withdrawn")
+    national.writestr("ENC_ROOT/US5BOSCD/EXTRA.TXT", b"supporting text")
+    national.writestr("ENC_ROOT/US5BOSCD/US5BOSCD.999", b"update")
+PYTHON
 # Repair a truncated alias, even when there is no refresh request.
 printf 'truncated' > "$usa/noaa/US5BOSCD.zip"
 headless "$plotter" --cache-dir "$usa" --download-noaa-usa --catalogue-max-age 0 > "$work/usa.log" 2>&1
 grep -Fq 'NOAA USA [1/1] US5BOSCD: downloaded' "$work/usa.log"
+test ! -e "$usa/noaa/All_ENCs.incoming"
+test ! -e "$usa/noaa/US1OLD01.zip"
+python3 - "$usa/noaa/US5BOSCD.zip" <<'PYTHON'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as cell:
+    assert cell.read("ENC_ROOT/US5BOSCD/EXTRA.TXT") == b"supporting text"
+    assert cell.read("ENC_ROOT/US5BOSCD/US5BOSCD.999") == b"update"
+PYTHON
 assert_download_only "$usa" "$work/usa.log"
 headless "$plotter" --cache-dir "$usa" --download-noaa-usa --offline > "$work/usa-check.log" 2>&1
 grep -Fq 'NOAA USA [1/1] US5BOSCD: cached' "$work/usa-check.log"
