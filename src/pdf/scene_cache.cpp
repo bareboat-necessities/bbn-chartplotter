@@ -6,7 +6,9 @@
 #include "pdf/scene_cache.hpp"
 
 #include <openssl/evp.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -315,7 +317,7 @@ void write_scene_cache(const fs::path& file, const RenderScene& scene) {
     if (descriptor < 0) {
         throw std::system_error(errno, std::generic_category(), "creating scene cache");
     }
-    close(descriptor);
+    chart::platform::close(descriptor);
     const fs::path temporary{temporary_name};
     try {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);

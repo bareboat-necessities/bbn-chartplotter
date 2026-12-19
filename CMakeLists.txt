@@ -19,50 +19,7 @@ find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
 find_path(NLOHMANN_INCLUDE_DIR nlohmann/json.hpp REQUIRED)
 find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
-pkg_check_modules(CHART_DATA REQUIRED IMPORTED_TARGET
-    gdal>=3.10 geos>=3.10 proj libcurl>=7.68 libarchive libxml-2.0 cairo libpng)
-pkg_get_variable(PROJ_DATA_DIR proj datadir)
-if(NOT PROJ_DATA_DIR)
-    set(PROJ_DATA_DIR "/usr/share/proj")
-endif()
-pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2>=2.0.18)
-set(CATALOGUE_PACKAGES librsvg-2.0 lua5.4 fribidi>=1.0)
-if(WIN32)
-    list(APPEND CATALOGUE_PACKAGES freetype2)
-endif()
-pkg_check_modules(CATALOGUE REQUIRED IMPORTED_TARGET ${CATALOGUE_PACKAGES})
-pkg_check_modules(SCREEN_TEXT REQUIRED IMPORTED_TARGET pangocairo)
-pkg_check_modules(PDF REQUIRED IMPORTED_TARGET cairo-pdf)
-pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
-
-# MSYS2's GDAL metadata can include literal /ucrt64 paths in its flags.
-# Native CMake and GCC need the actual Windows installation directory.
-if(WIN32 AND DEFINED ENV{MSYSTEM} AND "$ENV{MSYSTEM}" STREQUAL "UCRT64")
-    get_filename_component(UCRT_BIN "${PKG_CONFIG_EXECUTABLE}" DIRECTORY)
-    get_filename_component(UCRT_PREFIX "${UCRT_BIN}" DIRECTORY)
-    foreach(MODULE CHART_DATA SDL CATALOGUE SCREEN_TEXT PDF ZSTD)
-        foreach(PROP INTERFACE_INCLUDE_DIRECTORIES INTERFACE_LINK_DIRECTORIES
-                     INTERFACE_LINK_LIBRARIES INTERFACE_LINK_OPTIONS INTERFACE_COMPILE_OPTIONS)
-            get_target_property(VALUES PkgConfig::${MODULE} ${PROP})
-            if(VALUES)
-                set(NORMALIZED)
-                foreach(VALUE IN LISTS VALUES)
-                    # Keep the CLI subsystem for chartplotter's headless modes
-                    # even when SDL's metadata requests the Windows GUI subsystem.
-                    if(MODULE STREQUAL "SDL" AND VALUE MATCHES "^(-mwindows|-Wl,--subsystem,windows)$")
-                        continue()
-                    endif()
-                    string(REGEX REPLACE "^/ucrt64/" "${UCRT_PREFIX}/" VALUE "${VALUE}")
-                    string(REGEX REPLACE "^(-I|-L|-isystem)/ucrt64/" "\\1${UCRT_PREFIX}/" VALUE "${VALUE}")
-                    list(APPEND NORMALIZED "${VALUE}")
-                endforeach()
-                list(REMOVE_DUPLICATES NORMALIZED)
-                set_property(TARGET PkgConfig::${MODULE} PROPERTY ${PROP} "${NORMALIZED}")
-            endif()
-        endforeach()
-    endforeach()
-    string(REGEX REPLACE "^/ucrt64/" "${UCRT_PREFIX}/" PROJ_DATA_DIR "${PROJ_DATA_DIR}")
-endif()
+include(cmake/dependencies.cmake)
 
 # The native HDF5 fast path pins a Linux file via /proc/self/fd.
 # Other platforms use the existing GDAL window reader.
@@ -77,10 +34,18 @@ option(BBN_CLI_SMOKE_TESTS "Enable the chartplotter CLI smoke test with Python a
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>")
+if(MSVC)
+    # UTF-8 sources, standard preprocessor and __cplusplus, large objects,
+    # and GCC's default constexpr evaluation budget for the static tables.
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W3;/utf-8;/bigobj;/Zc:__cplusplus;/Zc:preprocessor;/Zc:inline;/constexpr:steps33554432>"
+        # Implicit narrowing (C4244, C4267, C4305) and unsigned negation (C4146) are intended in many places.
+        "$<$<COMPILE_LANGUAGE:CXX>:/wd4244;/wd4267;/wd4305;/wd4146>")
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+else()
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>")
+endif()
 if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN SDL_MAIN_HANDLED _WIN32_WINNT=0x0A00)
-    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wa,-mbig-obj>")
 endif()
 
 set(BBN_SANITIZER "none" CACHE STRING "Runtime instrumentation: none, address-undefined, or thread")
@@ -126,7 +91,10 @@ endforeach()
 
 set(WORLD_COASTLINE_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/ne_110m_land.geojson")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WORLD_COASTLINE_ASSET}")
-file(READ "${WORLD_COASTLINE_ASSET}" WORLD_COASTLINE_GEOJSON)
+# Embed the GeoJSON as character constants: MSVC limits a string literal to 64 KiB.
+file(READ "${WORLD_COASTLINE_ASSET}" WORLD_COASTLINE_BYTES HEX)
+string(REGEX REPLACE "(................................)" "\\1\n" WORLD_COASTLINE_BYTES "${WORLD_COASTLINE_BYTES}")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "'\\\\x\\1'," WORLD_COASTLINE_BYTES "${WORLD_COASTLINE_BYTES}")
 configure_file(cmake/world_coastline_data.hpp.in generated/world_coastline_data.hpp @ONLY)
 
 # ENC ingest and the IHO S-101 portrayal engine.
@@ -163,7 +131,7 @@ target_link_libraries(chart-scheduler PUBLIC Threads::Threads)
 
 add_library(chart-geodesics STATIC src/core/geodesics.cpp)
 target_include_directories(chart-geodesics PUBLIC src)
-target_link_libraries(chart-geodesics PRIVATE PkgConfig::CHART_DATA)
+target_link_libraries(chart-geodesics PRIVATE deps::chart-data)
 
 add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp src/enc/storage_symbols.cpp src/enc/feature_model_codec.cpp)
 target_include_directories(chart-feature-attributes PUBLIC src)
@@ -171,7 +139,7 @@ target_link_libraries(chart-feature-attributes PUBLIC chart-serde)
 
 add_library(chart-spatial-partition STATIC src/charts/spatial_partition.cpp)
 target_include_directories(chart-spatial-partition PUBLIC src)
-target_link_libraries(chart-spatial-partition PRIVATE chart-scheduler PkgConfig::CHART_DATA)
+target_link_libraries(chart-spatial-partition PRIVATE chart-scheduler deps::chart-data)
 
 # Only consumers get the src include path. The cache itself uses its own headers.
 add_library(chart-cache STATIC
@@ -221,7 +189,7 @@ target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_D
 target_compile_definitions(chart-data PRIVATE
     "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-coarse.nc\""
     "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\"")
-target_link_libraries(chart-data PRIVATE chart-cache chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition PkgConfig::CHART_DATA PkgConfig::CATALOGUE PkgConfig::ZSTD OpenSSL::Crypto LibLZMA::LibLZMA chart-sqlite
+target_link_libraries(chart-data PRIVATE chart-cache chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition deps::chart-data deps::catalogue deps::zstd OpenSSL::Crypto LibLZMA::LibLZMA chart-sqlite
     Threads::Threads)
 if(TERRAIN_HDF5_FOUND)
     set_property(SOURCE src/terrain/world_elevation_raster.cpp APPEND PROPERTY COMPILE_DEFINITIONS BBN_TERRAIN_HDF5)
@@ -232,7 +200,7 @@ endif()
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     add_library(chart-feature-store STATIC src/navigation/geography.cpp src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
     target_include_directories(chart-feature-store PUBLIC src)
-    target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads chart-sqlite PkgConfig::CHART_DATA)
+    target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads chart-sqlite deps::chart-data)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
     target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp src/navigation/contexts.cpp
         src/navigation/coarse_shore.cpp src/navigation/water.cpp)
@@ -268,8 +236,8 @@ add_library(chart-renderer STATIC
     src/render/renderer_rasters.cpp src/render/renderer_picking.cpp src/render/renderer_frame.cpp
     src/render/screen_text.cpp src/render/screen_stroke.cpp ${SHADER_HEADERS})
 target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
-target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan PkgConfig::SDL
-    PRIVATE PkgConfig::CHART_DATA PkgConfig::SCREEN_TEXT PkgConfig::CATALOGUE)
+target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan deps::sdl
+    PRIVATE deps::chart-data deps::screen-text deps::catalogue)
 
 add_library(chart-language STATIC src/ui/language.cpp)
 target_include_directories(chart-language PUBLIC src)
@@ -293,7 +261,7 @@ set(VIEWER_MODEL_SOURCES src/app/viewer_startup.cpp src/app/viewer_status.cpp)
 add_executable(chartplotter src/app/main.cpp src/app/viewer.cpp src/app/viewer_overlay_demo.cpp
     ${VIEWER_MODEL_SOURCES} ${LOADER_SOURCES} src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
     src/app/palette_loader.cpp)
-target_link_libraries(chartplotter PRIVATE chart-ui PkgConfig::CHART_DATA)
+target_link_libraries(chartplotter PRIVATE chart-ui deps::chart-data)
 
 # Vector PDF export of portrayed charts: paper layout, chart furniture and tables.
 add_library(chart-pdf-export STATIC
@@ -301,8 +269,8 @@ add_library(chart-pdf-export STATIC
     src/pdf/pdf_chart_furniture.cpp src/pdf/pdf_export.cpp src/pdf/pdf_graticule.cpp src/pdf/pdf_isogonic.cpp
     src/pdf/pdf_symbols.cpp src/pdf/pdf_tide_tables.cpp src/pdf/scene_cache.cpp)
 target_link_libraries(chart-pdf-export
-    PUBLIC chart-data PkgConfig::PDF
-    PRIVATE PkgConfig::CHART_DATA PkgConfig::CATALOGUE OpenSSL::Crypto)
+    PUBLIC chart-data deps::pdf
+    PRIVATE deps::chart-data deps::catalogue OpenSSL::Crypto)
 
 # Prepared PDF scenes are reused while the sources that build them are unchanged.
 set(SCENE_INPUTS
@@ -322,7 +290,7 @@ endforeach()
 string(SHA256 SCENE_VERSION "${SCENE_INPUT_HASHES}")
 
 add_executable(chart-pdf src/pdf/chart_pdf.cpp)
-target_link_libraries(chart-pdf PRIVATE chart-pdf-export PkgConfig::CHART_DATA)
+target_link_libraries(chart-pdf PRIVATE chart-pdf-export deps::chart-data)
 target_compile_definitions(chart-pdf PRIVATE "CHART_SCENE_VERSION=\"${SCENE_VERSION}\"")
 
 install(TARGETS chartplotter chart-pdf RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
@@ -354,23 +322,20 @@ if(BUILD_TESTING OR WIN32)
     target_link_libraries(chart-glyph-tests PRIVATE chart-data)
     add_executable(osea-tests EXCLUDE_FROM_ALL tests/osea_tests.cpp ${LOADER_SOURCES})
     target_include_directories(osea-tests PRIVATE "${NLOHMANN_INCLUDE_DIR}")
-    target_link_libraries(osea-tests PRIVATE chart-data PkgConfig::SDL PkgConfig::CHART_DATA PkgConfig::ZSTD OpenSSL::Crypto)
+    target_link_libraries(osea-tests PRIVATE chart-data deps::sdl deps::chart-data deps::zstd OpenSSL::Crypto)
 endif()
 
 if(WIN32)
-    enable_language(RC)
-    set_property(SOURCE src/platform/windows.rc PROPERTY OBJECT_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/long-path-aware.manifest")
     add_executable(windows-bundle-tests EXCLUDE_FROM_ALL tests/windows_bundle_tests.cpp)
-    target_link_libraries(windows-bundle-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(windows-bundle-tests PRIVATE chart-data deps::chart-data)
     if(TARGET chart-feature-store)
         target_link_libraries(windows-bundle-tests PRIVATE chart-feature-store)
         target_compile_definitions(windows-bundle-tests PRIVATE BBN_HAS_FEATURE_DATABASE)
     endif()
+    # The MSVC linker merges this manifest into each executable.
     foreach(target chartplotter chart-pdf chart-query windows-bundle-tests osea-tests chart-glyph-tests)
         if(TARGET ${target})
-            target_sources(${target} PRIVATE src/platform/windows.rc)
-            target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/platform")
+            target_sources(${target} PRIVATE src/platform/long-path-aware.manifest)
         endif()
     endforeach()
 endif()
@@ -430,18 +395,18 @@ if(BUILD_TESTING)
     add_test(NAME terrain-engine-tests COMMAND terrain-engine-tests)
     set_tests_properties(terrain-engine-tests PROPERTIES TIMEOUT 15)
     add_executable(terrain-source-tests tests/terrain_source_tests.cpp)
-    target_link_libraries(terrain-source-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(terrain-source-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME terrain-source-tests COMMAND terrain-source-tests "${TERRAIN_GRID_ASSET}")
     set_tests_properties(terrain-source-tests PROPERTIES TIMEOUT 15)
     add_executable(regional-terrain-tests tests/regional_terrain_tests.cpp)
-    target_link_libraries(regional-terrain-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(regional-terrain-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME regional-terrain-tests COMMAND regional-terrain-tests)
     set_tests_properties(regional-terrain-tests PROPERTIES TIMEOUT 15)
 
     foreach(suite sources mesh runtime)
         add_executable(basemap-${suite}-tests tests/basemap_${suite}_tests.cpp)
         target_link_libraries(basemap-${suite}-tests PRIVATE chart-data chart-scheduler
-            PkgConfig::CHART_DATA OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3)
+            deps::chart-data OpenSSL::Crypto LibLZMA::LibLZMA SQLite::SQLite3)
         add_test(NAME basemap-${suite}-tests COMMAND basemap-${suite}-tests)
         set_tests_properties(basemap-${suite}-tests PROPERTIES TIMEOUT 60)
     endforeach()
@@ -455,15 +420,15 @@ if(BUILD_TESTING)
     target_link_libraries(cache-reader-robustness PRIVATE chart-data)
 
     add_executable(spatial-partition-tests tests/spatial_partition_tests.cpp)
-    target_link_libraries(spatial-partition-tests PRIVATE chart-spatial-partition PkgConfig::CHART_DATA)
+    target_link_libraries(spatial-partition-tests PRIVATE chart-spatial-partition deps::chart-data)
     add_test(NAME spatial-partition-tests COMMAND spatial-partition-tests)
     set_tests_properties(spatial-partition-tests PROPERTIES TIMEOUT 5)
 
     if(TARGET chart-feature-store)
         add_executable(feature-writers EXCLUDE_FROM_ALL tools/storage/feature_writers.cpp)
-        target_link_libraries(feature-writers PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA SQLite::SQLite3)
+        target_link_libraries(feature-writers PRIVATE chart-data chart-feature-store deps::chart-data SQLite::SQLite3)
         add_executable(feature-store-tests tests/feature_store_tests.cpp)
-        target_link_libraries(feature-store-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA SQLite::SQLite3)
+        target_link_libraries(feature-store-tests PRIVATE chart-data chart-feature-store deps::chart-data SQLite::SQLite3)
         add_test(NAME feature-store-tests COMMAND feature-store-tests)
         add_executable(context-tests tests/context_tests.cpp)
         target_link_libraries(context-tests PRIVATE chart-data)
@@ -472,20 +437,20 @@ if(BUILD_TESTING)
         target_link_libraries(shore-tests PRIVATE chart-data)
         add_test(NAME shore-tests COMMAND shore-tests)
         add_executable(navigation-query-tests tests/navigation_query_tests.cpp)
-        target_link_libraries(navigation-query-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA)
+        target_link_libraries(navigation-query-tests PRIVATE chart-feature-store deps::chart-data)
         add_test(NAME navigation-query-tests COMMAND navigation-query-tests)
         set_tests_properties(navigation-query-tests PROPERTIES TIMEOUT 10)
         add_executable(spatial-metadata-tests tests/spatial_metadata_tests.cpp)
-        target_link_libraries(spatial-metadata-tests PRIVATE chart-feature-store PkgConfig::CHART_DATA)
+        target_link_libraries(spatial-metadata-tests PRIVATE chart-feature-store deps::chart-data)
         add_test(NAME spatial-metadata-tests COMMAND spatial-metadata-tests)
         set_tests_properties(spatial-metadata-tests PROPERTIES TIMEOUT 10)
         add_executable(feature-inspection-tests tests/feature_inspection_tests.cpp)
-        target_link_libraries(feature-inspection-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA)
+        target_link_libraries(feature-inspection-tests PRIVATE chart-data chart-feature-store deps::chart-data)
         add_test(NAME feature-inspection-tests COMMAND feature-inspection-tests)
         set_tests_properties(feature-inspection-tests PROPERTIES TIMEOUT 10)
 
         add_executable(normalized-relief-tests tests/normalized_relief_tests.cpp)
-        target_link_libraries(normalized-relief-tests PRIVATE chart-data chart-feature-store PkgConfig::CHART_DATA)
+        target_link_libraries(normalized-relief-tests PRIVATE chart-data chart-feature-store deps::chart-data)
         add_test(NAME normalized-relief-tests COMMAND normalized-relief-tests)
         set_tests_properties(normalized-relief-tests PROPERTIES TIMEOUT 10)
     endif()
@@ -496,12 +461,12 @@ if(BUILD_TESTING)
     add_test(NAME chart-tests COMMAND chart-tests)
     set_tests_properties(chart-tests PROPERTIES TIMEOUT 30)
     add_executable(supporting-text-tests tests/supporting_text_tests.cpp)
-    target_link_libraries(supporting-text-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(supporting-text-tests PRIVATE chart-data deps::chart-data)
     target_link_options(supporting-text-tests PRIVATE "LINKER:--wrap=newlocale")
     add_test(NAME supporting-text-tests COMMAND supporting-text-tests)
     set_tests_properties(supporting-text-tests PROPERTIES TIMEOUT 5)
     add_executable(bsb-chart-tests tests/bsb_chart_tests.cpp)
-    target_link_libraries(bsb-chart-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(bsb-chart-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME bsb-chart-tests COMMAND bsb-chart-tests)
     set_tests_properties(bsb-chart-tests PROPERTIES TIMEOUT 5)
     add_executable(coordinate-tests tests/coordinate_tests.cpp)
@@ -509,10 +474,10 @@ if(BUILD_TESTING)
     add_test(NAME coordinate-tests COMMAND coordinate-tests)
     set_tests_properties(coordinate-tests PROPERTIES TIMEOUT 5)
     add_executable(enc-signals-tests tests/enc_signals_tests.cpp)
-    target_link_libraries(enc-signals-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(enc-signals-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME enc-signals-tests COMMAND enc-signals-tests)
     add_executable(enc-features-tests tests/enc_features_tests.cpp ${LOADER_SOURCES})
-    target_link_libraries(enc-features-tests PRIVATE chart-data PkgConfig::CHART_DATA PkgConfig::SDL)
+    target_link_libraries(enc-features-tests PRIVATE chart-data deps::chart-data deps::sdl)
     add_test(NAME enc-features-tests COMMAND enc-features-tests)
     add_executable(loader-selection-tests tests/loader_selection_tests.cpp src/app/loader_selection.cpp)
     target_link_libraries(loader-selection-tests PRIVATE chart-data)
@@ -526,14 +491,14 @@ if(BUILD_TESTING)
     add_test(NAME viewer-tests COMMAND viewer-tests)
     set_tests_properties(viewer-tests PROPERTIES TIMEOUT 10)
     add_executable(world-relief-tests tests/world_relief_tests.cpp)
-    target_link_libraries(world-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(world-relief-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME world-relief-tests COMMAND world-relief-tests)
     set_tests_properties(world-relief-tests PROPERTIES TIMEOUT 20)
     if(TERRAIN_HDF5_FOUND)
         pkg_check_modules(TERRAIN_NETCDF QUIET IMPORTED_TARGET netcdf)
         if(TERRAIN_NETCDF_FOUND)
             add_executable(native-world-raster-tests tests/native_world_raster_tests.cpp)
-            target_link_libraries(native-world-raster-tests PRIVATE chart-data PkgConfig::CHART_DATA
+            target_link_libraries(native-world-raster-tests PRIVATE chart-data deps::chart-data
                 PkgConfig::TERRAIN_HDF5 PkgConfig::TERRAIN_NETCDF)
             target_link_options(native-world-raster-tests PRIVATE "LINKER:--wrap=GDALOpenEx"
                 "LINKER:--wrap=pread" "LINKER:--wrap=posix_fadvise")
@@ -543,7 +508,7 @@ if(BUILD_TESTING)
     endif()
 
     add_executable(auxiliary-relief-tests tests/auxiliary_relief_tests.cpp)
-    target_link_libraries(auxiliary-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(auxiliary-relief-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME auxiliary-relief-tests COMMAND auxiliary-relief-tests)
     set_tests_properties(auxiliary-relief-tests PROPERTIES TIMEOUT 20)
 
@@ -552,22 +517,22 @@ if(BUILD_TESTING)
     add_test(NAME regional-relief-grid-tests COMMAND regional-relief-grid-tests)
 
     add_executable(noaa-crm-relief-tests tests/noaa_crm_relief_tests.cpp)
-    target_link_libraries(noaa-crm-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(noaa-crm-relief-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME noaa-crm-relief-tests COMMAND noaa-crm-relief-tests)
 
     add_executable(ibcao-relief-tests tests/ibcao_relief_tests.cpp)
-    target_link_libraries(ibcao-relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(ibcao-relief-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME ibcao-relief-tests COMMAND ibcao-relief-tests)
 
     add_executable(relief-tests tests/relief_tests.cpp)
-    target_link_libraries(relief-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(relief-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME relief-tests COMMAND relief-tests)
     add_test(NAME prepare-cached-relief-cli
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/prepare_cached_relief.sh"
                 $<TARGET_FILE:chartplotter> $<TARGET_FILE:relief-tests>)
     set_tests_properties(prepare-cached-relief-cli PROPERTIES TIMEOUT 60)
     add_executable(relief-datum-tests tests/relief_datum_tests.cpp)
-    target_link_libraries(relief-datum-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(relief-datum-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME relief-datum-tests COMMAND relief-datum-tests)
     if(BBN_CLI_SMOKE_TESTS)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -583,7 +548,7 @@ if(BUILD_TESTING)
         set_tests_properties(chartplotter-cli-smoke PROPERTIES TIMEOUT 180)
     endif()
     add_executable(relief-constraint-tests tests/relief_constraint_tests.cpp)
-    target_link_libraries(relief-constraint-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(relief-constraint-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME relief-constraint-tests COMMAND relief-constraint-tests)
     set_tests_properties(relief-constraint-tests PROPERTIES TIMEOUT 5)
     add_executable(relief-render-tests tests/relief_render_tests.cpp)
@@ -629,7 +594,7 @@ if(BUILD_TESTING)
     set_tests_properties(osea-tests PROPERTIES TIMEOUT 15)
 
     add_executable(provider-catalog-tests tests/provider_catalog_tests.cpp)
-    target_link_libraries(provider-catalog-tests PRIVATE chart-data PkgConfig::CHART_DATA)
+    target_link_libraries(provider-catalog-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME provider-catalog-tests COMMAND provider-catalog-tests)
     set_tests_properties(provider-catalog-tests PROPERTIES TIMEOUT 15)
 

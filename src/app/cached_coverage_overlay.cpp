@@ -165,7 +165,7 @@ void CachedCoverageOverlay::load(std::stop_token stop) {
         const auto providers = providers_;
         const auto inland = inland_;
         const auto quilt = quilt_;
-        const std::stop_callback cancel(stop, [source = cancel_] { source.request_stop(); });
+        const std::stop_callback cancel(stop, [source = cancel_] { auto shared = source; shared.request_stop(); });
         const auto token = cancel_.get_token();
         const bool refresh = revision != previous || pending_.retry;
         lock.unlock();

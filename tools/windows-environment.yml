@@ -1,0 +1,40 @@
+# Native Windows (MSVC-built) dependencies from conda-forge for the
+# Windows amd64 build. The compiler itself comes from Visual Studio.
+#
+#   micromamba create -n bbn-chartplotter -f tools/windows-environment.yml
+#
+name: bbn-chartplotter
+channels:
+  - conda-forge
+dependencies:
+  # Chart data, terrain and downloads
+  - libgdal-core >=3.10
+  - libgdal-netcdf          # GEBCO and regional relief grids
+  - geos >=3.10
+  - proj
+  - libcurl >=7.68
+  - libarchive
+  - libxml2
+  - libpng
+  - zstd
+  - liblzma-devel
+  - openssl
+  - libsqlite
+  - nlohmann_json
+  # Portrayal catalogue, screen text and PDF export
+  - cairo
+  - pango
+  - librsvg >=2.52
+  - lua 5.4.*
+  - fribidi >=1.0
+  - freetype
+  - fontconfig
+  - font-ttf-dejavu
+  # Viewer
+  - sdl2 >=2.0.18
+  - libvulkan-headers
+  - libvulkan-loader
+  - glslang
+  - spirv-tools
+  # Build tools (Visual Studio supplies the compiler, CMake and Ninja)
+  - pkg-config

@@ -2,8 +2,9 @@
 
 namespace chart {
 
-inline constexpr char worldCoastlineGeoJson[] = R"naturalearth(
-@WORLD_COASTLINE_GEOJSON@
-)naturalearth";
+// Natural Earth 1:110m land as NUL-terminated GeoJSON.
+inline constexpr char worldCoastlineGeoJson[] = {
+@WORLD_COASTLINE_BYTES@
+'\0'};
 
 } // namespace chart

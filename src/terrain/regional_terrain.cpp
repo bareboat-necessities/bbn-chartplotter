@@ -392,7 +392,7 @@ private:
     float pixel(int x, int y) {
         const auto bx = x / blockSide * blockSide;
         const auto by = y / blockSide * blockSide;
-        auto* block = blocks_.data() + lastBlock_;
+        auto block = blocks_.begin() + lastBlock_;
         if (block->x != bx || block->y != by) {
             block = std::ranges::find_if(blocks_, [bx, by](const Block& item) {
                 return item.x == bx && item.y == by;
@@ -417,7 +417,7 @@ private:
             block->y = by;
             block->width = width;
         }
-        lastBlock_ = static_cast<std::size_t>(block - blocks_.data());
+        lastBlock_ = static_cast<std::size_t>(block - blocks_.begin());
         block->lastUsed = ++use_;
         const auto i = static_cast<std::size_t>((y - by) * block->width + x - bx);
         const auto raw = block->samples[i];

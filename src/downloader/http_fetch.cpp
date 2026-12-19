@@ -152,6 +152,11 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
 #ifdef _WIN32
     if (const auto* certificate = std::getenv("CURL_CA_BUNDLE"); certificate && *certificate)
         curl_easy_setopt(transfer.get(), CURLOPT_CAINFO, certificate);
+#ifdef CURLSSLOPT_REVOKE_BEST_EFFORT
+    // Schannel checks certificate revocation. Do not fail when the revocation
+    // servers are unreachable, as on filtered marina and satellite links.
+    curl_easy_setopt(transfer.get(), CURLOPT_SSL_OPTIONS, static_cast<long>(CURLSSLOPT_REVOKE_BEST_EFFORT));
+#endif
 #endif
     curl_easy_setopt(transfer.get(), CURLOPT_ERRORBUFFER, error.data());
     static const std::string userAgent = std::string("curl/") + curl_version_info(CURLVERSION_NOW)->version;
