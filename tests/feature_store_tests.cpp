@@ -2010,6 +2010,8 @@ void testArchiveReconciliation(const std::filesystem::path& root) {
     std::shared_ptr<const DatasetGeneration> pinned;
     import([&](Chart chart) {
         require(chart.generation != nullptr, "archive member is missing its generation");
+        require(fs::is_regular_file(chart.generation->bundle() / ".source.lock"),
+                "Local members must retain their common archive staging lock");
         if (chart.generation->version().member == dropped.filename()) pinned = chart.generation;
     });
     require(pinned && reader.metadata(pinned->version()) && reader.metadata(archive.string(), dropped.filename().string()) &&

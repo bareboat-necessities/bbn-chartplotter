@@ -1327,6 +1327,7 @@ bool linkOseaSource(const fs::path& verified, const fs::path& output,
 }
 
 fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGeneration& generation,
+                               ChartProvider provider,
                                const fs::path& input, std::span<const fs::path> files, std::string_view context,
                                std::stop_token stop, const ProviderCell* advertised, bool syncWithLedger) {
     prep::Timer timer(prep::stage);
@@ -1335,9 +1336,13 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
     if (fs::is_regular_file(path)) return path;
     fs::create_directories(generation.bundle());
     // Only held during staging. Unlike the cell leases, these locks are
-    // never nested across a group. Bound their inode count to 256 per cache.
+    // never nested across a group. Bound provider staging to 256 inodes.
+    // Local archive members lock separately but share the source directory.
+    // Keep their common lock stable even across a rolling upgrade.
     const auto slotName = generation.version().fingerprint.substr(0, 2) + ".source.lock";
-    const CacheLock lock(compiler.cacheDirectory() / "source-locks" / slotName, stop);
+    const auto lockPath = provider == ChartProvider::local ? generation.bundle() / ".source.lock"
+                                                           : compiler.cacheDirectory() / "source-locks" / slotName;
+    const CacheLock lock(lockPath, stop);
     if (fs::is_regular_file(path)) return path;
 
     std::optional<CacheLock> shared;
@@ -1557,8 +1562,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (files.empty()) throw std::runtime_error("Missing chart inputs for " + origin.string());
         const auto context = provider == ChartProvider::openseamap ? oseaNormalization : std::string_view{};
         const bool syncWithLedger = needsPublication && !generation->featureDatabase().empty();
-        const auto source = stageGenerationInputs(compiler, *generation, input, files, context, stop, advertised,
-                                                  syncWithLedger);
+        const auto source = stageGenerationInputs(compiler, *generation, provider, input, files, context, stop,
+                                                  advertised, syncWithLedger);
         if (publishing) observe({SourceAvailability::local});
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
         const auto selector = fingerprintSources({}, stop, context.empty() ? std::string_view(member) : context);
