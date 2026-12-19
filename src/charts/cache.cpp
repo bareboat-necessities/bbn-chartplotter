@@ -37,7 +37,7 @@ namespace {
 namespace fs = std::filesystem;
 
 // Advance the little-endian format signature whenever this layout changes.
-constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', '1', '4'};
+constexpr std::array<char, 8> pageMagic{'E', 'N', 'C', 'P', 'A', 'G', '1', '5'};
 constexpr std::size_t maxCacheBytes = 512ULL * 1024 * 1024;
 constexpr std::size_t maxNameBytes = 1024;
 constexpr std::size_t maxTiles = 250'000;
@@ -285,7 +285,7 @@ struct TileHeader {
     std::array<std::uint8_t, 2> reserved{};
     float maxStandardMpp;
     std::uint32_t controllerCount;
-    std::uint32_t reserved2{};
+    std::uint32_t quadCount; // Six-corner line quads stored as segments.
 };
 static_assert(sizeof(TileHeader) == 96);
 static_assert(sizeof(FeatureRange) == 16);
@@ -364,6 +364,24 @@ public:
         }
     }
 
+    // Byte planes of words that are already residuals, without the delta
+    // step of putAll.
+    template<std::size_t Words>
+    void putPlanes(const std::vector<std::array<std::uint32_t, Words>>& values) {
+        std::array<std::uint8_t, meshBlock * Words * 4> block;
+        for (std::size_t base = 0; base < values.size(); base += meshBlock) {
+            const auto count = std::min(meshBlock, values.size() - base);
+            for (std::size_t i = 0; i < count; ++i) {
+                for (std::size_t w = 0; w < Words; ++w) {
+                    for (std::size_t b = 0; b < 4; ++b) {
+                        block[(w * 4 + b) * count + i] = static_cast<std::uint8_t>(values[base + i][w] >> (8 * b));
+                    }
+                }
+            }
+            put(block.data(), count * Words * 4);
+        }
+    }
+
     [[nodiscard]] std::span<const std::uint8_t> bytes() const { return bytes_.data(); }
 
 private:
@@ -428,6 +446,24 @@ public:
         }
     }
 
+    // Decode up to one block of words written by Payload::putPlanes.
+    template<std::size_t Words>
+    std::size_t takePlanes(std::array<std::array<std::uint32_t, Words>, meshBlock>& values, std::size_t left) {
+        const auto count = std::min(meshBlock, left);
+        std::array<std::uint8_t, meshBlock * Words * 4> block;
+        take(block.data(), count * Words * 4);
+        for (std::size_t i = 0; i < count; ++i) {
+            for (std::size_t w = 0; w < Words; ++w) {
+                std::uint32_t word = 0;
+                for (std::size_t b = 0; b < 4; ++b) {
+                    word |= static_cast<std::uint32_t>(block[(w * 4 + b) * count + i]) << (8 * b);
+                }
+                values[i][w] = word;
+            }
+        }
+        return count;
+    }
+
     template<typename T>
     std::vector<T> takeArray(std::size_t count) {
         if (count > remaining_ / sizeof(T)) fail();
@@ -485,44 +521,170 @@ private:
     bool ended_{};
 };
 
+// A line or pen stroke is drawn as one quad of six corners. All four
+// distinct vertices share a colour, scale and solid texture coordinates,
+// and their offsets are one vector and its negation:
+//   line   A+ A- B+ B+ A- B-
+//   stroke A+ A- B+ A- B+ B-
+// A quad stores its two positions, the offset of A+ as a residual from a
+// direction predicted from those positions, its colour and its scale. The
+// decoder restores the same bits for every corner. Other triangles keep the
+// indexed vertex dictionary.
+using QuadWords = std::array<std::uint32_t, 8>;
+constexpr std::uint8_t triangleItem = 0;
+constexpr std::uint8_t quadItems = 8;
+constexpr std::uint32_t signBit = 0x8000'0000U;
+constexpr std::array<double, 4> quadPredictors{0.5, -0.5, 0.75, -0.75};
+
+struct QuadState {
+    std::uint32_t x{}, y{}, rgba{}, scale{};
+};
+
+constexpr std::uint32_t zigzag(std::uint32_t delta) { return (delta << 1U) ^ (0U - (delta >> 31U)); }
+constexpr std::uint32_t unzigzag(std::uint32_t value) { return (value >> 1U) ^ (0U - (value & 1U)); }
+
+// Only IEEE operations with one rounding each, so every platform predicts
+// the same bits. Float differences have exact double products, so a fused
+// multiply-add cannot change the sum.
+std::array<std::uint32_t, 2> predictOffset(float ax, float ay, float bx, float by, unsigned predictor) {
+    const double dx = bx - ax;
+    const double dy = by - ay;
+    const double squared = dx * dx + dy * dy;
+    if (!(squared > 0) || !std::isfinite(squared)) return {};
+    const auto length = std::sqrt(squared);
+    const auto scale = quadPredictors[predictor];
+    return {std::bit_cast<std::uint32_t>(static_cast<float>(-dy * scale / length)),
+            std::bit_cast<std::uint32_t>(static_cast<float>(dx * scale / length))};
+}
+
+// Returns the item code of the quad starting at corner `first`, or zero.
+std::uint8_t encodeQuad(const TileVertices& vertices, std::size_t first, QuadState& state,
+                        std::vector<QuadWords>& quads) {
+    using Bits = std::array<std::uint32_t, 8>;
+    constexpr auto solidU = std::bit_cast<std::uint32_t>(-1.0F);
+    // Fills and symbols fail here without reading the other five corners.
+    const auto lead = vertices[first];
+    if (std::bit_cast<std::uint32_t>(lead.u) != solidU || plainSolid(lead)) return 0;
+    std::array<Bits, 6> c;
+    c[0] = std::bit_cast<Bits>(lead);
+    for (std::size_t i = 1; i < c.size(); ++i) c[i] = std::bit_cast<Bits>(vertices[first + i]);
+    for (const auto& corner : c) {
+        if (corner[4] != c[0][4] || corner[5] != solidU || corner[6] != 0 || corner[7] != c[0][7]) return 0;
+    }
+    const bool line = c[3] == c[2] && c[4] == c[1];
+    if (!line && !(c[3] == c[1] && c[4] == c[2])) return 0;
+    const auto& a = c[0];
+    const auto& b = c[2];
+    if (c[1][0] != a[0] || c[1][1] != a[1] || c[1][2] != (a[2] ^ signBit) || c[1][3] != (a[3] ^ signBit) ||
+        b[2] != a[2] || b[3] != a[3] ||
+        c[5][0] != b[0] || c[5][1] != b[1] || c[5][2] != (a[2] ^ signBit) || c[5][3] != (a[3] ^ signBit)) return 0;
+    const auto ax = std::bit_cast<float>(a[0]), ay = std::bit_cast<float>(a[1]);
+    const auto bx = std::bit_cast<float>(b[0]), by = std::bit_cast<float>(b[1]);
+    unsigned best = 0;
+    std::array<std::uint32_t, 2> residual{};
+    std::uint64_t cost = std::numeric_limits<std::uint64_t>::max();
+    for (unsigned predictor = 0; predictor < quadPredictors.size(); ++predictor) {
+        const auto predicted = predictOffset(ax, ay, bx, by, predictor);
+        const std::array candidate{zigzag(a[2] - predicted[0]), zigzag(a[3] - predicted[1])};
+        const auto size = std::uint64_t{candidate[0]} + candidate[1];
+        if (size < cost) {
+            cost = size;
+            best = predictor;
+            residual = candidate;
+        }
+    }
+    quads.push_back({zigzag(a[0] - state.x), zigzag(a[1] - state.y), zigzag(b[0] - a[0]), zigzag(b[1] - a[1]),
+                     residual[0], residual[1], zigzag(a[4] - state.rgba), zigzag(a[7] - state.scale)});
+    state = {b[0], b[1], a[4], a[7]};
+    return static_cast<std::uint8_t>(1 + (line ? 0 : 4) + best);
+}
+
+// Writes the four distinct vertices of a quad and returns its six indices.
+std::array<std::uint32_t, 6> decodeQuad(const QuadWords& words, std::uint8_t item, QuadState& state,
+                                        Vertex* vertices, std::uint32_t base) {
+    const auto ax = state.x + unzigzag(words[0]);
+    const auto ay = state.y + unzigzag(words[1]);
+    const auto bx = ax + unzigzag(words[2]);
+    const auto by = ay + unzigzag(words[3]);
+    const auto rgba = state.rgba + unzigzag(words[6]);
+    const auto scale = state.scale + unzigzag(words[7]);
+    state = {bx, by, rgba, scale};
+    const auto code = static_cast<unsigned>(item - 1);
+    const auto predicted = predictOffset(std::bit_cast<float>(ax), std::bit_cast<float>(ay),
+                                         std::bit_cast<float>(bx), std::bit_cast<float>(by), code % 4);
+    const auto ox = predicted[0] + unzigzag(words[4]);
+    const auto oy = predicted[1] + unzigzag(words[5]);
+    const auto vertex = [&](std::uint32_t x, std::uint32_t y, std::uint32_t sign) {
+        return Vertex{std::bit_cast<float>(x), std::bit_cast<float>(y), std::bit_cast<float>(ox ^ sign),
+                      std::bit_cast<float>(oy ^ sign), rgba, -1, 0, std::bit_cast<float>(scale)};
+    };
+    vertices[0] = vertex(ax, ay, 0);
+    vertices[1] = vertex(ax, ay, signBit);
+    vertices[2] = vertex(bx, by, 0);
+    vertices[3] = vertex(bx, by, signBit);
+    if (code < 4) return {base, base + 1, base + 2, base + 2, base + 1, base + 3};
+    return {base, base + 1, base + 2, base + 1, base + 2, base + 3};
+}
+
 // Reuse allocation capacity across the bounded frames emitted by TileSpool.
 struct TileEncoding {
     Payload payload;
-    std::vector<std::uint32_t> slots, colors, indices;
+    std::vector<std::uint32_t> slots, colors, indices, corners;
     std::vector<float> xs, ys;
     std::vector<Vertex> full;
     std::vector<std::uint16_t> narrow;
+    std::vector<std::uint8_t> items;
+    std::vector<QuadWords> quads;
 };
 
 TileHeader encodeTile(TileEncoding& scratch, const Tile& geometry, std::stop_token stop) {
-    auto& [payload, slots, colors, indices, xs, ys, full, narrow] = scratch;
+    auto& [payload, slots, colors, indices, corners, xs, ys, full, narrow, items, quads] = scratch;
     payload.clear();
     xs.clear();
     ys.clear();
     colors.clear();
     full.clear();
     indices.clear();
+    corners.clear();
+    items.clear();
+    quads.clear();
+    const auto vertexCount = geometry.vertices.size();
+    // Split the corners into quads and the remaining triangles, in drawing order.
+    QuadState quad;
+    for (std::size_t first = 0; first < vertexCount;) {
+        if (first % 4096 < 6 && stop.stop_requested()) throw std::runtime_error("Chart preparation cancelled");
+        if (first + 6 <= vertexCount) {
+            if (const auto item = encodeQuad(geometry.vertices, first, quad, quads)) {
+                items.push_back(item);
+                first += 6;
+                continue;
+            }
+        }
+        items.push_back(triangleItem);
+        for (std::size_t i = 0; i < 3; ++i) corners.push_back(static_cast<std::uint32_t>(first + i));
+        first += 3;
+    }
     // Each slot points back into the immutable tile. This avoids copying each
     // distinct vertex into a separately allocated hash node. The payload still
     // numbers plain and textured vertices in first-occurrence order.
     constexpr auto empty = std::numeric_limits<std::uint32_t>::max();
-    const auto vertexCount = geometry.vertices.size();
-    const auto capacity = std::bit_ceil(vertexCount + vertexCount / 2 + 1);
+    const auto capacity = std::bit_ceil(corners.size() + corners.size() / 2 + 1);
     slots.assign(capacity, empty);
     // Full vertices are numbered after all plain ones; mark them until the count is known.
     constexpr std::uint32_t fullBit = 1U << 31U;
-    indices.reserve(geometry.vertices.size());
-    for (const auto& vertex : geometry.vertices.range(0, vertexCount)) {
+    indices.reserve(corners.size());
+    for (const auto corner : corners) {
         if (indices.size() % 4096 == 0 && stop.stop_requested()) {
             throw std::runtime_error("Chart preparation cancelled");
         }
+        const auto vertex = geometry.vertices[corner];
         const bool plain = plainSolid(vertex);
         const auto hash = plain
             ? BitsHash<3>{}({std::bit_cast<std::uint32_t>(vertex.x), std::bit_cast<std::uint32_t>(vertex.y), vertex.rgba})
             : BitsHash<8>{}(std::bit_cast<std::array<std::uint32_t, 8>>(vertex));
         auto slot = hash & (capacity - 1);
         while (slots[slot] != empty &&
-               std::bit_cast<std::array<std::uint32_t, 8>>(geometry.vertices[slots[slot]]) !=
+               std::bit_cast<std::array<std::uint32_t, 8>>(geometry.vertices[corners[slots[slot]]]) !=
                    std::bit_cast<std::array<std::uint32_t, 8>>(vertex)) {
             slot = (slot + 1) & (capacity - 1);
         }
@@ -555,6 +717,10 @@ TileHeader encodeTile(TileEncoding& scratch, const Tile& geometry, std::stop_tok
     } else {
         payload.putAll(indices);
     }
+    if (!quads.empty()) {
+        payload.put(items.data(), items.size());
+        payload.putPlanes(quads);
+    }
     for (const auto& range : geometry.reliefRanges) {
         payload.put(ReliefRangeHeader{static_cast<std::uint32_t>(range.kind), range.firstVertex, range.vertexCount});
     }
@@ -576,16 +742,28 @@ TileHeader encodeTile(TileEncoding& scratch, const Tile& geometry, std::stop_tok
             static_cast<std::uint32_t>(geometry.reliefRanges.size()),
             static_cast<std::uint32_t>(geometry.layoutRanges.size()),
             static_cast<std::uint32_t>(geometry.featureRanges.size()), geometry.layer, geometry.soundingUnit, {},
-            standardTileScaleUpperBound(geometry), static_cast<std::uint32_t>(geometry.visibilityControllers.size())};
+            standardTileScaleUpperBound(geometry), static_cast<std::uint32_t>(geometry.visibilityControllers.size()),
+            static_cast<std::uint32_t>(quads.size())};
+}
+
+// Corners drawn from the indexed vertex dictionary rather than from quads.
+std::uint64_t dictionaryCorners(const TileHeader& tile) {
+    return tile.vertexCount - std::min<std::uint64_t>(tile.vertexCount, std::uint64_t{tile.quadCount} * 6);
+}
+
+std::uint64_t tileItems(const TileHeader& tile) {
+    return tile.quadCount ? tile.quadCount + dictionaryCorners(tile) / 3 : 0;
 }
 
 std::size_t tilePayloadBytes(const TileHeader& tile) {
     const auto distinct = static_cast<std::uint64_t>(tile.plainCount) + tile.fullCount;
+    const auto corners = dictionaryCorners(tile);
     if (!validTile(tile.origin, tile.bounds, tile.vertexCount, tile.maxMetersPerPixel) ||
-        tile.vertexCount > maxCacheBytes / sizeof(Vertex) || distinct == 0 || distinct > tile.vertexCount ||
+        tile.vertexCount > maxCacheBytes / sizeof(Vertex) || tile.quadCount > tile.vertexCount / 6 ||
+        (distinct == 0) != (corners == 0) || distinct > corners ||
         tile.reliefRangeCount > tile.vertexCount / 3 ||
         tile.layoutRangeCount > tile.vertexCount / 3 || tile.featureRangeCount > tile.vertexCount / 3 ||
-        tile.controllerCount > tile.layoutRangeCount || tile.reserved2 ||
+        tile.controllerCount > tile.layoutRangeCount ||
         !(std::isfinite(tile.maxStandardMpp) && tile.maxStandardMpp >= 0) ||
         !validLayer(tile.layer, tile.soundingUnit) || tile.reserved != decltype(tile.reserved){}) {
         throw std::runtime_error("Invalid ENC render cache tile");
@@ -593,7 +771,8 @@ std::size_t tilePayloadBytes(const TileHeader& tile) {
     const bool narrow = distinct <= 0x10000U;
     return static_cast<std::size_t>(tile.plainCount) * 12 +
         static_cast<std::size_t>(tile.fullCount) * sizeof(Vertex) +
-        static_cast<std::size_t>(tile.vertexCount) * (narrow ? sizeof(std::uint16_t) : sizeof(std::uint32_t)) +
+        static_cast<std::size_t>(corners) * (narrow ? sizeof(std::uint16_t) : sizeof(std::uint32_t)) +
+        static_cast<std::size_t>(tileItems(tile)) + static_cast<std::size_t>(tile.quadCount) * sizeof(QuadWords) +
         static_cast<std::size_t>(tile.reliefRangeCount) * sizeof(ReliefRangeHeader) +
         static_cast<std::size_t>(tile.layoutRangeCount) * (sizeof(LayoutRangeHeader) + sizeof(VisibilityHeader)) +
         static_cast<std::size_t>(tile.controllerCount) * (sizeof(ControllerHeader) + 2 * sizeof(VisibilityHeader)) +
@@ -601,8 +780,8 @@ std::size_t tilePayloadBytes(const TileHeader& tile) {
 }
 
 std::size_t tileResidentBytes(const TileHeader& tile) {
-    const auto distinct = std::size_t{tile.plainCount} + tile.fullCount;
-    return distinct * (tile.fullCount ? sizeof(Vertex) : sizeof(SolidVertex)) +
+    const auto distinct = std::size_t{tile.plainCount} + tile.fullCount + std::size_t{tile.quadCount} * 4;
+    return distinct * (tile.fullCount || tile.quadCount ? sizeof(Vertex) : sizeof(SolidVertex)) +
         tile.vertexCount * (distinct <= 65536 ? sizeof(std::uint16_t) : sizeof(std::uint32_t)) +
         static_cast<std::size_t>(tile.reliefRangeCount) * sizeof(ReliefRange) +
         static_cast<std::size_t>(tile.layoutRangeCount) * sizeof(LayoutRange) +
@@ -619,14 +798,74 @@ bool intersectsPage(Bounds region, Bounds tile) {
 
 std::size_t tileWorkspaceBytes(const TileHeader& tile) {
     // Full vertices, indices and metadata decode into their final buffers.
-    // Solid pages temporarily hold three component arrays. Only pure full
-    // pages can build instances while their indexed stream is still alive.
+    // Solid pages temporarily hold three component arrays. Pages with quads
+    // also hold their item codes and dictionary indices until interleaved.
+    // Only pure full pages can build instances while their indexed stream is still alive.
+    if (tile.quadCount) {
+        return tile.plainCount * sizeof(SolidVertex) + static_cast<std::size_t>(tileItems(tile)) +
+            static_cast<std::size_t>(dictionaryCorners(tile)) * sizeof(std::uint32_t);
+    }
     if (tile.plainCount) return tile.plainCount * sizeof(SolidVertex);
     if (tile.vertexCount % 6) return 0;
     const auto instances = tile.vertexCount / 6 * sizeof(GlyphInstance);
     const auto indexed = tile.fullCount * sizeof(Vertex) +
         tile.vertexCount * (tile.fullCount <= 65536 ? sizeof(std::uint16_t) : sizeof(std::uint32_t));
     return instances < indexed ? instances : 0;
+}
+
+void decodeTileRanges(Cursor& cursor, const TileHeader& tile, Tile& geometry);
+
+// Interleave quads with the dictionary triangles in their stored drawing order.
+void decodeQuadTile(Cursor& cursor, const TileHeader& tile, Tile& geometry, const std::vector<float>& xs,
+                    const std::vector<float>& ys, const std::vector<std::uint32_t>& colors) {
+    const auto plain = std::size_t{tile.plainCount};
+    const auto distinct = plain + tile.fullCount;
+    const auto total = distinct + std::size_t{tile.quadCount} * 4;
+    std::vector<Vertex> vertices(total);
+    cursor.takeBlocks(vertices.data() + plain, tile.fullCount);
+    for (std::size_t i = 0; i < plain; ++i) vertices[i] = {xs[i], ys[i], 0, 0, colors[i]};
+    const auto corners = static_cast<std::size_t>(dictionaryCorners(tile));
+    std::vector<std::uint32_t> dictionary(corners);
+    if (distinct <= 0x10000U) {
+        const auto narrow = cursor.takeArray<std::uint16_t>(corners);
+        std::ranges::copy(narrow, dictionary.begin());
+    } else {
+        dictionary = cursor.takeArray<std::uint32_t>(corners);
+    }
+    if (std::ranges::any_of(dictionary, [distinct](auto i) { return i >= distinct; })) {
+        throw std::runtime_error("Invalid ENC render cache vertex index");
+    }
+    std::vector<std::uint8_t> items(static_cast<std::size_t>(tileItems(tile)));
+    cursor.take(items.data(), items.size());
+    const auto fill = [&]<class I>() {
+        std::vector<I> indices;
+        indices.reserve(tile.vertexCount);
+        std::array<QuadWords, meshBlock> block;
+        std::size_t buffered = 0, used = 0, quads = 0, triangles = 0;
+        QuadState state;
+        for (const auto item : items) {
+            if (item == triangleItem) {
+                if (triangles + 3 > corners) throw std::runtime_error("Invalid ENC render cache quad layout");
+                for (std::size_t i = 0; i < 3; ++i) indices.push_back(static_cast<I>(dictionary[triangles + i]));
+                triangles += 3;
+                continue;
+            }
+            if (item > quadItems || quads == tile.quadCount) throw std::runtime_error("Invalid ENC render cache quad layout");
+            if (used == buffered) {
+                buffered = cursor.takePlanes(block, tile.quadCount - quads);
+                used = 0;
+            }
+            const auto base = static_cast<std::uint32_t>(distinct + quads * 4);
+            for (const auto index : decodeQuad(block[used++], item, state, vertices.data() + base, base)) {
+                indices.push_back(static_cast<I>(index));
+            }
+            ++quads;
+        }
+        if (quads != tile.quadCount || triangles != corners) throw std::runtime_error("Invalid ENC render cache quad layout");
+        geometry.vertices.indexed(std::move(vertices), std::move(indices));
+    };
+    if (total <= 0x10000U) fill.template operator()<std::uint16_t>();
+    else fill.template operator()<std::uint32_t>();
 }
 
 void decodeTile(Cursor& cursor, const TileHeader& tile, Tile& geometry) {
@@ -642,6 +881,11 @@ void decodeTile(Cursor& cursor, const TileHeader& tile, Tile& geometry) {
     const auto xs = cursor.takeArray<float>(tile.plainCount);
     const auto ys = cursor.takeArray<float>(tile.plainCount);
     const auto colors = cursor.takeArray<std::uint32_t>(tile.plainCount);
+    if (tile.quadCount) {
+        decodeQuadTile(cursor, tile, geometry, xs, ys, colors);
+        decodeTileRanges(cursor, tile, geometry);
+        return;
+    }
     // Decode mixed pages into their final allocation with plain vertices
     // first. Inserting a prefix later can double the reserved capacity.
     std::vector<Vertex> full;
@@ -665,6 +909,10 @@ void decodeTile(Cursor& cursor, const TileHeader& tile, Tile& geometry) {
     };
     if (narrow) load.template operator()<std::uint16_t>();
     else load.template operator()<std::uint32_t>();
+    decodeTileRanges(cursor, tile, geometry);
+}
+
+void decodeTileRanges(Cursor& cursor, const TileHeader& tile, Tile& geometry) {
     geometry.reliefRanges.reserve(tile.reliefRangeCount);
     for (std::uint32_t i = 0; i < tile.reliefRangeCount; ++i) {
         const auto range = cursor.take<ReliefRangeHeader>();

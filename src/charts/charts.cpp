@@ -765,6 +765,10 @@ struct VectorPortrayal {
 class ChartCompiler {
     struct VectorResources {
         std::size_t scratchLimit{};
+        // Offline bulk preparation builds every mesh once for the current
+        // profile. Reusable area triangulations only pay off when a later
+        // profile or catalogue change recompiles the same generation.
+        bool bulkPreparation{};
         fs::path featureDatabase;
 #ifdef BBN_HAS_FEATURE_DATABASE
         std::optional<FeatureStore> featureStore;
@@ -788,6 +792,7 @@ public:
                        ChartLoader::Purpose purpose) {
         checkStop(stop);
         auto vector = std::make_unique<VectorResources>();
+        vector->bulkPreparation = purpose == ChartLoader::Purpose::preparation;
 #ifdef BBN_HAS_FEATURE_DATABASE
         vector->featureDatabase = sources.featureDatabase.empty() ? cacheDirectory_ / "features.sqlite" :
             fs::absolute(sources.featureDatabase).lexically_normal();
@@ -1033,6 +1038,13 @@ public:
             return result;
         };
         if (!catalogue) return compile(workspace, nullptr);
+        // Bulk preparation does not create the reusable area geometry. It held
+        // 13% of a prepared Japan cache and needed several syncs per cell, but
+        // only a later recompilation reads it. The viewer creates it then.
+        if (vector_ && vector_->bulkPreparation) {
+            std::error_code missing;
+            if (!fs::exists(areaPath, missing)) return compile(workspace, nullptr);
+        }
         const auto reportGeometryFailure = [&](const std::exception& failure) {
             checkStop(stop);
             std::osyncstream(std::cerr) << path.filename().string() << ": " << failure.what()
@@ -1300,6 +1312,19 @@ void copyGenerationInput(const fs::path& source, const fs::path& target, std::st
     }
 }
 
+// Downloaded NOAA archives are replaced by rename and never rewritten in
+// place. Share the verified inode instead of storing a second copy in each
+// generation. Fall back to a copy across file systems or without links.
+bool linkCachedArchive(const fs::path& file, const fs::path& output, const fs::path& cacheDirectory) {
+    const auto relative = fs::absolute(file).lexically_normal().lexically_relative(
+        fs::absolute(cacheDirectory).lexically_normal());
+    if (relative.empty() || *relative.begin() == "..") return false;
+    std::error_code error;
+    if (fs::is_symlink(file, error) || error) return false;
+    fs::create_hard_link(file, output, error);
+    return !error;
+}
+
 // OSEA normalization changes affect stored feature records as well as meshes.
 // Keep the upstream tile checksum independent of this local generation key.
 constexpr std::string_view oseaNormalization = "osea-11-v5-shared";
@@ -1367,15 +1392,27 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
     }
     const TemporaryDirectory temporary(bundle);
     std::vector<fs::path> staged;
+    bool linked = false;
     for (const auto& file : files) {
         auto& output = staged.emplace_back(temporary.path() / file.filename());
         if (slice && linkOseaSource(file, output, generation, bundle, slice->viewMask, stop)) continue;
+        if (provider == ChartProvider::noaa && files.size() == 1 &&
+            linkCachedArchive(file, output, compiler.cacheDirectory())) {
+            linked = true;
+            continue;
+        }
         copyGenerationInput(file, output, stop);
     }
     if (fingerprintSources(staged, stop, context) != generation.version().fingerprint ||
         !fs::is_regular_file(temporary.path() / input.filename())) {
         throw std::runtime_error("Chart source changed while copying " + input.string());
     }
+    // The link changed the archive's ctime. The verified inode is never
+    // rewritten in place, so keep its digest while the download still names
+    // it. A warm pass then does not hash the unchanged archive again.
+    std::error_code unlinked;
+    if (linked && fs::equivalent(files.front(), staged.front(), unlinked) && !unlinked)
+        rememberRenamedSource(files.front(), files.front(), generation.version().fingerprint, compiler.cacheDirectory());
     // Private bundles stay unreachable until the group barrier. For a
     // public bundle the source must be durable before this rename.
     if (bundle == generation.bundle()) syncGenerationArtifacts(staged, temporary.path());

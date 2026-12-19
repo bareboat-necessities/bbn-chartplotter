@@ -893,6 +893,73 @@ void testMeshBlocks(const fs::path& path) {
     }
 }
 
+// Line and pen quads use the compact segment encoding. Every corner, the
+// drawing order and the pick ranges must still decode to identical bits.
+void testMeshQuads(const fs::path& path) {
+    using Bits = std::array<std::uint32_t, 8>;
+    const chart::Bounds bounds{0, 0, 4096, 4096};
+    const auto line = [](chart::Tile& tile, float ax, float ay, float bx, float by, std::uint32_t rgba,
+                         float scale = 0, bool stroke = false, float width = 0.5F) {
+        const auto length = std::hypot(bx - ax, by - ay);
+        const auto nx = stroke ? (ay - by) / length * width : (ay - by) / (2 * length);
+        const auto ny = stroke ? (bx - ax) / length * width : (bx - ax) / (2 * length);
+        const chart::Vertex a{ax, ay, nx, ny, rgba, -1, 0, scale}, am{ax, ay, -nx, -ny, rgba, -1, 0, scale};
+        const chart::Vertex b{bx, by, nx, ny, rgba, -1, 0, scale}, bm{bx, by, -nx, -ny, rgba, -1, 0, scale};
+        const auto first = static_cast<std::uint32_t>(tile.vertices.size());
+        for (const auto& corner : stroke ? std::array{a, am, b, am, b, bm} : std::array{a, am, b, b, am, bm}) {
+            tile.vertices.push_back(corner);
+        }
+        tile.markFeature(first / 6 % 5 + 1, first);
+    };
+    for (const unsigned segments : {7U, 18000U}) {
+        chart::Tile tile{.origin = {0, 0}, .bounds = bounds, .order = 3, .vertices = {},
+                         .layer = chart::ChartLayer::contours};
+        std::mt19937 random(segments);
+        std::uniform_real_distribution<float> step(-3, 3);
+        float x = 100, y = 200;
+        for (unsigned i = 0; i < segments; ++i) {
+            const auto nx = x + step(random), ny = y + step(random);
+            switch (i % 9) {
+            case 3: line(tile, x, y, nx, ny, 0x11223344U, -0.4F, true, 0.75F); break;
+            case 4: line(tile, x, y, nx, ny, 0x11223344U, -0.4F, true, -0.75F); break;
+            case 5: {
+                // A plain triangle and half of a quad split across tiles.
+                for (const chart::Vertex v : {chart::Vertex{x, y, 0, 0, 7}, chart::Vertex{nx, y, 0, 0, 7},
+                                              chart::Vertex{x, ny, 0, 0, 8}}) tile.vertices.push_back(v);
+                tile.vertices.push_back({x, y, 0.25F, -0.0F, 9, -1, 0, 0});
+                tile.vertices.push_back({x, y, -0.25F, 0.0F, 9, -1, 0, 0});
+                tile.vertices.push_back({nx, ny, 0.25F, -0.0F, 9, -1, 0, 0});
+                break;
+            }
+            case 6: line(tile, x, y, nx, ny, 0xffU); line(tile, x, y, nx, ny, 0xffU); break;
+            case 7: line(tile, -nx, -0.0F, ny, 3e-38F, 0xff00U, 0.5F); break;
+            default: line(tile, x, y, nx, ny, i % 2 ? 0x55667788U : 0x99aabbccU);
+            }
+            x = nx;
+            y = ny;
+        }
+        // Equal positions give a zero direction, so the offset is stored verbatim.
+        tile.vertices.push_back({5, 5, 0.5F, 0, 1, -1, 0, 0});
+        tile.vertices.push_back({5, 5, -0.5F, -0.0F, 1, -1, 0, 0});
+        tile.vertices.push_back({5, 5, 0.5F, 0, 1, -1, 0, 0});
+        tile.vertices.push_back({5, 5, 0.5F, 0, 1, -1, 0, 0});
+        tile.vertices.push_back({5, 5, -0.5F, -0.0F, 1, -1, 0, 0});
+        tile.vertices.push_back({5, 5, -0.5F, -0.0F, 1, -1, 0, 0});
+        chart::writeCache(path, {.name = "QUADS", .bounds = bounds, .tiles = {tile}});
+        const auto loaded = chart::readCache(path);
+        const auto& decoded = loaded.tiles.at(0);
+        expect(decoded.vertices.size() == tile.vertices.size(), "Quad mesh changed the corner count");
+        for (std::size_t i = 0; i < tile.vertices.size(); ++i) {
+            expect(std::bit_cast<Bits>(decoded.vertices[i]) == std::bit_cast<Bits>(tile.vertices[i]),
+                   "Quad mesh changed vertex bits or triangle order");
+        }
+        expect(decoded.featureRanges.size() == tile.featureRanges.size() &&
+               std::memcmp(decoded.featureRanges.data(), tile.featureRanges.data(),
+                           tile.featureRanges.size() * sizeof(chart::FeatureRange)) == 0,
+               "Quad mesh changed pick ranges");
+    }
+}
+
 void testStreamedMeshVerification(const fs::path& path) {
     const chart::Bounds bounds{0, 0, 10, 10};
     chart::Tile tile{.origin = {0, 0}, .bounds = bounds, .order = 1, .vertices = {}};
@@ -2107,6 +2174,7 @@ int main(int argc, char** argv) {
         testCache(fs::path(temp) / "cache" / "cache.mesh");
         testMeshPaging(fs::path(temp) / "cache" / "paged.mesh");
         testMeshBlocks(fs::path(temp) / "cache" / "blocks.mesh");
+        testMeshQuads(fs::path(temp) / "cache" / "quads.mesh");
         testStreamedMeshVerification(fs::path(temp) / "cache" / "verified.mesh");
         testStreamedMeshPublication(fs::path(temp) / "cache" / "streamed.mesh");
         testTileSpoolCoalescing(fs::path(temp) / "cache");

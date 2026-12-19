@@ -513,8 +513,8 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const auto cells = readOseaCatalogue(index, {});
     require(cells.size() == 2 && cells.back().id() == "openseamap:b5_0_500000000", "Tile identity lost");
     const auto& cell = cells.back();
-    require(preparedMeshDirectory == "p" && preparedMeshOrder("enc-pages-14", 0xfedcba9876543210ULL) ==
-            "14-fedcba9876543210", "Expected a compact mesh directory with the complete record order");
+    require(preparedMeshDirectory == "p" && preparedMeshOrder("enc-pages-15", 0xfedcba9876543210ULL) ==
+            "15-fedcba9876543210", "Expected a compact mesh directory with the complete record order");
     const auto package = providerPackagePath(cache / "new profile", cell);
     const auto lockPath = providerCellLockPath(package, cell);
     require(lockPath == package.parent_path() / "b5_0_500000000.cell.lock" &&
