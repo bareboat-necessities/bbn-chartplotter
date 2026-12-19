@@ -46,7 +46,7 @@ cmake --install build-win --prefix dist\bbn-chartplotter
 dist\bbn-chartplotter\bin\chartplotter.exe
 ```
 
-`tools/package_windows.py` copies the DLLs that the executables load, the Visual C++ runtime, and GDAL, PROJ and fontconfig data, fonts and licenses into the install tree. It replaces copies left by an earlier run. `dependencies.txt` lists the conda packages that supplied files, and any runtime DLL taken from Visual Studio with its version. The result runs without the conda environment. TLS uses the Windows certificate store. The [Windows amd64 workflow](../.github/workflows/windows.yml) uses these steps to build, package and test the ZIP.
+`tools/package_windows.py` copies the DLLs that the executables load, the Visual C++ runtime, and GDAL, PROJ and fontconfig data, fonts and licenses into the install tree. It removes what an earlier run staged. `dependencies.txt` lists the conda packages that supplied files, and any runtime DLL taken from Visual Studio with its version. The result runs without the conda environment. TLS uses the Windows certificate store. The [Windows amd64 workflow](../.github/workflows/windows.yml) uses these steps to build, package and test the ZIP.
 
 ## Additional checks
 

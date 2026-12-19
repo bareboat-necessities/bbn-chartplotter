@@ -137,6 +137,14 @@ def package(prefix, root):
     if any(not p.is_file() for p in executables):
         raise RuntimeError("All three installed executables are required")
     stage = Stage()
+    # Remove what an earlier run staged, so the package and dependencies.txt
+    # hold only what this run selects. CMake installs no DLLs into bin.
+    for dll in bin_dir.glob("*.dll"):
+        dll.unlink()
+    for managed in ("share/gdal", "share/proj", "lib/gdalplugins", "etc/fonts", "share/fontconfig"):
+        shutil.rmtree(root / managed, ignore_errors=True)
+    for font in (root / "share" / "fonts").glob("DejaVu*.ttf"):
+        font.unlink()
 
     # Data read at runtime. chart::platform::initializeRuntime() points GDAL,
     # PROJ and fontconfig at these directories relative to bin.
@@ -203,7 +211,7 @@ def package(prefix, root):
 
     # Attribute each copy to the conda package that installed its actual
     # source. Files from outside the environment (the Visual Studio runtime)
-    # are listed with their own version and location.
+    # are listed with their own version and redistributable folder.
     from_prefix = set()
     inventory = []
     for destination, source in sorted(stage.sources.items()):
@@ -211,7 +219,7 @@ def package(prefix, root):
             from_prefix.add(source.relative_to(prefix).as_posix().lower())
         except ValueError:
             version = ".".join(map(str, file_version(source)))
-            inventory.append(f"{destination.relative_to(root).as_posix()} {version} {source}")
+            inventory.append(f"{destination.relative_to(root).as_posix()} {version} Visual Studio {source.parent.name}")
     packages = []
     for record_path in sorted((prefix / "conda-meta").glob("*.json")):
         record = json.loads(record_path.read_text(encoding="utf-8"))
