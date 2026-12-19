@@ -26,7 +26,9 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 namespace chart {
 namespace {
@@ -50,7 +52,7 @@ public:
         file_ = fdopen(descriptor, "wb");
         if (!file_) {
             const auto error = errno;
-            close(descriptor);
+            chart::platform::close(descriptor);
             remove_temporary();
             throw std::system_error(error, std::generic_category(), "Open PDF " + destination.string());
         }

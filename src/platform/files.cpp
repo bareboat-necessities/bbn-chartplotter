@@ -4,6 +4,7 @@
 #include "platform/files.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <fstream>
@@ -151,9 +152,10 @@ std::ptrdiff_t write(int fd, const void* data, std::size_t bytes) {
 }
 std::ptrdiff_t pread(int fd, void* data, std::size_t bytes, Offset offset) {
     // A synchronous Win32 handle has a shared file pointer. Preserve it for
-    // the stdio reader and serialize positional reads on Windows.
-    static std::mutex mutex;
-    const std::lock_guard lock(mutex);
+    // the stdio reader and serialize positional reads of the same descriptor.
+    // Reads of other files proceed in parallel.
+    static std::array<std::mutex, 64> mutexes;
+    const std::lock_guard lock(mutexes[static_cast<unsigned>(fd) % mutexes.size()]);
     const auto before = ::_lseeki64(fd, 0, SEEK_CUR);
     if (before < 0 || ::_lseeki64(fd, offset, SEEK_SET) < 0) return -1;
     const auto result = platform::read(fd, data, bytes);
@@ -229,6 +231,8 @@ std::FILE* openStream(const fs::path& path, const char* mode) {
 }
 void lowerThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
 void initializeRuntime() {
+    // libcurl uses Schannel, which verifies servers against the Windows
+    // certificate store. The package carries no CA bundle.
     const auto root = executablePath().parent_path().parent_path();
     const auto supply = [&](const wchar_t* name, const fs::path& relative) {
         if (::_wgetenv(name)) return;
@@ -238,8 +242,6 @@ void initializeRuntime() {
     supply(L"GDAL_DATA", "share/gdal");
     supply(L"GDAL_DRIVER_PATH", "lib/gdalplugins");
     supply(L"PROJ_DATA", "share/proj");
-    supply(L"SSL_CERT_FILE", "etc/ssl/certs/ca-bundle.crt");
-    supply(L"CURL_CA_BUNDLE", "etc/ssl/certs/ca-bundle.crt");
     supply(L"FONTCONFIG_FILE", "etc/fonts/fonts.conf");
 }
 std::uint64_t physicalMemory() {

@@ -15,52 +15,69 @@ jobs:
     timeout-minutes: 60
     defaults:
       run:
-        shell: msys2 {0}
+        shell: pwsh
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+      # MSVC-built libraries from conda-forge. Visual Studio supplies the
+      # compiler, linker, CMake and Ninja.
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        id: micromamba
         with:
-          msystem: UCRT64
-          update: true
-          pacboy: |
-            gcc:p cmake:p ninja:p pkgconf:p python:p gdb:p
-            gdal:p geos:p proj:p curl:p libarchive:p libxml2:p cairo:p libpng:p
-            SDL2:p librsvg:p lua54:p fribidi:p pango:p zstd:p xz:p openssl:p sqlite3:p
-            vulkan-headers:p vulkan-loader:p glslang:p spirv-tools:p
-            nlohmann-json:p ca-certificates:p ttf-dejavu:p
-      - name: Build native x64 executables
+          environment-file: tools/windows-environment.yml
+          init-shell: none
+          cache-downloads: true
+          post-cleanup: none
+      - name: Build native x64 executables with MSVC
+        env:
+          CONDA_ENV: ${{ steps.micromamba.outputs.environment-path }}
         run: |
-          set -euxo pipefail
-          test "$(gcc -dumpmachine)" = x86_64-w64-mingw32
-          printf 'BBN_GDB=%s\n' "$(cygpath -aw "$MINGW_PREFIX/bin/gdb.exe")" >> "$GITHUB_ENV"
-          cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-            -DPKG_CONFIG_EXECUTABLE="$(cygpath -am "$MINGW_PREFIX/bin/pkg-config.exe")"
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          "VCToolsRedistDir=$env:VCToolsRedistDir" >> $env:GITHUB_ENV
+          "BBN_CDB=${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" >> $env:GITHUB_ENV
+          $library = Join-Path $env:CONDA_ENV 'Library'
+          $env:PATH = "$library\bin;$env:PATH;$env:CONDA_ENV"
+          $env:PKG_CONFIG_PATH = "$library\lib\pkgconfig;$library\share\pkgconfig"
+          cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF `
+            -DCMAKE_CXX_COMPILER=cl "-DOPENSSL_ROOT_DIR=$library" `
+            "-DCMAKE_PREFIX_PATH=$library" `
+            "-DPKG_CONFIG_EXECUTABLE=$library\bin\pkg-config.exe" `
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+            "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO"
           cmake --build build-win --parallel 4 --target platform-tests
-          build-win/platform-tests.exe
+          ./build-win/platform-tests.exe
           cmake --build build-win --parallel 4 --target chartplotter chart-pdf chart-query windows-bundle-tests osea-tests chart-glyph-tests -- -k 0
-          for shader in build-win/shaders/*.spv; do
-            spirv-val --target-env vulkan1.0 "$shader"
-          done
+          foreach ($shader in Get-ChildItem build-win/shaders/*.spv) {
+            spirv-val --target-env vulkan1.0 $shader.FullName
+          }
       - name: Stage executables, runtime DLLs and data
+        env:
+          CONDA_ENV: ${{ steps.micromamba.outputs.environment-path }}
         run: |
-          set -euxo pipefail
-          cmake --install build-win --prefix "$(cygpath -am dist/bbn-chartplotter)"
-          python tools/package_windows.py "$(cygpath -am "$MINGW_PREFIX")" dist/bbn-chartplotter
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dist = Join-Path $PWD 'dist/bbn-chartplotter'
+          cmake --install build-win --prefix $dist
+          python tools/package_windows.py $env:CONDA_ENV $dist
           # Ship Japanese chart lettering even on Windows without optional language packs.
-          font=dist/bbn-chartplotter/share/fonts/NotoSansCJKjp-Regular.otf
-          license=dist/bbn-chartplotter/share/licenses/NotoSansCJKjp/LICENSE
-          mkdir -p "$(dirname "$font")" "$(dirname "$license")"
-          source=https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004
-          curl --retry 3 -fsSL "$source/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf" -o "$font"
-          curl --retry 3 -fsSL "$source/LICENSE" -o "$license"
-          echo "68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5  $font" | sha256sum -c -
-          echo "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2  $license" | sha256sum -c -
-          sed -i '/<fontconfig>/a\  <dir prefix="relative">../../share/fonts</dir>' dist/bbn-chartplotter/etc/fonts/fonts.conf
-          pacman -Q > dist/bbn-chartplotter/dependencies.txt
-          cd dist
-          cmake -E tar cf "bbn-chartplotter-windows-amd64-${GITHUB_RUN_NUMBER}.zip" --format=zip -- bbn-chartplotter
+          $font = Join-Path $dist 'share/fonts/NotoSansCJKjp-Regular.otf'
+          $license = Join-Path $dist 'share/licenses/NotoSansCJKjp/LICENSE'
+          New-Item -ItemType Directory -Force (Split-Path $font), (Split-Path $license) | Out-Null
+          $source = 'https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004'
+          curl.exe --retry 3 -fsSL "$source/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf" -o $font
+          curl.exe --retry 3 -fsSL "$source/LICENSE" -o $license
+          foreach ($check in @(@($font, '68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5'),
+                               @($license, '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2'))) {
+            if ((Get-FileHash -Algorithm SHA256 $check[0]).Hash -ne $check[1]) { throw "Checksum mismatch: $($check[0])" }
+          }
+          Set-Location dist
+          cmake -E tar cf "bbn-chartplotter-windows-amd64-$env:GITHUB_RUN_NUMBER.zip" --format=zip -- bbn-chartplotter
       - name: Smoke-test extracted package outside the build environment
         shell: pwsh
         run: |
@@ -74,6 +91,8 @@ jobs:
           Copy-Item build-win/windows-bundle-tests.exe $bin
           Copy-Item build-win/osea-tests.exe $bin
           Copy-Item build-win/chart-glyph-tests.exe $bin
+          # Symbols for native stacks on a timeout. They are not part of the package.
+          Copy-Item build-win/*.pdb $bin
           # Prevent installed build dependencies from making the smoke test pass.
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           foreach ($name in @('GDAL_DATA','GDAL_DRIVER_PATH','PROJ_DATA','PROJ_LIB','CURL_CA_BUNDLE','SSL_CERT_FILE','FONTCONFIG_FILE','FONTCONFIG_PATH')) {
@@ -98,21 +117,22 @@ jobs:
               if ($timedOut) {
                 # A timeout is a test failure. Capture native stacks before
                 # killing the target so a scheduler stall can be diagnosed.
-                if ($env:BBN_GDB -and (Test-Path $env:BBN_GDB)) {
+                if ($env:BBN_CDB -and (Test-Path $env:BBN_CDB)) {
                   try {
                     $debug = [System.Diagnostics.ProcessStartInfo]::new()
-                    $debug.FileName = $env:BBN_GDB
+                    $debug.FileName = $env:BBN_CDB
                     $debug.UseShellExecute = $false
                     $debug.RedirectStandardOutput = $true
                     $debug.RedirectStandardError = $true
-                    foreach ($arg in @('--batch', '-nx', '-p', "$($process.Id)", '-ex', 'thread apply all bt', '-ex', 'detach')) {
+                    # Attach non-invasively, print every thread's stack, then detach.
+                    foreach ($arg in @('-pv', '-p', "$($process.Id)", '-y', $bin, '-c', '~*k; qd')) {
                       $debug.ArgumentList.Add($arg)
                     }
                     $debugger = [System.Diagnostics.Process]::Start($debug)
                     try {
                       $debugOut = $debugger.StandardOutput.ReadToEndAsync()
                       $debugErr = $debugger.StandardError.ReadToEndAsync()
-                      if (!$debugger.WaitForExit(30000)) {
+                      if (!$debugger.WaitForExit(60000)) {
                         $debugger.Kill($true)
                         $debugger.WaitForExit()
                       }
@@ -146,7 +166,7 @@ jobs:
           $null = Invoke-Bbn 'chart-pdf' @('--offline', '--pdf-layout', 'furniture-reference', '--pdf', "$test/furniture.pdf")
           if (!(Test-Path "$test/furniture.pdf")) { throw "PDF smoke test failed" }
           if ((Get-Item "$test/furniture.pdf").Length -lt 1000) { throw "Empty PDF" }
-          foreach ($path in @('share/proj/proj.db', 'share/bbn-chartplotter/gebco-2026-coarse.nc', 'share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3', 'etc/ssl/certs/ca-bundle.crt')) {
+          foreach ($path in @('share/proj/proj.db', 'share/bbn-chartplotter/gebco-2026-coarse.nc', 'share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3', 'share/fonts/DejaVuSans.ttf', 'etc/fonts/fonts.conf', 'lib/gdalplugins/gdal_netCDF.dll')) {
             if (!(Test-Path "$root/$path")) { throw "Missing runtime asset $path" }
           }
           # Use the real default cache path of a fresh profile, including spaces.

@@ -28,6 +28,12 @@
 #define LOCK_SH 1
 #define LOCK_EX 2
 #define LOCK_NB 4
+#ifndef S_ISREG
+#define S_ISREG(mode) (((mode) & S_IFMT) == S_IFREG)
+#endif
+#ifndef S_ISDIR
+#define S_ISDIR(mode) (((mode) & S_IFMT) == S_IFDIR)
+#endif
 #endif
 
 namespace chart::platform {

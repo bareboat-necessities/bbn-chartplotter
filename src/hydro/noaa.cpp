@@ -87,7 +87,8 @@ std::vector<Event> parseEvents(std::string_view json, Product product) {
 
 ObservedLevel parseObservation(std::string_view json, std::string_view station) {
     const auto data = Json::parse(json);
-    if (data.at("metadata").at("id") != station) throw std::runtime_error("Wrong observation station");
+    const auto& id = data.at("metadata").at("id");
+    if (!id.is_string() || id.get_ref<const std::string&>() != station) throw std::runtime_error("Wrong observation station");
     const auto& row = data.at("data").at(0);
     auto height = number(row.at("v"));
     if (std::abs(height)>50) throw std::runtime_error("Invalid observed height");

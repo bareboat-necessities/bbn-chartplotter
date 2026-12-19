@@ -13,12 +13,15 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 #include <zstd.h>
 
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -234,7 +237,7 @@ CachePruneResult pruneRasterTileCache(const fs::path& cacheDirectory, std::uintm
     oldestFirst(entries);
     std::set<fs::path> busyShards;
     for (const auto& entry : entries) {
-        const bool expired = unusedBefore && fs::file_time_type::clock::to_sys(entry.time) < *unusedBefore;
+        const bool expired = unusedBefore && std::chrono::clock_cast<std::chrono::system_clock>(entry.time) < *unusedBefore;
         if (stop.stop_requested() || (total <= limit && !expired)) break;
         const auto shard = entry.path.parent_path();
         if (busyShards.contains(shard)) continue;

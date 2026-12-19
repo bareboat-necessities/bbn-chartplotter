@@ -21,6 +21,33 @@ ctest --test-dir build --output-on-failure
 
 Run the viewer from X11 or Wayland. To install the executables and data under your home directory, use `cmake --install build --prefix "$HOME/.local"`. The default build includes `chart-query`. Use `-DBBN_FEATURE_DATABASE=OFF` to omit the optional feature database. The viewer embeds compiled shaders.
 
+## Build on Windows x64
+
+The Windows build is a native MSVC build. It uses Visual Studio 2022 or newer with the **Desktop development with C++** workload, which supplies the compiler, CMake and Ninja. The libraries come from conda-forge, whose Windows packages are also built with MSVC. Install [micromamba](https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html), then create the environment from PowerShell:
+
+```powershell
+micromamba create -n bbn-chartplotter -f tools/windows-environment.yml
+```
+
+Build from **Developer PowerShell for VS** (x64):
+
+```powershell
+$env:CONDA_ENV = micromamba env list --json | ConvertFrom-Json |
+  ForEach-Object envs | Where-Object { $_ -like '*bbn-chartplotter' }
+$library = "$env:CONDA_ENV\Library"
+$env:PATH = "$library\bin;$env:PATH"
+$env:PKG_CONFIG_PATH = "$library\lib\pkgconfig;$library\share\pkgconfig"
+cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF `
+  -DCMAKE_CXX_COMPILER=cl "-DCMAKE_PREFIX_PATH=$library" "-DOPENSSL_ROOT_DIR=$library" `
+  "-DPKG_CONFIG_EXECUTABLE=$library\bin\pkg-config.exe"
+cmake --build build-win --target chartplotter chart-pdf chart-query
+cmake --install build-win --prefix dist\bbn-chartplotter
+python tools\package_windows.py $env:CONDA_ENV dist\bbn-chartplotter
+dist\bbn-chartplotter\bin\chartplotter.exe
+```
+
+`tools/package_windows.py` copies the DLLs that the executables load, the Visual C++ runtime, and GDAL, PROJ and fontconfig data, fonts and licenses into the install tree. The result runs without the conda environment. TLS uses the Windows certificate store. The [Windows amd64 workflow](../.github/workflows/windows.yml) uses these steps to build, package and test the ZIP.
+
 ## Additional checks
 
 Install `python3`, `xauth` and `xvfb` for the optional CLI smoke test. It exercises the command line against offline fixtures, including short Vulkan renders.

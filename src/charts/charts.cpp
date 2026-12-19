@@ -48,7 +48,9 @@
 #include <cpl_vsi.h>
 
 #include <fcntl.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 #ifdef __linux__
 #include <sys/utsname.h>
 #include <cstdio>
@@ -2743,10 +2745,10 @@ void CellCancellation::keepOnly(const std::vector<std::string>& keep) {
     }
     // request_stop runs callbacks synchronously. No cancellation lock may be
     // held here because a callback can inspect cell or transfer state.
-    for (const auto& [cell, task] : cells_) {
+    for (auto& [cell, task] : cells_) {
         if (!wanted.contains(cell)) task.stop.request_stop();
     }
-    for (const auto& [id, transfer] : packages_) {
+    for (auto& [id, transfer] : packages_) {
         if (!wantedPackages.contains(id)) transfer.stop.request_stop();
     }
 }
@@ -2756,8 +2758,8 @@ bool CellCancellation::keepPredictedTransfer(std::span<const std::string> missin
     const auto shared = package(missing.front());
     // Never delay another missing chart, especially one already on disk.
     if (!std::ranges::all_of(missing, [&](const auto& id) { return package(id) == shared; })) return false;
-    for (const auto& [id, task] : cells_) task.stop.request_stop();
-    for (const auto& [id, transfer] : packages_) {
+    for (auto& [id, task] : cells_) task.stop.request_stop();
+    for (auto& [id, transfer] : packages_) {
         if (id != *shared) transfer.stop.request_stop();
     }
     return true;
