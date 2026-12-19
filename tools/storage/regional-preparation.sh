@@ -67,7 +67,8 @@ if [[ -n $radius ]]; then
     run coverage --offline "${download[@]}"
 fi
 for phase in cold warm; do
-    run "$phase" --offline --prepare-cached --prepare-jobs 4 "${providers[@]}"
+    run "$phase" --offline --prepare-cached --profile --prepare-jobs "${PREPARE_JOBS:-4}" "${providers[@]}"
+    grep -E 'Cached ENC profile|Preparation utilization|Feature writer|Cached preparation budget|Resuming individual|Reservations .*pending' "$report/$phase.log" || true
     # Worker diagnostics can share a line with a progress message. Use
     # the published inventory for identity checks after each timed run.
     python3 - "$cache" > "$report/$phase.cells" <<'PYTHON'
@@ -127,6 +128,7 @@ else:
     if radius and set(selected) != expected:
         sys.exit("NOAA radius selection and downloaded ZIPs differ")
 
+print("Worker count", os.getenv("PREPARE_JOBS", "4"))
 limits = {
     "osea-japan": {"cold": 24, "warm": 0.5},
     "noaa-liberty": {"cold": 40, "warm": 0.5},

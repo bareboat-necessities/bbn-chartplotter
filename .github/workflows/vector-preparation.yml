@@ -1,5 +1,8 @@
 name: Regional vector preparation
 on:
+  push:
+    branches: [perf/cached-feature-writer]
+    paths: [.github/workflows/vector-preparation.yml]
   workflow_call:
     inputs:
       arm:
@@ -24,6 +27,12 @@ permissions:
   contents: read
 jobs:
   measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        workers: [4]
+        collection: [osea-japan-full, osea-europe]
+    name: ${{ matrix.collection }} / ${{ matrix.workers }} workers
     runs-on: ${{ inputs.arm && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 180
@@ -51,11 +60,12 @@ jobs:
           cmake --build build --parallel 4 --target chartplotter
       - name: Download and time cold and warm preparation
         env:
-          REGION: ${{ inputs.region }}
+          REGION: ${{ matrix.collection }}
+          PREPARE_JOBS: ${{ matrix.workers }}
         run: bash tools/storage/regional-preparation.sh build/chartplotter "$REGION"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: preparation-${{ inputs.region }}-${{ runner.arch }}
+          name: preparation-${{ matrix.collection }}-${{ matrix.workers }}-${{ runner.arch }}
           path: preparation-report/
           retention-days: 7
