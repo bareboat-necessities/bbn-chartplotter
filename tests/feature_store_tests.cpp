@@ -1137,10 +1137,15 @@ void testParallelEncoding(const std::filesystem::path& root) {
         for (const auto& record : data.features) consume(record);
     }};
     auto first = std::async(std::launch::async, [&] { return writer.stage(a, slow); });
+    struct ReleaseGate {
+        std::promise<void>* signal;
+        ~ReleaseGate() { if (signal) signal->set_value(); }
+    } guard{&release};
     const auto enteredStatus = entered.get_future().wait_for(std::chrono::seconds(5));
     auto second = std::async(std::launch::async, [&] { return writer.stage(b, chartRecords(data)); });
     const auto status = second.wait_for(std::chrono::seconds(5));
     release.set_value();
+    guard.signal = nullptr;
     require(first.get() == FeatureStore::StageResult::written && second.get() == FeatureStore::StageResult::written &&
             enteredStatus == std::future_status::ready && status == std::future_status::ready,
             "Parallel feature encoding blocked behind another producer");
@@ -1157,6 +1162,13 @@ void testParallelEncoding(const std::filesystem::path& root) {
     try { writer.stage(c, interrupted, stop.get_token()); }
     catch (const std::runtime_error&) { canceled = true; }
     require(canceled && !writer.containsManaged(c), "Queued cancellation left a partial cell");
+
+    auto large = chartRecords(data);
+    large.metadata.sourceAttributes.emplace_back("literal", std::string(3U << 20, 'x'));
+    bool queued = false;
+    const DatasetVersionRef d{"pack", "d", std::string(64, 'd')};
+    writer.stage(d, large, {}, [&] { queued = true; });
+    require(!queued && writer.containsManaged(d), "Large metadata exceeded the queue allowance");
 
     // Force the queue allowance to overflow with a replayable source.
     const ChartRecordSource dense{data.metadata, [&](const ChartRecordConsumer& consume) {

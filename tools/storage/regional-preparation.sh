@@ -128,7 +128,7 @@ else:
     if radius and set(selected) != expected:
         sys.exit("NOAA radius selection and downloaded ZIPs differ")
 
-print("Worker count", os.getenv("PREPARE_JOBS", "4"))
+print("Worker count", os.getenv("PREPARE_JOBS") or "4")
 limits = {
     "osea-japan": {"cold": 24, "warm": 0.5},
     "noaa-liberty": {"cold": 40, "warm": 0.5},
