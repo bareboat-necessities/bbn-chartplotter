@@ -57,6 +57,8 @@ void extractChartArchiveFiles(const std::filesystem::path& package, const ChartA
                               const std::vector<std::filesystem::path>& members = {}, std::stop_token stop = {},
                               const ResourceManager* resources = nullptr);
 
+ChartArchiveManifest readNoaaNationalManifest(const std::filesystem::path& zip, std::stop_token stop,
+                                              const ResourceManager* resources);
 void validateNoaaCellArchive(const std::filesystem::path& zip, const std::string& id, std::stop_token stop);
 
 // Sorted /vsizip/ paths of the .000 cells in a ZIP.

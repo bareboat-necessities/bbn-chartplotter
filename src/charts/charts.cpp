@@ -13,6 +13,7 @@
 #include "core/coordinates.hpp"
 #include "core/raster.hpp"
 #include "downloader/downloads.hpp"
+#include "downloader/noaa_bulk.hpp"
 #include "downloader/enc_archive.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 #include "downloader/osea_catalog.hpp"
@@ -2534,7 +2535,15 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
     const bool checkUpdates = !sources.offline && (sources.catalogueRefresh.manualSince != RefreshTime{} ||
                                                   sources.catalogueRefresh.maxAge.count() > 0);
     const auto failure = checkUpdates ? readRefreshStatus(catalogue).failure : std::string{};
-    const auto failed = cacheChartPackages(sources, cells, true, onProgress, stop);
+    std::size_t failed = 0;
+    if (provider == ChartProvider::noaa && !sources.offline) {
+        cacheNoaaCollection(cache / "noaa", cells, sources.cellRefresh, sources.refresh,
+            [&](std::size_t done, std::size_t total, std::string label) {
+                if (onProgress) onProgress({done, total, std::move(label)});
+            }, stop, sources.resources.get());
+    } else {
+        failed = cacheChartPackages(sources, cells, true, onProgress, stop);
+    }
     if (stop.stop_requested()) return;
     if (failed) throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(cells.size()) +
                                          " chart packages missing or invalid");

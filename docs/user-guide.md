@@ -106,7 +106,9 @@ chartplotter --download-noaa-usa
 chartplotter --offline --download-osea-europe --download-noaa-usa
 ```
 
-Plan for several gigabytes per collection and additional space for preparation. The commands run without a display. Online, they check the latest catalogs, reuse valid files and retry missing or damaged packages. Run the same command again after an interruption. Add `--refresh` to check cached NOAA cells for updates. Use `--download-jobs 2` to reduce concurrency from the default of four.
+When any NOAA cells need downloading, `--download-noaa-usa` fetches one [All_ENCs.zip](https://charts.noaa.gov/ENCs/ENCs.shtml) alongside the separate catalog check. It streams each needed cell, its updates and supporting files into the usual per-cell ZIP cache, then removes the national ZIP. Allow space for both during import. A complete, current cache skips the ZIP transfer. For a small area, use `--download-radius` to fetch individual charts.
+
+Plan for several gigabytes per collection and additional space for preparation. The commands run without a display. Online, they check the latest catalogs, reuse valid files and retry missing or damaged packages. Run the same command again after an interruption. Add `--refresh` to check cached NOAA cells for updates. Use `--download-jobs 2` to reduce concurrent package downloads from four to two. This setting does not split the national ZIP transfer.
 
 The last command checks both collections against the saved catalogs without network access. A missing or invalid package, or an OSEA release still being published, results in a nonzero exit code. To prepare downloaded charts before leaving the network, run `chartplotter --prepare-catalogue` followed by `chartplotter --offline --prepare-cached`.
 

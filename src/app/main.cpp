@@ -177,7 +177,7 @@ Headless chart and cache commands
   --hydro-days N                  Cache 1 to 28 days (default 3).
   --no-tides                      Disable tide preparation.
   --no-currents                   Disable current preparation.
-  --download-noaa-usa             Cache every active US NOAA ENC archive.
+  --download-noaa-usa             Cache active US cells from NOAA All_ENCs.zip.
                                   Use --offline to verify cached packages.
   --prepare-only                  Prepare the selected charts without a window.
                                   For KAP use --view and --size to cache the

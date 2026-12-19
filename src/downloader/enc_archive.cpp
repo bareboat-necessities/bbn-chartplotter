@@ -342,7 +342,8 @@ ResourceReservation reserveScan(const ResourceManager* resources) {
 }
 
 ChartArchiveManifest readManifest(const fs::path& package, std::stop_token stop, std::uint64_t expandedLimit,
-                                  const ResourceManager* resources, bool zipOnly) {
+                                  const ResourceManager* resources, bool zipOnly,
+                                  std::size_t metadataLimit = maxArchiveMetadataBytes) {
     const auto limit = std::min(expandedLimit, maxChartArchiveExpandedBytes);
     auto working = reserveScan(resources);
     ChartArchiveManifest result;
@@ -357,7 +358,7 @@ ChartArchiveManifest readManifest(const fs::path& package, std::stop_token stop,
         const auto& path = entry.path.generic_string();
         const auto bytes = 2 * (sizeof(Entry) + sizeof(ChartArchiveFile)) +
                            2 * path.size() + 128 * (1 + std::ranges::count(path, '/'));
-        if (bytes > maxArchiveMetadataBytes - manifestBytes) {
+        if (bytes > metadataLimit - manifestBytes) {
             throw std::runtime_error("Chart archive contains too much member metadata");
         }
         if (!working.tryGrow(bytes)) {
@@ -498,6 +499,11 @@ void extractChartArchiveFiles(const fs::path& package, const ChartArchiveManifes
         if (written != file.size) throw std::runtime_error("Chart archive entry is truncated");
         output.close();
     }, stop, resources);
+}
+
+ChartArchiveManifest readNoaaNationalManifest(const fs::path& zip, std::stop_token stop, const ResourceManager* resources) {
+    // NOAA bundles over 27,000 members. Keep the smaller limit for individual packages.
+    return readManifest(zip, stop, maxChartArchiveExpandedBytes, resources, true, 32ULL << 20);
 }
 
 void validateNoaaCellArchive(const fs::path& zip, const std::string& id, std::stop_token stop) {
