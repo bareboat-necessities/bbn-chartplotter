@@ -101,8 +101,12 @@ struct AreaGeometryCache::State {
             return static_cast<int>(static_cast<std::stop_token*>(token)->stop_requested());
         }, &this->stop);
         run([&] {
+            // The sidecar only saves triangulation work. Checksums and SQLite
+            // corruption errors make the caller delete and rebuild it, so its
+            // commits skip the four syncs of a rollback journal.
             execute(db.get(),
                 "PRAGMA page_size=4096; PRAGMA cache_size=-256; PRAGMA mmap_size=0; PRAGMA trusted_schema=OFF; "
+                "PRAGMA synchronous=OFF; "
                 // Publish a new schema and its triangle frames together. Otherwise
                 // every cold cell requires two extra durable schema transactions.
                 "BEGIN;"

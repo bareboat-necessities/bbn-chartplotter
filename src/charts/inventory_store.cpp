@@ -799,6 +799,14 @@ void InventoryStore::recordState(const InventoryGenerationKey& key, const Invent
                                  bool observedRelief) {
     const std::scoped_lock lock(impl_->mutex);
     auto* database = impl_->database.get();
+    // A cell reports about nine progress states before its activation. They
+    // need no WAL sync each: the next synchronized commit, at the latest the
+    // activation, makes them durable. A power loss can only drop the latest.
+    execute(database, "PRAGMA synchronous=NORMAL");
+    struct Restore {
+        sqlite3* database;
+        ~Restore() { sqlite3_exec(database, "PRAGMA synchronous=FULL", nullptr, nullptr, nullptr); }
+    } restore{database};
     Transaction update(database);
     applyObservation(database, key, next, observedRelief);
     update.commit();
