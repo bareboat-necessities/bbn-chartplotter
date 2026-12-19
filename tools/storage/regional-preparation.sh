@@ -56,12 +56,20 @@ run() {
     fi
     du -sh "$cache"
 }
+seed="$PWD/pack-seed"
+if [[ -d "$seed" ]]; then
+    cp -r "$seed"/{portrayal,providers} "$cache/"
+else
 run catalogue --prepare-catalogue
 for attempt in 1 2 3; do
     if run "download-$attempt" "${download[@]}"; then break; fi
     if (( attempt == 3 )); then exit 1; fi
-    sleep 10
+    rm -rf "$cache/providers"
+    sleep 12
 done
+mkdir "$seed"
+cp -r "$cache"/{portrayal,providers} "$seed/"
+fi
 sha256sum "$cache"/providers/openseamap/*json | cut -d" " -f1 >"$report/catalog.sha256"
 (cd "$cache"/providers/openseamap/packages && sha256sum *.pack) >"$report/packs.sha256"
 if [[ -n $radius ]]; then

@@ -1,4 +1,4 @@
-name: ARM64 final regional preparation at Pi memory budgets
+name: ARM64 coastline packing at Pi memory budgets
 on:
   push:
     branches: [bench/osea-mesh-overlap]
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        trial: [japan, europe-2, europe-4, europe-8]
+        trial: [japan, europe-2, europe-4, europe-8, europe-40]
     runs-on: ubuntu-24.04-arm
     container: debian:trixie
     timeout-minutes: 180
@@ -97,7 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir evidence
-          for pass in updated-4 control-4 updated-2 updated-3 updated-8 updated-4-low; do
+          for pass in updated-4 control-4 updated-2 updated-3 updated-8 updated-40 updated-4-low; do
               bin=/tmp/updated
               if [[ $pass == control-* ]]; then bin=build/chartplotter; fi
               echo "Trial $pass"
