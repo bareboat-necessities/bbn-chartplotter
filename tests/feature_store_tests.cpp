@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "cache/preparation_profile.hpp"
 #include "charts/feature_store.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
@@ -1622,6 +1623,9 @@ void testNoaaInitialImport(const std::filesystem::path& root) {
     registerGdalDrivers();
     ChartSources sources;
     sources.offline = true;
+    sources.profilePreparation = true;
+    sources.featureWriters = 1;
+    prep::Session session(true);
     sources.cacheDirectory = root;
     sources.meshRequest.verifyFrames = true;
     sources.resources = std::make_shared<ResourceManager>();
@@ -1648,6 +1652,18 @@ void testNoaaInitialImport(const std::filesystem::path& root) {
     std::vector<std::string> completed;
     loader.warmCached(sources, {}, cells, [&](const auto& id, auto error) {
         if (completed.empty()) {
+            // Private bundles use one writeback and three rename barriers.
+            // Portable staging uses six directories per cell and two shared.
+            if (prep::groupSync.calls) {
+                require(prep::groupSync.calls == 1 && prep::fileSync.calls == 0 && prep::directorySync.calls == 3,
+                        "Repeated or missing group writeback");
+            } else {
+                require(prep::directorySync.calls == 6 * 64 + 2, "Repeated or missing generation barriers");
+            }
+            require(prep::peak == 1 && prep::active == 0, "Writer limit or handoff violated");
+            require(prep::activate.calls == 1, "Expected a single inventory activation");
+            if constexpr (nativeFeatureShards > 1)
+                require(prep::writerWait.calls == 64, "An import bypassed the shared writer gate");
             for (const auto& entry : std::span(cells).first(64)) {
                 require(inventory.active("installed", entry, false).has_value(), "Incomplete first group at handoff");
             }
@@ -1658,6 +1674,11 @@ void testNoaaInitialImport(const std::filesystem::path& root) {
         else require(head && fs::is_regular_file(root / head->generationManifest), "Missing NOAA publication");
         completed.push_back(id);
     }, {}, Priority::visibleChart);
+    require(!fs::is_empty(root / "source-locks") &&
+            std::ranges::distance(fs::directory_iterator(root / "source-locks")) <= 256,
+            "Unbounded source staging locks");
+    for (const auto& entry : fs::directory_iterator(root / generationDirectory))
+        if (entry.is_directory()) require(!fs::exists(entry.path() / ".source.lock"), "Per-generation source lock");
     std::ranges::sort(completed);
     require(completed == cells, "Missing or repeated completion after NOAA group rollback");
     const auto file = root / "features.sqlite";
@@ -1994,6 +2015,8 @@ void testArchiveReconciliation(const std::filesystem::path& root) {
     std::shared_ptr<const DatasetGeneration> pinned;
     import([&](Chart chart) {
         require(chart.generation != nullptr, "archive member is missing its generation");
+        require(fs::is_regular_file(chart.generation->bundle() / ".source.lock"),
+                "Local members must retain their common archive staging lock");
         if (chart.generation->version().member == dropped.filename()) pinned = chart.generation;
     });
     require(pinned && reader.metadata(pinned->version()) && reader.metadata(archive.string(), dropped.filename().string()) &&

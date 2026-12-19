@@ -341,8 +341,23 @@ On Raspberry Pi, CPU and GPU share physical memory. If a relief tile is waiting 
 | `--disk-cache-mib MIB` | Set a quota for disposable chart meshes and raster tiles. The default is 2,048 MiB. Downloads and installed data can use additional space. |
 | `--present fifo\|mailbox` | Show frames in order (default) or the newest available frame at each refresh on supported displays. |
 | `--download-jobs COUNT` | Download 1–8 chart packages in parallel. The default is 4. |
+| `--feature-writers COUNT` | Limit simultaneous feature inserts per store to 1–8. By default each shard can write independently. The limit leaves the cache layout and preparation worker count unchanged. |
 | `--prepare-jobs COUNT` | Use 1–64 preparation workers for headless jobs, or reduce concurrency in the viewer. Available memory can limit simultaneous jobs. |
 | `--prefetch-nm RADIUS` | Set the nearby download radius in nautical miles. The default is 200. Use 0 to disable read-ahead. |
+
+### Measuring cached chart preparation
+
+Run `chartplotter --offline --prepare-cached --prepare-jobs 4 --feature-writers 2 --profile` after downloading charts. The ENC stages line includes the peak number of simultaneous feature writes and the time spent acquiring writer slots. Timings are summed across workers and can overlap. File and directory sync counts cover application cache operations. SQLite manages its own synchronization. Linux write_bytes reports process storage accounting during the ENC phase.
+
+During a long run, `ENC live` reports cumulative measurements every 15 seconds, even when publication is waiting for a group. Each stage shows completed calls, calls still running and summed milliseconds in completed calls. Check `mesh` for work inside a group, `file-sync` and `directory-sync` for filesystem waits, and `feature-commit` for SQLite commits. The `ready` counter counts cells after publication. On a fresh import, up to 192 OSea cells can appear together.
+
+On Linux 5.8 or later, fresh bulk ENC imports build new generations in a private directory. A single `syncfs` call per group flushes the filesystem containing the cache, which can also include unrelated writes. The importer renames the durable bundles, synchronizes the directories, commits feature transactions, then activates the inventory. The profiler reports this filesystem wait as `group-sync`. Existing generations and other platforms retain per-file synchronization.
+
+For a cold comparison, use a fresh cache with the same downloaded charts for each run. Running the command again checks already prepared charts. The regional benchmark script creates an isolated cache for each invocation.
+
+```sh
+FEATURE_WRITERS=2 PREPARE_JOBS=4 bash tools/storage/regional-preparation.sh build/chartplotter osea-japan-full
+```
 
 ## Snapshots and PDFs
 

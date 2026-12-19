@@ -3,6 +3,7 @@
 */
 
 #include "platform/files.hpp"
+#include "cache/preparation_profile.hpp"
 #include "charts/dataset_generation.hpp"
 #include "cache/source_fingerprint.hpp"
 
@@ -83,6 +84,7 @@ void syncPath(const fs::path& path, int flags) {
     const auto fd = openGenerationPath(path, flags);
     if (fd < 0) throw std::system_error(errno, std::generic_category(), "Open " + path.string());
     int error{};
+    prep::Timer timer(flags & O_DIRECTORY ? prep::directorySync : prep::fileSync);
     while (chart::platform::fsync(fd) != 0) {
         if (errno == EINTR) continue;
         error = errno;

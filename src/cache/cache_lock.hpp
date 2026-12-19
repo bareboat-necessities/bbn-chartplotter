@@ -5,6 +5,7 @@
 #pragma once
 
 #include "platform/files.hpp"
+#include "cache/preparation_profile.hpp"
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -24,6 +25,7 @@ namespace chart {
 class CacheLock {
 public:
     explicit CacheLock(const std::filesystem::path& file, std::stop_token stop, int operation = LOCK_EX) {
+        prep::Timer timer(prep::lock);
         for (;;) {
             if (stop.stop_requested()) throw std::runtime_error("Chart cache lock canceled");
             descriptor_ = chart::platform::open(file, O_RDONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0600);

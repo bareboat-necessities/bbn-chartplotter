@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "cache/preparation_profile.hpp"
 #include "platform/files.hpp"
 #include "charts/charts.hpp"
 #include "charts/supporting_text.hpp"
@@ -48,6 +49,10 @@
 
 #include <fcntl.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/utsname.h>
+#include <cstdio>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -785,7 +790,8 @@ public:
         vector->featureDatabase = sources.featureDatabase.empty() ? cacheDirectory_ / "features.sqlite" :
             fs::absolute(sources.featureDatabase).lexically_normal();
         FeatureStore::Options writer{.resources = resources_, .inventory = cacheDirectory_ / "chart-inventory.sqlite",
-                                     .parallelEncoding = workers_.size() > 1, .profile = sources.profilePreparation};
+                                     .parallelEncoding = workers_.size() > 1, .profile = sources.profilePreparation,
+                                     .writerLimit = sources.featureWriters};
         std::vector<FeatureRegion> regions;
         if (sources.featureDatabase.empty() && nativeFeatureShards > 1) {
             const auto include = [&](const std::string& key, Bounds b, std::uint64_t bytes) {
@@ -943,6 +949,7 @@ public:
 
     ResourceReservation reservePreparation(const fs::path& source, std::size_t bytes, std::stop_token stop) const {
         if (!resources_) return {};
+        prep::Timer timer(prep::memory);
         auto work = resources_->reserve(ResourceKind::preparation, bytes, stop,
                                         currentJobPriority(), std::chrono::milliseconds(350));
         checkStop(stop);
@@ -993,6 +1000,7 @@ public:
                          const fs::path& mesh, const fs::path& areaPath, bool indexedRecords, std::stop_token stop,
                          bool preview = false) const {
         checkStop(stop);
+        prep::Timer timer(prep::mesh);
         const bool safetyProfile = indexedRecords && (portrayal_.safety_depth || portrayal_.safety_contour ||
             portrayal_.shallow_contour || portrayal_.deep_contour || portrayal_.two_shades);
         std::osyncstream(std::cerr) << (preview ? "Preparing OSEA viewport preview for " :
@@ -1104,6 +1112,8 @@ private:
 // Keep the generation and cell leases until the corresponding feature
 // transaction is durable. Coverage may include multiple exclusions.
 struct InitialCell {
+    // Only new bundles are built outside the published namespace.
+    fs::path stagingRoot;
     std::optional<CacheLock> lock;
     std::shared_ptr<DatasetGeneration> generation;
     CoveragePartSource coverage;
@@ -1257,15 +1267,16 @@ GenerationManifest readGenerationManifest(const fs::path& cacheDirectory, const 
     return {safeArtifactPath(bundle, source), safeArtifactPath(bundle, mesh), std::move(member)};
 }
 
-void writeGenerationManifest(const fs::path& path, const DatasetGeneration& generation, const fs::path& source,
+void writeGenerationManifest(const fs::path& path, const fs::path& bundle, bool deferred, const fs::path& source,
                              const fs::path& mesh, std::string_view member, const fs::path& cacheRoot) {
     std::ostringstream manifest;
-    manifest << "BBN-GENERATION-1\n" << generation.version().fingerprint << '\n'
-             << std::quoted(source.lexically_relative(generation.bundle()).generic_string()) << '\n'
-             << std::quoted(mesh.lexically_relative(generation.bundle()).generic_string()) << '\n'
+    manifest << "BBN-GENERATION-1\n" << bundle.filename().string() << '\n'
+             << std::quoted(source.lexically_relative(bundle).generic_string()) << '\n'
+             << std::quoted(mesh.lexically_relative(bundle).generic_string()) << '\n'
              << std::quoted(std::string(member)) << '\n';
     const auto bytes = std::move(manifest).str();
-    publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size())}, true);
+    publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size())}, !deferred);
+    if (deferred) return;
     // publishFile already flushed the manifest. The mesh shares its parent,
     // so syncing the mesh and its ancestry also commits the manifest rename.
     syncGenerationArtifact(mesh, cacheRoot);
@@ -1301,7 +1312,7 @@ bool currentOseaGeneration(const InventoryRevision& revision) {
 // names with a temporary link to the verified input, so concurrent cold
 // prepares can share one immutable inode even before inventory activation.
 bool linkOseaSource(const fs::path& verified, const fs::path& output,
-                    const DatasetGeneration& generation, unsigned views, std::stop_token stop) {
+                    const DatasetGeneration& generation, const fs::path& bundle, unsigned views, std::stop_token stop) {
     std::error_code error;
     for (unsigned band = 4; band <= osea::bands.size(); ++band) {
         auto name = verified.filename().string();
@@ -1311,8 +1322,10 @@ bool linkOseaSource(const fs::path& verified, const fs::path& output,
         fs::create_hard_link(verified, alias, error);
         if (error) break;
         const auto key = fingerprintSources({alias}, stop, oseaNormalization);
-        const auto peer = generation.bundle().parent_path() / key / "source" / name;
-        fs::create_hard_link(peer, output, error);
+        const auto peer = fs::path(key) / "source" / name;
+        fs::create_hard_link(bundle.parent_path() / peer, output, error);
+        if (error && bundle != generation.bundle())
+            fs::create_hard_link(generation.bundle().parent_path() / peer, output, error);
         if (error) continue;
         // A pruned or corrupt sibling must never invalidate fresh input.
         if (fingerprintSources({output}, stop, oseaNormalization) == generation.version().fingerprint)
@@ -1324,13 +1337,22 @@ bool linkOseaSource(const fs::path& verified, const fs::path& output,
 }
 
 fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGeneration& generation,
+                               const fs::path& bundle, ChartProvider provider,
                                const fs::path& input, std::span<const fs::path> files, std::string_view context,
                                std::stop_token stop, const ProviderCell* advertised, bool syncWithLedger) {
-    const auto directory = generation.bundle() / "source";
+    prep::Timer timer(prep::stage);
+    const auto directory = bundle / "source";
     const auto path = directory / input.filename();
     if (fs::is_regular_file(path)) return path;
-    fs::create_directories(generation.bundle());
-    const CacheLock lock(generation.bundle() / ".source.lock", stop);
+    fs::create_directories(bundle);
+    // Only held during staging. Unlike the cell leases, these locks are
+    // never nested across a group. Bound provider staging to 256 inodes.
+    // Local archive members lock separately but share the source directory.
+    // Keep their common lock stable even across a rolling upgrade.
+    const auto slotName = generation.version().fingerprint.substr(0, 2) + ".source.lock";
+    const auto lockPath = provider == ChartProvider::local ? bundle / ".source.lock"
+                                                           : compiler.cacheDirectory() / "source-locks" / slotName;
+    const CacheLock lock(lockPath, stop);
     if (fs::is_regular_file(path)) return path;
 
     std::optional<CacheLock> shared;
@@ -1341,24 +1363,23 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
         const auto slot = advertised->version().substr(0, 2);
         shared.emplace(input.parent_path().parent_path() / (slot + ".views.lock"), stop);
     }
-    const TemporaryDirectory temporary(generation.bundle());
+    const TemporaryDirectory temporary(bundle);
     std::vector<fs::path> staged;
     for (const auto& file : files) {
         auto& output = staged.emplace_back(temporary.path() / file.filename());
-        if (slice && linkOseaSource(file, output, generation, slice->viewMask, stop)) continue;
+        if (slice && linkOseaSource(file, output, generation, bundle, slice->viewMask, stop)) continue;
         copyGenerationInput(file, output, stop);
     }
     if (fingerprintSources(staged, stop, context) != generation.version().fingerprint ||
         !fs::is_regular_file(temporary.path() / input.filename())) {
         throw std::runtime_error("Chart source changed while copying " + input.string());
     }
-    // Persist all files and their immediate directory before moving it.
-    // The rename is within the bundle. Only its parent chain changed.
-    syncGenerationArtifacts(staged, temporary.path());
+    // Private bundles stay unreachable until the group barrier. For a
+    // public bundle the source must be durable before this rename.
+    if (bundle == generation.bundle()) syncGenerationArtifacts(staged, temporary.path());
     fs::rename(temporary.path(), directory);
-    // On first publication the ledger barrier below includes this bundle
-    // and every ancestor before SQLite can reference the staged source.
-    if (!syncWithLedger) syncGenerationDirectory(generation.bundle(), compiler.cacheDirectory());
+    // The ledger or group barrier covers the remaining ancestors.
+    if (!syncWithLedger) syncGenerationDirectory(bundle, compiler.cacheDirectory());
     return path;
 }
 
@@ -1550,14 +1571,22 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (files.empty()) throw std::runtime_error("Missing chart inputs for " + origin.string());
         const auto context = provider == ChartProvider::openseamap ? oseaNormalization : std::string_view{};
         const bool syncWithLedger = needsPublication && !generation->featureDatabase().empty();
-        const auto source = stageGenerationInputs(compiler, *generation, input, files, context, stop, advertised,
-                                                  syncWithLedger);
+        if (initial && fs::exists(generation->bundle())) initial->stagingRoot.clear();
+        const bool deferred = initial && !initial->stagingRoot.empty();
+        const auto bundle = deferred ? initial->stagingRoot / key : generation->bundle();
+        if (deferred && !fs::create_directory(bundle))
+            throw std::runtime_error("Duplicate staged generation");
+        const auto publishedPath = [&](const fs::path& artifact) {
+            return (generation->bundle() / artifact.lexically_relative(bundle)).lexically_relative(compiler.cacheDirectory());
+        };
+        const auto source = stageGenerationInputs(compiler, *generation, bundle, provider, input, files, context, stop,
+                                                  advertised, syncWithLedger);
         if (publishing) observe({SourceAvailability::local});
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
         const auto selector = fingerprintSources({}, stop, context.empty() ? std::string_view(member) : context);
         // Polygon triangulation depends on normalized geometry and the cell
         // projection, independently of the active portrayal catalogue and safety profile.
-        const auto areaGeometry = generation->bundle() / "geometry" / "enc-areas-1" / (selector + ".sqlite");
+        const auto areaGeometry = bundle / "geometry" / "enc-areas-1" / (selector + ".sqlite");
         // InventoryStore persists generic path spelling. Use the same key
         // for feature rows and mesh record orders, even when the native path
         // contains backslashes and an inventory round trip returns slashes.
@@ -1576,9 +1605,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         const auto family = context.empty() ? std::string_view("m") : oseaMeshFamily;
         const auto selectMesh = [&](const std::optional<std::string>& committed) {
             if (!committed) throw std::runtime_error("Missing committed chart index for " + origin.string());
-            mesh = generation->bundle() / preparedMeshDirectory / *committed / family / (digest + ".mesh");
+            mesh = bundle / preparedMeshDirectory / *committed / family / (digest + ".mesh");
             fs::create_directories(mesh.parent_path());
-            meshLock.emplace(mesh.string() + ".lock", stop);
+            // The private group has exclusive ownership until the rename.
+            if (!deferred) meshLock.emplace(mesh.string() + ".lock", stop);
         };
         if (version) selectMesh(version);
         auto readRequest = request;
@@ -1617,10 +1647,11 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                                                : compiler.decoderBudget(estimate, s101);
             work = compiler.reservePreparation(base, std::max(workspaceBytes, decoderBytes), stop);
             if (ingesting) observe({IngestionState::running});
-            workspace.emplace(generation->bundle());
+            workspace.emplace(bundle);
             if (!dataset && community) {
                 recordBuffer = compiler.bulkScratch(recordBufferBytes);
                 if (!recordBuffer.bytes()) recordBuffer = compiler.bulkScratch(4ULL << 20);
+                prep::Timer decodeTimer(prep::decode);
                 dataset = spoolOseaDataset(base, workspace->path(), stop, {}, nullptr, recordBuffer.bytes());
                 // The queued writer owns a compact copy, so portrayal
                 // never shares the spool cursor with a second worker.
@@ -1629,6 +1660,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 if (decoderFinished) decoderFinished(workspaceBytes);
             }
             if (!dataset) {
+                prep::Timer decodeTimer(prep::decode);
                 bool wholeCellFits = s101;
                 const auto wholeBudget = compiler.decoderBudget(smallS57DecoderLimit, false);
                 if (!s101 && estimate <= wholeBudget && wholeBudget > s57SpoolOverhead) {
@@ -1676,13 +1708,15 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         }
         if (syncWithLedger || (needsIndex && !generation->featureDatabase().empty())) {
             const auto database = generation->featureDatabase().string();
-            const auto ledger = generation->bundle() / "feature-stores" / fingerprintSources({}, stop, database);
+            const auto ledger = bundle / "feature-stores" / fingerprintSources({}, stop, database);
+            // Public bundles in a group share their ancestor barriers.
+            const auto& ledgerRoot = initial ? ledger.parent_path() : compiler.cacheDirectory();
             if (!fs::is_regular_file(ledger)) {
-                publishFile(ledger, {std::span(reinterpret_cast<const std::uint8_t*>(database.data()), database.size())}, true);
-                syncGenerationDirectory(ledger.parent_path(), compiler.cacheDirectory());
+                publishFile(ledger, {std::span(reinterpret_cast<const std::uint8_t*>(database.data()), database.size())}, !deferred);
+                if (!deferred) syncGenerationDirectory(ledger.parent_path(), ledgerRoot);
             } else {
                 // A retry may encounter an incomplete earlier sync.
-                syncGenerationArtifact(ledger, compiler.cacheDirectory());
+                syncGenerationArtifact(ledger, ledgerRoot);
             }
             // SQLite commits the staged index with WAL and synchronous=FULL.
             // Opening and closing the database directly would release process locks.
@@ -1757,12 +1791,12 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (batch) {
             std::error_code error;
             const auto bytes = fs::file_size(mesh, error);
-            observe({PortrayalState::prepared, configName, {}, mesh.lexically_relative(compiler.cacheDirectory()),
+            observe({PortrayalState::prepared, configName, {}, publishedPath(mesh),
                      error ? 0 : bytes});
         } else {
             try {
                 compiler.inventory().recordPreparedPortrayal(lifecycle, configName,
-                                                             mesh.lexically_relative(compiler.cacheDirectory()));
+                                                             publishedPath(mesh));
             } catch (const std::exception& failure) {
                 std::osyncstream(std::cerr) << lifecycle.identity << " lifecycle: " << failure.what() << '\n';
             }
@@ -1785,7 +1819,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                         return;
                     }
                     if (!coverage) {
-                        coverage = std::make_shared<portrayal_sqlite::Database>(generation->bundle() / "inventory-coverage", stop,
+                        const auto& scratch = deferred ? initial->stagingRoot : bundle;
+                        coverage = std::make_shared<portrayal_sqlite::Database>(scratch / "inventory-coverage", stop,
                             "CREATE TABLE part(west REAL,south REAL,east REAL,north REAL,wkb BLOB,excluded INTEGER); BEGIN;");
                         part.emplace(coverage->get(), "INSERT INTO part VALUES(?,?,?,?,?,?)");
                     }
@@ -1839,10 +1874,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             }
             auto manifest = mesh;
             manifest.replace_extension(".manifest");
-            // The ledger barrier already made the bundle's name durable.
-            writeGenerationManifest(manifest, *generation, source, mesh, member,
-                                    syncWithLedger ? generation->bundle() : compiler.cacheDirectory());
-            revision->generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
+            // Grouped imports persist the bundle name after all jobs join.
+            writeGenerationManifest(manifest, bundle, deferred, source, mesh, member,
+                                    syncWithLedger ? bundle : compiler.cacheDirectory());
+            revision->generationManifest = publishedPath(manifest);
             observe({ActivationState::validated, {}, {}, revision->generationManifest});
             CoveragePartSource replayCoverage = [polygons = std::move(inlineParts), coverage = std::move(coverage), stop]
                 (const CoveragePartConsumer& consume) {
@@ -1863,6 +1898,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 initial->generation = std::move(generation);
                 return std::nullopt;
             }
+            prep::Timer timer(prep::activate);
             if (!compiler.inventory().activateGeneration(*revision, installed ? installed->publication : 0, stop,
                                                          replayCoverage, pending)) {
                 throw std::runtime_error("A newer chart generation superseded " + origin.string());
@@ -2128,7 +2164,10 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
             // copying or decoding its neighbours on every warm page load.
             const TemporaryDirectory staging(saved.parent_path());
             const auto tile = staging.path() / (cell.cell + ".osea");
-            extractOseaTile(saved, cell, tile, stop);
+            {
+                prep::Timer timer(prep::extract);
+                extractOseaTile(saved, cell, tile, stop);
+            }
             packageLock.reset();
             if (!warmOnly && (pass == OseaPass::preview || current)) {
                 try {
@@ -3119,9 +3158,56 @@ static std::size_t cachedDecoderBytes(const ChartSources& sources, const std::st
 }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef __linux__
+// Build new generations privately. The staging directory owns all artifacts
+// until writeback completes. A crash before the barrier cannot leave a torn
+// source or ledger at a reusable generation path.
+class GroupStaging {
+    std::optional<TemporaryDirectory> directory_;
+    int fd_{-1};
+public:
+    explicit GroupStaging(const fs::path& root) {
+        // Earlier kernels cannot report writeback errors from syncfs.
+        struct utsname info {};
+        unsigned major{}, minor{};
+        if (::uname(&info) || std::sscanf(info.release, "%u.%u", &major, &minor) != 2 ||
+            major < 5 || (major == 5 && minor < 8)) return;
+        directory_.emplace(root);
+        fd_ = ::open(directory_->path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd_ < 0) throw std::system_error(errno, std::generic_category(), "Open generation staging");
+    }
+    ~GroupStaging() { if (fd_ >= 0) ::close(fd_); }
+    void prepare(std::span<InitialCell> cells) const {
+        if (directory_) for (auto& cell : cells) cell.stagingRoot = directory_->path();
+    }
+    void publish(std::span<const InitialCell> cells, std::stop_token stop) const {
+        if (std::ranges::none_of(cells, [](const auto& cell) { return !cell.stagingRoot.empty(); })) return;
+        {
+            prep::Timer timer(prep::groupSync);
+            while (::syncfs(fd_) != 0) {
+                if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "Sync generation group");
+            }
+        }
+        for (const auto& cell : cells) {
+            if (cell.stagingRoot.empty()) continue;
+            checkStop(stop);
+            const auto& target = cell.generation->bundle();
+            fs::rename(cell.stagingRoot / target.filename(), target);
+        }
+        syncGenerationDirectory(directory_->path(), directory_->path());
+    }
+};
+#endif
+
 static void importInitialGroup(const ChartCompiler& compiler, const ChartSources& cached,
                             std::span<const std::string> group, std::stop_token stop, Priority priority) {
+#ifdef __linux__
+    GroupStaging staging(compiler.cacheDirectory());
+#endif
     std::vector<InitialCell> cells(group.size());
+#ifdef __linux__
+    staging.prepare(cells);
+#endif
     compiler.featureStore()->stageGroup([&](const FeatureStore::GroupWriter& write) {
         CachedPreparationWindow memory(cached.resources ? cached.resources->snapshot().budget.temporaryBytes : 0);
         PreparationBatch jobs(compiler.workers());
@@ -3144,6 +3230,14 @@ static void importInitialGroup(const ChartCompiler& compiler, const ChartSources
             if (result.error) std::rethrow_exception(result.error);
             return true;
         });
+#ifdef __linux__
+        checkStop(stop);
+        staging.publish(cells, stop);
+#endif
+        // All children (including each bundle) are durable. Flush both
+        // shared ancestors once, still inside the rollback boundary.
+        checkStop(stop);
+        syncGenerationDirectory(compiler.cacheDirectory() / generationDirectory, compiler.cacheDirectory());
     }, stop);
     // Share one WAL commit while every generation and source lease is held.
     // Any conflict rolls back the whole group before the individual retry.
@@ -3152,6 +3246,7 @@ static void importInitialGroup(const ChartCompiler& compiler, const ChartSources
     for (const auto& cell : cells) {
         activations.push_back({cell.revision, 0, cell.coverage, cell.observations});
     }
+    prep::Timer timer(prep::activate);
     if (!compiler.inventory().activateGroup(activations, stop)) {
         throw std::runtime_error("Superseded initial chart");
     }
@@ -3175,6 +3270,8 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
             return cell ? cell->provider == ChartProvider::openseamap && cell->osea
                         : id.starts_with("US") && id.size() == 8;
         });
+    if (sources.profilePreparation && impl_->purpose == Purpose::preparation)
+        std::clog << "Cached ENC import | " << (initial ? "grouped candidate" : "individual") << '\n';
 #endif
     const auto& compiler = impl_->prepareCompiler(sources, stop, priority, true, parallelIndexReads);
     auto cached = sources;
@@ -3191,7 +3288,14 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
         do {
             const auto group = remote.first(std::min(groupSize, remote.size()));
             try {
-                if (!importing && !compiler.beginInitialImport()) break;
+                if (!importing) {
+                    if (!compiler.beginInitialImport()) {
+                        if (sources.profilePreparation) std::clog << "Cached ENC import | individual fallback\n";
+                        break;
+                    }
+                    if (sources.profilePreparation)
+                        std::clog << "Cached ENC group size " << groupSize << '\n';
+                }
                 importing = true;
                 importInitialGroup(compiler, cached, group, stop, priority);
             } catch (const std::exception& error) {

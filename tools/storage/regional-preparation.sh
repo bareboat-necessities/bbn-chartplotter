@@ -66,9 +66,18 @@ if [[ -n $radius ]]; then
     # Confirm the selected coverage before starting either preparation timer.
     run coverage --offline "${download[@]}"
 fi
+writers=()
+if [[ -n ${FEATURE_WRITERS:-} ]]; then
+    writers=(--feature-writers "$FEATURE_WRITERS")
+    echo "Feature writer limit $FEATURE_WRITERS"
+fi
 for phase in cold warm; do
-    run "$phase" --offline --prepare-cached --profile --prepare-jobs "${PREPARE_JOBS:-4}" "${providers[@]}"
-    grep -E 'Cached ENC profile|Preparation utilization|Feature writer|Cached preparation budget|Resuming individual|Reservations .*pending' "$report/$phase.log" || true
+    run "$phase" --offline --prepare-cached --profile "${writers[@]}" --prepare-jobs "${PREPARE_JOBS:-4}" "${providers[@]}"
+    grep -E 'ENC stages|Cached ENC profile|Preparation utilization|Feature writer|Cached preparation budget|Resuming individual|Reservations .*pending' "$report/$phase.log" || true
+    if [[ $phase == cold ]]; then
+        echo "Source locks $(find "$cache" -type f -name '*.source.lock' | wc -l)"
+        echo "Files $(find "$cache" -type f | wc -l)"
+    fi
     # Worker diagnostics can share a line with a progress message. Use
     # the published inventory for identity checks after each timed run.
     python3 - "$cache" > "$report/$phase.cells" <<'PYTHON'
