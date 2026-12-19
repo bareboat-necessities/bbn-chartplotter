@@ -785,6 +785,42 @@ public:
             fs::absolute(sources.featureDatabase).lexically_normal();
         FeatureStore::Options writer{.resources = resources_, .inventory = cacheDirectory_ / "chart-inventory.sqlite",
                                      .parallelEncoding = workers_.size() > 1, .profile = sources.profilePreparation};
+        std::vector<FeatureRegion> regions;
+        if (sources.featureDatabase.empty() && nativeFeatureShards > 1) {
+            const auto include = [&](const std::string& key, Bounds b, std::uint64_t bytes) {
+                if (!b.valid()) return;
+                const auto x = (b.west + b.east) * .5, y = (b.south + b.north) * .5;
+                if (std::abs(x) <= 180 && std::abs(y) <= 90)
+                    regions.push_back({key, x, y, std::max<std::uint64_t>(1, bytes)});
+            };
+            if (sources.providerCatalogue) {
+                for (const auto& [id, cell] : *sources.providerCatalogue) {
+                    if (cell.osea) {
+                        // Shared detail packs have separate logical band 4 and 5 views.
+                        include(cell.cell, cell.osea->display, cell.osea->length + 128 * cell.osea->featureCount);
+                    } else if (!cell.coverage.empty() && cell.provider != ChartProvider::brasil &&
+                               cell.provider != ChartProvider::peru) {
+                        include(cell.cell, cell.coverage.front(), cell.downloadBytes());
+                    }
+                }
+            }
+            if (sources.enableNoaa) {
+                try {
+                    for (const auto& revision : cachedNoaaChartFootprints(cacheDirectory_, stop)) {
+                        const auto& cell = revision.cell;
+                        if (cell.coverage.empty()) continue;
+                        std::error_code error;
+                        const auto bytes = fs::file_size(cell.source, error);
+                        include(cell.cell, cell.coverage.front(), error ? 1 : bytes);
+                    }
+                } catch (const std::exception& error) {
+                    checkStop(stop);
+                    std::clog << "NOAA shard planning: " << error.what() << '\n';
+                }
+            }
+            writer.shards = nativeFeatureShards;
+            writer.regions = regions;
+        }
         // Keep more R-tree and FTS pages resident while loading a regional collection.
         // The manager charges the entire cache up front. Leave small budgets alone.
         if (parallelIndexReads && resources_) {

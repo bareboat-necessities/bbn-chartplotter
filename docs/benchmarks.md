@@ -90,17 +90,31 @@ Multi-worker CLI runs and viewer preparation use the same encoding code. Chart w
 
 With `--profile`, the feature writer reports cumulative encoding, queue and mutex wait, insertion and commit times. Waiting intervals can overlap across workers. R-tree and full-text times are included in the insertion total. Streaming insertion includes record encoding.
 
-To isolate indexing from portrayal, run the following commands on a fully prepared, idle cache. Use a new output directory per run. Enable tests and the feature database when configuring CMake.
+### Geographic feature shards
+
+New default caches use four SQLite feature files on arm64 and eight on amd64. An explicit `--feature-db` creates a standalone index. Existing indexes keep their layout. The root `features.sqlite` of a sharded store holds the routing directory. Keep it and its `.part-N.sqlite` siblings together. A chart's assignment survives updates and restarts.
+
+For OSEA, the planner weights each logical view by compressed bytes plus 128 bytes per advertised feature. For cached NOAA charts it uses the archive size. It sorts coverage centres along a Morton curve and distributes contiguous groups by estimated load. Charts without matching catalogue entries use a stable hash. Each writer owns a separate R-tree and FTS index. Full-text ranks use shard-local statistics, so ordering can differ from a standalone index. A failed group can leave unpublished rows in a committed shard. Only the shared inventory makes new generations visible.
+
+To measure indexing, start with a fully prepared idle Japan cache. Use a new output directory for every run. Enable tests and the feature database when configuring CMake.
 
 ```sh
 cmake --build build --target feature-writers
-build/feature-writers "$cache/features.sqlite" out-stream 1 8 stream
-for shards in 1 2 4 8; do
-    build/feature-writers "$cache/features.sqlite" "out-$shards" "$shards" 8 parallel
+python3 tools/storage/feature_regions.py "$cache"/providers/openseamap/japan-catalog-v5-shared.json > japan.tsv
+for shards in 1 4 8; do
+    build/feature-writers "$cache/features.sqlite" "out-$shards" "$shards" 8 parallel japan.tsv
 done
 ```
 
-The experiment replays managed datasets into independent databases, dividing eight producers and a 32 MiB SQLite page cache budget evenly among writers. It verifies each record order against the source. Timing includes replay, index creation and verification. The experiment omits source downloads, mesh compilation and publication. Output files have no active inventory heads and cannot serve as a viewer cache.
+Eight producers share the preparation queue. The index writers divide a 32 MiB page cache budget. Timing includes record replay, index creation, reopening and checking every managed record order. It excludes source downloads, mesh compilation and inventory publication. The output has no active inventory heads and cannot serve as a viewer cache.
+
+A local amd64 experiment used 1,633 Japan cells and 822,990 records from the same standalone input. Runs rotated the order of the layouts. Some runs shared the host with compilation. Four shards here simulate the arm64 layout on amd64.
+
+| Files | Run 1 (s) | Run 2 (s) | Run 3 (s) | Median (s) | Reduction |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 23.51 | 22.75 | 23.93 | 23.51 | baseline |
+| 4 | 20.19 | 16.67 | 17.64 | 17.64 | 25.0% |
+| 8 | 19.07 | 14.21 | 15.24 | 15.24 | 35.2% |
 
 ## Dynamic overlays
 

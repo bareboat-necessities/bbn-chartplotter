@@ -93,7 +93,7 @@ def run(binary, inputs, directory, group):
     (cache / "portrayal").mkdir()
     shutil.copy(inputs / "Signed101_PC_2.1.0.zip", cache / "portrayal")
     args = [binary, '--offline', '--prepare-only', '--prepare-jobs', '1', '--no-relief',
-            '--cache-dir', cache]
+            '--cache-dir', cache, '--feature-db', cache / 'features.sqlite']
     if group == 'osea':
         provider = cache / 'providers/openseamap'
         provider.mkdir(parents=True)

@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -23,53 +24,34 @@ struct Cell {
     ChartRecordSource records;
 };
 
-void writeShard(const std::filesystem::path& directory, const std::vector<Cell>& cells,
-                unsigned shard, unsigned shards, unsigned workers, bool parallel) {
-    const auto file = directory / ("features-" + std::to_string(shard) + ".sqlite");
-    const auto authority = directory / ("inventory-" + std::to_string(shard) + ".sqlite");
-    InventoryStore inventory(authority);
-    FeatureStore writer(file, FeatureStore::Mode::readWrite,
-                        {.pageCacheKiB = 32768 / shards, .inventory = authority,
-                         .parallelEncoding = parallel, .profile = true});
-    writer.bindInventory(authority);
-    if (!writer.beginInitialImport()) throw std::runtime_error("Expected a fresh index");
-    for (std::size_t first = shard; first < cells.size(); first += 192 * shards) {
-        const auto last = std::min(cells.size(), first + 192 * shards);
-        writer.stageGroup([&](const auto& stage) {
-            std::atomic_size_t next{first};
-            std::vector<std::future<void>> jobs;
-            for (unsigned i = 0; i < workers; ++i) {
-                jobs.push_back(std::async(std::launch::async, [&] {
-                    for (auto index = next.fetch_add(shards); index < last; index = next.fetch_add(shards)) {
-                        const auto& cell = cells[index];
-                        stage(cell.version, cell.records, {}, {});
-                    }
-                }));
-            }
-            for (auto& job : jobs) job.get();
-        });
-    }
-    writer.endInitialImport();
-    for (std::size_t i = shard; i < cells.size(); i += shards) {
-        if (writer.managedRecordOrder(cells[i].version) != cells[i].order)
-            throw std::runtime_error("Record order mismatch for " + cells[i].version.member);
-    }
-}
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 6) throw std::invalid_argument("feature-writers INPUT.sqlite NEW_DIRECTORY SHARDS WORKERS parallel|stream");
+    if (argc != 7) throw std::invalid_argument("feature-writers INPUT.sqlite NEW_DIRECTORY SHARDS WORKERS parallel|stream REGIONS.tsv");
     const unsigned shards = std::stoul(argv[3]), workers = std::stoul(argv[4]);
     const std::string mode = argv[5];
-    if (!shards || workers > 64 || !workers || workers % shards || (mode != "parallel" && mode != "stream"))
-        throw std::invalid_argument("Use 1-64 workers evenly divisible by shards and parallel or stream");
+    if (!shards || workers > 64 || !workers || shards > 8 || (mode != "parallel" && mode != "stream"))
+        throw std::invalid_argument("Use 1-64 workers and 1-8 shards and parallel or stream");
     const std::filesystem::path output(argv[2]);
     if (!std::filesystem::create_directory(output)) throw std::runtime_error("Output directory must be new");
     FeatureStore reader(argv[1], FeatureStore::Mode::readOnly);
     std::vector<Cell> cells;
     std::size_t count = 0;
-    {
-        auto db = sqlite::open(argv[1], SQLITE_OPEN_READONLY);
+    unsigned parts = 0;
+    for (unsigned part = 0; part <= parts; ++part) {
+        auto path = std::string(argv[1]);
+        if (part) path += ".part-" + std::to_string(part - 1) + ".sqlite";
+        auto db = sqlite::open(path.c_str(), SQLITE_OPEN_READONLY);
+        if (!part) {
+            sqlite::Statement schema(db.get(), "SELECT 1 FROM sqlite_schema WHERE name='feature_layout'");
+            if (schema.row()) {
+                sqlite::Statement countRows(db.get(), "SELECT count FROM feature_layout");
+                if (!countRows.row() || countRows.integer(0) < 2 || countRows.integer(0) > 8)
+                    throw std::runtime_error("Invalid feature shard count");
+                parts = countRows.integer(0);
+                continue;
+            }
+        }
         sqlite::Statement rows(db.get(), "SELECT source,member,fingerprint,record_order,record_count "
                                          "FROM dataset WHERE managed<>0 ORDER BY id");
         while (rows.row()) {
@@ -78,15 +60,50 @@ int main(int argc, char** argv) try {
             count += rows.integer(4);
         }
     }
-    if (cells.empty()) throw std::runtime_error("No managed datasets");
-    const auto start = std::chrono::steady_clock::now();
-    std::vector<std::future<void>> jobs;
-    for (unsigned i = 0; i < shards; ++i) {
-        jobs.push_back(std::async(std::launch::async, [&, i] {
-            writeShard(output, cells, i, shards, workers / shards, mode == "parallel");
-        }));
+    if (parts) {
+        // Avoid feeding all the cells of a single input shard to a group.
+        std::sort(cells.begin(), cells.end(), [](const auto& a, const auto& b) {
+            return a.version.fingerprint < b.version.fingerprint;
+        });
     }
-    for (auto& job : jobs) job.get();
+    if (cells.empty()) throw std::runtime_error("No managed datasets");
+    std::ifstream input(argv[6]);
+    std::vector<FeatureRegion> regions;
+    FeatureRegion region;
+    while (input >> region.key >> region.longitude >> region.latitude >> region.weight)
+        regions.push_back(region);
+    if (!input.eof() || regions.empty()) throw std::runtime_error("Invalid regional weights");
+    const auto file = output / "features.sqlite";
+    const auto authority = output / "inventory.sqlite";
+    InventoryStore inventory(authority);
+    const auto start = std::chrono::steady_clock::now();
+    {
+        FeatureStore writer(file, FeatureStore::Mode::readWrite,
+            {.pageCacheKiB = 32768, .inventory = authority, .parallelEncoding = mode == "parallel",
+             .profile = true, .shards = shards, .regions = regions});
+        if (!writer.beginInitialImport()) throw std::runtime_error("Expected a fresh index");
+        for (std::size_t first = 0; first < cells.size(); first += 192) {
+            const auto last = std::min(cells.size(), first + 192);
+            writer.stageGroup([&](const auto& stage) {
+                std::atomic_size_t next{first};
+                std::vector<std::future<void>> jobs;
+                for (unsigned i = 0; i < workers; ++i) {
+                    jobs.push_back(std::async(std::launch::async, [&] {
+                        for (auto index = next++; index < last; index = next++) {
+                            const auto& cell = cells[index];
+                            stage(cell.version, cell.records, {}, {});
+                        }
+                    }));
+                }
+                for (auto& job : jobs) job.get();
+            });
+        }
+        writer.endInitialImport();
+    }
+    FeatureStore reopened(file, FeatureStore::Mode::readOnly);
+    for (const auto& cell : cells)
+        if (reopened.managedRecordOrder(cell.version) != cell.order)
+            throw std::runtime_error("Record order mismatch for " + cell.version.member);
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
     std::cout << "shards=" << shards << " workers=" << workers << " mode=" << mode
               << " verified=" << cells.size() << " records=" << count << " wall=" << elapsed.count() << '\n';
