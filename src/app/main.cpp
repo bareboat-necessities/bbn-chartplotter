@@ -9,6 +9,7 @@
 #include "charts/basemap_mesh.hpp"
 #include "charts/basemap_sources.hpp"
 #include "charts/cache.hpp"
+#include "cache/preparation_profile.hpp"
 #include "charts/cached_preparation.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
@@ -303,6 +304,7 @@ Performance and memory
   --present fifo|mailbox          Choose Vulkan presentation (default fifo).
   --gpu-cache-mib MIB             GPU geometry cache target (default 128).
   --chart-cache-mib MIB           Decoded chart budget (default automatic).
+  --feature-writers N             Limit concurrent feature writes per store (1-8, default per shard).
   --prepare-memory-mib MIB        Limit preparation memory (default automatic).
   --managed-cpu-mib MIB           Total managed CPU memory (default automatic).
   --gpu-memory-mib MIB            Limit managed GPU memory (default automatic).
@@ -636,6 +638,8 @@ Options parse(int argc, char** argv) {
             options.rendering.cacheMiB = integer(next(), argument, 8, 2048);
         } else if (argument == "--chart-cache-mib") {
             options.chartCacheMiB = integer(next(), argument, 8, 2048);
+        } else if (argument == "--feature-writers") {
+            options.sources.featureWriters = integer(next(), argument, 1, 8);
         } else if (argument == "--prepare-memory-mib") {
             options.preparationMiB = integer(next(), argument, 8, 1024);
         } else if (argument == "--managed-cpu-mib") {
@@ -1391,6 +1395,7 @@ void prepareBasemapSources(const Options& options, chart::WorkerPool& preparatio
 }
 
 void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
+    chart::prep::Session profileSession(options.rendering.profile);
     const auto started = std::chrono::steady_clock::now();
 #ifndef _WIN32
     const auto cpuStart = std::clock();

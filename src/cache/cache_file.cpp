@@ -3,6 +3,7 @@
 */
 
 #include "platform/files.hpp"
+#include "cache/preparation_profile.hpp"
 #include "cache_file.hpp"
 
 #include <fcntl.h>
@@ -102,6 +103,7 @@ StagedFile::~StagedFile() {
 }
 
 void StagedFile::publish() {
+    prep::Timer timer(prep::publish);
     chart::platform::publish(path_, destination_);
     published_ = true;
 }
@@ -113,6 +115,7 @@ void publishFile(const fs::path& destination, std::initializer_list<std::span<co
         const Descriptor file(chart::platform::open(staged.path(), O_WRONLY | O_TRUNC | O_CLOEXEC));
         if (file.get() < 0) throw std::system_error(errno, std::generic_category(), "Open " + staged.path().string());
         for (const auto part : parts) writeAll(file.get(), part, staged.path());
+        prep::Timer timer(prep::fileSync, syncBeforeRename);
         while (syncBeforeRename && chart::platform::fsync(file.get()) != 0) {
             if (errno != EINTR) {
                 throw std::system_error(errno, std::generic_category(), "Sync " + staged.path().string());

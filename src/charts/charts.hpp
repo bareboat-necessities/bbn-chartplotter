@@ -63,6 +63,7 @@ struct ChartSources {
     bool offline{};
     bool refreshCachedCells{true};
     bool profilePreparation{};
+    unsigned featureWriters{};
     RefreshPolicy cellRefresh;
     RefreshPolicy catalogueRefresh;
     std::function<void(std::string, RefreshStatus)> refreshStatus;

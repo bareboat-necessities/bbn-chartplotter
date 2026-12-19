@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "cache/preparation_profile.hpp"
 #include "platform/files.hpp"
 #include "source_fingerprint.hpp"
 #include "cache_file.hpp"
@@ -133,6 +134,7 @@ void rememberDigest(const std::string& identity, const std::string& digest, cons
 // so unchanged sources are hashed once.
 std::string fingerprintSources(const std::vector<fs::path>& paths, std::stop_token stop,
                                std::string_view context, const fs::path& cacheDirectory) {
+    prep::Timer timer(prep::fingerprint, !paths.empty());
     if (paths.empty()) return hashSources(paths, stop, context);
     const auto identity = sourceIdentity(paths, context);
     if (!identity) return hashSources(paths, stop, context);

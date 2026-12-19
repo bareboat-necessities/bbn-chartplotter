@@ -172,6 +172,7 @@ public:
         // exceeds the queue allowance is replayed via the streaming path.
         bool parallelEncoding{};
         bool profile{};
+        unsigned writerLimit{};
         unsigned shards{1};
         std::span<const FeatureRegion> regions{};
     };

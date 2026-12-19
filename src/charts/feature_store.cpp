@@ -3,6 +3,7 @@
 */
 
 #include "platform/files.hpp"
+#include "cache/preparation_profile.hpp"
 #include "charts/feature_store.hpp"
 #include "charts/cached_preparation.hpp"
 #include "charts/inventory_store.hpp"
@@ -37,6 +38,7 @@
 #include <initializer_list>
 #include <limits>
 #include <mutex>
+#include <semaphore>
 #include <numbers>
 #include <numeric>
 #include <span>
@@ -1373,7 +1375,33 @@ struct EncodedCell {
 
 } // namespace
 
+// All shards of one store share this gate. Acquire after the shard mutex
+// so waiting for a busy shard never consumes another shard's slot.
+namespace {
+using WriterGate = std::counting_semaphore<8>;
+struct WriterSlot {
+    WriterGate* gate;
+    bool profile;
+    WriterSlot(WriterGate* limit, bool measure) : gate(limit), profile(measure) {
+        if (gate) {
+            prep::Timer timer(prep::writerWait);
+            gate->acquire();
+        }
+        if (profile) {
+            const auto running = ++prep::active;
+            auto peak = prep::peak.load();
+            while (peak < running && !prep::peak.compare_exchange_weak(peak, running)) {}
+        }
+    }
+    ~WriterSlot() {
+        if (profile) --prep::active;
+        if (gate) gate->release();
+    }
+};
+} // namespace
+
 struct FeatureStore::Impl {
+    std::shared_ptr<WriterGate> gate;
     const std::uint64_t connectionId = [] {
         static std::atomic<std::uint64_t> next{};
         return ++next;
@@ -1544,12 +1572,15 @@ FeatureStore::FeatureStore(const std::filesystem::path& database, Mode mode, Opt
         impl_->pageCache.shrink(impl_->pageCache.bytes() - (impl_->pageCacheKiB - 128) * 1024);
     }
     options.pageCacheKiB = std::max<std::size_t>(1, options.pageCacheKiB / count);
+    if (options.writerLimit && options.writerLimit < static_cast<unsigned>(count))
+        impl_->gate = std::make_shared<WriterGate>(options.writerLimit);
     options.shards = 1;
     options.regions = {};
     for (int i = 0; i < count; ++i) {
         auto path = database;
         path += ".part-" + std::to_string(i) + ".sqlite";
         shards_.push_back(std::make_unique<FeatureStore>(path, mode, options));
+        shards_.back()->impl_->gate = impl_->gate;
     }
 }
 
@@ -1776,6 +1807,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     const auto queued = now();
     const auto persist = [&]() -> StageResult {
         const std::lock_guard lock(impl_->mutex);
+        WriterSlot slot(impl_->gate.get(), profile && prep::enabled);
         checkStop(stop);
         const auto started = now();
         if (profile) impl_->queueNs += ns(queued);

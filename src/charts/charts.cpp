@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "cache/preparation_profile.hpp"
 #include "platform/files.hpp"
 #include "charts/charts.hpp"
 #include "charts/supporting_text.hpp"
@@ -784,7 +785,8 @@ public:
         vector->featureDatabase = sources.featureDatabase.empty() ? cacheDirectory_ / "features.sqlite" :
             fs::absolute(sources.featureDatabase).lexically_normal();
         FeatureStore::Options writer{.resources = resources_, .inventory = cacheDirectory_ / "chart-inventory.sqlite",
-                                     .parallelEncoding = workers_.size() > 1, .profile = sources.profilePreparation};
+                                     .parallelEncoding = workers_.size() > 1, .profile = sources.profilePreparation,
+                                     .writerLimit = sources.featureWriters};
         std::vector<FeatureRegion> regions;
         if (sources.featureDatabase.empty() && nativeFeatureShards > 1) {
             const auto include = [&](const std::string& key, Bounds b, std::uint64_t bytes) {
@@ -942,6 +944,7 @@ public:
 
     ResourceReservation reservePreparation(const fs::path& source, std::size_t bytes, std::stop_token stop) const {
         if (!resources_) return {};
+        prep::Timer timer(prep::memory);
         auto work = resources_->reserve(ResourceKind::preparation, bytes, stop,
                                         currentJobPriority(), std::chrono::milliseconds(350));
         checkStop(stop);
@@ -992,6 +995,7 @@ public:
                          const fs::path& mesh, const fs::path& areaPath, bool indexedRecords, std::stop_token stop,
                          bool preview = false) const {
         checkStop(stop);
+        prep::Timer timer(prep::mesh);
         const bool safetyProfile = indexedRecords && (portrayal_.safety_depth || portrayal_.safety_contour ||
             portrayal_.shallow_contour || portrayal_.deep_contour || portrayal_.two_shades);
         std::osyncstream(std::cerr) << (preview ? "Preparing OSEA viewport preview for " :
@@ -1325,11 +1329,15 @@ bool linkOseaSource(const fs::path& verified, const fs::path& output,
 fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGeneration& generation,
                                const fs::path& input, std::span<const fs::path> files, std::string_view context,
                                std::stop_token stop, const ProviderCell* advertised, bool syncWithLedger) {
+    prep::Timer timer(prep::stage);
     const auto directory = generation.bundle() / "source";
     const auto path = directory / input.filename();
     if (fs::is_regular_file(path)) return path;
     fs::create_directories(generation.bundle());
-    const CacheLock lock(generation.bundle() / ".source.lock", stop);
+    // Only held during staging. Unlike the cell leases, these locks are
+    // never nested across a group. Bound their inode count to 256 per cache.
+    const auto slotName = generation.version().fingerprint.substr(0, 2) + ".source.lock";
+    const CacheLock lock(compiler.cacheDirectory() / "source-locks" / slotName, stop);
     if (fs::is_regular_file(path)) return path;
 
     std::optional<CacheLock> shared;
@@ -1620,6 +1628,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             if (!dataset && community) {
                 recordBuffer = compiler.bulkScratch(recordBufferBytes);
                 if (!recordBuffer.bytes()) recordBuffer = compiler.bulkScratch(4ULL << 20);
+                prep::Timer decodeTimer(prep::decode);
                 dataset = spoolOseaDataset(base, workspace->path(), stop, {}, nullptr, recordBuffer.bytes());
                 // The queued writer owns a compact copy, so portrayal
                 // never shares the spool cursor with a second worker.
@@ -1628,6 +1637,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 if (decoderFinished) decoderFinished(workspaceBytes);
             }
             if (!dataset) {
+                prep::Timer decodeTimer(prep::decode);
                 bool wholeCellFits = s101;
                 const auto wholeBudget = compiler.decoderBudget(smallS57DecoderLimit, false);
                 if (!s101 && estimate <= wholeBudget && wholeBudget > s57SpoolOverhead) {
@@ -1676,12 +1686,15 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (syncWithLedger || (needsIndex && !generation->featureDatabase().empty())) {
             const auto database = generation->featureDatabase().string();
             const auto ledger = generation->bundle() / "feature-stores" / fingerprintSources({}, stop, database);
+            // During grouped import the mesh barrier below covers the
+            // bundle and stageGroup flushes its ancestors before commit.
+            const auto& ledgerRoot = initial ? ledger.parent_path() : compiler.cacheDirectory();
             if (!fs::is_regular_file(ledger)) {
                 publishFile(ledger, {std::span(reinterpret_cast<const std::uint8_t*>(database.data()), database.size())}, true);
-                syncGenerationDirectory(ledger.parent_path(), compiler.cacheDirectory());
+                syncGenerationDirectory(ledger.parent_path(), ledgerRoot);
             } else {
                 // A retry may encounter an incomplete earlier sync.
-                syncGenerationArtifact(ledger, compiler.cacheDirectory());
+                syncGenerationArtifact(ledger, ledgerRoot);
             }
             // SQLite commits the staged index with WAL and synchronous=FULL.
             // Opening and closing the database directly would release process locks.
@@ -1838,7 +1851,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             }
             auto manifest = mesh;
             manifest.replace_extension(".manifest");
-            // The ledger barrier already made the bundle's name durable.
+            // Grouped imports persist the bundle name after all jobs join.
             writeGenerationManifest(manifest, *generation, source, mesh, member,
                                     syncWithLedger ? generation->bundle() : compiler.cacheDirectory());
             revision->generationManifest = manifest.lexically_relative(compiler.cacheDirectory());
@@ -1862,6 +1875,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 initial->generation = std::move(generation);
                 return std::nullopt;
             }
+            prep::Timer timer(prep::activate);
             if (!compiler.inventory().activateGeneration(*revision, installed ? installed->publication : 0, stop,
                                                          replayCoverage, pending)) {
                 throw std::runtime_error("A newer chart generation superseded " + origin.string());
@@ -2127,7 +2141,10 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
             // copying or decoding its neighbours on every warm page load.
             const TemporaryDirectory staging(saved.parent_path());
             const auto tile = staging.path() / (cell.cell + ".osea");
-            extractOseaTile(saved, cell, tile, stop);
+            {
+                prep::Timer timer(prep::extract);
+                extractOseaTile(saved, cell, tile, stop);
+            }
             packageLock.reset();
             if (!warmOnly && (pass == OseaPass::preview || current)) {
                 try {
@@ -3135,6 +3152,10 @@ static void importInitialGroup(const ChartCompiler& compiler, const ChartSources
             if (result.error) std::rethrow_exception(result.error);
             return true;
         });
+        // All children (including each bundle) are durable. Flush both
+        // shared ancestors once, still inside the rollback boundary.
+        checkStop(stop);
+        syncGenerationDirectory(compiler.cacheDirectory() / generationDirectory, compiler.cacheDirectory());
     }, stop);
     // Share one WAL commit while every generation and source lease is held.
     // Any conflict rolls back the whole group before the individual retry.
@@ -3143,6 +3164,7 @@ static void importInitialGroup(const ChartCompiler& compiler, const ChartSources
     for (const auto& cell : cells) {
         activations.push_back({cell.revision, 0, cell.coverage, cell.observations});
     }
+    prep::Timer timer(prep::activate);
     if (!compiler.inventory().activateGroup(activations, stop)) {
         throw std::runtime_error("Superseded initial chart");
     }
