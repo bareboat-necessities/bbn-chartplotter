@@ -923,6 +923,62 @@ void run(const std::filesystem::path& path) {
             reopened.search({"East Anchorage", {}, {}}).empty(), "old feature index rows survived replacement");
 }
 
+void testNearbyProjection(const std::filesystem::path& path) {
+    using namespace chart;
+    // Identical 3D features take the unmodified projection path. The point
+    // distance operation is 2D in both cases.
+    ChartDataset dataset;
+    dataset.metadata.cell = "Nearby";
+    const auto add = [&](const std::string& id, OGRGeometry& geometry) {
+        dataset.features.push_back(feature(id, "test", &geometry));
+        geometry.set3D(true);
+        auto reference = feature(id + "-reference", "test", &geometry);
+        reference.type = "Reference";
+        reference.sourceType = "Reference";
+        dataset.features.push_back(std::move(reference));
+    };
+    OGRLineString coast;
+    for (int i = -200; i <= 200; ++i) coast.addPoint(i * .005, .001 + .0001 * std::sin(i));
+    add("coast", coast);
+    const auto square = [](double x, double radius) {
+        OGRLinearRing ring;
+        for (int i = 0; i < 50; ++i) ring.addPoint(x - radius + i * radius / 25, -radius);
+        ring.addPoint(x + radius, -radius);
+        ring.addPoint(x + radius, radius);
+        ring.addPoint(x - radius, radius);
+        ring.closeRings();
+        return ring;
+    };
+    OGRPolygon island;
+    auto outer = square(0, 1);
+    auto lake = square(0, .006);
+    auto distant = square(.5, .01);
+    island.addRing(&outer);
+    island.addRing(&lake);
+    island.addRing(&distant);
+    OGRPolygon neighbour;
+    auto shore = square(2, .1);
+    neighbour.addRing(&shore);
+    OGRMultiPolygon islands;
+    islands.addGeometry(&neighbour);
+    islands.addGeometry(&island);
+    add("islands", islands);
+    FeatureStore store(path);
+    store.replace("local", "nearby", "one", dataset);
+    for (const double x : {0., .005, .01, .5, .999, 1.5, 2.}) {
+        for (const double radius : {.05, .5, 5.}) {
+            const auto hits = store.nearby(x, 0, radius, "AnchorageArea");
+            const auto full = store.nearby(x, 0, radius, "Reference");
+            require(hits.size() == full.size(), "nearby projection changed membership");
+            for (std::size_t i = 0; i < hits.size(); ++i) {
+                require(hits[i].feature.sourceId + "-reference" == full[i].feature.sourceId &&
+                        std::abs(hits[i].distanceNm - full[i].distanceNm) < 1e-10,
+                        "nearby projection changed distance or order");
+            }
+        }
+    }
+}
+
 void testGeographicShards(const std::filesystem::path& root, unsigned count) {
     using namespace chart;
     std::vector<FeatureRegion> regions;
@@ -1984,6 +2040,7 @@ int main() {
         testReplayBudget(root / "replay-budget.sqlite");
         testManagedPublication(root / "generation-test");
         testManagedPublication(root / "sharded-publication", 4);
+        testNearbyProjection(root / "nearby.sqlite");
         testGeographicShards(root / "arm-layout", 4);
         testGeographicShards(root / "x64-layout", 8);
         testInitialImport(root / "initial-import");

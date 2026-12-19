@@ -1002,6 +1002,99 @@ private:
     Statement links_;
 };
 
+// Only the portion of the projected geometry inside the search disk can
+// affect a hit. Replace a run by its chord when all projected vertices
+// lie in one convex ball disjoint from that disk. This preserves both
+// distances inside the disk and ring winding there, including holes.
+// Work on the disposable query copy, never the stored geometry.
+class NearbyProjection {
+    double lon_, lat_, radius_;
+
+    bool local(double x, double y) const {
+        return std::abs(x - lon_) <= 20 && std::abs(y - lat_) <= 20 && std::abs(y) <= 85;
+    }
+
+    // A conservative L1 radius in degrees around a vertex. On the local
+    // patch, WGS84 length is >= 110 km per spherical degree. The longitude
+    // bound follows from haversine with the smaller endpoint cosine and
+    // sin(t)/t > 0.99 for t <= 10 degrees. Round down to 100 km.
+    double reach(double x, double y) const {
+        if (!local(x, y)) return 0;
+        const double lower = 100000 * std::max(std::abs(y - lat_), std::abs(x - lon_) *
+            std::cos(std::max(std::abs(y), std::abs(lat_)) * radians));
+        // A meridian + parallel path is < 4500 km from the origin.
+        // Azimuthal equidistant transverse scale is bounded by t/sin(t)
+        // with t = distance / 6300 km, hence < 2. Coordinate travel costs
+        // <= 112 km per degree. Leave a metre of numerical margin.
+        return (lower - radius_ - 1) / 224000;
+    }
+
+    bool outside(const OGRGeometry& geometry) const {
+        OGREnvelope b;
+        geometry.getEnvelope(&b);
+        if (!local(b.MinX, b.MinY) || !local(b.MaxX, b.MaxY)) return false;
+        const auto limit = reach((b.MinX + b.MaxX) * .5, (b.MinY + b.MaxY) * .5);
+        return (b.MaxX - b.MinX + b.MaxY - b.MinY) * .5 < limit;
+    }
+
+    void compact(OGRLineString& line) const {
+        const int n = line.getNumPoints();
+        if (n < 12) return;
+        int output = 1;
+        for (int i = 0; i < n - 1;) {
+            const auto x = line.getX(i), y = line.getY(i);
+            const double limit = reach(x, y);
+            int end = i + 1;
+            if (limit > 0) {
+                int j = end;
+                while (j < n && local(line.getX(j), line.getY(j)) &&
+                       std::abs(line.getX(j) - x) + std::abs(line.getY(j) - y) < limit) ++j;
+                end = std::max(end, j - 1);
+            }
+            // Leave enough coordinates for a closed linear ring.
+            if (output < 3) end = std::min(end, n - 4 + output);
+            if (output != end) line.setPoint(output, line.getX(end), line.getY(end));
+            ++output;
+            i = end;
+        }
+        if (output < n) line.setNumPoints(output);
+    }
+
+public:
+    NearbyProjection(double lon, double lat, double radius) : lon_(lon), lat_(lat), radius_(radius) {}
+
+    void compact(OGRGeometry& geometry) const {
+        if (geometry.IsMeasured() || geometry.Is3D()) return;
+        switch (wkbFlatten(geometry.getGeometryType())) {
+        case wkbLineString:
+            compact(*geometry.toLineString());
+            break;
+        case wkbPolygon: {
+            auto& polygon = *geometry.toPolygon();
+            for (int i = polygon.getNumInteriorRings(); i > 0; --i) {
+                auto& hole = *polygon.getInteriorRing(i - 1);
+                if (outside(hole)) polygon.removeRing(i);
+                else compact(hole);
+            }
+            if (auto* ring = polygon.getExteriorRing()) compact(*ring);
+            break;
+        }
+        case wkbGeometryCollection:
+        case wkbMultiPolygon:
+        case wkbMultiLineString: {
+            auto& collection = *geometry.toGeometryCollection();
+            for (int i = collection.getNumGeometries() - 1; i >= 0; --i) {
+                auto& part = *collection.getGeometryRef(i);
+                if (outside(part)) collection.removeGeometry(i);
+                else compact(part);
+            }
+            break;
+        }
+        default: break;
+        }
+    }
+};
+
 std::unique_ptr<OGRGeometry> readGeometry(std::span<const std::uint8_t> geometry) {
     if (geometry.empty()) return {};
     OGRGeometry* raw{};
@@ -2409,11 +2502,14 @@ std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double r
     const FeatureSearch query{{}, std::string(type), searchExtent(lon, lat, radiusMetres)};
     const Statement rows(impl_->database.get(), "SELECT " + std::string(summaries) + ", f.geometry, f.wkb_bytes" + matching(query));
     bindQuery(rows, query);
+    const NearbyProjection projection(lon, lat, radiusMetres);
     const OGRPoint origin(0, 0);
     std::vector<NearbyFeature> nearby;
     while (rows.row()) {
         const auto shape = readGeometry(rows.geometry(12, 13));
         if (!shape) continue;
+        projection.compact(*shape);
+        if (shape->IsEmpty()) continue;
         if (shape->transform(transform.get()) != OGRERR_NONE) continue;
         const auto distance = shape->Distance(&origin);
         if (distance < 0 || !std::isfinite(distance) || distance > radiusMetres) continue;
