@@ -111,9 +111,23 @@ def runtime_sources(prefix):
     return [best] + [d for d in candidates if d != best]
 
 
-def copy_tree(source, destination):
-    if source.is_dir():
-        shutil.copytree(source, destination, dirs_exist_ok=True)
+class Stage:
+    """Copies files into the package and records the source of each copy."""
+
+    def __init__(self):
+        self.sources = {}
+
+    def copy(self, source, destination):
+        # Replace any copy left by an earlier run, so a rerun ships the
+        # file selected now.
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+        self.sources[destination] = source
+
+    def copy_tree(self, source, destination):
+        for file in sorted(source.rglob("*")) if source.is_dir() else []:
+            if file.is_file():
+                self.copy(file, destination / file.relative_to(source))
 
 
 def package(prefix, root):
@@ -122,25 +136,24 @@ def package(prefix, root):
     executables = [bin_dir / f"{name}.exe" for name in EXECUTABLES]
     if any(not p.is_file() for p in executables):
         raise RuntimeError("All three installed executables are required")
+    stage = Stage()
 
     # Data read at runtime. chart::platform::initializeRuntime() points GDAL,
     # PROJ and fontconfig at these directories relative to bin.
-    copy_tree(library / "share" / "gdal", root / "share" / "gdal")
-    copy_tree(library / "share" / "proj", root / "share" / "proj")
-    copy_tree(library / "lib" / "gdalplugins", root / "lib" / "gdalplugins")
-    copy_tree(library / "etc" / "fonts", root / "etc" / "fonts")
-    copy_tree(library / "share" / "fontconfig", root / "share" / "fontconfig")
+    stage.copy_tree(library / "share" / "gdal", root / "share" / "gdal")
+    stage.copy_tree(library / "share" / "proj", root / "share" / "proj")
+    stage.copy_tree(library / "lib" / "gdalplugins", root / "lib" / "gdalplugins")
+    stage.copy_tree(library / "etc" / "fonts", root / "etc" / "fonts")
+    stage.copy_tree(library / "share" / "fontconfig", root / "share" / "fontconfig")
     fonts = root / "share" / "fonts"
-    fonts.mkdir(parents=True, exist_ok=True)
-    for font in (prefix / "fonts").glob("DejaVu*.ttf"):
-        shutil.copy2(font, fonts / font.name)
+    for font in sorted((prefix / "fonts").glob("DejaVu*.ttf")):
+        stage.copy(font, fonts / font.name)
     if not (fonts / "DejaVuSans.ttf").is_file():
         raise RuntimeError("DejaVu Sans is missing from the environment")
     config = root / "etc" / "fonts" / "fonts.conf"
     text = config.read_text(encoding="utf-8")
-    if "../../share/fonts" not in text:
-        text = text.replace("<fontconfig>", '<fontconfig>\n  <dir prefix="relative">../../share/fonts</dir>', 1)
-        config.write_text(text, encoding="utf-8")
+    text = text.replace("<fontconfig>", '<fontconfig>\n  <dir prefix="relative">../../share/fonts</dir>', 1)
+    config.write_text(text, encoding="utf-8")
 
     available = {}
     for directory in (library / "bin", prefix):
@@ -155,7 +168,7 @@ def package(prefix, root):
     pending = executables + list((root / "lib" / "gdalplugins").glob("*.dll"))
     # The SDL2 compatibility library loads SDL3 dynamically.
     if "sdl3.dll" in available:
-        shutil.copy2(available["sdl3.dll"], bin_dir / available["sdl3.dll"].name)
+        stage.copy(available["sdl3.dll"], bin_dir / available["sdl3.dll"].name)
         pending.append(bin_dir / available["sdl3.dll"].name)
     visited = set()
     system_dlls = set()  # assumed to be part of Windows when packaging elsewhere
@@ -178,8 +191,8 @@ def package(prefix, root):
                     raise RuntimeError(f"{binary.name}: missing DLL {dependency}")
                 continue
             destination = bin_dir / source.name
-            if not destination.exists():
-                shutil.copy2(source, destination)
+            if destination not in stage.sources:
+                stage.copy(source, destination)
             pending.append(destination)
 
     # The bundled libcurl must verify servers with the Windows certificate
@@ -188,31 +201,32 @@ def package(prefix, root):
     if curl.is_file() and any(n.lower().startswith("libssl") for n in pe_imports(curl)):
         raise RuntimeError("libcurl uses OpenSSL for TLS, which needs a bundled CA certificate file")
 
-    # Licenses and versions of every conda package that contributed a file.
-    shipped = {p.relative_to(root).as_posix().lower() for p in root.rglob("*") if p.is_file()}
+    # Attribute each copy to the conda package that installed its actual
+    # source. Files from outside the environment (the Visual Studio runtime)
+    # are listed with their own version and location.
+    from_prefix = set()
+    inventory = []
+    for destination, source in sorted(stage.sources.items()):
+        try:
+            from_prefix.add(source.relative_to(prefix).as_posix().lower())
+        except ValueError:
+            version = ".".join(map(str, file_version(source)))
+            inventory.append(f"{destination.relative_to(root).as_posix()} {version} {source}")
     packages = []
     for record_path in sorted((prefix / "conda-meta").glob("*.json")):
         record = json.loads(record_path.read_text(encoding="utf-8"))
-        contributed = False
-        for file in record.get("files", []):
-            relative = file.replace("\\", "/")
-            relative = relative[len("Library/"):] if relative.startswith("Library/") else relative
-            name = relative.rsplit("/", 1)[-1].lower()
-            if relative.lower() in shipped or (name.endswith(".dll") and f"bin/{name}" in shipped) or \
-                    (relative.startswith("fonts/") and f"share/{relative.lower()}" in shipped):
-                contributed = True
-                break
-        if not contributed:
+        if not any(file.replace("\\", "/").lower() in from_prefix for file in record.get("files", [])):
             continue
         packages.append(f"{record['name']} {record['version']} {record['build']} {record.get('channel', '')}")
         licenses = Path(record.get("extracted_package_dir", "")) / "info" / "licenses"
-        copy_tree(licenses, root / "share" / "licenses" / record["name"])
-    (root / "dependencies.txt").write_text("\n".join(packages) + "\n", encoding="utf-8")
+        if licenses.is_dir():
+            shutil.copytree(licenses, root / "share" / "licenses" / record["name"], dirs_exist_ok=True)
+    (root / "dependencies.txt").write_text("\n".join(packages + inventory) + "\n", encoding="utf-8")
     if system_dlls:
         print("Assumed to be part of Windows: " + ", ".join(sorted(system_dlls, key=str.lower)))
-    runtime = [p.name for p in bin_dir.glob("*.dll") if VC_RUNTIME.match(p.name)]
+    runtime = sorted(p.name for p in stage.sources if p.parent == bin_dir and VC_RUNTIME.match(p.name))
     print(f"Verified {len(executables)} executables and {len(visited) - len(executables)} DLLs "
-          f"from {len(packages)} packages; Visual C++ runtime from {runtimes[0]}: {', '.join(sorted(runtime))}")
+          f"from {len(packages)} packages; Visual C++ runtime from {runtimes[0]}: {', '.join(runtime)}")
 
 
 if __name__ == "__main__":

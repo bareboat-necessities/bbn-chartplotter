@@ -38,3 +38,4 @@ dependencies:
   - spirv-tools
   # Build tools (Visual Studio supplies the compiler, CMake and Ninja)
   - pkg-config
+  - python >=3.9            # tools/package_windows.py
