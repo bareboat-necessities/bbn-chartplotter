@@ -1660,9 +1660,26 @@ void testNoaaInitialImport(const std::filesystem::path& root) {
     }, {}, Priority::visibleChart);
     std::ranges::sort(completed);
     require(completed == cells, "Missing or repeated completion after NOAA group rollback");
-    auto db = sqlite::open((root / "features.sqlite").c_str(), SQLITE_OPEN_READONLY);
-    sqlite::Statement check(db.get(), "SELECT journal_mode,(SELECT count(*) FROM dataset) FROM pragma_journal_mode");
-    require(check.row() && check.text(0) == "wal" && check.integer(1) == 127, "Failed to restore the NOAA feature store");
+    const auto file = root / "features.sqlite";
+    const auto datasets = [](const fs::path& file) {
+        auto db = sqlite::open(file.string().c_str(), SQLITE_OPEN_READONLY);
+        sqlite::Statement check(db.get(), "SELECT journal_mode,(SELECT count(*) FROM dataset) FROM pragma_journal_mode");
+        require(check.row() && check.text(0) == "wal", "NOAA index did not return to WAL after rollback");
+        return check.integer(1);
+    };
+    auto count = datasets(file);
+    if constexpr (nativeFeatureShards > 1) {
+        require(count == 0, "NOAA datasets leaked into the routing directory");
+        for (unsigned i = 0; i < nativeFeatureShards; ++i)
+            count += datasets(file.string() + ".part-" + std::to_string(i) + ".sqlite");
+    }
+    require(count == 127, "Failed to restore the NOAA feature store");
+    const FeatureStore reopened(file, FeatureStore::Mode::readOnly);
+    for (const auto& id : cells) {
+        const auto head = inventory.active("installed", id, false);
+        if (head) require(reopened.containsManaged({head->cell.source.generic_string(), {}, head->cell.fingerprint}),
+                          "Published NOAA generation not reachable after reopening shards");
+    }
 }
 
 void testParallelIndexFailure(const std::filesystem::path& root) {
