@@ -1161,7 +1161,7 @@ struct RecordEncoder {
 
     void encode(const ChartFeature& record, const auto& consume, bool bounded = false) {
         const auto workspace = fieldWorkspace(record.sourceAttributes) + fieldWorkspace(record.attributes);
-        if (bounded && (workspace > (128U << 10) || record.geometry.size() > (64U << 10))) {
+        if (bounded && workspace > (128U << 10)) {
             throw Overflow{};
         }
         payload.clear();
@@ -1209,13 +1209,24 @@ struct EncodedCell {
     }
     RecordEncoder encoder;
     std::deque<EncodedRow> rows;
-    explicit EncodedCell(const ChartRecordSource& source, std::stop_token stop) : encoder(checked(source.metadata)) {
+    EncodedCell(const ChartRecordSource& source, std::stop_token stop, ResourceReservation* reservation)
+        : encoder(checked(source.metadata)) {
         // Leave room for the bounded extension dictionary and scratch.
         std::size_t remaining = budget - (256U << 10);
         if (encoder.metadata.data().capacity() > remaining) throw Overflow{};
         remaining -= encoder.metadata.data().capacity();
         source.replay([&](const ChartFeature& record) {
             checkStop(stop);
+            // Dense coastlines often compress to a small row. Account for
+            // vector growth during packing separately from the queued rows.
+            const auto size = record.geometry.size();
+            if (size > packed_geometry::maxBytes) throw Overflow{};
+            if (reservation && size > (64U << 10)) {
+                const auto required = budget + 2 * std::bit_ceil(size);
+                if (required > reservation->bytes() && !reservation->tryGrow(required - reservation->bytes())) {
+                    throw Overflow{};
+                }
+            }
             encoder.encode(record, [&](const ChartFeature& r, const Bytes& payload, const Bytes& geometry,
                                        std::size_t wkb, std::size_t workspace, bool searchable, bool shared,
                                        std::string_view name, const std::string& text, const auto& extent) {
@@ -1253,6 +1264,7 @@ struct EncodedCell {
         encoder.packed = serde::Writer(packed_geometry::maxBytes);
         Bytes{}.swap(encoder.previous);
         std::string{}.swap(encoder.text);
+        if (reservation) reservation->shrink(budget);
     }
 };
 
@@ -1525,7 +1537,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         if (impl_->resources) reservation = impl_->resources->tryReserve(ResourceKind::preparation, EncodedCell::budget);
         if (!impl_->resources || reservation) {
             try {
-                prepared.emplace(records, stop);
+                prepared.emplace(records, stop, reservation ? &*reservation : nullptr);
             } catch (const EncodedCell::Overflow&) {
                 reservation.reset();
             }
