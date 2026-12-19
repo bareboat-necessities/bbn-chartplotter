@@ -1094,7 +1094,7 @@ class FeatureWriter {
     using Task = std::packaged_task<FeatureStore::StageResult()>;
     struct Job { Priority priority; Task task; };
     std::mutex mutex_;
-    std::condition_variable changed_;
+    std::condition_variable_any changed_;
     std::deque<Job> queue_;
     bool closing_{};
     std::thread thread_{[this] {
@@ -1120,12 +1120,13 @@ public:
         thread_.join();
     }
 
-    FeatureStore::StageResult submit(Task task, const FeatureStore::WhileQueued& work) {
+    FeatureStore::StageResult submit(Task task, std::stop_token stop, const FeatureStore::WhileQueued& work) {
         const auto priority = currentJobPriority();
         auto done = task.get_future();
         {
             std::unique_lock lock(mutex_);
-            changed_.wait(lock, [&] { return queue_.size() < 64; });
+            changed_.wait(lock, stop, [&] { return queue_.size() < 64; });
+            checkStop(stop);
             const auto at = std::ranges::find_if(queue_, [&](const Job& job) { return job.priority > priority; });
             queue_.insert(at, Job{priority, std::move(task)});
         }
@@ -1154,6 +1155,7 @@ struct EncodedRow {
 // Callback views are only valid until the next replay step. Copy the compact
 // representation for queued writes. Streaming writes borrow the same views.
 struct RecordEncoder {
+    struct Overflow {};
     Extensions extensions;
     ModelWriter metadata{&extensions}, payload{&extensions};
     serde::Writer packed{packed_geometry::maxBytes};
@@ -1167,7 +1169,11 @@ struct RecordEncoder {
         metadata.attributes(meta.sourceAttributes);
     }
 
-    void encode(const ChartFeature& record, const auto& consume) {
+    void encode(const ChartFeature& record, const auto& consume, bool bounded = false) {
+        const auto workspace = fieldWorkspace(record.sourceAttributes) + fieldWorkspace(record.attributes);
+        if (bounded && (workspace > (128U << 10) || record.geometry.size() > (64U << 10))) {
+            throw Overflow{};
+        }
         payload.clear();
         feature_model_codec::writeFields(payload, record);
         order.add(&record.kind, sizeof(record.kind));
@@ -1193,7 +1199,6 @@ struct RecordEncoder {
         const bool shared = edge && parent && previous == payload.data();
         parent = !edge && record.sourceType.starts_with("osea:") && payload.data().size() <= 64 * 1024;
         if (parent) previous = payload.data();
-        const auto workspace = fieldWorkspace(record.sourceAttributes) + fieldWorkspace(record.attributes);
         const auto name = searchable ? nameOf(record) : std::string_view{};
         if (searchable) indexText(record, text);
         else text.clear();
@@ -1207,11 +1212,18 @@ struct RecordEncoder {
 
 struct EncodedCell {
     static constexpr std::size_t budget = encodedCellBytes;
-    struct Overflow {};
+    using Overflow = RecordEncoder::Overflow;
+    static const DatasetMetadata& checked(const DatasetMetadata& meta) {
+        if (fieldWorkspace(meta.sourceAttributes) > budget) throw Overflow{};
+        return meta;
+    }
     RecordEncoder encoder;
     std::deque<EncodedRow> rows;
-    explicit EncodedCell(const ChartRecordSource& source, std::stop_token stop) : encoder(source.metadata) {
+    explicit EncodedCell(const ChartRecordSource& source, std::stop_token stop) : encoder(checked(source.metadata)) {
+        // Leave room for the bounded extension dictionary and scratch.
         std::size_t remaining = budget - (256U << 10);
+        if (encoder.metadata.data().capacity() > remaining) throw Overflow{};
+        remaining -= encoder.metadata.data().capacity();
         source.replay([&](const ChartFeature& record) {
             checkStop(stop);
             encoder.encode(record, [&](const ChartFeature& r, const Bytes& payload, const Bytes& geometry,
@@ -1244,8 +1256,13 @@ struct EncodedCell {
                 row.wkbBytes = wkb;
                 row.searchable = searchable;
                 row.shared = shared;
-            });
+            }, true);
         });
+        // Only the dictionary, metadata and order hash are needed by persist.
+        encoder.payload = ModelWriter(&encoder.extensions);
+        encoder.packed = serde::Writer(packed_geometry::maxBytes);
+        Bytes{}.swap(encoder.previous);
+        std::string{}.swap(encoder.text);
     }
 };
 
@@ -1835,7 +1852,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
     };
     // Future completion is the lifetime and error boundary for both group
     // rollback and the caller's mesh publication.
-    if (prepared) return impl_->writer->submit(std::packaged_task<StageResult()>(persist), work);
+    if (prepared) return impl_->writer->submit(std::packaged_task<StageResult()>(persist), stop, work);
     return persist();
 }
 

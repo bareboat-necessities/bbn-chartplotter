@@ -1720,16 +1720,17 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 // Even a saturated pool can portray this chart while the
                 // writer drains older cells. Only publish after both finish.
                 bool compiled = false;
-                wrote = index.write(*dataset, stop, [&] {
+                const auto tryCompile = [&] {
                     try {
                         compile();
                         compiled = true;
                     } catch (...) {
                         portrayalFailure = std::current_exception();
                     }
-                });
+                };
+                wrote = index.write(*dataset, stop, tryCompile);
                 // Large or memory-limited cells were streamed synchronously.
-                if (wrote && !compiled && !portrayalFailure) compile();
+                if (wrote && !compiled && !portrayalFailure) tryCompile();
             } else {
                 std::tie(wrote, portrayalFailure) = compileWhileIndexing(compiler.workers(),
                     [&] { return index.write(*dataset, stop); }, compile);
