@@ -1,0 +1,63 @@
+name: Paired Japan benchmark
+on:
+  push:
+    branches: [bench/japan-paired-205]
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    container: public.ecr.aws/docker/library/debian:trixie
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get -o Acquire::Retries=3 update -qq
+          apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential ca-certificates cmake fonts-dejavu-core fonts-noto-cjk git glslang-tools ninja-build pkg-config time python3 \
+            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev liblua5.4-dev \
+            libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev \
+            libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev zlib1g-dev
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Build release executable
+        run: |
+          df -h .
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --parallel 4 --target chartplotter feature-writers
+      - name: Compare fresh databases from identical local inputs
+        run: |
+          mkdir -p report
+          build/chartplotter --cache-dir original --prepare-catalogue
+          build/chartplotter --cache-dir original --download-osea-japan
+          for mode in sharded single; do
+            if [[ $mode == single ]]; then
+              sed -i 's/writer.shards = nativeFeatureShards;/writer.shards = 1;/' src/charts/charts.cpp
+              cmake --build build --parallel 4 --target chartplotter
+            fi
+            mkdir "$mode"
+            cp -a original/{providers,portrayal} "$mode/"
+            for phase in cold warm;do
+              /usr/bin/time -f "wall=%e user=%U sys=%S peakKiB=%M outputs=%O" -o "report/$mode-$phase.time" build/chartplotter --cache-dir "$mode" --prepare-jobs 4 --profile --offline --prepare-cached >"report/$mode-$phase.log" 2>&1
+              cat "report/$mode-$phase.time"
+              grep 'Cached ENC meshes ready:' "report/$mode-$phase.log"
+            done
+            ls -l "$mode"/features* |tee "report/$mode-layout.txt"
+            build/feature-writers --query-japan "$mode/features.sqlite" | tee "report/$mode-query.txt"
+          done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: paired-japan-${{ runner.arch }}
+          path: report/
+          retention-days: 7
