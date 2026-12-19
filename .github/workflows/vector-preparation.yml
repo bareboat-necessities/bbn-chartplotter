@@ -1,4 +1,4 @@
-name: ARM64 regional preparation at Pi memory budgets
+name: ARM64 final regional preparation at Pi memory budgets
 on:
   push:
     branches: [bench/osea-mesh-overlap]
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        trial: [japan, europe-2, europe-4, europe-8, control-4]
+        trial: [japan, europe-2, europe-4, europe-8]
     runs-on: ubuntu-24.04-arm
     container: debian:trixie
     timeout-minutes: 180
