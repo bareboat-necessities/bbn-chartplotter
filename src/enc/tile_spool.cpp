@@ -8,7 +8,9 @@
 
 #include <fcntl.h>
 #include "sqlite/sqlite.hpp"
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 #include <zstd.h>
 
 #include <algorithm>

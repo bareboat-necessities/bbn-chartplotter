@@ -24,7 +24,9 @@
 #include <openssl/evp.h>
 
 #include <fcntl.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>

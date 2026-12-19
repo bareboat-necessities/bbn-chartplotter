@@ -10,6 +10,7 @@
 #include "util/xxhash64.hpp"
 
 #include <format>
+#include <numbers>
 #include <thread>
 
 namespace chart::hydro {

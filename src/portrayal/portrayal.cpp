@@ -32,7 +32,9 @@
 #include <system_error>
 
 #include <sys/stat.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 namespace chart {
 namespace {
