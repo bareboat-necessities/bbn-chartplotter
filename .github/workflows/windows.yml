@@ -64,7 +64,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $dist = Join-Path $PWD 'dist/bbn-chartplotter'
           cmake --install build-win --prefix $dist
-          python tools/package_windows.py $env:CONDA_ENV $dist
+          & "$env:CONDA_ENV/python.exe" tools/package_windows.py $env:CONDA_ENV $dist
           # Ship Japanese chart lettering even on Windows without optional language packs.
           $font = Join-Path $dist 'share/fonts/NotoSansCJKjp-Regular.otf'
           $license = Join-Path $dist 'share/licenses/NotoSansCJKjp/LICENSE'
