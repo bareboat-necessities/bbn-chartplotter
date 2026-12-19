@@ -205,6 +205,15 @@ public:
     bool beginInitialImport();
     void stageGroup(const std::function<void(const GroupWriter&)>& prepare, std::stop_token stop = {});
     void endInitialImport();
+    // While deferred, WAL commits are not synced and cells queued on the
+    // writer may share a transaction, so unversioned readers on other
+    // connections must not look up staged rows. Call commitDeferred, then sync
+    // the file system before publishing any inventory head that refers to
+    // them. Restoring commits and syncs the WAL for heads that retain rows.
+    void deferCommitSync(bool deferred);
+    // Commits cells that share a deferred transaction. Throws if a shared
+    // commit failed since the last call, after those cells reported success.
+    void commitDeferred();
 
     // Staged rows are durable and addressable by version. Unversioned reads
     // see them only after the inventory publishes the corresponding revision.
@@ -295,6 +304,7 @@ public:
 private:
     StageResult write(const DatasetVersionRef& version, const ChartRecordSource& records, bool managed,
                       std::stop_token stop, bool grouped = false, const WhileQueued& work = {});
+    void deferCommitSync(bool deferred, int writers);
     struct Impl;
     std::unique_ptr<Impl> impl_;
     std::vector<std::unique_ptr<FeatureStore>> shards_;
