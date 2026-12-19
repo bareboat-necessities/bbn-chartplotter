@@ -7,3 +7,5 @@ Scale compares the center chart with the horizontal ground resolution at the cen
 Press N or tap the compass to cycle north, course, heading and manual. NO COURSE or NO HEADING means the view is holding its angle because the source is unavailable. Course requires at least 0.5 m/s. R resets the view. Ctrl+N hides the compass without changing the mode. Space toggles follow. Panning suspends it. A small target beside the compass indicates follow is armed. Shift+L also controls the outline, look-ahead (30 seconds by default), heading, accuracy, six-minute course line and ownship.
 
 Ctrl+I toggles the fix indicator. Tap it for position details. OFA small target beside the compass indicates no position, LOST an invalid fix, OLD an expired fix, LOW degraded quality, FIX a recent position and DGN enhanced quality. A retained lost or stale position appears gray. An external application must supply vessel state.
+
+GPS, orientation, follow, magnification and overzoom use [OpenBridge SVG icons](../src/third_party/openbridge/OpenBridge-NOTICE.md) bundled with the viewer. The compass needle rotates independently of the mode symbol.

@@ -87,7 +87,9 @@ struct OverlayAnnotation {
     bool leftAligned{};
     // Zero uses the normal screen-label width; a positive logical width bounds the text.
     double maxWidthPixels{};
-    bool embossed{};
+    // OpenBridge annotations use text as a built-in icon name and sizePixels as the side length.
+    enum class Style { plain, embossed, openBridge };
+    Style style{Style::plain};
     bool operator==(const OverlayAnnotation&) const = default;
 };
 struct OverlayScreenPath {
