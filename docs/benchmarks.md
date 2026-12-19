@@ -32,7 +32,7 @@ Choose **Run workflow** in either manual test.
 - [Regional vector preparation](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/vector-preparation.yml) defaults to Japan OSEA around Tokyo Bay (139.8° E, 35.5° N). Select ARM64 to run on a hosted ARM machine.
 - [NOAA ENC preparation – Statue of Liberty](https://github.com/bareboat-necessities/bbn-chartplotter/actions/workflows/noaa-liberty.yml) covers NYC (74.0445° W, 40.6892° N) independently.
 
-Each job builds Release, prepares the IHO catalogue and downloads chart packages with `--download-radius` and relief disabled into an empty cache. The radius applies only to downloads. Every cell in the downloaded packs is included, even when an OSEA pack extends outside the circle. Two offline `--prepare-cached` processes use four workers. The cold pass builds the index and meshes. The warm pass must reuse them. Both passes must publish the expected cells with valid manifest paths. Catalogue setup, download and coverage checks are timed separately. Logs and resource measurements are retained for seven days.
+Each job builds Release, prepares the IHO catalogue and downloads chart packages with `--download-radius` and relief disabled into an empty cache. The radius applies only to downloads. Every cell in the downloaded packs is included, even when an OSEA pack extends outside the circle. Two offline `--prepare-cached` processes default to four workers. Set `PREPARE_JOBS` for the shell script or select the worker count in Regional vector preparation. The cold pass builds the index and meshes. The warm pass must reuse them. Both passes must publish the expected cells with valid manifest paths. Catalogue setup, download and coverage checks are timed separately. Logs and resource measurements are retained for seven days.
 
 | [ARM64 calibration](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50380101587) | Cells | Cold | Cold limit | Warm | Warm limit |
 |---|---:|---:|---:|---:|---:|
@@ -78,11 +78,29 @@ For comparisons on flash storage, record cold `fs_outputs`, elapsed time, peak r
 
 Prepared vector meshes use `enc-pages-14`. After upgrading, run `chartplotter --prepare-cached` to rebuild meshes from the existing charts. The feature and inventory database formats are unchanged. Mesh blocks store differences between unsigned bit patterns in separate byte planes before Zstandard compression. This preserves the exact vertex positions, triangle order and feature references.
 
-Bulk preparation can reserve up to 36 MiB of optional buffers per active OSEA worker and 32 MiB per S-57 worker within the existing preparation budget. This includes up to 8 MiB of normalized records shared by indexing and portrayal. Overflow uses independently compressed 64 KiB blocks. Dense S-57 cells use a larger share of the portrayal buffer for symbols and labels. Smaller reservations and spill files allow work to continue under memory pressure.
+Bulk preparation can reserve up to 38 MiB of optional buffers per active OSEA worker and 34 MiB per S-57 worker within the existing preparation budget. This includes up to 8 MiB of normalized records shared by indexing and portrayal. Overflow uses independently compressed 64 KiB blocks. Dense S-57 cells use a larger share of the portrayal buffer for symbols and labels. Smaller reservations and spill files allow work to continue under memory pressure.
 
 The bulk feature writer requests a 32 MiB page cache when the CPU memory budget outside the temporary pool is at least 256 MiB. The bulk feature index writer in WAL mode checkpoints after 65,536 WAL pages (256 MiB at 4 KiB per page). A long-lived reader can allow the WAL to grow beyond this threshold. SQLite still uses full synchronization at commit.
 
 For a fresh default feature database, multi-worker `--prepare-cached` runs with at least 64 cells, all NOAA ENC or OSEA, use the SQLite rollback journal for the initial load. A fully synchronized transaction covers up to 192 cells for OSEA alone or 64 cells when NOAA is included. The smaller groups bound the number of NOAA archive locks and coverage spools held through publication. After the feature commit, one inventory transaction publishes the group. Failed validation or a conflicting publication rolls the entire inventory transaction back. This avoids writing every newly allocated page to both the WAL and the database. On a group failure the loader retries individually. After interruption, rerun the same command to resume. Existing databases, custom paths, other providers and viewer updates keep the usual per-cell path. See [the paired storage measurements](https://github.com/bareboat-necessities/bbn-chartplotter/pull/178).
+
+### Feature indexing and writer scaling
+
+Multi-worker CLI runs and viewer preparation use the same encoding code. Chart workers pack geometry, encode attributes, identify shared boundary fields, compute record order, project extents and build search text. Up to 2 MiB per cell is reserved for the queue. Oversized cells and workers without queue space use streaming insertion. The writer processes visible requests ahead of queued background work. The SQLite transaction and the mesh must both succeed before inventory publication. The active feature database remains a single file.
+
+With `--profile`, the feature writer reports cumulative encoding, queue and mutex wait, insertion and commit times. Waiting intervals can overlap across workers. R-tree and full-text times are included in the insertion total. Streaming insertion includes record encoding.
+
+To isolate indexing from portrayal, run the following commands on a fully prepared, idle cache. Use a new output directory per run. Enable tests and the feature database when configuring CMake.
+
+```sh
+cmake --build build --target feature-writers
+build/feature-writers "$cache/features.sqlite" out-stream 1 8 stream
+for shards in 1 2 4 8; do
+    build/feature-writers "$cache/features.sqlite" "out-$shards" "$shards" 8 parallel
+done
+```
+
+The experiment replays managed datasets into independent databases, dividing eight producers and a 32 MiB SQLite page cache budget evenly among writers. It verifies each record order against the source. Timing includes replay, index creation and verification. The experiment omits source downloads, mesh compilation and publication. Output files have no active inventory heads and cannot serve as a viewer cache.
 
 ## Dynamic overlays
 

@@ -1162,7 +1162,9 @@ void testParallelEncoding(const std::filesystem::path& root) {
     const ChartRecordSource dense{data.metadata, [&](const ChartRecordConsumer& consume) {
         for (int i = 0; i < 6000; ++i) consume(data.features.front());
     }};
-    writer.stage(c, dense);
+    bool overlapped = false;
+    writer.stage(c, dense, {}, [&] { overlapped = true; });
+    require(!overlapped, "Spilled input retained a borrowed cursor during portrayal");
     serial.stage(c, dense);
     require(writer.managedRecordOrder(c) == serial.managedRecordOrder(c) &&
             writer.metadata(c)->recordCount == 6000 && resources->snapshot().temporaryBytes == 0,
@@ -1190,7 +1192,7 @@ void testInitialImport(const std::filesystem::path& root, bool parallel = false)
         bool cancelled = false;
         try {
             writer.stageGroup([&](const auto& stage) {
-                stage(a, chartRecords(cell), {});
+                stage(a, chartRecords(cell), {}, {});
                 stop.request_stop();
             }, stop.get_token());
         } catch (const std::runtime_error&) { cancelled = true; }
@@ -1198,15 +1200,26 @@ void testInitialImport(const std::filesystem::path& root, bool parallel = false)
         bool rolledBack = false;
         try {
             writer.stageGroup([&](const auto& stage) {
-                stage(a, chartRecords(cell), {});
-                stage(a, chartRecords(cell), {});
+                stage(a, chartRecords(cell), {}, {});
+                stage(a, chartRecords(cell), {}, {});
             });
         } catch (const std::runtime_error&) { rolledBack = true; }
         require(rolledBack && !writer.containsManaged(a), "Duplicate key left a partial initial index");
+        bool queued = false;
+        if (parallel) {
+            bool rejected = false;
+            try {
+                writer.stageGroup([&](const auto& stage) {
+                    stage(a, chartRecords(cell), {}, [] { throw std::runtime_error("portrayal failure"); });
+                });
+            } catch (const std::runtime_error&) { rejected = true; }
+            require(rejected && !writer.containsManaged(a), "A failed overlapping portrayal escaped rollback");
+        }
         writer.stageGroup([&](const auto& stage) {
-            stage(a, chartRecords(cell), {});
-            stage(b, chartRecords(cell), {});
+            stage(a, chartRecords(cell), {}, [&] { queued = true; });
+            stage(b, chartRecords(cell), {}, {});
         });
+        require(queued == parallel, "Independent work must run only when staging is asynchronous");
         writer.endInitialImport();
         require(!writer.beginInitialImport(), "Existing index entered initial import");
     }

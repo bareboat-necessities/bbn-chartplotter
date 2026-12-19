@@ -41,6 +41,13 @@ void testCachedAdmission() {
     expect(chart::cachedPreparationBudget(192 * mib, 40, 0) == 192 * mib,
            "Unknown physical memory changed the baseline");
 
+    // Keep a quarter of the pool free for the viewer even with a deep idle queue.
+    chart::CachedPreparationWindow idle(128 * mib, true);
+    for (int i = 0; i < 3; ++i) expect(idle.admit(10 * mib), "Idle decoder admission was too restrictive");
+    expect(!idle.admit(10 * mib), "Idle mesh work consumed the viewport reserve");
+    idle.release(10 * mib);
+    expect(idle.admit(10 * mib), "A completed idle mesh did not return its slot");
+
     chart::WorkerPool workers(40, {}, chart::WorkerPool::CountPolicy::headless);
     chart::CachedPreparationWindow memory(192 * mib);
     chart::JobWindow<Result> window(workers);
