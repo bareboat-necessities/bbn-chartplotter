@@ -1,40 +1,16 @@
 name: Regional vector preparation
 on:
-  workflow_call:
-    inputs:
-      arm:
-        type: boolean
-        default: false
-      region:
-        type: string
-        required: true
-  workflow_dispatch:
-    inputs:
-      writers:
-        description: Concurrent SQLite feature writers
-        type: choice
-        options: ['auto', '1', '2', '4', '8']
-        default: 'auto'
-      workers:
-        description: Headless preparation workers
-        type: choice
-        options: ['1', '2', '4', '8', '16', '40']
-        default: '4'
-      arm:
-        description: Use a hosted ARM64 runner
-        type: boolean
-        default: false
-      region:
-        description: Tokyo Bay (80 NM) or full Japan, Australia, Europe or USA
-        type: choice
-        options: [osea-japan, osea-japan-full, osea-australia, osea-europe, noaa-usa]
-        default: osea-japan
-        required: true
+  push:
+    branches: [bench/enc-costs]
 permissions:
   contents: read
 jobs:
   measure:
-    runs-on: ${{ inputs.arm && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04]
+    runs-on: ${{ matrix.host }}
     container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 180
     defaults:
@@ -47,7 +23,7 @@ jobs:
         run: |
           apt-get -o Acquire::Retries=3 update -qq
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            build-essential ca-certificates cmake fonts-dejavu-core fonts-noto-cjk git glslang-tools ninja-build pkg-config time python3 \
+            google-perftools libgoogle-perftools-dev strace build-essential ca-certificates cmake fonts-dejavu-core fonts-noto-cjk git glslang-tools ninja-build pkg-config time python3 \
             libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev liblua5.4-dev \
             libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev \
             libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev zlib1g-dev
@@ -59,15 +35,28 @@ jobs:
           df -h .
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
           cmake --build build --parallel 4 --target chartplotter
-      - name: Download and time cold and warm preparation
-        env:
-          REGION: ${{ inputs.region }}
-          FEATURE_WRITERS: ${{ inputs.writers != 'auto' && inputs.writers || '' }}
-          PREPARE_JOBS: ${{ inputs.workers || '4' }}
-        run: bash tools/storage/regional-preparation.sh build/chartplotter "$REGION"
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: preparation-${{ inputs.region }}-${{ runner.arch }}
-          path: preparation-report/
-          retention-days: 7
+      - name: Sample CPU on full Japan and Northeast USA
+        run: |
+          set -eu
+          for region in osea-japan noaa; do
+            mkdir "$region"
+            prep=(build/chartplotter --cache-dir "$PWD/$region")
+            "${prep[@]}" --prepare-catalogue
+            if [[ $region == noaa ]]; then
+              "${prep[@]}" --chart-provider noaa --no-relief --download-radius=-74.0445,40.6892,120 >download 2>&1 || { tail download; exit 1; }
+            else
+              "${prep[@]}" --download-osea-japan >download 2>&1 || { tail download; exit 1; }
+            fi
+            LD_PRELOAD=libprofiler.so CPUPROFILE=/tmp/$region.prof CPUPROFILE_FREQUENCY=100 "${prep[@]}" --offline --prepare-cached --profile --prepare-jobs 4 >"$region.log" 2>&1 || { tail -40 "$region.log"; exit 1; }
+            grep -E 'ENC stages|Cached ENC profile|Feature writer|meshes ready|individual' "$region.log" |tail -18
+            google-pprof --text build/chartplotter /tmp/$region.prof >"$region.cpu"
+            head -65 "$region.cpu" |cut -c1-170
+            google-pprof --text --cum build/chartplotter /tmp/$region.prof >"$region.cum"
+            head -70 "$region.cum" |cut -c1-170
+          done
+          mkdir syscall
+          cp -r osea-japan/{providers,portrayal} syscall
+          strace -f -yy -o syslog -e trace=fsync,fdatasync,syncfs build/chartplotter --cache-dir "$PWD/syscall" --offline --prepare-cached --prepare-jobs 4 --profile > trace.log 2>&1 || { tail trace.log; exit 1; }
+          grep -c 'geometry/' syslog || true
+          wc -l syslog
+          grep -E 'sync(fs)?\(' syslog|head -12 |cut -c1-170 || true
