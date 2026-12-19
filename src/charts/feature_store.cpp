@@ -1774,6 +1774,7 @@ void FeatureStore::stageGroup(const std::function<void(const GroupWriter&)>& pre
     checkStop(stop);
     if (failed) throw std::runtime_error("Incomplete chart feature group");
     const auto start = std::chrono::steady_clock::now();
+    prep::Timer commitTimer(prep::commit);
     transaction.commit();
     if (impl_->profile) impl_->commitNs += std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - start).count();
@@ -1982,6 +1983,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         }
         if (transaction) {
             const auto start = now();
+            prep::Timer commitTimer(prep::commit);
             transaction->commit();
             if (profile) impl_->commitNs += ns(start);
         }

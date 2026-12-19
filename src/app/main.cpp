@@ -42,7 +42,10 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <ctime>
+#include <mutex>
+#include <thread>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -1394,6 +1397,47 @@ void prepareBasemapSources(const Options& options, chart::WorkerPool& preparatio
     }
 }
 
+// Publication callbacks can arrive hundreds of cells at a time. Sample
+// independently so a blocked group still reports workers and outstanding I/O.
+void sampleCachedEnc(std::stop_token stop, const chart::WorkerPool& pool) {
+    using namespace chart::prep;
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::unique_lock lockGuard(mutex);
+    const auto start = std::chrono::steady_clock::now();
+#ifndef _WIN32
+    const auto cpu = std::clock();
+#endif
+#ifdef __linux__
+    const auto before = Session::written();
+#endif
+    while (!stop.stop_requested()) {
+        wake.wait_for(lockGuard, stop, std::chrono::seconds(15), [] { return false; });
+        if (stop.stop_requested()) break;
+        const auto jobs = pool.snapshot();
+        const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+        std::osyncstream line(std::clog);
+        line << "ENC live | " << static_cast<unsigned>(elapsed.count()) << " s | workers "
+             << jobs.running << '/' << jobs.upperConcurrency << " | writers " << active.load();
+#ifndef _WIN32
+        const auto now = std::clock();
+        if (cpu != std::clock_t(-1) && now >= cpu)
+            line << " | average CPU cores " << double(now - cpu) / CLOCKS_PER_SEC / elapsed.count();
+#endif
+#ifdef __linux__
+        const auto bytes = Session::written();
+        if (bytes >= before) line << " | written MiB " << (bytes - before) / (1 << 20);
+#endif
+        line << " | completed/running/summed-ms";
+        for (auto* c : {&extract, &decode, &mesh, &fileSync, &directorySync, &groupSync, &commit,
+                        &activate, &memory, &chart::prep::lock, &writerWait}) {
+            line << " | " << c->name << ' ' << c->calls.load() << '/' << c->running.load()
+                 << '/' << c->ns.load() / 1000000;
+        }
+        line << std::endl;
+    }
+}
+
 void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     chart::prep::Session profileSession(options.rendering.profile);
     const auto started = std::chrono::steady_clock::now();
@@ -1492,6 +1536,9 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
             progress(cell, "failed", failure.what());
         }
     };
+    std::jthread sampler;
+    if (options.rendering.profile && !cells.empty())
+        sampler = std::jthread(sampleCachedEnc, std::cref(preparation));
     const auto parallelStart = std::chrono::steady_clock::now();
     loader.warmCached(sources, {}, cells, [&](const auto& cell, auto error) { report(cell, error, true); },
                       {}, chart::Priority::visibleChart);

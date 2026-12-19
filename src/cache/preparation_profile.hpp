@@ -19,11 +19,12 @@ inline std::atomic_bool enabled{};
 struct Counter {
     std::string_view name;
     std::atomic_uint64_t calls{}, ns{};
+    std::atomic_uint running{};
 };
 inline Counter extract{"extract"}, fingerprint{"fingerprint"}, lock{"cache-lock"},
     memory{"memory-reserve"}, decode{"decode"}, mesh{"mesh"}, stage{"source-stage"},
-    fileSync{"file-sync"}, directorySync{"directory-sync"}, publish{"publish"},
-    activate{"inventory-activate"}, writerWait{"writer-limit-wait"};
+    groupSync{"group-sync"}, fileSync{"file-sync"}, directorySync{"directory-sync"}, publish{"publish"},
+    activate{"inventory-activate"}, commit{"feature-commit"}, writerWait{"writer-limit-wait"};
 inline std::atomic_uint active{}, peak{};
 
 class Timer {
@@ -34,11 +35,16 @@ class Timer {
 public:
     explicit Timer(Counter& counter, bool measure = true)
         : counter_(measure && enabled.load(std::memory_order_relaxed) ? &counter : nullptr),
-          start_(counter_ ? Clock::now() : Clock::time_point{}) {}
+          start_(counter_ ? Clock::now() : Clock::time_point{}) {
+        if (counter_) ++counter_->running;
+    }
+    Timer(const Timer&) = delete;
+    Timer& operator=(const Timer&) = delete;
     ~Timer() {
         if (!counter_) return;
         counter_->ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start_).count();
         ++counter_->calls;
+        --counter_->running;
     }
 };
 
@@ -63,7 +69,7 @@ struct Session {
         if (!enabled.exchange(false)) return;
         std::clog << "ENC stages | summed worker ms (calls)";
         for (auto* c : {&extract, &fingerprint, &lock, &memory, &decode, &mesh, &stage,
-                        &fileSync, &directorySync, &publish, &activate, &writerWait}) {
+                        &fileSync, &directorySync, &groupSync, &publish, &activate, &commit, &writerWait}) {
             std::clog << " | " << c->name << ' ' << c->ns.exchange(0) / 1000000
                       << " (" << c->calls.exchange(0) << ')';
         }

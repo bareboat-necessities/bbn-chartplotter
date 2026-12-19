@@ -1652,9 +1652,14 @@ void testNoaaInitialImport(const std::filesystem::path& root) {
     std::vector<std::string> completed;
     loader.warmCached(sources, {}, cells, [&](const auto& id, auto error) {
         if (completed.empty()) {
-            // Each cell flushes its source directory, ledger directory and
-            // four mesh ancestors up to the bundle. Two barriers are shared.
-            require(prep::directorySync.calls == 6 * 64 + 2, "Repeated or missing generation barriers");
+            // Private bundles use one writeback and three rename barriers.
+            // Portable staging uses six directories per cell and two shared.
+            if (prep::groupSync.calls) {
+                require(prep::groupSync.calls == 1 && prep::fileSync.calls == 0 && prep::directorySync.calls == 3,
+                        "Repeated or missing group writeback");
+            } else {
+                require(prep::directorySync.calls == 6 * 64 + 2, "Repeated or missing generation barriers");
+            }
             require(prep::peak == 1 && prep::active == 0, "Writer limit or handoff violated");
             require(prep::activate.calls == 1, "Expected a single inventory activation");
             if constexpr (nativeFeatureShards > 1)
