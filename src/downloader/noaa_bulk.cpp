@@ -8,11 +8,7 @@
 #include "downloader/downloads.hpp"
 #include "noaa/noaa_cell.hpp"
 
-#include <archive.h>
-#include <archive_entry.h>
-#include <array>
 #include <map>
-#include <memory>
 #include <stdexcept>
 
 namespace chart {
@@ -20,58 +16,15 @@ namespace {
 
 namespace fs = std::filesystem;
 
-class CellZip {
-    StagedFile staged_;
-    std::unique_ptr<archive, decltype(&archive_write_free)> writer_{archive_write_new(), archive_write_free};
-
-    void check(int status) const {
-        if (status == ARCHIVE_OK) return;
-        const auto* error = archive_error_string(writer_.get());
-        throw std::runtime_error(error ? error : "Cannot write NOAA cell ZIP");
-    }
-
-public:
-    explicit CellZip(const fs::path& saved) : staged_(saved) {
-        if (!writer_) throw std::bad_alloc();
-        check(archive_write_set_format_zip(writer_.get()));
-        check(archive_write_set_format_option(writer_.get(), "zip", "compression-level", "1"));
-        check(archive_write_set_bytes_per_block(writer_.get(), 0));
-#ifdef _WIN32
-        check(archive_write_open_filename_w(writer_.get(), staged_.path().c_str()));
-#else
-        check(archive_write_open_filename(writer_.get(), staged_.path().c_str()));
-#endif
-    }
-
-    void append(const ChartArchiveFile& file, const ChartArchiveRead& read) {
-        std::unique_ptr<archive_entry, decltype(&archive_entry_free)> entry(archive_entry_new(), archive_entry_free);
-        if (!entry) throw std::bad_alloc();
-        archive_entry_set_pathname(entry.get(), file.path.generic_string().c_str());
-        archive_entry_set_filetype(entry.get(), AE_IFREG);
-        archive_entry_set_perm(entry.get(), 0644);
-        archive_entry_set_size(entry.get(), static_cast<la_int64_t>(file.size));
-        check(archive_write_header(writer_.get(), entry.get()));
-        std::array<char, 65536> buffer;
-        std::uint64_t bytes = 0;
-        while (const auto n = read(buffer.data(), buffer.size())) {
-            if (archive_write_data(writer_.get(), buffer.data(), n) != static_cast<la_ssize_t>(n))
-                throw std::runtime_error("Cannot write " + file.path.string());
-            bytes += n;
-        }
-        if (bytes != file.size) throw std::runtime_error("Incomplete " + file.path.string());
-        check(archive_write_finish_entry(writer_.get()));
-    }
-
-    void publish(const fs::path& saved, const std::string& id, std::stop_token stop) {
-        check(archive_write_close(writer_.get()));
-        validateNoaaCellArchive(staged_.path(), id, stop);
-        CacheLock lock(saved.string() + ".lock", stop);
-        // The previous validator belongs to the individual HTTP response.
-        fs::remove(httpValidatorFile(saved));
-        staged_.publish();
-        noteRefresh(saved);
-    }
-};
+// Publish a cell under the lock that individual downloads also take.
+void publishCell(StagedFile& staged, const fs::path& saved, const std::string& id, std::stop_token stop) {
+    validateNoaaCellArchive(staged.path(), id, stop);
+    CacheLock lock(saved.string() + ".lock", stop);
+    // The previous validator belongs to the individual HTTP response.
+    fs::remove(httpValidatorFile(saved));
+    staged.publish();
+    noteRefresh(saved);
+}
 
 } // namespace
 
@@ -80,7 +33,8 @@ void cacheNoaaCollection(const fs::path& directory, const std::vector<std::strin
                          std::stop_token stop, const ResourceManager* resources) {
     const auto bundle = directory / "All_ENCs.incoming";
     CacheLock collectionLock(bundle.string() + ".lock", stop);
-    std::map<std::string, std::size_t> pending;
+    // Members of All_ENCs.zip for each cell that needs them.
+    std::map<std::string, std::vector<std::size_t>> pending;
     std::size_t completed = 0;
     for (const auto& cell : cells) {
         if (stop.stop_requested()) return;
@@ -91,12 +45,12 @@ void cacheNoaaCollection(const fs::path& directory, const std::vector<std::strin
             try {
                 validateNoaaCellArchive(saved, id, stop);
             } catch (const std::runtime_error&) {
-                pending.emplace(id, 0);
+                pending.try_emplace(id);
                 continue;
             }
             progress(++completed, cells.size(), id + ": cached");
         } else {
-            pending.emplace(id, 0);
+            pending.try_emplace(id);
         }
     }
     if (pending.empty() || stop.stop_requested()) return;
@@ -126,35 +80,27 @@ void cacheNoaaCollection(const fs::path& directory, const std::vector<std::strin
             }, true);
     }
     // NOAA groups each base, its numbered updates and supporting files under
-    // ENC_ROOT/<cell>/. Count first so an interrupted group is never published.
-    const auto group = [&](const fs::path& path) {
-        const auto parent = path.parent_path();
-        return parent.parent_path() == "ENC_ROOT" ? pending.find(parent.filename().string()) : pending.end();
-    };
+    // ENC_ROOT/<cell>/. Copy their compressed data without recompressing it.
     try {
-        for (const auto& file : manifest.files) {
-            if (auto it = group(file.path); it != pending.end()) ++it->second;
+        for (std::size_t i = 0; i < manifest.files.size(); ++i) {
+            const auto parent = manifest.files[i].path.parent_path();
+            if (parent.parent_path() != "ENC_ROOT") continue;
+            if (const auto it = pending.find(parent.filename().string()); it != pending.end()) it->second.push_back(i);
         }
-        std::unique_ptr<CellZip> output;
-        std::string current;
-        visitChartArchiveFiles(bundle, manifest, {}, [&](const ChartArchiveFile& file, const ChartArchiveRead& read) {
-            const auto it = group(file.path);
-            if (it == pending.end()) return;
-            const auto& id = it->first;
+        ChartZipCopier copier(bundle, manifest, stop, resources);
+        for (auto it = pending.begin(); it != pending.end();) {
+            const auto& [id, files] = *it;
+            if (files.empty()) {
+                ++it;
+                continue;
+            }
             const auto saved = directory / (id + ".zip");
-            if (!output) {
-                current = id;
-                output = std::make_unique<CellZip>(saved);
-            }
-            if (current != id) throw std::runtime_error("Interleaved NOAA cell directories in All_ENCs.zip");
-            output->append(file, read);
-            if (--it->second == 0) {
-                output->publish(saved, id, stop);
-                output.reset();
-                progress(++completed, cells.size(), id + ": downloaded");
-                pending.erase(it);
-            }
-        }, stop, resources);
+            StagedFile staged(saved);
+            copier.copy(files, staged.path());
+            publishCell(staged, saved, id, stop);
+            progress(++completed, cells.size(), id + ": downloaded");
+            it = pending.erase(it);
+        }
     } catch (...) {
         if (!stop.stop_requested()) discardChartDownload(bundle);
         throw;
