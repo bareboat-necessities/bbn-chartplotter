@@ -180,13 +180,6 @@ public:
 
 private:
 #ifdef BBN_HAS_FEATURE_DATABASE
-    static fs::path databasePath(const fs::path& entry) {
-        const auto bytes = readWholeFile(entry, 16 * 1024);
-        const fs::path path(std::string(bytes.begin(), bytes.end()));
-        if (!path.is_absolute() || !fs::is_regular_file(path)) throw std::runtime_error("Missing chart feature index");
-        return path;
-    }
-
     // The caller holds the exclusive generation lease. Keep every order in
     // every registered index, even when two caches use different ordinals.
     void supersededMeshes(const fs::path& inventory, const fs::path& bundle, const std::string& fingerprint) {
@@ -216,10 +209,10 @@ private:
         if (std::ranges::count_if(versions, hasMeshes) < 2) return;
         std::set<fs::path> active;
         try {
-            for (const auto& entry : fs::directory_iterator(bundle / "feature-stores")) {
+            for (const auto& entry : fs::directory_iterator(bundle / generationLedgerDirectory)) {
                 if (!datasetGenerationFingerprint(entry.path().filename().string())) continue;
-                const FeatureStore store(databasePath(entry.path()), FeatureStore::Mode::readOnly,
-                                         {.pageCacheKiB = 64, .inventory = inventory});
+                const FeatureStore store(generationLedgerDatabase(inventory.parent_path(), entry.path()),
+                                         FeatureStore::Mode::readOnly, {.pageCacheKiB = 64, .inventory = inventory});
                 for (const auto order : store.managedRecordOrders(fingerprint)) {
                     active.emplace(prepared / preparedMeshOrder(CHART_CACHE_VERSION, order));
                 }
@@ -257,7 +250,7 @@ private:
                                           const std::string& fingerprint) {
         std::vector<fs::path> databases;
         std::error_code error;
-        fs::directory_iterator item(bundle / "feature-stores", error);
+        fs::directory_iterator item(bundle / generationLedgerDirectory, error);
         if (error == std::errc::no_such_file_or_directory) return true;
         if (error) return false;
         for (const fs::directory_iterator end; !error && item != end; item.increment(error)) {
@@ -274,8 +267,9 @@ private:
             if (chart::platform::flock(descriptor, LOCK_EX | LOCK_NB) == 0) {
                 collected = true;
                 for (const auto& entry : databases) {
-                    if (!FeatureStore(databasePath(entry), FeatureStore::Mode::maintenance,
-                                      {.inventory = inventory}).collectRetired(fingerprint)) {
+                    if (!FeatureStore(generationLedgerDatabase(inventory.parent_path(), entry),
+                                      FeatureStore::Mode::maintenance, {.inventory = inventory})
+                             .collectRetired(fingerprint)) {
                         collected = false;
                     }
                 }

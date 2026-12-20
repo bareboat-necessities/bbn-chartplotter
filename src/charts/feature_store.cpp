@@ -4,6 +4,7 @@
 
 #include "platform/files.hpp"
 #include "cache/preparation_profile.hpp"
+#include "cache/cache_paths.hpp"
 #include "charts/feature_store.hpp"
 #include "charts/feature_payload.hpp"
 #include "charts/cached_preparation.hpp"
@@ -217,15 +218,51 @@ sqlite3_int64 scalar(sqlite3* db, const char* sql) {
     return statement.row() ? statement.integer(0) : 0;
 }
 
+std::filesystem::path databaseDirectory(sqlite3* db) {
+    const char* name = sqlite3_db_filename(db, "main");
+    if (!name || !*name) return {};
+    const auto directory = pathFromPortableText(name).parent_path();
+    std::error_code error;
+    auto canonical = std::filesystem::weakly_canonical(directory, error);
+    return error ? directory : canonical;
+}
+
+// An index inside the cache binds its inventory by the path relative to the
+// index, so the whole cache can move. An index elsewhere keeps the absolute
+// path, so that moving only the index does not claim another cache.
+std::string inventoryBinding(sqlite3* db, const std::filesystem::path& inventory) {
+    const auto directory = databaseDirectory(db);
+    const auto cache = inventory.parent_path();
+    if (!directory.empty() && (directory == cache || !pathWithin(directory, cache).empty())) {
+        return portablePathText(inventory.lexically_relative(directory));
+    }
+    return portablePathText(inventory);
+}
+
+// The inventory that the index is bound to, if any.
+std::optional<std::filesystem::path> readBinding(sqlite3* db) {
+    const Statement row(db, "SELECT path FROM generation_inventory_path");
+    if (!row.row()) return {};
+    const auto stored = row.text(0);
+    if (row.row()) throw std::runtime_error("Chart feature database already belongs to a different generation inventory");
+    if (absolutePathText(stored)) return pathFromPortableText(stored);
+    return (databaseDirectory(db) / pathFromPortableText(stored).make_preferred()).lexically_normal();
+}
+
+bool sameFile(const std::filesystem::path& a, const std::filesystem::path& b) {
+    std::error_code error;
+    return std::filesystem::equivalent(a, b, error) && !error;
+}
+
 // The inventory owns publication and rollback independently of the disposable
 // chart index. Never let another cache claim an index during a rebuild.
 void verifyInventory(sqlite3* db, const std::filesystem::path& expected, bool requireBinding = false) {
-    const Statement stored(db, "SELECT path FROM generation_inventory_path");
-    if (!stored.row()) {
+    const auto binding = readBinding(db);
+    if (!binding) {
         if (requireBinding) throw std::runtime_error("Chart feature database has no generation inventory");
         return;
     }
-    if (expected.empty() || stored.text(0) != expected.string() || stored.row()) {
+    if (expected.empty() || !sameFile(*binding, expected)) {
         throw std::runtime_error("Chart feature database already belongs to a different generation inventory");
     }
 }
@@ -322,7 +359,7 @@ void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::pat
             checkInventoryFile(inventory);
             const Statement bind(db, "INSERT INTO generation_inventory_path SELECT ?1 "
                                      "WHERE NOT EXISTS (SELECT 1 FROM generation_inventory_path)");
-            bind.bind(1, inventory.string());
+            bind.bind(1, inventoryBinding(db, inventory));
             bind.run();
         }
         transaction.commit();
@@ -1824,11 +1861,7 @@ struct FeatureStore::Impl {
         }
         execute(handle, "PRAGMA temp_store = FILE");
         if (exactVersionsOnly) return;
-        {
-            const Statement path(handle, "SELECT path FROM generation_inventory_path");
-            if (path.row()) inventoryPath = path.text(0);
-        }
-        if (inventoryPath.empty()) setDatasetView(handle, false);
+        if (!loadBinding()) setDatasetView(handle, false);
         else attachInventory();
         profile = options.profile;
         if (options.parallelEncoding && mode == Mode::readWrite)
@@ -1867,6 +1900,13 @@ struct FeatureStore::Impl {
         }
     }
 
+    bool loadBinding() {
+        const auto binding = readBinding(database.get());
+        if (!binding) return false;
+        inventoryPath = *binding;
+        return true;
+    }
+
     void attachInventory() {
         reserveInventoryCache();
         auto* db = database.get();
@@ -1874,7 +1914,7 @@ struct FeatureStore::Impl {
             throw std::runtime_error("Chart generation inventory is unavailable: " + inventoryPath.string());
         }
         const Statement attach(db, "ATTACH DATABASE ?1 AS generation_inventory");
-        attach.bind(1, inventoryPath.string());
+        attach.bind(1, platform::utf8(inventoryPath));
         attach.run();
         checkInventoryVersion(db, "PRAGMA generation_inventory.user_version");
         execute(db, "PRAGMA generation_inventory.cache_size=-256");
@@ -1896,11 +1936,7 @@ struct FeatureStore::Impl {
         auto* db = database.get();
         ActiveRead read(db, attached, stop);
         if (attached || stop.stop_requested()) return read;
-        {
-            const Statement path(db, "SELECT path FROM generation_inventory_path");
-            if (!path.row()) return read;
-            inventoryPath = path.text(0);
-        }
+        if (!loadBinding()) return read;
         read.close();
         attachInventory();
         return ActiveRead(db, true, stop);
@@ -2044,7 +2080,7 @@ void FeatureStore::bindInventory(const std::filesystem::path& inventory) {
     const std::lock_guard lock(impl_->mutex);
     const auto path = std::filesystem::canonical(inventory);
     if (impl_->attached) {
-        if (impl_->inventoryPath != path) {
+        if (!sameFile(impl_->inventoryPath, path)) {
             throw std::runtime_error("Chart feature database already belongs to a different generation inventory");
         }
         return;
@@ -2053,12 +2089,11 @@ void FeatureStore::bindInventory(const std::filesystem::path& inventory) {
     auto* db = impl_->database.get();
     {
         Transaction transaction(db);
-        const Statement stored(db, "SELECT path FROM generation_inventory_path");
-        if (stored.row()) {
-            if (stored.text(0) != path.string()) throw std::runtime_error("Chart feature inventory changed");
+        if (const auto binding = readBinding(db)) {
+            if (!sameFile(*binding, path)) throw std::runtime_error("Chart feature inventory changed");
         } else {
             const Statement bind(db, "INSERT INTO generation_inventory_path VALUES (?1)");
-            bind.bind(1, path.string());
+            bind.bind(1, inventoryBinding(db, path));
             bind.run();
         }
         transaction.commit();

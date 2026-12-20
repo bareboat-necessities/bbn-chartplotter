@@ -6,6 +6,7 @@
 #include "charts/inventory_store.hpp"
 #include "charts/osea_product.hpp"
 #include "charts/dataset_generation.hpp"
+#include "cache/cache_paths.hpp"
 
 #include "sqlite/sqlite.hpp"
 #include <sys/stat.h>
@@ -149,13 +150,15 @@ constexpr auto revisionColumns = "r.id, r.identity, r.provider, r.source, r.memb
 constexpr auto polygonQuery = "SELECT west,south,east,north,wkb,excluded FROM part WHERE revision=? ORDER BY id";
 constexpr auto boundsQuery = "SELECT west,south,east,north,NULL,0 FROM part WHERE revision=? AND excluded=0 ORDER BY id";
 
-InventoryRevision readRevision(const Statement& row, const Statement* parts) {
+// Sources inside the cache are stored relative to it. Resolve them against
+// the canonical cache directory to reproduce the paths the cache builds.
+InventoryRevision readRevision(const Statement& row, const Statement* parts, const std::filesystem::path& root) {
     InventoryRevision result;
     result.publication = row.integer(0);
     result.identity = row.text(1);
     auto& cell = result.cell;
     cell.provider = static_cast<ChartProvider>(row.integer(2));
-    cell.source = row.text(3);
+    cell.source = resolveCacheRecordPath(root, row.textView(3));
     cell.member = row.text(4);
     cell.cell = row.text(5);
     cell.edition = row.text(6);
@@ -193,9 +196,16 @@ InventoryRevision readRevision(const Statement& row, const Statement* parts) {
     return result;
 }
 
+// The stored spelling of a source. A relative path is relative to the
+// working directory, like any other in-memory path.
+std::string storedSource(const std::filesystem::path& root, const std::filesystem::path& source) {
+    if (source.empty() || source.has_root_path()) return cacheRecordPath(root, source);
+    return cacheRecordPath(root, std::filesystem::absolute(source));
+}
+
 struct RevisionWriter {
-    explicit RevisionWriter(sqlite3* database)
-        : next(database, "UPDATE publication_sequence SET last_id=last_id+1 "
+    RevisionWriter(sqlite3* database, const std::filesystem::path& cacheRoot)
+        : root(cacheRoot), next(database, "UPDATE publication_sequence SET last_id=last_id+1 "
                          "WHERE singleton=1 AND last_id<9223372036854775807 RETURNING last_id"),
           row(database,
               "INSERT INTO revision(identity,provider,source,member,cell,edition,update_no,fingerprint,scale,band,"
@@ -204,6 +214,7 @@ struct RevisionWriter {
               "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
           part(database, "INSERT INTO part(revision,west,south,east,north,wkb,excluded) VALUES(?,?,?,?,?,?,?)") {}
 
+    std::filesystem::path root;
     Statement next, row, part;
     sqlite3_int64 insert(const InventoryRevision& revision, const CoveragePartSource& coverage = {}) const;
 };
@@ -218,7 +229,7 @@ sqlite3_int64 RevisionWriter::insert(const InventoryRevision& revision, const Co
     const auto& cell = revision.cell;
     row.bind(1, revision.identity);
     row.bind(2, static_cast<sqlite3_int64>(cell.provider));
-    row.bind(3, cell.source.generic_string());
+    row.bind(3, storedSource(root, cell.source));
     row.bind(4, cell.member);
     row.bind(5, cell.cell);
     row.bind(6, cell.edition);
@@ -240,7 +251,7 @@ sqlite3_int64 RevisionWriter::insert(const InventoryRevision& revision, const Co
     row.bind(22, revision.soundingUnits);
     row.bind(23, revision.elevationUnits);
     row.bind(24, static_cast<sqlite3_int64>(revision.sourceBytes));
-    row.bind(25, revision.generationManifest.generic_string());
+    row.bind(25, portablePathText(revision.generationManifest));
     row.bind(26, revision.updateDate);
     row.bind(27, revision.qualitySummary);
     row.bind(28, id);
@@ -426,8 +437,33 @@ std::string_view lifecycleStateName(const LifecycleState& state) {
     return names[state.index()][value];
 }
 
+namespace {
+
+// The cache directory as callers name it, which may pass through a link.
+std::filesystem::path absoluteDirectory(const std::filesystem::path& directory) {
+    std::error_code error;
+    auto absolute = std::filesystem::absolute(directory.empty() ? std::filesystem::path(".") : directory, error);
+    if (error) return directory;
+    absolute = absolute.lexically_normal();
+    if (!absolute.has_filename() && absolute.has_relative_path()) absolute = absolute.parent_path();
+    return absolute;
+}
+
+// The directory that relative sources name. The cache builds its paths from
+// the canonical directory, so resolving against it reproduces them exactly.
+std::filesystem::path canonicalDirectory(const std::filesystem::path& directory) {
+    auto absolute = absoluteDirectory(directory);
+    std::error_code error;
+    auto canonical = std::filesystem::weakly_canonical(absolute, error);
+    return error ? absolute : canonical;
+}
+
+} // namespace
+
 struct InventoryStore::Impl {
-    explicit Impl(const std::filesystem::path& path) : cacheDirectory(path.parent_path()) {
+    explicit Impl(const std::filesystem::path& path)
+        : cacheDirectory(path.parent_path()), named(absoluteDirectory(path.parent_path())),
+          root(canonicalDirectory(path.parent_path())) {
         if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path());
         database = sqlite::open(chart::platform::narrow(path).c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "Open chart inventory");
         auto* handle = database.get();
@@ -509,6 +545,10 @@ struct InventoryStore::Impl {
 
     sqlite::Connection database{nullptr, sqlite3_close};
     std::filesystem::path cacheDirectory;
+    // Writers recognize sources inside the cache through either directory.
+    std::filesystem::path named;
+    // Canonical cache directory for sources stored relative to the cache.
+    std::filesystem::path root;
     mutable std::mutex mutex;
     bool relaxed{};
 };
@@ -526,9 +566,9 @@ std::optional<InventoryRevision> InventoryStore::active(std::string_view collect
     row.bind(1, collection);
     row.bind(2, identity);
     if (!row.row()) return {};
-    if (!includeCoverage) return readRevision(row, nullptr);
+    if (!includeCoverage) return readRevision(row, nullptr, impl_->root);
     const Statement parts(database, polygonQuery);
-    return readRevision(row, &parts);
+    return readRevision(row, &parts, impl_->root);
 }
 
 std::vector<InventoryRevision> InventoryStore::candidates(std::string_view collection, Bounds view,
@@ -565,7 +605,7 @@ std::vector<InventoryRevision> InventoryStore::candidates(std::string_view colle
     std::optional<Statement> parts;
     if (coverage != InventoryCoverage::none)
         parts.emplace(database, coverage == InventoryCoverage::bounds ? boundsQuery : polygonQuery);
-    while (rows.row()) result.push_back(readRevision(rows, parts ? &*parts : nullptr));
+    while (rows.row()) result.push_back(readRevision(rows, parts ? &*parts : nullptr, impl_->root));
     return result;
 }
 
@@ -630,7 +670,7 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
         while (old.row()) {
             checkStop(stop);
             if (advertised.contains(old.text(1))) continue;
-            auto record = readRevision(old, &parts);
+            auto record = readRevision(old, &parts, impl_->root);
             record.status = InventoryStatus::withdrawn;
             record.statusDetail = "Removed from the provider catalogue";
             withdrawn.push_back(std::move(record));
@@ -639,7 +679,7 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
     const Statement remove(database, "DELETE FROM head WHERE collection=?");
     remove.bind(1, collection);
     remove.row();
-    const RevisionWriter writer(database);
+    const RevisionWriter writer(database, impl_->named);
     const Statement write(database, "INSERT INTO head(collection,identity,active) VALUES(?,?,?)");
     const auto install = [&](const InventoryRevision& record) {
         checkStop(stop);
@@ -676,7 +716,7 @@ bool InventoryStore::activate(std::string_view collection, const InventoryRevisi
     if (old != expected) return false;
     if (old == revision.cell.fingerprint) return true;
     checkStop(stop);
-    setHead(database, RevisionWriter(database), collection, revision);
+    setHead(database, RevisionWriter(database, impl_->named), collection, revision);
     checkStop(stop);
     update.commit();
     return true;
@@ -694,7 +734,7 @@ bool InventoryStore::activateGroup(std::span<const Activation> group, std::stop_
     const std::scoped_lock lock(impl_->mutex);
     auto* database = impl_->durable();
     Transaction update(database);
-    const RevisionWriter writer(database);
+    const RevisionWriter writer(database, impl_->named);
     const Statement current(database, "SELECT r.id,r.fingerprint,r.generation_manifest "
         "FROM head h JOIN revision r ON r.id=h.active WHERE h.collection='installed' AND h.identity=?" + currentProductSql());
     for (const auto& [revision, expectedPublication, coverage, pending] : group) {
@@ -735,7 +775,7 @@ bool InventoryStore::reconcileLocalArchive(const std::filesystem::path& source, 
             "FROM head h JOIN revision r ON r.id=h.active "
             "WHERE h.collection='installed' AND r.provider=? AND r.source=? AND r.archive_index>=0");
         rows.bind(1, static_cast<sqlite3_int64>(ChartProvider::local));
-        rows.bind(2, source.generic_string());
+        rows.bind(2, storedSource(impl_->named, source));
         while (rows.row()) {
             checkStop(stop);
             if (!members.contains(rows.text(1))) {
@@ -759,7 +799,7 @@ bool InventoryStore::reconcileLocalArchive(const std::filesystem::path& source, 
     // constitute a fallback for members with no installed head.
     const Statement stamp(database, "INSERT INTO catalogue VALUES(?,?) "
         "ON CONFLICT(collection) DO UPDATE SET fingerprint=excluded.fingerprint WHERE fingerprint<>excluded.fingerprint");
-    stamp.bind(1, "local-archive:" + source.generic_string());
+    stamp.bind(1, "local-archive:" + storedSource(impl_->named, source));
     stamp.bind(2, fingerprint);
     stamp.row();
     if (!removed.empty()) removeUnreferenced(database);
@@ -844,7 +884,8 @@ void InventoryStore::recordRelief(const DatasetVersionRef& version, const Invent
         const Statement row(impl_->database.get(), "SELECT h.identity FROM head h JOIN revision r ON "
             "(r.id=h.active OR r.id=h.previous) WHERE h.collection='installed' AND r.source=? AND r.member=? "
             "AND r.fingerprint=? LIMIT 1");
-        row.bind(1, version.source);
+        row.bind(1, absolutePathText(version.source)
+                        ? cacheRecordPath(impl_->named, pathFromPortableText(version.source)) : version.source);
         row.bind(2, version.member);
         row.bind(3, version.fingerprint);
         if (!row.row()) return;
@@ -916,7 +957,7 @@ std::vector<InventoryLifecycle> InventoryStore::lifecycle(std::string_view colle
         const bool referenced = revision.row();
         if (referenced) {
             const Statement parts(database, polygonQuery);
-            entry.revision = readRevision(revision, &parts);
+            entry.revision = readRevision(revision, &parts, impl_->root);
         }
         const Statement rows(database, "SELECT dimension,configuration,value,detail,artifact,bytes,retry_after,changed,"
             "owner FROM lifecycle WHERE collection=? AND identity=? AND fingerprint=? ORDER BY dimension,configuration");

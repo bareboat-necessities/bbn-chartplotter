@@ -74,6 +74,19 @@ struct FileInfo {
     fs::file_time_type modified{};
 };
 
+// The file clock has a different epoch and resolution on each platform.
+// Store nanoseconds since the Unix epoch, which read the same everywhere.
+std::int64_t portableTime(fs::file_time_type time) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::clock_cast<std::chrono::system_clock>(time).time_since_epoch()).count();
+}
+
+fs::file_time_type fileTime(std::int64_t nanoseconds) {
+    const std::chrono::sys_time<std::chrono::nanoseconds> time{std::chrono::nanoseconds(nanoseconds)};
+    return std::chrono::time_point_cast<fs::file_time_type::duration>(
+        std::chrono::clock_cast<fs::file_time_type::clock>(time));
+}
+
 struct SourceRecord {
     BasemapSource source;
     std::string stem, url, timestamp;
@@ -826,7 +839,10 @@ void publishSource(const fs::path& root, const fs::path& stage, SourceRecord& re
     record.source.shapefile = directory / (record.stem + ".shp");
 }
 
-std::vector<SourceRecord> readManifest(const fs::path& root) {
+// Copying or unpacking a cache changes modification times. A source whose
+// contents still match is kept and reported in `refreshed`, so that a
+// caller holding the operation lock can record the new times.
+std::vector<SourceRecord> readManifest(const fs::path& root, bool* refreshed = nullptr) {
     const auto manifest = root / "manifest.json";
     std::error_code error;
     if (!fs::is_regular_file(manifest, error)) return {};
@@ -874,14 +890,17 @@ std::vector<SourceRecord> readManifest(const fs::path& root) {
                 std::ranges::find(record.files, extension, &FileInfo::extension) != record.files.end()) break;
             record.source.sourceBytes += static_cast<std::uint64_t>(size);
             record.files.push_back({extension, hash, static_cast<std::uint64_t>(size),
-                fs::file_time_type(fs::file_time_type::duration(item.GetLong("modified")))});
+                fileTime(item.GetLong("modifiedNs"))});
         }
         if (record.files.size() != static_cast<std::size_t>(files.Size())) continue;
         try { validateComponents(record.files); } catch (const std::exception&) { continue; }
         std::ranges::sort(record.files, {}, &FileInfo::extension);
         const auto directory = sourceDirectory(root, record);
-        if (fingerprint(record.files, record.source.wrapAntimeridian) != record.source.fingerprint ||
-            !sourceMatches(record, directory)) continue;
+        if (fingerprint(record.files, record.source.wrapAntimeridian) != record.source.fingerprint) continue;
+        if (!sourceMatches(record, directory)) {
+            if (!verifyExistingSource(record, directory, {})) continue;
+            if (refreshed) *refreshed = true;
+        }
         record.source.shapefile = directory / (record.stem + ".shp");
         records.push_back(std::move(record));
     }
@@ -911,7 +930,7 @@ void publishManifest(const fs::path& root, const std::vector<SourceRecord>& reco
             component.Add("extension", file.extension);
             component.Add("sha256", file.sha256);
             component.Add("size", static_cast<GInt64>(file.size));
-            component.Add("modified", static_cast<GInt64>(file.modified.time_since_epoch().count()));
+            component.Add("modifiedNs", static_cast<GInt64>(portableTime(file.modified)));
             files.Add(component);
         }
         item.Add("files", files);
@@ -1179,7 +1198,21 @@ std::vector<BasemapCatalogueEntry> readBasemapCatalogue(const fs::path& path, st
 }
 
 std::vector<BasemapSource> installedBasemapSources(const fs::path& cacheDir) {
-    return sourcesFromRecords(readManifest(cacheDir / "basemap"));
+    const auto root = cacheDir / "basemap";
+    bool refreshed = false;
+    auto records = readManifest(root, &refreshed);
+    if (refreshed) {
+        // Record the times of a copied cache unless another process is busy
+        // with the basemaps. The sources are verified again otherwise.
+        try {
+            const CacheLock lock(root / "operation.lock", {}, LOCK_EX | LOCK_NB);
+            refreshed = false;
+            records = readManifest(root, &refreshed);
+            if (refreshed) publishManifest(root, records);
+        } catch (const std::exception&) {
+        }
+    }
+    return sourcesFromRecords(std::move(records));
 }
 
 BasemapSourceStorage basemapSourceStorage(const fs::path& cacheDir) {
@@ -1196,7 +1229,9 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
     const auto root = cacheDir / "basemap";
     fs::create_directories(root);
     const CacheLock lock(root / "operation.lock", stop);
-    auto records = readManifest(root);
+    bool refreshed = false;
+    auto records = readManifest(root, &refreshed);
+    if (refreshed) publishManifest(root, records);
     for (const auto& record : records) reclaimSupersededSources(cacheDir, record, stop);
     const auto complete = [&] {
         for (std::size_t index = 0; index <= static_cast<std::size_t>(through); ++index) {

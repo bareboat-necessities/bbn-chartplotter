@@ -513,7 +513,10 @@ public:
         if (found != entries_.end() && sameFile(found->info, info) && found->sidecars == sidecars) {
             return inspectResult(info, sidecars, found->metadata);
         }
-        const auto stored = useMemos_ && !memo.empty() ? memoMetadata(memo, info, sidecars) : std::nullopt;
+        // Memos name the raster by content, so they remain valid in a copy
+        // of the cache on another installation.
+        const auto identity = useMemos_ && !memo.empty() ? relief_detail::rasterIdentity(path, netcdf, stop) : std::string{};
+        const auto stored = identity.empty() ? std::nullopt : memoMetadata(memo, identity);
         const auto metadata = stored ? stored : readableRawGrid(path, source, netcdf, info.st_size, !sidecars.empty(), stop);
         chart::platform::FileInfo after {};
         if (stop.stop_requested() || chart::platform::lstat(path, &after) != 0 || !sameFile(info, after) ||
@@ -522,7 +525,7 @@ public:
         const auto result = inspectResult(info, sidecars, metadata);
         if (result) {
             if (stored) markCacheEntryUsed(memo);
-            else storeMemo(memo, *result);
+            else storeMemo(memo, identity, *result);
         }
         return result;
     }
@@ -535,7 +538,7 @@ public:
         if (grid.sidecars != relief_detail::rasterSidecarIdentity(path, netcdf)) return {};
         const RawGrid published{info, grid.sidecars, grid.metadata};
         remember(path, info, grid.sidecars, grid.metadata);
-        storeMemo(memo, published);
+        if (useMemos_ && !memo.empty()) storeMemo(memo, relief_detail::rasterIdentity(path, netcdf), published);
         return published;
     }
 
@@ -598,16 +601,15 @@ private:
         return sameData(a, b) && a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
     }
 
-    static std::string memoStamp(const chart::platform::FileInfo& info, const std::string& sidecars) {
-        return std::to_string(info.st_dev) + ':' + std::to_string(info.st_ino) + ':' + relief_detail::fileIdentity(info) + sidecars + '\n';
+    static std::string memoStamp(std::string_view identity) {
+        return std::string(identity) + '\n';
     }
 
-    static std::optional<GridMetadata> memoMetadata(const fs::path& memo, const chart::platform::FileInfo& info,
-                                              const std::string& sidecars) {
+    static std::optional<GridMetadata> memoMetadata(const fs::path& memo, std::string_view identity) {
         try {
             const auto bytes = readWholeFile(memo, 256);
             const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-            const auto stamp = memoStamp(info, sidecars);
+            const auto stamp = memoStamp(identity);
             if (text.starts_with(stamp)) {
                 const auto body = text.substr(stamp.size());
                 GridMetadata result;
@@ -630,9 +632,9 @@ private:
         return {};
     }
 
-    void storeMemo(const fs::path& memo, const RawGrid& grid) const {
-        if (!useMemos_ || memo.empty()) return;
-        auto body = memoStamp(grid.info, grid.sidecars);
+    void storeMemo(const fs::path& memo, std::string_view identity, const RawGrid& grid) const {
+        if (!useMemos_ || memo.empty() || identity.empty()) return;
+        auto body = memoStamp(identity);
         body += rawDatumNames[static_cast<std::size_t>(grid.metadata.datum)];
         if (grid.metadata.empty) body += "+empty";
         switch (grid.metadata.coverage) {
@@ -1280,8 +1282,8 @@ std::optional<ReliefRaster> describeReliefRaster(Source source, RawRaster raw, R
                                                  std::stop_token token, std::optional<VerticalDatum> usgsDatum = {}) {
     if (!raw.hasElevation() || token.stop_requested()) return {};
     const auto& provider = reliefProviderInfo(source);
-    auto identity = (raw.path.extension() == ".tif" ? relief_detail::rawTiffIdentity(raw.grid.info) :
-        relief_detail::fileIdentity(raw.grid.info)) + raw.grid.sidecars;
+    auto identity = relief_detail::rasterIdentity(raw.path, token);
+    if (identity.empty()) return {};
     VerticalDatum datum;
     if (source == Source::etopo) {
         datum = raw.grid.metadata.datum == GridDatum::egm2008 ? VerticalDatum::egm2008() :
@@ -1418,7 +1420,7 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
                     raster.path == rawPath(cache, source, tile, ".nc")) {
                     // The optional source catalogue does not invalidate a usable elevation.
                     try {
-                        const auto identity = relief_detail::fileIdentity(raster.grid.info) + raster.grid.sidecars;
+                        const auto identity = relief_detail::rasterIdentity(raster.path, true, stop);
                         status += fetchGebcoTypes(raster.path, identity, tile, download, checks, stop) ?
                             "; source types stored" : "; source types unavailable";
                     } catch (const std::exception&) {

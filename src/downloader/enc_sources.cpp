@@ -109,7 +109,7 @@ void download_to(std::string_view url, const fs::path& output) {
 }
 
 std::vector<fs::path> cached_cells(const fs::path& snapshot) {
-    std::ifstream list(snapshot / ".cells");
+    std::ifstream list(snapshot / ".cells", std::ios::binary);
     std::vector<fs::path> cells;
     for (std::string name; std::getline(list, name);) {
         const auto member = chartArchiveMemberPath(name);
@@ -151,7 +151,8 @@ std::vector<fs::path> prepare_archive(const fs::path& input, const fs::path& par
     if (cells.empty()) throw std::runtime_error("ENC exchange set contains no .000 base cells");
     fs::create_directory(extracted);
     extractChartArchiveFiles(input, archive, extracted / "data");
-    std::ofstream manifest(extracted / ".cells");
+    // One '\n' per line on every platform, so a copied cache reads the same.
+    std::ofstream manifest(extracted / ".cells", std::ios::binary);
     manifest.exceptions(std::ios::failbit | std::ios::badbit);
     for (const auto& cell : cells) {
         manifest << cell.generic_string() << '\n';

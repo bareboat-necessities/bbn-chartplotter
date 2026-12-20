@@ -6,6 +6,8 @@
 #include "cache/preparation_profile.hpp"
 #include "charts/dataset_generation.hpp"
 #include "cache/source_fingerprint.hpp"
+#include "cache/cache_paths.hpp"
+#include "cache/cache_file.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -47,6 +49,31 @@ bool datasetGenerationFingerprint(std::string_view fingerprint) {
     return isCacheDigest(fingerprint);
 }
 
+std::string datasetSourceRecord(const fs::path& cacheDirectory, std::string_view source) {
+    if (!absolutePathText(source)) return std::string(source);
+    return cacheRecordPath(cacheDirectory, pathFromPortableText(source));
+}
+
+std::string generationLedgerEntry(const fs::path& cacheDirectory, const fs::path& database) {
+    return cacheRecordPath(cacheDirectory, database);
+}
+
+fs::path generationLedger(const fs::path& bundle, std::string_view entry, std::stop_token stop) {
+    return bundle / generationLedgerDirectory / fingerprintSources({}, stop, entry);
+}
+
+fs::path generationLedgerDatabase(const fs::path& cacheDirectory, const fs::path& ledger) {
+    const auto bytes = readWholeFile(ledger, 16 * 1024);
+    const std::string_view entry(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (entry.empty()) throw std::runtime_error("Missing chart feature index");
+    auto database = resolveCacheRecordPath(cacheDirectory, entry);
+    std::error_code error;
+    if (!database.has_root_path() || !fs::is_regular_file(database, error)) {
+        throw std::runtime_error("Missing chart feature index");
+    }
+    return database;
+}
+
 fs::path datasetGenerationLock(const fs::path& bundle) {
     return bundle.string() + ".lease";
 }
@@ -60,6 +87,9 @@ DatasetGeneration::DatasetGeneration(const fs::path& cacheDirectory, DatasetVers
     : version_(std::move(version)), featureDatabase_(std::move(featureDatabase)),
       bundle_(cacheDirectory / generationDirectory / version_.fingerprint) {
     if (!datasetGenerationFingerprint(version_.fingerprint)) throw std::invalid_argument("Invalid generation digest");
+    // Feature rows and inventory revisions name the same source. Use the
+    // cache-relative spelling that the inventory stores.
+    version_.source = datasetSourceRecord(cacheDirectory, version_.source);
     fs::create_directories(bundle_.parent_path());
     lease_ = openDatasetGenerationLease(bundle_, true);
     if (lease_ < 0) throw std::system_error(errno, std::generic_category(), "Open chart generation lease");

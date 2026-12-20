@@ -54,6 +54,21 @@ inline constexpr std::string_view preparedOrderDigits = "0123456789abcdef";
 }
 
 [[nodiscard]] bool datasetGenerationFingerprint(std::string_view fingerprint);
+// The spelling of a dataset source in feature rows and inventory revisions:
+// relative to the cache directory for files inside it, otherwise unchanged.
+[[nodiscard]] std::string datasetSourceRecord(const std::filesystem::path& cacheDirectory, std::string_view source);
+
+// Each feature database that indexes a generation has a ledger file in the
+// bundle, so collection can retire its rows before removing the bundle. A
+// database inside the cache is listed relative to the cache directory.
+inline constexpr std::string_view generationLedgerDirectory = "feature-stores";
+[[nodiscard]] std::string generationLedgerEntry(const std::filesystem::path& cacheDirectory,
+                                                const std::filesystem::path& database);
+[[nodiscard]] std::filesystem::path generationLedger(const std::filesystem::path& bundle, std::string_view entry,
+                                                     std::stop_token stop = {});
+// Throws when the listed database is missing.
+[[nodiscard]] std::filesystem::path generationLedgerDatabase(const std::filesystem::path& cacheDirectory,
+                                                             const std::filesystem::path& ledger);
 // The lease file is outside the bundle and is never unlinked by normal
 // pruning, so a waiting opener and a collector always lock the same inode.
 [[nodiscard]] std::filesystem::path datasetGenerationLock(const std::filesystem::path& bundle);

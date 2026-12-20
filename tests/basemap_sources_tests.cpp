@@ -342,6 +342,30 @@ void localImport(const Scratch& scratch) {
     const auto manifest = cache / "basemap" / "manifest.json";
     require(fs::is_regular_file(manifest), "A successful local import must write the active manifest");
 
+    // A copied or unpacked cache has the same files with other modification
+    // times. Keep its sources and record the new times once.
+    const auto copied = scratch.directory / "import-cache-copy";
+    fs::copy(cache, copied, fs::copy_options::recursive);
+    for (const auto& entry : fs::recursive_directory_iterator(copied / "basemap" / "sources")) {
+        if (entry.is_regular_file()) {
+            fs::last_write_time(entry.path(), fs::last_write_time(entry.path()) - std::chrono::hours(25));
+        }
+    }
+    const auto manifestText = [](const fs::path& file) {
+        std::ifstream input(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const auto copiedManifest = copied / "basemap" / "manifest.json";
+    const auto original = manifestText(copiedManifest);
+    const auto reused = chart::installedBasemapSources(copied);
+    const auto recorded = manifestText(copiedManifest);
+    require(reused.size() == 1 && reused[0].fingerprint == installed[0].fingerprint &&
+        reused[0].shapefile.string().starts_with((copied / "basemap" / "sources").string()),
+        "A copied cache must keep its basemap sources");
+    require(recorded != original && recorded.find("\"modifiedNs\"") != std::string::npos &&
+        chart::installedBasemapSources(copied).size() == 1 && manifestText(copiedManifest) == recorded,
+        "A copied cache must record its new modification times once");
+
     const auto invalid = scratch.directory / "bad-import";
     (void)shapefile(invalid, crudeStem, 30.0);
     const auto low = shapefile(invalid, "basemap_low");

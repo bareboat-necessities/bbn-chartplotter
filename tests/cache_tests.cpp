@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 
 namespace {
@@ -89,12 +90,44 @@ void fingerprints(const fs::path& root) {
            "The source digest was not published");
     expect(fingerprintSources({file}, {}, {}, root) == key &&
            fingerprintSources({file}, {}, "edition", root) != key, "Source context was lost");
+    // A fresh file is not yet recorded by its timestamp, which a same-size
+    // replacement within the clock's resolution could share.
     const auto timestamp = fs::last_write_time(file);
     const auto replacement = root / "replacement";
     std::ofstream(replacement) << "xyz";
     fs::last_write_time(replacement, timestamp);
     fs::rename(replacement, file);
     expect(fingerprintSources({file}, {}, {}, root) != key, "A replacement reused a stale digest");
+    std::ofstream(file) << "abc";
+    fs::last_write_time(file, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    expect(fingerprintSources({file}, {}, {}, root) == key, "A restored file was not recognized");
+
+    // A copy of the cache that keeps timestamps, on any machine or system,
+    // reuses the digest by place, size and modification time. Each copy
+    // holds other bytes of the same size to prove that it is not read.
+    const auto copied = [&](std::string_view name, fs::file_time_type modified) {
+        const auto copy = root / name;
+        fs::create_directories(copy);
+        fs::copy(root / "fingerprints", copy / "fingerprints");
+        std::ofstream(copy / "fixture.dat") << "xyz";
+        fs::last_write_time(copy / "fixture.dat", modified);
+        return fingerprintSources({copy / "fixture.dat"}, {}, {}, copy);
+    };
+    const auto modified = fs::last_write_time(file);
+    expect(copied("copy", modified) == key, "A copied cache read its sources again");
+    // Archives may keep whole seconds only.
+    expect(copied("seconds", std::chrono::floor<std::chrono::seconds>(modified)) == key,
+           "A copy with whole-second times read its sources again");
+    expect(copied("later", modified + std::chrono::seconds(1)) != key &&
+           copied("fraction", modified + std::chrono::nanoseconds(1)) != key,
+           "A copy with another modification time reused a stale digest");
+    const auto elsewhere = root / "elsewhere";
+    fs::create_directories(elsewhere / "nested");
+    std::ofstream(elsewhere / "nested" / "fixture.dat") << "xyz";
+    fs::last_write_time(elsewhere / "nested" / "fixture.dat", modified);
+    fs::copy(root / "fingerprints", elsewhere / "fingerprints");
+    expect(fingerprintSources({elsewhere / "nested" / "fixture.dat"}, {}, {}, elsewhere) != key,
+           "A file at another place in the cache reused a stale digest");
 }
 
 void freshness(const fs::path& root) {

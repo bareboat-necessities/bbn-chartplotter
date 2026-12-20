@@ -4,7 +4,7 @@ The 61-cell workload used **152.24 MiB**, down from **353.16 MiB**. All 219,562 
 
 ## Format and rebuild
 
-Chartplotter creates feature schema 11 and inventory schema 4. It also reads and writes existing feature schema 9 and 10 databases in their own forms: neither uses the [schema 11 forms](#schema-11-forms), and schema 9 also lacks [derived boundaries](#derived-boundaries). Earlier releases reject schema 11. Chartplotter rejects other versions without migrating or clearing them.
+Chartplotter creates feature schema 11 and inventory schema 5. It also reads and writes existing feature schema 9 and 10 databases in their own forms: neither uses the [schema 11 forms](#schema-11-forms), and schema 9 also lacks [derived boundaries](#derived-boundaries). Earlier releases reject schema 11. Chartplotter rejects other versions without migrating or clearing them. Inventory schema 5 stores files inside the cache relative to it, so a whole cache can be moved, copied or unpacked on another installation.
 
 If only the feature index is incompatible, close all viewers and chart tools. Keep the current inventory, downloaded sources, updates, installed generations and signed portrayal catalogue. Choose an unused database path and use that same path for preparation, viewing and queries. To keep the default path instead, back up the old `features.sqlite` and any matching `-wal`, `-shm` and `-journal` files together outside the cache before rebuilding. Repeat for each custom index.
 

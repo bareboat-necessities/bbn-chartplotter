@@ -37,6 +37,7 @@
 #include "scheduler/resource_manager.hpp"
 #include "cache/cache_file.hpp"
 #include "cache/cache_lock.hpp"
+#include "cache/cache_paths.hpp"
 #include "cache/source_fingerprint.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -1611,7 +1612,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         const auto featureMember = provider == ChartProvider::openseamap ? baseName.string() :
             provider == ChartProvider::noaa ? std::string{} : member;
         auto generation = std::make_shared<DatasetGeneration>(compiler.cacheDirectory(),
-            DatasetVersionRef{origin.generic_string(), featureMember, key}, compiler.featureDatabase(), stop);
+            DatasetVersionRef{portablePathText(origin), featureMember, key}, compiler.featureDatabase(), stop);
         if (publishing) observe({ActivationState::staged});
         auto files = encSourceFiles({input, archiveIndex, key});
         if (files.empty()) throw std::runtime_error("Missing chart inputs for " + origin.string());
@@ -1757,8 +1758,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             }
         }
         if (syncWithLedger || (needsIndex && !generation->featureDatabase().empty())) {
-            const auto database = generation->featureDatabase().string();
-            const auto ledger = bundle / "feature-stores" / fingerprintSources({}, stop, database);
+            const auto database = generationLedgerEntry(compiler.cacheDirectory(), generation->featureDatabase());
+            const auto ledger = generationLedger(bundle, database, stop);
             // Public bundles in a group share their ancestor barriers.
             const auto& ledgerRoot = initial ? ledger.parent_path() : compiler.cacheDirectory();
             if (!fs::is_regular_file(ledger)) {
@@ -1984,7 +1985,8 @@ std::optional<Chart> loadPublished(const ChartCompiler& compiler, const Inventor
                                  ". Download and prepare the current tile pack.");
     }
     const DatasetGeneration pin(compiler.cacheDirectory(),
-        {revision.cell.source.generic_string(), revision.cell.member, revision.cell.fingerprint}, compiler.featureDatabase(), stop);
+        {portablePathText(revision.cell.source), revision.cell.member, revision.cell.fingerprint},
+        compiler.featureDatabase(), stop);
     const auto manifest = readGenerationManifest(compiler.cacheDirectory(), revision);
     return prepareGeneration(compiler, revision.cell.provider, revision.identity, revision.cell.source,
                              manifest.source, manifest.member, revision.cell.archiveIndex, revision.cell.fingerprint,
@@ -2908,7 +2910,8 @@ bool ChartLoader::isCurrentGeneration(const Chart& chart) const {
     const auto& version = chart.generation->version();
     const auto matches = [&](std::string_view identity) {
         const auto head = impl_->compiler->inventory().active("installed", identity, false);
-        return head && DatasetVersionRef{head->cell.source.generic_string(),
+        return head && DatasetVersionRef{datasetSourceRecord(impl_->compiler->cacheDirectory(),
+                portablePathText(head->cell.source)),
             head->cell.provider == ChartProvider::noaa ? std::string{} : head->cell.member, head->cell.fingerprint} == version;
     };
     return matches(chart.id()) || matches(inventoryKey(version.source, version.member));
