@@ -101,12 +101,15 @@ void Worker::run(std::stop_token stop) {
             // Show tides while currents are still downloading.
             if (tide && tides && currents && !publish(std::make_shared<const Scene>(*next),revision,false)) break;
         }
+        // A failed or empty download is retried soon, in case the connection returns.
+        const bool missing = !offline_ && (!next->error.empty() ||
+            (tides && next->tides.stations.empty()) || (currents && next->currents.stations.empty()));
         if (token.stop_requested() || !publish(std::move(next),revision,true)) {
             lock.lock();
             continue;
         }
         lock.lock();
-        for (int i=0; i<30 && !changed(); ++i) {
+        for (int i=0, refresh=missing ? 2 : 30; i<refresh && !changed(); ++i) {
             if (ready_.wait_for(lock, 1min, changed)) break;
             lock.unlock();
             wake_();

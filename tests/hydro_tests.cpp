@@ -57,7 +57,8 @@ int main() {
             }
             check(done());
         };
-        wait([&] { return !worker.pending(); });
+        // The wake callback runs after the scene is published.
+        wait([&] { return !worker.pending() && wakes > 0; });
         const auto scene = worker.read();
         check(scene && scene->tides.stations.size()==1 && scene->currents.stations.empty() && wakes > 0);
         worker.request(at,true,false,false);
