@@ -975,10 +975,13 @@ struct ViewerState {
                 std::optional<GeoPoint> boat;
                 if (auto pos = ui.vessel.state.position; pos && ui.fix != navigation::Fix::lost &&
                     ui.fix != navigation::Fix::stale) boat = GeoPoint{pos->longitude,pos->latitude};
+                // Station requests are small. They wait for gestures and
+                // visible chart work, but not for chart read-ahead, which
+                // can keep the loader busy for the whole session.
                 ui.water->request(toGeographic(camera.view.center),
                     !options.noTides && (broad || status.layers.tides || status.layers.geoPanel),
                     !options.noCurrents && (broad || status.layers.currents || status.layers.geoPanel),
-                    !interaction.navigating() && transferMayRun(Activity::background, loader.activity()), boat);
+                    !interaction.navigating() && transferMayRun(Activity::visible, loader.activity()), boat);
             }
             updateNoaa(camera);
             if (options.autoInstallBasemap()) {

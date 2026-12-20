@@ -1,5 +1,7 @@
 #include "hydro/civil_time.hpp"
 #include "hydro/hydro.hpp"
+#include "hydro/worker.hpp"
+#include <atomic>
 #include <iostream>
 #include <stdexcept>
 
@@ -38,6 +40,36 @@ int main() {
     auto report = prepare(dir,request);
     check(report.catalogue == 1 && report.stations.size()==1 && report.stations.front().station.distance<200);
     check(report.stations.front().at(now)->value == 1.5);
+    {
+        // Chart read-ahead starts and stops the loader many times a second.
+        // A pass must still start, and finish, while idle keeps changing.
+        std::atomic<int> wakes{};
+        Worker worker(dir,true,2,Provider::noaa,[&] { ++wakes; });
+        const chart::GeoPoint at{-179.999,45};
+        worker.request(at,true,false,false);
+        std::this_thread::sleep_for(900ms);
+        check(!worker.read() && worker.pending());
+        auto wait = [&](auto done) {
+            const auto deadline = steady_clock::now() + 10s;
+            for (bool idle = true; !done() && steady_clock::now() < deadline; idle = !idle) {
+                worker.request(at,true,false,idle);
+                std::this_thread::sleep_for(100ms);
+            }
+            check(done());
+        };
+        // The wake callback runs after the scene is published.
+        wait([&] { return !worker.pending() && wakes > 0; });
+        const auto scene = worker.read();
+        check(scene && scene->tides.stations.size()==1 && scene->currents.stations.empty() && wakes > 0);
+        worker.request(at,true,false,false);
+        check(!worker.pending() && worker.read()==scene);
+        // A new area is pending until its own pass completes.
+        worker.request({-170,45},true,false,true);
+        check(worker.pending());
+        const auto deadline = steady_clock::now() + 10s;
+        while (worker.pending() && steady_clock::now() < deadline) std::this_thread::sleep_for(50ms);
+        check(!worker.pending() && worker.read()->tides.stations.empty());
+    }
     std::filesystem::remove_all(dir / "hydro/noaa");
     check(prepare(dir,request).stations.empty());
     std::filesystem::remove_all(dir);
