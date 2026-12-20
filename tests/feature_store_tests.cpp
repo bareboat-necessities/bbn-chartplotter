@@ -1828,6 +1828,65 @@ void testCompactForms(const std::filesystem::path& root) {
     require(rows(root / "tight.sqlite") == std::array<sqlite3_int64, 4>{0, 0, 1, 11},
             "a streamed cell without room for its encoder compressed rows");
 
+    // Matching the edges of a feature with more than 64 KiB of WKB reserves
+    // its scratch until the row is written. Refused, the feature stays packed.
+    {
+        ChartDataset large;
+        large.metadata.cell = "US5LARGE";
+        large.features.push_back(cell.features[0]);
+        auto points = a;
+        const auto tail = run(a.back(), 917, -433, 4500);
+        points.insert(points.end(), tail.begin() + 1, tail.end());
+        const auto long_ = line(points);
+        add("long", "DEPCNT", "DepthContour", long_);
+        large.features.push_back(std::move(cell.features.back()));
+        cell.features.pop_back();
+        const auto wkb = static_cast<std::size_t>(large.features[1].geometry.size());
+        require(wkb > (64U << 10), "the large compact feature is not large");
+        const auto streaming = feature_payload::Compressor::maxHeapBytes() + feature_payload::sharedCompressionBytes() +
+                               packed_geometry::EdgeIndex::maxHeapBytes() + 2 * (64U << 10);
+        const auto stored = [](const fs::path& file) {
+            auto db = sqlite::open(file.c_str(), SQLITE_OPEN_READONLY);
+            sqlite::Statement row(db.get(), "SELECT substr(geometry, 1, 1) = x'03', wkb_bytes > 0, "
+                                            "substr(payload, 1, 1) >= x'80' FROM dataset_record WHERE ordinal = 1");
+            require(row.row(), "read the large compact row");
+            return std::array{row.integer(0), row.integer(1), row.integer(2)};
+        };
+        const DatasetVersionRef version{"enc", "US5LARGE", "1"};
+        for (const bool room : {true, false}) {
+            auto resources = std::make_shared<ResourceManager>(ResourceBudgets{
+                .cpuBytes = 128U << 20, .temporaryBytes = room ? 64U << 20 : streaming + (64U << 10)});
+            const auto preparation = static_cast<std::size_t>(ResourceKind::preparation);
+            const auto file = root / (room ? "large.sqlite" : "large-tight.sqlite");
+            {
+                FeatureStore store(file, FeatureStore::Mode::readWrite, {.resources = resources});
+                store.replace(version.source, version.member, version.fingerprint, large);
+                requireSameDataset(large, store.dataset(version).value());
+                const auto record = store.recordAtOrdinal(version, 1);
+                require(record && same(*record, large.features[1]), "a large compact feature changed");
+            }
+            const auto snapshot = resources->snapshot();
+            require(snapshot.bytes[preparation] == 0 &&
+                    (snapshot.peakBytes[preparation] >= streaming + 2 * wkb) == room,
+                    "matching a large feature was not charged and released");
+            require(stored(file) == (room ? std::array<sqlite3_int64, 3>{1, 1, 1} : std::array<sqlite3_int64, 3>{0, 1, 1}),
+                    "a large feature did not reference its edge, or did beyond its reservation");
+        }
+        auto resources = std::make_shared<ResourceManager>();
+        const DatasetVersionRef queued{"enc", "US5LARGE", std::string(64, 'f')};
+        const auto file = root / "large-queued.sqlite";
+        {
+            FeatureStore writer(file, FeatureStore::Mode::readWrite,
+                                {.resources = resources, .inventory = authority, .parallelEncoding = true});
+            writer.bindInventory(authority);
+            bool staged = false;
+            require(writer.stage(queued, chartRecords(large), {}, [&] { staged = true; }) ==
+                    FeatureStore::StageResult::written && staged, "stage a large compact cell through the queue");
+            requireSameDataset(large, writer.dataset(queued).value());
+        }
+        require(stored(file) == std::array<sqlite3_int64, 3>{1, 1, 1}, "a queued large feature did not reference its edge");
+    }
+
     // A schema 10 store stays readable by earlier releases.
     const auto prior = root / "schema-10.sqlite";
     { FeatureStore fresh(prior); }

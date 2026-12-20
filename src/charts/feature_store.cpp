@@ -1507,7 +1507,17 @@ struct RecordEncoder {
     StoreForms forms;
 
     // Edge verification buffers keep at most this much between records.
+    // Matching a feature with at most this much WKB stays within them and
+    // the edge index's point scratch.
     static constexpr std::size_t referenceScratchBytes = 64U << 10;
+    // Reserves the heap of matching edges for a larger feature, until its
+    // row is written. A refused feature keeps its packed coordinates. Unset,
+    // matching is not accounted.
+    std::function<std::optional<ResourceReservation>(std::size_t)> reserveReference;
+
+    // Matching holds the points of a line twice, at 16 bytes each, and two
+    // buffers of the packed size, which is smaller than the WKB.
+    static std::size_t referenceBytes(std::size_t wkb, std::size_t packed) { return 2 * wkb + 2 * packed; }
 
     // The heap of a streaming encoder beyond its scratch writers.
     static std::size_t streamingBytes() {
@@ -1552,6 +1562,8 @@ struct RecordEncoder {
         const bool searchable = record.kind == RecordKind::feature && (!edge || record.type == "Coastline");
         const bool shared = edge && parent && previous == payload.data();
         const auto compressed = packed_geometry::pack(record.geometry, packed, forms.packCollections);
+        // Held until the referenced row is written and its buffers trimmed.
+        std::optional<ResourceReservation> matching;
         const Bytes* stored = compressed ? &packed.data() : &record.geometry;
         auto wkb = compressed ? static_cast<std::int64_t>(record.geometry.size()) : 0;
         // A shared boundary row points at its owner, so readers can restore
@@ -1565,7 +1577,8 @@ struct RecordEncoder {
             // S-57 cells list their spatial records before the features
             // assembled from them.
             if (record.kind == RecordKind::spatial) edges.add(ordinal, packed.data());
-            else if (record.kind == RecordKind::feature && edges.reference(packed.data(), ordinal, referenced, check))
+            else if (record.kind == RecordKind::feature && admitReference(record.geometry.size(), matching) &&
+                     edges.reference(packed.data(), ordinal, referenced, check))
                 stored = &referenced.data();
             if (check.data().capacity() > referenceScratchBytes) check = serde::Writer(packed_geometry::maxBytes);
         }
@@ -1593,6 +1606,13 @@ struct RecordEncoder {
         if (referenced.data().capacity() > referenceScratchBytes) referenced = serde::Writer(packed_geometry::maxBytes);
         ++ordinal;
     }
+
+private:
+    bool admitReference(std::size_t wkb, std::optional<ResourceReservation>& matching) const {
+        if (wkb <= referenceScratchBytes || !reserveReference) return true;
+        matching = reserveReference(referenceBytes(wkb, packed.data().size()));
+        return matching.has_value();
+    }
 };
 
 struct EncodedCell {
@@ -1617,18 +1637,28 @@ struct EncodedCell {
             if (shared > remaining) throw Overflow{};
             remaining -= shared;
         }
-        std::size_t formBytes = 0;
+        std::size_t formBytes = 0, packing = 0;
+        // Matching edges for a large feature grows the cell's reservation
+        // beyond its packing in the same way.
+        if (reservation && forms.compress) {
+            encoder.reserveReference = [&](std::size_t bytes) -> std::optional<ResourceReservation> {
+                const auto required = budget + packing + bytes;
+                if (required > reservation->bytes() && !reservation->tryGrow(required - reservation->bytes()))
+                    return std::nullopt;
+                return ResourceReservation{};
+            };
+        }
         source.replay([&](const ChartFeature& record) {
             checkStop(stop);
             // Dense coastlines often compress to a small row. Account for
             // vector growth during packing separately from the queued rows.
             // Deriving the next boundary needs about twice this record's WKB
-            // size if it is the owner, which the same growth covers. So does
-            // referencing edges, which needs at most twice the WKB size.
+            // size if it is the owner, which the same growth covers.
             const auto size = record.geometry.size();
             if (size > packed_geometry::maxBytes) throw Overflow{};
-            if (reservation && size > (64U << 10)) {
-                const auto required = budget + 2 * std::bit_ceil(size);
+            packing = reservation && size > (64U << 10) ? 2 * std::bit_ceil(size) : 0;
+            if (packing) {
+                const auto required = budget + packing;
                 if (required > reservation->bytes() && !reservation->tryGrow(required - reservation->bytes())) {
                     throw Overflow{};
                 }
@@ -1669,6 +1699,7 @@ struct EncodedCell {
                 row.shared = shared;
             }, true);
         });
+        encoder.reserveReference = nullptr;
         // Only the dictionary, metadata and order hash are needed by persist.
         encoder.payload = ModelWriter(&encoder.extensions);
         encoder.packed = serde::Writer(packed_geometry::maxBytes);
@@ -2342,6 +2373,11 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
                 forms.compress = encoding.has_value();
             }
             streaming.emplace(meta, forms);
+            if (forms.compress && impl_->resources) {
+                streaming->reserveReference = [resources = impl_->resources](std::size_t bytes) {
+                    return resources->tryReserve(ResourceKind::preparation, bytes);
+                };
+            }
         }
         auto& encoder = prepared ? prepared->encoder : *streaming;
         auto& extensions = encoder.extensions;

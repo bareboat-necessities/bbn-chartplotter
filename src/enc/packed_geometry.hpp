@@ -552,9 +552,11 @@ public:
     // Express packed 2D geometry of the record at `ordinal` by edge runs.
     // Returns false, leaving `output` unspecified, unless the result is
     // smaller and restores the identical packed bytes. `check` is scratch.
+    // Each writer holds at most the packed size. The point scratch holds at
+    // most the points of one line twice.
     bool reference(serde::View packed, std::int64_t ordinal, serde::Writer& output, serde::Writer& check) const {
         if (edges_.empty() || packed.empty() || packed.front() != 1 || ordinal <= edges_.back().ordinal) return false;
-        output.clear();
+        output.reset(packed.size());
         const Release release{*this};
         // Candidates that share segments with the line but diverge from it
         // are decoded again at each visit. Bound that work per record.
@@ -611,6 +613,7 @@ public:
                 if (!detail::line(stored(*at), candidate_, limit)) candidate_.clear();
                 return candidate_;
             };
+            check.reset(packed.size());
             return restoreEdges(output.data(), ordinal, edge, check) && std::ranges::equal(check.data(), packed);
         } catch (const std::runtime_error&) {
             return false;
