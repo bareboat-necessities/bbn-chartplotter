@@ -19,6 +19,7 @@
 #include <zstd.h>
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -72,6 +73,9 @@ struct TileHeader {
     Bounds interior, padded;
     std::uint32_t width{}, height{};
 };
+// Tiles are copied between installations. Every supported target is
+// little-endian and lays this header out without padding.
+static_assert(std::endian::native == std::endian::little);
 static_assert(sizeof(TileHeader) == 152);
 
 bool validTileGeometry(Bounds interior, Bounds padded, unsigned width, unsigned height) {

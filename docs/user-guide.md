@@ -94,6 +94,28 @@ The default cache is `$XDG_CACHE_HOME/chartplotter` or `~/.cache/chartplotter`. 
 
 Windows and Linux now use the same short filenames for prepared meshes. After upgrading, run `chartplotter --offline --prepare-cached` to rebuild them from existing downloads or let the viewer rebuild them as needed.
 
+### Copy a prepared cache to another computer
+
+A prepared cache directory works on another computer, including between Linux and Windows and between x86-64 and ARM. Prepare charts, basemaps and relief on a fast computer, then unpack the cache on the boat. The cache records its own files relative to itself. Sources outside it, such as a local chart folder, stay at their absolute paths and must exist at the same place on the other computer.
+
+Close every `chartplotter` and `chart-query` process that uses the cache before you pack it, so SQLite finishes its write-ahead logs. Then archive the whole directory with an archiver that keeps modification times, such as `tar`, which is also built into Windows:
+
+```sh
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/chartplotter"
+chartplotter --cache-dir "$cache" --offline --prepare-cached
+chartplotter --cache-dir "$cache" --offline --prepare-cached-relief
+tar -C "$cache" -czf chartplotter-cache.tar.gz .
+```
+
+On the other computer, unpack into an empty cache directory. On Windows the default is `%LOCALAPPDATA%\bbn-chartplotter\cache`:
+
+```sh
+mkdir -p "$HOME/.cache/chartplotter"
+tar -C "$HOME/.cache/chartplotter" -xzf chartplotter-cache.tar.gz
+```
+
+The `fingerprints` directory remembers the digest of each source by its place in the cache, size and modification time, so the unpacked cache opens without reading its sources again. A copy that loses modification times still works, such as `cp -r` without `-p` or copying the directory through a FAT-formatted USB drive. Its first start reads each source once to check it. Keep the feature index at its default place, `features.sqlite` in the cache. An index outside the cache names the cache by its absolute path and must be prepared again on the other computer with a fresh `--feature-db`. Caches prepared by earlier builds are not converted. Prepare them again in a fresh `--cache-dir`.
+
 ### Download a whole chart collection
 
 Choose any combination of regions. Each OSEA option downloads a separate catalog and every published scale in that region. Each shared pack is downloaded once. NOAA includes every active US ENC in its catalog, including Alaska, Hawaiʻi and US territories. Inland providers and relief have separate downloads.
