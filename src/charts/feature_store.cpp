@@ -546,6 +546,14 @@ public:
         auto* db = sqlite3_db_handle(row.get());
         const auto id = row.integer(dataset);
         serde::Writer wkb(static_cast<std::size_t>(bytes));
+        // The decoded edge points outlive this record only in a charged scan.
+        const struct Trim {
+            StoredForms& forms;
+            ~Trim() {
+                if (!forms.cacheCharged_ || forms.points_.capacity() > scratchPoints)
+                    std::vector<packed_geometry::detail::Point>{}.swap(forms.points_);
+            }
+        } trim{*this};
         const auto edge = [&](std::int64_t target, std::size_t limit) { return this->edge(db, id, target, limit); };
         if (!packed_geometry::restoreEdges<true>(stored, row.integer(ordinal), edge, wkb) ||
             wkb.data().size() != static_cast<std::size_t>(bytes)) invalidModel();
@@ -553,6 +561,10 @@ public:
     }
 
 private:
+    // A charged scan keeps at most this many decoded edge points between
+    // records. It charges them with its edge cache.
+    static constexpr std::size_t scratchPoints = 4096;
+
     // Packed edges of one dataset, by ordinal. A full cache starts over.
     class EdgeCache {
     public:
@@ -598,12 +610,14 @@ private:
         std::vector<Slot> slots_;
         std::size_t entries_{};
     };
+    static constexpr std::size_t cacheBytes =
+        EdgeCache::heapBytes + scratchPoints * sizeof(packed_geometry::detail::Point);
 
     void stopCaching() {
         caching_ = false;
         cache_.release();
-        if (cacheCharged_ && charge_ && charge_->bytes() >= EdgeCache::heapBytes)
-            charge_->shrink(charge_->bytes() - EdgeCache::heapBytes);
+        std::vector<packed_geometry::detail::Point>{}.swap(points_);
+        if (cacheCharged_ && charge_ && charge_->bytes() >= cacheBytes) charge_->shrink(charge_->bytes() - cacheBytes);
         cacheCharged_ = false;
         cacheRefused_ = false;
     }
@@ -633,7 +647,7 @@ private:
         const bool line = packed_geometry::detail::line(row.bytes(2), points_, limit);
         if (caching_ && !cacheRefused_) {
             if (!cacheCharged_) {
-                cacheCharged_ = !charge_ || charge_->tryGrow(EdgeCache::heapBytes);
+                cacheCharged_ = !charge_ || charge_->tryGrow(cacheBytes);
                 cacheRefused_ = !cacheCharged_;
             }
             if (cacheCharged_) cache_.insert(dataset, ordinal, row.bytes(2));

@@ -1772,6 +1772,18 @@ void testCompactForms(const std::filesystem::path& root) {
     }
     require(rows(root / "stream.sqlite") == std::array<sqlite3_int64, 4>{3, 5, 1, 11},
             "a streamed cell did not reference edges, pack soundings and compress payloads");
+    {
+        // Scans release their edge cache. The decompressor stays with the connection.
+        auto resources = std::make_shared<ResourceManager>();
+        const auto bytes = [&](ResourceKind kind) { return resources->snapshot().bytes[static_cast<std::size_t>(kind)]; };
+        FeatureStore store(root / "stream.sqlite", FeatureStore::Mode::readOnly, {.resources = resources});
+        const auto cache = bytes(ResourceKind::featureIndex);
+        check(store, plain, true);
+        const auto peak = resources->snapshot().peakBytes[static_cast<std::size_t>(ResourceKind::featureIndex)];
+        require(peak > cache && bytes(ResourceKind::featureIndex) == cache && bytes(ResourceKind::decompression) ==
+                feature_payload::Decompressor::heapBytes() + feature_payload::sharedDecompressionBytes(),
+                "compact scans did not charge and release their edge cache or kept no decompressor");
+    }
     const auto authority = root / "chart-inventory.sqlite";
     InventoryStore inventory(authority);
     const DatasetVersionRef managed{"enc", "US5EDGES", std::string(64, 'e')};
