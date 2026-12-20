@@ -497,9 +497,20 @@ struct InventoryStore::Impl {
         schema.commit();
     }
 
+    // Progress reports leave the WAL unsynchronized. Every other write first
+    // restores FULL and fails rather than publish or withdraw charts without.
+    sqlite3* durable() {
+        if (relaxed) {
+            execute(database.get(), "PRAGMA synchronous=FULL");
+            relaxed = false;
+        }
+        return database.get();
+    }
+
     sqlite::Connection database{nullptr, sqlite3_close};
     std::filesystem::path cacheDirectory;
     mutable std::mutex mutex;
+    bool relaxed{};
 };
 
 InventoryStore::InventoryStore(const std::filesystem::path& database) : impl_(std::make_unique<Impl>(database)) {}
@@ -600,7 +611,7 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
                                       std::span<const InventoryRevision> records, std::stop_token stop,
                                       bool retainWithdrawals) {
     const std::scoped_lock lock(impl_->mutex);
-    auto* database = impl_->database.get();
+    auto* database = impl_->durable();
     Transaction update(database);
     {
         const Statement seen(database, "SELECT fingerprint FROM catalogue WHERE collection=?");
@@ -654,7 +665,7 @@ void InventoryStore::replaceCatalogue(std::string_view collection, std::string_v
 bool InventoryStore::activate(std::string_view collection, const InventoryRevision& revision,
                               std::string_view expected, std::stop_token stop) {
     const std::scoped_lock lock(impl_->mutex);
-    auto* database = impl_->database.get();
+    auto* database = impl_->durable();
     Transaction update(database);
     const Statement current(database, "SELECT r.fingerprint FROM head h JOIN revision r ON r.id=h.active "
                                       "WHERE h.collection=? AND h.identity=?" + currentProductSql());
@@ -681,7 +692,7 @@ bool InventoryStore::activateGeneration(const InventoryRevision& revision, std::
 bool InventoryStore::activateGroup(std::span<const Activation> group, std::stop_token stop) {
     if (group.empty()) return true;
     const std::scoped_lock lock(impl_->mutex);
-    auto* database = impl_->database.get();
+    auto* database = impl_->durable();
     Transaction update(database);
     const RevisionWriter writer(database);
     const Statement current(database, "SELECT r.id,r.fingerprint,r.generation_manifest "
@@ -715,7 +726,7 @@ bool InventoryStore::reconcileLocalArchive(const std::filesystem::path& source, 
                                             const std::unordered_set<std::string_view>& members, std::stop_token stop) {
     if (members.empty() || fingerprint.empty()) throw std::invalid_argument("Missing validated ENC archive members");
     const std::scoped_lock lock(impl_->mutex);
-    auto* database = impl_->database.get();
+    auto* database = impl_->durable();
     Transaction update(database);
     std::vector<InventoryGenerationKey> removed;
     std::size_t validated{};
@@ -764,7 +775,7 @@ bool InventoryStore::generationProtected(std::string_view fingerprint) const {
 
 bool InventoryStore::rollback(std::string_view collection, std::string_view identity, std::string_view failed) {
     const std::scoped_lock lock(impl_->mutex);
-    auto* database = impl_->database.get();
+    auto* database = impl_->durable();
     Transaction update(database);
     const Statement previous(database, "SELECT r.fingerprint,r.generation_manifest FROM head h JOIN revision r "
         "ON r.id=h.previous WHERE h.collection=? AND h.identity=?" + currentProductSql());
@@ -799,6 +810,14 @@ void InventoryStore::recordState(const InventoryGenerationKey& key, const Invent
                                  bool observedRelief) {
     const std::scoped_lock lock(impl_->mutex);
     auto* database = impl_->database.get();
+    // A cell reports about nine progress states before its activation. They
+    // need no WAL sync each: the next synchronized commit, at the latest the
+    // activation, makes them durable. A power loss can drop only the reports
+    // made since the last synchronized commit.
+    if (!impl_->relaxed) {
+        impl_->relaxed = true;
+        execute(database, "PRAGMA synchronous=NORMAL");
+    }
     Transaction update(database);
     applyObservation(database, key, next, observedRelief);
     update.commit();
@@ -986,7 +1005,7 @@ std::vector<InventoryLifecycle> InventoryStore::lifecycle(std::string_view colle
 void InventoryStore::forgetGenerationObservations(std::string_view fingerprint) {
     if (fingerprint.empty()) throw std::invalid_argument("A collected chart generation needs a fingerprint");
     const std::scoped_lock lock(impl_->mutex);
-    const Statement remove(impl_->database.get(), R"sql(
+    const Statement remove(impl_->durable(), R"sql(
         DELETE FROM lifecycle WHERE fingerprint=?1 AND collection='installed' AND NOT EXISTS(
             SELECT 1 FROM head h JOIN revision r ON (r.id=h.active OR r.id=h.previous)
             WHERE h.collection='installed' AND r.fingerprint=?1 AND r.generation_manifest<>''
