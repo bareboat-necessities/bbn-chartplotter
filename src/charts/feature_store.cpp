@@ -5,6 +5,7 @@
 #include "platform/files.hpp"
 #include "cache/preparation_profile.hpp"
 #include "charts/feature_store.hpp"
+#include "charts/feature_payload.hpp"
 #include "charts/cached_preparation.hpp"
 #include "charts/inventory_store.hpp"
 #include "charts/osea_product.hpp"
@@ -57,9 +58,12 @@ namespace {
 
 constexpr int applicationId = 0x42424E46; // BBNF
 // Nullable decoded length marks a losslessly packed geometry.
-// Schema 10 may store an OSEA boundary as runs of its owner's rings. Schema 9
-// stores remain readable and writable without them.
-constexpr int schemaVersion = 10;
+// Schema 10 may store an OSEA boundary as runs of its owner's rings. Schema 11
+// compresses payloads with fixed dictionaries, packs soundings and multipart
+// geometry, and may store S-57 feature lines and rings as runs of the cell's
+// edges. Schema 9 and 10 stores remain readable and writable in their forms.
+constexpr int schemaVersion = 11;
+constexpr int boundarySchemaVersion = 10;
 constexpr int priorSchemaVersion = 9;
 static_assert(static_cast<int>(RecordKind::feature) == 0 && static_cast<int>(RecordKind::information) == 1 &&
               static_cast<int>(RecordKind::spatial) == 2);
@@ -241,7 +245,7 @@ void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::pat
     const auto requireCurrent = [&] {
         const auto version = scalar(db, "PRAGMA user_version");
         if (scalar(db, "PRAGMA application_id") != applicationId ||
-            (version != schemaVersion && version != priorSchemaVersion)) {
+            version < priorSchemaVersion || version > schemaVersion) {
             throw std::runtime_error("Incompatible chart feature index " + std::string(sqlite3_db_filename(db, "main")) +
                                      ". Use a new --feature-db path and run --offline --prepare-cached.");
         }
@@ -484,16 +488,178 @@ using feature_model_codec::Extensions;
 using feature_model_codec::ExtensionView;
 using feature_model_codec::fieldWorkspace;
 
-void decodeFields(ChartFeature& feature, View bytes, const ExtensionView& extensions, sqlite3_int64 workspace) {
-    if (workspace < 0 || static_cast<std::uint64_t>(workspace) > feature_model_codec::maxDecodedBytes) invalidModel();
-    ModelReader reader(bytes, &extensions, static_cast<std::size_t>(workspace));
-    feature_model_codec::readFields(reader, feature);
-    reader.finish();
-}
-
 RecordKind recordKind(sqlite3_int64 value) {
     if (value < 0 || value > static_cast<sqlite3_int64>(RecordKind::spatial)) invalidModel();
     return static_cast<RecordKind>(value);
+}
+
+// Reads the stored payload and geometry forms that need more than their own
+// column. The forms of a connection serve one operation at a time. The first
+// compressed payload charges the decompressor to `charge`.
+class StoredForms {
+public:
+    // The decompressor is charged as decompression memory, the edge cache to
+    // the connection's `cache` reservation.
+    explicit StoredForms(ResourceManager* resources = nullptr, ResourceReservation* cache = nullptr)
+        : resources_(resources), charge_(cache) {}
+
+    // While a scope reads many records from one read snapshot, keep the
+    // edges they reference. Dataset IDs can be reused after the snapshot.
+    class EdgeScope {
+    public:
+        explicit EdgeScope(StoredForms& forms) : forms_(forms.caching_ ? nullptr : &forms) {
+            if (forms_) forms_->caching_ = true;
+        }
+        EdgeScope(const EdgeScope&) = delete;
+        EdgeScope& operator=(const EdgeScope&) = delete;
+        ~EdgeScope() {
+            if (forms_) forms_->stopCaching();
+        }
+    private:
+        StoredForms* forms_;
+    };
+
+    // The model payload. A decompressed one stays valid until the next call.
+    View payload(View stored) {
+        if (feature_payload::compressed(stored) && resources_ && !decompression_) {
+            decompression_ = resources_->tryReserve(ResourceKind::decompression,
+                feature_payload::Decompressor::heapBytes() + feature_payload::sharedDecompressionBytes());
+            if (!decompression_) throw ResourcePressure("Chart feature payload decompression");
+        }
+        try {
+            return payloads_.load(stored);
+        } catch (const std::runtime_error&) {
+            invalidModel();
+        }
+    }
+
+    // Decoded WKB like Statement::geometry. `dataset` and `ordinal` are the
+    // record's columns. An edge-referenced record reads the edges it names
+    // from the same connection, and so from the same read snapshot while
+    // `row` is active. Restoring needs at most twice its WKB size.
+    serde::Buffer geometry(const Statement& row, int index, int decodedSize, int owner, int dataset, int ordinal) {
+        const auto stored = row.bytes(index);
+        if (row.null(decodedSize) || row.integer(decodedSize) < 0 || stored.empty() ||
+            stored.front() != packed_geometry::edgeMarker) return row.geometry(index, decodedSize, owner);
+        const auto bytes = row.integer(decodedSize);
+        if (bytes < 21 || bytes > static_cast<sqlite3_int64>(packed_geometry::maxBytes)) invalidModel();
+        auto* db = sqlite3_db_handle(row.get());
+        const auto id = row.integer(dataset);
+        serde::Writer wkb(static_cast<std::size_t>(bytes));
+        const auto edge = [&](std::int64_t target, std::size_t limit) { return this->edge(db, id, target, limit); };
+        if (!packed_geometry::restoreEdges<true>(stored, row.integer(ordinal), edge, wkb) ||
+            wkb.data().size() != static_cast<std::size_t>(bytes)) invalidModel();
+        return std::move(wkb).take();
+    }
+
+private:
+    // Packed edges of one dataset, by ordinal. A full cache starts over.
+    class EdgeCache {
+    public:
+        static constexpr std::size_t maxBytes = packed_geometry::EdgeIndex::maxBytes;
+        static constexpr std::size_t maxEntries = 4096;
+        static constexpr std::size_t heapBytes = maxBytes + 2 * maxEntries * 16;
+
+        std::optional<View> find(sqlite3_int64 dataset, sqlite3_int64 ordinal) const {
+            if (dataset != dataset_ || slots_.empty()) return std::nullopt;
+            for (auto i = slot(ordinal);; i = (i + 1) & (slots_.size() - 1)) {
+                if (slots_[i].ordinal < 0) return std::nullopt;
+                if (slots_[i].ordinal == ordinal) return View(store_.data() + slots_[i].offset, slots_[i].size);
+            }
+        }
+        void insert(sqlite3_int64 dataset, sqlite3_int64 ordinal, View packed) {
+            if (packed.size() > packed_geometry::EdgeIndex::maxLineBytes) return;
+            if (dataset != dataset_ || entries_ == maxEntries || store_.size() + packed.size() > maxBytes) {
+                store_.clear();
+                slots_.assign(2 * maxEntries, Slot{});
+                entries_ = 0;
+                dataset_ = dataset;
+                store_.reserve(maxBytes);
+            }
+            auto i = slot(ordinal);
+            while (slots_[i].ordinal >= 0) i = (i + 1) & (slots_.size() - 1);
+            slots_[i] = {ordinal, static_cast<std::uint32_t>(store_.size()), static_cast<std::uint32_t>(packed.size())};
+            store_.insert(store_.end(), packed.begin(), packed.end());
+            ++entries_;
+        }
+        void release() { *this = {}; }
+    private:
+        struct Slot {
+            sqlite3_int64 ordinal{-1};
+            std::uint32_t offset{}, size{};
+        };
+        static_assert(sizeof(Slot) == 16);
+        std::size_t slot(sqlite3_int64 ordinal) const {
+            return static_cast<std::size_t>(static_cast<std::uint64_t>(ordinal) * 0x9e3779b97f4a7c15ULL >> 40) &
+                   (slots_.size() - 1);
+        }
+        sqlite3_int64 dataset_{-1};
+        std::vector<std::uint8_t> store_;
+        std::vector<Slot> slots_;
+        std::size_t entries_{};
+    };
+
+    void stopCaching() {
+        caching_ = false;
+        cache_.release();
+        if (cacheCharged_ && charge_ && charge_->bytes() >= EdgeCache::heapBytes)
+            charge_->shrink(charge_->bytes() - EdgeCache::heapBytes);
+        cacheCharged_ = false;
+        cacheRefused_ = false;
+    }
+
+    std::span<const packed_geometry::detail::Point> edge(sqlite3* db, sqlite3_int64 dataset, sqlite3_int64 ordinal,
+                                                         std::size_t limit) {
+        if (caching_) {
+            if (const auto packed = cache_.find(dataset, ordinal)) {
+                if (!packed_geometry::detail::line(*packed, points_, limit)) points_.clear();
+                return points_;
+            }
+        }
+        if (!edges_ || edgeDatabase_ != db) {
+            edges_.reset();
+            edges_.emplace(db, "SELECT record_kind, wkb_bytes, geometry FROM dataset_record "
+                               "WHERE dataset_id = ?1 AND ordinal = ?2");
+            edgeDatabase_ = db;
+        }
+        const auto& row = *edges_;
+        row.bind(1, dataset);
+        row.bind(2, ordinal);
+        if (!row.row() || recordKind(row.integer(0)) != RecordKind::spatial || row.null(1) || row.integer(1) <= 0) {
+            row.reset();
+            invalidModel();
+        }
+        // A longer edge cannot belong to the line and is never decoded.
+        const bool line = packed_geometry::detail::line(row.bytes(2), points_, limit);
+        if (caching_ && !cacheRefused_) {
+            if (!cacheCharged_) {
+                cacheCharged_ = !charge_ || charge_->tryGrow(EdgeCache::heapBytes);
+                cacheRefused_ = !cacheCharged_;
+            }
+            if (cacheCharged_) cache_.insert(dataset, ordinal, row.bytes(2));
+        }
+        row.reset();
+        if (!line) points_.clear();
+        return points_;
+    }
+
+    ResourceManager* resources_;
+    ResourceReservation* charge_;
+    std::optional<ResourceReservation> decompression_;
+    bool caching_{}, cacheCharged_{}, cacheRefused_{};
+    EdgeCache cache_;
+    feature_payload::Decompressor payloads_;
+    std::optional<Statement> edges_;
+    sqlite3* edgeDatabase_{};
+    std::vector<packed_geometry::detail::Point> points_;
+};
+
+void decodeFields(ChartFeature& feature, View bytes, const ExtensionView& extensions, sqlite3_int64 workspace,
+                  StoredForms& forms) {
+    if (workspace < 0 || static_cast<std::uint64_t>(workspace) > feature_model_codec::maxDecodedBytes) invalidModel();
+    ModelReader reader(forms.payload(bytes), &extensions, static_cast<std::size_t>(workspace));
+    feature_model_codec::readFields(reader, feature);
+    reader.finish();
 }
 
 std::string_view nameOf(const ChartFeature& feature) {
@@ -541,7 +707,7 @@ constexpr std::string_view features = " FROM dataset_record f JOIN dataset d ON 
 constexpr std::string_view derivedOwner = "CASE WHEN f.wkb_bytes < 0 THEN (SELECT o.geometry FROM dataset_record o"
     " WHERE o.id = f.owner AND o.dataset_id = f.dataset_id AND o.ordinal = f.ordinal - 1) END";
 constexpr std::string_view geometryById = R"sql(
-    SELECT r.geometry, r.wkb_bytes, CASE WHEN r.wkb_bytes < 0 THEN p.geometry END
+    SELECT r.geometry, r.wkb_bytes, CASE WHEN r.wkb_bytes < 0 THEN p.geometry END, r.dataset_id, r.ordinal
     FROM dataset_record r LEFT JOIN dataset_record p
         ON p.id=r.owner AND p.dataset_id=r.dataset_id AND p.ordinal=r.ordinal-1
     WHERE r.id = ?1
@@ -660,8 +826,9 @@ bool verifySearchRows(const Statement& rows, View extensions, sqlite3_int64 expe
 // The FTS5 delete command requires the exact original text. Verify each
 // generation before issuing deletes. Both passes stream the ordinal index
 // in the same write transaction, with no sort or retained field buffers.
-void removeDatasets(sqlite3* db, const std::string& selected, std::initializer_list<std::string_view> keys,
-                    std::stop_token stop = {}) {
+// `forms` charges its decompressor once it meets a compressed payload.
+void removeDatasets(sqlite3* db, StoredForms& forms, const std::string& selected,
+                    std::initializer_list<std::string_view> keys, std::stop_token stop = {}) {
     const auto bind = [&](const Statement& statement) {
         int i = 0;
         for (auto key : keys) statement.bind(++i, key);
@@ -695,7 +862,7 @@ void removeDatasets(sqlite3* db, const std::string& selected, std::initializer_l
             while (rows.row()) {
                 checkStop(stop);
                 ChartFeature record;
-                decodeFields(record, rows.bytes(4), extensions, rows.integer(5));
+                decodeFields(record, rows.bytes(4), extensions, rows.integer(5), forms);
                 change.bind(1, rows.integer(0));
                 change.bind(2, rows.symbolView(1));
                 change.bind(3, rows.symbolView(2));
@@ -825,21 +992,23 @@ private:
 constexpr std::string_view recordSelect = R"sql(
     SELECT r.ordinal, r.record_kind, r.source_id, r.source_type, r.type, r.conversion,
         coalesce(r.payload,p.payload), r.geometry, r.west, r.south, r.east, r.north,
-        r.scale_minimum, r.scale_maximum, r.workspace, r.wkb_bytes, CASE WHEN r.wkb_bytes < 0 THEN p.geometry END
+        r.scale_minimum, r.scale_maximum, r.workspace, r.wkb_bytes, CASE WHEN r.wkb_bytes < 0 THEN p.geometry END,
+        r.dataset_id
     FROM dataset_record r LEFT JOIN dataset_record p
         ON p.id=r.owner AND p.dataset_id=r.dataset_id AND p.ordinal=r.ordinal-1
     WHERE r.dataset_id = ?1
 )sql";
 
-ChartFeature readRecord(const Statement& row, const ExtensionView& extensions, bool attributes = true) {
+ChartFeature readRecord(const Statement& row, const ExtensionView& extensions, StoredForms& forms,
+                        bool attributes = true) {
     ChartFeature record;
     record.kind = recordKind(row.integer(1));
     record.sourceId = row.identifier(2);
     record.sourceType = row.name(3);
     record.type = row.name(4);
     record.conversion = row.symbolView(5);
-    if (attributes) decodeFields(record, row.bytes(6), extensions, row.integer(14));
-    record.geometry = row.geometry(7, 15, 16);
+    if (attributes) decodeFields(record, row.bytes(6), extensions, row.integer(14), forms);
+    record.geometry = forms.geometry(row, 7, 15, 16, 17, 0);
     if (!row.null(8)) record.bounds = FeatureBounds{row.exact(8), row.exact(9), row.exact(10), row.exact(11)};
     record.scaleMinimum = row.exact(12);
     record.scaleMaximum = row.exact(13);
@@ -856,7 +1025,7 @@ constexpr std::string_view linksSelect = R"sql(
 )sql";
 
 template <class Consume>
-void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t count,
+void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t count, StoredForms& forms,
                    const Consume& consume, std::stop_token stop = {}, std::optional<RecordKind> kind = {},
                    std::span<const std::string_view> sourceTypes = {},
                    ChartRecordLinks associations = ChartRecordLinks::required, std::stop_token replayStop = {},
@@ -912,6 +1081,7 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
     }
     bool hasLink = links && links->row();
     const auto& extensions = snapshot.extensions();
+    const StoredForms::EdgeScope edges(forms);
     sqlite3_int64 previousOrdinal = -1;
     std::size_t visited = 0;
     while (records.row()) {
@@ -921,7 +1091,7 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
             static_cast<std::uint64_t>(recordOrdinal) >= count ||
             (filter.empty() && recordOrdinal != static_cast<sqlite3_int64>(visited))) invalidModel();
         const bool selected = !select || select(records.symbolView(3), records.symbolView(4));
-        auto record = selected ? readRecord(records, extensions) : ChartFeature{};
+        auto record = selected ? readRecord(records, extensions, forms) : ChartFeature{};
         sqlite3_int64 linkOrdinal{};
         while (hasLink && links->integer(0) == recordOrdinal) {
             checkReplayStop();
@@ -938,11 +1108,11 @@ void replayRecords(sqlite3* db, const DatasetSnapshot& snapshot, std::size_t cou
     if (visited != expected || hasLink) invalidModel();
 }
 
-std::optional<ChartDataset> loadDataset(sqlite3* db, const DatasetSnapshot& snapshot) {
+std::optional<ChartDataset> loadDataset(sqlite3* db, const DatasetSnapshot& snapshot, StoredForms& forms) {
     const auto count = snapshot.recordCount();
     if (!count) return std::nullopt;
     ChartDataset dataset{snapshot.metadata(), {}};
-    replayRecords(db, snapshot, *count, [&](ChartFeature&& record, std::size_t) {
+    replayRecords(db, snapshot, *count, forms, [&](ChartFeature&& record, std::size_t) {
         dataset.features.push_back(std::move(record));
     });
     return dataset;
@@ -956,8 +1126,8 @@ struct RecordLocator {
 
 class RecordLookup {
 public:
-    RecordLookup(sqlite3* db, const DatasetSnapshot& snapshot)
-        : extensions_(snapshot.extensions()), datasetId_(snapshot.id()), key_(db, R"sql(
+    RecordLookup(sqlite3* db, const DatasetSnapshot& snapshot, StoredForms& forms)
+        : extensions_(snapshot.extensions()), forms_(forms), datasetId_(snapshot.id()), key_(db, R"sql(
             SELECT ordinal, source_type FROM dataset_record
             WHERE dataset_id = ?1 AND record_kind = ?2 AND source_id = ?3 AND (?4 IS NULL OR source_type = ?4)
             LIMIT 2
@@ -1011,7 +1181,7 @@ public:
         record_.bind(2, ordinal);
         if (!record_.row()) invalidModel();
         FeatureVocabulary vocabulary;
-        auto result = readRecord(record_, extensions_);
+        auto result = readRecord(record_, extensions_, forms_);
         record_.reset();
         if (includeLinks) result.links = links(ordinal);
         return result;
@@ -1019,6 +1189,7 @@ public:
 
 private:
     const ExtensionView& extensions_;
+    StoredForms& forms_;
     sqlite3_int64 datasetId_;
     Statement key_;
     Statement record_;
@@ -1288,6 +1459,12 @@ struct EncodedRow {
     bool searchable{}, shared{};
 };
 
+// The stored forms a store's schema admits. Compression and edge references
+// also need the encoder's heap, so a writer can leave them out of one cell.
+struct StoreForms {
+    bool deriveBoundaries{}, packCollections{}, compress{};
+};
+
 // Callback views are only valid until the next replay step. Copy the compact
 // representation for queued writes. Streaming writes borrow the same views.
 struct RecordEncoder {
@@ -1295,15 +1472,29 @@ struct RecordEncoder {
     Extensions extensions;
     ModelWriter metadata{&extensions}, payload{&extensions};
     serde::Writer packed{packed_geometry::maxBytes}, derived{packed_geometry::maxBytes};
+    serde::Writer referenced{packed_geometry::maxBytes}, check{packed_geometry::maxBytes};
+    feature_payload::Compressor compressor;
+    packed_geometry::EdgeIndex edges;
     Xxh64 order;
-    Bytes previous, owner;
+    Bytes previous, previousStored, owner;
     std::string text;
-    bool parent{}, ownerPacked{}, derive{};
+    std::int64_t ordinal{};
+    bool parent{}, ownerPacked{};
+    StoreForms forms;
 
-    RecordEncoder(const DatasetMetadata& meta, bool deriveBoundaries) : derive(deriveBoundaries) {
+    // The heap of a streaming encoder beyond its scratch writers.
+    static std::size_t streamingBytes() {
+        return feature_payload::Compressor::maxHeapBytes() + feature_payload::sharedCompressionBytes() +
+               packed_geometry::EdgeIndex::maxHeapBytes();
+    }
+
+    RecordEncoder(const DatasetMetadata& meta, StoreForms admitted) : forms(admitted) {
         metadata.byte(feature_model_codec::modelVersion);
         metadata.attributes(meta.sourceAttributes);
     }
+
+    // The heap of the compressor and the edge index.
+    std::size_t formBytes() const { return compressor.bytes() + edges.bytes(); }
 
     void encode(const ChartFeature& record, const auto& consume, bool bounded = false) {
         const auto workspace = fieldWorkspace(record.sourceAttributes) + fieldWorkspace(record.attributes);
@@ -1333,26 +1524,44 @@ struct RecordEncoder {
         const bool edge = record.sourceType == "osea:boundary";
         const bool searchable = record.kind == RecordKind::feature && (!edge || record.type == "Coastline");
         const bool shared = edge && parent && previous == payload.data();
-        const auto compressed = packed_geometry::pack(record.geometry, packed);
+        const auto compressed = packed_geometry::pack(record.geometry, packed, forms.packCollections);
         const Bytes* stored = compressed ? &packed.data() : &record.geometry;
         auto wkb = compressed ? static_cast<std::int64_t>(record.geometry.size()) : 0;
         // A shared boundary row points at its owner, so readers can restore
         // its packed coordinates from the owner's. The record order digest
         // still covers the original WKB.
-        if (derive && shared && compressed && ownerPacked && packed_geometry::derive(packed.data(), owner, derived)) {
+        if (forms.deriveBoundaries && shared && compressed && ownerPacked &&
+            packed_geometry::derive(packed.data(), owner, derived)) {
             stored = &derived.data();
             wkb = -wkb;
+        } else if (forms.compress && compressed) {
+            // S-57 cells list their spatial records before the features
+            // assembled from them.
+            if (record.kind == RecordKind::spatial) edges.add(ordinal, packed.data());
+            else if (record.kind == RecordKind::feature && edges.reference(packed.data(), ordinal, referenced, check))
+                stored = &referenced.data();
         }
+        // A shared row stores no payload. Its search digest covers the
+        // owner's stored payload, which readers use in its place.
+        const auto dictionary = feature_payload::dictionaryFor(record.sourceType.text());
+        const View storedPayload = shared ? View(previousStored)
+            : forms.compress ? compressor.store(payload.data(), dictionary)
+                             : View(payload.data());
         parent = !edge && record.sourceType.starts_with("osea:") && payload.data().size() <= 64 * 1024;
-        if (parent) previous = payload.data();
-        ownerPacked = derive && parent && compressed && packed.data().size() <= packed_geometry::maxOwnerBytes;
+        if (parent) {
+            previous = payload.data();
+            previousStored.assign(storedPayload.begin(), storedPayload.end());
+        }
+        ownerPacked = forms.deriveBoundaries && parent && compressed &&
+            packed.data().size() <= packed_geometry::maxOwnerBytes;
         if (ownerPacked) owner = packed.data();
         const auto name = searchable ? nameOf(record) : std::string_view{};
         if (searchable) indexText(record, text);
         else text.clear();
         const auto extent = searchable ? extentOf(record) : std::nullopt;
-        consume(record, payload.data(), *stored, wkb, workspace, searchable, shared, name, text, extent);
+        consume(record, storedPayload, *stored, wkb, workspace, searchable, shared, name, text, extent);
         if (text.capacity() > 64 * 1024) std::string{}.swap(text);
+        ++ordinal;
     }
 };
 
@@ -1366,18 +1575,26 @@ struct EncodedCell {
     RecordEncoder encoder;
     std::deque<EncodedRow> rows;
     EncodedCell(const ChartRecordSource& source, std::stop_token stop, ResourceReservation* reservation,
-                bool deriveBoundaries)
-        : encoder(checked(source.metadata), deriveBoundaries) {
+                StoreForms forms)
+        : encoder(checked(source.metadata), forms) {
         // Leave room for the bounded extension dictionary and scratch.
         std::size_t remaining = budget - (256U << 10);
         if (encoder.metadata.data().capacity() > remaining) throw Overflow{};
         remaining -= encoder.metadata.data().capacity();
+        // The compressor uses dictionaries shared by the process.
+        if (forms.compress) {
+            const auto shared = feature_payload::sharedCompressionBytes();
+            if (shared > remaining) throw Overflow{};
+            remaining -= shared;
+        }
+        std::size_t formBytes = 0;
         source.replay([&](const ChartFeature& record) {
             checkStop(stop);
             // Dense coastlines often compress to a small row. Account for
             // vector growth during packing separately from the queued rows.
             // Deriving the next boundary needs about twice this record's WKB
-            // size if it is the owner, which the same growth covers.
+            // size if it is the owner, which the same growth covers. So does
+            // referencing edges, which needs at most twice the WKB size.
             const auto size = record.geometry.size();
             if (size > packed_geometry::maxBytes) throw Overflow{};
             if (reservation && size > (64U << 10)) {
@@ -1386,7 +1603,7 @@ struct EncodedCell {
                     throw Overflow{};
                 }
             }
-            encoder.encode(record, [&](const ChartFeature& r, const Bytes& payload, const Bytes& geometry,
+            encoder.encode(record, [&](const ChartFeature& r, View payload, const Bytes& geometry,
                                        std::int64_t wkb, std::size_t workspace, bool searchable, bool shared,
                                        std::string_view name, const std::string& text, const auto& extent) {
                 auto bytes = sizeof(EncodedRow) + 128 + r.sourceId.size() + r.type.size() + r.sourceType.size() +
@@ -1394,6 +1611,10 @@ struct EncodedCell {
                 for (const auto& link : r.links)
                     bytes += sizeof(FeatureLink) + link.targetId.size() + link.targetLayer.size() +
                              link.association.size() + link.role.size();
+                // The compression context and edge index grow with the cell.
+                const auto heap = encoder.formBytes();
+                if (heap > formBytes) bytes += heap - formBytes;
+                formBytes = std::max(formBytes, heap);
                 if (bytes > remaining) throw Overflow{};
                 remaining -= bytes;
                 auto& row = rows.emplace_back();
@@ -1408,7 +1629,7 @@ struct EncodedCell {
                 h.scaleMinimum = r.scaleMinimum;
                 h.scaleMaximum = r.scaleMaximum;
                 h.geometry = geometry;
-                row.payload = payload;
+                row.payload.assign(payload.begin(), payload.end());
                 row.name = name;
                 row.text = text;
                 row.extent = extent;
@@ -1422,7 +1643,12 @@ struct EncodedCell {
         encoder.payload = ModelWriter(&encoder.extensions);
         encoder.packed = serde::Writer(packed_geometry::maxBytes);
         encoder.derived = serde::Writer(packed_geometry::maxBytes);
+        encoder.referenced = serde::Writer(packed_geometry::maxBytes);
+        encoder.check = serde::Writer(packed_geometry::maxBytes);
+        encoder.edges.clear();
+        encoder.compressor.release();
         Bytes{}.swap(encoder.previous);
+        Bytes{}.swap(encoder.previousStored);
         Bytes{}.swap(encoder.owner);
         std::string{}.swap(encoder.text);
         if (reservation) reservation->shrink(budget);
@@ -1467,11 +1693,13 @@ struct FeatureStore::Impl {
     ResourceReservation pageCache, inventoryCache;
     sqlite::Connection database{nullptr, sqlite3_close};
     mutable ReadStatements statements;
+    // After `database`, so its statement is finalized first.
+    mutable StoredForms forms{resources.get(), &pageCache};
     mutable std::mutex mutex;
     std::filesystem::path inventoryPath;
     bool attached{};
     bool initialImport{};
-    bool deriveBoundaries{};
+    StoreForms admitted;
     // While deferred, commits skip the WAL sync and cells queued on the writer
     // can share one transaction. Each cell writes inside its own savepoint.
     bool deferred{}, shared{};
@@ -1521,7 +1749,8 @@ struct FeatureStore::Impl {
         }
         initialize(handle, mode, options.inventory.empty() ? options.inventory : std::filesystem::canonical(options.inventory), options.shards);
         execute(handle, ("PRAGMA cache_size = -" + std::to_string(options.pageCacheKiB)).c_str());
-        deriveBoundaries = scalar(handle, "PRAGMA user_version") == schemaVersion;
+        const auto version = scalar(handle, "PRAGMA user_version");
+        admitted = {version >= boundarySchemaVersion, version == schemaVersion, version == schemaVersion};
         // During bulk imports many cells update the same R-tree and FTS
         // pages. Let one checkpoint cover more versions of these hot pages.
         // The WAL remains FULL synchronous at every transaction commit.
@@ -1988,7 +2217,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         if (impl_->resources) reservation = impl_->resources->tryReserve(ResourceKind::preparation, EncodedCell::budget);
         if (!impl_->resources || reservation) {
             try {
-                prepared.emplace(records, stop, reservation ? &*reservation : nullptr, impl_->deriveBoundaries);
+                prepared.emplace(records, stop, reservation ? &*reservation : nullptr, impl_->admitted);
             } catch (const EncodedCell::Overflow&) {
                 reservation.reset();
             }
@@ -2039,7 +2268,8 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         }
         if (!managed) {
             if (impl_->attached) throw std::logic_error("Direct replacement is unavailable for a generation-managed index");
-            removeDatasets(db, "SELECT id FROM dataset WHERE source=?1 AND member=?2 AND managed=0", {source, member}, stop);
+            removeDatasets(db, impl_->forms, "SELECT id FROM dataset WHERE source=?1 AND member=?2 AND managed=0",
+                           {source, member}, stop);
         }
         const Statement insertDataset(db, R"sql(
             INSERT INTO dataset (source, member, fingerprint, cell, standard, edition, update_number, producer,
@@ -2063,8 +2293,18 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         insertDataset.bindSymbol(13, meta.elevationDatum);
         insertDataset.bind(14, static_cast<sqlite3_int64>(meta.compilationScale));
         insertDataset.bind(15, static_cast<sqlite3_int64>(meta.usageBand));
+        // A streamed cell compresses only if its encoder heap fits now. Its
+        // rows are valid in their plain forms too.
+        std::optional<ResourceReservation> encoding;
         std::optional<RecordEncoder> streaming;
-        if (!prepared) streaming.emplace(meta, impl_->deriveBoundaries);
+        if (!prepared) {
+            auto forms = impl_->admitted;
+            if (forms.compress && impl_->resources) {
+                encoding = impl_->resources->tryReserve(ResourceKind::preparation, RecordEncoder::streamingBytes());
+                forms.compress = encoding.has_value();
+            }
+            streaming.emplace(meta, forms);
+        }
         auto& encoder = prepared ? prepared->encoder : *streaming;
         auto& extensions = encoder.extensions;
         insertDataset.bind(16, encoder.metadata.data());
@@ -2086,7 +2326,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
                                        "VALUES (?1, ?2, ?3, ?4, ?5)", &impl_->statements);
         Xxh64 search;
         sqlite3_int64 parentId = 0, ordinal = 0;
-        const auto insert = [&](const ChartFeature& record, const Bytes& payload, const Bytes& geometry,
+        const auto insert = [&](const ChartFeature& record, feature_model_codec::View payload, const Bytes& geometry,
                                 std::int64_t wkb, std::size_t workspace, bool searchable, bool shared,
                                 std::string_view name, const std::string& text, const auto& extent) {
             checkStop(stop);
@@ -2200,7 +2440,8 @@ void FeatureStore::removeOlderMembers(std::string_view source, std::string_view 
     auto* db = impl_->database.get();
     impl_->commitShared();
     Transaction transaction(db, false);
-    removeDatasets(db, "SELECT id FROM dataset WHERE source=?1 AND fingerprint<>?2 AND managed=0", {source, fingerprint});
+    removeDatasets(db, impl_->forms, "SELECT id FROM dataset WHERE source=?1 AND fingerprint<>?2 AND managed=0",
+                   {source, fingerprint});
     transaction.commit();
 }
 
@@ -2231,7 +2472,7 @@ bool FeatureStore::collectRetired(std::string_view fingerprint) {
             SELECT 1 FROM generation_inventory.catalogue c WHERE c.collection='local-archive:' || d.source
         )))))
     )sql";
-    removeDatasets(db, selected, {fingerprint});
+    removeDatasets(db, impl_->forms, selected, {fingerprint});
     const Statement remaining(db, "SELECT 1 FROM dataset WHERE managed<>0 AND fingerprint=?1 LIMIT 1");
     remaining.bind(1, fingerprint);
     const bool collected = !remaining.row();
@@ -2296,7 +2537,7 @@ std::optional<StoredFeature> FeatureStore::feature(std::string_view source, std:
     const auto active = impl_->beginVisibleRead();
     const Statement row(impl_->database.get(), "SELECT " + std::string(summaries) +
         ", coalesce(f.payload,p.payload), d.extensions, f.geometry, f.scale_minimum, f.scale_maximum, f.workspace, f.wkb_bytes"
-        ", CASE WHEN f.wkb_bytes < 0 THEN p.geometry END" +
+        ", CASE WHEN f.wkb_bytes < 0 THEN p.geometry END, f.dataset_id, f.ordinal" +
         std::string(features) +
         " LEFT JOIN dataset_record p ON p.id=f.owner AND p.dataset_id=f.dataset_id AND p.ordinal=f.ordinal-1"
         " JOIN visible_dataset v ON v.id=d.id WHERE d.source=?1 AND d.member=?2 AND f.source_id=?3"
@@ -2306,9 +2547,9 @@ std::optional<StoredFeature> FeatureStore::feature(std::string_view source, std:
     row.bind(3, sourceId);
     if (!row.row()) return std::nullopt;
     ChartFeature model;
-    decodeFields(model, row.bytes(12), ExtensionView(row.bytes(13)), row.integer(17));
+    decodeFields(model, row.bytes(12), ExtensionView(row.bytes(13)), row.integer(17), impl_->forms);
     StoredFeature result{summary(row), attributesJson(model.attributes), attributesJson(model.sourceAttributes),
-                         row.geometry(14, 18, 19), row.exact(15), row.exact(16)};
+                         impl_->forms.geometry(row, 14, 18, 19, 20, 21), row.exact(15), row.exact(16)};
     if (row.row()) return std::nullopt;
     return result;
 }
@@ -2318,7 +2559,7 @@ std::optional<ChartDataset> FeatureStore::dataset(std::string_view source, std::
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
     const auto active = impl_->beginVisibleRead();
-    return loadDataset(db, DatasetSnapshot(db, impl_->statements, source, member));
+    return loadDataset(db, DatasetSnapshot(db, impl_->statements, source, member), impl_->forms);
 }
 
 std::optional<StoredDatasetMetadata> FeatureStore::metadata(std::string_view source, std::string_view member) const {
@@ -2344,7 +2585,7 @@ std::optional<ChartDataset> FeatureStore::dataset(const DatasetVersionRef& versi
     const std::lock_guard lock(impl_->mutex);
     const auto db = impl_->database.get();
     return loadDataset(db, DatasetSnapshot(db, impl_->statements, version.source, version.member,
-                                           version.fingerprint));
+                                           version.fingerprint), impl_->forms);
 }
 
 std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& version, std::stop_token stop,
@@ -2373,7 +2614,8 @@ std::optional<ChartRecordSource> FeatureStore::records(const DatasetVersionRef& 
         const DatasetSnapshot snapshot(db, reader.statements, version.source, version.member, version.fingerprint);
         const auto count = snapshot.recordCount();
         if (!count) throw std::runtime_error("Chart feature records were retired before replay");
-        replayRecords(db, snapshot, *count, consume, stop, kind, sourceTypes, associations, replayStop, select);
+        replayRecords(db, snapshot, *count, reader.forms, consume, stop, kind, sourceTypes, associations, replayStop,
+                      select);
     };
     return ChartRecordSource{snapshot.metadata(),
         [replay](const ChartRecordConsumer& consume) {
@@ -2394,7 +2636,7 @@ std::optional<ChartFeature> FeatureStore::record(const DatasetVersionRef& versio
     const auto db = impl_->database.get();
     const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
-    const RecordLookup lookup(db, snapshot);
+    const RecordLookup lookup(db, snapshot, impl_->forms);
     const auto found = lookup.locate(key.kind, key.sourceId, key.sourceType);
     if (found.resolution != LinkResolution::resolved) return std::nullopt;
     return lookup.record(found.ordinal);
@@ -2408,7 +2650,7 @@ std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef
     auto* db = impl_->database.get();
     const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
-    const RecordLookup lookup(db, snapshot);
+    const RecordLookup lookup(db, snapshot, impl_->forms);
     const auto found = lookup.locate(key.kind, key.sourceId, key.sourceType);
     if (found.resolution != LinkResolution::resolved) return std::nullopt;
     const Statement size(db, R"sql(
@@ -2437,7 +2679,7 @@ std::optional<ChartFeature> FeatureStore::recordAtOrdinal(const DatasetVersionRe
     const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     const auto count = snapshot.recordCount();
     if (!count || ordinal >= *count) return std::nullopt;
-    return RecordLookup(db, snapshot).record(static_cast<sqlite3_int64>(ordinal));
+    return RecordLookup(db, snapshot, impl_->forms).record(static_cast<sqlite3_int64>(ordinal));
 }
 
 std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const DatasetVersionRef& version,
@@ -2447,7 +2689,7 @@ std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const
     const auto db = impl_->database.get();
     const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     if (!snapshot.recordCount()) return std::nullopt;
-    const RecordLookup lookup(db, snapshot);
+    const RecordLookup lookup(db, snapshot, impl_->forms);
     const auto source = lookup.locate(key.kind, key.sourceId, key.sourceType);
     if (source.resolution != LinkResolution::resolved) return std::nullopt;
     return lookup.resolveLinks(source.ordinal);
@@ -2461,7 +2703,7 @@ std::optional<std::vector<ResolvedFeatureLink>> FeatureStore::resolveLinks(const
     const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
     const auto count = snapshot.recordCount();
     if (!count || ordinal >= *count) return std::nullopt;
-    return RecordLookup(db, snapshot).resolveLinks(static_cast<sqlite3_int64>(ordinal));
+    return RecordLookup(db, snapshot, impl_->forms).resolveLinks(static_cast<sqlite3_int64>(ordinal));
 }
 
 std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& version,
@@ -2497,7 +2739,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
         SELECT r.ordinal, r.record_kind, r.source_id, r.source_type, r.type, r.conversion,
             CASE WHEN ?3 THEN coalesce(r.payload,p.payload) END, CASE WHEN ?4 THEN r.geometry END,
             r.west, r.south, r.east, r.north, r.scale_minimum, r.scale_maximum, r.workspace,
-            CASE WHEN ?4 THEN r.wkb_bytes END, CASE WHEN ?4 AND r.wkb_bytes < 0 THEN p.geometry END
+            CASE WHEN ?4 THEN r.wkb_bytes END, CASE WHEN ?4 AND r.wkb_bytes < 0 THEN p.geometry END, r.dataset_id
         FROM dataset_record r LEFT JOIN dataset_record p
             ON p.id=r.owner AND p.dataset_id=r.dataset_id AND p.ordinal=r.ordinal-1
         WHERE r.dataset_id = ?1 AND r.ordinal = ?2
@@ -2520,7 +2762,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
         record.bind(4, static_cast<sqlite3_int64>(geometry));
         if (!record.row()) invalidModel();
         FeatureVocabulary vocabulary;
-        auto feature = readRecord(record, snapshot.extensions(), attributes);
+        auto feature = readRecord(record, snapshot.extensions(), impl_->forms, attributes);
         record.reset();
         std::string name(nameOf(feature));
         return InspectionRecord{std::move(feature), std::move(name), !attributes,
@@ -2537,7 +2779,7 @@ std::optional<StoredInspection> FeatureStore::inspect(const DatasetVersionRef& v
     result.dataset = snapshot.summary(false);
     constexpr std::size_t pageSize = 16;
     if (*firstLink > static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max())) return result;
-    const RecordLookup lookup(db, snapshot);
+    const RecordLookup lookup(db, snapshot, impl_->forms);
     const Statement links(db, R"sql(
         SELECT record_ordinal, ordinal, target_kind, target_layer, target_id, association, role,
             192 + length(CAST(target_layer AS BLOB)) + length(CAST(target_id AS BLOB)) +
@@ -2604,7 +2846,7 @@ std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& versio
             checkStop(stop);
             geometry.bind(1, candidates.integer(1));
             if (!geometry.row()) invalidModel();
-            const bool matches = shape.intersects(geometry.geometry(0, 1, 2)).value_or(false);
+            const bool matches = shape.intersects(impl_->forms.geometry(geometry, 0, 1, 2, 3, 4)).value_or(false);
             geometry.reset();
             if (matches) {
                 const auto ordinal = candidates.integer(0);
@@ -2614,7 +2856,7 @@ std::optional<ChartDataset> FeatureStore::subset(const DatasetVersionRef& versio
         }
     }
 
-    const RecordLookup lookup(db, snapshot);
+    const RecordLookup lookup(db, snapshot, impl_->forms);
     std::vector<std::pair<sqlite3_int64, ChartFeature>> records;
     for (std::size_t i = 0; i < pending.size(); ++i) {
         checkStop(stop);
@@ -2687,8 +2929,10 @@ bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, 
     bindQuery(candidates, query);
     candidates.bind(7, snapshot.id());
     for (std::size_t i = 0; i < types.size(); ++i) candidates.bindSymbol(static_cast<int>(i + 8), types[i]);
-    const RecordLookup lookup(db, snapshot);
+    const RecordLookup lookup(db, snapshot, impl_->forms);
     GeometryExtent shape(extent, GeometryExtent::Longitude::continuous);
+    // The candidate statement holds one read snapshot for the whole visit.
+    const StoredForms::EdgeScope edges(impl_->forms);
     bool complete = true;
     while (candidates.row()) {
         checkStop(stop);
@@ -2710,7 +2954,7 @@ bool FeatureStore::visitVersionSpatialRecords(const DatasetVersionRef& version, 
         geometry.bind(1, id);
         if (!geometry.row()) invalidModel();
         const auto matches = geometry.null(1) ? shape.intersects(geometry.bytes(0))
-                                              : shape.intersects(geometry.geometry(0, 1, 2));
+                                              : shape.intersects(impl_->forms.geometry(geometry, 0, 1, 2, 3, 4));
         geometry.reset();
         if (!matches) complete = false;
         else if (*matches) visitor(static_cast<std::size_t>(ordinal), lookup.record(ordinal));
@@ -2749,13 +2993,13 @@ std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double r
     const auto radiusMetres = radiusNm * metresPerNm;
     const FeatureSearch query{{}, std::string(type), searchExtent(lon, lat, radiusMetres)};
     const Statement rows(impl_->database.get(), "SELECT " + std::string(summaries) + ", f.geometry, f.wkb_bytes, " +
-                         std::string(derivedOwner) + matching(query));
+                         std::string(derivedOwner) + ", f.dataset_id, f.ordinal" + matching(query));
     bindQuery(rows, query);
     const NearbyProjection projection(lon, lat, radiusMetres);
     const OGRPoint origin(0, 0);
     std::vector<NearbyFeature> nearby;
     while (rows.row()) {
-        const auto shape = readGeometry(rows.geometry(12, 13, 14));
+        const auto shape = readGeometry(impl_->forms.geometry(rows, 12, 13, 14, 15, 16));
         if (!shape) continue;
         projection.compact(*shape);
         if (shape->IsEmpty()) continue;
@@ -2879,7 +3123,8 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
             constexpr auto maxRows = std::numeric_limits<sqlite3_int64>::max();
             keys.bind(10, static_cast<sqlite3_int64>(std::min<std::uint64_t>(candidateLimit, maxRows - 1) + 1));
             const Statement rows(db, "SELECT " + std::string(summaries) + ", f.ordinal, f.geometry, f.wkb_bytes, " +
-                std::string(derivedOwner) + std::string(features) + " WHERE f.id = ?1", &part.statements);
+                std::string(derivedOwner) + ", f.dataset_id" + std::string(features) + " WHERE f.id = ?1",
+                &part.statements);
 
             while (keys.row()) {
                 if (stop.stop_requested()) {
@@ -2901,7 +3146,7 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                 serde::Buffer decoded;
                 auto geometry = rows.bytes(13);
                 if (!rows.null(14)) {
-                    decoded = rows.geometry(13, 14, 15);
+                    decoded = part.forms.geometry(rows, 13, 14, 15, 16, 12);
                     geometry = decoded;
                 }
                 IndexedFeature candidate{summary(rows), geometry, {}};
@@ -2911,7 +3156,7 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                     if (!snapshot.available()) invalidModel();
                     IndexedFeatureDetails details{snapshot.summary(), {}, {}};
                     const auto ordinal = rows.integer(12);
-                    const RecordLookup lookup(db, snapshot);
+                    const RecordLookup lookup(db, snapshot, part.forms);
                     details.record = lookup.record(ordinal);
                     details.links.reserve(details.record.links.size());
                     for (const auto& link : details.record.links) {

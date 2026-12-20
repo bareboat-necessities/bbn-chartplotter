@@ -4,6 +4,7 @@
 
 #include "cache/preparation_profile.hpp"
 #include "charts/feature_store.hpp"
+#include "charts/feature_payload.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
@@ -671,7 +672,7 @@ void testSchemaRejection(const std::filesystem::path& root) {
         require(row.row() && row.integer(0) == version && row.integer(1) == 42,
                 "Rejected database was reset or migrated");
     };
-    for (const int version : {0, 1, 7, 8, 11}) {
+    for (const int version : {0, 1, 7, 8, 12}) {
         const auto file = root / ("features-" + std::to_string(version));
         { FeatureStore fresh(file); }
         mark(file, version);
@@ -1171,10 +1172,26 @@ void testReplayBudget(const std::filesystem::path& path) {
     catch (const ResourcePressure&) { rejected = true; }
     require(rejected && callbacks == 0, "capped replay delivered records before reserving its workspace");
     held.reset();
-    std::size_t during{};
-    records->replay([&](const ChartFeature&) { during = inUse(); });
+    std::size_t during{}, decompressing{};
+    const auto decompression = [&] {
+        return resources->snapshot().bytes[static_cast<std::size_t>(ResourceKind::decompression)];
+    };
+    records->replay([&](const ChartFeature&) {
+        during = inUse();
+        decompressing = decompression();
+    });
     require(during == initial + (512 + 96) * 1024 + feature_model_codec::Extensions::capacity && inUse() == initial,
             "replay did not charge and release one capped reader");
+    // The first compressed payload also charges the reader's decompressor.
+    const auto compressed = [&] {
+        auto db = sqlite::open(path.c_str(), SQLITE_OPEN_READONLY);
+        sqlite::Statement row(db.get(), "SELECT count(*) FROM dataset_record WHERE substr(payload, 1, 1) >= x'80'");
+        require(row.row(), "count compressed payloads");
+        return row.integer(0);
+    }();
+    require(compressed > 0 && decompressing == feature_payload::Decompressor::heapBytes() +
+            feature_payload::sharedDecompressionBytes() && decompression() == 0,
+            "replay did not charge and release its payload decompressor");
 }
 
 void testPackedRecords() {
@@ -1216,6 +1233,234 @@ void testPackedRecords() {
     }
     require(!packed_geometry::pack(line(-0.0), packed) && !packed_geometry::pack(line(1.00000001), packed),
             "Packing would have rounded binary64 coordinates");
+}
+
+// Schema 11 packs points, soundings and multipart lines and areas. Every
+// coordinate, and every height, must restore to the same binary64 value.
+void testExtendedPacking() {
+    using namespace chart;
+    namespace packing = packed_geometry;
+    const auto e7 = [](std::int64_t value) { return static_cast<double>(value) / 1e7; };
+    const auto soundings = [&](std::initializer_list<double> heights) {
+        serde::Writer wkb(1024);
+        wkb.byte(1);
+        wkb.fixed(packing::multiPointZ);
+        wkb.fixed(static_cast<std::uint32_t>(heights.size()));
+        std::int64_t x = -1'234'567'891;
+        for (const double z : heights) {
+            wkb.byte(1);
+            wkb.fixed(packing::pointZ);
+            wkb.fixed(e7(x += 12'345));
+            wkb.fixed(e7(456'789'012 - x / 1000));
+            wkb.fixed(z);
+        }
+        return std::move(wkb).take();
+    };
+    serde::Writer packed(packing::maxBytes);
+    const auto sounding = soundings({12.3, 4.56, 0.0, 7.0, -1.25, 1000.125, 4.56});
+    require(!packing::pack(sounding, packed), "schema 10 packing accepted soundings");
+    require(packing::pack(sounding, packed, true) && packed.data().size() < sounding.size() / 3 &&
+            packing::unpack(packed.data(), static_cast<std::int64_t>(sounding.size())) == sounding,
+            "soundings did not pack to exact E7 positions and decimal heights");
+    for (std::size_t n = 0; n < packed.data().size(); ++n) {
+        bool rejected = false;
+        try { (void)packing::unpack(serde::View(packed.data()).first(n), static_cast<std::int64_t>(sounding.size())); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "truncated soundings accepted");
+    }
+    // Heights a decimal exponent cannot restore exactly stay in WKB.
+    for (const double height : {-0.0, 0.12345, 1e300, std::numeric_limits<double>::quiet_NaN()}) {
+        require(!packing::pack(soundings({1.5, height}), packed, true), "a sounding height would have changed");
+    }
+
+    OGRMultiLineString lines;
+    OGRLineString first, second;
+    first.addPoint(e7(31'000'001), e7(-4'200'000));
+    first.addPoint(e7(31'000'101), e7(-4'200'333));
+    first.addPoint(e7(31'000'777), e7(-4'200'999));
+    second.addPoint(e7(31'100'001), e7(-4'300'000));
+    second.addPoint(e7(31'100'002), e7(-4'300'001));
+    lines.addGeometry(&first);
+    lines.addGeometry(&second);
+    OGRMultiPolygon areas;
+    OGRPolygon area;
+    OGRLinearRing ring;
+    for (const auto& [x, y] : {std::pair{1, 2}, {5, 2}, {5, 9}, {1, 2}})
+        ring.addPoint(e7(x * 1'000'003), e7(y * 999'983));
+    area.addRing(&ring);
+    areas.addGeometry(&area);
+    areas.addGeometry(&area);
+    OGRMultiPoint points;
+    OGRPoint one(e7(100'000'000), e7(-1)), two(e7(100'000'017), e7(3));
+    points.addGeometry(&one);
+    points.addGeometry(&two);
+    for (const OGRGeometry* geometry : std::initializer_list<const OGRGeometry*>{&lines, &areas, &points}) {
+        const auto wkb = feature("multi", {}, geometry).geometry;
+        require(!packing::pack(wkb, packed), "schema 10 packing accepted a multipart shape");
+        require(packing::pack(wkb, packed, true) &&
+                packing::unpack(packed.data(), static_cast<std::int64_t>(wkb.size())) == wkb,
+                "a multipart shape did not restore its WKB");
+    }
+}
+
+// Features repeat the coordinates of the edges listed before them. An
+// edge-referenced record must restore the feature's packed bytes and WKB.
+void testEdgeReferences() {
+    using namespace chart;
+    namespace packing = packed_geometry;
+    const auto e7 = [](std::int64_t value) { return static_cast<double>(value) / 1e7; };
+    using Points = std::vector<std::pair<std::int64_t, std::int64_t>>;
+    const auto run = [](std::int64_t x, std::int64_t y, std::int64_t dx, std::int64_t dy, int n) {
+        Points points;
+        for (int i = 0; i < n; ++i) points.emplace_back(x + i * dx + (i * i * 7) % 13, y + i * dy - (i * 5) % 11);
+        return points;
+    };
+    const auto join = [](Points a, const Points& b) {
+        a.insert(a.end(), b.begin() + 1, b.end());
+        return a;
+    };
+    const auto reversed = [](Points points) {
+        std::ranges::reverse(points);
+        return points;
+    };
+    const auto wkb = [&](const Points& points) {
+        OGRLineString line;
+        for (const auto& [x, y] : points) line.addPoint(e7(x), e7(y));
+        return feature("line", {}, &line).geometry;
+    };
+    const auto pack = [](const serde::Buffer& geometry) {
+        serde::Writer packed(packing::maxBytes);
+        require(packing::pack(geometry, packed, true), "test edge did not pack");
+        return std::move(packed).take();
+    };
+    auto a = run(50'000'001, 500'000'000, 1234, 517, 24);
+    auto b = run(a.back().first, a.back().second, -321, 1777, 31);
+    b.front() = a.back();
+    auto c = run(b.back().first, b.back().second, 77, -1999, 18);
+    c.front() = b.back();
+    c.back() = a.front();
+    const auto other = run(49'000'000, 490'000'000, 1000, 1000, 12);
+    const std::vector<serde::Buffer> edges{pack(wkb(a)), pack(wkb(b)), pack(wkb(c)), pack(wkb(other))};
+    packing::EdgeIndex index;
+    for (std::size_t i = 0; i < edges.size(); ++i) index.add(static_cast<std::int64_t>(i), edges[i]);
+    require(index.bytes() > 0 && index.bytes() <= packing::EdgeIndex::maxHeapBytes(), "edge index outgrew its bound");
+    std::vector<packing::detail::Point> points;
+    const auto edge = [&](std::int64_t ordinal, std::size_t limit) -> std::span<const packing::detail::Point> {
+        if (ordinal < 0 || static_cast<std::size_t>(ordinal) >= edges.size()) throw std::runtime_error("no edge");
+        if (!packing::detail::line(edges[static_cast<std::size_t>(ordinal)], points, limit)) points.clear();
+        return points;
+    };
+    serde::Writer referenced(packing::maxBytes), check(packing::maxBytes), restored(packing::maxBytes);
+    OGRPolygon polygon;
+    OGRLinearRing ring;
+    for (const auto& [x, y] : join(join(a, b), c)) ring.addPoint(e7(x), e7(y));
+    polygon.addRing(&ring);
+    // Literal points around an edge.
+    auto mixed = run(a.front().first - 9000, a.front().second, 3000, 1, 4);
+    mixed.insert(mixed.end(), a.begin(), a.end());
+    mixed.emplace_back(1, 2);
+    const auto rejects = [&](serde::View stored, std::int64_t ordinal, const auto& lookup) {
+        try {
+            return !packing::restoreEdges(stored, ordinal, lookup, restored);
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+    };
+    for (const auto& geometry : {wkb(join(a, b)), wkb(reversed(join(a, b))), feature("area", {}, &polygon).geometry,
+                                 wkb(mixed)}) {
+        const auto packed = pack(geometry);
+        require(index.reference(packed, 7, referenced, check) && referenced.data().front() == packing::edgeMarker &&
+                referenced.data().size() < packed.size(), "a feature did not reference its edges");
+        require(packing::restoreEdges(referenced.data(), 7, edge, restored) && restored.data() == packed &&
+                packing::restoreEdges<true>(referenced.data(), 7, edge, restored) && restored.data() == geometry,
+                "an edge-referenced feature changed its coordinates");
+        for (std::size_t n = 0; n < referenced.data().size(); ++n) {
+            require(rejects(serde::View(referenced.data()).first(n), 7, edge),
+                    "a truncated edge-referenced feature was accepted");
+        }
+        // Records only reference edges before them, and the same edges.
+        require(rejects(referenced.data(), 1, edge), "a record referenced a later edge");
+        const auto shifted = [&](std::int64_t ordinal, std::size_t limit) { return edge((ordinal + 1) % 4, limit); };
+        require(rejects(referenced.data(), 7, shifted), "a record accepted another edge");
+    }
+    // A later edge must continue from the last restored point.
+    require(index.reference(pack(wkb(join(a, b))), 7, referenced, check), "a feature did not reference two edges");
+    std::vector<packing::detail::Point> moved;
+    const auto disconnected = [&](std::int64_t ordinal, std::size_t limit) -> std::span<const packing::detail::Point> {
+        const auto line = edge(ordinal, limit);
+        if (ordinal != 1) return line;
+        moved.assign(line.begin(), line.end());
+        for (auto& point : moved) ++point[0];
+        return moved;
+    };
+    require(rejects(referenced.data(), 7, disconnected), "a disconnected edge was accepted");
+    require(!index.reference(pack(wkb(run(10, 10, 999, 999, 30))), 7, referenced, check) &&
+            !index.reference(edges[0], 3, referenced, check), "a record referenced edges it does not repeat");
+    index.clear();
+    require(index.bytes() == 0, "a cleared edge index kept its heap");
+}
+
+// Payloads compress with a fixed dictionary into a frame that records only
+// their size. Incompressible and large payloads remain as they are.
+void testPayloadCompression() {
+    using namespace chart;
+    namespace payloads = feature_payload;
+    static_assert(feature_model_codec::modelVersion < payloads::compressedFlag);
+    ChartFeature record;
+    record.sourceType = "DEPARE";
+    record.attributes = {{"depthRangeMinimumValue", 5.5}, {"depthRangeMaximumValue", 10.0},
+                         {"featureName", std::string("Harbour Approach")}};
+    record.sourceAttributes = {{"DRVAL1", 5.5}, {"DRVAL2", 10.0}, {"SCAMIN", std::int64_t{89'999}},
+                               {"SORDAT", std::string("20240115")}, {"SORIND", std::string("US,US,graph,Chart 12345")}};
+    const auto payload = feature_model_codec::encode(record);
+    payloads::Compressor compressor;
+    payloads::Decompressor decompressor;
+    require(payloads::dictionaryFor("osea:LandArea") == payloads::Dictionary::osea &&
+            payloads::dictionaryFor("DEPARE") == payloads::Dictionary::s57, "payload dictionary choice changed");
+    const auto stored = compressor.store(payload, payloads::Dictionary::s57);
+    const serde::Buffer frame(stored.begin(), stored.end());
+    require(payloads::compressed(frame) && frame.front() == (payloads::compressedFlag | 1) &&
+            frame.size() < payload.size() && std::ranges::equal(decompressor.load(frame), payload),
+            "a model payload did not compress with its dictionary");
+    require(std::ranges::equal(decompressor.load(payload), payload), "a plain payload changed when read");
+    for (std::size_t n = 0; n < frame.size(); ++n) {
+        bool rejected = false;
+        try { (void)decompressor.load(serde::View(frame).first(n)); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected || n == 0, "a truncated payload frame was accepted");
+    }
+    for (const std::uint8_t marker : {std::uint8_t{0x80}, std::uint8_t{0x83}, std::uint8_t{0xff}}) {
+        auto changed = frame;
+        changed.front() = marker;
+        bool rejected = false;
+        try { (void)decompressor.load(changed); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "a payload frame with an unknown dictionary was accepted");
+    }
+    std::uint64_t state = 0x243f6a8885a308d3ULL;
+    const auto noise = [&](std::size_t size) {
+        serde::Buffer bytes(size);
+        for (auto& byte : bytes) byte = static_cast<std::uint8_t>((state = packed_geometry::detail::mix(state)) >> 56);
+        bytes.front() = feature_model_codec::modelVersion;
+        return bytes;
+    };
+    serde::Buffer repeated;
+    while (repeated.size() + payload.size() <= payloads::maxBytes)
+        repeated.insert(repeated.end(), payload.begin(), payload.end());
+    for (const auto& large : {noise(payloads::maxBytes), repeated}) {
+        const auto view = compressor.store(large, payloads::Dictionary::osea);
+        require(compressor.bytes() <= payloads::Compressor::maxHeapBytes(), "the payload compressor outgrew its bound");
+        require(std::ranges::equal(decompressor.load(view), large), "a 64 KiB payload changed");
+    }
+    require(payloads::compressed(compressor.store(repeated, payloads::Dictionary::s57)),
+            "a repetitive payload did not compress");
+    for (const auto& kept : {noise(6), noise(1000), noise(payloads::maxBytes + 1)}) {
+        const auto view = compressor.store(kept, payloads::Dictionary::s57);
+        require(view.data() == kept.data() && view.size() == kept.size(),
+                "an incompressible or oversized payload was not kept");
+    }
+    compressor.release();
+    require(compressor.bytes() == 0, "a released payload compressor kept its heap");
 }
 
 // OSEA boundaries repeat runs of their owner's rings. Schema 10 stores
@@ -1357,8 +1602,8 @@ void testDerivedBoundaries(const std::filesystem::path& root) {
         store.replace(plain.source, plain.member, plain.fingerprint, cell);
         check(store, plain, true);
     }
-    require(derivedRows(root / "stream.sqlite") == std::array<sqlite3_int64, 2>{1, 10},
-            "schema 10 did not derive exactly the matching boundary");
+    require(derivedRows(root / "stream.sqlite") == std::array<sqlite3_int64, 2>{1, 11},
+            "schema 11 did not derive exactly the matching boundary");
     const DatasetVersionRef managed{"osea", "tile", std::string(64, 'd')};
     std::optional<std::uint64_t> order;
     {
@@ -1386,6 +1631,202 @@ void testDerivedBoundaries(const std::filesystem::path& root) {
         require(writer.managedRecordOrder(managed) == order, "derived boundaries changed the record order");
     }
     require(derivedRows(prior) == std::array<sqlite3_int64, 2>{0, 9}, "schema 9 store gained derived rows");
+}
+
+// S-57 features repeat their edges, which precede them in the cell, and
+// soundings are 3D points. Schema 11 stores them compactly and compresses
+// payloads. Every reader must return the original records.
+void testCompactForms(const std::filesystem::path& root) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    fs::create_directories(root);
+    const auto e7 = [](std::int64_t value) { return static_cast<double>(value) / 1e7; };
+    using Points = std::vector<std::pair<std::int64_t, std::int64_t>>;
+    const auto run = [](std::pair<std::int64_t, std::int64_t> from, std::int64_t dx, std::int64_t dy, int n) {
+        Points points;
+        for (int i = 0; i < n; ++i)
+            points.emplace_back(from.first + i * dx + (i * i * 7) % 13, from.second + i * dy - (i * 5) % 11);
+        return points;
+    };
+    const auto line = [&](const Points& points) {
+        OGRLineString result;
+        for (const auto& [x, y] : points) result.addPoint(e7(x), e7(y));
+        return result;
+    };
+    auto a = run({-704'000'001, 415'000'000}, 1234, 517, 40);
+    auto b = run(a.back(), -321, 1777, 50);
+    auto c = run(b.back(), 77, -1999, 30);
+    c.back() = a.front();
+    ChartDataset cell;
+    cell.metadata.cell = "US5EDGES";
+    cell.metadata.sourceAttributes = {{"DSID_EDTN", std::string("4")}};
+    for (const auto& [id, points] : {std::pair{"Edge:1", &a}, {"Edge:2", &b}, {"Edge:3", &c}}) {
+        const auto geometry = line(*points);
+        auto& edge = cell.features.emplace_back(feature(id, {}, &geometry));
+        edge.kind = RecordKind::spatial;
+        edge.sourceType = "Edge";
+        edge.type = "Edge";
+        edge.attributes.clear();
+        edge.sourceAttributes = {{"POSACC", 10.0}, {"QUAPOS", std::int64_t{1}}};
+    }
+    const auto add = [&](const char* id, const char* sourceType, const char* type, const OGRGeometry& geometry) {
+        auto& record = cell.features.emplace_back(feature(id, std::string("Compact ") + id, &geometry));
+        record.sourceType = sourceType;
+        record.type = type;
+        record.sourceAttributes.emplace_back("SORDAT", std::string("20190415"));
+        record.sourceAttributes.emplace_back("SORIND", std::string("US,US,graph,Chart 13218"));
+        record.sourceAttributes.emplace_back("INFORM", std::string("Surveyed by launch, see chart notes"));
+        for (const auto* edge : {"Edge:1", "Edge:2", "Edge:3"})
+            record.links.push_back({RecordKind::spatial, {}, edge, "1", "1"});
+    };
+    Points joined = a;
+    joined.insert(joined.end(), b.begin() + 1, b.end());
+    const auto contour = line(joined);
+    add("contour", "DEPCNT", "DepthContour", contour);
+    std::ranges::reverse(joined);
+    const auto reversed = line(joined);
+    add("reversed", "COALNE", "Coastline", reversed);
+    OGRPolygon area;
+    OGRLinearRing ring;
+    for (const auto* points : {&a, &b, &c})
+        for (std::size_t i = points == &a ? 0 : 1; i < points->size(); ++i)
+            ring.addPoint(e7((*points)[i].first), e7((*points)[i].second));
+    area.addRing(&ring);
+    add("area", "DEPARE", "DepthArea", area);
+    OGRMultiPoint soundings;
+    for (int i = 0; i < 40; ++i) {
+        OGRPoint sounding(e7(a[i].first + 200), e7(a[i].second - 300), (i * 37 % 200) / 10.0);
+        soundings.addGeometry(&sounding);
+    }
+    add("soundings", "SOUNDG", "Sounding", soundings);
+    const auto topmark = OGRPoint(e7(a[7].first), e7(a[7].second));
+    add("buoy", "BOYLAT", "LateralBuoy", topmark);
+    const FeatureQueryExtent extent{-71, 41, -70, 42};
+
+    const auto rows = [](const fs::path& file) {
+        auto db = sqlite::open(file.c_str(), SQLITE_OPEN_READONLY);
+        sqlite::Statement row(db.get(), R"sql(
+            SELECT count(*) FILTER (WHERE substr(geometry, 1, 1) = x'03'),
+                   count(*) FILTER (WHERE substr(payload, 1, 1) >= x'80'),
+                   count(*) FILTER (WHERE ordinal = 6 AND wkb_bytes > 0),
+                   (SELECT user_version FROM pragma_user_version)
+            FROM dataset_record
+        )sql");
+        require(row.row(), "count compact rows");
+        return std::array{row.integer(0), row.integer(1), row.integer(2), row.integer(3)};
+    };
+    const auto same = [](const ChartFeature& left, const ChartFeature& right) {
+        return left.sourceId == right.sourceId && left.geometry == right.geometry &&
+               sameAttributes(left.attributes, right.attributes) &&
+               sameAttributes(left.sourceAttributes, right.sourceAttributes);
+    };
+    const auto known = [&](const ChartFeature& record) {
+        return std::ranges::any_of(cell.features, [&](const ChartFeature& expected) { return same(record, expected); });
+    };
+    const auto check = [&](FeatureStore& store, const DatasetVersionRef& version, bool visible) {
+        requireSameDataset(cell, store.dataset(version).value());
+        std::size_t replayed = 0;
+        store.records(version)->replay([&](const ChartFeature& record) {
+            require(same(record, cell.features[replayed++]), "record replay changed a compact record");
+        });
+        require(replayed == cell.features.size(), "record replay missed a compact record");
+        for (std::size_t i = 0; i < cell.features.size(); ++i) {
+            const auto record = store.recordAtOrdinal(version, i);
+            require(record && same(*record, cell.features[i]), "an ordinal lookup changed a compact record");
+            const auto inspected = store.inspect(version, i, std::nullopt, 1U << 20);
+            require(inspected && inspected->record && !inspected->record->geometryOmitted &&
+                    same(inspected->record->feature, cell.features[i]), "inspection changed a compact record");
+        }
+        const auto subset = store.subset(version, extent);
+        require(subset && std::ranges::count_if(subset->features, known) ==
+                static_cast<std::ptrdiff_t>(cell.features.size()), "a spatial subset changed a compact record");
+        std::size_t visited = 0;
+        require(store.visitVersionSpatialRecords(version, extent, {}, [&](std::size_t, const ChartFeature& record) {
+            visited += known(record);
+        }) && visited == 5, "a version spatial scan changed a compact record");
+        if (!visible) return;
+        for (const auto* id : {"contour", "reversed", "area", "soundings", "buoy"}) {
+            const auto stored = store.feature(version.source, version.member, id);
+            require(stored && std::ranges::any_of(cell.features, [&](const ChartFeature& expected) {
+                return expected.sourceId == id && std::ranges::equal(expected.geometry, stored->geometry);
+            }), "a feature lookup changed a compact geometry");
+        }
+        std::size_t candidates = 0;
+        (void)store.visitSpatialCandidates(extent, "DepthContour", {}, 16, [](const auto&) {},
+            [&](const IndexedFeature& item) {
+                candidates += item.summary.sourceId == "contour" &&
+                              std::ranges::equal(item.geometry, cell.features[3].geometry);
+                return true;
+            });
+        const auto near = store.nearby(e7(b[10].first), e7(b[10].second), 1, "DepthContour");
+        require(candidates == 1 && near.size() == 1 && near.front().distanceNm < 1e-6,
+                "a spatial candidate or nearby query changed an edge-referenced geometry");
+    };
+
+    // Unmanaged writes stream, parallel managed writes queue encoded rows.
+    const DatasetVersionRef plain{"enc", "US5EDGES", "1"};
+    {
+        FeatureStore store(root / "stream.sqlite");
+        store.replace(plain.source, plain.member, plain.fingerprint, cell);
+        check(store, plain, true);
+    }
+    require(rows(root / "stream.sqlite") == std::array<sqlite3_int64, 4>{3, 5, 1, 11},
+            "a streamed cell did not reference edges, pack soundings and compress payloads");
+    const auto authority = root / "chart-inventory.sqlite";
+    InventoryStore inventory(authority);
+    const DatasetVersionRef managed{"enc", "US5EDGES", std::string(64, 'e')};
+    std::optional<std::uint64_t> order;
+    {
+        FeatureStore writer(root / "queued.sqlite", FeatureStore::Mode::readWrite,
+                            {.inventory = authority, .parallelEncoding = true});
+        writer.bindInventory(authority);
+        require(writer.stage(managed, chartRecords(cell)) == FeatureStore::StageResult::written, "stage compact cell");
+        check(writer, managed, false);
+        order = writer.managedRecordOrder(managed);
+    }
+    require(rows(root / "queued.sqlite") == std::array<sqlite3_int64, 4>{3, 5, 1, 11},
+            "a queued cell did not reference edges, pack soundings and compress payloads");
+
+    // Without room for its encoder, a streamed cell keeps plain rows.
+    {
+        auto tight = std::make_shared<ResourceManager>(
+            ResourceBudgets{.cpuBytes = 64U << 20, .temporaryBytes = 1U << 20});
+        FeatureStore store(root / "tight.sqlite", FeatureStore::Mode::readWrite, {.resources = tight});
+        store.replace(plain.source, plain.member, plain.fingerprint, cell);
+        check(store, plain, true);
+        require(tight->snapshot().bytes[static_cast<std::size_t>(ResourceKind::preparation)] == 0,
+                "a streamed cell kept its encoder reservation");
+    }
+    require(rows(root / "tight.sqlite") == std::array<sqlite3_int64, 4>{0, 0, 1, 11},
+            "a streamed cell without room for its encoder compressed rows");
+
+    // A schema 10 store stays readable by earlier releases.
+    const auto prior = root / "schema-10.sqlite";
+    { FeatureStore fresh(prior); }
+    {
+        auto db = sqlite::open(prior.c_str(), SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(), "PRAGMA user_version=10");
+    }
+    {
+        FeatureStore writer(prior, FeatureStore::Mode::readWrite, {.inventory = authority, .parallelEncoding = true});
+        writer.bindInventory(authority);
+        require(writer.stage(managed, chartRecords(cell)) == FeatureStore::StageResult::written,
+                "stage schema 10 cell");
+        check(writer, managed, false);
+        require(writer.managedRecordOrder(managed) == order, "compact forms changed the record order");
+    }
+    require(rows(prior) == std::array<sqlite3_int64, 4>{0, 0, 0, 10}, "a schema 10 store gained compact rows");
+
+    // An edge reference names a spatial record. Another record is invalid.
+    {
+        auto db = sqlite::open((root / "stream.sqlite").c_str(), SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(), "UPDATE dataset_record SET record_kind = 0 WHERE ordinal = 1");
+    }
+    FeatureStore store(root / "stream.sqlite", FeatureStore::Mode::readOnly);
+    bool rejected = false;
+    try { (void)store.recordAtOrdinal(plain, 3); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "an edge reference to a record that is not spatial was accepted");
 }
 
 void testParallelEncoding(const std::filesystem::path& root) {
@@ -2363,7 +2804,11 @@ int main() {
         testVocabularyOwnership();
         testCompactCodec();
         testPackedRecords();
+        testExtendedPacking();
+        testEdgeReferences();
+        testPayloadCompression();
         testDerivedBoundaries(root / "derived-boundaries");
+        testCompactForms(root / "compact-forms");
         testBoundariesAndSearch(root / "boundary.sqlite");
         testNewDatabaseDirectory(root / "new" / "nested" / "features.sqlite");
         run(root / "features.sqlite");
