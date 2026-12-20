@@ -2908,13 +2908,16 @@ void ChartLoader::reusePortrayal(const ChartLoader& prepared) {
 bool ChartLoader::isCurrentGeneration(const Chart& chart) const {
     if (!impl_->compiler || !chart.generation) return false;
     const auto& version = chart.generation->version();
+    const auto& cache = impl_->compiler->cacheDirectory();
     const auto matches = [&](std::string_view identity) {
         const auto head = impl_->compiler->inventory().active("installed", identity, false);
-        return head && DatasetVersionRef{datasetSourceRecord(impl_->compiler->cacheDirectory(),
-                portablePathText(head->cell.source)),
+        return head && DatasetVersionRef{datasetSourceRecord(cache, portablePathText(head->cell.source)),
             head->cell.provider == ChartProvider::noaa ? std::string{} : head->cell.member, head->cell.fingerprint} == version;
     };
-    return matches(chart.id()) || matches(inventoryKey(version.source, version.member));
+    // A local chart's identity names its absolute origin, while the version
+    // names a file inside the cache relative to it.
+    const auto origin = resolveCacheRecordPath(cache, version.source).lexically_normal();
+    return matches(chart.id()) || matches(inventoryKey(origin, version.member));
 }
 
 namespace {

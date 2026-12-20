@@ -2914,7 +2914,8 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
             "pruning did not keep the default variant without a replacement");
     sources.portrayal = {};
     require(prepare(true) == bundle && prepare(false) == bundle, "a stale default mesh changed the active generation");
-    pruneCache(sources.cacheDirectory);
+    // A cache named relative to the working directory, as with --cache-dir cache.
+    pruneCache(sources.cacheDirectory.lexically_proximate(fs::current_path()));
     require(!fs::exists(oldDefault) && !fs::exists(oldDepth7) &&
             std::ranges::all_of(manifests, [](const auto& file) { return fs::is_regular_file(file); }),
             "pruning kept a superseded mesh or lost an active manifest");

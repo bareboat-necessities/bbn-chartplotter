@@ -964,6 +964,24 @@ void testPinnedProviderSwitch(const std::filesystem::path& base, chart::WorkerPo
     }
 }
 
+void testLocalChartInsideCache(const std::filesystem::path& base, chart::WorkerPool& workers) {
+    namespace fs = std::filesystem;
+    // Extracted archives are local charts that live inside the cache.
+    const ScratchDirectory scratch("local-inside-cache");
+    chart::ChartSources sources;
+    sources.cacheDirectory = scratch.path / "cache";
+    const auto input = sources.cacheDirectory / "source_cache" / "archives" / "fixture" / "data" / "INSIDE.000";
+    fs::create_directories(input.parent_path());
+    fs::copy_file(base, input);
+    sources.localInputs = {input};
+    sources.offline = true;
+    chart::ChartLoader loader(workers);
+    std::optional<chart::Chart> loaded;
+    loader.stream(sources, [&](chart::Chart chart) { loaded = std::move(chart); }, {}, {});
+    require(loaded && loaded->generation, "Could not load a local chart stored inside the cache");
+    require(loader.isCurrentGeneration(*loaded), "A local chart inside the cache lost its installed generation");
+}
+
 void testExplicitSafetyDefaultsReuseMesh(const std::filesystem::path& base, chart::WorkerPool& workers) {
     namespace fs = std::filesystem;
     for (const auto& [name, depth, contour, twoShades] :
@@ -1413,6 +1431,7 @@ void testGeometryScale(bool safetyBenchmark = false) {
     testMixedProviderOverview(cell.path, workers);
     testPinnedProviderSwitch(cell.path, workers);
     testExplicitSafetyDefaultsReuseMesh(cell.path, workers);
+    testLocalChartInsideCache(cell.path, workers);
     testCachedRemoteBypassesDownload(cell.path, workers);
     testExplicitPreparationChecksDownloadAlias(cell.path, workers);
     testIdlePreparesCachedEnc(cell.path, chart_data.bounds, workers);

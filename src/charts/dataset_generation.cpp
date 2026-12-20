@@ -66,8 +66,12 @@ fs::path generationLedgerDatabase(const fs::path& cacheDirectory, const fs::path
     const auto bytes = readWholeFile(ledger, 16 * 1024);
     const std::string_view entry(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     if (entry.empty()) throw std::runtime_error("Missing chart feature index");
-    auto database = resolveCacheRecordPath(cacheDirectory, entry);
+    // Entries are relative to the cache, which may itself be named relative
+    // to the working directory, as with --cache-dir cache.
     std::error_code error;
+    auto root = fs::absolute(cacheDirectory, error);
+    if (error) root.clear();
+    auto database = resolveCacheRecordPath(root, entry);
     if (!database.has_root_path() || !fs::is_regular_file(database, error)) {
         throw std::runtime_error("Missing chart feature index");
     }
