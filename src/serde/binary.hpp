@@ -57,6 +57,13 @@ bool readLittle(View& input, T& value) {
 class Writer {
 public:
     explicit Writer(std::size_t limit) : limit_(limit) {}
+    // Empties the writer and bounds it at `limit` bytes, allocated now, so
+    // it does not reallocate while it is written.
+    void reset(std::size_t limit) {
+        data_.clear();
+        limit_ = limit;
+        data_.reserve(limit);
+    }
     void raw(View v) {
         if (v.size() > limit_ - data_.size()) invalid();
         if (!v.empty()) data_.insert(data_.end(), v.begin(), v.end());

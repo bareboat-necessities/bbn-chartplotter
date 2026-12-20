@@ -1,0 +1,15 @@
+#pragma once
+
+namespace chart::feature_payload {
+
+// Fixed zstd dictionaries for schema 11 feature payloads. See
+// assets/FEATURE-PAYLOAD-NOTICE.md for their training data.
+inline constexpr unsigned char s57Dictionary[] = {
+@FEATURE_PAYLOAD_S57_BYTES@
+};
+
+inline constexpr unsigned char oseaDictionary[] = {
+@FEATURE_PAYLOAD_OSEA_BYTES@
+};
+
+} // namespace chart::feature_payload

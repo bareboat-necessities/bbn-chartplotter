@@ -6,18 +6,126 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <optional>
+#include <span>
+#include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 namespace chart::packed_geometry {
 
-// OSEA source coordinates are signed ten-millionths of a degree. Keep the
-// original little-endian 2D WKB structure and delta-code only coordinates
+// OSEA and S-57 source coordinates are signed ten-millionths of a degree. Keep
+// the original little-endian 2D WKB structure and delta-code only coordinates
 // which reproduce the original binary64 bit pattern. Other WKB stays raw.
 inline constexpr std::size_t maxBytes = 2U << 20;
 
+// Schema 11 also packs multipart geometry and 3D soundings. A point or
+// multipoint with Z stores one decimal exponent e <= 3 after its type and
+// each height as round(z * 10^e), again only when the division restores
+// the exact binary64 value. Multipoints omit the implied part headers and
+// delta-code across their points.
+inline constexpr std::uint32_t multiPoint = 4, pointZ = 1001, multiPointZ = 1004;
+
+namespace detail {
+
+inline constexpr std::int64_t coordinateLimit = 1'800'000'000;
+inline constexpr std::int64_t heightLimit = 1'000'000'000'000'000;
+inline constexpr std::array<double, 4> heightScale{1, 10, 100, 1000};
+
+inline bool collection(std::uint32_t root) { return root >= 5 && root <= 7; }
+
+// A multipart root fixes its part type. A geometry collection allows any 2D part.
+inline bool partAllowed(std::uint32_t root, std::uint32_t type) {
+    if (type < 1 || type > 3) return false;
+    return root == 7 || type == root - 3;
+}
+
+inline bool exactE7(double x, std::int64_t& e7) {
+    if (!(x >= -180 && x <= 180) || (x == 0 && std::signbit(x))) return false;
+    e7 = std::llround(x * 1e7);
+    return static_cast<double>(e7) / 1e7 == x;
+}
+
+inline bool exactHeight(double z, unsigned exponent, std::int64_t& scaled) {
+    if (!std::isfinite(z) || (z == 0 && std::signbit(z))) return false;
+    const auto product = z * heightScale[exponent];
+    if (!(std::abs(product) <= static_cast<double>(heightLimit))) return false;
+    scaled = std::llround(product);
+    return static_cast<double>(scaled) / heightScale[exponent] == z;
+}
+
+// Points and multipoints, with or without Z, after the root header.
+inline bool packPoints(serde::Reader& reader, serde::Writer& output, std::uint32_t root) {
+    const bool z = root > 1000;
+    const bool multi = root == multiPoint || root == multiPointZ;
+    const auto count = multi ? reader.fixed<std::uint32_t>() : 1U;
+    if (count > maxBytes / 21) return false;
+    std::vector<std::array<double, 3>> points;
+    points.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (multi && (reader.byte() != 1 || reader.fixed<std::uint32_t>() != (z ? pointZ : 1U))) return false;
+        auto& point = points.emplace_back();
+        for (unsigned d = 0; d < (z ? 3U : 2U); ++d) point[d] = reader.fixed<double>();
+    }
+    reader.finish();
+    unsigned exponent = 0;
+    std::int64_t scaled{};
+    if (z) {
+        // The smallest exponent that restores every height.
+        for (const auto& point : points) {
+            while (!exactHeight(point[2], exponent, scaled)) {
+                if (++exponent == heightScale.size()) return false;
+            }
+        }
+        output.byte(static_cast<std::uint8_t>(exponent));
+    }
+    if (multi) output.fixed(count);
+    std::array<std::int64_t, 3> last{};
+    for (const auto& point : points) {
+        std::array<std::int64_t, 3> value{};
+        if (!exactE7(point[0], value[0]) || !exactE7(point[1], value[1]) ||
+            (z && !exactHeight(point[2], exponent, value[2]))) return false;
+        for (unsigned d = 0; d < (z ? 3U : 2U); ++d) {
+            output.integer(value[d] - last[d]);
+            last[d] = value[d];
+        }
+    }
+    return true;
+}
+
+inline bool unpackPoints(serde::Reader& reader, serde::Writer& output, std::uint32_t root) {
+    const bool z = root > 1000;
+    const bool multi = root == multiPoint || root == multiPointZ;
+    unsigned exponent = 0;
+    if (z && (exponent = reader.byte()) >= heightScale.size()) return false;
+    const auto count = multi ? reader.fixed<std::uint32_t>() : 1U;
+    if (count > maxBytes / 21) return false;
+    if (multi) output.fixed(count);
+    std::array<std::int64_t, 3> last{};
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (multi) {
+            output.byte(1);
+            output.fixed(z ? pointZ : 1U);
+        }
+        for (unsigned d = 0; d < (z ? 3U : 2U); ++d) {
+            const auto limit = d < 2 ? coordinateLimit : heightLimit;
+            const auto delta = reader.integer();
+            if (delta < -limit - last[d] || delta > limit - last[d]) return false;
+            last[d] += delta;
+            output.fixed(d < 2 ? static_cast<double>(last[d]) / 1e7
+                               : static_cast<double>(last[d]) / heightScale[exponent]);
+        }
+    }
+    reader.finish();
+    return true;
+}
+
+} // namespace detail
+
+// `extended` admits the schema 11 shapes when packing. Unpacking reads all.
 template<bool packing>
-bool transcode(serde::View input, serde::Writer& output) {
+bool transcode(serde::View input, serde::Writer& output, bool extended = true) {
     serde::Reader reader(input);
     const auto word = [&] {
         const auto n = reader.fixed<std::uint32_t>();
@@ -30,10 +138,16 @@ bool transcode(serde::View input, serde::Writer& output) {
         return word();
     };
     const auto root = header();
-    const auto parts = root == 7 ? word() : 1U;
+    const bool points = root == multiPoint || root == pointZ || root == multiPointZ;
+    if ((points || root == 5 || root == 6) && packing && !extended) return false;
+    if (points) {
+        return packing ? detail::packPoints(reader, output, root) : detail::unpackPoints(reader, output, root);
+    }
+    const bool multipart = detail::collection(root);
+    const auto parts = multipart ? word() : 1U;
     for (std::uint32_t part = 0; part < parts; ++part) {
-        const auto type = root == 7 ? header() : root;
-        if (type < 1 || type > 3) return false;
+        const auto type = multipart ? header() : root;
+        if (multipart ? !detail::partAllowed(root, type) : type < 1 || type > 3) return false;
         const auto rings = type == 3 ? word() : 1U;
         for (std::uint32_t ring = 0; ring < rings; ++ring) {
             const auto points = type == 1 ? 1U : word();
@@ -41,12 +155,10 @@ bool transcode(serde::View input, serde::Writer& output) {
             std::int64_t last[2]{};
             for (std::uint32_t i = 0; i < points; ++i) {
                 for (auto& previous : last) {
-                    constexpr std::int64_t limit = 1'800'000'000;
+                    constexpr auto limit = detail::coordinateLimit;
                     if constexpr (packing) {
-                        const auto x = reader.fixed<double>();
-                        if (!(x >= -180 && x <= 180) || (x == 0 && std::signbit(x))) return false;
-                        const auto e7 = std::llround(x * 1e7);
-                        if (static_cast<double>(e7) / 1e7 != x) return false;
+                        std::int64_t e7{};
+                        if (!detail::exactE7(reader.fixed<double>(), e7)) return false;
                         output.integer(e7 - previous);
                         previous = e7;
                     } else {
@@ -63,11 +175,11 @@ bool transcode(serde::View input, serde::Writer& output) {
     return true;
 }
 
-inline bool pack(serde::View wkb, serde::Writer& scratch) {
+inline bool pack(serde::View wkb, serde::Writer& scratch, bool extended = false) {
     if (wkb.size() < 21 || wkb.size() > maxBytes || wkb.front() != 1) return false;
     scratch.clear();
     try {
-        return transcode<true>(wkb, scratch) && scratch.data().size() < wkb.size();
+        return transcode<true>(wkb, scratch, extended) && scratch.data().size() < wkb.size();
     } catch (const std::runtime_error&) {
         // An unrecognized source format is still a valid opaque record.
         return false;
@@ -102,10 +214,11 @@ bool walk(serde::Reader& reader, serde::Writer& output, std::uint8_t marker, std
         return word();
     };
     const auto root = header(marker, written);
-    const auto parts = root == 7 ? word() : 1U;
+    const bool multipart = collection(root);
+    const auto parts = multipart ? word() : 1U;
     for (std::uint32_t part = 0; part < parts; ++part) {
-        const auto type = root == 7 ? header(1, 1) : root;
-        if (type < 1 || type > 3) return false;
+        const auto type = multipart ? header(1, 1) : root;
+        if (multipart ? !partAllowed(root, type) : type < 1 || type > 3) return false;
         const auto rings = type == 3 ? word() : 1U;
         for (std::uint32_t ring = 0; ring < rings; ++ring) {
             const auto points = type == 1 ? 1U : word();
@@ -125,7 +238,11 @@ inline bool rings(serde::View packed, Rings& result) {
         ring.reserve(points);
         Point last{};
         for (std::uint32_t i = 0; i < points; ++i) {
-            for (auto& value : last) value += reader.integer();
+            for (auto& value : last) {
+                const auto delta = reader.integer();
+                if (delta < -coordinateLimit - value || delta > coordinateLimit - value) return false;
+                value += delta;
+            }
             ring.push_back(last);
         }
         return true;
@@ -253,5 +370,339 @@ inline serde::Buffer unpack(serde::View stored, std::int64_t bytes) {
     if (!transcode<false>(stored, wkb) || wkb.data().size() != static_cast<std::size_t>(bytes)) serde::invalid();
     return std::move(wkb).take();
 }
+
+// GDAL assembles S-57 feature lines and areas from the cell's Edge records,
+// which the index also stores. In schema 11 a feature may store each of its
+// lines and rings as tokens instead of coordinates. An even token 2n starts
+// n + 1 literal points, delta-coded as in packed geometry. An odd token adds
+// a whole earlier spatial LineString of the same dataset: (token >> 2) is the
+// ZigZag difference from the previously referenced ordinal, initially the
+// record's own, and bit 1 reverses the line. After the first point of a line
+// an edge starts at the line's last point and adds the rest of its points.
+// Points stay literal. The leading byte order becomes
+// `edgeMarker`. The writer keeps the form only when it is smaller and
+// restores the identical packed bytes.
+inline constexpr std::uint8_t edgeMarker = 3;
+
+namespace detail {
+
+// The points of one packed LineString with at least two and at most
+// `limit` points. Each point takes at least two bytes.
+inline bool line(serde::View packed, std::vector<Point>& points, std::size_t limit = maxBytes / 2) {
+    points.clear();
+    serde::Reader reader(packed);
+    if (reader.byte() != 1 || reader.fixed<std::uint32_t>() != 2) return false;
+    const auto count = reader.fixed<std::uint32_t>();
+    if (count < 2 || count > limit || count > packed.size() / 2) return false;
+    points.reserve(count);
+    Point last{};
+    for (std::uint32_t i = 0; i < count; ++i) {
+        for (auto& value : last) {
+            const auto delta = reader.integer();
+            if (delta < -coordinateLimit - value || delta > coordinateLimit - value) return false;
+            value += delta;
+        }
+        points.push_back(last);
+    }
+    reader.finish();
+    return true;
+}
+
+inline std::uint64_t zigzag(std::int64_t value) {
+    return (static_cast<std::uint64_t>(value) << 1) ^ (0ULL - (value < 0));
+}
+
+inline std::int64_t unzigzag(std::uint64_t value) {
+    return static_cast<std::int64_t>((value >> 1) ^ (0ULL - (value & 1)));
+}
+
+inline std::uint64_t mix(std::uint64_t value) {
+    value += 0x9e3779b97f4a7c15ULL;
+    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
+    return value ^ (value >> 31);
+}
+
+inline std::uint64_t segment(const Point& first, const Point& second) {
+    auto key = mix(static_cast<std::uint64_t>(first[0]));
+    for (const auto value : {first[1], second[0], second[1]}) key = mix(key ^ static_cast<std::uint64_t>(value));
+    return key;
+}
+
+} // namespace detail
+
+// Restore the packed bytes of an edge-referenced record at `ordinal`, or
+// with `wkb` its original WKB. `edge(o, limit)` returns the points of the
+// spatial LineString at an earlier ordinal o of the same dataset, or throws.
+// It may return no points for a line of more than `limit` points. The span
+// may expire at the next call. Returns false for an inconsistent record.
+template<bool wkb = false, class Edge>
+bool restoreEdges(serde::View stored, std::int64_t ordinal, const Edge& edge, serde::Writer& output) {
+    output.clear();
+    if (stored.empty() || stored.front() != edgeMarker || ordinal <= 0) return false;
+    serde::Reader reader(stored);
+    std::int64_t previous = ordinal;
+    return detail::walk(reader, output, edgeMarker, 1, [&](std::uint32_t type, std::uint32_t points) {
+        if (type == 1) {
+            for (int d = 0; d < 2; ++d) {
+                const auto value = reader.integer();
+                if (value < -detail::coordinateLimit || value > detail::coordinateLimit) return false;
+                if constexpr (wkb) output.fixed(static_cast<double>(value) / 1e7);
+                else output.integer(value);
+            }
+            return true;
+        }
+        detail::Point last{};
+        std::uint32_t emitted = 0;
+        const auto put = [&](const detail::Point& point) {
+            for (std::size_t d = 0; d < point.size(); ++d) {
+                if constexpr (wkb) output.fixed(static_cast<double>(point[d]) / 1e7);
+                else output.integer(point[d] - last[d]);
+            }
+            last = point;
+            ++emitted;
+        };
+        while (emitted < points) {
+            const auto token = reader.count();
+            if (!(token & 1)) {
+                if ((token >> 1) >= points - emitted) return false;
+                for (std::uint64_t i = 0; i <= token >> 1; ++i) {
+                    auto point = last;
+                    for (auto& value : point) {
+                        constexpr auto limit = detail::coordinateLimit;
+                        const auto delta = reader.integer();
+                        if (delta < -limit - value || delta > limit - value) return false;
+                        value += delta;
+                    }
+                    put(point);
+                }
+                continue;
+            }
+            const auto code = token >> 1;
+            const auto delta = detail::unzigzag(code >> 1);
+            if (delta < -previous || delta >= ordinal - previous) return false;
+            previous += delta;
+            const std::size_t skip = emitted ? 1 : 0;
+            const std::span<const detail::Point> line = edge(previous, std::size_t{points - emitted} + skip);
+            const bool reverse = code & 1;
+            if (line.size() < 2 || line.size() - skip > points - emitted) return false;
+            const auto at = [&](std::size_t i) -> const detail::Point& {
+                return line[reverse ? line.size() - 1 - i : i];
+            };
+            if (skip && at(0) != last) return false;
+            for (std::size_t i = skip; i < line.size(); ++i) put(at(i));
+        }
+        return true;
+    });
+}
+
+// Earlier spatial LineStrings of one dataset, by their first and last segment.
+class EdgeIndex {
+public:
+    // A dataset keeps at most this many packed bytes and lines. A line
+    // longer than `maxLineBytes` is not indexed.
+    static constexpr std::size_t maxBytes = 512U << 10;
+    static constexpr std::size_t maxLineBytes = 64U << 10;
+    static constexpr std::size_t maxEdges = 8192;
+
+    // The heap of a full index between records. While referencing a record
+    // the index also uses up to twice its WKB size.
+    static constexpr std::size_t maxHeapBytes() {
+        return maxBytes + maxEdges * sizeof(Edge) + maxSlots * sizeof(Slot) + 2 * scratchPoints * sizeof(detail::Point);
+    }
+
+    void clear() { *this = {}; }
+    // Heap in use, for the writer's budget.
+    std::size_t bytes() const {
+        return store_.capacity() + edges_.capacity() * sizeof(Edge) + table_.capacity() * sizeof(Slot) +
+               (line_.capacity() + candidate_.capacity()) * sizeof(detail::Point);
+    }
+
+    // Index the packed geometry of a spatial record. Other shapes are ignored.
+    void add(std::int64_t ordinal, serde::View packed) {
+        if (packed.size() > maxLineBytes || store_.size() + packed.size() > maxBytes || edges_.size() == maxEdges)
+            return;
+        if (!edges_.empty() && ordinal <= edges_.back().ordinal) return;
+        const Release release{*this};
+        try {
+            if (!detail::line(packed, candidate_)) return;
+        } catch (const std::runtime_error&) {
+            return;
+        }
+        const auto& points = candidate_;
+        const Edge edge{ordinal, static_cast<std::uint32_t>(store_.size()), static_cast<std::uint32_t>(packed.size()),
+                        fingerprint(points[0], points[1]), fingerprint(points.back(), points[points.size() - 2])};
+        // Grow by doubling up to the limits, never past them.
+        const auto grow = [](auto& items, std::size_t needed, std::size_t limit) {
+            if (needed > items.capacity()) items.reserve(std::min(limit, std::max(2 * items.capacity(), needed)));
+        };
+        grow(store_, store_.size() + packed.size(), maxBytes);
+        grow(edges_, edges_.size() + 1, maxEdges);
+        store_.insert(store_.end(), packed.begin(), packed.end());
+        edges_.push_back(edge);
+        if (4 * edges_.size() > table_.size()) {
+            // Rebuild in insertion order, so lookups keep it.
+            table_.assign(std::min(maxSlots, std::max<std::size_t>(64, 2 * table_.size())), Slot{});
+            for (std::uint32_t i = 0; i < edges_.size(); ++i) insert(i);
+        } else {
+            insert(static_cast<std::uint32_t>(edges_.size() - 1));
+        }
+    }
+
+    // Express packed 2D geometry of the record at `ordinal` by edge runs.
+    // Returns false, leaving `output` unspecified, unless the result is
+    // smaller and restores the identical packed bytes. `check` is scratch.
+    // Each writer holds at most the packed size. The point scratch holds at
+    // most the points of one line twice.
+    bool reference(serde::View packed, std::int64_t ordinal, serde::Writer& output, serde::Writer& check) const {
+        if (edges_.empty() || packed.empty() || packed.front() != 1 || ordinal <= edges_.back().ordinal) return false;
+        output.reset(packed.size());
+        const Release release{*this};
+        // Candidates that share segments with the line but diverge from it
+        // are decoded again at each visit. Bound that work per record.
+        work_ = 16 * packed.size() + (64U << 10);
+        try {
+            serde::Reader reader(packed);
+            std::int64_t previous = ordinal;
+            bool used = false;
+            const bool written = detail::walk(reader, output, 1, edgeMarker, [&](std::uint32_t type, std::uint32_t points) {
+                if (type == 1) {
+                    output.integer(reader.integer());
+                    output.integer(reader.integer());
+                    return true;
+                }
+                auto& line = line_;
+                line.clear();
+                line.reserve(points);
+                detail::Point last{};
+                for (std::uint32_t i = 0; i < points; ++i) {
+                    for (auto& value : last) value += reader.integer();
+                    line.push_back(last);
+                }
+                std::size_t emitted = 0, first = 0;
+                const auto flush = [&](std::size_t end) {
+                    if (end == first) return;
+                    output.count(static_cast<std::uint64_t>(end - first - 1) << 1);
+                    for (auto i = first; i < end; ++i) {
+                        const detail::Point base = i ? line[i - 1] : detail::Point{};
+                        for (std::size_t d = 0; d < base.size(); ++d) output.integer(line[i][d] - base[d]);
+                    }
+                };
+                while (emitted < line.size()) {
+                    const auto match = find(line, emitted);
+                    if (!match) {
+                        // The first two points start the same edges.
+                        emitted = emitted ? emitted + 1 : std::min<std::size_t>(2, line.size());
+                        continue;
+                    }
+                    flush(emitted);
+                    const auto delta = edges_[match->index].ordinal - previous;
+                    previous = edges_[match->index].ordinal;
+                    output.count((detail::zigzag(delta) << 2) | (match->reverse ? 2U : 0U) | 1U);
+                    emitted += emitted ? match->length - 1 : match->length;
+                    first = emitted;
+                    used = true;
+                }
+                flush(line.size());
+                return true;
+            });
+            if (!written || !used || !work_ || output.data().size() >= packed.size()) return false;
+            const auto edge = [&](std::int64_t target, std::size_t limit) -> std::span<const detail::Point> {
+                const auto at = std::ranges::lower_bound(edges_, target, {}, &Edge::ordinal);
+                if (at == edges_.end() || at->ordinal != target) serde::invalid();
+                if (!detail::line(stored(*at), candidate_, limit)) candidate_.clear();
+                return candidate_;
+            };
+            check.reset(packed.size());
+            return restoreEdges(output.data(), ordinal, edge, check) && std::ranges::equal(check.data(), packed);
+        } catch (const std::runtime_error&) {
+            return false;
+        }
+    }
+
+private:
+    struct Edge {
+        std::int64_t ordinal;
+        std::uint32_t offset, size;
+        std::uint32_t forward, backward;
+    };
+    // An open-addressing table of both ends of every edge. `entry` is the
+    // edge index times two plus the reverse flag, plus one; zero is empty.
+    struct Slot {
+        std::uint32_t fingerprint, entry;
+    };
+    struct Match {
+        std::uint32_t index;
+        bool reverse;
+        std::size_t length;
+    };
+    static constexpr std::size_t maxSlots = 4 * maxEdges;
+    static constexpr std::size_t scratchPoints = 4096;
+
+    // Keep at most 64 KiB of point scratch between records.
+    struct Release {
+        const EdgeIndex& index;
+        ~Release() {
+            for (auto* points : {&index.line_, &index.candidate_})
+                if (points->capacity() > scratchPoints) std::vector<detail::Point>{}.swap(*points);
+        }
+    };
+
+    static std::uint32_t fingerprint(const detail::Point& first, const detail::Point& second) {
+        return static_cast<std::uint32_t>(detail::segment(first, second) >> 32);
+    }
+
+    serde::View stored(const Edge& edge) const { return {store_.data() + edge.offset, edge.size}; }
+
+    void insert(std::uint32_t index) {
+        const auto mask = table_.size() - 1;
+        const auto& edge = edges_[index];
+        for (const bool reverse : {false, true}) {
+            const auto key = reverse ? edge.backward : edge.forward;
+            auto i = key & mask;
+            while (table_[i].entry) i = (i + 1) & mask;
+            table_[i] = {key, 2 * index + (reverse ? 1U : 0U) + 1};
+        }
+    }
+
+    // The longest indexed edge, the oldest of equal ones, that continues
+    // `line` at `emitted`.
+    std::optional<Match> find(const std::vector<detail::Point>& line, std::size_t emitted) const {
+        const auto start = emitted ? emitted - 1 : 0;
+        if (start + 1 >= line.size() || table_.empty()) return std::nullopt;
+        const auto key = fingerprint(line[start], line[start + 1]);
+        const auto mask = table_.size() - 1;
+        std::optional<Match> found;
+        for (auto i = key & mask; table_[i].entry && work_; i = (i + 1) & mask) {
+            if (table_[i].fingerprint != key) continue;
+            const auto index = (table_[i].entry - 1) >> 1;
+            const bool reverse = (table_[i].entry - 1) & 1;
+            // An edge longer than the rest of the line cannot match.
+            const bool fits = detail::line(stored(edges_[index]), candidate_, line.size() - start);
+            const auto cost = candidate_.size() + 1;
+            if (cost >= work_) {
+                // Out of budget: the record keeps its packed coordinates.
+                work_ = 0;
+                return std::nullopt;
+            }
+            work_ -= cost;
+            if (!fits) continue;
+            const auto length = candidate_.size();
+            if (found && length <= found->length) continue;
+            bool same = true;
+            for (std::size_t j = 0; j < length && same; ++j)
+                same = line[start + j] == candidate_[reverse ? length - 1 - j : j];
+            if (same) found = Match{index, reverse, length};
+        }
+        return found;
+    }
+
+    std::vector<std::uint8_t> store_;
+    std::vector<Edge> edges_;
+    std::vector<Slot> table_;
+    mutable std::vector<detail::Point> line_, candidate_;
+    // Decoded candidate points left for the current record.
+    mutable std::size_t work_{};
+};
 
 } // namespace chart::packed_geometry

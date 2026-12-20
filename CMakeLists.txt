@@ -198,9 +198,22 @@ if(TERRAIN_HDF5_FOUND)
 endif()
 
 if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
-    add_library(chart-feature-store STATIC src/navigation/geography.cpp src/charts/feature_store.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
-    target_include_directories(chart-feature-store PUBLIC src)
-    target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition Threads::Threads chart-sqlite deps::chart-data)
+    # Embed the fixed payload dictionaries of schema 11 feature stores.
+    foreach(DICTIONARY S57 OSEA)
+        string(TOLOWER "${DICTIONARY}" DICTIONARY_NAME)
+        set(DICTIONARY_PATH "${CMAKE_CURRENT_SOURCE_DIR}/assets/feature-payload-${DICTIONARY_NAME}-1.zdict")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DICTIONARY_PATH}")
+        file(READ "${DICTIONARY_PATH}" DICTIONARY_BYTES HEX)
+        string(REGEX REPLACE "(................................)" "\\1\n" DICTIONARY_BYTES "${DICTIONARY_BYTES}")
+        string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," DICTIONARY_BYTES "${DICTIONARY_BYTES}")
+        set(FEATURE_PAYLOAD_${DICTIONARY}_BYTES "${DICTIONARY_BYTES}")
+    endforeach()
+    configure_file(cmake/feature_payload_dictionaries.hpp.in generated/feature_payload_dictionaries.hpp @ONLY)
+    add_library(chart-feature-store STATIC src/navigation/geography.cpp src/charts/feature_store.cpp
+        src/charts/feature_payload.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
+    target_include_directories(chart-feature-store PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes
+        chart-spatial-partition Threads::Threads chart-sqlite deps::chart-data deps::zstd)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
     target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp src/navigation/contexts.cpp
         src/navigation/coarse_shore.cpp src/navigation/water.cpp)
@@ -299,6 +312,9 @@ install(FILES "${TERRAIN_GRID_ASSET}" assets/gebco-2026-bootstrap.sqlite3 DESTIN
 install(FILES "${OPENBRIDGE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.openbridge)
 install(FILES "${OPENBRIDGE_DIR}/OpenBridge-NOTICE.md" DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES assets/GEBCO-NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+if(TARGET chart-feature-store)
+    install(FILES assets/FEATURE-PAYLOAD-NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+endif()
 install(FILES src/third_party/osea/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.osea)
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)
 
