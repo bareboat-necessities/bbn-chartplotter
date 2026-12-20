@@ -1437,6 +1437,15 @@ void testPayloadCompression() {
         catch (const std::runtime_error&) { rejected = true; }
         require(rejected, "a payload frame with an unknown dictionary was accepted");
     }
+    // A stored payload is one frame. An empty frame or a byte after it is invalid.
+    for (const auto& tail : {serde::Buffer{0x20, 0x00, 0x01, 0x00, 0x00}, serde::Buffer{0x00}}) {
+        auto changed = frame;
+        changed.insert(changed.end(), tail.begin(), tail.end());
+        bool rejected = false;
+        try { (void)decompressor.load(changed); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "a payload with bytes after its frame was accepted");
+    }
     std::uint64_t state = 0x243f6a8885a308d3ULL;
     const auto noise = [&](std::size_t size) {
         serde::Buffer bytes(size);
@@ -1720,9 +1729,6 @@ void testCompactForms(const std::filesystem::path& root) {
                sameAttributes(left.attributes, right.attributes) &&
                sameAttributes(left.sourceAttributes, right.sourceAttributes);
     };
-    const auto known = [&](const ChartFeature& record) {
-        return std::ranges::any_of(cell.features, [&](const ChartFeature& expected) { return same(record, expected); });
-    };
     const auto check = [&](FeatureStore& store, const DatasetVersionRef& version, bool visible) {
         requireSameDataset(cell, store.dataset(version).value());
         std::size_t replayed = 0;
@@ -1737,13 +1743,21 @@ void testCompactForms(const std::filesystem::path& root) {
             require(inspected && inspected->record && !inspected->record->geometryOmitted &&
                     same(inspected->record->feature, cell.features[i]), "inspection changed a compact record");
         }
+        // Spatial reads return each expected record once.
         const auto subset = store.subset(version, extent);
-        require(subset && std::ranges::count_if(subset->features, known) ==
-                static_cast<std::ptrdiff_t>(cell.features.size()), "a spatial subset changed a compact record");
-        std::size_t visited = 0;
-        require(store.visitVersionSpatialRecords(version, extent, {}, [&](std::size_t, const ChartFeature& record) {
-            visited += known(record);
-        }) && visited == 5, "a version spatial scan changed a compact record");
+        require(subset && subset->features.size() == cell.features.size() &&
+                std::ranges::all_of(cell.features, [&](const ChartFeature& expected) {
+                    return std::ranges::count_if(subset->features, [&](const ChartFeature& record) {
+                        return same(record, expected);
+                    }) == 1;
+                }), "a spatial subset changed a compact record");
+        std::vector<std::size_t> visits(cell.features.size());
+        require(store.visitVersionSpatialRecords(version, extent, {}, [&](std::size_t ordinal, const ChartFeature& record) {
+            require(ordinal < cell.features.size() && same(record, cell.features[ordinal]),
+                    "a version spatial scan changed a compact record");
+            ++visits[ordinal];
+        }) && visits == std::vector<std::size_t>{0, 0, 0, 1, 1, 1, 1, 1},
+                "a version spatial scan did not visit each compact feature once");
         if (!visible) return;
         for (const auto* id : {"contour", "reversed", "area", "soundings", "buoy"}) {
             const auto stored = store.feature(version.source, version.member, id);
@@ -1792,7 +1806,9 @@ void testCompactForms(const std::filesystem::path& root) {
         FeatureStore writer(root / "queued.sqlite", FeatureStore::Mode::readWrite,
                             {.inventory = authority, .parallelEncoding = true});
         writer.bindInventory(authority);
-        require(writer.stage(managed, chartRecords(cell)) == FeatureStore::StageResult::written, "stage compact cell");
+        bool queued = false;
+        require(writer.stage(managed, chartRecords(cell), {}, [&] { queued = true; }) ==
+                FeatureStore::StageResult::written && queued, "stage compact cell through the queue");
         check(writer, managed, false);
         order = writer.managedRecordOrder(managed);
     }
@@ -1829,6 +1845,57 @@ void testCompactForms(const std::filesystem::path& root) {
     }
     require(rows(prior) == std::array<sqlite3_int64, 4>{0, 0, 0, 10}, "a schema 10 store gained compact rows");
 
+    // An OSEA owner stored by edge reference is not a derivation owner, so its
+    // boundary run keeps packed coordinates.
+    {
+        Points loop = a;
+        loop.insert(loop.end(), b.begin() + 1, b.end());
+        loop.insert(loop.end(), c.begin() + 1, c.end());
+        ChartDataset tile;
+        tile.metadata.cell = "EDGEOWNER";
+        const auto closed = line(loop);
+        auto& edge = tile.features.emplace_back(feature("Edge:loop", {}, &closed));
+        edge.kind = RecordKind::spatial;
+        edge.sourceType = "Edge";
+        edge.type = "Edge";
+        edge.attributes.clear();
+        OGRPolygon land;
+        OGRLinearRing shore;
+        for (const auto& [x, y] : loop) shore.addPoint(e7(x), e7(y));
+        land.addRing(&shore);
+        auto& owner = tile.features.emplace_back(feature("land", "Edge Owner", &land));
+        owner.sourceType = "osea:LandArea";
+        owner.type = "LandArea";
+        auto boundary = owner;
+        boundary.sourceId += "/boundary";
+        boundary.sourceType = "osea:boundary";
+        boundary.type = "Coastline";
+        const auto run = line(Points(loop.begin() + 5, loop.begin() + 60));
+        const auto runRecord = feature("run", {}, &run);
+        boundary.geometry = runRecord.geometry;
+        boundary.bounds = runRecord.bounds;
+        tile.features.push_back(boundary);
+        const DatasetVersionRef version{"osea", "edge-owner", "1"};
+        const auto file = root / "edge-owner.sqlite";
+        {
+            FeatureStore store(file);
+            store.replace(version.source, version.member, version.fingerprint, tile);
+            requireSameDataset(tile, store.dataset(version).value());
+            std::size_t replayed = 0;
+            store.records(version)->replay([&](const ChartFeature& record) {
+                require(same(record, tile.features[replayed++]), "record replay changed an OSEA edge owner row");
+            });
+            require(replayed == tile.features.size(), "record replay missed an OSEA edge owner row");
+            const auto stored = store.feature(version.source, version.member, boundary.sourceId);
+            require(stored && stored->geometry == boundary.geometry, "an OSEA boundary changed beside an edge owner");
+        }
+        auto db = sqlite::open(file.c_str(), SQLITE_OPEN_READONLY);
+        sqlite::Statement row(db.get(), "SELECT count(*) FILTER (WHERE substr(geometry, 1, 1) = x'03'), "
+                                        "count(*) FILTER (WHERE wkb_bytes < 0) FROM dataset_record");
+        require(row.row() && row.integer(0) == 1 && row.integer(1) == 0,
+                "a boundary was derived from an owner stored by edge reference");
+    }
+
     // An edge reference names a spatial record. Another record is invalid.
     {
         auto db = sqlite::open((root / "stream.sqlite").c_str(), SQLITE_OPEN_READWRITE);
@@ -1839,6 +1906,38 @@ void testCompactForms(const std::filesystem::path& root) {
     try { (void)store.recordAtOrdinal(plain, 3); }
     catch (const std::runtime_error&) { rejected = true; }
     require(rejected, "an edge reference to a record that is not spatial was accepted");
+}
+
+// A shard created to complete an interrupted layout takes the root's schema.
+void testShardCompletion(const std::filesystem::path& root) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    fs::create_directories(root);
+    const auto layout = root / "features.sqlite";
+    const auto part = [&](int shard) {
+        auto path = layout;
+        path += ".part-" + std::to_string(shard) + ".sqlite";
+        return path;
+    };
+    const auto version = [](const fs::path& file) {
+        auto db = sqlite::open(file.c_str(), SQLITE_OPEN_READONLY);
+        sqlite::Statement row(db.get(), "PRAGMA user_version");
+        require(row.row(), "read a shard schema");
+        return row.integer(0);
+    };
+    { FeatureStore created(layout, FeatureStore::Mode::readWrite, {.shards = 2}); }
+    {
+        auto db = sqlite::open(layout.c_str(), SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(), "PRAGMA user_version=10");
+    }
+    for (const auto* suffix : {"", "-wal", "-shm"}) {
+        auto file = part(1);
+        file += suffix;
+        fs::remove(file);
+    }
+    { FeatureStore completed(layout, FeatureStore::Mode::readWrite, {.shards = 2}); }
+    require(fs::exists(part(1)) && version(part(1)) == 10 && version(part(0)) == 11 && version(layout) == 10,
+            "a shard created to complete a schema 10 layout did not take the root's schema");
 }
 
 void testParallelEncoding(const std::filesystem::path& root) {
@@ -2821,6 +2920,7 @@ int main() {
         testPayloadCompression();
         testDerivedBoundaries(root / "derived-boundaries");
         testCompactForms(root / "compact-forms");
+        testShardCompletion(root / "shard-completion");
         testBoundariesAndSearch(root / "boundary.sqlite");
         testNewDatabaseDirectory(root / "new" / "nested" / "features.sqlite");
         run(root / "features.sqlite");

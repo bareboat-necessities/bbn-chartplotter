@@ -302,6 +302,8 @@ public:
         const std::function<bool(const IndexedFeature&)>& visitor, std::stop_token stop = {}) const;
 
 private:
+    // A new database takes schema `created`, or the current one for zero.
+    FeatureStore(const std::filesystem::path& database, Mode mode, Options options, std::int64_t created);
     StageResult write(const DatasetVersionRef& version, const ChartRecordSource& records, bool managed,
                       std::stop_token stop, bool grouped = false, const WhileQueued& work = {});
     void deferCommitSync(bool deferred, int writers);

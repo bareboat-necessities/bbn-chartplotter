@@ -241,7 +241,9 @@ void checkInventoryFile(const std::filesystem::path& path) {
     checkInventoryVersion(inventory.get(), "PRAGMA user_version");
 }
 
-void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::path& inventory, unsigned shards) {
+// A new database takes schema `created`.
+void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::path& inventory, unsigned shards,
+                sqlite3_int64 created = schemaVersion) {
     const auto requireCurrent = [&] {
         const auto version = scalar(db, "PRAGMA user_version");
         if (scalar(db, "PRAGMA application_id") != applicationId ||
@@ -312,7 +314,7 @@ void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::pat
                 execute(db, ("INSERT INTO feature_layout VALUES(" + std::to_string(shards) + ")").c_str());
             }
             execute(db, ("PRAGMA application_id = " + std::to_string(applicationId)).c_str());
-            execute(db, ("PRAGMA user_version = " + std::to_string(schemaVersion)).c_str());
+            execute(db, ("PRAGMA user_version = " + std::to_string(created)).c_str());
         }
         requireCurrent();
         if (!inventory.empty()) {
@@ -529,6 +531,8 @@ public:
         try {
             return payloads_.load(stored);
         } catch (const std::runtime_error&) {
+            // A frame rejected before the decoder exists leaves no decoder to charge.
+            if (!payloads_.active()) decompression_.reset();
             invalidModel();
         }
     }
@@ -637,12 +641,19 @@ private:
             edgeDatabase_ = db;
         }
         const auto& row = *edges_;
+        // Leave the retained statement reset on every exit, without
+        // replacing the error that ends the lookup.
+        const struct Reset {
+            const Statement& row;
+            ~Reset() {
+                sqlite3_reset(row.get());
+                sqlite3_clear_bindings(row.get());
+            }
+        } reset{row};
         row.bind(1, dataset);
         row.bind(2, ordinal);
-        if (!row.row() || recordKind(row.integer(0)) != RecordKind::spatial || row.null(1) || row.integer(1) <= 0) {
-            row.reset();
+        if (!row.row() || recordKind(row.integer(0)) != RecordKind::spatial || row.null(1) || row.integer(1) <= 0)
             invalidModel();
-        }
         // A longer edge cannot belong to the line and is never decoded.
         const bool line = packed_geometry::detail::line(row.bytes(2), points_, limit);
         if (caching_ && !cacheRefused_) {
@@ -652,7 +663,6 @@ private:
             }
             if (cacheCharged_) cache_.insert(dataset, ordinal, row.bytes(2));
         }
-        row.reset();
         if (!line) points_.clear();
         return points_;
     }
@@ -1496,10 +1506,13 @@ struct RecordEncoder {
     bool parent{}, ownerPacked{};
     StoreForms forms;
 
+    // Edge verification buffers keep at most this much between records.
+    static constexpr std::size_t referenceScratchBytes = 64U << 10;
+
     // The heap of a streaming encoder beyond its scratch writers.
     static std::size_t streamingBytes() {
         return feature_payload::Compressor::maxHeapBytes() + feature_payload::sharedCompressionBytes() +
-               packed_geometry::EdgeIndex::maxHeapBytes();
+               packed_geometry::EdgeIndex::maxHeapBytes() + 2 * referenceScratchBytes;
     }
 
     RecordEncoder(const DatasetMetadata& meta, StoreForms admitted) : forms(admitted) {
@@ -1554,6 +1567,7 @@ struct RecordEncoder {
             if (record.kind == RecordKind::spatial) edges.add(ordinal, packed.data());
             else if (record.kind == RecordKind::feature && edges.reference(packed.data(), ordinal, referenced, check))
                 stored = &referenced.data();
+            if (check.data().capacity() > referenceScratchBytes) check = serde::Writer(packed_geometry::maxBytes);
         }
         // A shared row stores no payload. Its search digest covers the
         // owner's stored payload, which readers use in its place.
@@ -1566,7 +1580,8 @@ struct RecordEncoder {
             previous = payload.data();
             previousStored.assign(storedPayload.begin(), storedPayload.end());
         }
-        ownerPacked = forms.deriveBoundaries && parent && compressed &&
+        // Readers derive a boundary from the owner's stored packed geometry.
+        ownerPacked = forms.deriveBoundaries && parent && compressed && stored == &packed.data() &&
             packed.data().size() <= packed_geometry::maxOwnerBytes;
         if (ownerPacked) owner = packed.data();
         const auto name = searchable ? nameOf(record) : std::string_view{};
@@ -1575,6 +1590,7 @@ struct RecordEncoder {
         const auto extent = searchable ? extentOf(record) : std::nullopt;
         consume(record, storedPayload, *stored, wkb, workspace, searchable, shared, name, text, extent);
         if (text.capacity() > 64 * 1024) std::string{}.swap(text);
+        if (referenced.data().capacity() > referenceScratchBytes) referenced = serde::Writer(packed_geometry::maxBytes);
         ++ordinal;
     }
 };
@@ -1733,7 +1749,8 @@ struct FeatureStore::Impl {
         }
     }
 
-    Impl(const std::filesystem::path& path, Mode mode, const Options& options, bool exactVersionsOnly = false)
+    Impl(const std::filesystem::path& path, Mode mode, const Options& options, bool exactVersionsOnly = false,
+         sqlite3_int64 created = schemaVersion)
         : resources(options.resources), pageCacheKiB(options.pageCacheKiB) {
         // Include a frozen dictionary, retained lookup programs, the writer's
         // bounded extension map and its one previous OSea attribute stream.
@@ -1761,7 +1778,8 @@ struct FeatureStore::Impl {
         if (!options.inventory.empty() && mode == Mode::readWrite) {
             reserveInventoryCache();
         }
-        initialize(handle, mode, options.inventory.empty() ? options.inventory : std::filesystem::canonical(options.inventory), options.shards);
+        initialize(handle, mode, options.inventory.empty() ? options.inventory : std::filesystem::canonical(options.inventory),
+                   options.shards, created);
         execute(handle, ("PRAGMA cache_size = -" + std::to_string(options.pageCacheKiB)).c_str());
         const auto version = scalar(handle, "PRAGMA user_version");
         admitted = {version >= boundarySchemaVersion, version == schemaVersion, version == schemaVersion};
@@ -1862,14 +1880,17 @@ struct FeatureStore::Impl {
 FeatureStore::FeatureStore(const std::filesystem::path& database, Mode mode)
     : FeatureStore(database, mode, Options{}) {}
 
-FeatureStore::FeatureStore(const std::filesystem::path& database, Mode mode, Options options) {
+FeatureStore::FeatureStore(const std::filesystem::path& database, Mode mode, Options options)
+    : FeatureStore(database, mode, std::move(options), 0) {}
+
+FeatureStore::FeatureStore(const std::filesystem::path& database, Mode mode, Options options, std::int64_t created) {
     if (!options.shards || options.shards > 8) throw std::invalid_argument("Invalid feature shard count");
     auto root = options;
     if (options.shards > 1 && !std::filesystem::exists(database)) {
         root.pageCacheKiB = std::min<std::size_t>(128, options.pageCacheKiB);
         root.parallelEncoding = false;
     }
-    impl_ = std::make_unique<Impl>(database, mode, root);
+    impl_ = std::make_unique<Impl>(database, mode, root, false, created ? created : schemaVersion);
     auto* db = impl_->database.get();
     if (!scalar(db, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='feature_layout')")) return;
     const auto count = scalar(db, "SELECT count FROM feature_layout");
@@ -1908,10 +1929,13 @@ FeatureStore::FeatureStore(const std::filesystem::path& database, Mode mode, Opt
         impl_->gate = std::make_shared<WriterGate>(options.writerLimit);
     options.shards = 1;
     options.regions = {};
+    // A shard created to complete an interrupted layout takes the root's
+    // schema, so the release that created the root can still open it.
+    const auto version = scalar(db, "PRAGMA user_version");
     for (int i = 0; i < count; ++i) {
         auto path = database;
         path += ".part-" + std::to_string(i) + ".sqlite";
-        shards_.push_back(std::make_unique<FeatureStore>(path, mode, options));
+        shards_.push_back(std::unique_ptr<FeatureStore>(new FeatureStore(path, mode, options, version)));
         shards_.back()->impl_->gate = impl_->gate;
     }
 }
@@ -2679,11 +2703,19 @@ std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef
     // resolving the observation as well as the decoded normalized record.
     const auto bytes = recordWorkspace(size, 2048, {1, 12, 2});
     constexpr std::size_t maximum = 1024 * 1024;
+    const auto held = workspace.bytes();
     if (bytes > maximum || !workspace.tryGrow(bytes)) {
         throw ResourcePressure("Linked chart metadata working memory");
     }
-    checkStop(stop);
-    return lookup.record(found.ordinal, false);
+    // Keep the charge only for a returned record. A refused decoder must
+    // not block the caller's next link.
+    try {
+        checkStop(stop);
+        return lookup.record(found.ordinal, false);
+    } catch (...) {
+        workspace.shrink(held);
+        throw;
+    }
 }
 
 std::optional<ChartFeature> FeatureStore::recordAtOrdinal(const DatasetVersionRef& version, std::size_t ordinal) const {

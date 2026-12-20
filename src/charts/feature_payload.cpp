@@ -158,7 +158,22 @@ serde::View Decompressor::load(serde::View stored) {
     ZSTD_frameHeader header{};
     if (ZSTD_getFrameHeader_advanced(&header, frame.data(), frame.size(), ZSTD_f_zstd1_magicless) != 0 ||
         header.frameType != ZSTD_frame || header.frameContentSize == ZSTD_CONTENTSIZE_UNKNOWN ||
-        header.frameContentSize == 0 || header.frameContentSize > maxBytes || header.dictID != 0) invalidFrame();
+        header.frameContentSize == 0 || header.frameContentSize > maxBytes || header.dictID != 0 ||
+        header.checksumFlag) invalidFrame();
+    // The stored span holds exactly one frame: its header, then blocks up to the last one.
+    for (std::size_t end = header.headerSize, last = 0; !last;) {
+        if (frame.size() - end < 3) invalidFrame();
+        const auto block = static_cast<std::uint32_t>(frame[end]) | static_cast<std::uint32_t>(frame[end + 1]) << 8 |
+                           static_cast<std::uint32_t>(frame[end + 2]) << 16;
+        const auto type = (block >> 1) & 3;
+        if (type == 3) invalidFrame();
+        const std::size_t span = type == 1 ? 1 : block >> 3;
+        end += 3;
+        if (span > frame.size() - end) invalidFrame();
+        end += span;
+        last = block & 1;
+        if (last && end != frame.size()) invalidFrame();
+    }
     if (!context_) {
         context_.reset(ZSTD_createDCtx());
         if (!context_) throw std::bad_alloc();

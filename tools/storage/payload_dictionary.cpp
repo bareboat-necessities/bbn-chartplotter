@@ -49,12 +49,14 @@ std::vector<Bytes> payloads(const std::string& path) {
     const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> rows(statement, sqlite3_finalize);
     std::vector<Bytes> result;
     std::size_t compressed = 0;
-    while (sqlite3_step(statement) == SQLITE_ROW) {
+    int status;
+    while ((status = sqlite3_step(statement)) == SQLITE_ROW) {
         const auto* data = static_cast<const unsigned char*>(sqlite3_column_blob(statement, 0));
         const auto size = static_cast<std::size_t>(sqlite3_column_bytes(statement, 0));
         if (size && (data[0] & 0x80)) ++compressed;
         else if (size) result.emplace_back(data, data + size);
     }
+    if (status != SQLITE_DONE) throw std::runtime_error(path + ": " + sqlite3_errmsg(raw));
     if (compressed) std::fprintf(stderr, "%s: skipped %zu compressed payloads\n", path.c_str(), compressed);
     return result;
 }
@@ -112,7 +114,7 @@ int main(int argc, char** argv) try {
     for (const auto& store : train) {
         std::size_t taken = 0;
         for (const auto& row : payloads(store)) {
-            if (taken > storeSampleBytes) break;
+            if (row.size() > storeSampleBytes - taken) break;
             samples.insert(samples.end(), row.begin(), row.end());
             sizes.push_back(row.size());
             taken += row.size();

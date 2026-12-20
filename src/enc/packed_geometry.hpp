@@ -238,7 +238,11 @@ inline bool rings(serde::View packed, Rings& result) {
         ring.reserve(points);
         Point last{};
         for (std::uint32_t i = 0; i < points; ++i) {
-            for (auto& value : last) value += reader.integer();
+            for (auto& value : last) {
+                const auto delta = reader.integer();
+                if (delta < -coordinateLimit - value || delta > coordinateLimit - value) return false;
+                value += delta;
+            }
             ring.push_back(last);
         }
         return true;
@@ -552,6 +556,9 @@ public:
         if (edges_.empty() || packed.empty() || packed.front() != 1 || ordinal <= edges_.back().ordinal) return false;
         output.clear();
         const Release release{*this};
+        // Candidates that share segments with the line but diverge from it
+        // are decoded again at each visit. Bound that work per record.
+        work_ = 16 * packed.size() + (64U << 10);
         try {
             serde::Reader reader(packed);
             std::int64_t previous = ordinal;
@@ -597,7 +604,7 @@ public:
                 flush(line.size());
                 return true;
             });
-            if (!written || !used || output.data().size() >= packed.size()) return false;
+            if (!written || !used || !work_ || output.data().size() >= packed.size()) return false;
             const auto edge = [&](std::int64_t target, std::size_t limit) -> std::span<const detail::Point> {
                 const auto at = std::ranges::lower_bound(edges_, target, {}, &Edge::ordinal);
                 if (at == edges_.end() || at->ordinal != target) serde::invalid();
@@ -663,12 +670,20 @@ private:
         const auto key = fingerprint(line[start], line[start + 1]);
         const auto mask = table_.size() - 1;
         std::optional<Match> found;
-        for (auto i = key & mask; table_[i].entry; i = (i + 1) & mask) {
+        for (auto i = key & mask; table_[i].entry && work_; i = (i + 1) & mask) {
             if (table_[i].fingerprint != key) continue;
             const auto index = (table_[i].entry - 1) >> 1;
             const bool reverse = (table_[i].entry - 1) & 1;
             // An edge longer than the rest of the line cannot match.
-            if (!detail::line(stored(edges_[index]), candidate_, line.size() - start)) continue;
+            const bool fits = detail::line(stored(edges_[index]), candidate_, line.size() - start);
+            const auto cost = candidate_.size() + 1;
+            if (cost >= work_) {
+                // Out of budget: the record keeps its packed coordinates.
+                work_ = 0;
+                return std::nullopt;
+            }
+            work_ -= cost;
+            if (!fits) continue;
             const auto length = candidate_.size();
             if (found && length <= found->length) continue;
             bool same = true;
@@ -683,6 +698,8 @@ private:
     std::vector<Edge> edges_;
     std::vector<Slot> table_;
     mutable std::vector<detail::Point> line_, candidate_;
+    // Decoded candidate points left for the current record.
+    mutable std::size_t work_{};
 };
 
 } // namespace chart::packed_geometry
