@@ -22,7 +22,7 @@ on:
       - 'src/render/**'
       - 'src/terrain/**'
       - 'shaders/terrain.*'
-      - 'assets/gebco-2026-coarse.nc'
+      - 'assets/gebco-2026-medium.nc'
       - 'tools/render_world_relief.py'
 
 permissions:

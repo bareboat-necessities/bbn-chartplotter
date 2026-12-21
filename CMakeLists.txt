@@ -95,7 +95,7 @@ foreach(SHADER chart.vert solid.vert uniform.vert glyph.vert chart.frag raster.v
     list(APPEND SHADER_HEADERS "${HEADER}")
 endforeach()
 
-set(WORLD_COASTLINE_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/ne_110m_land.geojson")
+set(WORLD_COASTLINE_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/ne_50m_land.geojson")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WORLD_COASTLINE_ASSET}")
 # Embed the GeoJSON as character constants: MSVC limits a string literal to 64 KiB.
 file(READ "${WORLD_COASTLINE_ASSET}" WORLD_COASTLINE_BYTES HEX)
@@ -163,7 +163,7 @@ set(PORTRAYAL_SOURCES
     src/portrayal/feature_info.cpp src/portrayal/palette.cpp src/portrayal/point_portrayal.cpp
     src/portrayal/portrayal.cpp src/portrayal/portrayal_dates.cpp src/portrayal/safety_edges.cpp)
 # Terrain sampling: elevation rasters and ENC soundings, contours and land areas.
-set(TERRAIN_GRID_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/gebco-2026-coarse.nc")
+set(TERRAIN_GRID_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/gebco-2026-medium.nc")
 set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chartplotter")
 set(TERRAIN_SOURCES
     src/terrain/chart_depth.cpp src/terrain/elevation_raster.cpp src/terrain/terrain.cpp
@@ -248,7 +248,7 @@ endif()
 target_include_directories(chart-data PUBLIC src PRIVATE src/third_party "${NLOHMANN_INCLUDE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
 target_compile_definitions(chart-data PRIVATE
-    "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-coarse.nc\""
+    "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-medium.nc\""
     "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\"")
 target_link_libraries(chart-data PRIVATE chart-cache chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition deps::chart-data deps::catalogue deps::zstd OpenSSL::Crypto LibLZMA::LibLZMA chart-sqlite
     Threads::Threads)

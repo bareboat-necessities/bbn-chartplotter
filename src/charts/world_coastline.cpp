@@ -30,7 +30,7 @@ Chart loadWorldCoastline() {
     if (!land) throw std::runtime_error("Cannot read the bundled world coastline");
 
     Chart coastline{};
-    coastline.name = "Natural Earth 1:110m world coastline";
+    coastline.name = "Natural Earth 1:50m world coastline";
     // Clip before triangulating so even continent-sized polygons have useful culling bounds.
     constexpr int tileDegrees = 30;
     for (int south = -90; south < 90; south += tileDegrees) {

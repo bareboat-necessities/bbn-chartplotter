@@ -1,8 +1,8 @@
 # GEBCO 2026 terrain data
 
-`gebco-2026-coarse.nc` is a reduced-resolution copy of the GEBCO ice-surface
-elevation grid. It contains 1,350 × 675 signed metre samples at a spacing of
-16 arcminutes. The CEDA subset service selected every 64th row and column from
+The offline package `gebco-2026-medium.nc` is a reduced-resolution copy of the GEBCO ice-surface
+elevation grid. It contains 5,400 × 2,700 signed metre samples at a spacing of
+4 arcminutes. The CEDA subset service selected every 16th row and column from
 the 15 arc-second source. The file contains topography and bathymetry. Heights
 are approximate and have no verified conversion to local chart datums.
 
@@ -26,7 +26,9 @@ continuous terrain model for oceans and land at 15 arc-second intervals*.
 NERC EDS British Oceanographic Data Centre NOC.
 [DOI 10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa](https://doi.org/10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa)
 
-[CEDA subset request](https://dap.ceda.ac.uk/thredds/ncss/grid/bodc/gebco/global/gebco_2026/ice_surface_elevation/netcdf/GEBCO_2026.nc?var=elevation&north=90&south=-90&west=-180&east=180&horizStride=64&accept=netcdf)
+[CEDA subset request](https://dap.ceda.ac.uk/thredds/ncss/grid/bodc/gebco/global/gebco_2026/ice_surface_elevation/netcdf/GEBCO_2026.nc?var=elevation&north=90&south=-90&west=-180&east=180&horizStride=16&accept=netcdf)
 
 SHA-256 of the supplied file is
 `c5a2e959737555cb4c4b1682870eb34dac6477c3e57cbcda0df16ee097dd461b`.
+
+The original [16 arcminute subset](https://dap.ceda.ac.uk/thredds/ncss/grid/bodc/gebco/global/gebco_2026/ice_surface_elevation/netcdf/GEBCO_2026.nc?var=elevation&north=90&south=-90&west=-180&east=180&horizStride=64&accept=netcdf) remains a test input in `gebco-2026-coarse.nc` (SHA-256 `c5a2e959737555cb4c4b1682870eb34dac6477c3e57cbcda0df16ee097dd461b`).

@@ -141,7 +141,7 @@ jobs:
           test -x /usr/bin/chartplotter
           test -x /usr/bin/chart-pdf
           test -x /usr/bin/chart-query
-          test -r /usr/share/bbn-chartplotter/gebco-2026-coarse.nc
+          test -r /usr/share/bbn-chartplotter/gebco-2026-medium.nc
           test -r /usr/share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3
           test -r /usr/share/doc/bbn-chartplotter/GEBCO-NOTICE.md
 
@@ -155,7 +155,7 @@ jobs:
         run: |
           set -o pipefail
           work_dir=$(mktemp -d)
-          asset=assets/gebco-2026-coarse.nc
+          asset=assets/gebco-2026-medium.nc
           trap 'mv "$work_dir/bundled-source.nc" "$asset"; rm -rf -- "$work_dir"' EXIT
           mv "$asset" "$work_dir/bundled-source.nc"
           export XDG_RUNTIME_DIR="$work_dir/runtime"

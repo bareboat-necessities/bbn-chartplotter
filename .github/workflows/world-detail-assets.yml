@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euxo pipefail
           git config --global --add safe.directory "$PWD"
-          grid=assets/gebco-2026-coarse.nc
+          grid=assets/gebco-2026-medium.nc
           db=assets/gebco-2026-bootstrap.sqlite3
           curl --fail --location --retry 4 'https://dap.ceda.ac.uk/thredds/ncss/grid/bodc/gebco/global/gebco_2026/ice_surface_elevation/netcdf/GEBCO_2026.nc?var=elevation&north=90&south=-90&west=-180&east=180&horizStride=16&accept=netcdf' -o "$grid"
           gdalinfo "$grid" | grep 'Size is 5400, 2700'
@@ -41,8 +41,8 @@ jobs:
           find /tmp/fresh -type f
           file=$(find /tmp/fresh -name '*.sqlite3' -print -quit)
           sqlite3 "$file" "VACUUM INTO '$db'"
-          build/terrain-source-tests "$grid"
-          sed -i "s/c5a2e959737555cb4c4b1682870eb34dac6477c3e57cbcda0df16ee097dd461b/$(sha256sum "$grid" | cut -d' ' -f1)/" assets/GEBCO-NOTICE.md
-          git add "$grid" "$db" assets/GEBCO-NOTICE.md
+          sed -i "0,/c5a2e959/s/c5a2e959737555cb4c4b1682870eb34dac6477c3e57cbcda0df16ee097dd461b/$(sha256sum "$grid" | cut -d' ' -f1)/" assets/GEBCO-NOTICE.md
+          git add -f "$grid" "$db" assets/GEBCO-NOTICE.md
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Bundle GEBCO 2026 at four arcminutes and rebuild canonical startup tiles'
           git push origin HEAD:refs/heads/improve/world-detail
+          build/terrain-source-tests "$grid"
