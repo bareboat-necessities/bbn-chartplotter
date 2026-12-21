@@ -628,6 +628,32 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         std::ofstream(index) << sample;
         auto views = readOseaCatalogue(index,{});
         require(views.back().osea->depthSha256 == digest(raw), "Lost depth reference");
+        {
+            ChartSources radius;
+            radius.cacheDirectory = cache / "depth-radius";
+            radius.providers = {ChartProvider::openseamap};
+            radius.enableNoaa = false;
+            radius.offline = true;
+            const auto saved = providerPackagePath(radius.cacheDirectory, views.back());
+            fs::create_directories(saved.parent_path());
+            fs::copy_file(path, saved);
+            const auto local = providerCataloguePath(radius.cacheDirectory, ChartProvider::openseamap);
+            std::ofstream(local) << sample;
+            auto rows = std::make_shared<ProviderCatalogue>();
+            for (const auto& view : readOseaCatalogue(local, {})) rows->emplace(view.id(), view);
+            radius.providerCatalogue = rows;
+            const auto companion = saved.parent_path() / (digest(raw) + ".depth.pack");
+            const auto checkRadius = [&] {
+                downloadChartsForRadius(radius, {0.1, 50.1}, {0.05, 50.05, 0.15, 50.15}, 2, {}, {});
+            };
+            rejects(checkRadius);
+            std::ofstream(companion, std::ios::binary) << std::string(raw.size(), 'x');
+            rejects(checkRadius);
+            std::ofstream(companion, std::ios::binary) << raw;
+            checkRadius();
+            fs::remove(companion);
+            downloadChartsForRadius(radius, {2.35, 48.85}, {2.3, 48.8, 2.4, 48.9}, 2, {}, {});
+        }
         auto depth = path.parent_path() / (digest(raw)+".depth.pack");
         std::ofstream(depth, std::ios::binary) << raw;
         extractOseaTile(path,views.back(),output,{});
