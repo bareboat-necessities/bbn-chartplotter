@@ -186,7 +186,7 @@ jobs:
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           test -r "$VK_DRIVER_FILES"
           timeout 180s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
-            python3 tests/chartplotter_cli_smoke.py /usr/bin/chartplotter build src/app/main.cpp
+            python3 tests/chartplotter_cli_smoke.py /usr/bin/chartplotter build src/app/cli/options.cpp
 
       - name: Check live inland chart providers and offline reopen
         if: github.event_name == 'workflow_dispatch' && inputs.provider_smoke && matrix.architecture == 'amd64'
