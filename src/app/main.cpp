@@ -73,6 +73,20 @@ using namespace chart::app::cli;
 using chart::Navigation;
 using chart::Point;
 
+namespace {
+void configurePacks(const std::filesystem::path& root, const std::filesystem::path& cache) {
+    bbn::packs::configure(root,bbn::packs::raster,
+        [cache](const std::filesystem::path& media, bool offline, std::stop_token stop) {
+            // The verified IHO bundle is acquired directly or supplied by the
+            // user beside the USB manifest. All palettes share the same meshes.
+            std::filesystem::path catalogue;
+            if (!media.empty() && std::filesystem::is_regular_file(media / "Signed101_PC_2.1.0.zip"))
+                catalogue = media / "Signed101_PC_2.1.0.zip";
+            chart::prepareCatalogue(cache,catalogue,offline,stop);
+        });
+}
+}
+
 int main(int argc, char** argv) {
     try {
         chart::platform::initializeRuntime();
@@ -98,13 +112,21 @@ int main(int argc, char** argv) {
         argc=kept;
         argv[argc]=nullptr;
         if (managePacks) {
-            if (packDirectory.empty()) packDirectory=chart::defaultCacheDirectory()/"packs";
-            bbn::packs::configure(packDirectory,bbn::packs::raster);
-            return bbn::packs::run({argv+1,argv+argc},std::cout);
+            auto cache = chart::defaultCacheDirectory();
+            std::vector<std::string> commands;
+            for (int i=1;i<argc;++i) {
+                if (std::string_view(argv[i])=="--cache-dir") {
+                    if (++i>=argc) throw std::invalid_argument("--cache-dir requires a directory");
+                    cache=std::filesystem::path(reinterpret_cast<const char8_t*>(argv[i]));
+                } else commands.emplace_back(argv[i]);
+            }
+            if (packDirectory.empty()) packDirectory=cache/"packs";
+            configurePacks(packDirectory,cache);
+            return bbn::packs::run(commands,std::cout);
         }
         auto options = parse(argc, argv);
         if (packDirectory.empty()) packDirectory=options.sources.cacheDirectory/"packs";
-        bbn::packs::configure(packDirectory,bbn::packs::raster);
+        configurePacks(packDirectory,options.sources.cacheDirectory);
         if (options.help) {
             std::cout << usage;
             return 0;

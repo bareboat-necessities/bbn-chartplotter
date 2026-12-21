@@ -6,6 +6,8 @@ Explore electronic navigational charts (ENCs), BSB/KAP raster charts and 3D reli
 
 [Install](#install-and-run) · [Chart gallery](#charts-and-examples) · [Offline use](#prepare-an-area-for-offline-use) · [Controls](#viewer-controls) · [Terrain](#terrain-examples) · [User guide](docs/user-guide.md)
 
+[Prepared chart packs, USB installation and storage](docs/packs.md) · Development preview pending release validation.
+
 ## Install and run
 
 Download the [latest Debian Trixie package](https://github.com/bareboat-necessities/bbn-chartplotter/releases/latest) for `amd64` or `arm64`. In the download directory, run the following commands from an X11 or Wayland desktop.

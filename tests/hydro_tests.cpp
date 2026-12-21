@@ -93,6 +93,7 @@ int main() {
     check(StationIndex(dir).nearby(request).size()==1);
     auto packed = prepare(dir,request);
     check(packed.stations.size()==1 && packed.stations.front().at(now)->value==1.5);
+    check(!std::filesystem::exists(dir / "hydro"));
     ingest(dir,Product::tide,stations);
     data.samples = {{now-5min,2},{now+5min,4}};
     save(dir,data);

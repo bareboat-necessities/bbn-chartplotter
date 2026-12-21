@@ -29,6 +29,7 @@ using namespace std::chrono_literals;
 constexpr auto base = "https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/";
 fs::path directory;
 Acquire acquireRaster{};
+EnsurePortrayal ensurePortrayal;
 void require(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -70,14 +71,32 @@ void safePath(std::string_view s) {
 }
 void validate(const Json& m) {
     const auto id = field(m,"id"), rev = field(m,"revision"), type = field(m,"type");
-    require(token(id) && id.find('-') != id.npos && token(rev) && m.at("format")=="bbn-pack" &&
+    static const std::set<std::string_view> charts{
+        "noaa-east","noaa-lakes-rivers","noaa-west-north","noaa-pacific",
+        "osea-europe-north","osea-europe-northwest","osea-europe-southwest",
+        "osea-europe-southeast","osea-africa-mideast","osea-japan",
+        "osea-australia-east","osea-australia-west","osea-australia-other"};
+    const auto provider=field(m,"provider");
+    const bool raster=id=="peru-raster" || id=="brazil-raster";
+    const auto parent=id.ends_with("-3d") ? id.substr(0,id.size()-3) : std::string{};
+    require((charts.contains(id) && type=="vector") ||
+            ((charts.contains(parent) || parent=="peru" || parent=="brazil") && type=="terrain") ||
+            (type=="virtual" && raster && field(m,"operation")==id) ||
+            (id=="world-shapes" && type=="shapes") || (id=="tides-currents" && type=="hydro"),
+            "Unsupported pack ID or type");
+    require(!provider.empty() && (id.starts_with(provider+"-") || (id=="tides-currents" && provider=="hydro")),
+            "Incorrect pack provider");
+    safePath(rev);
+    require(token(id) && token(rev) && m.at("format")=="bbn-pack" &&
         m.at("version")==1 && m.at("portable")==true && m.at("byte_order")=="little" &&
         m.at("feature_shards")==4 && m.at("depth_shades")==4 && m.at("compatibility")=="bbn-cache-1" &&
         !m.contains("architecture") && !m.contains("os"), "Incompatible pack " + id);
     require(m.at("dependencies").is_array() && m.at("dependencies").empty(), "Unsupported dependencies");
     require(m.at("coverage").at("type")=="MultiPolygon" && !m.at("coverage").at("coordinates").empty(),
             "Missing coverage");
-    require(field(m,"generator").size()==40 && m.contains("sources") && m.contains("attribution"),
+    const auto generator=field(m,"generator");
+    require(generator.size()==40 && generator.find_first_not_of("0123456789abcdef")==generator.npos &&
+            !m.at("sources").empty() && !m.at("attribution").empty(),
             "Missing pack provenance");
     if (type=="vector") {
         require(m.at("feature_schema")==11 && m.at("inventory_schema")==5 &&
@@ -140,12 +159,24 @@ sqlite::Connection openDb(const fs::path& path, int flags) {
 }
 void integrity(const fs::path& path) {
     if (path.extension()!=".sqlite" && path.extension()!=".sqlite3") return;
+    char header[16];
+    std::ifstream input(path,std::ios::binary);
+    require(fs::file_size(path)>=512 && input.read(header,sizeof(header)) &&
+            std::memcmp(header,"SQLite format 3",sizeof(header))==0,"Invalid SQLite header");
+    input.close();
     auto db = openDb(path,SQLITE_OPEN_READONLY);
     sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF; PRAGMA cache_size=-2048");
     const auto name=path.filename().string();
     if (name=="chart-inventory.sqlite" || name.starts_with("features.sqlite")) {
         Statement schema(db.get(),"PRAGMA user_version");
         require(schema.row() && schema.integer(0)==(name=="chart-inventory.sqlite"?5:11),"Wrong SQLite schema");
+        if (name.starts_with("features.sqlite")) {
+            Statement app(db.get(),"PRAGMA application_id");
+            require(app.row() && app.integer(0)==0x42424e46,"Not a BBN feature store");
+            Statement binding(db.get(),"SELECT path FROM generation_inventory_path");
+            require(binding.row() && binding.textView(0)=="chart-inventory.sqlite" && !binding.row(),
+                    "Nonportable feature database binding");
+        }
         if (name=="features.sqlite") {
             Statement layout(db.get(),"SELECT count FROM feature_layout");
             require(layout.row() && layout.integer(0)==4 && !layout.row(),"Wrong feature layout");
@@ -261,6 +292,22 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
         for (auto level:{"crude","low","medium","high","full"})
             require(fs::is_regular_file(root/"basemap/prepared"/level/"mesh.sqlite"),"Missing basemap mesh");
     if (m.at("type")=="vector") {
+        auto db=openDb(root/"chart-inventory.sqlite",SQLITE_OPEN_READONLY);
+        sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF; PRAGMA cache_size=-512");
+        Statement heads(db.get(),"SELECT h.identity,r.source,r.generation_manifest,r.fingerprint "
+            "FROM head h JOIN revision r ON h.active=r.id WHERE h.collection='installed'");
+        U64 count=0;
+        while (heads.row()) {
+            check(stop);
+            const auto source=heads.text(1), manifest=heads.text(2), fingerprint=heads.text(3);
+            safePath(source);
+            safePath(manifest);
+            require(digestText(fingerprint) && manifest.starts_with("dataset-generations/"+fingerprint+"/p/16-") &&
+                    fs::is_regular_file(root/source) && fs::is_regular_file(root/manifest) &&
+                    fs::is_regular_file((root/manifest).replace_extension(".mesh")),"Incomplete chart "+heads.text(0));
+            ++count;
+        }
+        require(count && count==number(m,"chart_count",2000000),"Inventory count mismatch");
         for (auto name:{"features.sqlite","chart-inventory.sqlite","features.sqlite.part-0.sqlite",
                         "features.sqlite.part-1.sqlite","features.sqlite.part-2.sqlite","features.sqlite.part-3.sqlite"})
             require(fs::is_regular_file(root/name),"Missing vector database");
@@ -433,8 +480,22 @@ public:
     }
 };
 void verify(const Json& m,const fs::path& path,std::stop_token stop) {
-    if (m.at("type")=="virtual") integrity(path/"chart-inventory.sqlite");
-    else verifyTree(path,m,stop,true);
+    if (m.at("type")=="virtual") {
+        integrity(path/"chart-inventory.sqlite");
+        auto db=openDb(path/"chart-inventory.sqlite",SQLITE_OPEN_READONLY);
+        sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF");
+        Statement heads(db.get(),"SELECT r.generation_manifest FROM head h JOIN revision r ON h.active=r.id "
+                                 "WHERE h.collection='installed'");
+        U64 count=0;
+        while(heads.row()) {
+            check(stop);
+            auto manifest=heads.text(0);
+            safePath(manifest);
+            require(fs::is_regular_file(path/manifest),"Missing installed raster generation");
+            ++count;
+        }
+        require(count>=number(m,"indexed_sheets",100000),"Incomplete raster coverage");
+    } else verifyTree(path,m,stop,true);
 }
 void install(Registry& registry,Json m,const fs::path& source,bool offline,std::stop_token stop,std::ostream& out) {
     auto id=field(m,"id"), rev=field(m,"revision");
@@ -450,13 +511,20 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
         if (raster) {
             require(!offline && acquireRaster && m.at("operation")==id,"Virtual packs need original provider access");
             acquireRaster(id,stage,out,stop);
-            integrity(stage/"chart-inventory.sqlite");
+            verify(m,stage,stop);
             U64 size=0;
             for (auto& item:fs::recursive_directory_iterator(stage)) if (item.is_regular_file()) size+=item.file_size();
             m["disk_usage"]=size;
         } else unpack(m,stage,source,stop,out);
         check(stop);
         fs::rename(stage,dest);
+    }
+    if (m.at("type")=="vector" && ensurePortrayal) {
+        require(m.at("portrayal_catalogue")=="33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c",
+                "Unsupported IHO portrayal catalogue");
+        out << "Checking IHO S-101 symbol catalogue and palette atlases\n" << std::flush;
+        ensurePortrayal(source,offline,stop);
+        check(stop);
     }
     registry.change(id,&m);
     if (source.empty()) for (auto& v:m.at("volumes")) fs::remove(parent/(field(v,"sha256")+".part"));
@@ -511,7 +579,7 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
         else if (arg=="--install-pack-dir") {
             select("local");
             for (auto& file:fs::directory_iterator(utf8Path(next())))
-                if (file.path().filename().string().ends_with(".manifest.json")) local(file.path());
+                if (file.path().filename().u8string().ends_with(u8".manifest.json")) local(file.path());
         } else if (arg=="--download-pack") {select("download");ids.insert(next());}
         else if (arg=="--download-pack-region") {select("download");regions.insert(next());}
         else if (arg=="--download-packs-radius" || arg=="--download-packs-bbox") {
@@ -522,6 +590,8 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
             select("download");groups.insert(arg.substr(arg.rfind('-')+1));
         } else throw std::invalid_argument("Unknown pack argument "+arg);
     }
+    require((operation=="download" || !terrain) && (!terrain || !ids.empty() ||
+            !groups.empty() || !regions.empty() || !areas.empty() || all),"Invalid --with-3d selection");
     require(!operation.empty() && !directory.empty(),"Missing pack operation or directory");
     fs::create_directories(directory);
     chart::CacheLock lock(directory/".pack-lock",stop);
@@ -621,7 +691,8 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
 }
 } // namespace
 
-void configure(fs::path root,Acquire handler) {
+void configure(fs::path root,Acquire handler,EnsurePortrayal ensure) {
+    ensurePortrayal=std::move(ensure);
     directory=std::move(root);
     acquireRaster=handler;
     chart::setPackRoot(directory);

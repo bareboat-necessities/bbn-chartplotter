@@ -135,8 +135,8 @@ std::vector<Candidate> candidates(sqlite3* db, const Request& r) {
 }
 
 struct StationIndex::Impl {
-    sqlite::Connection db;
-    explicit Impl(const Path& cache) : db(openStore(cache)) {}
+    Path file;
+    explicit Impl(const Path& cache) : file(cache / "hydro" / "hydro.sqlite") {}
 };
 StationIndex::StationIndex(const Path& cache) : impl_(std::make_unique<Impl>(cache)) {}
 StationIndex::~StationIndex() = default;
@@ -145,9 +145,14 @@ std::vector<Station> StationIndex::nearby(Request r) const {
         std::abs(r.position.latitude)<=90 && std::abs(r.position.longitude)<=180))
         throw std::invalid_argument("Invalid station query");
     std::vector<Station> out;
-    for (auto& entry : candidates(impl_->db.get(),r)) {
-        if (out.size() >= r.limit) break;
-        out.push_back(std::move(entry.second));
+    if (std::filesystem::is_regular_file(impl_->file)) {
+        const auto name = impl_->file.u8string();
+        auto db = sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READONLY);
+        sqlite3_busy_timeout(db.get(),2000);
+        for (auto& entry : candidates(db.get(),r)) {
+            if (out.size() >= r.limit) break;
+            out.push_back(std::move(entry.second));
+        }
     }
     withInstalledHydro([&](sqlite3* db, const Path&) {
         for (auto& [id, station] : candidates(db,r)) {
@@ -239,6 +244,9 @@ static Report prepareLocal(const Path& cache, Request request, std::stop_token s
           std::abs(request.position.latitude)<=90 && std::abs(request.position.longitude)<=180))
         throw std::invalid_argument("Invalid hydrographic region or window");
     const auto dir = cache / "hydro";
+    // Offline queries on a new machine can be satisfied entirely by installed
+    // files. Do not create empty databases, WALs or locks for these lookups.
+    if (request.offline && !std::filesystem::is_regular_file(dir / "hydro.sqlite")) return {};
     CacheLock lock(dir / "prepare.lock", stop);
     auto db = openStore(cache);
     HttpFetchSession session;

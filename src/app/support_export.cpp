@@ -1,15 +1,20 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
 // Headless pack generation. The codecs and compositors are shared with the viewer.
+#include "charts/pack_roots.hpp"
 #include "downloader/http_fetch.hpp"
 #include "hydro/hydro.hpp"
 #include "hydro/supplement.hpp"
 #include "relief/relief_loader.hpp"
 #include "sqlite/sqlite.hpp"
+#include "scheduler/worker_pool.hpp"
 #include "terrain/regional_terrain.hpp"
 #include "terrain/terrain_source.hpp"
 #include "terrain/terrain_store.hpp"
 
 #include <chrono>
+#include <array>
+#include <deque>
+#include <future>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -86,6 +91,36 @@ void hydrography(const Path& cache, unsigned window) {
     }
 }
 
+// Parse complete records only. Never treat a partial final row as a clean EOF.
+void forEachTile(const Path& runs, const auto& visit) {
+    std::ifstream input(runs);
+    if (!input) throw std::runtime_error("Cannot open terrain runs");
+    std::uint64_t count{};
+    while (!(input >> std::ws).eof()) {
+        int z, y, first, last;
+        if (!(input >> z >> y >> first >> last) || !validTerrainTileId({z,first,y}) ||
+            !validTerrainTileId({z,last,y}) || first > last)
+            throw std::runtime_error("Invalid export tile span");
+        for (int x=first; x<=last; ++x) {
+            visit(TerrainTileId{z,x,y});
+            ++count;
+        }
+    }
+    if (!count || input.bad()) throw std::runtime_error("Cannot read terrain runs");
+    std::cout << count << " terrain tiles processed\n";
+}
+
+void checkTerrain(const Path& registry, const Path& runs) {
+    setPackRoot(registry);
+    // Only the immutable installed reader is reachable here. No source grids,
+    // chart preparation or writable generated-data store are opened.
+    forEachTile(runs, [](TerrainTileId id) {
+        auto tile = installedTerrain(id);
+        if (!tile || tile->id != id || tile->contributions.empty())
+            throw std::runtime_error("Missing installed terrain tile or provenance");
+    });
+}
+
 void terrain(const Path& cache, const Path& runs) {
     WorldTerrainSource world(cache);
     (void)world.refresh();
@@ -93,45 +128,50 @@ void terrain(const Path& cache, const Path& runs) {
     (void)regional.refresh();
     RegionalTerrainNames names;
     TerrainStore output(cache / terrainStoreCacheDirectory / "pack.sqlite3", 1ULL << 40);
-    std::vector<std::shared_ptr<const HeightTile>> batch;
-    const auto flush = [&] {
-        std::vector<TerrainCacheEntry> entries;
-        for (const auto& tile : batch) entries.push_back({"bbn-pack-v1", *tile, {.prepared=true}});
-        if (!entries.empty() && output.writeBatch(entries) != entries.size())
-            throw std::runtime_error("Terrain pack write failed");
-        batch.clear();
-    };
-    std::ifstream input(runs);
-    int z, y, first, last;
-    while (input >> z >> y >> first >> last) {
-        if (!validTerrainTileId({z,first,y}) || !validTerrainTileId({z,last,y}) || first > last)
-            throw std::runtime_error("Invalid export tile span");
-        for (int x=first; x<=last; ++x) {
-            const TerrainTileId id{z,x,y};
-            auto tile = world.load(id,{},true);
-            if (!tile) throw std::runtime_error("Missing world terrain");
-            auto sources = regional.sources(id);
-            if (!sources.rasters.empty()) {
-                bool complete{};
-                auto composed = composeRegionalTerrain(*tile,sources,{},&complete,&names);
-                if (!complete) throw std::runtime_error("Incomplete regional source coverage");
-                if (composed) tile = std::move(composed);
-            }
-            batch.push_back(std::move(tile));
-            if (batch.size() == 16) flush();
+    // Keep the compositor busy while the single writer compresses each
+    // preceding batch. Preserve input order independent of worker completion.
+    WorkerPool workers(std::min(8u,defaultWorkerCount()),{},WorkerPool::CountPolicy::headless);
+    using Tile = std::shared_ptr<const HeightTile>;
+    std::deque<std::future<Tile>> pending;
+    const auto compose = [&](TerrainTileId id) {
+        auto tile = world.loadForExport(id);
+        if (!tile) throw std::runtime_error("Missing world terrain");
+        auto sources = regional.sources(id);
+        if (!sources.rasters.empty()) {
+            bool complete{};
+            auto composed = composeRegionalTerrain(*tile,sources,{},&complete,&names);
+            if (!complete) throw std::runtime_error("Incomplete regional source coverage");
+            if (composed) tile = std::move(composed);
         }
-    }
-    if (!input.eof()) throw std::runtime_error("Cannot read terrain runs");
-    flush();
-    world.flushPrepared();
+        return tile;
+    };
+    const auto flush = [&] {
+        std::array<Tile,16> batch;
+        std::vector<TerrainCacheEntry> entries;
+        entries.reserve(batch.size());
+        for (auto& tile : batch) {
+            if (pending.empty()) break;
+            tile = pending.front().get();
+            pending.pop_front();
+            entries.push_back({"bbn-pack-v1", *tile, {.prepared=true}});
+        }
+        if (output.writeBatch(entries) != entries.size())
+            throw std::runtime_error("Terrain pack write failed");
+    };
+    forEachTile(runs, [&](TerrainTileId id) {
+        pending.push_back(workers.submit(Priority::coarseTerrain, [compose,id] { return compose(id); }));
+        if (pending.size() >= 16+workers.size()*2) flush();
+    });
+    while (!pending.empty()) flush();
 }
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 4) throw std::invalid_argument("bbn-support-export CACHE hydro DAYS | CACHE terrain RUNS");
+    if (argc != 4) throw std::invalid_argument("bbn-support-export CACHE hydro DAYS | CACHE terrain RUNS | PACKS check-terrain RUNS");
     const std::string action = argv[2];
     if (action == "hydro") hydrography(argv[1],std::stoul(argv[3]));
     else if (action == "terrain") terrain(argv[1],argv[3]);
+    else if (action == "check-terrain") checkTerrain(argv[1],argv[3]);
     else throw std::invalid_argument("Unknown export type");
     return 0;
 } catch (const std::exception& error) {

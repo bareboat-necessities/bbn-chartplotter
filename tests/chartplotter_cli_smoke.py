@@ -278,8 +278,6 @@ def run_suite(args, work):
     cli("reinstall cached OSM basemap", *empty, *offline, "--install-basemap", "crude",
         "--download-jobs", "2", expect="resolution crude | reused")
     cli("prepare cached basemap", *empty, *offline, "--prepare-basemap", expect="resolution crude | reused")
-    cli("reject standalone selection", "--prepare-cell-list", work / "missing.txt",
-        status=1, expect="--prepare-cell-list requires --prepare-cached")
     prepared = cli("prepare cached charts headlessly", *empty, *offline, "--prepare-cached",
                    "--prepare-jobs", "2", "--profile",
                    expect="Cached ENC meshes ready: 0/0")

@@ -908,11 +908,11 @@ struct WorldTerrainSource::Impl {
     }
 
     std::shared_ptr<const HeightTile> readTile(Source& source, std::unique_ptr<TerrainStore>& store, TerrainTileId id,
-                                               std::stop_token stop, bool prepared) {
+                                               std::stop_token stop, bool prepared, bool cacheTile) {
         if (id.zoom <= 1 && !source.packagedTiles.empty()) {
             return source.packagedTiles[id.zoom == 0 ? 0 : 1 + id.x + 2 * id.y];
         }
-        if (!store) store = takeStore();
+        if (cacheTile && !store) store = takeStore();
         if (store) {
             try {
                 if (auto cached = store->read(id, source.generation); cached && !stop.stop_requested()) {
@@ -976,7 +976,7 @@ struct WorldTerrainSource::Impl {
     }
 
     std::shared_ptr<const HeightTile> compose(const SourceSet& sources, std::unique_ptr<TerrainStore>& store,
-                                              TerrainTileId id, std::stop_token stop, bool prepared) {
+                                              TerrainTileId id, std::stop_token stop, bool prepared, bool cacheTile) {
         std::array<Source*, std::tuple_size_v<SourceSet>> candidates{};
         auto end = candidates.begin();
         for (const auto& source : sources) {
@@ -995,7 +995,7 @@ struct WorldTerrainSource::Impl {
             if (composed && !compatible && completeFallback) continue;
             std::shared_ptr<const HeightTile> input;
             try {
-                input = readTile(source, store, id, stop, prepared);
+                input = readTile(source, store, id, stop, prepared, cacheTile);
             } catch (const ResourcePressure&) {
                 throw;
             } catch (const std::exception& error) {
@@ -1025,13 +1025,13 @@ struct WorldTerrainSource::Impl {
         return composed;
     }
 
-    std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop, bool prepared) {
+    std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop, bool prepared, bool cacheTile) {
         if (!validTerrainTileId(id) || stop.stop_requested()) return {};
         const auto selected = refresh(false, stop);
         if (!selected || stop.stop_requested()) return {};
         std::unique_ptr<TerrainStore> store;
         const terrain_trace::Scope composition("world_source_composition", id);
-        auto tile = compose(selected->sources, store, id, stop, prepared);
+        auto tile = compose(selected->sources, store, id, stop, prepared, cacheTile);
         stores.give(std::move(store));
         if (stop.stop_requested() || inventory.load() != selected) return {};
         return tile;
@@ -1098,7 +1098,11 @@ std::shared_ptr<const HeightTile> WorldTerrainSource::loadPackagedRoot(std::stop
 }
 
 std::shared_ptr<const HeightTile> WorldTerrainSource::load(TerrainTileId id, std::stop_token stop, bool prepared) {
-    return impl_->load(id, stop, prepared);
+    return impl_->load(id, stop, prepared, true);
+}
+
+std::shared_ptr<const HeightTile> WorldTerrainSource::loadForExport(TerrainTileId id) {
+    return impl_->load(id, {}, false, false);
 }
 
 std::shared_ptr<const TerrainErrorCertificates> WorldTerrainSource::errorCertificates() const {

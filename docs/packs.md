@@ -1,0 +1,69 @@
+# Installing prepared charts
+
+Use **Ctrl+K**, **Layers → Packs**, or the expanded status bar. The panel shows installed revisions, matching terrain, space and update information. Use **View**, **Center** or **Boat** to narrow the choices. Boat selection requires a current position from the host. Tap a pack for the footprint preview. During a download, **Pause** keeps partial volumes and **Resume** retries the operation. Reopen the viewer if the chart list has not refreshed.
+
+This feature is under validation. The [pack repository](https://github.com/bareboat-necessities/bbn-charts-packs) lists planned coverage. Only published revisions appear in online discovery. Before first publication the catalogue request can return 404. Ordinary chart downloads and local preparation remain available.
+
+## Planning a trip
+
+```sh
+chartplotter --list-packs
+chartplotter --list-pack-regions
+chartplotter --pack-info osea-japan
+chartplotter --download-pack-region japan --with-3d --with-shapes --with-tides-currents --dry-run
+chartplotter --download-pack-region japan --with-3d --with-shapes --with-tides-currents
+chartplotter --offline
+```
+
+On a 4 GB Raspberry Pi, start with the region you need. A fast USB SSD or NVMe drive gives room for both the current version and its replacement. Downloads and extraction are sequential. Check the dry run before using a microSD card. Allow additional room for filesystem overhead, provider downloads and alternative portrayals. Real Raspberry Pi timing measurements are pending.
+
+```sh
+chartplotter --download-packs-osea-europe --with-3d --with-shapes --with-tides-currents
+chartplotter --download-pack noaa-east --with-3d --with-shapes --with-tides-currents
+chartplotter --download-pack brazil-raster --download-pack peru-raster --with-3d --with-shapes --with-tides-currents
+chartplotter --download-packs-radius -74.0445,40.6892,150 --dry-run
+chartplotter --download-packs-bbox 3,51,8,54 --dry-run
+```
+
+The radius is in nautical miles. Geographic selection currently uses conservative bounding boxes, so check the selected IDs before downloading. Brazil and Peru fetch original charts directly from the providers and prepare them once. Direct acquisition needs network access. A missing size estimate for a virtual pack means the transfer size is unknown.
+
+## USB and offline use
+
+Keep the trusted release manifest and all numbered volumes together. A standalone volume alone is insufficient. Place the [official IHO catalogue](https://registry.iho.int/cmm/downLoad.do?idx=1138) beside the manifest as `Signed101_PC_2.1.0.zip` when the destination has no cached symbols and you have rights to use it. The expected SHA-256 is `33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c`. Online installation can acquire it directly. This is a shared symbol dependency. Creating the initial palette atlases is separate from feature ingestion and chart mesh preparation.
+
+```sh
+chartplotter --offline --install-pack /media/usb/osea-japan.manifest.json
+chartplotter --offline --install-pack-dir /media/usb/bbn-packs
+chartplotter --offline --verify-packs
+chartplotter --offline
+```
+
+By default BBN stores revisions inside the cache under `packs`. Use the same custom root for installation and viewing. Move the whole directory including `registry.sqlite` with the viewer closed. Keep the ordinary cache for symbols, local updates and non-default styles.
+
+```powershell
+chartplotter.exe --packs-dir E:\BBN\Packs --install-pack-dir F:\BBN\USB
+chartplotter.exe --packs-dir E:\BBN\Packs --offline
+```
+
+```sh
+chartplotter --packs-dir /mnt/nvme/bbn-packs --download-pack osea-japan
+chartplotter --packs-dir /mnt/nvme/bbn-packs --offline
+```
+
+## Maintenance
+
+```sh
+chartplotter --pack-status
+chartplotter --check-pack-updates
+chartplotter --update-pack osea-japan
+chartplotter --verify-pack osea-japan
+chartplotter --update-packs
+chartplotter --prune-packs
+chartplotter --remove-pack osea-japan
+```
+
+An update activates only after verification. Rerun a failed operation to reuse downloaded bytes. Retired revisions stay on disk until pruning. Removal unregisters the selection and attempts to remove its retired files. Close active readers and retry pruning if a lease is busy. Other selections such as matching 3D terrain are independent.
+
+Four depth shades are the default. Explicit `--depth-shades 4` shares that mesh. A different safety profile or `--depth-shades 2` can create a local variant. A schema or portrayal mismatch needs a compatible release. Keep the four feature shards and their routing database intact. Never copy individual databases into a different writable cache.
+
+Use approved charts for navigation. Check data dates and local notices. OSEA coverage and modeled contours can be incomplete. EMODnet terrain is for visualization only. Do not use it for navigation or safety at sea. Refresh forecasts before expiry.

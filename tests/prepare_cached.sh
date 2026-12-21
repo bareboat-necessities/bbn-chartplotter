@@ -28,6 +28,10 @@ prepare_cached() {
         "$plotter" --prepare-cached --prepare-jobs 2 --cache-dir "$cache" "$@"
 }
 
+if "$plotter" --prepare-cell-list "$work/missing.txt" > "$work/standalone.log" 2>&1; then
+    exit 1
+fi
+grep -Fq -- "--prepare-cell-list requires --prepare-cached" "$work/standalone.log"
 printf '%s\n' US5BOSCD US9BAD99 > "$work/selection"
 if prepare_cached --prepare-cell-list "$work/selection" > "$work/missing.log" 2>&1; then
     exit 1
