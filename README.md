@@ -257,7 +257,7 @@ Press **W** until the view tilts past 60°. In **Layers**, choose **2D shaded re
 
 ![Hawaiʻi in shaded relief, with chart fills and in terrain exploration mode](docs/terrain-hawaii-modes.png)
 
-The package includes a coarse worldwide grid from the [GEBCO Bathymetric Compilation Group 2026](assets/GEBCO-NOTICE.md). Try the North Atlantic without a network connection.
+The package includes a 4 arcminute worldwide grid from the [GEBCO Bathymetric Compilation Group 2026](assets/GEBCO-NOTICE.md). Try the North Atlantic without a network connection.
 
 ```sh
 chartplotter --offline --basemap-only --relief-mode exploration --view=-78,0,-7,49 --tilt 65

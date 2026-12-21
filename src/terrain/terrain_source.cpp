@@ -509,9 +509,8 @@ struct WorldTerrainSource::Impl {
         std::atomic<Clock::time_point> retryAfter{};
         std::atomic<unsigned> readFailures{};
 
-        // Bound the spatial footprint of a native read. Up to the packaged four-arcminute resolution, standalone
-        // grids can also supply the overview. Large installations leave
-        // coarse nodes on the coarse level or the packaged fallback.
+        // Medium and smaller grids can supply the entire overview. Bound
+        // native read windows for finer grids by using them only at depth.
         bool fits(int zoom) const {
             constexpr double maximumPixelsPerInterval = 12.0;
             const auto spacing = 360.0 / ((1 << zoom) * HeightTile::intervals);

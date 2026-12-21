@@ -96,12 +96,16 @@ foreach(SHADER chart.vert solid.vert uniform.vert glyph.vert chart.frag raster.v
 endforeach()
 
 set(WORLD_COASTLINE_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/ne_50m_land.geojson")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WORLD_COASTLINE_ASSET}")
-# Embed the GeoJSON as character constants: MSVC limits a string literal to 64 KiB.
-file(READ "${WORLD_COASTLINE_ASSET}" WORLD_COASTLINE_BYTES HEX)
-string(REGEX REPLACE "(................................)" "\\1\n" WORLD_COASTLINE_BYTES "${WORLD_COASTLINE_BYTES}")
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "'\\\\x\\1'," WORLD_COASTLINE_BYTES "${WORLD_COASTLINE_BYTES}")
-configure_file(cmake/world_coastline_data.hpp.in generated/world_coastline_data.hpp @ONLY)
+set(WORLD_COASTLINE_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/world_coastline_data.hpp")
+add_executable(build-world-coastline tools/build_world_coastline.cpp)
+target_include_directories(build-world-coastline PRIVATE src)
+target_link_libraries(build-world-coastline PRIVATE deps::chart-data)
+add_custom_command(
+    OUTPUT "${WORLD_COASTLINE_HEADER}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND build-world-coastline "${WORLD_COASTLINE_ASSET}" "${WORLD_COASTLINE_HEADER}"
+    DEPENDS build-world-coastline "${WORLD_COASTLINE_ASSET}"
+    VERBATIM)
 
 set(NATIVE_ENC_SOURCES
     src/portrayal/native_enc/depth_and_spool.cpp
@@ -228,7 +232,7 @@ add_library(chart-data STATIC
     src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
-    src/charts/world_coastline.cpp
+    src/charts/world_coastline.cpp "${WORLD_COASTLINE_HEADER}"
     src/charts/basemap_sources.cpp src/charts/basemap_mesh.cpp src/charts/basemap_runtime.cpp
     src/raster/bsb_chart.cpp src/raster/bsb_filter.cpp
     src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
