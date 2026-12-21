@@ -76,7 +76,15 @@ def main():
             if "--tilt" not in flags:
                 cmd.append("--no-relief")
             print(image,flush=True)
-            subprocess.run(cmd,check=True,timeout=150)
+            run=subprocess.run(cmd,timeout=150,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+            if run.returncode or "could not be prepared" in run.stdout or "Ready with " not in run.stdout:
+                raise RuntimeError(run.stdout[-4000:])
+            extent=next(line for line in run.stdout.splitlines() if line.startswith("Snapshot EPSG:3857 extent "))
+            reference=args.output/f"{name}-{mode}.extent"
+            if args.phase=="before":
+                reference.write_text(extent)
+            elif reference.read_text()!=extent:
+                raise ValueError(f"Mismatched extent for {image}")
             if image.stat().st_size<4096:
                 raise ValueError("Empty image")
 

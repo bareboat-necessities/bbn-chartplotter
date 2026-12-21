@@ -105,6 +105,10 @@ std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas, bool retai
             const auto ink = atlas.palette == ChartPalette::day ? color(108, 163, 197) :
                              atlas.palette == ChartPalette::dusk ? color(36, 66, 89) : color(12, 30, 45);
             result.palette[communityWaterPaletteIndex] = water;
+            for (unsigned i = 1; i < oseaDepthNames.size(); ++i) {
+                auto& depth = result.palette[oseaDepthFirst + i];
+                depth = oseaWaterTint(depth, water);
+            }
             result.surfaces[communityWaterPaletteIndex] = Surface::water;
             result.waterPattern = {
                 {glyph.u0, glyph.v0, glyph.u1, glyph.v1}, {glyph.width, glyph.height},

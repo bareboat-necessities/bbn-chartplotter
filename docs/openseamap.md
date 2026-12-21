@@ -485,3 +485,31 @@ differences are inconclusive. Removing the supplement for
 `b2_900000000_-600000000.osea` and then restoring it changed exactly one
 Australian inventory entry on each pass. No Raspberry Pi or Windows timing
 is inferred from these runs.
+
+### Pacific visual review
+
+These 1280 × 800 captures use Trixie package 863 with Vulkan llvmpipe.
+Both sides use identical geography and the same executable. The frames
+precede the change that mixes one third of the community water color into
+submerged depth fills. They document why the Perth palette was adjusted.
+
+| View | Geography only | With evaluation depths |
+| --- | --- | --- |
+| Tokyo Bay | [Before](openseamap/tokyo-day-before.png) | [After](openseamap/tokyo-day-after.png) |
+| Japan Trench | [Before](openseamap/trench-day-before.png) | [After](openseamap/trench-day-after.png) |
+| Pacific slope, rotated and tilted relief | [Before](openseamap/slope-extra-before.png) | [After](openseamap/slope-extra-after.png) |
+| Great Barrier Reef, national compilation | [Before](openseamap/reef-day-before.png) | [After](openseamap/reef-day-after.png) |
+| Whitsundays | [Before](openseamap/whitsundays-day-before.png) | [After](openseamap/whitsundays-day-after.png) |
+| Rottnest Island | [Before](openseamap/rottnest-day-before.png) | [After](openseamap/rottnest-day-after.png) |
+| Fremantle, night | [Before](openseamap/fremantle-extra-before.png) | [After](openseamap/fremantle-extra-after.png) |
+
+The capture script covers 24 Pacific locations plus five alternative views.
+The logged EPSG:3857 bounds and loaded cell counts matched in all 29 pairs.
+Exactly 22 pairs differed in pixel values. Sydney Harbour, Sydney Heads,
+Pittwater, Fukuoka, Nagasaki, Kobe and Yokohama were unchanged. A coarser
+band may contain depth contours while the harbor view lacks suitable data.
+Fukuoka, Nagasaki, Cairns and Moreton Bay had rectangular background gaps
+in both phases. These remain open geographic coverage issues. The survey
+pattern remains visible, including offshore. Deep contour lines can be
+unlabeled at overview scale. These captures cannot validate navigational
+accuracy or establish complete coverage.
