@@ -33,7 +33,7 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 4 Approach | > 65,000 to 200,000 | 0.25° |
 | 5 Harbor | ≤ 65,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/a5fccdc6ac65fdc171e34ec57d9adc03262c5153/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/7e83d3dfe6d5f39886be8d45925a840b705fcf6c/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -118,7 +118,7 @@ and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
 are omitted unless there is boating or nautical evidence. From one to five
 hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/a5fccdc6ac65fdc171e34ec57d9adc03262c5153/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/7e83d3dfe6d5f39886be8d45925a840b705fcf6c/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
@@ -383,3 +383,13 @@ Wall time includes process startup. Filesystem output uses Linux child
 resource accounting in 512-byte blocks. WAL totals are sampled at
 200 ms intervals and measure concurrent file size. Physical microSD
 writes and native Pi timings remain unmeasured.
+
+### Release validation for supplements
+
+The product check downloads declared depth packs alongside geographic packs
+and requires every referenced companion to be present during extraction.
+Ordinary interactive loading can still show geography before a supplement
+arrives. The upstream [source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/7e83d3dfe6d5f39886be8d45925a840b705fcf6c/docs/hydro-rights.md)
+lists the specific licensing and use conditions for the two German BSH
+products, the Dutch IENC inputs and the Helgoland survey. Only the last
+of these is included in the public European release candidate.

@@ -17,6 +17,7 @@ check_grid() (
     source tools/release.sh
     frozen_coverage > "$work/frozen.json"
     check_bands "$work/frozen.json" "$1"
+    public_assets "$1"
     # Use the complete pack sizes even when a view needs only a slice.
     jq -e --argjson catalog "$(stat -c %s "$1")" '
         all(.assets[]; .bytes | type == "number" and . > 0 and . == floor) and
@@ -58,7 +59,9 @@ cmake -S . -B checker -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build checker --parallel 4 --target osea-product-check
 native/osea-inspect "$index" --catalog-only
 # The reader has checked every pack name, URL, group and physical interval.
-jq -r '.assets | to_entries[] | [.value.url,.key,.value.sha256] | @tsv' "$index" > "$work/packs"
+jq -r '. as $m | (.assets | to_entries[] | [.value.url,.key,.value.sha256]),
+    (.tiles[] | select(has("depth")) | (.depth.sha256+".depth.pack") as $key |
+     [($m.assets[.pack].url | sub("[^/]+$";$key)),$key,.depth.sha256]) | @tsv' "$index" > "$work/packs"
 export -f fetch hash_file
 export work
 xargs -n3 -P4 bash -euc 'fetch "$1" "$work/$2" "$3" 134217728' _ < "$work/packs"
