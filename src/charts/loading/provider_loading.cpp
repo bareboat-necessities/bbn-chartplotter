@@ -138,7 +138,7 @@ std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCom
     auto page = std::make_shared<Page>(pack.parent_path(), DatasetVersionRef{pack.generic_string(), tile.filename().string(), key}, stop);
     const auto workspace = tile.parent_path();
     const auto mesh = workspace / "page.mesh";
-    const auto decoderBytes = oseaDecoderReservation(driverPreparationBytes(tile, {}, stop));
+    const auto decoderBytes = oseaPreparationReservation(tile, driverPreparationBytes(tile, {}, stop), stop);
     auto work = compiler.reservePreparation(tile, decoderBytes, stop);
     std::optional<Chart> chart;
     try {
@@ -220,7 +220,9 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     }
     std::error_code archiveError;
     const bool localGenerationOnly = (cell.snapshotOnly() || (!sources.refresh && !sources.refreshCachedCells)) &&
-        !fs::is_regular_file(saved, archiveError);
+        !fs::is_regular_file(saved, archiveError) &&
+        !(cell.osea && installed && installed->providerFingerprint != cell.version() &&
+          cachedOseaSlice(saved, cell, stop));
     if (!useCachedArchive && installed && !installed->generationManifest.empty() &&
         (cell.installedOnly() || (sources.offline && !cell.osea) || !refreshFailure.empty() || localGenerationOnly)) {
         return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
@@ -268,7 +270,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
                                                 << failure.what() << '\n';
                 }
             }
-            const auto key = fingerprintSources({tile}, stop, oseaNormalization);
+            const auto key = fingerprintSources(encSourceFiles({tile, {}, {}}), stop, oseaNormalization);
             if (pass == OseaPass::refine && !current) {
                 // Publish the entire cell independently of whether every
                 // visible mesh frame fits in the decoded chart budget.

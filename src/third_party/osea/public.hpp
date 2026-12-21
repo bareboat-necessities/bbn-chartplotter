@@ -141,7 +141,7 @@ struct PublicCursor : Cursor {
     return bytes;
   }
   void start(unsigned fields, size_t rows) {
-    require(array() == fields && number() == 5, "unsupported public frame");
+    require(array() == fields && number() == 6, "unsupported public frame");
     auto count = array();
     require(count <= budget, "excessive string pool");
     spend(count * sizeof(std::string_view));

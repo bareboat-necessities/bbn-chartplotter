@@ -1,0 +1,37 @@
+#pragma once
+
+#include "core/chart.hpp"
+#include "portrayal/palette.hpp"
+#include <array>
+#include <cmath>
+
+namespace chart {
+// Keep these five reserved indices in sync with chart.vert. Only OSEA
+// depth polygons use them. Other providers keep the ordinary S-101 tokens.
+inline constexpr std::array oseaDepthNames{"DEPIT", "DEPVS", "DEPMS", "DEPMD", "DEPDW"};
+inline constexpr unsigned oseaDepthFirst = communityWaterPaletteIndex - oseaDepthNames.size();
+static_assert(oseaDepthFirst == 245);
+
+inline std::uint32_t oseaDepthFill(const PaletteColors& tokens, std::uint32_t fill) {
+    if ((fill & 0xffffu) != (paletteToken(0) & 0xffffu)) return fill;
+    for (unsigned i = 0; i < oseaDepthNames.size(); ++i) {
+        if (((tokens.color(oseaDepthNames[i]) ^ fill) & 0xffffffu) == 0)
+            return paletteToken(oseaDepthFirst + i, fill >> 24);
+    }
+    return fill;
+}
+
+// Short isolines from interpolated grids can be smaller than one display
+// pixel. Defer until about 2 mm across. Never cut an open path at a seam.
+constexpr float oseaContourScale(double spanMetres) {
+    // Use a few shared cutoffs so each loop does not create a render batch.
+    for (float scale : {65000.f, 32000.f, 16000.f, 8000.f, 4000.f, 2500.f, 1000.f})
+        if (spanMetres >= scale * .002) return scale;
+    return 500;
+}
+
+inline bool oseaTileEdge(double lon, double lat) {
+    return std::abs(lon * 4 - std::round(lon * 4)) < 1.e-8 ||
+           std::abs(lat * 4 - std::round(lat * 4)) < 1.e-8;
+}
+}

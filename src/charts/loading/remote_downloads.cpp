@@ -118,6 +118,9 @@ RemoteDownloads::RemoteDownloads(const ChartSources& sources, const std::vector<
             const auto& id = cells_[index];
             const auto* provider = remoteProviderCell(sources_, id);
             std::error_code error;
+            if (provider && provider->osea && !provider->osea->depthPath.empty() &&
+                sources.meshRequest.oseaPass == OseaPass::refine &&
+                !fs::is_regular_file(provider->osea->depthPath, error)) return false;
             if ((provider && provider->installedOnly()) || fs::is_regular_file(remoteArchive(sources_, id), error)) {
                 return true;
             }
@@ -268,6 +271,27 @@ void RemoteDownloads::download(std::stop_token stop) {
                 transfer = std::move(*charge);
             }
             const bool existed = fs::is_regular_file(saved);
+            // Fetch optional detail only on refinement. The preview is
+            // independent and remains usable if the supplement is absent.
+            const auto refineDepth = [&] {
+                if (!provider || !provider->osea || provider->osea->depthPath.empty() ||
+                    !preparation_ || sources_.meshRequest.oseaPass != OseaPass::refine) return;
+                try {
+                    const OriginTransfer origin(provider->downloadUrl(), chartProvider(provider->provider).perOrigin, cellToken);
+                    cacheOseaDepth(*provider,false,cellToken);
+                } catch (const std::exception& error) {
+                    checkStop(cellToken);
+                    std::osyncstream(std::clog) << "Optional OSEA depth unavailable for " << cell << ": " << error.what() << '\n';
+                }
+            };
+            const bool predicted = !preparation_ && priority_ == Priority::nearbyChart;
+            if (!existed && (preparation_ || predicted) && provider && provider->osea && !replace &&
+                cachedOseaSlice(saved, *provider, cellToken)) {
+                sourceLock.reset();
+                refineDepth();
+                completed(index, std::move(result));
+                continue;
+            }
             const auto status = readRefreshStatus(saved);
             const bool newPackage = provider && !advertisedPackageVersion(saved, *provider);
             const bool retryPackage = status.failure.empty() || refreshNow() - status.lastAttempt >= policy_.retryAfter;
@@ -302,27 +326,45 @@ void RemoteDownloads::download(std::stop_token stop) {
                 const auto incoming = saved.parent_path() /
                     (provider->archiveId() + ".incoming" + std::string(descriptor.archiveExtension));
                 const PackageTransfer transferring(skip_, cell);
-                const auto downloaded = downloadChartPackage(provider->downloadUrl(), incoming, descriptor.transferLimit,
-                    [&](const fs::path& path) {
-                        if (descriptor.profile == ProductProfile::osea) {
-                            validateOseaPack(path, *provider, cellToken);
-                            return;
-                        }
-                        if (descriptor.profile == ProductProfile::rasterBsb) {
-                            validateRasterPackage(path, cellToken, resources_.get());
-                            return;
-                        }
-                        const auto members = listEncArchiveCells(path, cellToken, maxChartArchiveExpandedBytes, resources_.get());
-                        if (std::ranges::count_if(members, [&](const auto& base) {
-                                return base.stem() == provider->cell;
-                            }) != 1) {
-                            throw std::runtime_error("Chart package must contain exactly one base for " + cell);
-                        }
-                    }, cellToken, replace || repair || newPackage ? fs::path{} : saved);
-                changedPackage = downloaded != saved;
-                commitChartDownload(downloaded, saved);
-                writePackageVersion(saved, *provider);
-                noteRefresh(saved);
+                bool ranged = false;
+                if (immutable && !existed && !replace && (predicted || (preparation_ && sources_.meshRequest.viewport))) {
+                    std::vector<const ProviderCell*> nearby;
+                    for (auto i = index+1; i < std::min(index+17, cells_.size()); ++i) {
+                        auto next = remoteProviderCell(sources_, this->cell(i));
+                        if (next && next->osea && next->archiveId() == provider->archiveId()) nearby.push_back(next);
+                    }
+                    ranged = fetchOseaRange(saved, incoming, *provider, std::move(nearby), cellToken);
+                }
+                if (ranged) {
+                    noteRefresh(saved);
+                    changedPackage = true;
+                } else {
+                    const auto downloaded = downloadChartPackage(provider->downloadUrl(), incoming, descriptor.transferLimit,
+                        [&](const fs::path& path) {
+                            if (descriptor.profile == ProductProfile::osea) {
+                                validateOseaPack(path, *provider, cellToken);
+                                return;
+                            }
+                            if (descriptor.profile == ProductProfile::rasterBsb) {
+                                validateRasterPackage(path, cellToken, resources_.get());
+                                return;
+                            }
+                            const auto members = listEncArchiveCells(path, cellToken, maxChartArchiveExpandedBytes, resources_.get());
+                            if (std::ranges::count_if(members, [&](const auto& base) {
+                                    return base.stem() == provider->cell;
+                                }) != 1) {
+                                throw std::runtime_error("Chart package must contain exactly one base for " + cell);
+                            }
+                        }, cellToken, replace || repair || newPackage ? fs::path{} : saved);
+                    changedPackage = downloaded != saved;
+                    commitChartDownload(downloaded, saved);
+                    writePackageVersion(saved, *provider);
+                    noteRefresh(saved);
+                }
+                if (immutable && fs::is_regular_file(saved)) {
+                    std::error_code ignored;
+                    fs::remove(saved.string() + ".ranges", ignored);
+                }
             } else if (!provider && refreshDue) {
                 const OriginTransfer origin("https://www.charts.noaa.gov", chartProvider(ChartProvider::noaa).perOrigin, cellToken);
                 result.checked = true;
@@ -349,11 +391,13 @@ void RemoteDownloads::download(std::stop_token stop) {
                 if (provider) result.downloadedAlias = changedPackage;
                 else if (result.checked) noteRefresh(saved);
             }
+            refineDepth();
             if (inventory_ && startedTransfer) {
-                const auto path = result.staged ? result.staged->archive : saved;
+                const auto path = result.staged ? result.staged->archive :
+                    immutable && !fs::is_regular_file(saved) ? fs::path(saved.string() + ".ranges") : saved;
                 std::error_code error;
                 const auto bytes = fs::file_size(path, error);
-                observe({SourceAvailability::local, {}, {}, saved.lexically_relative(sources_.cacheDirectory),
+                observe({SourceAvailability::local, {}, {}, path.lexically_relative(sources_.cacheDirectory),
                          error ? 0 : bytes});
                 const bool changed = changedPackage || (result.staged && result.staged->archive != saved);
                 if (!changed && provider && provider->provider == ChartProvider::peru) {

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "downloader/chart_provider.hpp"
+#include "downloader/http_fetch.hpp"
 
 namespace chart {
 
@@ -11,7 +12,7 @@ namespace chart {
 unsigned oseaViewportBand(unsigned usage);
 
 inline constexpr std::string_view oseaCatalogUrl =
-    "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v5/catalog.json";
+    "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v6/catalog.json";
 
 struct OseaPack {
     std::string id, url;
@@ -26,6 +27,11 @@ struct OseaSlice {
     std::shared_ptr<const OseaPack> pack;
     Bounds display;
     unsigned viewMask{};
+    std::string depthSha256{};
+    std::uint64_t depthBytes{};
+    std::filesystem::path depthPath{};
+    bool localEvaluation{};
+    std::string depthSource{}, depthDatum{};
 };
 
 std::vector<ProviderCell> readOseaCatalogue(const std::filesystem::path&, std::stop_token);
@@ -39,6 +45,13 @@ struct OseaReadAhead {
 OseaReadAhead oseaReadAhead(const ProviderCatalogue&, const std::filesystem::path& cache,
                             const ChartViewport&, unsigned prefetchNm, std::stop_token,
                             ChartMotion motion = {}, bool online = false);
+void cacheOseaDepth(const ProviderCell&, bool offline, std::stop_token);
+bool cachedOseaSlice(const std::filesystem::path&, const ProviderCell&, std::stop_token);
+bool validOseaRange(const HttpFetchResult&, std::uint64_t, std::uint64_t, std::uint64_t);
+using OseaTransfer = std::function<void(const std::string&, const std::filesystem::path&, std::uint64_t,
+                                        std::stop_token, const HttpFetchOptions&, HttpFetchResult&)>;
+bool fetchOseaRange(const std::filesystem::path&, const std::filesystem::path&, const ProviderCell&,
+                    std::vector<const ProviderCell*>, std::stop_token, const OseaTransfer& transfer = {});
 void validateOseaPack(const std::filesystem::path&, const ProviderCell&, std::stop_token);
 void extractOseaTile(const std::filesystem::path& pack, const ProviderCell& cell,
                      const std::filesystem::path& target, std::stop_token);

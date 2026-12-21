@@ -338,7 +338,7 @@ SemanticLimit classify(const EncPoint& point, unsigned usageBand, bool inland);
 
 float compilationLimit(float compilationScale, SemanticLimit limit, bool inland);
 
-// OSEA v5 promotes lighthouse assemblies to 1:5M or 1:10M, including
+// OSEA v6 promotes lighthouse assemblies to 1:5M or 1:10M, including
 // light_major records with no nominal range. Keep the source and rule
 // limits, without the additional local chart compilation cap.
 bool oseaPassageLight(const EncPoint& point, std::uint32_t sourceScale);

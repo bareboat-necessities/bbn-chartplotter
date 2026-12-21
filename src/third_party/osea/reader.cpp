@@ -22,7 +22,7 @@ std::string packUrl(Bounds b, const std::string &pack) {
       b[0] >= 120 && b[0] < 165 && b[1] >= 15 && b[1] < 60 ? "japan" :
       "europe";
   return "https://github.com/bareboat-necessities/osm-chart-tiles/releases/"
-         "download/tiles-" + region + "-v5-" +
+         "download/tiles-" + region + "-v6-" +
          origin(b[1], 's', 'n') + "-" + origin(b[0], 'w', 'e') + "/" + pack;
 }
 Tile tileIdentity(const std::string &id) {
@@ -58,7 +58,7 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
     require(depth <= 40, "catalog too deep");
     return true;
   });
-  require(j.at("format") == 5 && j.at("schema") == 5 &&
+  require(j.at("format") == 6 && j.at("schema") == 6 &&
               j.at("coveragePolicy") == 3 && j.at("bands") == bandTable() &&
               j.at("tiles").is_array() && j.at("assets").is_object(),
           "unsupported scale catalog");
@@ -86,6 +86,22 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
     t.file = path.parent_path() / name;
     t.offset = row.at("offset").get<uint64_t>();
     t.length = row.at("length").get<uint64_t>();
+    if (row.contains("depth")) {
+      const auto &depth = row.at("depth");
+      t.depthSha256 = depth.at("sha256").get<std::string>();
+      require(t.band == 4 && digest(t.depthSha256) &&
+                  depth.at("bytes").is_number_unsigned(),
+              "invalid depth reference");
+      t.depthSource = depth.at("source").get<std::string>();
+      t.depthDatum = depth.at("datum").get<std::string>();
+      require((t.depthSource == "RWS" && !t.depthDatum.empty() && t.depthDatum.size() <= 48) ||
+                  ((t.depthSource == "PANGAEA.972152" || t.depthSource == "PANGAEA.972153") && t.depthDatum == "MSL") ||
+                  (t.depthSource == "PANGAEA.898407" && t.depthDatum == "Normal Null, EGG97, geoid separation 40.17 m"),
+              "unknown hydrographic source or datum");
+      t.depthBytes = depth.at("bytes").get<uint64_t>();
+      require(t.depthBytes > 0 && t.depthBytes <= (128ull << 20),
+              "invalid depth size");
+    }
     const auto &counts = row.at("features");
     require(counts.is_array() && std::is_sorted(counts.begin(), counts.end()) &&
                 (t.band <= 3 ? counts.size() == 1
@@ -219,11 +235,11 @@ Stats readFrames(const Tile &t, const Query &q, const Visitor &visit, Limits lim
   const bool shared = views & 256u;
   views &= ~256u;
   std::vector<Point> shore;
-  require(le(header.data()) == 0x4145534f && le(header.data() + 4, 2) == 5 &&
+  require(le(header.data()) == 0x4145534f && le(header.data() + 4, 2) == 6 &&
               views == (t.band < 4 ? selected : detailViews) &&
               (views & selected) && (!t.viewMask || t.viewMask == views) &&
               (!q.scale || t.band == bandForScale(q.scale)),
-          "invalid OSEA 5 view");
+          "invalid OSEA 6 view");
   auto box = bbox(header.data() + 8);
   require(box == t.bounds, "catalog tile mismatch");
   auto count = le(header.data() + 24);

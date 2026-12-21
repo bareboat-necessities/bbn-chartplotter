@@ -60,7 +60,7 @@ void compareNeighbors(const HeightTile& west, const HeightTile& east) {
     }
 }
 
-void writeStandingWaterFixture(const fs::path& path, int height = -831, int columns = 1400,
+void writeStandingWaterFixture(const fs::path& path, int height = -831, int columns = 5400,
                                bool knownDatum = false, bool sparse = false, bool striped = false) {
     registerGdalDrivers();
     auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
@@ -332,8 +332,8 @@ void test(const fs::path& asset) {
         require(west && east, "The offline grid must cover both halves of the northern hemisphere");
         compareNeighbors(*west, *east);
         compareNeighbors(*east, *west);
-        const auto parent = world.load({6, 33, 13});
-        const auto child = world.load({7, 67, 26});
+        const auto parent = world.load({8, 132, 52});
+        const auto child = world.load({9, 265, 104});
         require(parent && child, "Fine offline tiles are available at the package's native spacing");
         for (int y = 0; y <= HeightTile::intervals; y += 2) {
             for (int x = 0; x <= HeightTile::intervals; x += 2) {
@@ -363,7 +363,7 @@ void test(const fs::path& asset) {
 
     // Force streaming row pairs instead of permitting the larger block read.
     TemporaryDirectory constrained;
-    const auto budget = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 48 * 1024});
+    const auto budget = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 96 * 1024});
     WorldTerrainSource smallBuffers(constrained.path, asset, budget);
     const auto bounded = smallBuffers.load({});
     require(bounded && *bounded == *baseline && budget->snapshot().temporaryBytes == 0 &&
@@ -487,7 +487,7 @@ void testSparseComposition() {
     fs::create_directories(raw);
     writeStandingWaterFixture(raw / "coarse.grid", -800, 1360, true);
     writeStandingWaterFixture(raw / "medium.grid", -600, 1400, true, true);
-    WorldTerrainSource source(directory.path);
+    WorldTerrainSource source(directory.path, directory.path / "unavailable.nc");
     auto east = std::async(std::launch::async, [&] { return source.load({3, 4, 4}); });
     auto west = std::async(std::launch::async, [&] { return source.load({3, 3, 4}); });
     const auto right = east.get();
@@ -507,7 +507,7 @@ void testAntialias() {
     const auto raw = directory.path / worldReliefCacheDirectory;
     fs::create_directories(raw);
     writeStandingWaterFixture(raw / "coarse.grid", -800, 1400, false, false, true);
-    const auto tile = WorldTerrainSource(directory.path).load({});
+    const auto tile = WorldTerrainSource(directory.path, directory.path / "unavailable.nc").load({});
     require(tile && std::ranges::all_of(tile->elevations, [](auto height) { return std::abs(height + 800) <= 6; }),
             "A coarse tile must average high-frequency source data before decimation");
 

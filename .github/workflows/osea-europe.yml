@@ -1,4 +1,4 @@
-name: Verify the European OSEA 5 product
+name: Verify the European OSEA 6 product
 on:
   workflow_dispatch:
   pull_request:
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: 5e6ae8de43168d3955187afc6ceeef5fde13c700
+          ref: 5f9c2ece6a557c7c5d1f7f3f221fbc70a6099ce2
           path: tiles
           persist-credentials: false
       - name: Match the upstream reader, vocabulary and license
@@ -48,13 +48,13 @@ jobs:
       - name: Check live European, Australian and Japanese coverage
         if: github.event_name == 'pull_request'
         run: bash tools/storage/osea_europe.sh check-live
-      - name: Verify the live catalog and all five views with both readers
-        if: github.event_name == 'workflow_dispatch'
+      - name: Verify all three live catalogs and all five bands with both readers
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.body, '[osea-full-verification]')
         run: bash tools/storage/osea_europe.sh verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.body, '[osea-full-verification]')
         with:
-          name: osea-v5
+          name: osea-v6
           path: report/
           if-no-files-found: error
           retention-days: 7

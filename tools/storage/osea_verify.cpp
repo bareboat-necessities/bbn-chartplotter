@@ -82,6 +82,8 @@ int main(int argc, char** argv) try {
         if (packs.insert(cell.archiveId()).second) validateOseaPack(pack, cell, {});
         const auto file = stage.root / (cell.cell + ".osea");
         extractOseaTile(pack, cell, file, {});
+        if (!cell.osea->depthSha256.empty() && !fs::is_regular_file(fs::path(file).replace_extension(".oh6")))
+            throw std::runtime_error("Missing OSEA supplement for " + cell.id());
         verifyCell(cell, file);
         fs::remove(file);
         bands.insert(cell.usage);

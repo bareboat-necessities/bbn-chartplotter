@@ -801,9 +801,10 @@ void testCommunityWaterPattern(chart::Renderer& renderer) {
     auto atlas = paletteAtlas(communityWaterPaletteIndex, water, color(100, 100, 100));
     atlas.waterPattern = {{0, 0, 1, 1}, {8, 3}, {49, 42}, -11, ink};
     atlas.palette[37] = water;
+    atlas.palette[communityWaterPaletteIndex - 1] = water;
     renderer.setAtlas(atlas);
 
-    // Two adjacent OSEA tiles have independent origins. The third panel
+    // Adjacent OSEA base and depth fills have independent origins. The third panel
     // uses an ordinary token with the same display colour as the water.
     Chart chart;
     chart.bounds = {-300, -180, 300, 180};
@@ -814,7 +815,7 @@ void testCommunityWaterPattern(chart::Renderer& renderer) {
         tile.origin = tile.bounds.center();
         for (auto point : triangles({-100, -180, 100, 180})) {
             tile.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0,
-                                     paletteToken(i == 2 ? 37 : communityWaterPaletteIndex)});
+                                     paletteToken(i == 2 ? 37 : communityWaterPaletteIndex - i)});
         }
     }
     renderer.addChart(chart);
@@ -2886,10 +2887,10 @@ void testTerrainDistanceMorph(SDL_Window* window) {
     View view{terrainTileBounds(child->id).center(), worldWidth / width / 4, 0, 0};
     view.relief.mode = ReliefPresentation::nautical3d;
     view.relief.shadeStrength = 0;
+    // Calibrate against the actual overview camera at this fixed scale.
+    const auto heightPerPixel = terrainLodCamera(view).height / view.relief.lodErrorPixels;
     const auto setDistance = [&](double fraction) {
-        const auto band = terrainLodEnd(child->id.zoom);
-        view.relief.lodErrorPixels = static_cast<float>(band * fraction /
-            (terrainLodRangeScale * HeightTile::intervals * view.metersPerPixel));
+        view.relief.lodErrorPixels = static_cast<float>(terrainLodEnd(child->id.zoom) * fraction / heightPerPixel);
     };
     const auto landPixels = [](const Raster& image) {
         std::size_t total{};

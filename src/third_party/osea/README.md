@@ -1,7 +1,7 @@
-The MIT-licensed OSEA 5 reader is copied unchanged from
-[osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles/tree/5e6ae8de43168d3955187afc6ceeef5fde13c700)
-at revision 5e6ae8de43168d3955187afc6ceeef5fde13c700.
+The MIT-licensed OSEA 6 reader is copied unchanged from
+[osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles/tree/5f9c2ece6a557c7c5d1f7f3f221fbc70a6099ce2)
+at revision 5f9c2ece6a557c7c5d1f7f3f221fbc70a6099ce2.
 
-Update `src/reader.cpp`, `src/frames.hpp`, `src/public.hpp`,
-`include/osea/identity.hpp`, `include/osea/reader.hpp`, `include/osea/vocabulary.hpp` and `LICENSE` together.
+Update `include/osea/hydro.hpp`, `src/reader.cpp`, `src/frames.hpp`, `src/public.hpp`,
+`include/osea/identity.hpp`, `include/osea/reader.hpp`, `include/osea/vocabulary.hpp` and `LICENSE` together. Also sync `OSEA-NOTICES.md` into `docs/` for installed packages.
 The generator's regional working codec is private to the producer.

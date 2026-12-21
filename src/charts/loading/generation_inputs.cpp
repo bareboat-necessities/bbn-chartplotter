@@ -187,6 +187,9 @@ bool linkCachedArchive(const fs::path& file, const fs::path& output, const fs::p
 }
 
 bool currentOseaGeneration(const InventoryRevision& revision) {
+#ifndef OSEA_GERMAN_SOUNDINGS
+    if (revision.providerFingerprint.starts_with("points6-")) return false;
+#endif
     return revision.generationManifest.parent_path().filename() == oseaMeshFamily;
 }
 
@@ -236,7 +239,7 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
 
     std::optional<CacheLock> shared;
     const auto slice = advertised ? advertised->osea.get() : nullptr;
-    if (slice && (slice->viewMask & osea::detailViews) == osea::detailViews) {
+    if (slice && files.size() == 1 && (slice->viewMask & osea::detailViews) == osea::detailViews) {
         // Bound the number of persistent lock files across catalog refreshes.
         // Contention only spans source staging, never decoding or portrayal.
         const auto slot = advertised->version().substr(0, 2);
@@ -247,7 +250,10 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
     bool linked = false;
     for (const auto& file : files) {
         auto& output = staged.emplace_back(temporary.path() / file.filename());
-        if (slice && linkOseaSource(file, output, generation, bundle, slice->viewMask, stop)) continue;
+        if (slice && files.size() == 1 && linkOseaSource(file, output, generation, bundle, slice->viewMask, stop)) continue;
+        // The staged pair belongs to one fingerprint. It cannot use the
+        // geography-only sibling key. Link both immutable inputs directly.
+        if (slice && files.size() == 2 && linkCachedArchive(file, output, compiler.cacheDirectory())) continue;
         if (provider == ChartProvider::noaa && files.size() == 1 &&
             linkCachedArchive(file, output, compiler.cacheDirectory())) {
             linked = true;

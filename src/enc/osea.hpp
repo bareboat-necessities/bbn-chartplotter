@@ -16,9 +16,19 @@ inline constexpr bool oseaPointEquipment(std::string_view type) {
            type == "SpecialPurposeGeneralBeacon" || type == "SpecialPurposeGeneralBuoy";
 }
 
+// Reuse the S-57 code crosswalk for imported sounding attributes.
+void normalizeOseaSoundingCodes(ChartFeature& feature);
 std::size_t oseaDecoderReservation(std::size_t wholeCellEstimate);
 inline constexpr std::size_t wholeCellDecoderOverhead = 4 * 1024 * 1024;
-inline std::size_t oseaSliceReservation(std::uint32_t length) {
+std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::size_t estimate,
+                                       std::stop_token stop);
+// Queue admission precedes extraction. Charge the largest possible single
+// frame until the decoder can inspect the actual companion headers.
+inline constexpr std::size_t hydroFrameBudget(std::size_t compressed, std::size_t decoded) {
+    return wholeCellDecoderOverhead + compressed + 7 * decoded;
+}
+inline std::size_t oseaSliceReservation(std::uint32_t length, std::uint64_t depthBytes = 0) {
+    if (depthBytes) return hydroFrameBudget(depthBytes < (34u << 20) ? depthBytes : (34u << 20), 32u << 20);
     return oseaDecoderReservation(wholeCellDecoderOverhead + 6ULL * length);
 }
 

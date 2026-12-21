@@ -27,7 +27,7 @@ def interrupt(build, inputs, folder, limit, expected):
     shutil.copy(inputs / 'Signed101_PC_2.1.0.zip', folder / 'portrayal')
     provider = folder / 'providers/openseamap'
     provider.mkdir(parents=True)
-    shutil.copy(inputs / 'europe-catalog-v5-shared.json', provider)
+    shutil.copy(inputs / 'europe-catalog-v6-shared.json', provider)
     (provider / 'packages').symlink_to(inputs / 'packages', target_is_directory=True)
     args = [build / 'chartplotter', '--offline', '--prepare-only', '--prepare-jobs', '8', '--no-relief',
             '--cache-dir', folder, '--chart-provider', 'openseamap']

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "portrayal/osea_water.hpp"
 #include "portrayal/native_enc/detail.hpp"
 
 namespace chart {
@@ -49,6 +50,37 @@ void GeometryReader::read_geometry(const OGRGeometry& geometry, std::string_view
         point(*geometry.toPoint(), acronym, feature);
         break;
     case wkbLineString:
+        if (community_ && acronym == "DEPCNT" && current_feature_ && geometry.toLineString()->getNumPoints() >= 2) {
+            const auto& tags = current_feature_->sourceAttributes;
+            const auto* kind = featureAttribute(tags, "osea:kind");
+            const auto* datum = featureAttribute(tags, "osea:datum");
+            if (kind && datum && attributeText(*kind) == "interpolated" && attributeText(*datum) == "MSL") {
+                const auto& curve = *geometry.toLineString();
+                OGREnvelope box;
+                curve.getEnvelope(&box);
+                const auto a = projection_(box.MinX, box.MinY);
+                const auto b = projection_(box.MaxX, box.MaxY);
+                const double span = std::max(std::abs(a.x - b.x), std::abs(a.y - b.y));
+                const int last = curve.getNumPoints() - 1;
+                if (!oseaTileEdge(curve.getX(0), curve.getY(0)) &&
+                    !oseaTileEdge(curve.getX(last), curve.getY(last)) && span < 130.) {
+                    auto limited = style;
+                    limited.max_scale = stricter_scale_limit(style.max_scale, oseaContourScale(span));
+                    line(curve, limited);
+                } else {
+                    line(curve, style);
+                }
+                // Explicit units and reference prevent an interpolated isoline
+                // label from looking like a single observed sounding.
+                if (const auto* value = featureAttribute(tags, "VALDCO"); value && span >= 600.) {
+                    const auto label = attributeText(*value) + " m MSL";
+                    const PositionedText text{.label = label, .offset_y = -3., .font_size = 9};
+                    add_chart_instruction(project(curve, last / 2), feature, catalogue_text_instruction(text),
+                        true, stricter_scale_limit(style.max_scale, 18000), label, acronym);
+                }
+                break;
+            }
+        }
         line(*geometry.toLineString(), style);
         if (collect_hazards && underwater_hazard(acronym)) {
             hazard_line(*geometry.toLineString(), acronym, feature);
@@ -295,7 +327,7 @@ void GeometryReader::add_chart_instruction(XY position, const OGRFeature& featur
         if (catalogue_text && place_name.empty()) max_scale = stricter_scale_limit(max_scale, 22000);
         // Several carriageways and footpaths can share a single crossing.
         // Space only their names. Clearance text and symbols stay independent.
-        bool spaceName = place_class == "BRIDGE" || place_class == "LOKBSN" ||
+        bool spaceName = place_class == "DEPCNT" || place_class == "BRIDGE" || place_class == "LOKBSN" ||
             place_class == "FAIRWY" || place_class == "LAKARE" || place_class == "DOCARE" ||
             place_class == "HRBARE" || place_class == "HRBBSN" || osea_route_area(place_class);
         // Length alone can promote an entire drainage network. Keep

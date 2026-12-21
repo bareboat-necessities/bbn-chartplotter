@@ -101,7 +101,10 @@ bool has(const TerrainFrame& frame, TerrainTileId id) {
 }
 
 double splitMetresPerPixel(int zoom) {
-    return terrainLodEnd(zoom) / (terrainLodRangeScale * HeightTile::intervals * ReliefStyle{}.lodErrorPixels);
+    // Invert the overview spacing ramp at the split distance.
+    const auto nominal = terrainLodEnd(zoom) / (terrainLodRangeScale * HeightTile::intervals * ReliefStyle{}.lodErrorPixels);
+    if (nominal <= 500) return nominal;
+    return nominal >= 4000 ? nominal * 2 : 500 * std::pow(nominal / 500, 4.0 / 3.0);
 }
 
 void testCdlodBandsAndWrap() {

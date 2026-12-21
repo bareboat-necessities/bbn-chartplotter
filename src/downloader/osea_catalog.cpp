@@ -2,12 +2,15 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 #include "platform/files.hpp"
+#include "cache/cache_lock.hpp"
 #include "downloader/osea_catalog.hpp"
 #include "noaa/noaa_catalog.hpp"
 
 #include <osea/reader.hpp>
 #include <openssl/evp.h>
 #include <algorithm>
+#include <thread>
+#include "downloader/downloads.hpp"
 #include <cmath>
 #include <numbers>
 #include <fstream>
@@ -71,7 +74,49 @@ void verifyBytes(std::istream& input, std::uint64_t length, std::string_view exp
 const std::string& ProviderCell::archiveId() const { return osea ? osea->pack->id : packageId; }
 const std::string& ProviderCell::downloadUrl() const { return osea ? osea->pack->url : packageUrl; }
 std::uint64_t ProviderCell::downloadBytes() const { return osea ? osea->pack->bytes : packageBytes; }
-std::string ProviderCell::version() const { return osea ? hexDigest(osea->digest) : packageVersion; }
+std::string ProviderCell::version() const {
+    if (!osea) return packageVersion;
+    if (osea->depthPath.empty() || !fs::is_regular_file(osea->depthPath)) return hexDigest(osea->digest);
+    const auto key = hexDigest(osea->digest) + osea->depthSha256;
+    std::array<unsigned char, 32> result;
+    if (!EVP_Digest(key.data(), key.size(), result.data(), nullptr, EVP_sha256(), nullptr))
+        throw std::runtime_error("Cannot fingerprint OSEA layers");
+    if (osea->depthSource=="PANGAEA.898407") return "points6-" + hexDigest(result);
+    if (osea->depthSource=="PANGAEA.972153") return "syltgrid6-" + hexDigest(result);
+    return (osea->depthSource=="PANGAEA.972152" ? "grid6-" : "hydro6-") + hexDigest(result);
+}
+
+void cacheOseaDepth(const ProviderCell& cell, bool offline, std::stop_token stop) {
+    const auto& slice = *cell.osea;
+    const auto& path = slice.depthPath;
+    if (path.empty()) return;
+    const auto validate = [&](const fs::path& source) {
+        if (fs::file_size(source) != slice.depthBytes) throw std::runtime_error("Incorrect OSEA depth size");
+        std::ifstream stream(source, std::ios::binary);
+        verifyBytes(stream, slice.depthBytes, slice.depthSha256, stop);
+    };
+    if (offline || slice.localEvaluation) return validate(path);
+    fs::create_directories(path.parent_path());
+    const CacheLock lock(path.string()+".lock", stop);
+    if (fs::is_regular_file(path)) {
+        try { return validate(path); }
+        catch (const std::runtime_error&) {
+            checkStop(stop);
+            // A failed replacement must not leave a corrupt companion
+            // masking the usable geographic pack. Only touch this cache.
+            auto bad = path;
+            bad += ".invalid";
+            if (fs::is_regular_file(bad)) fs::remove(bad);
+            fs::rename(path, bad);
+        }
+    }
+    const auto& url = cell.downloadUrl();
+    const auto depthUrl = url.substr(0,url.rfind('/')+1) + path.filename().string();
+    auto incoming = path;
+    incoming += ".incoming";
+    const auto staged = downloadChartPackage(depthUrl,incoming,slice.depthBytes,validate,stop);
+    commitChartDownload(staged,path);
+}
 
 std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_token stop) {
     checkStop(stop);
@@ -106,9 +151,20 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
         // The public reader bounds both fields within a 128 MiB pack.
         if (!std::in_range<std::uint32_t>(tile.offset) || !std::in_range<std::uint32_t>(tile.length))
             throw std::runtime_error("OpenSeaMap slice exceeds pack limits");
+#ifndef OSEA_GERMAN_SOUNDINGS
+        // Drop only the point-survey reference, before cache lookup or scheduling.
+        if (tile.depthSource=="PANGAEA.898407") {
+            tile.depthSha256.clear();
+            tile.depthBytes=0;
+            tile.depthSource.clear();
+            tile.depthDatum.clear();
+        }
+#endif
         cell.osea = std::make_shared<OseaSlice>(static_cast<std::uint32_t>(tile.offset),
             static_cast<std::uint32_t>(tile.length), tile.featureCount.value(), binaryDigest(tile.sha256),
-            descriptor, bounds(tile.display), tile.viewMask);
+            descriptor, bounds(tile.display), tile.viewMask, tile.depthSha256, tile.depthBytes,
+            tile.depthSha256.empty() ? fs::path{} : path.parent_path() / "packages" / (tile.depthSha256+".depth.pack"),
+            catalogue.metadata.value("localEvaluation",false),tile.depthSource,tile.depthDatum);
         cells.push_back(std::move(cell));
     }
     return cells;
@@ -164,7 +220,8 @@ OseaReadAhead oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& 
         checkStop(stop);
         const auto& cell = catalogue.at(id);
         std::error_code error;
-        if (!fs::is_regular_file(providerPackagePath(cache, cell), error)) {
+        const auto package = providerPackagePath(cache, cell);
+        if (!fs::is_regular_file(package, error) && !cachedOseaSlice(package, cell, stop)) {
             // No speculative transfers at rest. Limit a directional prediction
             // to one new pack even when several neighbouring tiles share it.
             const auto& box = cell.coverage.front();
@@ -173,7 +230,7 @@ OseaReadAhead oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& 
             const bool predicted = motion.zoom ? int(cell.usage) == int(band) + motion.zoom :
                 cell.usage == band &&
                 dx * motion.east * std::cos(center.y * std::numbers::pi / 180.0) + dy * motion.north > 0;
-            if (!online || !predicted || cell.downloadBytes() > (32U << 20) ||
+            if (!online || !predicted || cell.osea->length > (32U << 20) ||
                 (!result.downloadPack.empty() && result.downloadPack != cell.archiveId())) continue;
             result.downloadPack = cell.archiveId();
         }
@@ -189,13 +246,101 @@ void validateOseaPack(const fs::path& path, const ProviderCell& cell, std::stop_
     verifyBytes(input, cell.downloadBytes(), cell.archiveId(), stop);
 }
 
+// The caller holds the exclusive pack lock. A partial container never has
+// the complete pack name. A slice is present iff its digest matches, even
+// after an interrupted write. Both logical detail views share that digest.
+bool cachedOseaSlice(const fs::path& pack, const ProviderCell& cell, std::stop_token stop) {
+    if (!cell.osea) return false;
+    std::ifstream input(pack.string() + ".ranges", std::ios::binary);
+    if (!input || !input.seekg(cell.osea->offset)) return false;
+    try {
+        verifyBytes(input, cell.osea->length, hexDigest(cell.osea->digest), stop);
+        return true;
+    } catch (const std::runtime_error&) {
+        checkStop(stop);
+        return false;
+    }
+}
+
+bool validOseaRange(const HttpFetchResult& response, std::uint64_t first,
+                    std::uint64_t end, std::uint64_t size) {
+    return first < end && end <= size && response.status == 206 && response.bytes == end-first &&
+        (response.contentLength < 0 || std::uint64_t(response.contentLength) == end-first) &&
+        response.contentRange == "bytes " + std::to_string(first) + "-" + std::to_string(end-1) +
+                                 "/" + std::to_string(size);
+}
+
+bool fetchOseaRange(const fs::path& pack, const fs::path& incoming,
+                    const ProviderCell& cell, std::vector<const ProviderCell*> nearby, std::stop_token stop,
+                    const OseaTransfer& transfer) {
+    const auto size = cell.downloadBytes();
+    std::uint64_t first = cell.osea->offset, end = first + cell.osea->length;
+    std::vector<const ProviderCell*> slices{&cell};
+    std::ranges::sort(nearby, {}, [](auto c) { return c->osea->offset; });
+    for (auto other : nearby) {
+        const auto offset = other->osea->offset;
+        if (offset < end || other->archiveId() != cell.archiveId()) continue;
+        if (offset-end > 16384 || offset+other->osea->length-first > 2*1024*1024) break;
+        if (cachedOseaSlice(pack, *other, stop)) break;
+        slices.push_back(other);
+        end = std::uint64_t(offset) + other->osea->length;
+    }
+    if (end > size || end-first >= size*3/5) return false;
+    HttpFetchOptions options;
+    options.range = std::to_string(first) + "-" + std::to_string(end-1);
+    options.identityEncoding = options.checkPayloadSpace = true;
+    HttpFetchResult response;
+    for (int attempt = 0;; ++attempt) {
+        checkStop(stop);
+        try {
+            if (transfer) transfer(cell.downloadUrl(), incoming, size, stop, options, response);
+            else fetchHttps(cell.downloadUrl(), incoming, size, stop, options, response);
+            break;
+        } catch (const std::runtime_error& e) {
+            checkStop(stop);
+            if (response.status == 416) return false;
+            if (attempt >= 2 || (response.status != 403 && !dynamic_cast<const RetryableDownloadError*>(&e))) throw;
+            for (int i=0; i < (5 << attempt); ++i) {
+                checkStop(stop);
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            response = {};
+        }
+    }
+    if (response.status == 200) {
+        validateOseaPack(incoming, cell, stop);
+        commitChartDownload(incoming, pack);
+        return true;
+    }
+    if (!validOseaRange(response, first, end, size) || fs::file_size(incoming) != end-first)
+        throw std::runtime_error("Invalid OSEA Content-Range");
+    std::ifstream input(incoming, std::ios::binary);
+    for (auto c : slices) {
+        input.seekg(c->osea->offset-first);
+        verifyBytes(input, c->osea->length, hexDigest(c->osea->digest), stop);
+    }
+    const auto partial = pack.string() + ".ranges";
+    if (!fs::exists(partial)) std::ofstream(partial, std::ios::binary).close();
+    std::fstream output(partial, std::ios::binary|std::ios::in|std::ios::out);
+    for (auto c : slices) {
+        input.seekg(c->osea->offset-first);
+        output.seekp(c->osea->offset);
+        verifyBytes(input, c->osea->length, hexDigest(c->osea->digest), stop, &output);
+    }
+    output.close();
+    if (!output) throw std::runtime_error("Cannot cache OSEA range");
+    input.close();
+    fs::remove(incoming);
+    return true;
+}
+
 void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::path& target, std::stop_token stop) {
     if (!cell.osea) throw std::runtime_error("Missing OpenSeaMap tile descriptor");
     const auto& slice = *cell.osea;
-    std::ifstream in(pack, std::ios::binary);
+    std::ifstream in(fs::exists(pack) ? pack : fs::path(pack.string() + ".ranges"), std::ios::binary);
     in.seekg(slice.offset);
     std::ofstream out(target, std::ios::binary);
-    verifyBytes(in, slice.length, cell.version(), stop, &out);
+    verifyBytes(in, slice.length, hexDigest(cell.osea->digest), stop, &out);
     out.close();
     if (!out || fs::file_size(target) != slice.length) throw std::runtime_error("Incomplete OpenSeaMap tile");
 
@@ -208,6 +353,35 @@ void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::p
     osea::Query directory;
     directory.features = directory.surfaces = false;
     osea::read(tile, directory, {}, {}, stop);
+    auto companion = target;
+    companion.replace_extension(".oh6");
+    // Never keep a companion from a previous use of this staging path.
+    if (companion == target) throw std::runtime_error("Invalid OSEA staging path");
+    fs::remove(companion);
+    if (!slice.depthSha256.empty()) {
+        const auto depth = pack.parent_path() / (slice.depthSha256 + ".depth.pack");
+        if (!fs::is_regular_file(depth)) return;
+        if (fs::file_size(depth) != slice.depthBytes) throw std::runtime_error("Bad OSEA depth pack length");
+        std::ifstream source(depth, std::ios::binary);
+        std::error_code error;
+        if (!fs::is_symlink(depth)) fs::create_hard_link(depth, companion, error);
+        else throw std::runtime_error("Unexpected OSEA depth symlink");
+        try {
+            if (!error) {
+                std::ifstream staged(companion, std::ios::binary);
+                verifyBytes(staged, slice.depthBytes, slice.depthSha256, stop);
+            } else {
+                // FAT and cross-volume staging cannot share inodes.
+                std::ofstream output(companion, std::ios::binary);
+                verifyBytes(source, slice.depthBytes, slice.depthSha256, stop, &output);
+                output.close();
+                if (!output) throw std::runtime_error("Incomplete OSEA depth pack");
+            }
+        } catch (...) {
+            fs::remove(companion, error);
+            throw;
+        }
+    }
 }
 
 } // namespace chart

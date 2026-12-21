@@ -16,11 +16,14 @@
 #include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "portrayal/osea_density.hpp"
+#include "portrayal/osea_water.hpp"
+#include "portrayal/native_enc/scan.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 
 #include "third_party/osea/reader.hpp"
+#include "third_party/osea/hydro.hpp"
 #include <nlohmann/json.hpp>
 #include <ogr_geometry.h>
 #include <openssl/sha.h>
@@ -106,7 +109,7 @@ std::string tile(const std::string& name = "B42", bool mixed = false,
         for (unsigned i = 0; i < width; ++i) header += static_cast<char>(value >> (8 * i));
     };
     const auto bounds = [&] { for (auto n : {0, 500000000, 2500000, 502500000}) put(n); };
-    put(5, 2);
+    put(6, 2);
     put(views, 2);
     bounds();
     put(2);
@@ -163,8 +166,8 @@ std::string tile(const std::string& name = "B42", bool mixed = false,
                     1704067200}));
             } else inspection.push_back(Json::array({empty, nullptr}));
         }
-        const auto raw = Json::to_cbor(Json::array({mixed && thematic ? 4 : 5, pool, core, Json::binary({})}));
-        const auto info = Json::to_cbor(Json::array({5, pool, inspection}));
+        const auto raw = Json::to_cbor(Json::array({mixed && thematic ? 4 : 6, pool, core, Json::binary({})}));
+        const auto info = Json::to_cbor(Json::array({6, pool, inspection}));
         const auto compress = [](const auto& bytes) {
             std::string frame(ZSTD_compressBound(bytes.size()), 0);
             const auto size = ZSTD_compress(frame.data(), frame.size(), bytes.data(), bytes.size(), 1);
@@ -350,6 +353,9 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
 
 void run(const fs::path& cache, const fs::path& portrayal) {
     constexpr std::size_t mib = 1024 * 1024;
+    static_assert(oseaContourScale(.2) == 500 && oseaContourScale(5.) == 2500 && oseaContourScale(250.) == 65000);
+    require(oseaTileEdge(8.,55.034) && oseaTileEdge(7.98,55.25) && !oseaTileEdge(7.98,55.034),
+            "Contour filtering must preserve shared tile endpoints");
     const auto amsterdam = oseaDecoderReservation(4 * mib + 6 * 40738982);
     require(amsterdam == 128 * mib && oseaDecoderReservation(512 * mib) == amsterdam,
             "Dense OSEA preparation should reserve one streaming workspace");
@@ -373,7 +379,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const auto path = cache / name;
     const auto index = providerCataloguePath(cache, ChartProvider::openseamap);
     fs::create_directories(index.parent_path());
-    require(index.filename() == "europe-catalog-v5-shared.json", "Regional catalog needs its own refresh state");
+    require(index.filename() == "europe-catalog-v6-shared.json", "Regional catalog needs its own refresh state");
     const auto output = cache / "b5_0_500000000.osea";
     {
         std::ofstream(output, std::ios::binary) << tile("東京湾・横浜港");
@@ -433,20 +439,20 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         fs::remove(output);
     }
     auto obsolete = data;
-    obsolete[4] = 4;
+    obsolete[4] = 5;
     for (auto& invalid : {obsolete, tile("B42", true)}) {
         std::ofstream(output, std::ios::binary) << invalid;
         rejects([&] { readOseaRecords(output, [](const auto&) {}, {}); });
         fs::remove(output);
     }
     const std::string base = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/";
-    const auto packUrl = base + "tiles-europe-v5-n45-e0/" + name;
+    const auto packUrl = base + "tiles-europe-v6-n45-e0/" + name;
     const Json asset = {{"bytes", pack.size()}, {"sha256", digest(pack)},
                         {"url", packUrl}, {"band", 4}};
     const Json entry = {{"id", "b4_0_500000000.osea"}, {"pack", name}, {"offset", 0},
                         {"features", {0, 6}}, {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
                         {"display", {-.1, 50, .25, 50.25}}};
-    Json catalog = {{"format", 5}, {"schema", 5}, {"coveragePolicy", 3}, {"bands", osea::bandTable()},
+    Json catalog = {{"format", 6}, {"schema", 6}, {"coveragePolicy", 3}, {"bands", osea::bandTable()},
                     {"assets", {{name, asset}}}, {"tiles", Json::array({entry})}};
     std::ofstream(index) << catalog;
     std::ofstream(path, std::ios::binary) << pack;
@@ -458,13 +464,13 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         auto sample = catalog;
         sample["tiles"][0]["id"] = "b4_1510000000_-340000000.osea";
         sample["tiles"][0]["display"] = {151, -34, 151.25, -33.75};
-        sample["assets"][name]["url"] = base + "tiles-australia-v5-s45-e150/" + name;
+        sample["assets"][name]["url"] = base + "tiles-australia-v6-s45-e150/" + name;
         std::ofstream(au) << sample;
         std::ofstream(jp) << sample;
         rejects([&] { (void)openOseaRegion(OseaRegion::japan, regional, {}, true, {}, nullptr); });
         sample["tiles"][0]["id"] = "b4_1397500000_355000000.osea";
         sample["tiles"][0]["display"] = {139.75, 35.5, 140, 35.75};
-        sample["assets"][name]["url"] = base + "tiles-japan-v5-n30-e135/" + name;
+        sample["assets"][name]["url"] = base + "tiles-japan-v6-n30-e135/" + name;
         std::ofstream(jp) << sample;
         const auto merged = openProviderCatalogue(ChartProvider::openseamap, regional, {}, true, {});
         require(merged->size() == 4 && merged->contains("openseamap:b5_1510000000_-340000000") &&
@@ -515,7 +521,242 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const auto& cell = cells.back();
     require(preparedMeshDirectory == "p" && preparedMeshOrder("enc-pages-15", 0xfedcba9876543210ULL) ==
             "15-fedcba9876543210", "Expected a compact mesh directory with the complete record order");
+    {
+        HttpFetchResult response;
+        response.status = 206;
+        response.bytes = 10;
+        response.contentRange = "bytes 10-19/25";
+        require(validOseaRange(response, 10, 20, 25), "Rejected exact range");
+        require(!validOseaRange(response, 10, 20, 26), "Accepted incorrect pack size");
+        response.contentLength = 9;
+        require(!validOseaRange(response, 10, 20, 25), "Accepted short response");
+        response.contentLength = 10;
+        for (auto status : {200, 416}) {
+            response.status = status;
+            require(!validOseaRange(response, 10, 20, 25), "Accepted refused range");
+        }
+        // Exercise the complete transfer policy without relying on a live CDN.
+        const auto target = cache / "bounded.pack";
+        const auto temp = cache / "bounded.incoming";
+        const auto full = data + data + data + data;
+        auto slice = std::make_shared<OseaSlice>(*cell.osea);
+        slice->pack = std::make_shared<OseaPack>(OseaPack{digest(full), packUrl, full.size()});
+        slice->offset = static_cast<std::uint32_t>(data.size());
+        auto first = cell, second = cell;
+        first.osea = slice;
+        auto adjacent = std::make_shared<OseaSlice>(*slice);
+        adjacent->offset += slice->length;
+        second.osea = adjacent;
+        int requests = 0;
+        auto attempt = [&](int status, bool corrupt = false) {
+            return fetchOseaRange(target, temp, first, {&second, &first}, {},
+                [&](const std::string& url, const fs::path& file, std::uint64_t limit,
+                    std::stop_token, const HttpFetchOptions& opts, HttpFetchResult& reply) {
+                    const auto range = std::to_string(data.size()) + "-" + std::to_string(data.size()*3-1);
+                    require(url == packUrl && limit == full.size() && opts.range == range && opts.identityEncoding,
+                            "Incorrect coalesced request");
+                    if (++requests == 1) throw RetryableDownloadError("interrupted");
+                    reply.status = status;
+                    if (status == 416) throw std::runtime_error("range refused");
+                    auto body = status == 206 ? data+data : full;
+                    if (corrupt) body.back() ^= 1;
+                    reply.bytes = body.size();
+                    reply.contentRange = "bytes " + range + "/" + std::to_string(limit);
+                    std::ofstream(file, std::ios::binary) << body;
+                });
+        };
+        rejects([&] { attempt(206, true); });
+        require(requests == 2 && !cachedOseaSlice(target, first, {}), "Published part of a corrupt group");
+        require(!attempt(416), "Failed to select whole-pack fallback");
+        require(attempt(206) && cachedOseaSlice(target, first, {}) && cachedOseaSlice(target, second, {}) &&
+                !fs::exists(target), "Lost a coalesced slice");
+        fs::remove(target.string() + ".ranges");
+        rejects([&] { attempt(200, true); });
+        require(!fs::exists(target), "Unverified whole response became visible");
+        require(attempt(200) && fs::is_regular_file(target), "Ignored range did not yield a reusable pack");
+        validateOseaPack(target, first, {});
+        auto partial = cache / "partial.pack";
+        std::ofstream(partial.string()+".ranges", std::ios::binary) << data;
+        require(cachedOseaSlice(partial, cell, {}) && cachedOseaSlice(partial, cells.front(), {}),
+                "Shared range not reusable");
+        extractOseaTile(partial, cell, output, {});
+        fs::remove(output);
+        fs::resize_file(partial.string()+".ranges", data.size()-1);
+        require(!cachedOseaSlice(partial, cell, {}), "Truncated range accepted");
+        rejects([&]{ extractOseaTile(partial, cell, output, {}); });
+        fs::remove(output);
+    }
+    {
+        namespace h = osea::hydro;
+        h::Block b;
+        b.source = {{"source","test"},{"survey","unknown"},{"datum","LAT"},{"quality","unknown"},
+                    {"units","m"},{"factor",10},{"kind","charted"},{"restrictions","test only"},
+                    {"attributes",{{"QUASOU","(2:1,4)"},{"TECSOU","7"},{"STATUS","1"}}}};
+        b.points = {{100000,500100000,41},{150000,500120000,-3}};
+        b.shapes = {{{{"layer","DEPARE"},{"DRVAL1","0"},{"DRVAL2","5"}},
+                     {{{0,500000000},{200000,500000000},{200000,500200000},{0,500000000}}},true}};
+        b.shapes.push_back({{{"layer","DEPCNT"},{"VALDCO","44"}},{{{0,500000000},{10000,500010000}},{{15000,500015000},{20000,500020000}}},false});
+        auto block = h::encode(b);
+        h::Bytes payload;
+        h::varint(payload,block.size());
+        payload.insert(payload.end(),block.begin(),block.end());
+        const std::string raw(payload.begin(),payload.end());
+        {
+            auto companion = output;
+            companion.replace_extension(".oh6");
+            require(oseaPreparationReservation(output, mib, {}) == mib, "Geography-only budget changed");
+            std::ofstream(companion, std::ios::binary) << raw << raw;
+            const auto expected = hydroFrameBudget(block.size(), ZSTD_getFrameContentSize(block.data(), block.size()));
+            require(expected > mib && oseaPreparationReservation(output, mib, {}) == expected &&
+                    oseaSliceReservation(1, 2 * raw.size()) >= expected, "Incorrect streaming depth reservation");
+            fs::resize_file(companion, 2 * raw.size() - 1);
+            rejects([&] { oseaPreparationReservation(output, mib, {}); });
+            fs::remove(companion);
+        }
+        auto sample = catalog;
+        sample["tiles"][0]["depth"] = {{"bytes",raw.size()},{"sha256",digest(raw)},{"source","PANGAEA.972152"},{"datum","LAT"}};
+        std::ofstream(index) << sample;
+        rejects([&]{readOseaCatalogue(index,{});});
+        auto& layer = sample["tiles"][0]["depth"];
+        layer["source"]="PANGAEA.898407";
+        layer["datum"]="Normal Null, EGG97, geoid separation 40.17 m";
+        std::ofstream(index) << sample;
+        const auto sylt = readOseaCatalogue(index,{});
+#ifdef OSEA_GERMAN_SOUNDINGS
+        require(!sylt.back().osea->depthPath.empty(),"Enabled German sounding source lost");
+#else
+        require(sylt.back().osea->depthPath.empty() && sylt.back().osea->depthSha256.empty(),
+                "Disabled German sounding source still requested");
+#endif
+        layer["source"]="PANGAEA.972152";
+        layer["datum"]="MSL";
+        std::ofstream(index) << sample;
+        require(!readOseaCatalogue(index,{}).back().osea->depthPath.empty(),"German contour source lost");
+        layer["source"]="PANGAEA.972153";
+        std::ofstream(index) << sample;
+        require(!readOseaCatalogue(index,{}).back().osea->depthPath.empty(),"Sylt contours disabled by point option");
+        layer["source"]="RWS";
+        layer["datum"]="LAT";
+        std::ofstream(index) << sample;
+        auto views = readOseaCatalogue(index,{});
+        require(views.back().osea->depthSha256 == digest(raw), "Lost depth reference");
+        {
+            ChartSources radius;
+            radius.cacheDirectory = cache / "depth-radius";
+            radius.providers = {ChartProvider::openseamap};
+            radius.enableNoaa = false;
+            radius.offline = true;
+            const auto saved = providerPackagePath(radius.cacheDirectory, views.back());
+            fs::create_directories(saved.parent_path());
+            fs::copy_file(path, saved);
+            const auto local = providerCataloguePath(radius.cacheDirectory, ChartProvider::openseamap);
+            std::ofstream(local) << sample;
+            auto rows = std::make_shared<ProviderCatalogue>();
+            for (const auto& view : readOseaCatalogue(local, {})) rows->emplace(view.id(), view);
+            radius.providerCatalogue = rows;
+            const auto companion = saved.parent_path() / (digest(raw) + ".depth.pack");
+            const auto checkRadius = [&] {
+                downloadChartsForRadius(radius, {0.1, 50.1}, {0.05, 50.05, 0.15, 50.15}, 2, {}, {});
+            };
+            rejects(checkRadius);
+            std::ofstream(companion, std::ios::binary) << std::string(raw.size(), 'x');
+            rejects(checkRadius);
+            std::ofstream(companion, std::ios::binary) << raw;
+            checkRadius();
+            fs::remove(companion);
+            downloadChartsForRadius(radius, {2.35, 48.85}, {2.3, 48.8, 2.4, 48.9}, 2, {}, {});
+        }
+        auto depth = path.parent_path() / (digest(raw)+".depth.pack");
+        std::ofstream(depth, std::ios::binary) << raw;
+        extractOseaTile(path,views.back(),output,{});
+        int groups = 0, areas = 0, contours = 0;
+        readOseaRecords(output,[&](const ChartFeature& f) {
+            if (f.type=="Sounding") {
+                ++groups;
+                const auto* quality = featureAttribute(f.attributes, "qualityOfVerticalMeasurement");
+                const auto* technique = featureAttribute(f.attributes, "techniqueOfVerticalMeasurement");
+                const auto* status = featureAttribute(f.attributes, "status");
+                require(quality && technique && status &&
+                        std::get<std::vector<std::int64_t>>(*quality) == std::vector<std::int64_t>{1,4} &&
+                        std::get<std::vector<std::int64_t>>(*technique) == std::vector<std::int64_t>{15} &&
+                        std::get<std::vector<std::int64_t>>(*status) == std::vector<std::int64_t>{1},
+                        "Lost sounding quality or technique crosswalk");
+                require(f.bounds && f.bounds->minX==.01 && f.bounds->maxX==.015,"Lost multipoint extent");
+            }
+            if (f.type=="DepthContour") {
+                ++contours;
+                require(f.geometry.size()==91 && f.geometry[1]==5,"Disjoint contour paths were connected");
+            }
+            if (f.type=="DepthArea") {
+                ++areas;
+                require(featureAttribute(f.attributes,"depthRangeMaximumValue"),"Missing depth interval");
+            }
+        },{});
+        require(groups==1 && areas==1 && contours==1,"Hydrographic layer was not ingested");
+        {
+            const auto records = spoolOseaDataset(output, cache, {});
+            PortrayalSettings settings{};
+            for (double threshold : {30.,44.}) {
+                settings.safety_contour = threshold;
+                require(!native_enc_detail::scanEncRecords(records, EncOrigin{}, settings, {}).second,
+                        "An evaluation contour was selected as a safety contour");
+            }
+        }
+        // Read a previously extracted point-only sidecar even in the OFF build.
+        b.shapes.clear();
+        b.source["country"]="DE";
+        b.source["dataset"]="PANGAEA.898407";
+        b.source["datum"]="Normal Null, EGG97, geoid separation 40.17 m";
+        b.source["kind"]="measured";
+        b.source["survey"]="2016-09-22";
+        block = h::encode(b);
+        payload.clear();
+        h::varint(payload,block.size());
+        payload.insert(payload.end(),block.begin(),block.end());
+        std::ofstream(fs::path(output).replace_extension(".oh6"),std::ios::binary)
+            .write(reinterpret_cast<const char*>(payload.data()),payload.size());
+        groups=0;
+        const auto survey = readOseaRecords(output,[&](const ChartFeature& f) {
+            if (f.type!="Sounding") return;
+            ++groups;
+            require(featureAttribute(f.sourceAttributes,"osea:dataset") &&
+                    featureAttribute(f.sourceAttributes,"osea:survey"),"Missing survey provenance");
+        },{});
+#ifdef OSEA_GERMAN_SOUNDINGS
+        require(groups==1 && survey.depthDatum=="Normal Null, EGG97, geoid separation 40.17 m",
+                "Missing opt-in Sylt survey");
+#else
+        require(!groups && !featureAttribute(survey.sourceAttributes,"osea:depth"),
+                "Disabled Sylt sidecar restored cached depths");
+#endif
+        extractOseaTile(path, cell, output, {});
+        require(!fs::exists(fs::path(output).replace_extension(".oh6")), "Stale depth survived geography extraction");
+        std::ofstream(depth, std::ios::binary) << std::string(raw.size(), 'x');
+        rejects([&]{extractOseaTile(path,views.back(),output,{});});
+        require(!fs::exists(fs::path(output).replace_extension(".oh6")), "Corrupt depth staged");
+        fs::resize_file(depth,raw.size()-1);
+        rejects([&]{extractOseaTile(path,views.back(),output,{});});
+        fs::remove(depth);
+        fs::remove(output);
+        sample["tiles"][0]["depth"]["sha256"] = "../bad";
+        std::ofstream(index) << sample;
+        rejects([&]{readOseaCatalogue(index,{});});
+        std::ofstream(index) << catalog;
+    }
     const auto package = providerPackagePath(cache / "new profile", cell);
+    {
+        auto inventory = std::make_shared<ProviderCatalogue>();
+        for (const auto& c : cells) inventory->emplace(c.id(),c);
+        const std::array enabled{ChartProvider::openseamap};
+        fs::create_directories(package.parent_path());
+        const auto file = package.string() + ".ranges";
+        std::ofstream(file,std::ios::binary) << data;
+        auto scan = [&]{ return discoverCachedEncSources(cache / "new profile", false, enabled, inventory, {}, nullptr); };
+        require(scan().archives.size()==2, "Offline discovery lost shared range");
+        std::ofstream(file,std::ios::binary) << std::string(data.size(),'x');
+        require(scan().archives.empty(), "Offline discovery admitted corrupt range");
+        fs::remove(file);
+    }
     const auto lockPath = providerCellLockPath(package, cell);
     require(lockPath == package.parent_path() / "b5_0_500000000.cell.lock" &&
             providerCellLockPath(package, cells.front()) != lockPath, "Expected distinct portable cell locks per band");
@@ -597,41 +838,44 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 "Full-cell OSEA decoders competed for the same workspace");
 
         // A distant stationary camera cannot select either band by prediction.
-        // The pack is the only input and must produce both full meshes on disk.
-        sources.cacheDirectory = cache / "idle";
-        sources.remoteCells.clear();
-        sources.prefetchNm = 0;
-        sources.resources = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 128 * mib});
-        const auto packPath = providerPackagePath(sources.cacheDirectory, cell);
-        fs::create_directories(packPath.parent_path());
-        fs::copy_file(path, packPath);
-        std::ofstream(providerCataloguePath(sources.cacheDirectory, ChartProvider::openseamap)) << catalog;
-        sources.areaView = noaaViewport({mercator(-74, 40), 5}, {800, 600});
-        sources.area = sources.areaView->area;
-        sources.optionalAreaCoverage = true;
-        require(SDL_InitSubSystem(SDL_INIT_EVENTS) == 0, "Cannot initialize loader events");
-        {
-            WorkerPool pool(3, sources.resources);
-            InventoryStore inventory(sources.cacheDirectory / "chart-inventory.sqlite");
-            BackgroundLoader loader(pool, sources, true, false, 16);
-            const auto ready = [&](const ProviderCell& item) {
-                const auto head = inventory.active("installed", item.id(), false);
-                if (!head || head->generationManifest.empty()) return false;
-                auto mesh = sources.cacheDirectory / head->generationManifest;
-                return fs::is_regular_file(mesh.replace_extension(".mesh"));
-            };
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
-            while (!std::ranges::all_of(cells, ready)) {
-                require(std::chrono::steady_clock::now() < deadline, "Idle sweep missed a downloaded OSEA band");
-                if (auto update = loader.take()) {
-                    require(update->error.empty(), update->error.c_str());
-                    require(update->charts.empty(), "Offscreen OSEA mesh reached the viewer");
+        for (bool partialOnly : {false, true}) {
+            // Either a full pack or a verified slice must produce both meshes.
+            sources.cacheDirectory = cache / (partialOnly ? "idle-slice" : "idle");
+            sources.remoteCells.clear();
+            sources.prefetchNm = 0;
+            sources.resources = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 128 * mib});
+            const auto packPath = providerPackagePath(sources.cacheDirectory, cell);
+            fs::create_directories(packPath.parent_path());
+            if (partialOnly) std::ofstream(packPath.string() + ".ranges", std::ios::binary) << data;
+            else fs::copy_file(path, packPath);
+            std::ofstream(providerCataloguePath(sources.cacheDirectory, ChartProvider::openseamap)) << catalog;
+            sources.areaView = noaaViewport({mercator(-74, 40), 5}, {800, 600});
+            sources.area = sources.areaView->area;
+            sources.optionalAreaCoverage = true;
+            require(SDL_InitSubSystem(SDL_INIT_EVENTS) == 0, "Cannot initialize loader events");
+            {
+                WorkerPool pool(3, sources.resources);
+                InventoryStore inventory(sources.cacheDirectory / "chart-inventory.sqlite");
+                BackgroundLoader loader(pool, sources, true, false, 16);
+                const auto ready = [&](const ProviderCell& item) {
+                    const auto head = inventory.active("installed", item.id(), false);
+                    if (!head || head->generationManifest.empty()) return false;
+                    auto mesh = sources.cacheDirectory / head->generationManifest;
+                    return fs::is_regular_file(mesh.replace_extension(".mesh"));
+                };
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+                while (!std::ranges::all_of(cells, ready)) {
+                    require(std::chrono::steady_clock::now() < deadline, "Idle sweep missed a downloaded OSEA band");
+                    if (auto update = loader.take()) {
+                        require(update->error.empty(), update->error.c_str());
+                        require(update->charts.empty(), "Offscreen OSEA mesh reached the viewer");
+                    }
+                    SDL_Event event{};
+                    SDL_WaitEventTimeout(&event, 20);
                 }
-                SDL_Event event{};
-                SDL_WaitEventTimeout(&event, 20);
             }
+            SDL_QuitSubSystem(SDL_INIT_EVENTS);
         }
-        SDL_QuitSubSystem(SDL_INIT_EVENTS);
     }
     for (const auto& view : cells) {
         const auto local = cache / (view.cell + ".osea");
@@ -677,7 +921,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         row["sha256"] = hash;
         row["length"] = payload.size();
         sparse["assets"] = {{file, {{"sha256", hash}, {"bytes", payload.size()}, {"band", 4},
-                                    {"url", base + "tiles-europe-v5-n45-e0/" + file}}}};
+                                    {"url", base + "tiles-europe-v6-n45-e0/" + file}}}};
         std::ofstream(index) << sparse;
         std::ofstream(cache / file, std::ios::binary) << payload;
         remote.clear();
@@ -692,7 +936,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         }, {});
         require(metadata.usageBand == 5 && buoy, "Harbor-only view lost its close-zoom features");
     }
-    require(cell.downloadUrl() == packUrl && oseaCatalogUrl == base + "tiles-europe-catalog-v5/catalog.json",
+    require(cell.downloadUrl() == packUrl && oseaCatalogUrl == base + "tiles-europe-catalog-v6/catalog.json",
             "The catalog and regional download locations were confused");
     require(cell.version() == digest(data) && cell.archiveId() == digest(pack) &&
             cell.downloadBytes() == pack.size(), "Confused tile and archive identity");
@@ -716,13 +960,13 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     west["tiles"][0]["display"] = {-.25, 50, 0, 50.25};
     std::ofstream(index) << west;
     rejects([&] { readOseaCatalogue(index, {}); });
-    const auto westUrl = base + "tiles-europe-v5-n45-w15/" + name;
+    const auto westUrl = base + "tiles-europe-v6-n45-w15/" + name;
     west["assets"][name]["url"] = westUrl;
     std::ofstream(index) << west;
     require(readOseaCatalogue(index, {}).front().downloadUrl() == westUrl, "Wrong release west of Greenwich");
-    for (const auto& url : {base + "tiles-europe-v5/" + name, base + "tiles-europe-catalog-v5/" + name,
+    for (const auto& url : {base + "tiles-europe-v6/" + name, base + "tiles-europe-catalog-v6/" + name,
                             packUrl + "?alt",
-                            base + "tiles-europe-v5-n45-e0/../" + name, base + "tiles-europe-v5-n45-e0/other.pack"}) {
+                            base + "tiles-europe-v6-n45-e0/../" + name, base + "tiles-europe-v6-n45-e0/other.pack"}) {
         auto bad = catalog;
         bad["assets"][name]["url"] = url;
         std::ofstream(index) << bad;
@@ -733,7 +977,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     std::ofstream(index) << wrongBand;
     rejects([&] { readOseaCatalogue(index, {}); });
     auto old = catalog;
-    old["format"] = old["schema"] = 4;
+    old["format"] = old["schema"] = 5;
     std::ofstream(index) << old;
     rejects([&] { readOseaCatalogue(index, {}); });
     for (unsigned n : {0u, 7u}) {

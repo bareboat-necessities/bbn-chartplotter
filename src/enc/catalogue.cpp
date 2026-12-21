@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "portrayal/osea_water.hpp"
 #include "platform/files.hpp"
 #include "enc/catalogue.hpp"
 #include "enc/feature_model.hpp"
@@ -111,6 +112,9 @@ std::shared_ptr<const SymbolAtlas> symbolAtlas(PortrayalAtlas& atlas, bool retai
                  static_cast<float>(spec.repeat_y * portrayal_pixels_per_mm)},
                 // The catalogue uses northing while glyph rows run south.
                 static_cast<float>(-spec.stagger_x * portrayal_pixels_per_mm), ink};
+        }
+        for (unsigned i = 0; i < oseaDepthNames.size(); ++i) {
+            result.surfaces[oseaDepthFirst + i] = i == 0 ? Surface::drying : Surface::water;
         }
         for (const auto* name : {"LANDA", "LANDF", "DEPIT", "DEPVS", "DEPMS", "DEPMD", "DEPDW"}) {
             if (const auto token = tokens.color(name)) {
@@ -575,6 +579,9 @@ std::vector<std::uint32_t> paletteTokenColors(const PaletteColors& palette) {
     std::vector<std::uint32_t> colors(paletteTokenCount);
     for (std::uint32_t index = 0; index < colors.size(); ++index) {
         colors[index] = palette.resolve(paletteToken(index));
+    }
+    for (unsigned i = 0; i < oseaDepthNames.size(); ++i) {
+        if (const auto color = palette.color(oseaDepthNames[i])) colors[oseaDepthFirst + i] = color;
     }
     return colors;
 }

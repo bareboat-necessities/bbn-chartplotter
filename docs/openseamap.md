@@ -2,21 +2,21 @@
 
 **For evaluation only. Unsafe for navigation.** The staggered blue dashes
 mark water with unknown depth. Community coverage cannot establish hydrographic survey coverage in a
-navigation query. These tiles contain no official soundings. The source model
+navigation query. Optional charted depths are experimental and do not constitute an official ENC. The source model
 uses S-101 feature names and has provisional mappings.
 
-The `openseamap` provider reads three independent OSEA v5 catalogs. Choose a region for a full download, or combine the options. Add `--offline` to check the saved catalogs and packs.
+The `openseamap` provider reads three independent OSEA v6 catalogs. Choose a region for a full download, or combine the options. Add `--offline` to check the saved catalogs and packs.
 
 | Catalog | Download option |
 | --- | --- |
-| [Europe](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v5/catalog.json) | `--download-osea-europe` |
-| [Australia](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-australia-catalog-v5/catalog.json) | `--download-osea-australia` |
-| [Japan](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-japan-catalog-v5/catalog.json) | `--download-osea-japan` |
+| [Europe](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v6/catalog.json) | `--download-osea-europe` |
+| [Australia](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-australia-catalog-v6/catalog.json) | `--download-osea-australia` |
+| [Japan](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-japan-catalog-v6/catalog.json) | `--download-osea-japan` |
 
 The viewer combines available regions. Each catalog has independent refresh state.
 Each pack belongs to one 15° by 15° area. The downloader checks its release
 tag against the tile location and its filename against the pack digest. For
-example, Amsterdam uses `tiles-europe-v5-n45-e0`. Sydney uses `tiles-australia-v5-s45-e150` and Tokyo uses `tiles-japan-v5-n30-e135`.
+example, Amsterdam uses `tiles-europe-v6-n45-e0`. Sydney uses `tiles-australia-v6-s45-e150` and Tokyo uses `tiles-japan-v6-n30-e135`.
 The catalog determines coverage. The European coastal plan includes areas that
 may have no published tiles yet. Even a complete shoreline in a tile does not
 guarantee complete nautical data.
@@ -33,7 +33,7 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 4 Approach | > 65,000 to 200,000 | 0.25° |
 | 5 Harbor | ≤ 65,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/5e6ae8de43168d3955187afc6ceeef5fde13c700/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/5f9c2ece6a557c7c5d1f7f3f221fbc70a6099ce2/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -82,21 +82,21 @@ The first command verifies the cached packs by length and SHA-256. The second
 checks the catalog and can replace a damaged download. Use `--cache-dir DIR`
 consistently on all commands to select a separate cache. The catalog and
 packages are under `providers/openseamap` in that directory. The regional
-catalog uses `europe-catalog-v5-shared.json` with its own refresh state. Download
+catalog uses `europe-catalog-v6-shared.json` with its own refresh state. Download
 the required areas once online before using this layout offline.
 
-BBN validates each selected tile's SHA-256 and uses the upstream OSEA 5
+BBN validates each selected tile's SHA-256 and uses the upstream OSEA 6
 reader to stream its band-specific surface and thematic records into the feature
 store and prepared mesh. This avoids raw OSM imports and a second shoreline
-download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain nautical tags and UTC Unix timestamps. Each tile carries its own shared shoreline coordinates. Overview, General and Coastal use OpenCPN Crude, Low and Medium respectively. Scale limits are numeric and object details omit the generator’s visibility explanations. Minor roads and small isolated lakes may be omitted. The five-band OSEA 5 catalog requires a fresh download of each area. Earlier catalog files,
+download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain nautical tags and UTC Unix timestamps. Each tile carries its own shared shoreline coordinates. Overview, General and Coastal use OpenCPN Crude, Low and Medium respectively. Scale limits are numeric and object details omit the generator’s visibility explanations. Minor roads and small isolated lakes may be omitted. The five-band OSEA 6 catalog requires a fresh download of each area. Earlier catalog files,
 tile packs and installed generations cannot supply offline selection,
 search results or rendering. For an incompatible feature index or inventory, follow the [fresh database instructions](feature-storage.md#format-and-rebuild).
 
-Stop older Chartplotter processes before using this cache with OSEA 5.
+Stop older Chartplotter processes before using this cache with OSEA 6.
 Installed tile identities share one inventory across versions. If you run
 an older binary again, give it a separate `--cache-dir` so it cannot
-replace the active charts in the OSEA 5 cache. The live URL now serves
-shared-shoreline tiles. Earlier OSEA 5 builds need a matching archived
+replace the active charts in the OSEA 6 cache. The live URL now serves
+shared-shoreline tiles. Earlier OSEA 6 builds need a matching archived
 catalog and its packs to work offline. An empty cache cannot restore
 the earlier data from the live URL.
 
@@ -118,7 +118,7 @@ and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
 are omitted unless there is boating or nautical evidence. From one to five
 hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/5e6ae8de43168d3955187afc6ceeef5fde13c700/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/5f9c2ece6a557c7c5d1f7f3f221fbc70a6099ce2/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
@@ -136,19 +136,46 @@ of an elevation on land supplies no depth information about nearby water.
 BBN applies the S-101 `PRTSUR01` incompletely surveyed area pattern to every
 community water polygon, including offshore tiles. The OSEA preview's optional
 `reducePattern` hint never supplies a measured depth. The feature store retains
-`UnsurveyedArea` and depth queries continue to report unknown depth.
+`UnsurveyedArea` as a conservative background. An independent depth observation or interval carries its own source and vertical reference.
 
 The renderer reads the `PRTSUR01P` glyph and row spacing from the IHO portrayal
 catalogue. The community palette uses a blue tint for this glyph. Vulkan repeats
 it in chart coordinates, so the dashes meet across tile boundaries and follow
 the chart during rotation and panning. The pattern is clipped to the water
-triangles. Land, the separate OSM basemap and official chart fills keep their
+triangles. OSEA depth and dredged areas use the same pattern phase with
+their own palette colors. Contour lines and sounding labels remain above
+the pattern. No extra water polygon or separate pattern mesh is required.
+Historical MSL contours use scale-dependent detail. Short paths become
+visible on zoom and paths touching a tile edge retain their original limit.
+Long contours carry spaced labels with explicit metres and MSL. Inspection
+retains the original geometry at all scales. Land, the separate OSM basemap and official chart fills keep their
 own portrayal rules.
 
-## Vulkan examples
+## German OSEA v6 contour comparisons
+
+Open each image for a 1200 × 800 Vulkan capture. Both columns use
+the same Harbor view and camera. German sounding points are disabled.
+Unknown-depth markings remain visible. **Not for navigation.**
+
+| Location | Geography only | Historical MSL contours |
+| --- | --- | --- |
+| Helgoland | [![Helgoland before](openseamap/helgoland-before.png)](openseamap/helgoland-before.png) | [![Helgoland after](openseamap/helgoland-after.png)](openseamap/helgoland-after.png) |
+| West of Sylt | [![Sylt before](openseamap/sylt-before.png)](openseamap/sylt-before.png) | [![Sylt after](openseamap/sylt-after.png)](openseamap/sylt-after.png) |
+
+© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
+ODbL 1.0, OpenSeaMap, OpenCPN OSMSHP. One-metre contours derived from
+the June 2023 grids by Keller, Mohrmann, Stauffer and Baban (2025),
+[PANGAEA.972152](https://doi.org/10.1594/PANGAEA.972152) and
+[PANGAEA.972153](https://doi.org/10.1594/PANGAEA.972153),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+See [source and modification notices](OSEA-NOTICES.md).
+The views use `--view=7.854,54.117,7.950,54.155` and
+`--view=7.932,55.021,7.971,55.036` respectively.
+
+## Earlier Vulkan examples
 
 These screenshots and the [README gallery](../README.md#openseamap-community-tiles)
-use OSEA v5 tiles generated locally with [osm-chart-tiles #44](https://github.com/bareboat-necessities/osm-chart-tiles/pull/44).
+use earlier OSEA tiles generated locally with [osm-chart-tiles #44](https://github.com/bareboat-necessities/osm-chart-tiles/pull/44).
 The source extracts cover Uusimaa and Veneto (December 17, 2026), the Balearic
 Islands (December 16) and Amsterdam (December 12). The published European
 packs can differ in coverage and source dates.
@@ -196,3 +223,217 @@ Maps and adapted database © [OpenStreetMap contributors](https://www.openstreet
 under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
 [OpenSeaMap](https://www.openseamap.org/) supplies the seamark vocabulary.
 See [upstream source credits and limitations](https://github.com/bareboat-necessities/osm-chart-tiles/blob/main/docs/model.md).
+
+## Viewport range cache
+
+Interactive preparation can fetch a byte range from a content-addressed pack.
+Adjacent requested slices can share a transfer up to 2 MiB with gaps up to
+16 KiB. At 60% of the pack, the downloader chooses a complete transfer.
+These thresholds are provisional. Full-region CLI downloads retain bulk
+pack verification.
+
+A sibling .ranges file uses the original pack offsets. Readers take the pack
+lock and accept only slices matching the catalog digest. An interrupted write
+cannot validate as a complete pack. A valid full response to a range request
+can be installed as the pack after whole-file verification. The partial
+container is discarded when the complete pack is installed. File length
+alone does not indicate the number of valid or physically allocated bytes.
+
+## Depth supplements
+
+Each physical Approach/Harbor entry may reference a SHA-256 named depth pack.
+The reader verifies its size and digest, retains the source as a companion to
+the geographic input and includes both files in the prepared generation fingerprint.
+The entry is optional. Previews can display geographic data before the refinement
+worker obtains depths. The bulk region command processes each depth digest once.
+Local evaluation catalogs have no public supplement download path.
+
+For local validation, copy a private candidate catalog into the provider cache
+as europe-catalog-v6-shared.json and its geographic and depth packs into packages.
+Keep the cache separate from production. Run the product checker directly on
+the original catalog with the packs alongside it. For a three-cell offline sample use
+
+```sh
+chartplotter --cache-dir "$cache" --offline --prepare-only --prepare-jobs 2 --profile \
+  --no-relief --chart-provider openseamap --chart-cell openseamap:b5_47500000_530000000 \
+  --chart-cell openseamap:b5_37500000_515000000 --chart-cell openseamap:b5_85000000_537500000
+```
+
+The corresponding test cells are Texel, Zeeland and Cuxhaven. Soundings stay grouped
+in 3D MultiPoint geometry through feature indexing. Depth areas use native contour
+and interval attributes. Separate quality and survey polygons support metadata lookup.
+Do not treat a nearby sounding as an observation at the cursor. The base water pattern
+remains conservative where coverage cannot be established. Source rights and datum
+reconciliation are still under review. These experimental packs are unsuitable for navigation.
+
+### Local candidate measurements, December 21, 2026
+
+Linux amd64, Debian 13, debug build (-O0), two workers, offline. Each cold run
+used a fresh cache with the portrayal ZIP and candidate packs installed.
+Warm runs immediately repeated the command above. Elapsed time includes
+process startup. WAL is the maximum combined file length sampled at 30 ms
+intervals, which is different from cumulative writes. Prepared bytes exclude
+the provider directory. Each measurement is a single run under variable load.
+
+| Three Harbor cells | Cold s | Warm s | SQLite bytes | Peak WAL bytes | Mesh bytes | Prepared bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| Geographic base | 13.40 | 0.305 | 9625600 | 8446064 | 5729824 | 22387207 |
+| Depths with repeated source headers | 65.17 | 0.425 | 61202432 | 50276424 | 46604959 | 127409065 |
+| Depths with shared source headers | 55.62 | 0.363 | 39845888 | 30117264 | 46604959 | 106052527 |
+
+The final run retained 32,238 Texel and 36,392 Zeeland soundings. Cuxhaven
+had no depth supplement. A point query at 4.864 E, 53.028 N returned an
+incomplete 20–30 m interval. The separate nearest-sounding query reported
+a point 29.60 m away, preserving the distinction between position and depth.
+These are evaluation results only. They do not establish current depth,
+safe passage, Raspberry Pi performance or equivalent full-market coverage.
+
+### Live byte-range transport check
+
+A Linux amd64 test harness linked the BBN download implementation directly.
+It supplied the Cuxhaven byte descriptor from the published pre-migration
+pack without decoding the old tile. TLS verification used the workspace
+CA bundle. The new fetchOseaRange path followed the release redirect and
+received HTTP 206 for bytes 15005150–15219020 of 33470175. It checked the
+213871-byte payload against the tile SHA-256 and wrote the range container.
+This saved 99.36% of body bytes relative to fetching that complete asset.
+One cold run took 7.276 s. Three immediate cachedOseaSlice checks took
+0.412, 0.167 and 0.137 ms with a warm filesystem cache. These timings
+exclude preparation, rendering and catalog retrieval. Live v6 regional
+checks remain dependent on production publication.
+
+### Three-cell write audit
+
+These separate runs used two preparation workers on Linux amd64 with
+a debug build, the same Texel, Zeeland and Cuxhaven Harbor cells, and a
+fresh workspace volume cache for each cold pass. The final rows use
+consecutive edges and spatial grouping. An immutable depth pack is hard
+linked into staging where supported, with a copy fallback. Warm passes
+use the installed generation.
+
+| Input | Cold s | Warm s | Peak RSS MB | WAL writes MB | Linux write_bytes MB | Prepared MB |
+|---|---:|---:|---:|---:|---:|---:|
+| Geography | 13.45 | 0.350 | 147.58 | 10.93 | 70.08 | 22.39 |
+| Initial edges, shared headers | 61.22 | 0.363 | 147.99 | 49.80 | 567.50 | 106.05 |
+| Grouped edges, shared headers and staging links | 64.82 | 0.397 | 148.14 | 49.50 | 540.88 | 101.12 |
+
+The process counters were sampled every 10 ms from /proc. The WAL column
+counts successful pwrite64 bytes on paths ending in -wal. The final cold
+pass wrote 49,503,632 WAL bytes in 31,740 calls with 33 process-wide
+fdatasync calls. Peak WAL file size was 30,187,304 bytes. The final warm
+pass issued no WAL writes. Linux write_bytes is a sampled kernel counter,
+not device-level flash wear. Prepared sizes count apparent file lengths
+and exclude the provider directory. Concurrent verification and variable
+machine load affect timing. No cold speed improvement is established.
+
+### Offline slice discovery
+
+A second test staged only the Cuxhaven v6 detail slice in a sparse range
+container at byte 7,257,299. No complete pack was present. With networking
+disabled, --prepare-cached found both Approach and Harbor and completed
+2/2 meshes in 5.470 s cold and 0.188 s warm on the debug build. The
+application tests also exercise an idle offscreen sweep from a full pack
+and from a slice, and reject same-length corruption during discovery.
+
+### Historical survey contours
+
+The Helgoland research pilot is a separate geographic supplement within
+OSEA. Its contour lines derive from the 2 m multibeam grid surveyed in
+June 2023, referenced to mean sea level. No grid cells become point
+soundings. Displayed grid contours retain the source survey and quality
+fields, and their attribution distinguishes the grid from Dutch charted
+values. Mixed views carry a warning. Depths outside contributed coverage
+remain unknown.
+
+Source credit to Keller, Mareike, Jochen Mohrmann, Julian B Stauffer and
+Sophie Baban (2025), [HE622 Tiefe Rinne](https://doi.org/10.1594/PANGAEA.972152),
+PANGAEA, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The generator interpolated one-metre contours and transformed projected
+coordinates to WGS84. This historical research pilot is unsuitable for
+navigation.
+
+### Disable or enable German point soundings at build time
+
+`OSEA_GERMAN_SOUNDINGS` is **OFF by default**. This preserves the existing
+behavior for the historical 2016 Sylt point source. BBN drops its pack
+reference before scheduling and rejects installed generations carrying
+its version marker when the build excludes German points. The switch
+leaves Helgoland contours, Rijkswaterstaat soundings and other providers
+unchanged. No source files are deleted. Enabling the option requires a
+catalog containing the separately generated point pack.
+
+```sh
+cmake -S . -B build -DOSEA_GERMAN_SOUNDINGS=ON
+cmake --build build --target chartplotter
+```
+
+Set `-DOSEA_GERMAN_SOUNDINGS=OFF` and rebuild to turn it off again.
+The optional points are research observations relative to Normal Null,
+with no present-day chart correction. They are unsuitable for navigation.
+The survey dates and method are retained for inspection. See
+[Cysewski et al. (2019), PANGAEA.898407](https://doi.org/10.1594/PANGAEA.898407),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). OSEA groups
+observations by cell and day and delta encodes the coordinates and depths.
+
+For this survey only, portrayal selects the least depth per approximately
+20 m geographic bin within each group. The mesh limit stays at 512 MiB.
+The original 480,641 points in the eastern test cell remain grouped for
+queries. The Harbor test rendered 4,118 sounding candidates with the
+option enabled. Opening the same cache with the option disabled gave
+zero soundings and retained all 360 other mapped points. The two builds
+used the same offline viewport and software Vulkan device.
+
+### Full Pacific candidate preparation
+
+[Candidate artifacts](https://github.com/bareboat-necessities/osm-chart-tiles/actions/runs/50862377965)
+were checked against their catalog asset digests. Linux amd64 Release
+build 849 used four workers, local geographic packs, a fresh feature
+database and no relief. Repeat the command with the same cache for
+the warm pass. These measurements precede the Sylt option. There were
+no depth packs in either Pacific candidate.
+
+```sh
+chartplotter --cache-dir "$cache" --feature-db "$cache/features.sqlite" --offline --no-relief --chart-provider openseamap --prepare-cached --profile --prepare-jobs 4
+```
+
+| Region | Physical tiles | Logical charts | Pack bytes | Catalog bytes | Cold seconds | Warm seconds | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Japan | 908 | 1,633 | 84,166,232 | 481,541 | 58.03 | 0.80 | 291,460 |
+| Australia | 2,017 | 3,582 | 79,292,667 | 1,030,499 | 78.87 | 1.64 | 283,212 |
+
+| Region | SQLite bytes | Sampled peak WAL bytes | Mesh bytes | Cold filesystem output bytes | Warm filesystem output bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Japan | 531,324,928 | 279,517,344 | 445,020,539 | 3,300,179,968 | 188,416 |
+| Australia | 385,372,160 | 277,708,664 | 459,743,974 | 3,125,301,248 | 294,912 |
+
+Wall time includes process startup. Filesystem output uses Linux child
+resource accounting in 512-byte blocks. WAL totals are sampled at
+200 ms intervals and measure concurrent file size. Physical microSD
+writes and native Pi timings remain unmeasured.
+
+### Release validation for supplements
+
+The product check downloads declared depth packs alongside geographic packs
+and requires every referenced companion to be present during extraction.
+Ordinary interactive loading can still show geography before a supplement
+arrives. The upstream [source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/5f9c2ece6a557c7c5d1f7f3f221fbc70a6099ce2/docs/hydro-rights.md)
+lists the specific licensing and use conditions for the two German BSH
+products, the Dutch IENC inputs and both HE622 surveys. The public candidate
+includes historical MSL contours from Helgoland and west of Sylt.
+Keller, Mohrmann, Stauffer and Baban (2025), [HE622 Sylt](https://doi.org/10.1594/PANGAEA.972153),
+PANGAEA, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The generator derived 1 m contours from the June 2023 grid, inverted
+elevation, transformed to WGS84 and split paths at 8°E. These remain
+available when the separate 2016 Sylt point experiment is off.
+Neither survey is suitable for navigation.
+
+### Full Europe preparation
+
+Linux amd64, build 852, offline with four jobs and relief disabled.
+This test used the complete geography and Helgoland supplement before
+the two additional Sylt contour cells. All 19,281 logical charts prepared
+in 602.47 s cold and 21.32 s warm. Cold peak RSS was 512,156 KiB.
+SQLite files totaled 5,739,089,920 bytes, sampled peak WAL 302,647,024
+bytes, meshes 4,670,497,526 bytes. Process block output was 43,576,250,368
+bytes cold and 1,155,072 bytes warm (Linux ru_oublock × 512).
+These figures exclude source downloads and do not measure SD card wear.

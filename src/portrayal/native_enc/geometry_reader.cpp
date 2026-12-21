@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "portrayal/osea_water.hpp"
 #include "portrayal/native_enc/detail.hpp"
 
 namespace chart {
@@ -135,7 +136,7 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
             }
             return;
         }
-        if (primitive == 1 && !featureAttribute(object.sourceAttributes, "osea:anchor") &&
+        if (primitive == 1 && acronym != "SOUNDG" && !featureAttribute(object.sourceAttributes, "osea:anchor") &&
             acronym != "LIGHTS" && acronym != "RTPBCN" && acronym != "RADRFL") return;
     }
     if (!community_ && patterns_ && primitive >= 2 && primitive <= 3 && underwater_hazard(acronym)) {
@@ -178,7 +179,7 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
     }
     CatalogueCommands commands;
     ApproximateBoundary approximate;
-    const bool safety_line = acronym == "DEPCNT" && number(feature, "VALDCO") == safety_contour_;
+    const bool safety_line = !community_ && acronym == "DEPCNT" && number(feature, "VALDCO") == safety_contour_;
     // S-57 Group 1 provides continuous land/water coverage and the
     // safety contour remains available as the view scale changes.
     style.max_scale = safety_line || number(feature, "GRUP") == 1 ? 0 : feature_scale_limit(feature);
@@ -218,6 +219,12 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
         style.pass = Pass::boundaries;
         style.dashed = acronym == "ISTZNE";
         style.width_mm = 0.24;
+    } else if (community_ && acronym == "DEPCNT" &&
+               (featureAttribute(object.sourceAttributes, "osea:kind") ||
+                number(feature, "VALDCO") == safety_contour_)) {
+        // Grid-derived MSL lines remain ordinary contours, even on an
+        // exact match with the requested depth. Skip safety styling in Lua.
+        style.width_mm = 0.20;
     } else if (community_ && primitive == 2 && acronym == "LOKBSN") {
         // Keep the lock axis without invoking the basin surface rule.
     } else if (community_ && primitive == 2 && (acronym == "CANALS" || acronym == "RIVERS")) {
@@ -265,6 +272,9 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
             approximate = approximate_boundary(feature, attributes, primitive, safety_line);
             style.approximate_boundary = approximate.strokes.empty() ? nullptr : &approximate;
         }
+    }
+    if (community_ && patterns_ && primitive == 3 && (acronym == "DEPARE" || acronym == "DRGARE")) {
+        style.fill = oseaDepthFill(patterns_->palette, style.fill);
     }
     if (patterns_ && safety_line) {
         // The S-101 depth-area rule emits DEPSC on the shared safety edge.

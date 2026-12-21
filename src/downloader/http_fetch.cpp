@@ -78,6 +78,10 @@ std::size_t readHeader(char* buffer, std::size_t size, std::size_t count, void* 
     if (line.starts_with("HTTP/")) {
         // Redirects and interim responses each start a new header block.
         result.validator = {};
+        result.contentRange.clear();
+    } else if (headerNamed(line, "content-range")) {
+        if (!result.contentRange.empty()) result.contentRange = "invalid";
+        else result.contentRange = trimHeader(line.substr(14));
     } else if (headerNamed(line, "etag")) {
         result.validator.etag = trimHeader(line.substr(5));
     } else if (headerNamed(line, "last-modified")) {

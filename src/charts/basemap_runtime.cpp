@@ -44,11 +44,11 @@ using namespace std::chrono_literals;
 constexpr std::array levels{BasemapResolution::crude, BasemapResolution::low, BasemapResolution::medium,
                             BasemapResolution::high, BasemapResolution::full};
 constexpr std::array<std::string_view, levels.size()> levelNames{"crude", "low", "medium", "high", "full"};
-constexpr std::array scaleBoundaries{15'000'000.0, 1'000'000.0, 300'000.0, 10'000.0};
+constexpr std::array scaleBoundaries{25'000'000.0, 1'000'000.0, 50'000.0};
 constexpr std::size_t maxVisiblePages = 768;
 constexpr std::size_t maxNearbyPages = 48;
 constexpr std::size_t minimumResidentPages = 160;
-constexpr std::size_t maximumReadBatch = 8;
+constexpr std::size_t maximumReadBatch = 192;
 constexpr auto inventoryInterval = 4s;
 constexpr std::size_t mebibyte = 1U << 20;
 
@@ -157,7 +157,7 @@ private:
         };
         try {
             const auto sources = installBasemapSources(cache_, level, false, false, attempt.get_token(),
-                                                       &resources_, progress, {.downloadJobs = 1});
+                                                       &resources_, progress, {.downloadJobs = 1, .singleLevel = true});
             const auto source = std::ranges::find(sources, level, &BasemapSource::resolution);
             if (source == sources.end()) throw std::runtime_error("Missing installed basemap source");
             return *source;
@@ -174,7 +174,7 @@ private:
         // writes. Use the same optional memory limits as chart prefetch.
         scheduler_detail::runningPriority = Priority::nearbyChart;
         chart::platform::lowerThreadPriority(); // Best effort; scheduler and memory limits still apply.
-        for (const auto level : levels) {
+        for (const auto level : levels | std::views::drop(1)) {
             auto delay = 2s;
             const auto report = [&](const std::exception& error) {
                 if (!stop.stop_requested()) {
@@ -296,12 +296,12 @@ DecodedPage decode(const BasemapMeshStore& store, const BasemapPage& page, const
 
 BasemapResolution basemapResolutionForScale(double denominator, std::optional<BasemapResolution> previous) {
     if (!std::isfinite(denominator) || denominator <= 0) return BasemapResolution::crude;
-    std::size_t level = previous ? resolutionIndex(*previous) : 0;
-    // OpenCPN's four promotion thresholds are denominators. A selected level
-    // is held until the current scale clears the appropriate side of its band.
+    // Crude remains available to the fallback search but is never the target.
+    constexpr std::size_t first = 1;
+    auto level = previous ? std::max(first, resolutionIndex(*previous)) : first;
     const auto closer = previous ? 0.85 : 1.0;
-    while (level < scaleBoundaries.size() && denominator <= scaleBoundaries[level] * closer) ++level;
-    while (level > 0 && denominator > scaleBoundaries[level - 1] * 1.15) --level;
+    while (level + 1 < levels.size() && denominator <= scaleBoundaries[level - first] * closer) ++level;
+    while (level > first && denominator > scaleBoundaries[level - first - 1] * 1.15) --level;
     return levels[level];
 }
 
@@ -345,7 +345,7 @@ private:
         BasemapPage page;
         std::stop_source stop;
     };
-    using ReadResults = std::array<DecodedPage, maximumReadBatch>;
+    using ReadResults = std::vector<DecodedPage>;
     struct Pending {
         std::vector<PageRead> reads;
         Scheduled<ReadResults> job;
@@ -521,8 +521,11 @@ void BasemapRuntime::Impl::replan(View view, Point logical, double metresPerDraw
         for (const auto level : levels | std::views::reverse) {
             if (level > desired || (unreadableLevel_ && level >= *unreadableLevel_) ||
                 (backoff_ && !backoff_->trial && level >= backoff_->level) || !store_->available(level)) continue;
-            const auto visible = store_->pages(level, footprint.bounds(), maxVisiblePages + 1);
-            if (visible.size() > maxVisiblePages) continue;
+            // Low has a 5-degree grid. Allow a whole world of small pages
+            // while retaining the tighter cap for expensive finer meshes.
+            const auto limit = level == BasemapResolution::low ? 72 * 36 : maxVisiblePages;
+            const auto visible = store_->pages(level, footprint.bounds(), limit + 1);
+            if (visible.size() > limit) continue;
             active = level;
             generation = generations_[resolutionIndex(level)];
             for (const auto& page : visible) {
@@ -532,7 +535,7 @@ void BasemapRuntime::Impl::replan(View view, Point logical, double metresPerDraw
                 requests_.push_back({key, page, true, screenDistance(view, page.bounds)});
             }
             visibleCount_ = requests_.size();
-            const auto neighbors = store_->pages(level, nearby.bounds(), maxVisiblePages + maxNearbyPages + 1);
+            const auto neighbors = store_->pages(level, nearby.bounds(), limit + maxNearbyPages + 1);
             for (const auto& page : neighbors) {
                 const PageKey key{generation, page.resolution, page.x, page.y, page.subdivision};
                 if (requested_.contains(key) || !intersects(nearby, page.bounds)) continue;
@@ -645,8 +648,13 @@ void BasemapRuntime::Impl::collect() {
             continue;
         }
         auto results = batch->job.future.get();
-        for (std::size_t i = 0; i < batch->reads.size(); ++i) {
+        for (std::size_t i = 0; i < results.size(); ++i) {
             collectPage(batch->reads[i], std::move(results[i]));
+        }
+        // A batch reaching its decoded byte limit leaves the tail eligible
+        // for rescheduling at the current viewport priority.
+        for (std::size_t i = results.size(); i < batch->reads.size(); ++i) {
+            pendingKeys_.erase(batch->reads[i].key);
         }
         batch = pending_.erase(batch);
     }
@@ -699,10 +707,13 @@ void BasemapRuntime::Impl::schedule() {
         if (next == requests_.end()) break;
         if (!next->visible && (haveMissing || pending_.size() >= std::max(1U, readers_ / 2))) break;
         const auto priority = priorityFor(*next);
-        // Small coarse pages can be read ahead while the UI presents a frame.
-        // Fine pages stay individual to bound queued decoded bytes and prioritize motion.
-        const auto limit = next->visible && next->page.resolution == BasemapResolution::crude ? maximumReadBatch
-                         : next->visible && next->page.resolution == BasemapResolution::low ? maximumReadBatch / 2 : 1;
+        // The render loop only collects completed work once per frame.
+        // Give overview readers enough small pages to cover a world view
+        // in a handful of frames. Keep speculative and fine reads individual.
+        const auto level = next->page.resolution;
+        const std::size_t limit = !next->visible ? 1 :
+            level <= BasemapResolution::low ? maximumReadBatch :
+            level == BasemapResolution::medium ? 64 : 1;
         std::vector<PageRead> reads;
         reads.reserve(limit);
         for (; next != requests_.end() && reads.size() < limit && priorityFor(*next) == priority; ++next) {
@@ -710,8 +721,13 @@ void BasemapRuntime::Impl::schedule() {
         }
         auto job = trySubmit(workers_, priority, wake_, [store = store_, reads, resources = resources_] {
             ReadResults results;
-            for (std::size_t i = 0; i < reads.size(); ++i) {
-                results[i] = decode(*store, reads[i].page, resources.get(), reads[i].stop.get_token());
+            results.reserve(reads.size());
+            std::size_t bytes = 0;
+            for (const auto& read : reads) {
+                auto& result = results.emplace_back(decode(*store, read.page, resources.get(), read.stop.get_token()));
+                if (result.resourceLimited) break;
+                if (result.geometry) bytes += chart::residentBytes(*result.geometry);
+                if (bytes >= 2 * mebibyte) break;
             }
             return results;
         });

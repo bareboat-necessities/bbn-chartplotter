@@ -14,8 +14,8 @@ def physical(name):
 
 
 def benchmark_tiles(catalog):
-    if catalog.get('format') != 5 or catalog.get('schema') != 5:
-        raise ValueError('the benchmark requires an OSEA 5 catalog')
+    if catalog.get('format') != 6 or catalog.get('schema') != 6:
+        raise ValueError('the benchmark requires an OSEA 6 catalog')
     ids = {physical(name) for name in CELLS}
     selected = [row for row in catalog['tiles'] if row['id'] in ids]
     if len(selected) != len(ids) or {row['id'] for row in selected} != ids:
@@ -96,7 +96,7 @@ def main():
     # This reduced catalogue is only for --offline tests. No pack is published.
     subset = {k: catalog[k] for k in ('format', 'schema', 'coveragePolicy', 'bands', 'attribution', 'generation')}
     subset.update(tiles=selected, assets=assets)
-    (args.inputs / 'europe-catalog-v5-shared.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
+    (args.inputs / 'europe-catalog-v6-shared.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
 
 
 if __name__ == '__main__':

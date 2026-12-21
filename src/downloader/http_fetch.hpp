@@ -60,6 +60,7 @@ struct HttpFetchResult {
     HttpValidator validator;
     std::uint64_t bytes{};
     std::string contentType;
+    std::string contentRange;
     std::int64_t contentLength{-1};
     // The response ignored or rejected the requested byte range.
     bool rangeRefused{};

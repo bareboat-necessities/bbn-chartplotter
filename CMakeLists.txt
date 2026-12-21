@@ -27,6 +27,11 @@ if(NOT WIN32)
     pkg_check_modules(TERRAIN_HDF5 QUIET IMPORTED_TARGET hdf5-serial)
 endif()
 
+option(OSEA_GERMAN_SOUNDINGS "Enable historical German OSEA point surveys (independent of contours)" OFF)
+if(OSEA_GERMAN_SOUNDINGS)
+    set_property(SOURCE src/downloader/osea_catalog.cpp src/enc/osea.cpp src/charts/loading/generation_inputs.cpp tests/osea_tests.cpp
+                 APPEND PROPERTY COMPILE_DEFINITIONS OSEA_GERMAN_SOUNDINGS=1)
+endif()
 option(BBN_TCD "Enable local XTide reference tide calculations with libtcd" OFF)
 option(BBN_FEATURE_DATABASE "Build the SQLite chart feature database when SQLite3 is available" ON)
 option(BBN_CLI_SMOKE_TESTS "Enable the chartplotter CLI smoke test with Python and Xvfb" OFF)
@@ -90,13 +95,17 @@ foreach(SHADER chart.vert solid.vert uniform.vert glyph.vert chart.frag raster.v
     list(APPEND SHADER_HEADERS "${HEADER}")
 endforeach()
 
-set(WORLD_COASTLINE_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/ne_110m_land.geojson")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WORLD_COASTLINE_ASSET}")
-# Embed the GeoJSON as character constants: MSVC limits a string literal to 64 KiB.
-file(READ "${WORLD_COASTLINE_ASSET}" WORLD_COASTLINE_BYTES HEX)
-string(REGEX REPLACE "(................................)" "\\1\n" WORLD_COASTLINE_BYTES "${WORLD_COASTLINE_BYTES}")
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "'\\\\x\\1'," WORLD_COASTLINE_BYTES "${WORLD_COASTLINE_BYTES}")
-configure_file(cmake/world_coastline_data.hpp.in generated/world_coastline_data.hpp @ONLY)
+set(WORLD_COASTLINE_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/ne_50m_land.geojson")
+set(WORLD_COASTLINE_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/world_coastline_data.hpp")
+add_executable(build-world-coastline tools/build_world_coastline.cpp)
+target_include_directories(build-world-coastline PRIVATE src)
+target_link_libraries(build-world-coastline PRIVATE deps::chart-data)
+add_custom_command(
+    OUTPUT "${WORLD_COASTLINE_HEADER}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND build-world-coastline "${WORLD_COASTLINE_ASSET}" "${WORLD_COASTLINE_HEADER}"
+    DEPENDS build-world-coastline "${WORLD_COASTLINE_ASSET}"
+    VERBATIM)
 
 set(NATIVE_ENC_SOURCES
     src/portrayal/native_enc/depth_and_spool.cpp
@@ -158,7 +167,7 @@ set(PORTRAYAL_SOURCES
     src/portrayal/feature_info.cpp src/portrayal/palette.cpp src/portrayal/point_portrayal.cpp
     src/portrayal/portrayal.cpp src/portrayal/portrayal_dates.cpp src/portrayal/safety_edges.cpp)
 # Terrain sampling: elevation rasters and ENC soundings, contours and land areas.
-set(TERRAIN_GRID_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/gebco-2026-coarse.nc")
+set(TERRAIN_GRID_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/gebco-2026-medium.nc")
 set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chartplotter")
 set(TERRAIN_SOURCES
     src/terrain/chart_depth.cpp src/terrain/elevation_raster.cpp src/terrain/terrain.cpp
@@ -223,7 +232,7 @@ add_library(chart-data STATIC
     src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
-    src/charts/world_coastline.cpp
+    src/charts/world_coastline.cpp "${WORLD_COASTLINE_HEADER}"
     src/charts/basemap_sources.cpp src/charts/basemap_mesh.cpp src/charts/basemap_runtime.cpp
     src/raster/bsb_chart.cpp src/raster/bsb_filter.cpp
     src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
@@ -243,7 +252,7 @@ endif()
 target_include_directories(chart-data PUBLIC src PRIVATE src/third_party "${NLOHMANN_INCLUDE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
 target_compile_definitions(chart-data PRIVATE
-    "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-coarse.nc\""
+    "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-medium.nc\""
     "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\"")
 target_link_libraries(chart-data PRIVATE chart-cache chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition deps::chart-data deps::catalogue deps::zstd OpenSSL::Crypto LibLZMA::LibLZMA chart-sqlite
     Threads::Threads)
@@ -402,6 +411,7 @@ if(TARGET chart-feature-store)
     install(FILES assets/FEATURE-PAYLOAD-NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 endif()
 install(FILES src/third_party/osea/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.osea)
+install(FILES docs/OSEA-NOTICES.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)
 
 if(WIN32)

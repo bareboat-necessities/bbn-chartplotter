@@ -6,6 +6,7 @@
 #include "charts/inventory_store.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/chart_provider.hpp"
+#include "downloader/osea_catalog.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "raster/brazil_chart_inputs.hpp"
@@ -234,7 +235,9 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
                 : openProviderDownloadCatalogue(provider, cache, {}, /*offline=*/true, stop, resources);
             for (const auto& [id, cell] : *catalogue) {
                 checkStop(stop);
-                if (described.contains(id) || !regularFile(providerPackagePath(cache, cell))) continue;
+                if (described.contains(id)) continue;
+                const auto pack = providerPackagePath(cache, cell);
+                if (!regularFile(pack) && !(cell.osea && cachedOseaSlice(pack, cell, stop))) continue;
                 described.insert(id);
                 for (const auto bounds : cell.coverage) outlines.extent(bounds);
             }

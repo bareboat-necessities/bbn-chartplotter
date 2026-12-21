@@ -63,7 +63,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
         // Full-cell display (including offline snapshots) spools the same
         // decoder frames as a viewport request and must share its budget.
         if (budget && provider && provider->osea) {
-            bytes = oseaSliceReservation(provider->osea->length);
+            bytes = oseaSliceReservation(provider->osea->length, provider->osea->depthBytes);
             const auto busy = decoding.load();
             if (busy && bytes > budget - std::min(busy, budget)) return false;
         }
@@ -92,7 +92,10 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
             checkStop(stop);
             const auto& cell = cells[sourceIndex];
             const auto saved = remoteArchive(sources, cell);
-            if (warmOnly && !fs::is_regular_file(saved) && !compiler.inventory().active("installed", cell, /*includeCoverage=*/false)) {
+            const auto* descriptor = remoteProviderCell(sources, cell);
+            if (warmOnly && !fs::is_regular_file(saved) &&
+                !(descriptor && descriptor->osea && cachedOseaSlice(saved, *descriptor, stop)) &&
+                !compiler.inventory().active("installed", cell, /*includeCoverage=*/false)) {
                 return PreparationResult{};
             }
             // Stop with the batch or when the view no longer shows this cell.
@@ -272,7 +275,8 @@ void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std:
     if (!impl_->compiler && sources.offline && std::ranges::none_of(cells, [&](const auto& cell) {
         const auto* provider = remoteProviderCell(sources, cell);
         if (provider && provider->installedOnly()) return true;
-        return fs::is_regular_file(remoteArchive(sources, cell));
+        const auto pack = remoteArchive(sources, cell);
+        return fs::is_regular_file(pack) || (provider && provider->osea && cachedOseaSlice(pack, *provider, stop));
     })) return;
     bool reportedFailure = false;
     prepareRemote(impl_->pool, sources, cells, stop, true, Priority::nearbyChart,

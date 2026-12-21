@@ -236,7 +236,7 @@ The piano sits above the status bar and lists charts under the **center of the v
 
 ## Basemap and relief
 
-The online viewer downloads and prepares the worldwide OpenStreetMap coastline through **Full** in the background. It starts with the bundled [Natural Earth coastline](https://www.naturalearthdata.com/about/terms-of-use/) or a cached basemap and switches as each level becomes ready. Allow several GB of disk space. Use `--no-basemap-auto-download` to keep using cached levels without downloading more. [Basemap options and OpenCPN imports](docs/user-guide.md#basemap)
+The online viewer downloads and prepares the worldwide OpenStreetMap coastline from **Low** through **Full** in the background. It starts with the bundled [Natural Earth 1:50m coastline](https://www.naturalearthdata.com/about/terms-of-use/) or a cached basemap and switches as each level becomes ready. The bundled GEBCO grid provides 4 arcminute relief offline. Allow several GB of disk space. Use `--no-basemap-auto-download` to keep using cached levels without downloading more. [Basemap options and OpenCPN imports](docs/user-guide.md#basemap)
 
 <details>
 <summary>Compare BBN and OpenCPN coastlines worldwide and around Helsinki</summary>
@@ -257,7 +257,7 @@ Press **W** until the view tilts past 60°. In **Layers**, choose **2D shaded re
 
 ![Hawaiʻi in shaded relief, with chart fills and in terrain exploration mode](docs/terrain-hawaii-modes.png)
 
-The package includes a coarse worldwide grid from the [GEBCO Bathymetric Compilation Group 2026](assets/GEBCO-NOTICE.md). Try the North Atlantic without a network connection.
+The package includes a 4 arcminute worldwide grid from the [GEBCO Bathymetric Compilation Group 2026](assets/GEBCO-NOTICE.md). Try the North Atlantic without a network connection.
 
 ```sh
 chartplotter --offline --basemap-only --relief-mode exploration --view=-78,0,-7,49 --tilt 65

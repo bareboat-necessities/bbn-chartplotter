@@ -57,6 +57,9 @@ struct Tile {
   std::optional<uint64_t> featureCount;
   // Zero for a standalone file whose header has not yet been read.
   unsigned viewMask{};
+  std::string depthSha256{};
+  uint64_t depthBytes{};
+  std::string depthSource{}, depthDatum{};
 };
 struct Query {
   Bounds bounds{-180, -90, 180, 90};

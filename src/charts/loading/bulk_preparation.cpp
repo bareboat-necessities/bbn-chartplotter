@@ -8,7 +8,7 @@ namespace chart {
 
 static std::size_t cachedDecoderBytes(const ChartSources& sources, const std::string& id) {
     const auto* cell = remoteProviderCell(sources, id);
-    return cell && cell->osea ? oseaSliceReservation(cell->osea->length) : 0;
+    return cell && cell->osea ? oseaSliceReservation(cell->osea->length, cell->osea->depthBytes) : 0;
 }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -281,7 +281,8 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
         std::string failure;
         if (const auto* provider = remoteProviderCell(cached, id); provider &&
             !isRasterProvider(provider->provider) &&
-            fs::is_regular_file(providerPackagePath(compiler.cacheDirectory(), *provider))) {
+            (fs::is_regular_file(providerPackagePath(compiler.cacheDirectory(), *provider)) ||
+             (provider->osea && cachedOseaSlice(providerPackagePath(compiler.cacheDirectory(), *provider), *provider, stop)))) {
             loadProviderCell(cached, compiler, *provider, stop, true, failure, true);
             if (!failure.empty()) throw std::runtime_error(failure);
         } else if (const auto installed = compiler.inventory().active("installed", id, false);
