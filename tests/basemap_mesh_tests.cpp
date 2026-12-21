@@ -518,7 +518,16 @@ void runTests() {
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 3 && std::string_view(argv[1]) == "--write-fixture") {
+        if (argc == 3 && std::string_view(argv[1]) == "--pack-reference") {
+            Directory temporary;
+            const auto input = temporary.path / "basemap_full.shp";
+            createFixture(input);
+            const ResourceManager resources({128U << 20, 64U << 20, 64U << 20, 1, 0});
+            for (unsigned i = 0; i < 5; ++i) {
+                auto source = fixtureSource(input, static_cast<BasemapResolution>(i), "synthetic", true);
+                (void)prepareBasemap(argv[2], source, 2, resources);
+            }
+        } else if (argc == 3 && std::string_view(argv[1]) == "--write-fixture") {
             createFixture(fs::path(argv[2]) / "basemap_crude_10x10.shp");
         } else {
             runTests();

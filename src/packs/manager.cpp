@@ -61,6 +61,7 @@ void safePath(std::string_view s) {
             part.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.@+ =,-") == part.npos,
             "Unsafe pack filename");
         std::string name(part.substr(0,part.find('.')));
+        while (name.ends_with(' ')) name.pop_back();
         for (auto& c : name) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
         require(name != "nul" && name != "prn" && name != "aux" && name != "con" &&
             !(name.size()==4 && (name.starts_with("com") || name.starts_with("lpt")) &&
@@ -90,7 +91,7 @@ void validate(const Json& m) {
     require(token(id) && token(rev) && m.at("format")=="bbn-pack" &&
         m.at("version")==1 && m.at("portable")==true && m.at("byte_order")=="little" &&
         m.at("feature_shards")==4 && m.at("depth_shades")==4 && m.at("compatibility")=="bbn-cache-1" &&
-        !m.contains("architecture") && !m.contains("os"), "Incompatible pack " + id);
+        !m.contains("architecture") && !m.contains("os") && !m.contains("platform") && !m.contains("gpu"), "Incompatible pack " + id);
     require(m.at("dependencies").is_array() && m.at("dependencies").empty(), "Unsupported dependencies");
     require(m.at("coverage").at("type")=="MultiPolygon" && !m.at("coverage").at("coordinates").empty(),
             "Missing coverage");
@@ -148,11 +149,6 @@ template<class F> void blocks(const fs::path& path, std::stop_token stop, F cons
         if (auto n=file.gcount()) consume(buffer.data(),size_t(n));
     }
     require(file.eof() && !file.bad(),"Pack read failed");
-}
-std::string sha(const fs::path& path, std::stop_token stop) {
-    Hash h;
-    blocks(path,stop,[&](const char* p,size_t n){ h.add(p,n); });
-    return h.finish();
 }
 sqlite::Connection openDb(const fs::path& path, int flags) {
     return sqlite::open(reinterpret_cast<const char*>(path.u8string().c_str()),flags);
@@ -258,6 +254,7 @@ public:
     }
 };
 void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool rehash) {
+    const auto resolved=fs::canonical(root);
     Hash hash;
     hash.add("BBNPAK1\0",8);
     std::ifstream index(root/".bbn-index",std::ios::binary);
@@ -273,7 +270,7 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
         index.read(name.data(),len);
         safePath(name);
         auto path=root/name;
-        require(fs::canonical(path)==fs::canonical(root)/name && fs::file_size(path)==size,"Changed pack file "+name);
+        require(fs::canonical(path)==resolved/name && fs::file_size(path)==size,"Changed pack file "+name);
         integrity(path);
         if (rehash) {
             hash.add(&len,4);
@@ -321,13 +318,19 @@ void download(const std::string& url,const fs::path& dest,const Json& part,
         chart::HttpFetchOptions options;
         options.timeoutSeconds=7200;
         options.identityEncoding=true;
+        require(!fs::is_symlink(dest) && (!fs::exists(dest) ||
+                (fs::is_regular_file(dest) && fs::hard_link_count(dest)==1)), "Unsafe partial download");
+        Hash digest;
+        options.onWrite=[&](const char* p,size_t n){ digest.add(p,n); };
         options.resumeFrom=fs::exists(dest)?fs::file_size(dest):0;
         chart::HttpFetchResult result;
         chart::DownloadProgress report=[&](U64 n,U64){out << n << "/" << size << " bytes\n" << std::flush;};
         options.progress=&report;
         try {
+            // Hash a resumed prefix once. Fresh volumes need no extra read from microSD.
+            if (options.resumeFrom && options.resumeFrom<=size) blocks(dest,stop,options.onWrite);
             if (options.resumeFrom<size) chart::fetchHttps(url,dest,size,stop,options,result);
-            if (fs::file_size(dest)==size && sha(dest,stop)==field(part,"sha256")) return;
+            if (fs::file_size(dest)==size && digest.finish()==field(part,"sha256")) return;
             fs::remove(dest);
             throw std::runtime_error("Volume checksum mismatch");
         } catch (...) {

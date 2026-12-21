@@ -5,9 +5,13 @@
 #include "packs/manager.hpp"
 #include "platform/files.hpp"
 
+#include <array>
+#include <bit>
+#include <fstream>
 #include <iostream>
 #include <set>
 #include <stdexcept>
+#include <zstd.h>
 
 namespace fs = std::filesystem;
 
@@ -25,8 +29,63 @@ int count(sqlite3* file, const char* sql) {
     return static_cast<int>(s.integer(0));
 }
 
+// Exercise the disk layouts without linking any source importer or preparation path.
+std::vector<unsigned char> decode(const sqlite::Statement& row, int column) {
+    const auto bytes = row.blob(column);
+    const auto n = ZSTD_getFrameContentSize(bytes.data(), bytes.size());
+    expect(n > 0 && n <= (16u << 20), "Invalid reference frame");
+    std::vector<unsigned char> result(n);
+    expect(ZSTD_decompress(result.data(), result.size(), bytes.data(), bytes.size()) == n, "Frame decode failed");
+    return result;
+}
+
+void inspectSupport(const fs::path& directory) {
+    const auto heights = db(directory / "noaa-east-3d/ci-1/normalized-terrain-v3/pack.sqlite3");
+    sqlite::Statement terrain(heights.get(), "SELECT samples FROM terrain_tiles WHERE generation='bbn-pack-v1'"
+        " AND zoom=0 AND x=0 AND y=0 AND source='fixture' AND error=13.75");
+    expect(terrain.row(), "Missing terrain root");
+    const auto samples = decode(terrain,0);
+    expect(samples.size()>=3+35*35*3 && samples[3+35*3]==0 && samples[4+35*3]==128 &&
+           samples[5+36*3]==2 && samples[5+37*3]==3 && samples[5+38*3]==1, "Terrain halo or class mismatch");
+
+    int level = 0;
+    for (auto name : {"crude","low","medium","high","full"}) {
+        const auto mesh = db(directory / "world-shapes/ci-1/basemap/prepared" / name / "mesh.sqlite");
+        expect(count(mesh.get(),"SELECT resolution FROM metadata")==level++, "Wrong basemap level");
+        sqlite::Statement frames(mesh.get(),"SELECT vertices,payload FROM frames ORDER BY ordinal");
+        int vertices = 0;
+        while (frames.row()) {
+            const int n = static_cast<int>(frames.integer(0));
+            expect(n>0 && decode(frames,1).size()==std::size_t(n)*8, "Wrong basemap frame layout");
+            vertices+=n;
+        }
+        expect(vertices>0 && vertices==count(mesh.get(),"SELECT vertices FROM metadata"), "Missing basemap geometry");
+    }
+
+    const auto folder=directory/"tides-currents/ci-1/hydro";
+    const auto hydro=db(folder/"hydro.sqlite");
+    sqlite::Statement prediction(hydro.get(),"SELECT path,start,end FROM stations s JOIN bounds b USING(id)"
+        " JOIN products p ON s.id=p.station JOIN files USING(path) WHERE external='T' AND b.x0>0 AND b.y0>0");
+    expect(prediction.row(), "Missing hydro station");
+    const auto name=prediction.text(0);
+    expect(name.starts_with("noaa/") && name.size()==25 && name.ends_with(".bin") &&
+           name.substr(5,16).find_first_not_of("0123456789abcdef")==std::string::npos,"Invalid prediction path");
+    std::ifstream input(folder/name,std::ios::binary);
+    static_assert(std::endian::native==std::endian::little && sizeof(float)==4);
+    for (int i=0;i<2;++i) {
+        std::int64_t utc{};
+        std::array<float,2> components{};
+        input.read(reinterpret_cast<char*>(&utc),8);
+        input.read(reinterpret_cast<char*>(components.data()),8);
+        expect(input && utc==prediction.integer(i+1) && components[0]==(i?2.f:-1.f), "Hydro sample mismatch");
+    }
+    expect(input.peek()==EOF,"Trailing predictions");
+    std::cout<<"Decoded terrain, five basemap levels and indexed tide samples\n";
+}
+
 void inspect(const fs::path& directory) {
     chart::setPackRoot(directory);
+    inspectSupport(directory);
     const auto roots = chart::vectorPackRoots("noaa-");
     expect(roots.size() == 1, "Missing active vector pack");
     const auto& pack = roots.front();
@@ -77,7 +136,7 @@ int main() try {
     run(initial, {"--offline", "--verify-packs"});
     fs::rename(initial, moved);
     inspect(moved);
-    run(moved, {"--offline", "--verify-pack", "noaa-east"});
+    run(moved, {"--offline", "--verify-packs"});
     return 0;
 } catch (const std::exception& failure) {
     std::cerr << failure.what() << '\n';

@@ -527,8 +527,16 @@ void verifyErrorCertificates(const FixtureDirectory& fixture) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--pack-reference") {
+            const auto directory = fs::path(argv[2]) / terrainStoreCacheDirectory;
+            fs::create_directories(directory);
+            TerrainStore store(directory / "pack.sqlite3");
+            expect(store.write("bbn-pack-v1",tile({0,0,0})), "Missing fixture terrain");
+            std::ofstream(directory / "runs.txt") << "0 0 0 0\n";
+            return 0;
+        }
         compactAttribution();
         sharedCoordinates();
         const FixtureDirectory fixture;

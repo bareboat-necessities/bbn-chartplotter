@@ -6,7 +6,7 @@
 #include <iostream>
 #include <stdexcept>
 
-int main() {
+int main(int argc, char** argv) {
     using namespace chart::hydro;
     using namespace std::chrono;
     auto check = [](bool ok) { if (!ok) throw std::runtime_error("Hydro fixture failed"); };
@@ -30,6 +30,11 @@ int main() {
     check(!subordinate.at(events.front().utc) && subordinate.nextEvent(events.front().utc)==&subordinate.events[1]);
     check(!subordinate.nextEvent(events.back().utc));
     Series data{stations.front(),Kind::prediction,tide};
+    if (argc == 3 && std::string_view(argv[1]) == "--pack-reference") {
+        ingest(argv[2],Product::tide,stations);
+        save(argv[2],data);
+        return 0;
+    }
     check(data.at(tide[0].utc + 5min)->value == .5 && !data.at(tide[1].utc+1s));
     prepareCivilTime(data,"America/New_York");
     if (!data.offsets.empty()) {

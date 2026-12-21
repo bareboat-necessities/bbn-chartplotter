@@ -67,3 +67,7 @@ An update activates only after verification. Rerun a failed operation to reuse d
 Four depth shades are the default. Explicit `--depth-shades 4` shares that mesh. A different safety profile or `--depth-shades 2` can create a local variant. A schema or portrayal mismatch needs a compatible release. Keep the four feature shards and their routing database intact. Never copy individual databases into a different writable cache.
 
 Use approved charts for navigation. Check data dates and local notices. OSEA coverage and modeled contours can be incomplete. EMODnet terrain is for visualization only. Do not use it for navigation or safety at sea. Refresh forecasts before expiry.
+
+## Verifying the same files on each platform
+
+The [reference workflow](../.github/workflows/universal-pack.yml) generates four synthetic packs once on Linux amd64 and publishes a single temporary test artifact. Each runner checks the same manifest list against the producer digest, checks every manifest and installs the verified volumes offline. The test executable has no chart compiler. It reads 127 vector meshes, tests geographic routing across four feature shards, checks terrain halo and surface classes, decodes all five basemap detail levels and reads two time-stamped samples through the station index. It repeats these checks after relocation. The support checks exercise file layouts and indexing. They do not run a Vulkan display or compare real-world terrain quality.

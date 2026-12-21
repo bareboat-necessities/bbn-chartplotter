@@ -1,4 +1,4 @@
-name: Universal vector pack
+name: Universal prepared pack readers
 on:
   workflow_dispatch:
   pull_request:
@@ -6,6 +6,9 @@ on:
       - .github/workflows/universal-pack.yml
       - tests/pack_reference/**
       - tests/feature_store_tests.cpp
+      - tests/basemap_mesh_tests.cpp
+      - tests/hydro_tests.cpp
+      - tests/terrain_store_tests.cpp
       - src/packs/**
       - src/charts/cache.cpp
       - src/charts/feature_store/**
@@ -42,18 +45,26 @@ jobs:
           ref: 4ae61b49dfeb7575bbdb92b625bf6f0c066598b1
           path: writer
           persist-credentials: false
-      - name: Compile synthetic S-57 charts and package their installed generations
+      - name: Compile four synthetic packs once on Linux amd64
         id: pack
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build --parallel 4 --target feature-store-tests
-          build/feature-store-tests --pack-reference cache
+          cmake --build build --parallel 4 --target feature-store-tests terrain-store-tests hydro-tests basemap-mesh-tests
+          build/feature-store-tests --pack-reference noaa-east
+          build/terrain-store-tests --pack-reference noaa-east-3d
+          build/hydro-tests --pack-reference tides-currents
+          build/basemap-mesh-tests --pack-reference world-shapes
           cmake -S writer -B writer-build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build writer-build --parallel 4 --target bbn-pack
           c++ -std=c++20 -O2 tests/pack_reference/generate.cpp -lcrypto -o build/reference
-          build/reference metadata writer/regions/catalog.json cache metadata.json
-          writer-build/bbn-pack package --root cache --metadata metadata.json --output reference --level 6 --volume-size 8192
-          build/reference verify reference
+          for id in noaa-east noaa-east-3d tides-currents world-shapes; do
+            build/reference metadata writer/regions/catalog.json "$id" metadata.json "$id"
+            writer-build/bbn-pack package --root "$id" --metadata metadata.json --output reference --level 6 --volume-size 8192
+            build/reference verify reference "$id"
+          done
+          cd reference
+          sha256sum *.manifest.json > manifests.sha256
+          echo "digest=$(sha256sum manifests.sha256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: universal-reference
@@ -101,7 +112,8 @@ jobs:
           cmake -S tests/pack_reference -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 2
           cd "$RUNNER_TEMP/bbn"
-          echo "$MANIFEST_SHA256  reference/noaa-east.manifest.json" | sha256sum -c -
+          echo "$MANIFEST_SHA256  reference/manifests.sha256" | sha256sum -c -
+          (cd reference && sha256sum -c manifests.sha256)
           "$GITHUB_WORKSPACE/build/pack-reader"
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         if: runner.os == 'Windows'
@@ -125,6 +137,10 @@ jobs:
             '-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}'
           cmake --build build --config Release --parallel 2
           Set-Location "$env:RUNNER_TEMP/bbn"
-          $actual = (Get-FileHash -Algorithm SHA256 reference/noaa-east.manifest.json).Hash
+          $actual = (Get-FileHash -Algorithm SHA256 reference/manifests.sha256).Hash
           if ($actual -ne $env:MANIFEST_SHA256) { throw 'Wrong pack' }
+          foreach ($line in Get-Content reference/manifests.sha256) {
+            $expected, $file = $line -split '  ', 2
+            if ((Get-FileHash -Algorithm SHA256 "reference/$file").Hash -ne $expected) { throw "Wrong manifest $file" }
+          }
           & "$env:GITHUB_WORKSPACE/build/Release/pack-reader.exe"

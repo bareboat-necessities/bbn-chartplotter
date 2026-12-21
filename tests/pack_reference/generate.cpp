@@ -41,7 +41,7 @@ std::string checksum(const fs::path& file) {
     return hex.str();
 }
 
-void metadata(const fs::path& catalog, const fs::path& cache, const fs::path& target) {
+void metadata(const fs::path& catalog, const fs::path& cache, const fs::path& target, const std::string& id) {
     // Discard the test producer's uncompressed inputs, leases and staging locks.
     fs::remove_all(cache / "fingerprints"); // Per-host stat memoization is not part of the export.
     std::vector<fs::path> temporary;
@@ -52,16 +52,16 @@ void metadata(const fs::path& catalog, const fs::path& cache, const fs::path& ta
         if (ext == ".mesh") ++meshes;
         if (ext == ".000" || ext == ".lease" || ext == ".lock") temporary.push_back(entry.path());
     }
-    if (meshes != 127) throw std::runtime_error("Expected 127 synthetic S-57 meshes");
+    if (id=="noaa-east" && meshes != 127) throw std::runtime_error("Expected 127 synthetic S-57 meshes");
     for (const auto& path : temporary) fs::remove(path);
     auto packs = Json::parse(std::ifstream(catalog)).at("packs");
-    auto found = std::find_if(packs.begin(), packs.end(), [](const auto& item){ return item.at("id") == "noaa-east"; });
-    if (found == packs.end()) throw std::runtime_error("Missing noaa-east definition");
+    auto found = std::find_if(packs.begin(), packs.end(), [&](const auto& item){ return item.at("id") == id; });
+    if (found == packs.end()) throw std::runtime_error("Missing pack definition");
     auto meta = *found;
     meta.update(Json{
         {"revision", "ci-1"}, {"generator", environment("GITHUB_SHA")}, {"compatibility", "bbn-cache-1"},
-        {"sources", {{"synthetic", "feature-store-tests"}}}, {"attribution", "Generated test cells only"},
-        {"feature_schema", 11}, {"inventory_schema", 5}, {"chart_count", meshes}, {"mesh_format", "enc-pages-16"},
+        {"sources", {{"synthetic", id}}}, {"attribution", "Generated test cells only"},
+        {"terrain_schema", 3}, {"feature_schema", 11}, {"inventory_schema", 5}, {"chart_count", meshes}, {"mesh_format", "enc-pages-16"},
         {"safety_profile", {{"shallow_contour", 5}, {"safety_depth", 30}, {"safety_contour", 30}, {"deep_contour", 30}}}
     });
     std::ofstream output(target);
@@ -70,19 +70,19 @@ void metadata(const fs::path& catalog, const fs::path& cache, const fs::path& ta
     output.close();
 }
 
-void verify(const fs::path& target) {
-    const auto path = target / "noaa-east.manifest.json";
+void verify(const fs::path& target, const std::string& id) {
+    const auto path = target / (id + ".manifest.json");
     const auto digest = checksum(path);
     const auto meta = Json::parse(std::ifstream(path));
     const auto& parts = meta.at("volumes");
-    if (!parts.is_array() || parts.size() < 2 || meta.at("generator") != environment("GITHUB_SHA") ||
-        meta.at("chart_count") != 127 || meta.at("portable") != true)
+    if (!parts.is_array() || parts.empty() || meta.at("generator") != environment("GITHUB_SHA") ||
+        (id=="noaa-east" && (meta.at("chart_count")!=127 || parts.size()<2)) || meta.at("portable") != true)
         throw std::runtime_error("Expected a complete multipart reference pack");
     std::uint64_t bytes = 0;
     unsigned index = 0;
     for (const auto& part : parts) {
         std::ostringstream name;
-        name << "noaa-east.bbnpak." << std::setw(3) << std::setfill('0') << ++index;
+        name << id << ".bbnpak." << std::setw(3) << std::setfill('0') << ++index;
         const auto file = target / name.str();
         const auto size = fs::file_size(file);
         if (part.at("name") != name.str() || size == 0 || size > 8192 || part.at("size") != size ||
@@ -96,14 +96,14 @@ void verify(const fs::path& target) {
               << " bytes " << bytes << " installed " << meta.at("installed_size") << '\n';
     std::ofstream output(environment("GITHUB_OUTPUT"), std::ios::app);
     output.exceptions(std::ios::badbit | std::ios::failbit);
-    output << "digest=" << digest << '\n';
+    output << id << "=" << digest << '\n';
     output.close();
 }
 
 int main(int argc, char** argv) try {
-    if (argc == 5 && std::string_view(argv[1]) == "metadata") metadata(argv[2], argv[3], argv[4]);
-    else if (argc == 3 && std::string_view(argv[1]) == "verify") verify(argv[2]);
-    else throw std::runtime_error("Expected metadata CATALOG CACHE OUTPUT or verify DIRECTORY");
+    if (argc == 6 && std::string_view(argv[1]) == "metadata") metadata(argv[2], argv[3], argv[4], argv[5]);
+    else if (argc == 4 && std::string_view(argv[1]) == "verify") verify(argv[2], argv[3]);
+    else throw std::runtime_error("Expected metadata CATALOG CACHE OUTPUT ID or verify DIRECTORY ID");
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
