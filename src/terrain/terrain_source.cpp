@@ -515,7 +515,7 @@ struct WorldTerrainSource::Impl {
         bool fits(int zoom) const {
             constexpr double maximumPixelsPerInterval = 12.0;
             const auto spacing = 360.0 / ((1 << zoom) * HeightTile::intervals);
-            return (columns <= 1400 && rows <= 700) ||
+            return (packaged && columns <= 5400 && rows <= 2700) || (columns <= 1400 && rows <= 700) ||
                    spacing <= maximumPixelsPerInterval * std::min(columnSpacing, rowSpacing);
         }
     };
@@ -685,10 +685,10 @@ struct WorldTerrainSource::Impl {
                 const bool bundled = usePackagedDigest && loadPackagedTiles(*source);
                 if (!cachedHeader) {
                     if (bundled) {
-                        // The asset contains the canonical tiles of the 16′
+                        // The asset contains the canonical tiles of the 4′
                         // GEBCO package with the matching raw file digest.
-                        source->columns = 1350;
-                        source->rows = 675;
+                        source->columns = 5400;
+                        source->rows = 2700;
                         source->columnSpacing = source->rowSpacing = 360.0 / source->columns;
                         source->datum = WorldDatum::gebco;
                         source->netCdf = true;
