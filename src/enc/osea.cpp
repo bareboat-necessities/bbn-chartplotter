@@ -269,8 +269,9 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
                 layer=="M_QUAL" ? "QualityOfBathymetricData" : "QualityOfSurvey";
             auto f = record(type,s.attributes);
             OGRPolygon polygon;
-            OGRLineString line;
+            OGRMultiLineString lines;
             for (const auto& path : s.paths) {
+                OGRLineString line;
                 OGRLinearRing ring;
                 for (auto [x,y] : path) {
                     h::check(x/1e7 >= b[0] && x/1e7 <= b[2] && y/1e7 >= b[1] && y/1e7 <= b[3]);
@@ -278,9 +279,11 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
                     else line.addPoint(x/1e7,y/1e7);
                 }
                 if (s.polygon) h::check(polygon.addRing(&ring) == OGRERR_NONE);
+                else h::check(lines.addGeometry(&line) == OGRERR_NONE);
             }
             if (s.polygon) encode(f,polygon);
-            else encode(f,line);
+            else if (lines.getNumGeometries()==1) encode(f,*lines.getGeometryRef(0));
+            else encode(f,lines);
             if (!window || (f.bounds->minX <= window->bounds.maxX && f.bounds->maxX >= window->bounds.minX &&
                             f.bounds->minY <= window->bounds.maxY && f.bounds->maxY >= window->bounds.minY)) consume(f);
         }

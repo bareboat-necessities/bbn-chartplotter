@@ -591,7 +591,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         b.points = {{100000,500100000,41},{150000,500120000,-3}};
         b.shapes = {{{{"layer","DEPARE"},{"DRVAL1","0"},{"DRVAL2","5"}},
                      {{{0,500000000},{200000,500000000},{200000,500200000},{0,500000000}}},true}};
-        b.shapes.push_back({{{"layer","DEPCNT"},{"VALDCO","44"}},{{{0,500000000},{10000,500010000}}},false});
+        b.shapes.push_back({{{"layer","DEPCNT"},{"VALDCO","44"}},{{{0,500000000},{10000,500010000}},{{15000,500015000},{20000,500020000}}},false});
         auto block = h::encode(b);
         h::Bytes payload;
         h::varint(payload,block.size());
@@ -616,6 +616,9 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         layer["datum"]="MSL";
         std::ofstream(index) << sample;
         require(!readOseaCatalogue(index,{}).back().osea->depthPath.empty(),"German contour source lost");
+        layer["source"]="PANGAEA.972153";
+        std::ofstream(index) << sample;
+        require(!readOseaCatalogue(index,{}).back().osea->depthPath.empty(),"Sylt contours disabled by point option");
         layer["source"]="RWS";
         layer["datum"]="LAT";
         std::ofstream(index) << sample;
@@ -624,18 +627,22 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         auto depth = path.parent_path() / (digest(raw)+".depth.pack");
         std::ofstream(depth, std::ios::binary) << raw;
         extractOseaTile(path,views.back(),output,{});
-        int groups = 0, areas = 0;
+        int groups = 0, areas = 0, contours = 0;
         readOseaRecords(output,[&](const ChartFeature& f) {
             if (f.type=="Sounding") {
                 ++groups;
                 require(f.bounds && f.bounds->minX==.01 && f.bounds->maxX==.015,"Lost multipoint extent");
+            }
+            if (f.type=="DepthContour") {
+                ++contours;
+                require(f.geometry.size()==91 && f.geometry[1]==5,"Disjoint contour paths were connected");
             }
             if (f.type=="DepthArea") {
                 ++areas;
                 require(featureAttribute(f.attributes,"depthRangeMaximumValue"),"Missing depth interval");
             }
         },{});
-        require(groups==1 && areas==1,"Hydrographic layer was not ingested");
+        require(groups==1 && areas==1 && contours==1,"Hydrographic layer was not ingested");
         {
             const auto records = spoolOseaDataset(output, cache, {});
             PortrayalSettings settings{};

@@ -151,6 +151,12 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
                                  "© OpenStreetMap · ODbL · OpenSeaMap · 2016 NN soundings · Cysewski et al. PANGAEA.898407 CC BY 4.0 · Not for navigation" :
                                  (depth & 4) ?
                                  "© OpenStreetMap · ODbL · OpenSeaMap · Mixed datums · 2016 NN survey · See source credits · Not for navigation" :
+                                 depth == 8 ?
+                                 "© OpenStreetMap · ODbL · OpenSeaMap · 2023 MSL grid contours · Keller et al. (2025) PANGAEA.972153 CC BY 4.0 · Not for navigation" :
+                                 depth == 10 ?
+                                 "© OpenStreetMap · ODbL · OpenSeaMap · MSL · Keller et al. (2025) PANGAEA.972152 / 972153 CC BY 4.0 · Not for navigation" :
+                                 (depth & 8) ?
+                                 "© OpenStreetMap · ODbL · OpenSeaMap · Mixed datums · See source credits · Not for navigation" :
                                  depth == 2 ?
                                  "© OpenStreetMap · ODbL · OpenSeaMap · 2023 MSL grid contours · Keller et al. (2025) PANGAEA.972152 CC BY 4.0 · Not for navigation" :
                                  depth == 3 ?
@@ -195,6 +201,7 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
         if (entry.chart->sourcePackageVersion.starts_with("hydro6-")) depth |= 1;
         if (entry.chart->sourcePackageVersion.starts_with("grid6-")) depth |= 2;
         if (entry.chart->sourcePackageVersion.starts_with("points6-")) depth |= 4;
+        if (entry.chart->sourcePackageVersion.starts_with("syltgrid6-")) depth |= 8;
     }
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
                       frame, community, depth);

@@ -82,6 +82,7 @@ std::string ProviderCell::version() const {
     if (!EVP_Digest(key.data(), key.size(), result.data(), nullptr, EVP_sha256(), nullptr))
         throw std::runtime_error("Cannot fingerprint OSEA layers");
     if (osea->depthSource=="PANGAEA.898407") return "points6-" + hexDigest(result);
+    if (osea->depthSource=="PANGAEA.972153") return "syltgrid6-" + hexDigest(result);
     return (osea->depthSource=="PANGAEA.972152" ? "grid6-" : "hydro6-") + hexDigest(result);
 }
 

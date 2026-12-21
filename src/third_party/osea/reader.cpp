@@ -95,7 +95,7 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
       t.depthSource = depth.at("source").get<std::string>();
       t.depthDatum = depth.at("datum").get<std::string>();
       require((t.depthSource == "RWS" && !t.depthDatum.empty() && t.depthDatum.size() <= 48) ||
-                  (t.depthSource == "PANGAEA.972152" && t.depthDatum == "MSL") ||
+                  ((t.depthSource == "PANGAEA.972152" || t.depthSource == "PANGAEA.972153") && t.depthDatum == "MSL") ||
                   (t.depthSource == "PANGAEA.898407" && t.depthDatum == "Normal Null, EGG97, geoid separation 40.17 m"),
               "unknown hydrographic source or datum");
       t.depthBytes = depth.at("bytes").get<uint64_t>();
