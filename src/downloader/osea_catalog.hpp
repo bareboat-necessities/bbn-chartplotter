@@ -47,8 +47,10 @@ OseaReadAhead oseaReadAhead(const ProviderCatalogue&, const std::filesystem::pat
 void cacheOseaDepth(const ProviderCell&, bool offline, std::stop_token);
 bool cachedOseaSlice(const std::filesystem::path&, const ProviderCell&, std::stop_token);
 bool validOseaRange(const HttpFetchResult&, std::uint64_t, std::uint64_t, std::uint64_t);
+using OseaTransfer = std::function<void(const std::string&, const std::filesystem::path&, std::uint64_t,
+                                        std::stop_token, const HttpFetchOptions&, HttpFetchResult&)>;
 bool fetchOseaRange(const std::filesystem::path&, const std::filesystem::path&, const ProviderCell&,
-                    std::vector<const ProviderCell*>, std::stop_token);
+                    std::vector<const ProviderCell*>, std::stop_token, const OseaTransfer& transfer = {});
 void validateOseaPack(const std::filesystem::path&, const ProviderCell&, std::stop_token);
 void extractOseaTile(const std::filesystem::path& pack, const ProviderCell& cell,
                      const std::filesystem::path& target, std::stop_token);

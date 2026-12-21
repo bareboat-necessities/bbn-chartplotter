@@ -530,6 +530,46 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             response.status = status;
             require(!validOseaRange(response, 10, 20, 25), "Accepted refused range");
         }
+        // Exercise the complete transfer policy without relying on a live CDN.
+        const auto target = cache / "bounded.pack";
+        const auto temp = cache / "bounded.incoming";
+        const auto full = data + data + data + data;
+        auto slice = std::make_shared<OseaSlice>(*cell.osea);
+        slice->pack = std::make_shared<OseaPack>(OseaPack{digest(full), packUrl, full.size()});
+        slice->offset = static_cast<std::uint32_t>(data.size());
+        auto first = cell, second = cell;
+        first.osea = slice;
+        auto adjacent = std::make_shared<OseaSlice>(*slice);
+        adjacent->offset += slice->length;
+        second.osea = adjacent;
+        int requests = 0;
+        auto attempt = [&](int status, bool corrupt = false) {
+            return fetchOseaRange(target, temp, first, {&second, &first}, {},
+                [&](const std::string& url, const fs::path& file, std::uint64_t limit,
+                    std::stop_token, const HttpFetchOptions& opts, HttpFetchResult& reply) {
+                    const auto range = std::to_string(data.size()) + "-" + std::to_string(data.size()*3-1);
+                    require(url == packUrl && limit == full.size() && opts.range == range && opts.identityEncoding,
+                            "Incorrect coalesced request");
+                    if (++requests == 1) throw RetryableDownloadError("interrupted");
+                    reply.status = status;
+                    if (status == 416) throw std::runtime_error("range refused");
+                    auto body = status == 206 ? data+data : full;
+                    if (corrupt) body.back() ^= 1;
+                    reply.bytes = body.size();
+                    reply.contentRange = "bytes " + range + "/" + std::to_string(limit);
+                    std::ofstream(file, std::ios::binary) << body;
+                });
+        };
+        rejects([&] { attempt(206, true); });
+        require(requests == 2 && !cachedOseaSlice(target, first, {}), "Published part of a corrupt group");
+        require(!attempt(416), "Failed to select whole-pack fallback");
+        require(attempt(206) && cachedOseaSlice(target, first, {}) && cachedOseaSlice(target, second, {}) &&
+                !fs::exists(target), "Lost a coalesced slice");
+        fs::remove(target.string() + ".ranges");
+        rejects([&] { attempt(200, true); });
+        require(!fs::exists(target), "Unverified whole response became visible");
+        require(attempt(200) && fs::is_regular_file(target), "Ignored range did not yield a reusable pack");
+        validateOseaPack(target, first, {});
         auto partial = cache / "partial.pack";
         std::ofstream(partial.string()+".ranges", std::ios::binary) << data;
         require(cachedOseaSlice(partial, cell, {}) && cachedOseaSlice(partial, cells.front(), {}),

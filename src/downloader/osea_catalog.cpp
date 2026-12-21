@@ -201,7 +201,8 @@ OseaReadAhead oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& 
         checkStop(stop);
         const auto& cell = catalogue.at(id);
         std::error_code error;
-        if (!fs::is_regular_file(providerPackagePath(cache, cell), error)) {
+        const auto package = providerPackagePath(cache, cell);
+        if (!fs::is_regular_file(package, error) && !cachedOseaSlice(package, cell, stop)) {
             // No speculative transfers at rest. Limit a directional prediction
             // to one new pack even when several neighbouring tiles share it.
             const auto& box = cell.coverage.front();
@@ -210,7 +211,7 @@ OseaReadAhead oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& 
             const bool predicted = motion.zoom ? int(cell.usage) == int(band) + motion.zoom :
                 cell.usage == band &&
                 dx * motion.east * std::cos(center.y * std::numbers::pi / 180.0) + dy * motion.north > 0;
-            if (!online || !predicted || cell.downloadBytes() > (32U << 20) ||
+            if (!online || !predicted || cell.osea->length > (32U << 20) ||
                 (!result.downloadPack.empty() && result.downloadPack != cell.archiveId())) continue;
             result.downloadPack = cell.archiveId();
         }
@@ -251,7 +252,8 @@ bool validOseaRange(const HttpFetchResult& response, std::uint64_t first,
 }
 
 bool fetchOseaRange(const fs::path& pack, const fs::path& incoming,
-                    const ProviderCell& cell, std::vector<const ProviderCell*> nearby, std::stop_token stop) {
+                    const ProviderCell& cell, std::vector<const ProviderCell*> nearby, std::stop_token stop,
+                    const OseaTransfer& transfer) {
     const auto size = cell.downloadBytes();
     std::uint64_t first = cell.osea->offset, end = first + cell.osea->length;
     std::vector<const ProviderCell*> slices{&cell};
@@ -272,7 +274,8 @@ bool fetchOseaRange(const fs::path& pack, const fs::path& incoming,
     for (int attempt = 0;; ++attempt) {
         checkStop(stop);
         try {
-            fetchHttps(cell.downloadUrl(), incoming, size, stop, options, response);
+            if (transfer) transfer(cell.downloadUrl(), incoming, size, stop, options, response);
+            else fetchHttps(cell.downloadUrl(), incoming, size, stop, options, response);
             break;
         } catch (const std::runtime_error& e) {
             checkStop(stop);
