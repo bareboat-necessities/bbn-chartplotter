@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: universal-pack-${{ github.ref }}
+  group: universal-native-pack-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
