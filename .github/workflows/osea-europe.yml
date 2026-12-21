@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: 6736884ce51d2426acc58d591569b42947856062
+          ref: 4b9984b6d72ee79ae54d6f30faefa121a124a381
           path: tiles
           persist-credentials: false
       - name: Match the upstream reader, vocabulary and license
