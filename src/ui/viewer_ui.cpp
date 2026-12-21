@@ -130,7 +130,7 @@ void ViewerUi::resetInspection() {
     else inspector_.clear(renderer_);
 }
 
-void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool community) {
+void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool community, bool depth) {
     constexpr auto attributionId = std::numeric_limits<OverlayId>::max();
     const auto logical = frame.logical;
     if (!visible) {
@@ -142,12 +142,14 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
     }
     const Point position{8, std::max(12., logical.y - statusHeight() - (crosshair_.visible() ? 109 : 14) - piano_.height())};
     const auto maxWidth = logical.x - 16;
-    const auto layout = std::tuple{position, maxWidth, community, frame.palette};
+    const auto layout = std::tuple{position, maxWidth, community, depth, frame.palette};
     if (attributionLayout_ == layout) return;
     const auto ink = community && frame.palette == chart::ChartPalette::day
         ? chart::color(28, 45, 56) : chart::color(246, 249, 252);
     auto result = renderer_.applyUiBatch({{{attributionId,
-        chart::OverlayAnnotation{position, community && logical.x >= 520 ?
+        chart::OverlayAnnotation{position, depth ?
+                                 "© OpenStreetMap · ODbL · OpenSeaMap · Rijkswaterstaat · Partial depths · Evaluation only" :
+                                 community && logical.x >= 520 ?
                                  "© OpenStreetMap contributors · ODbL · OpenSeaMap · " + ui::tr("Depths unknown") :
                                  community ? "© OpenStreetMap · ODbL · " + ui::tr("Depths unknown") :
                                  logical.x >= 240 ? "© OpenStreetMap contributors · ODbL" :
@@ -179,8 +181,11 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     }
     const bool community = layers_.display.showsNautical() && std::ranges::any_of(plan.charts,
         [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
+    const bool depth = community && std::ranges::any_of(plan.charts, [](const auto& entry) {
+        return chart::isCommunityChart(entry.chart->id()) && entry.chart->sourcePackageVersion.starts_with("hydro6-");
+    });
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
-                      frame, community);
+                      frame, community, depth);
     indicators(frame, plan);
     drawHydro(frame);
     drawVessel(frame);

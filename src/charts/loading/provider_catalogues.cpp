@@ -9,6 +9,11 @@ namespace chart {
 std::vector<fs::path> encSourceFiles(const EncSource& source) {
     if (source.path.empty()) return {};
     if (source.path.extension() == ".000") return localCellUpdates(source.path);
+    if (source.path.extension() == ".osea") {
+        auto depth = source.path;
+        depth.replace_extension(".oh6");
+        if (fs::is_regular_file(depth)) return {source.path, depth};
+    }
     return {source.path};
 }
 
@@ -226,6 +231,15 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
             }, stop, sources.resources.get());
     } else {
         failed = cacheChartPackages(sources, cells, true, onProgress, stop);
+        if (provider == ChartProvider::openseamap) {
+            std::set<std::string> seen;
+            for (const auto& [id, cell] : *sources.providerCatalogue) {
+                if (stop.stop_requested()) return;
+                if (!cell.osea || cell.osea->depthSha256.empty() ||
+                    !seen.insert(cell.osea->depthSha256).second) continue;
+                cacheOseaDepth(cell,sources.offline,stop);
+            }
+        }
     }
     if (stop.stop_requested()) return;
     if (failed) throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(cells.size()) +

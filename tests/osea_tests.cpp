@@ -21,6 +21,7 @@
 #include "scheduler/worker_pool.hpp"
 
 #include "third_party/osea/reader.hpp"
+#include "third_party/osea/hydro.hpp"
 #include <nlohmann/json.hpp>
 #include <ogr_geometry.h>
 #include <openssl/sha.h>
@@ -539,6 +540,50 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         require(!cachedOseaSlice(partial, cell, {}), "Truncated range accepted");
         rejects([&]{ extractOseaTile(partial, cell, output, {}); });
         fs::remove(output);
+    }
+    {
+        namespace h = osea::hydro;
+        h::Block b;
+        b.source = {{"source","test"},{"survey","unknown"},{"datum","LAT"},{"quality","unknown"},
+                    {"units","m"},{"factor",10},{"kind","charted"},{"restrictions","test only"},
+                    {"attributes",Json::object()}};
+        b.points = {{100000,500100000,41},{150000,500120000,-3}};
+        b.shapes = {{{{"layer","DEPARE"},{"DRVAL1","0"},{"DRVAL2","5"}},
+                     {{{0,500000000},{200000,500000000},{200000,500200000},{0,500000000}}},true}};
+        auto block = h::encode(b);
+        h::Bytes payload;
+        h::varint(payload,block.size());
+        payload.insert(payload.end(),block.begin(),block.end());
+        const std::string raw(payload.begin(),payload.end());
+        auto sample = catalog;
+        sample["tiles"][0]["depth"] = {{"bytes",raw.size()},{"sha256",digest(raw)}};
+        std::ofstream(index) << sample;
+        auto views = readOseaCatalogue(index,{});
+        require(views.back().osea->depthSha256 == digest(raw), "Lost depth reference");
+        auto depth = path.parent_path() / (digest(raw)+".depth.pack");
+        std::ofstream(depth, std::ios::binary) << raw;
+        extractOseaTile(path,views.back(),output,{});
+        int groups = 0, areas = 0;
+        readOseaRecords(output,[&](const ChartFeature& f) {
+            if (f.type=="Sounding") {
+                ++groups;
+                require(f.bounds && f.bounds->minX==.01 && f.bounds->maxX==.015,"Lost multipoint extent");
+            }
+            if (f.type=="DepthArea") {
+                ++areas;
+                require(featureAttribute(f.attributes,"depthRangeMaximumValue"),"Missing depth interval");
+            }
+        },{});
+        require(groups==1 && areas==1,"Hydrographic layer was not ingested");
+        fs::remove(fs::path(output).replace_extension(".oh6"));
+        fs::resize_file(depth,raw.size()-1);
+        rejects([&]{extractOseaTile(path,views.back(),output,{});});
+        fs::remove(depth);
+        fs::remove(output);
+        sample["tiles"][0]["depth"]["sha256"] = "../bad";
+        std::ofstream(index) << sample;
+        rejects([&]{readOseaCatalogue(index,{});});
+        std::ofstream(index) << catalog;
     }
     const auto package = providerPackagePath(cache / "new profile", cell);
     const auto lockPath = providerCellLockPath(package, cell);

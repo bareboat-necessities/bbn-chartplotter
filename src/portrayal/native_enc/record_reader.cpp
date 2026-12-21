@@ -234,6 +234,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
             throw std::runtime_error("ENC dataset has too many records for portrayal");
         }
         const auto sourceRecord = static_cast<std::uint32_t>(ordinal);
+        if (object.sourceType == "osea:QualityOfSurvey") return; // Inspection and spatial metadata only.
         const auto acronym = portrayalAcronym(object, standard, inland24);
         if (acronym != "M_COVR" && acronym != "M_QUAL" && !drawable_layer(acronym) &&
             !(chart1Metadata && acronym == "M_NSYS")) {

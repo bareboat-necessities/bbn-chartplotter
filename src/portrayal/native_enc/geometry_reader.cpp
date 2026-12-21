@@ -135,7 +135,7 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
             }
             return;
         }
-        if (primitive == 1 && !featureAttribute(object.sourceAttributes, "osea:anchor") &&
+        if (primitive == 1 && acronym != "SOUNDG" && !featureAttribute(object.sourceAttributes, "osea:anchor") &&
             acronym != "LIGHTS" && acronym != "RTPBCN" && acronym != "RADRFL") return;
     }
     if (!community_ && patterns_ && primitive >= 2 && primitive <= 3 && underwater_hazard(acronym)) {

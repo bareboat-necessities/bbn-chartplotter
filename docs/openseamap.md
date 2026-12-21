@@ -2,7 +2,7 @@
 
 **For evaluation only. Unsafe for navigation.** The staggered blue dashes
 mark water with unknown depth. Community coverage cannot establish hydrographic survey coverage in a
-navigation query. These tiles contain no official soundings. The source model
+navigation query. Optional charted depths are experimental and do not constitute an official ENC. The source model
 uses S-101 feature names and has provisional mappings.
 
 The `openseamap` provider reads three independent OSEA v6 catalogs. Choose a region for a full download, or combine the options. Add `--offline` to check the saved catalogs and packs.
@@ -33,7 +33,7 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 4 Approach | > 65,000 to 200,000 | 0.25° |
 | 5 Harbor | ≤ 65,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/abc278f44730f95a275a2ac79040b36e3a6e225f/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/799452ef415a4998ac0ff49c3c79a67651398102/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -118,7 +118,7 @@ and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
 are omitted unless there is boating or nautical evidence. From one to five
 hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/abc278f44730f95a275a2ac79040b36e3a6e225f/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/799452ef415a4998ac0ff49c3c79a67651398102/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
@@ -136,7 +136,7 @@ of an elevation on land supplies no depth information about nearby water.
 BBN applies the S-101 `PRTSUR01` incompletely surveyed area pattern to every
 community water polygon, including offshore tiles. The OSEA preview's optional
 `reducePattern` hint never supplies a measured depth. The feature store retains
-`UnsurveyedArea` and depth queries continue to report unknown depth.
+`UnsurveyedArea` as a conservative background. An independent depth observation or interval carries its own source and vertical reference.
 
 The renderer reads the `PRTSUR01P` glyph and row spacing from the IHO portrayal
 catalogue. The community palette uses a blue tint for this glyph. Vulkan repeats
@@ -211,3 +211,30 @@ cannot validate as a complete pack. A valid full response to a range request
 can be installed as the pack after whole-file verification. The partial
 container is discarded when the complete pack is installed. File length
 alone does not indicate the number of valid or physically allocated bytes.
+
+## Depth supplements
+
+Each physical Approach/Harbor entry may reference a SHA-256 named depth pack.
+The reader verifies its size and digest, retains the source as a companion to
+the geographic input and includes both files in the prepared generation fingerprint.
+The entry is optional. Previews can display geographic data before the refinement
+worker obtains depths. The bulk region command processes each depth digest once.
+Local evaluation catalogs have no public supplement download path.
+
+For local validation, copy a private candidate catalog into the provider cache
+as europe-catalog-v6-shared.json and its geographic and depth packs into packages.
+Keep the cache separate from production. Run the product checker directly on
+the original catalog with the packs alongside it. For a three-cell offline sample use
+
+```sh
+chartplotter --cache-dir "$cache" --offline --prepare-only --prepare-jobs 2 --profile \
+  --no-relief --chart-provider openseamap --chart-cell openseamap:b5_47500000_530000000 \
+  --chart-cell openseamap:b5_37500000_515000000 --chart-cell openseamap:b5_85000000_537500000
+```
+
+The corresponding test cells are Texel, Zeeland and Cuxhaven. Soundings stay grouped
+in 3D MultiPoint geometry through feature indexing. Depth areas use native contour
+and interval attributes. Separate quality and survey polygons support metadata lookup.
+Do not treat a nearby sounding as an observation at the cursor. The base water pattern
+remains conservative where coverage cannot be established. Source rights and datum
+reconciliation are still under review. These experimental packs are unsuitable for navigation.

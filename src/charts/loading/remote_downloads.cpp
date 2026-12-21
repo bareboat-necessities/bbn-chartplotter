@@ -118,6 +118,9 @@ RemoteDownloads::RemoteDownloads(const ChartSources& sources, const std::vector<
             const auto& id = cells_[index];
             const auto* provider = remoteProviderCell(sources_, id);
             std::error_code error;
+            if (provider && provider->osea && !provider->osea->depthPath.empty() &&
+                sources.meshRequest.oseaPass == OseaPass::refine &&
+                !fs::is_regular_file(provider->osea->depthPath, error)) return false;
             if ((provider && provider->installedOnly()) || fs::is_regular_file(remoteArchive(sources_, id), error)) {
                 return true;
             }
@@ -268,9 +271,23 @@ void RemoteDownloads::download(std::stop_token stop) {
                 transfer = std::move(*charge);
             }
             const bool existed = fs::is_regular_file(saved);
+            // Fetch optional detail only on refinement. The preview is
+            // independent and remains usable if the supplement is absent.
+            const auto refineDepth = [&] {
+                if (!provider || !provider->osea || provider->osea->depthPath.empty() ||
+                    !preparation_ || sources_.meshRequest.oseaPass != OseaPass::refine) return;
+                try {
+                    const OriginTransfer origin(provider->downloadUrl(), chartProvider(provider->provider).perOrigin, cellToken);
+                    cacheOseaDepth(*provider,false,cellToken);
+                } catch (const std::exception& error) {
+                    checkStop(cellToken);
+                    std::osyncstream(std::clog) << "Optional OSEA depth unavailable for " << cell << ": " << error.what() << '\n';
+                }
+            };
             if (!existed && preparation_ && provider && provider->osea && !replace &&
                 cachedOseaSlice(saved, *provider, cellToken)) {
                 sourceLock.reset();
+                refineDepth();
                 completed(index, std::move(result));
                 continue;
             }
@@ -372,6 +389,7 @@ void RemoteDownloads::download(std::stop_token stop) {
                 if (provider) result.downloadedAlias = changedPackage;
                 else if (result.checked) noteRefresh(saved);
             }
+            refineDepth();
             if (inventory_ && startedTransfer) {
                 const auto path = result.staged ? result.staged->archive :
                     immutable && !fs::is_regular_file(saved) ? fs::path(saved.string() + ".ranges") : saved;

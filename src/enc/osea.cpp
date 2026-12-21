@@ -6,6 +6,8 @@
 #include "serde/binary.hpp"
 
 #include <osea/reader.hpp>
+#include <osea/hydro.hpp>
+#include <fstream>
 #include <geos_c.h>
 #include <ogr_geometry.h>
 
@@ -154,6 +156,108 @@ void attribute(std::vector<FeatureAttribute>& fields, const std::string& name, c
     else fields.emplace_back(name, std::monostate{});
 }
 
+// Keep each multipoint as one feature throughout spooling and indexing.
+// The native portrayal and navigation queries both read its individual Z values.
+void emitHydro(const std::filesystem::path& file, const osea::Tile& tile,
+               const ChartRecordConsumer& consume, const std::optional<OseaWindow>& window,
+               std::stop_token stop) {
+    namespace h = osea::hydro;
+    std::ifstream in(file, std::ios::binary);
+    h::check(in.good() && std::filesystem::file_size(file) <= (128u << 20));
+    const auto& b = tile.bounds;
+    auto intersects = [&](double x, double y) {
+        return !window || (x >= window->bounds.minX && x <= window->bounds.maxX &&
+                           y >= window->bounds.minY && y <= window->bounds.maxY);
+    };
+    std::size_t ordinal = 0;
+    while (in.peek() != std::char_traits<char>::eof()) {
+        if (stop.stop_requested()) throw std::runtime_error("OSEA depth import cancelled");
+        h::Bytes prefix;
+        do {
+            h::check(in.good() && prefix.size() < 5);
+            prefix.push_back(static_cast<std::uint8_t>(in.get()));
+        } while (prefix.back() & 128);
+        h::Bytes bytes(h::Cursor{prefix}.number(34u << 20));
+        h::check(bool(in.read(reinterpret_cast<char*>(bytes.data()), bytes.size())));
+        auto block = h::decode(bytes);
+        const auto factor = h::validate(block.source);
+        auto record = [&](const std::string& type, const Json& attrs) {
+            ChartFeature f;
+            f.sourceId = tile.id + "/depth/" + std::to_string(ordinal++);
+            f.type = type;
+            f.sourceType = "osea:" + type;
+            attribute(f.sourceAttributes, "osea:hydro", block.source);
+            attribute(f.sourceAttributes, "osea:chart", attrs);
+            f.attributes.emplace_back("sourceIndication.source", block.source.at("source").get<std::string>());
+            if (block.source.contains("dsid") && block.source.at("dsid").contains("DSPM_SDAT")) {
+                auto code = std::stoll(block.source.at("dsid").at("DSPM_SDAT").get<std::string>());
+                if (code > 0) f.attributes.emplace_back("sourceVerticalCrs", std::int64_t(code));
+            }
+            for (auto field : {"SORDAT","SURSTA","SUREND","SURATH","SURTYP","CATZOC","QUASOU",
+                               "TECSOU","SOUACC","POSACC","QUAPOS","SORIND"}) {
+                if (attrs.contains(field)) attribute(f.sourceAttributes, field, attrs.at(field));
+            }
+            if (attrs.contains("EXPSOU"))
+                f.attributes.emplace_back("expositionOfSounding",
+                    std::int64_t(std::stoll(attrs.at("EXPSOU").get<std::string>())));
+            if (attrs.contains("SCAMIN")) {
+                const auto n = std::stoll(attrs.at("SCAMIN").get<std::string>());
+                h::check(n >= 0 && n <= INT32_MAX);
+                f.scaleMinimum = static_cast<unsigned>(n);
+            }
+            for (auto [from,to] : {std::pair{"DRVAL1","depthRangeMinimumValue"},
+                                    {"DRVAL2","depthRangeMaximumValue"},{"VALDCO","valueOfDepthContour"}}) {
+                if (!attrs.contains(from)) continue;
+                const auto v = std::stod(attrs.at(from).get<std::string>());
+                h::check(std::isfinite(v) && std::abs(v) <= 12000);
+                f.attributes.emplace_back(to,v);
+            }
+            return f;
+        };
+        if (!block.points.empty()) {
+            auto f = record("Sounding", block.source.at("attributes"));
+            OGRMultiPoint points;
+            for (auto p : block.points) {
+                const double x = p[0]/1e7, y = p[1]/1e7;
+                h::check(x >= b[0] && x < b[2] && y >= b[1] && y < b[3]);
+                if (intersects(x,y)) {
+                    OGRPoint point(x,y,double(p[2])/factor);
+                    h::check(points.addGeometry(&point) == OGRERR_NONE);
+                }
+            }
+            if (!points.IsEmpty()) {
+                encode(f,points);
+                consume(f);
+            }
+        }
+        for (const auto& s : block.shapes) {
+            if (stop.stop_requested()) throw std::runtime_error("OSEA depth import cancelled");
+            auto layer = s.attributes.at("layer").get<std::string>();
+            if (layer == "M_COVR") continue; // Hydrographic coverage never changes chart ownership.
+            const auto type = layer=="DEPARE" ? "DepthArea" : layer=="DEPCNT" ? "DepthContour" :
+                layer=="DRGARE" ? "DredgedArea" : layer=="UNSARE" ? "UnsurveyedArea" :
+                layer=="M_QUAL" ? "QualityOfBathymetricData" : "QualityOfSurvey";
+            auto f = record(type,s.attributes);
+            OGRPolygon polygon;
+            OGRLineString line;
+            for (const auto& path : s.paths) {
+                OGRLinearRing ring;
+                for (auto [x,y] : path) {
+                    h::check(x/1e7 >= b[0] && x/1e7 <= b[2] && y/1e7 >= b[1] && y/1e7 <= b[3]);
+                    if (s.polygon) ring.addPoint(x/1e7,y/1e7);
+                    else line.addPoint(x/1e7,y/1e7);
+                }
+                if (s.polygon) h::check(polygon.addRing(&ring) == OGRERR_NONE);
+            }
+            if (s.polygon) encode(f,polygon);
+            else encode(f,line);
+            if (!window || (f.bounds->minX <= window->bounds.maxX && f.bounds->maxX >= window->bounds.minX &&
+                            f.bounds->minY <= window->bounds.maxY && f.bounds->maxY >= window->bounds.minY)) consume(f);
+        }
+    }
+    h::check(in.eof() && !in.bad());
+}
+
 struct ClassNames {
     FeatureName source, type;
     explicit ClassNames(const std::string& name)
@@ -289,7 +393,7 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
     tile.file = path;
     metadata.usageBand = tile.band;
     metadata.compilationScale = osea::bands.at(tile.band - 1).scale;
-    metadata.sourceAttributes.emplace_back("osea:profile", std::string("Community evaluation data, unknown depth"));
+    metadata.sourceAttributes.emplace_back("osea:profile", std::string("Community evaluation data, unknown depth outside charted areas"));
     const auto& b = tile.bounds;
     OGRLinearRing ring;
     ring.addPoint(b[0], b[1]);
@@ -315,6 +419,12 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
     }
     Classes classes;
     osea::read(tile, query, [&](osea::Feature&& row) { emitFeature(row, classes, b, consume, window); }, {}, stop);
+    auto depth = path;
+    depth.replace_extension(".oh6");
+    if (tile.band >= 4 && std::filesystem::is_regular_file(depth)) {
+        metadata.sourceAttributes.emplace_back("osea:depth", std::string("Partial charted depths, evaluation only"));
+        emitHydro(depth,tile,consume,window,stop);
+    }
     return metadata;
 }
 

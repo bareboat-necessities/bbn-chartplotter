@@ -86,6 +86,16 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
     t.file = path.parent_path() / name;
     t.offset = row.at("offset").get<uint64_t>();
     t.length = row.at("length").get<uint64_t>();
+    if (row.contains("depth")) {
+      const auto &depth = row.at("depth");
+      t.depthSha256 = depth.at("sha256").get<std::string>();
+      require(t.band == 4 && digest(t.depthSha256) &&
+                  depth.at("bytes").is_number_unsigned(),
+              "invalid depth reference");
+      t.depthBytes = depth.at("bytes").get<uint64_t>();
+      require(t.depthBytes > 0 && t.depthBytes <= (128ull << 20),
+              "invalid depth size");
+    }
     const auto &counts = row.at("features");
     require(counts.is_array() && std::is_sorted(counts.begin(), counts.end()) &&
                 (t.band <= 3 ? counts.size() == 1

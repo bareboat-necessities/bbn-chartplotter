@@ -247,7 +247,7 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
     bool linked = false;
     for (const auto& file : files) {
         auto& output = staged.emplace_back(temporary.path() / file.filename());
-        if (slice && linkOseaSource(file, output, generation, bundle, slice->viewMask, stop)) continue;
+        if (slice && files.size() == 1 && linkOseaSource(file, output, generation, bundle, slice->viewMask, stop)) continue;
         if (provider == ChartProvider::noaa && files.size() == 1 &&
             linkCachedArchive(file, output, compiler.cacheDirectory())) {
             linked = true;

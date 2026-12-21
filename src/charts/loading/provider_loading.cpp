@@ -268,7 +268,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
                                                 << failure.what() << '\n';
                 }
             }
-            const auto key = fingerprintSources({tile}, stop, oseaNormalization);
+            const auto key = fingerprintSources(encSourceFiles({tile, {}, {}}), stop, oseaNormalization);
             if (pass == OseaPass::refine && !current) {
                 // Publish the entire cell independently of whether every
                 // visible mesh frame fits in the decoded chart budget.

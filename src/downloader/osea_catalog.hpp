@@ -27,6 +27,10 @@ struct OseaSlice {
     std::shared_ptr<const OseaPack> pack;
     Bounds display;
     unsigned viewMask{};
+    std::string depthSha256{};
+    std::uint64_t depthBytes{};
+    std::filesystem::path depthPath{};
+    bool localEvaluation{};
 };
 
 std::vector<ProviderCell> readOseaCatalogue(const std::filesystem::path&, std::stop_token);
@@ -40,6 +44,7 @@ struct OseaReadAhead {
 OseaReadAhead oseaReadAhead(const ProviderCatalogue&, const std::filesystem::path& cache,
                             const ChartViewport&, unsigned prefetchNm, std::stop_token,
                             ChartMotion motion = {}, bool online = false);
+void cacheOseaDepth(const ProviderCell&, bool offline, std::stop_token);
 bool cachedOseaSlice(const std::filesystem::path&, const ProviderCell&, std::stop_token);
 bool validOseaRange(const HttpFetchResult&, std::uint64_t, std::uint64_t, std::uint64_t);
 bool fetchOseaRange(const std::filesystem::path&, const std::filesystem::path&, const ProviderCell&,
