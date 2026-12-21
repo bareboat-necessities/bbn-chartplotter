@@ -33,7 +33,7 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 4 Approach | > 65,000 to 200,000 | 0.25° |
 | 5 Harbor | ≤ 65,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/4a0ae68fdf50145c65a05efb6004b7ba368015ba/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/033742b23fe3aa873353e5a4fef6621c6a1fb592/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -118,7 +118,7 @@ and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
 are omitted unless there is boating or nautical evidence. From one to five
 hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/4a0ae68fdf50145c65a05efb6004b7ba368015ba/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/033742b23fe3aa873353e5a4fef6621c6a1fb592/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
@@ -416,7 +416,7 @@ writes and native Pi timings remain unmeasured.
 The product check downloads declared depth packs alongside geographic packs
 and requires every referenced companion to be present during extraction.
 Ordinary interactive loading can still show geography before a supplement
-arrives. The upstream [source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/4a0ae68fdf50145c65a05efb6004b7ba368015ba/docs/hydro-rights.md)
+arrives. The upstream [source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/033742b23fe3aa873353e5a4fef6621c6a1fb592/docs/hydro-rights.md)
 lists the specific licensing and use conditions for the two German BSH
 products, the Dutch IENC inputs and both HE622 surveys. The public candidate
 includes historical MSL contours from Helgoland and west of Sylt.
@@ -470,28 +470,33 @@ chartplotter --cache-dir "$cache" --offline --chart-provider openseamap \
 | Metric | Australia geography | Australia with depths | Japan geography | Japan with depths |
 | --- | ---: | ---: | ---: | ---: |
 | Logical views | 3,582 | 3,582 | 1,633 | 1,633 |
-| Cold seconds | 36.92 | 38.94 | 42.44 | 41.37 |
-| Cold views per second | 97.0 | 92.0 | 38.5 | 39.5 |
-| Warm seconds | 0.861 | 1.119 | 0.455 | 0.479 |
-| Cold maximum RSS KiB | 256,732 | 258,400 | 271,552 | 270,712 |
-| SQLite feature shards, bytes | 375,517,184 | 478,089,216 | 532,967,424 | 560,205,824 |
-| Dataset generations, logical bytes | 594,333,371 | 655,582,962 | 598,563,439 | 614,569,315 |
+| Cold seconds | 33.43 | 37.92 | 40.43 | 40.00 |
+| Cold views per second | 107.2 | 94.5 | 40.4 | 40.8 |
+| Warm seconds | 1.034 | 0.913 | 0.461 | 0.684 |
+| Cold maximum RSS KiB | 257,668 | 257,956 | 273,040 | 271,636 |
+| SQLite feature shards, bytes | 375,496,704 | 456,151,040 | 533,254,144 | 550,248,448 |
+| Mesh files, bytes | 459,743,974 | 510,264,646 | 445,020,539 | 458,308,698 |
 
-Baseline ba94ee38, Australian candidate e8191e28 and Japanese candidate
-069fdd01. These preceded the change to store modeled attribution once per
-dataset. Logical bytes include linked inputs and other prepared files.
-They cannot establish mesh-only size or physical disk writes. Small timing
-differences are inconclusive. Removing the supplement for
+All four runs used the same local GCC build at `-O1`, including the
+water mask and shared metadata. Each cache had one mesh per logical
+view. Mesh sizes sum only `.mesh` files. The feature sizes sum the
+SQLite database files after closing the process. Elapsed time includes
+process startup. The tmpfs runs cannot establish physical disk writes.
+Small timing differences are inconclusive. The earlier builds repeated
+source details on each feature and used 478,089,216 bytes of feature
+storage in Australia and 560,205,824 bytes in Japan.
+
+Removing the supplement for
 `b2_900000000_-600000000.osea` and then restoring it changed exactly one
 Australian inventory entry on each pass. No Raspberry Pi or Windows timing
 is inferred from these runs.
 
 ### Pacific visual review
 
-These 1280 × 800 captures use Trixie package 863 with Vulkan llvmpipe.
-Both sides use identical geography and the same executable. The frames
-precede the change that mixes one third of the community water color into
-submerged depth fills. They document why the Perth palette was adjusted.
+These 1280 × 800 captures use a local Debian Trixie build with Vulkan llvmpipe.
+Both sides use identical geography and the same executable. The revised palette
+mixes one third of the community water color into submerged depth fills
+while keeping the incomplete-survey pattern visible.
 
 | View | Geography only | With evaluation depths |
 | --- | --- | --- |
@@ -504,12 +509,73 @@ submerged depth fills. They document why the Perth palette was adjusted.
 | Fremantle, night | [Before](openseamap/fremantle-extra-before.png) | [After](openseamap/fremantle-extra-after.png) |
 
 The capture script covers 24 Pacific locations plus five alternative views.
-The logged EPSG:3857 bounds and loaded cell counts matched in all 29 pairs.
+The EPSG:3857 bounds matched in all 29 pairs.
 Exactly 22 pairs differed in pixel values. Sydney Harbour, Sydney Heads,
 Pittwater, Fukuoka, Nagasaki, Kobe and Yokohama were unchanged. A coarser
 band may contain depth contours while the harbor view lacks suitable data.
-Fukuoka, Nagasaki, Cairns and Moreton Bay had rectangular background gaps
+Fukuoka, Nagasaki, Cairns, the Whitsundays and Moreton Bay had rectangular background gaps
 in both phases. These remain open geographic coverage issues. The survey
 pattern remains visible, including offshore. Deep contour lines can be
 unlabeled at overview scale. These captures cannot validate navigational
 accuracy or establish complete coverage.
+
+### What the polygons cover
+
+Measured against the mapped water in each logical view of the same
+candidate catalogs. The bands overlap geographically, so do not add rows.
+Missing polygons include depths below the first admitted contour, inland
+water, gaps in source footprints and bands where the grid cannot support
+that detail. An area with a model still lacks a verified chart sounding.
+
+| Band | Australia covered | Australia without areas | Japan covered | Japan without areas |
+| --- | ---: | ---: | ---: | ---: |
+| Overview | 14.68% | 85.32% | 34.83% | 65.17% |
+| General | 70.58% | 29.42% | 36.88% | 63.12% |
+| Coastal | 78.67% | 21.33% | 90.72% | 9.28% |
+| Approach | 2.75% | 97.25% | 0% | 100% |
+| Harbor | 2.75% | 97.25% | 0% | 100% |
+
+For each logical view, decode the UnsurveyedArea surface, preserve its
+holes and intersect it with the union of DEPARE polygons per source.
+Sum spherical areas from longitude and the integral of the sine of
+latitude along each linear boundary, using a 6,371.0088 km radius.
+Divide by the corresponding sum of water areas. These figures describe
+the catalog footprint at each band, including its offshore margins.
+
+| Coastal source | Reference | Water under polygons, km² | Resolution caveat |
+| --- | --- | ---: | --- |
+| Australia national | MSL | 1,664,519 | 250 m nominal, mixed source quality |
+| Perth | MSL | 96,682 | 30 m nominal before resampling |
+| Japan GEBCO | MSL | 469,759 | 15 arc seconds with variable native resolution |
+| Japan NIED east | Unspecified | 207,043 | Mixed native grids |
+| Japan NIED Sea of Japan | Unspecified | 94,141 | Mixed native grids |
+| Japan NIED Nankai | Unspecified | 222,443 | Mixed native grids |
+
+The independent rasters and simplified coasts disagree locally. In Coastal
+band, roughly 19 km² in Australia and 1,040 km² in Japan fell outside the
+decoded water surface. During import, BBN clips modeled contours and areas
+to the current view's water polygons using a prepared spatial index.
+This leaves both downloadable databases unchanged. The resulting local
+geometry is a display aid. No conversion of vertical reference is implied.
+
+### Viewport payloads
+
+These are the exact compressed slice lengths and attached OH6 lengths
+from the candidate catalogs for views whose logged preprocessing IDs
+accounted for every loaded chart. Count the shared detail slice once.
+Network transfers also depend on cache contents, range coalescing, pack
+promotion, the catalog and HTTP overhead. The table measures payload
+bytes available on disk and excludes those transfer effects.
+
+| View | Physical slices | Geography bytes | Depth bytes |
+| --- | ---: | ---: | ---: |
+| Sydney | 4 | 1,911,288 | 0 |
+| Port Phillip | 2 | 629,502 | 11,228 |
+| Whitsundays | 3 | 786,857 | 110,741 |
+| Great Barrier Reef | 1 | 63,673 | 110,164 |
+| Fremantle | 6 | 936,412 | 140,099 |
+| Tokyo Bay | 3 | 754,279 | 79,592 |
+| Yokohama | 10 | 3,872,320 | 0 |
+| Seto Inland Sea | 4 | 848,773 | 304,530 |
+| Okinawa | 4 | 407,959 | 65,953 |
+| Japan Trench | 1 | 219,978 | 94,361 |

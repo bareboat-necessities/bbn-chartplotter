@@ -708,6 +708,9 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             stage();
             rejects([&]{ readOseaRecords(output,[](const ChartFeature&){},{}); });
             modeled.points.clear();
+            // A contour wholly inside the fixture island must disappear.
+            modeled.shapes.push_back({{{"layer","DEPCNT"},{"VALDCO","30"}},
+                {{{600000,500600000},{900000,500900000}}},false});
             stage();
             int derived=0;
             auto modelMetadata = readOseaRecords(output,[&](const ChartFeature& f) {
