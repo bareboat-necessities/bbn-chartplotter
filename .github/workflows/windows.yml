@@ -166,7 +166,7 @@ jobs:
           $null = Invoke-Bbn 'chart-pdf' @('--offline', '--pdf-layout', 'furniture-reference', '--pdf', "$test/furniture.pdf")
           if (!(Test-Path "$test/furniture.pdf")) { throw "PDF smoke test failed" }
           if ((Get-Item "$test/furniture.pdf").Length -lt 1000) { throw "Empty PDF" }
-          foreach ($path in @('share/proj/proj.db', 'share/bbn-chartplotter/gebco-2026-coarse.nc', 'share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3', 'share/fonts/DejaVuSans.ttf', 'etc/fonts/fonts.conf', 'lib/gdalplugins/gdal_netCDF.dll')) {
+          foreach ($path in @('share/proj/proj.db', 'share/bbn-chartplotter/gebco-2026-medium.nc', 'share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3', 'share/fonts/DejaVuSans.ttf', 'etc/fonts/fonts.conf', 'lib/gdalplugins/gdal_netCDF.dll')) {
             if (!(Test-Path "$root/$path")) { throw "Missing runtime asset $path" }
           }
           # Use the real default cache path of a fresh profile, including spaces.

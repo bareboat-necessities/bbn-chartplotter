@@ -78,6 +78,7 @@ struct BasemapInstallOptions {
     unsigned downloadJobs{2};
     bool profile{};
     unsigned decodeJobs{1};
+    bool singleLevel{}; // Background acquisition requests each level independently.
 };
 
 std::vector<BasemapSource> installBasemapSources(

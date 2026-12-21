@@ -2887,10 +2887,10 @@ void testTerrainDistanceMorph(SDL_Window* window) {
     View view{terrainTileBounds(child->id).center(), worldWidth / width / 4, 0, 0};
     view.relief.mode = ReliefPresentation::nautical3d;
     view.relief.shadeStrength = 0;
+    // Calibrate against the actual overview camera at this fixed scale.
+    const auto heightPerPixel = terrainLodCamera(view).height / view.relief.lodErrorPixels;
     const auto setDistance = [&](double fraction) {
-        const auto band = terrainLodEnd(child->id.zoom);
-        view.relief.lodErrorPixels = static_cast<float>(band * fraction /
-            (terrainLodRangeScale * HeightTile::intervals * view.metersPerPixel));
+        view.relief.lodErrorPixels = static_cast<float>(terrainLodEnd(child->id.zoom) * fraction / heightPerPixel);
     };
     const auto landPixels = [](const Raster& image) {
         std::size_t total{};

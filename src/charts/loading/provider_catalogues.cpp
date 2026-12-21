@@ -180,6 +180,30 @@ std::size_t cacheChartPackages(const ChartSources& sources, const std::vector<st
     return failures;
 }
 
+// Depth digests are independent of geographic archives. Collect references
+// while all selected cells are available, before collapsing pack aliases.
+using OseaSupplements = std::map<std::string_view, const ProviderCell*>;
+
+static void selectSupplement(OseaSupplements& selected, const ProviderCell& cell) {
+    if (cell.osea && !cell.osea->depthSha256.empty())
+        selected.try_emplace(cell.osea->depthSha256, &cell);
+}
+
+static std::size_t cacheSupplements(const OseaSupplements& selected, bool offline, std::stop_token stop) {
+    std::size_t failures = 0;
+    for (const auto& [digest, cell] : selected) {
+        if (stop.stop_requested()) break;
+        try {
+            cacheOseaDepth(*cell, offline, stop);
+        } catch (const std::exception& error) {
+            if (stop.stop_requested()) break;
+            ++failures;
+            std::osyncstream(std::cerr) << "OSEA supplement " << cell->id() << ": " << error.what() << '\n';
+        }
+    }
+    return failures;
+}
+
 } // namespace chart_loading
 
 void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
@@ -190,6 +214,7 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
     sources.refreshCachedCells = sources.refresh || sources.cellRefresh.manualSince != RefreshTime{} ||
                                  sources.cellRefresh.maxAge.count() > 0;
     std::vector<std::string> cells;
+    chart_loading::OseaSupplements supplements;
     fs::path catalogue;
     bool complete = true;
     if (provider == ChartProvider::noaa) {
@@ -206,6 +231,7 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
         std::map<std::string_view, std::string_view> packs;
         for (const auto& [id, cell] : *sources.providerCatalogue) {
             if (stop.stop_requested()) return;
+            chart_loading::selectSupplement(supplements, cell);
             complete &= cell.osea->pack->releaseComplete;
             const auto [it, inserted] = packs.try_emplace(cell.archiveId(), id);
             if (!inserted && id < it->second) it->second = id;
@@ -223,7 +249,7 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
     const bool checkUpdates = !sources.offline && (sources.catalogueRefresh.manualSince != RefreshTime{} ||
                                                   sources.catalogueRefresh.maxAge.count() > 0);
     const auto failure = checkUpdates ? readRefreshStatus(catalogue).failure : std::string{};
-    std::size_t failed = 0, supplemental = 0;
+    std::size_t failed = 0;
     if (provider == ChartProvider::noaa && !sources.offline) {
         cacheNoaaCollection(cache / "noaa", cells, sources.cellRefresh, sources.refresh,
             [&](std::size_t done, std::size_t total, std::string label) {
@@ -231,25 +257,10 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
             }, stop, sources.resources.get());
     } else {
         failed = cacheChartPackages(sources, cells, true, onProgress, stop);
-        if (provider == ChartProvider::openseamap) {
-            std::set<std::string> seen;
-            for (const auto& [id, cell] : *sources.providerCatalogue) {
-                if (stop.stop_requested()) return;
-                if (!cell.osea || cell.osea->depthSha256.empty() ||
-                    !seen.insert(cell.osea->depthSha256).second) continue;
-                ++supplemental;
-                try {
-                    cacheOseaDepth(cell, sources.offline, stop);
-                } catch (const std::exception& error) {
-                    if (stop.stop_requested()) return;
-                    ++failed;
-                    std::osyncstream(std::cerr) << "OSEA supplement " << id << ": " << error.what() << '\n';
-                }
-            }
-        }
+        failed += chart_loading::cacheSupplements(supplements, sources.offline, stop);
     }
     if (stop.stop_requested()) return;
-    if (failed) throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(cells.size() + supplemental) +
+    if (failed) throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(cells.size() + supplements.size()) +
                                          " chart packages missing or invalid");
     if (!failure.empty()) throw std::runtime_error("Used the cached catalogue after refresh failed: " + failure);
     if (!complete) throw std::runtime_error("OSEA release is still in progress. Retry with --refresh.");
@@ -349,10 +360,17 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
         progress(0, 0, "NOAA catalogue: " + std::string(failure.what()));
         cells = select(false, false);
     }
+    chart_loading::OseaSupplements supplements;
+    for (const auto& id : cells) {
+        if (stop.stop_requested()) return;
+        if (const auto* cell = remoteProviderCell(sources, id))
+            chart_loading::selectSupplement(supplements, *cell);
+    }
     std::set<fs::path> packages;
     std::erase_if(cells, [&](const auto& id) { return !packages.insert(remoteChartArchive(sources, id)).second; });
     if (cells.empty()) progress(0, 0, "No chart packages selected within the radius");
     else failures += cacheChartPackages(sources, cells, false, onProgress, stop);
+    failures += chart_loading::cacheSupplements(supplements, sources.offline, stop);
     if (failures && !stop.stop_requested()) {
         throw std::runtime_error("Some chart catalogues or packages could not be cached");
     }

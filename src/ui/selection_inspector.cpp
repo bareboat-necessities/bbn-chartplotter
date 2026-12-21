@@ -90,6 +90,16 @@ std::string formatInspection(const InspectionResult& result, bool profile) {
             << " | Ordinal = " << result.selection.ordinal
             << "\n  Conversion = " << known(feature.conversion)
             << "\n  Position = " << location(result.selection.position) << '\n';
+        // Show the selected block's provenance before the detailed record
+        // dump, even on charts with several contributing datasets.
+        if (const auto* index = featureAttribute(feature.sourceAttributes,"osea:sourceIndex")) {
+            const auto prefix = "osea:source[" + attributeText(*index) + "].";
+            out << "Supplementary depth information\n";
+            for (const auto key : {"dataset","source","survey","edition","kind","units","datum","quality","restrictions","doi"}) {
+                if (const auto* v = featureAttribute(dataset.sourceAttributes,prefix+key))
+                    out << "  " << key << " = " << known(attributeText(*v)) << '\n';
+            }
+        }
         if (result.sounding) {
             out << "  Sounding position = " << location(result.sounding->position) << "\n  Encoded sounding = ";
             if (result.sounding->encodedDepth) {

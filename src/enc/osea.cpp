@@ -219,17 +219,19 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
             f.sourceType = "osea:" + type;
             f.sourceAttributes.emplace_back("osea:sourceIndex",source->second);
             f.sourceAttributes.emplace_back("osea:datum",header.at("datum").get<std::string>());
-            f.sourceAttributes.emplace_back("osea:restrictions",header.at("restrictions").get<std::string>());
-            if (header.at("kind")=="modeled") {
+            const bool modeled = header.at("kind")=="modeled";
+            if (!modeled) {
+                f.sourceAttributes.emplace_back("osea:restrictions",header.at("restrictions").get<std::string>());
+                f.attributes.emplace_back("sourceIndication.source",publisher);
+            }
+            if (modeled) {
                 // The complete survey record belongs to the shared dataset header.
-                for (auto key:{"dataset","kind","edition","quality"})
-                    f.sourceAttributes.emplace_back(std::string("osea:")+key,header.at(key).get<std::string>());
+                f.sourceAttributes.emplace_back("osea:kind",std::string("modeled"));
             } else if (header.at("kind")=="interpolated" || header.at("kind")=="measured") {
                 f.sourceAttributes.emplace_back("osea:kind",header.at("kind").get<std::string>());
                 f.sourceAttributes.emplace_back("osea:survey",header.at("survey").get<std::string>());
                 f.sourceAttributes.emplace_back("osea:quality",header.at("quality").get<std::string>());
             }
-            f.attributes.emplace_back("sourceIndication.source",publisher);
             for (const auto& [key,value] : attrs.items()) attribute(f.sourceAttributes,key,value);
             if (block.source.contains("dsid") && block.source.at("dsid").contains("DSPM_SDAT")) {
                 auto code = std::stoll(block.source.at("dsid").at("DSPM_SDAT").get<std::string>());

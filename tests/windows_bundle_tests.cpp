@@ -68,7 +68,7 @@ int main(int argc, char** argv) {
         chart::registerGdalDrivers();
         const auto grid = chart::packagedTerrainGrid();
         const auto root = chart::platform::executablePath().parent_path().parent_path();
-        if (grid != root / "share/bbn-chartplotter/gebco-2026-coarse.nc")
+        if (grid != root / "share/bbn-chartplotter/gebco-2026-medium.nc")
             throw std::runtime_error("Bundled grid not found beside executables");
         if (!CPLFindFile("gdal", "s57objectclasses.csv"))
             throw std::runtime_error("Bundled ENC definitions not found");

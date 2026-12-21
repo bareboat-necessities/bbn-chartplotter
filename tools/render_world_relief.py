@@ -25,7 +25,7 @@ WIDTH, HEIGHT, TILT = 640, 400, 65
 TILE_PIXELS = 460
 LIGHT = 315
 PROBE_LIGHT = (LIGHT + 180) % 360
-BUNDLED_GRID = Path(__file__).resolve().parents[1] / "assets" / "gebco-2026-coarse.nc"
+BUNDLED_GRID = Path(__file__).resolve().parents[1] / "assets" / "gebco-2026-medium.nc"
 ETOPO = "https://oceanwatch.pifsc.noaa.gov/erddap/griddap/ETOPO_2022_v1_15s.nc?z"
 VALIDATION_ERROR = re.compile(r"Validation Error|VUID-[^ ]+|SYNC-HAZARD|ERROR: (Address|Leak|Thread)Sanitizer|runtime error:")
 RELIEF_EVENT = re.compile(r"^Relief (.+?) after ([\d.e+-]+) s", re.MULTILINE)
@@ -546,7 +546,7 @@ def main():
     parser.add_argument("--baseline", type=Path, help="optional comparison revision of chartplotter")
     parser.add_argument("--world-grid", type=Path,
                         default=BUNDLED_GRID,
-                        help="GEBCO NetCDF to import (default: bundled coarse grid)")
+                        help="GEBCO NetCDF to import (default: bundled medium grid)")
     parser.add_argument("--regional-cache", type=Path, help="reuse existing ETOPO crops for matched offline captures")
     parser.add_argument("--all-geographies", action="store_true", help="also render the extended draft views")
     parser.add_argument("--stress", action="store_true", help="exercise live viewport changes using X11 and xdotool")
@@ -563,7 +563,8 @@ def main():
         world = work / "world"
         # Use the same pinned draft on every runner, even when the live
         # GEBCO subset service is unavailable.
-        _, elapsed = run([binary, "--cache-dir", world, "--import-relief-world", args.world_grid.resolve(strict=True)],
+        _, elapsed = run([binary, "--cache-dir", world, "--relief-resolution", "medium",
+                          "--import-relief-world", args.world_grid.resolve(strict=True)],
                          output / "logs/world-install.log")
         status, _ = run([binary, "--offline", "--cache-dir", world, "--relief-cache-status"],
                         output / "logs/world-status.log")
@@ -581,13 +582,8 @@ def main():
                                                              light=PROBE_LIGHT)
                 if "draft first frame" not in probe["relief_events_seconds"]:
                     raise RuntimeError(f"{case.name}: missing relief during the lighting check")
-                # The bundled grid gives the 3x3 knots around this close-up
-                # of New York Harbor identical heights (-21 m). Adjacent
-                # hills must not shade the flat bed. Test the real slopes
-                # at the same camera once the ETOPO detail is present.
-                flat = case.name == "new-york" and args.world_grid.resolve() == BUNDLED_GRID
                 with Image.open(output / draft["image"]) as image, Image.open(output / probe["image"]) as other:
-                    draft["shaded_fraction"] = check_shading(case.name, image, other, min_delta=2, expect_flat=flat)
+                    draft["shaded_fraction"] = check_shading(case.name, image, other, min_delta=2)
             if case.name == "hawaii":
                 verify_hawaii_surface(output / captures["draft"]["image"])
             downloads = []

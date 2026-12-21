@@ -33,7 +33,7 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 4 Approach | > 65,000 to 200,000 | 0.25° |
 | 5 Harbor | ≤ 65,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/ab5389c820520ad29ffea33fe54e7c52490521e0/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/4a0ae68fdf50145c65a05efb6004b7ba368015ba/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -118,7 +118,7 @@ and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
 are omitted unless there is boating or nautical evidence. From one to five
 hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/ab5389c820520ad29ffea33fe54e7c52490521e0/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/4a0ae68fdf50145c65a05efb6004b7ba368015ba/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
@@ -416,7 +416,7 @@ writes and native Pi timings remain unmeasured.
 The product check downloads declared depth packs alongside geographic packs
 and requires every referenced companion to be present during extraction.
 Ordinary interactive loading can still show geography before a supplement
-arrives. The upstream [source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/ab5389c820520ad29ffea33fe54e7c52490521e0/docs/hydro-rights.md)
+arrives. The upstream [source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/4a0ae68fdf50145c65a05efb6004b7ba368015ba/docs/hydro-rights.md)
 lists the specific licensing and use conditions for the two German BSH
 products, the Dutch IENC inputs and both HE622 surveys. The public candidate
 includes historical MSL contours from Helgoland and west of Sylt.
@@ -454,3 +454,34 @@ containing points. The NIED vertical reference is unresolved and must
 never be presented as MSL or a local chart datum. Unknown coverage and
 coarse interpolation make the products unsuitable for navigation, safety
 depth or under-keel calculations. See [installed credits](OSEA-NOTICES.md).
+
+### Offline preparation measurements for Pacific depth layers
+
+Single Debian Trixie amd64 runs on a shared executor with tmpfs, four
+workers and a 768 MiB preparation budget. Each pair used the same full
+geographic inventory. The first pass used empty preparation storage and the
+second reused it. Run with the selected region alone in the cache.
+
+```sh
+chartplotter --cache-dir "$cache" --offline --chart-provider openseamap \
+    --prepare-jobs 4 --prepare-memory-mib 768 --prepare-cached
+```
+
+| Metric | Australia geography | Australia with depths | Japan geography | Japan with depths |
+| --- | ---: | ---: | ---: | ---: |
+| Logical views | 3,582 | 3,582 | 1,633 | 1,633 |
+| Cold seconds | 36.92 | 38.94 | 42.44 | 41.37 |
+| Cold views per second | 97.0 | 92.0 | 38.5 | 39.5 |
+| Warm seconds | 0.861 | 1.119 | 0.455 | 0.479 |
+| Cold maximum RSS KiB | 256,732 | 258,400 | 271,552 | 270,712 |
+| SQLite feature shards, bytes | 375,517,184 | 478,089,216 | 532,967,424 | 560,205,824 |
+| Dataset generations, logical bytes | 594,333,371 | 655,582,962 | 598,563,439 | 614,569,315 |
+
+Baseline ba94ee38, Australian candidate e8191e28 and Japanese candidate
+069fdd01. These preceded the change to store modeled attribution once per
+dataset. Logical bytes include linked inputs and other prepared files.
+They cannot establish mesh-only size or physical disk writes. Small timing
+differences are inconclusive. Removing the supplement for
+`b2_900000000_-600000000.osea` and then restoring it changed exactly one
+Australian inventory entry on each pass. No Raspberry Pi or Windows timing
+is inferred from these runs.
