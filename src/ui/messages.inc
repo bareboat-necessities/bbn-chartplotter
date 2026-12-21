@@ -522,6 +522,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Beépített partvonal"sv, // hu
     },
     {
+        "Buoys and lighthouses"sv, // en
+        "Boyas y faros"sv, // es
+        "Bouées et phares"sv, // fr
+        "Буи и маяки"sv, // ru
+        "Tonnen und Leuchttürme"sv, // de
+        "Boias e faróis"sv, // pt
+        "Boe e fari"sv, // it
+        "Boeien en vuurtorens"sv, // nl
+        "Bøyer og fyrtårn"sv, // nb
+        "Bojar och fyrar"sv, // sv
+        "Poijut ja majakat"sv, // fi
+        "ブイと灯台"sv, // ja
+        "부표와 등대"sv, // ko
+        "Boje i latarnie morskie"sv, // pl
+        "Буї та маяки"sv, // uk
+        "Şamandıralar ve deniz fenerleri"sv, // tr
+        "العوامات والمنارات"sv, // ar
+        "Σημαντήρες και φάροι"sv, // el
+        "浮标和灯塔"sv, // zh
+        "بویه‌ها و فانوس‌های دریایی"sv, // fa
+        "Плутаче и светионици"sv, // sr
+        "Bóje a majáky"sv, // cs
+        "Geamanduri și faruri"sv, // ro
+        "Bóják és világítótornyok"sv, // hu
+    },
+    {
         "Cache over quota"sv, // en
         "Caché por encima de la cuota"sv, // es
         "Quota de cache dépassé"sv, // fr

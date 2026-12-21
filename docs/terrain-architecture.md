@@ -401,6 +401,25 @@ renderer.applyOverlayBatch({
 
 ![The magenta marker rises to a synthetic joined GEBCO edge. The cyan and gold controls stay in place.](terrain-overlay-shared-edge.png)
 
+### Aids to navigation over the seabed
+
+Chart meshes tag the vertices that stay visible over terrain. Each tag names
+a geographic label, a buoy or a lighthouse. Buoys include light floats, light
+vessels and mooring buoys, with the lights and topmarks that they carry. A
+lighthouse is a lit landmark or building at the position of its light, with
+no buoy or beacon. Over a drawn seabed, automatic tilt and exploration omit
+untagged content and contour tiles, including the display base. Nautical 3D
+keeps them above its opaque chart fills. `ReliefStyle::showAids` hides buoys,
+their chains and lighthouses together.
+
+After placement, each accepted buoy samples the drawn surface at its anchor,
+with the same CDLOD morph and replacement phases as terrain-anchored overlays.
+A buoy over deeper water than one pixel gets a chain quad from the symbol
+to the seabed. Its depths use the terrain depth range and projection, so
+nearer relief hides the lower links and the chain never hides terrain. The
+fragment shader draws alternate face-on and edge-on links with an
+antialiased edge.
+
 Use the matched render and stress harness for repeatable software results.
 Use the Pi guard in the benchmark tool on physical Pi 4 and Pi 5 systems to
 measure VideoCore frame time, first presentation, resource use and storage

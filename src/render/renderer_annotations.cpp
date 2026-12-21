@@ -78,6 +78,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
     candidates.clear();
     draws.clear();
     ordered.clear();
+    reliefMoorings_.clear();
     freeDraws.clear();
     paint.clear();
     visibleHistory_.clear();
@@ -185,7 +186,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         reordered = true;
         return index;
     };
-    const auto collect = [&](const LayoutRange& range, const VisibleTile& draw) {
+    const auto collect = [&](const LayoutRange& range, const VisibleTile& draw, bool moored) {
         const auto chartIndex = *draw.chartIndex;
         const auto& chart = *active_[chartIndex]->chart;
         const auto& tile = *draw.tile;
@@ -270,6 +271,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                 candidate.priority = std::max(candidate.priority, visibilityPriority(feature, groundMpp));
                 if (pressured && !feature.mandatory) optionalPriority.insert(*grouped);
             }
+            candidate.moored |= moored;
             addDraw(*grouped, draw);
             return;
         }
@@ -289,6 +291,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                                      false, noAnnotation, tile.geometryController(range), hazardDepth, compactable,
                                      detail})) {
             candidates[*index].association = *index + 1;
+            candidates[*index].moored = moored;
             if (hazardDepth) hazardDepthGroups.emplace(depthKey, *index);
             else groups.emplace(group, *index);
             addDraw(*index, draw);
@@ -297,6 +300,10 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
 
     // Avoid uploading hidden coverage and area meshes at the expense of
     // terrain. Keep the chart for startup, disabled surfaces and transparency.
+    // Automatic tilt and exploration show the seabed beneath chart annotations.
+    // Until that surface is drawn, the flat fills keep their display base.
+    const bool seabedView = relief && !protectsNauticalCoverage(view) && !visibleTerrain_.empty() &&
+        view.relief.showWater && view.relief.opacity > 0.0F;
     const bool showFills = protectsNauticalCoverage(view) || depthFormat_ == VK_FORMAT_UNDEFINED ||
         wantedTerrain_.empty() || visibleTerrain_.empty() || view.relief.opacity < 1.0F ||
         !view.relief.showLand || !view.relief.showWater;
@@ -353,7 +360,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             for (const auto& range : tile.layoutRanges) {
                 if (!world && range.firstVertex > first) visible_.push_back(makeDraw(first, range.firstVertex - first));
                 first = range.firstVertex + range.vertexCount;
-                collect(range, makeDraw(range.firstVertex, range.vertexCount));
+                collect(range, makeDraw(range.firstVertex, range.vertexCount), false);
             }
             if (!world && first < tile.vertices.size()) {
                 visible_.push_back(makeDraw(first, static_cast<std::uint32_t>(tile.vertices.size()) - first));
@@ -366,13 +373,24 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                 if (range.kind == ReliefKind::area) visible_.push_back(makeDraw(range.firstVertex, range.vertexCount));
             }
         }
+        if (tile.layer == ChartLayer::contours && seabedView) {
+            // Over the seabed, contours, area boundaries and other chart
+            // linework would float at sea level. Only names and aids remain.
+            for (const auto& range : tile.layoutRanges) {
+                if (!probe || visibilityFindings_.size() >= 16) break;
+                inspectAnnotation(*active_[chartIndex]->chart, range.kind,
+                                  annotationBounds(makeDraw(range.firstVertex, range.vertexCount), view, basis, relief),
+                                  VisibilityCause::reliefView);
+            }
+            return;
+        }
         if (tile.layer == ChartLayer::contours) {
             // Explicit chart contours, including derived ENC safety contours,
             // stay in the nautical overlay even when the relief supplies the fill.
             const VisibilityMetadata feature{.category = VisibilityClass::routing};
             if (tile.layoutRanges.empty() && !tile.vertices.empty()) {
                 const auto count = static_cast<std::uint32_t>(tile.vertices.size());
-                collect({0, 0, count, 0, LayoutKind::geometry, false, feature}, makeDraw(0, count));
+                collect({0, 0, count, 0, LayoutKind::geometry, false, feature}, makeDraw(0, count), false);
                 return;
             }
         }
@@ -384,11 +402,18 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                 ++eligible;
             }
             const auto allowed = [&](const ReliefRange& tag) {
-                return tag.kind == ReliefKind::geographicLabel ||
-                    (tag.kind == ReliefKind::buoy && groundMpp <= reliefBuoyGroundLimit);
+                switch (tag.kind) {
+                case ReliefKind::geographicLabel: return true;
+                case ReliefKind::buoy: return view.relief.showAids && groundMpp <= reliefBuoyGroundLimit;
+                case ReliefKind::lighthouse: return view.relief.showAids;
+                case ReliefKind::area: break;
+                }
+                return false;
             };
-            if (range.visibility.mandatory || tile.layer == ChartLayer::contours) {
-                collect(range, makeDraw(range.firstVertex, range.vertexCount));
+            // Nautical 3D keeps the display base, including the safety contour,
+            // above its opaque chart fills.
+            if (!seabedView && (range.visibility.mandatory || tile.layer == ChartLayer::contours)) {
+                collect(range, makeDraw(range.firstVertex, range.vertexCount), false);
                 continue;
             }
             bool tagged = false;
@@ -397,7 +422,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                 tagged = true;
                 const auto begin = std::max(tag->firstVertex, range.firstVertex);
                 const auto last = std::min(tag->firstVertex + tag->vertexCount, end);
-                collect(range, makeDraw(begin, last - begin));
+                collect(range, makeDraw(begin, last - begin), seabedView && tag->kind == ReliefKind::buoy);
             }
             if (!tagged && probe && visibilityFindings_.size() < 16) {
                 const auto draw = makeDraw(range.firstVertex, range.vertexCount);
@@ -679,12 +704,17 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             visible_.swap(paint);
         }
     }
+    std::set<std::pair<double, double>> mooredAnchors;
     for (auto& item : draws) {
         if (!accepted(item)) continue;
         const auto& entry = candidates[item.annotation];
         if (item.paintBefore == noAnnotation) {
             item.draw.layoutOffset = *entry.position;
             item.draw.glyphScale = entry.glyphScale;
+            // A buoy body, its topmark and light share one anchor. Moor it once.
+            if (entry.moored && mooredAnchors.emplace(entry.anchor.x, entry.anchor.y).second) {
+                reliefMoorings_.push_back({entry.anchor, *entry.position, visible_.size()});
+            }
             visible_.push_back(item.draw);
         }
         ++visibilityReport_.renderedAnnotations;

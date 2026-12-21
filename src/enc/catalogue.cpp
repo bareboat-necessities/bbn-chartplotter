@@ -442,9 +442,15 @@ struct ReliefAnchor {
     bool geographic{};
     bool otherText{};
     bool buoy{};
+    bool beacon{};
+    bool light{};
+    bool structure{};
     unsigned topmarkSupports{};
     bool bodyMarked{};
     bool topmarkMarked{};
+
+    // A light on a landmark or building that floats on nothing and stands on no beacon.
+    [[nodiscard]] bool lighthouse() const { return light && structure && !buoy && !beacon; }
 };
 
 std::map<std::pair<float, float>, ReliefAnchor> reliefAnchors(const EncScene& scene) {
@@ -465,10 +471,14 @@ std::map<std::pair<float, float>, ReliefAnchor> reliefAnchors(const EncScene& sc
         // The shared portrayal returns flattened sprites. If unlike text
         // sources share an anchor, omit the label rather than show an aid code.
         anchor.otherText |= !geographic;
-        const bool buoy = point.acronym.starts_with("BOY") ||
-                          (point.acronym == "MORFAC" && field("CATMOR") == "7");
+        const bool buoy = point.acronym.starts_with("BOY") || point.acronym == "LITFLT" ||
+                          point.acronym == "LITVES" || (point.acronym == "MORFAC" && field("CATMOR") == "7");
+        const bool beacon = point.acronym.starts_with("BCN");
         anchor.buoy |= buoy;
-        anchor.topmarkSupports += buoy || point.acronym.starts_with("BCN") || point.acronym == "LITFLT";
+        anchor.beacon |= beacon;
+        anchor.light |= point.acronym == "LIGHTS";
+        anchor.structure |= point.acronym == "LNDMRK" || point.acronym == "BUISGL";
+        anchor.topmarkSupports += buoy || beacon;
     }
     return anchors;
 }
@@ -486,8 +496,11 @@ struct CatalogueCompiler::Impl {
         engine.colors = PaletteColors::tokens(day);
         for (const auto& [name, symbol] : engine.symbols) {
             if (name.starts_with("$G_") || name.starts_with("$M_")) labels.emplace(symbol.u0, symbol.v0);
-            if (name.starts_with("BOY")) buoyBodies.emplace(symbol.u0, symbol.v0);
+            if (name.starts_with("BOY") || name.starts_with("LITFLT") || name.starts_with("LITVES")) {
+                buoyBodies.emplace(symbol.u0, symbol.v0);
+            }
             if (name.starts_with("TOPMAR")) topmarks.emplace(symbol.u0, symbol.v0);
+            if (name.starts_with("LIGHTS") || name.starts_with("LITDEF")) lightFlares.emplace(symbol.u0, symbol.v0);
         }
         for (unsigned i = 0; i < pixels->surfaces.size(); ++i) {
             if (pixels->surfaces[i] != SymbolAtlas::Surface::unknown) reliefFills.insert(paletteToken(i));
@@ -537,6 +550,12 @@ struct CatalogueCompiler::Impl {
                     // Keep an optional topmark only when its support is unambiguous.
                     candidate.topmarkMarked = true;
                     relief = ReliefKind::buoy;
+                } else if (candidate.buoy && !candidate.beacon && lightFlares.contains(glyph)) {
+                    relief = ReliefKind::buoy;
+                } else if (!text && candidate.lighthouse()) {
+                    // The tower or building and its light flares. Sectors and
+                    // light descriptions remain with the flat chart.
+                    relief = ReliefKind::lighthouse;
                 }
             }
             emit(symbol, relief);
@@ -548,6 +567,7 @@ struct CatalogueCompiler::Impl {
     std::set<std::pair<float, float>> labels;
     std::set<std::pair<float, float>> buoyBodies;
     std::set<std::pair<float, float>> topmarks;
+    std::set<std::pair<float, float>> lightFlares;
     std::set<std::uint32_t> reliefFills;
 };
 

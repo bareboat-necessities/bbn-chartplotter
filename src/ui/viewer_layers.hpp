@@ -95,6 +95,7 @@ inline constexpr std::array terrainLayers{
     TerrainLayerOption{&chart::ReliefStyle::showLand, "--relief-land", "Land relief"},
     TerrainLayerOption{&chart::ReliefStyle::showWater, "--relief-water", "Seabed relief"},
     TerrainLayerOption{&chart::ReliefStyle::showLabels, "--relief-labels", "Geographic labels"},
+    TerrainLayerOption{&chart::ReliefStyle::showAids, "--relief-aids", "Buoys and lighthouses"},
 };
 
 inline constexpr std::uint64_t terrainModeStart = std::uint64_t{1} << 48;

@@ -906,7 +906,7 @@ void testBostonMetadata(const std::filesystem::path& cache) {
     sources.noaaCells = {"US5BOSCD"};
     sources.offline = true;
     sources.allowBasicPortrayal = false;
-    std::array<std::size_t, 3> tagged{};
+    std::array<std::size_t, 4> tagged{};
     std::size_t vertices = 0;
     chart::streamCharts(sources, [&](chart::Chart cell) {
         for (const auto& tile : cell.tiles) {
@@ -916,13 +916,14 @@ void testBostonMetadata(const std::filesystem::path& cache) {
                 case chart::ReliefKind::area: tagged[0] += range.vertexCount; break;
                 case chart::ReliefKind::geographicLabel: tagged[1] += range.vertexCount; break;
                 case chart::ReliefKind::buoy: tagged[2] += range.vertexCount; break;
+                case chart::ReliefKind::lighthouse: tagged[3] += range.vertexCount; break;
                 }
             }
         }
     });
-    expect(tagged[0] > 0 && tagged[1] > 0 && tagged[2] > 0,
-           "The Boston ENC should provide relief areas, geographical labels and buoys");
-    expect(tagged[0] + tagged[1] + tagged[2] < vertices,
+    expect(tagged[0] > 0 && tagged[1] > 0 && tagged[2] > 0 && tagged[3] > 0,
+           "The Boston ENC should provide relief areas, geographical labels, buoys and lighthouses");
+    expect(tagged[0] + tagged[1] + tagged[2] + tagged[3] < vertices,
            "The Boston ENC should omit soundings and other chart content from its relief metadata");
 }
 
@@ -2690,7 +2691,10 @@ void testTiltedChartPens(SDL_Window* window) {
     renderer.setTerrainTiles({uniformHeightTile(-100, TerrainSurface::water)});
     for (const double rotation : {0., 90.}) {
         for (const double zoom : {1., 4.}) {
-            const auto image = settledTerrain(renderer, {{}, zoom, rotation, 76});
+            // Nautical 3D keeps chart linework above the relief.
+            View view{{}, zoom, rotation, 76};
+            view.relief.mode = ReliefPresentation::nautical3d;
+            const auto image = settledTerrain(renderer, view);
             int ink = 0;
             for (int delta = -20; delta <= 20; ++delta) {
                 ink += pixel(image, width / 2 + (rotation ? delta : 0),
@@ -2701,6 +2705,86 @@ void testTiltedChartPens(SDL_Window* window) {
                    "A bounded line motif did not follow its path during overzoom and tilt");
         }
     }
+    // Automatic relief shows the seabed in place of lines at sea level.
+    const auto seabed = settledTerrain(renderer, {{}, 1, 0, 76});
+    expect(!hasColor(seabed, labelColor) && !hasColor(seabed, otherSymbolColor),
+           "Automatic relief kept chart linework floating above the seabed");
+}
+
+void testReliefAids(SDL_Window* window) {
+    using namespace chart;
+    constexpr auto lighthouseColor = color(240, 200, 20);
+    Renderer renderer(window, {.samples = 1});
+    auto fixture = testChart();
+    fixture.tiles.clear();
+    Tile symbols;
+    symbols.order = 10;
+    const auto add = [&](Point anchor, std::uint32_t ink, ReliefKind kind, LayoutKind layout,
+                         VisibilityClass category) {
+        const auto first = static_cast<std::uint32_t>(symbols.vertices.size());
+        addMarker(symbols, anchor, ink, kind);
+        symbols.markLayout({first + 1, first, 6, 0, layout, false, {.category = category}});
+    };
+    add({0, 0}, firstBuoyColor, ReliefKind::buoy, LayoutKind::symbol, VisibilityClass::localMark);
+    add({200, 0}, lighthouseColor, ReliefKind::lighthouse, LayoutKind::symbol, VisibilityClass::localMark);
+    add({-200, 200}, labelColor, ReliefKind::geographicLabel, LayoutKind::name, VisibilityClass::geographic);
+    fixture.tiles.push_back(std::move(symbols));
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
+    renderer.setTerrainTiles({uniformHeightTile(-100, TerrainSurface::water)});
+
+    View close{{}, 2, 0, 80};
+    auto hidden = close;
+    hidden.relief.showAids = false;
+    const auto moored = settledTerrain(renderer, close);
+    const auto bare = settledTerrain(renderer, hidden);
+    expect(hasColor(moored, firstBuoyColor) && hasColor(moored, lighthouseColor) && hasColor(moored, labelColor),
+           "Relief must show buoys, lighthouses and geographic names together");
+    expect(!hasColor(bare, firstBuoyColor) && !hasColor(bare, lighthouseColor) && hasColor(bare, labelColor),
+           "Hiding aids over terrain must keep geographic names");
+    const auto luminance = [](std::uint32_t rgb) {
+        return (rgb & 255U) + ((rgb >> 8) & 255U) + ((rgb >> 16) & 255U);
+    };
+    // The chain hangs below the buoy marker, which reaches nine pixels below its anchor.
+    int chain = 0, elsewhere = 0;
+    for (int y = height / 2 + 12; y < height / 2 + 40; ++y) {
+        for (int x = width / 2 - 4; x <= width / 2 + 4; ++x) {
+            chain += luminance(pixel(moored, x, y)) + 60 < luminance(pixel(bare, x, y));
+        }
+        elsewhere += pixel(moored, width / 2 + 40, y) != pixel(bare, width / 2 + 40, y);
+        elsewhere += pixel(moored, width / 2 - 60, y) != pixel(bare, width / 2 - 60, y);
+    }
+    expect(chain > 40, "A floating buoy over the seabed needs a mooring chain");
+    expect(elsewhere == 0, "A mooring chain must stay below its buoy");
+
+    // A lighthouse stands on land and has no chain.
+    for (int y = height / 2 + 12; y < height / 2 + 40; ++y) {
+        const int x = width / 2 + 100;
+        expect(pixel(moored, x, y) == pixel(bare, x, y), "A lighthouse must not be moored");
+    }
+
+    // Buoys give way in the overview, but lighthouses remain landmarks.
+    View far{{}, 10, 0, 80};
+    auto farHidden = far;
+    farHidden.relief.showAids = false;
+    const auto overview = settledTerrain(renderer, far);
+    expect(!hasColor(overview, firstBuoyColor) && hasColor(overview, lighthouseColor),
+           "The relief overview must keep lighthouses after buoys are hidden");
+    expect(!hasColor(settledTerrain(renderer, farHidden), lighthouseColor),
+           "Hiding aids over terrain must also hide lighthouses");
+
+    // Nautical 3D keeps its chart portrayal without chains.
+    close.relief.mode = ReliefPresentation::nautical3d;
+    hidden.relief.mode = ReliefPresentation::nautical3d;
+    const auto nautical = settledTerrain(renderer, close);
+    const auto nauticalBare = settledTerrain(renderer, hidden);
+    expect(hasColor(nautical, firstBuoyColor), "Nautical 3D must show buoys");
+    int nauticalChain = 0;
+    for (int y = height / 2 + 12; y < height / 2 + 40; ++y) {
+        nauticalChain += luminance(pixel(nautical, width / 2, y)) + 60 < luminance(pixel(nauticalBare, width / 2, y));
+    }
+    expect(nauticalChain == 0, "Nautical 3D buoys float on the chart surface without chains");
+    renderer.removeChart(fixture);
 }
 
 void testHarborStepLighting(SDL_Window* window) {
@@ -3463,6 +3547,7 @@ int main(int argc, char** argv) {
         testLakeBedLighting(window.get());
         testHarborStepLighting(window.get());
         testTiltedChartPens(window.get());
+        testReliefAids(window.get());
         testGpuHeightTiles(window.get());
         testCompressedTerrainNormals(window.get());
         testTerrainDistanceMorph(window.get());

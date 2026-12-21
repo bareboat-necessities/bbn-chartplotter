@@ -33,12 +33,13 @@ Renderer::Impl::~Impl() {
         vkDestroyQueryPool(device_, timestamps_, nullptr);
         destroyImages();
         PipelineSet active{{}, {}, {}, renderPass_, pipeline_, rasterPipeline_, reliefFillPipeline_,
-                           reliefChartFillPipeline_, terrainPipeline_, terrainShadePipeline_};
+                           reliefChartFillPipeline_, terrainPipeline_, terrainShadePipeline_, mooringChainPipeline_};
         destroyPipelines(active);
         for (auto& set : pipelineSets_) destroyPipelines(set);
         vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
         vkDestroyPipelineLayout(device_, rasterLayout_, nullptr);
         vkDestroyPipelineLayout(device_, terrainLayout_, nullptr);
+        vkDestroyPipelineLayout(device_, mooringChainLayout_, nullptr);
         symbolTexture_.reset();
         basemapTexture_.reset();
         pendingRaster_.reset();

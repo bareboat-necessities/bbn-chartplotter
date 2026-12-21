@@ -265,6 +265,14 @@ Use `--no-basemap` to return to the bundled coastline. Inland coverage varies. T
 
 Use **Shift+L** to adjust land and seabed exaggeration, lighting, opacity and detail. In automatic mode, tilting above 60° shows terrain under chart overlays. `--relief-mode shaded` gives a planar view, `--relief-mode 3d` keeps opaque chart colors and `--relief-mode exploration` exposes the surface beneath the symbols. Use `--relief-nautical off` to hide nautical overlays.
 
+Over the seabed, in automatic and exploration modes, the chart keeps only geographic names, buoys and lighthouses. Contours, area boundaries, soundings and other symbols would float at sea level, so they are hidden. Each floating buoy hangs from a short chain that reaches the seabed below it. Nearer terrain hides the lower part of a chain. Buoys appear at 4 m per pixel or closer. Lighthouses appear at every scale where their chart shows them. The **Buoys and lighthouses** and **Geographic labels** switches under **3D relief**, or `--relief-aids off` and `--relief-labels off`, hide them. `--relief-mode 3d` keeps the full chart portrayal, including the safety contour.
+
+```sh
+chartplotter --area=-70.995,42.327,-70.975,42.342 --rotation 300 --tilt 70
+```
+
+![Buoys on chains over the President Roads seabed in Boston Harbor, with geographic names and no contours](terrain-views/boston-buoys.png)
+
 Light comes from the northwest (315°) at 20° above the horizon by default. With north up, this lights the terrain from the upper left. Use `--relief-light-azimuth` and `--relief-light-elevation` to change the angles at startup.
 
 While the viewer is running, it downloads regional terrain and bathymetry from enabled providers for the current view and prefetch area. The current view takes priority. Requests continue after you pan, lower the tilt or hide the relief layer. Cached regional rasters are prepared on startup and as new files arrive, including during offline use. The basemap level is independent of these downloads.

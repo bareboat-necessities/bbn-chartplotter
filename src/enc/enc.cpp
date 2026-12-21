@@ -292,6 +292,30 @@ constexpr std::array<std::string_view, 17> aidAssociationSources{
     "BOYLAT", "BOYCAR", "BOYISD", "BOYSAW", "BOYSPP", "BOYINB", "BCNLAT", "BCNCAR", "BCNISD", "BCNSAW",
     "BCNSPP", "LITFLT", "LITVES", "LNDMRK", "OFSPLF", "MORFAC", "TOPMAR"};
 
+// Point classes that decide whether a mark stays over terrain as a buoy or
+// a lighthouse. A lighthouse is a light on a landmark or building that is
+// neither a buoy nor a beacon.
+enum class ReliefAid : unsigned { floating, beacon, light, structure };
+
+constexpr std::array<std::string_view, 17> reliefAidSources{
+    "BOYLAT", "BOYCAR", "BOYISD", "BOYSAW", "BOYSPP", "BOYINB", "BCNLAT", "BCNCAR", "BCNISD", "BCNSAW",
+    "BCNSPP", "LITFLT", "LITVES", "MORFAC", "LIGHTS", "LNDMRK", "BUISGL"};
+
+std::optional<ReliefAid> reliefAid(std::string_view name, const OGRFeature& feature) {
+    if (name.starts_with("BOY") || name == "LITFLT" || name == "LITVES") return ReliefAid::floating;
+    if (name == "MORFAC") {
+        const int index = enc_codes::fieldIndex(feature, "CATMOR");
+        if (index >= 0 && feature.GetFieldAsInteger(index) == 7) return ReliefAid::floating;
+        return std::nullopt;
+    }
+    if (name.starts_with("BCN")) return ReliefAid::beacon;
+    if (name == "LIGHTS") return ReliefAid::light;
+    if (name == "LNDMRK" || name == "BUISGL") return ReliefAid::structure;
+    return std::nullopt;
+}
+
+constexpr unsigned reliefAidBit(ReliefAid aid) { return 1U << static_cast<unsigned>(aid); }
+
 std::uint64_t longNameIdentity(std::string_view name) {
     if (name.size() != 16) return 0;
     std::uint64_t result{};
@@ -367,6 +391,8 @@ public:
               SELECT b.feature FROM aidAnchors AS m JOIN aidAnchors AS b USING(x,y)
               WHERE m.x=? AND m.y=? AND m.feature=? AND m.topmark=1 AND b.topmark=0
           )sql"),
+          reliefAid_(db_.get(), "INSERT OR IGNORE INTO reliefAids VALUES(?,?,?)"),
+          reliefAidKinds_(db_.get(), "SELECT kind FROM reliefAids WHERE x=? AND y=?"),
           labelOffset_(db_.get(), "INSERT INTO placedLabels VALUES(?,?,?)"),
           placedLabel_(db_.get(), "SELECT x,y FROM placedLabels WHERE id=?"),
           soundingCutoff_(db_.get(), "INSERT INTO admittedSoundings VALUES(?,?)"),
@@ -457,6 +483,15 @@ public:
         const auto parent = static_cast<std::uint64_t>(colocatedBuoy_.integer(0));
         colocatedBuoy_.next();
         return parent;
+    }
+
+    void recordReliefAid(Point point, ReliefAid aid) { reliefAid_.run(point.x, point.y, static_cast<int>(aid)); }
+
+    unsigned reliefAids(Point point) {
+        reliefAidKinds_.bind(point.x, point.y);
+        unsigned aids = 0;
+        while (reliefAidKinds_.next()) aids |= 1U << static_cast<unsigned>(reliefAidKinds_.integer(0));
+        return aids;
     }
 
     [[nodiscard]] bool hasLabels() const {
@@ -591,6 +626,7 @@ private:
             CREATE TABLE supportBodies(feature INTEGER PRIMARY KEY, x REAL, y REAL, payload BLOB) WITHOUT ROWID;
             CREATE TABLE aidAnchors(x REAL, y REAL, topmark INTEGER, feature INTEGER,
                                     PRIMARY KEY(x,y,topmark)) WITHOUT ROWID;
+            CREATE TABLE reliefAids(x REAL, y REAL, kind INTEGER, PRIMARY KEY(x,y,kind)) WITHOUT ROWID;
             CREATE TABLE occupiedPoints(columnX INTEGER, columnY INTEGER, x REAL, y REAL,
                                         PRIMARY KEY(columnX,columnY)) WITHOUT ROWID;
             CREATE TABLE occupiedBoxes(id INTEGER PRIMARY KEY, w REAL, s REAL, e REAL, n REAL);
@@ -602,7 +638,7 @@ private:
     Point maxObstacle_{};
     bool hasSupports_{};
     Statement label_, sounding_, obstacle_, obstacleIndex_, buoy_, support_, parent_, supportBody_, findSupportBody_;
-    Statement aidAnchor_, colocatedBuoy_;
+    Statement aidAnchor_, colocatedBuoy_, reliefAid_, reliefAidKinds_;
     Statement labelOffset_, placedLabel_, soundingCutoff_;
     Statement admittedSounding_;
     Statement putPoint_, getPoint_;
@@ -630,6 +666,12 @@ public:
 
     void recordAidAnchor(std::string_view name, const OGRGeometry* geometry, std::uint64_t id) {
         if (const auto point = associationAnchor(geometry)) store_.recordAidAnchor(*point, name == "TOPMAR", id);
+    }
+
+    void recordReliefAid(std::string_view name, const OGRFeature& feature) {
+        const auto aid = reliefAid(name, feature);
+        const auto point = aid ? associationAnchor(feature.GetGeometryRef()) : std::nullopt;
+        if (point) store_.recordReliefAid(*point, *aid);
     }
 
     void recordAidSupportBody(std::string_view name, const OGRFeature& feature, std::uint64_t id) {
@@ -2143,10 +2185,7 @@ private:
             break;
         case Mark::none: break;
         }
-        const bool buoy = mark == Mark::buoy || (mark == Mark::mooring && firstCode(feature, "CATMOR") == 7);
-        if (buoy && store_.firstBuoy(point)) {
-            tile.markRelief(ReliefKind::buoy, first);
-        }
+        if (const auto relief = reliefKind(point, mark, feature)) tile.markRelief(*relief, first);
         markAnnotation(tile, nextLayoutGroup(), first, LayoutKind::symbol, markVisibility_);
         if (hazardous) {
             if (const auto depth = hazardDepth(feature)) {
@@ -2161,6 +2200,26 @@ private:
                 }
             }
         }
+    }
+
+    std::optional<ReliefKind> reliefKind(Point point, Mark mark, const OGRFeature& feature) {
+        const bool body = mark == Mark::buoy || mark == Mark::lightFloat || mark == Mark::lightVessel ||
+                          (mark == Mark::mooring && firstCode(feature, "CATMOR") == 7);
+        if (body) return store_.firstBuoy(point) ? std::optional(ReliefKind::buoy) : std::nullopt;
+        if (mark != Mark::light && mark != Mark::topmark && mark != Mark::landmark) return std::nullopt;
+        const auto anchor = associationAnchor(feature.GetGeometryRef());
+        if (!anchor) return std::nullopt;
+        const auto aids = store_.reliefAids(*anchor);
+        const auto has = [&](ReliefAid aid) { return (aids & reliefAidBit(aid)) != 0; };
+        if (has(ReliefAid::beacon)) return std::nullopt;
+        if (has(ReliefAid::floating)) {
+            return mark == Mark::landmark ? std::nullopt : std::optional(ReliefKind::buoy);
+        }
+        const bool landmark = mark != Mark::landmark || std::string_view(feature.GetDefnRef()->GetName()) == "LNDMRK";
+        if (mark != Mark::topmark && landmark && has(ReliefAid::light) && has(ReliefAid::structure)) {
+            return ReliefKind::lighthouse;
+        }
+        return std::nullopt;
     }
 
     static std::optional<double> hazardDepth(const OGRFeature& feature) {
@@ -2361,6 +2420,16 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
             if (hasEquipment) builder.recordAidSupportBody(name, *feature, owner);
         }
     }
+    for (const auto name : reliefAidSources) {
+        auto* layer = dataset->GetLayerByName(name.data());
+        if (!layer) continue;
+        layer->ResetReading();
+        for (Feature feature(layer->GetNextFeature(), OGRFeature::DestroyFeature); feature;
+             feature.reset(layer->GetNextFeature())) {
+            checkStop(stop);
+            builder.recordReliefAid(name, *feature);
+        }
+    }
     std::map<std::pair<std::string_view, std::string_view>, std::uint32_t> sourceRecords;
     if (ingested) {
         if (ingested->features.size() > std::numeric_limits<std::uint32_t>::max()) {
@@ -2467,6 +2536,12 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
             if (topmark && link.role == "1") builder.linkAid(owner, longNameIdentity(link.targetId));
             if (!topmark && link.role == "2") builder.linkAid(longNameIdentity(link.targetId), owner);
         }
+    }, stop);
+    records.replaySourceTypes(reliefAidSources, ChartRecordLinks::optional, [&](const ChartFeature& feature, std::size_t) {
+        if (!feature.bounds || feature.bounds->minX != feature.bounds->maxX ||
+            feature.bounds->minY != feature.bounds->maxY) return;
+        const auto point = makePortrayalRecord(feature, EncStandard::s57);
+        builder.recordReliefAid(feature.sourceType, *point);
     }, stop);
     records.replayKind(RecordKind::feature, [&](const ChartFeature& feature, std::size_t ordinal) {
         checkStop(stop);
