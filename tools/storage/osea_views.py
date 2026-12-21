@@ -38,6 +38,11 @@ VIEWS = {
     "europe": {
         # Overview and detail share independent chart ownership. These
         # paired extents exercise the two logical views of physical b4.
+        "nl-ij-harbor": (4.886,52.37,4.936,52.393),
+        "nl-ijmuiden-approach": (4.45,52.437,4.56,52.48),
+        "nl-vlissingen-harbor": (3.554,51.423,3.606,51.444),
+        "nl-marsdiep": (4.724,52.963,4.778,52.986),
+        "nl-rotterdam-approach": (4.01,51.981,4.043,51.994),
         "fehmarn-approach": (10.76,54.50,11.21,54.67),
         "fehmarn-harbor": (10.950,54.565,11.035,54.602),
         "stockholm-approach": (18.28,59.24,18.81,59.40),
@@ -146,7 +151,7 @@ def main():
                 raise ValueError(f"Mismatched extent for {image}")
             if image.stat().st_size<4096:
                 raise ValueError("Empty image")
-            if args.phase=="after" and name in {"gotland-basin","balearic-sea","adriatic","fehmarn-approach","fehmarn-harbor","stockholm-approach","stockholm-harbor","muro-approach","muro-harbor","cala-millor-approach","cala-millor-harbor","barcelona-approach","barcelona-harbor"}:
+            if args.phase=="after" and (name.startswith("nl-") or name in {"gotland-basin","balearic-sea","adriatic","fehmarn-approach","fehmarn-harbor","stockholm-approach","stockholm-harbor","muro-approach","muro-harbor","cala-millor-approach","cala-millor-harbor","barcelona-approach","barcelona-harbor"}):
                 baseline=args.output/f"{name}-{mode}-before.png"
                 if filecmp.cmp(baseline,image,shallow=False):
                     raise ValueError(f"No visible regional bathymetry change in {image}")

@@ -582,6 +582,19 @@ bytes available on disk and excludes those transfer effects.
 
 ### European depth evaluation
 
-The same OSEA reader accepts selected Norwegian grid derivatives, Finnish inland contours, EMODnet contextual grid derivatives, and the reviewed Fehmarn and SOCIB surveys. All are non-navigational supplements; partial-survey portrayal remains. Inspect a modeled feature for its dataset, edition, quality and nominal resolution in metres where available. The source record retains unverified vertical references. Never infer safe water from these contours. The [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/bacdf5e4baabdfb1eb7e70a73b803a0c502580c3/docs/europe-bathymetry.md) distinguishes regional models from individual surveys and local evaluations.
+The same OSEA reader accepts selected Norwegian grid derivatives, Finnish inland contours, EMODnet contextual grid derivatives, and the reviewed Fehmarn and SOCIB surveys. All are non-navigational supplements; partial-survey portrayal remains. Inspect a modeled feature for its dataset, edition, quality and nominal resolution in metres where available. The source record retains unverified vertical references. Never infer safe water from these contours. The [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/6736884ce51d2426acc58d591569b42947856062/docs/europe-bathymetry.md) distinguishes regional models from individual surveys and local evaluations.
 
 Run `bash tools/storage/osea_views.sh europe` in the rendering workflow environment for paired offline captures. It requires a complete released v6 geography catalog. The before cache omits depth references. The after cache keeps existing survey supplements and uses the pinned generator for uncovered cells. Compare all views, including the night, rotated and tilted examples, against land and survey boundaries before release.
+
+### Dutch channel elevations
+
+**Partially surveyed. Not for navigation.** These RWS grids are not corrected
+by Notices to Mariners. Blue shading and contours show supplementary context
+only. They do not establish safe water or under-keel clearance. Gaps and abrupt
+edges may indicate the limit of the source data.
+
+The Amsterdam, Vlissingen and Marsdiep models use NAP. The IJmuiden and
+Rotterdam approaches use LAT. Inspect the individual feature for the datum,
+including where a chart cell contains both references. The original 1 m
+channel grids are sampled at roughly 11 by 19 m for display. No raster
+samples are converted to chart soundings. See [installed credits](OSEA-NOTICES.md).

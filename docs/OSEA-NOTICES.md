@@ -37,3 +37,18 @@ No sampled pixel is a sounding. No conversion to a chart datum was made.
 * Soriano-González et al. (2026), SOCIB, [High-resolution coastal topobathymetries v1.0.0](https://doi.org/10.5281/zenodo.20379067). Latest reviewed slices, quality masking, resampling, derived contours and areas.
 
 These inputs are credited under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Processing is by OSEA. No endorsement is implied. These derivatives are unsuitable for navigation or safety at sea. They never constitute complete survey coverage.
+
+### Dutch channel grids
+
+**Partially surveyed. Not for navigation.** Rijkswaterstaat states that these
+standalone elevations must not be used as a means of navigation. They are not
+maintained in accordance with Notices to Mariners. Do not infer safe passage,
+depth under keel or current channel limits from the colors or lines.
+
+[Source files and individual metadata](https://downloads.rijkswaterstaatdata.nl/bodemhoogte_1mtr/)
+from Rijkswaterstaat, Netherlands, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+Amsterdam, Vlissingen and the Marsdiep use NAP. The IJmuiden and Rotterdam
+sea approaches use LAT. OSEA clips and resamples the grids and converts
+elevations to supplementary depth contours and areas in the original datum.
+Survey dates vary. Coverage edges are not physical steps in the seabed.
+These are unofficial derivatives without endorsement by Rijkswaterstaat.

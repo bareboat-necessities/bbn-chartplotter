@@ -50,6 +50,11 @@ const DepthRule& depthRule(std::string_view id) {
     {"emodnet-ionian","LAT",12,"europe","5a131fcb00d9d1db0c954cd2c39718a47c2c132b96a3a3f73a74562c6cda479e"},
     {"emodnet-balearic","LAT",12,"europe","553654d68e1691ef62cd56672a55c3c2c1fc8cb082c50e7400a143a99bb1f61a"},
     {"fi-syke","Local lake reference, unverified",8,"europe","6a7d273ea0d4ebca732cd43abbc0f350b07c4608a36ee2c8be416cdbe1f0a1cd"},
+    {"nl-rws-wnn-n-nap","NAP",8,"europe","8c382bbcd00c92524ccf672921b0f25828388b8e81815fb3bece14d0789bf527"},
+    {"nl-rws-zd-zeetoegangsgeul-ijmuiden-lat","LAT",8,"europe","6a176dcbafbbed7da1b96373be41a5d564c2bb72b94df75ae88c6d1662cfc8f7"},
+    {"nl-rws-zd-zuid-nap","NAP",8,"europe","893222dd5051262c1fb34fb8817e6d38dc052f122b39bc19c5e0c009440c4089"},
+    {"nl-rws-nn-waddenzee-nap","NAP",8,"europe","f3ec518de5bf403856900be0f36815c0b1d7f3490e2a1719ac465b97942c87bb"},
+    {"nl-rws-zd-zeetoegangsgeul-rotterdam-lat","LAT",8,"europe","df220cb5cc3ef6a60346739d30bd45c15a39851cfe79447f5d351acb17185e1d"},
     // END generated bathymetry rules
   };
   for(const auto& rule:rules) if(rule.id==id) return rule;
