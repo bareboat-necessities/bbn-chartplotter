@@ -601,6 +601,18 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         h::varint(payload,block.size());
         payload.insert(payload.end(),block.begin(),block.end());
         const std::string raw(payload.begin(),payload.end());
+        {
+            auto companion = output;
+            companion.replace_extension(".oh6");
+            require(oseaPreparationReservation(output, mib, {}) == mib, "Geography-only budget changed");
+            std::ofstream(companion, std::ios::binary) << raw << raw;
+            const auto expected = hydroFrameBudget(block.size(), ZSTD_getFrameContentSize(block.data(), block.size()));
+            require(expected > mib && oseaPreparationReservation(output, mib, {}) == expected &&
+                    oseaSliceReservation(1, 2 * raw.size()) >= expected, "Incorrect streaming depth reservation");
+            fs::resize_file(companion, 2 * raw.size() - 1);
+            rejects([&] { oseaPreparationReservation(output, mib, {}); });
+            fs::remove(companion);
+        }
         auto sample = catalog;
         sample["tiles"][0]["depth"] = {{"bytes",raw.size()},{"sha256",digest(raw)},{"source","PANGAEA.972152"},{"datum","LAT"}};
         std::ofstream(index) << sample;

@@ -138,7 +138,7 @@ std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCom
     auto page = std::make_shared<Page>(pack.parent_path(), DatasetVersionRef{pack.generic_string(), tile.filename().string(), key}, stop);
     const auto workspace = tile.parent_path();
     const auto mesh = workspace / "page.mesh";
-    const auto decoderBytes = oseaDecoderReservation(driverPreparationBytes(tile, {}, stop));
+    const auto decoderBytes = oseaPreparationReservation(tile, driverPreparationBytes(tile, {}, stop), stop);
     auto work = compiler.reservePreparation(tile, decoderBytes, stop);
     std::optional<Chart> chart;
     try {

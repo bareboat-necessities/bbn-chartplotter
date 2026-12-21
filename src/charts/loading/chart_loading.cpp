@@ -63,7 +63,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
         // Full-cell display (including offline snapshots) spools the same
         // decoder frames as a viewport request and must share its budget.
         if (budget && provider && provider->osea) {
-            bytes = oseaSliceReservation(provider->osea->length);
+            bytes = oseaSliceReservation(provider->osea->length, provider->osea->depthBytes);
             const auto busy = decoding.load();
             if (busy && bytes > budget - std::min(busy, budget)) return false;
         }
