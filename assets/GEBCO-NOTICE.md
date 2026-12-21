@@ -29,6 +29,6 @@ NERC EDS British Oceanographic Data Centre NOC.
 [CEDA subset request](https://dap.ceda.ac.uk/thredds/ncss/grid/bodc/gebco/global/gebco_2026/ice_surface_elevation/netcdf/GEBCO_2026.nc?var=elevation&north=90&south=-90&west=-180&east=180&horizStride=16&accept=netcdf)
 
 SHA-256 of the supplied file is
-`c5a2e959737555cb4c4b1682870eb34dac6477c3e57cbcda0df16ee097dd461b`.
+`573db6982a6a162eb895202a2b80abc4f94ec86a18acc7ac979a628137e017be`.
 
 The original [16 arcminute subset](https://dap.ceda.ac.uk/thredds/ncss/grid/bodc/gebco/global/gebco_2026/ice_surface_elevation/netcdf/GEBCO_2026.nc?var=elevation&north=90&south=-90&west=-180&east=180&horizStride=64&accept=netcdf) remains a test input in `gebco-2026-coarse.nc` (SHA-256 `c5a2e959737555cb4c4b1682870eb34dac6477c3e57cbcda0df16ee097dd461b`).
