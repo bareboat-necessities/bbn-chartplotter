@@ -439,14 +439,17 @@ std::string_view lifecycleStateName(const LifecycleState& state) {
 
 namespace {
 
+std::filesystem::path withoutTrailingSeparator(std::filesystem::path directory) {
+    if (!directory.has_filename() && directory.has_relative_path()) directory = directory.parent_path();
+    return directory;
+}
+
 // The cache directory as callers name it, which may pass through a link.
+// It is not normalized: "link/.." names the parent of the link's target.
 std::filesystem::path absoluteDirectory(const std::filesystem::path& directory) {
     std::error_code error;
     auto absolute = std::filesystem::absolute(directory.empty() ? std::filesystem::path(".") : directory, error);
-    if (error) return directory;
-    absolute = absolute.lexically_normal();
-    if (!absolute.has_filename() && absolute.has_relative_path()) absolute = absolute.parent_path();
-    return absolute;
+    return error ? directory : withoutTrailingSeparator(std::move(absolute));
 }
 
 // The directory that relative sources name. The cache builds its paths from
@@ -455,7 +458,7 @@ std::filesystem::path canonicalDirectory(const std::filesystem::path& directory)
     auto absolute = absoluteDirectory(directory);
     std::error_code error;
     auto canonical = std::filesystem::weakly_canonical(absolute, error);
-    return error ? absolute : canonical;
+    return error ? absolute.lexically_normal() : withoutTrailingSeparator(std::move(canonical));
 }
 
 } // namespace

@@ -366,6 +366,31 @@ void localImport(const Scratch& scratch) {
         chart::installedBasemapSources(copied).size() == 1 && manifestText(copiedManifest) == recorded,
         "A copied cache must record its new modification times once");
 
+    // Leave the manifest alone while an entry cannot be confirmed, such as a
+    // source that cannot be read for now, so its registration survives.
+    const auto levels = scratch.directory / "two-levels";
+    (void)shapefile(levels, crudeStem);
+    (void)shapefile(levels, "basemap_low", 10.0);
+    const auto both = scratch.directory / "two-level-cache";
+    const auto pair = chart::importBasemapSources(both, levels);
+    require(pair.size() == 2, "Cannot import two basemap levels");
+    const auto partial = scratch.directory / "two-level-copy";
+    fs::copy(both, partial, fs::copy_options::recursive);
+    for (const auto& entry : fs::recursive_directory_iterator(partial / "basemap" / "sources")) {
+        if (entry.is_regular_file()) {
+            fs::last_write_time(entry.path(), fs::last_write_time(entry.path()) - std::chrono::hours(25));
+        }
+    }
+    const auto unreadable = partial / pair[1].shapefile.parent_path().lexically_relative(both);
+    fs::rename(unreadable, unreadable.string() + ".away");
+    const auto partialManifest = partial / "basemap" / "manifest.json";
+    const auto registered = manifestText(partialManifest);
+    require(chart::installedBasemapSources(partial).size() == 1 && manifestText(partialManifest) == registered,
+        "An unconfirmed basemap source lost its registration");
+    fs::rename(unreadable.string() + ".away", unreadable);
+    require(chart::installedBasemapSources(partial).size() == 2 && manifestText(partialManifest) != registered,
+        "A readable basemap source must be listed again, with its new times recorded");
+
     const auto invalid = scratch.directory / "bad-import";
     (void)shapefile(invalid, crudeStem, 30.0);
     const auto low = shapefile(invalid, "basemap_low");

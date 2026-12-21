@@ -65,8 +65,10 @@ struct BasemapSourceProgress {
 
 using BasemapSourceProgressCallback = std::function<void(const BasemapSourceProgress&)>;
 
-// Reads the source manifest and checks component sizes. Geometry is never read.
-std::vector<BasemapSource> installedBasemapSources(const std::filesystem::path& cacheDir);
+// Reads the source manifest and checks component sizes and times. Sources
+// whose times changed, as in a copied cache, are verified by their contents.
+std::vector<BasemapSource> installedBasemapSources(const std::filesystem::path& cacheDir,
+                                                   std::stop_token stop = {});
 BasemapSourceStorage basemapSourceStorage(const std::filesystem::path& cacheDir);
 
 inline constexpr std::size_t maximumBasemapShapeRecordBytes = 8U << 20;

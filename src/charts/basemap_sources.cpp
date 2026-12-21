@@ -841,8 +841,12 @@ void publishSource(const fs::path& root, const fs::path& stage, SourceRecord& re
 
 // Copying or unpacking a cache changes modification times. A source whose
 // contents still match is kept and reported in `refreshed`, so that a
-// caller holding the operation lock can record the new times.
-std::vector<SourceRecord> readManifest(const fs::path& root, bool* refreshed = nullptr) {
+// caller holding the operation lock can record the new times. `omitted`
+// reports an entry that was not accepted, which such a caller keeps by
+// leaving the manifest as it is.
+std::vector<SourceRecord> readManifest(const fs::path& root, std::stop_token stop, bool* refreshed = nullptr,
+                                       bool* omitted = nullptr) {
+    if (omitted) *omitted = false;
     const auto manifest = root / "manifest.json";
     std::error_code error;
     if (!fs::is_regular_file(manifest, error)) return {};
@@ -898,12 +902,13 @@ std::vector<SourceRecord> readManifest(const fs::path& root, bool* refreshed = n
         const auto directory = sourceDirectory(root, record);
         if (fingerprint(record.files, record.source.wrapAntimeridian) != record.source.fingerprint) continue;
         if (!sourceMatches(record, directory)) {
-            if (!verifyExistingSource(record, directory, {})) continue;
+            if (!verifyExistingSource(record, directory, stop)) continue;
             if (refreshed) *refreshed = true;
         }
         record.source.shapefile = directory / (record.stem + ".shp");
         records.push_back(std::move(record));
     }
+    if (omitted) *omitted = records.size() != static_cast<std::size_t>(entries.Size());
     return records;
 }
 
@@ -1197,19 +1202,26 @@ std::vector<BasemapCatalogueEntry> readBasemapCatalogue(const fs::path& path, st
     return entries;
 }
 
-std::vector<BasemapSource> installedBasemapSources(const fs::path& cacheDir) {
+std::vector<BasemapSource> installedBasemapSources(const fs::path& cacheDir, std::stop_token stop) {
     const auto root = cacheDir / "basemap";
     bool refreshed = false;
-    auto records = readManifest(root, &refreshed);
-    if (refreshed) {
+    bool omitted = false;
+    auto records = readManifest(root, stop, &refreshed, &omitted);
+    if (refreshed && !omitted) {
         // Record the times of a copied cache unless another process is busy
-        // with the basemaps. The sources are verified again otherwise.
+        // with the basemaps. The sources are verified again otherwise. Leave
+        // the manifest alone while any entry is unconfirmed, such as a source
+        // that cannot be read for now, so its registration is kept.
+        std::unique_ptr<CacheLock> lock;
         try {
-            const CacheLock lock(root / "operation.lock", {}, LOCK_EX | LOCK_NB);
-            refreshed = false;
-            records = readManifest(root, &refreshed);
-            if (refreshed) publishManifest(root, records);
+            lock = std::make_unique<CacheLock>(root / "operation.lock", std::stop_token{}, LOCK_EX | LOCK_NB);
         } catch (const std::exception&) {
+        }
+        if (lock) {
+            records = readManifest(root, stop, &refreshed, &omitted);
+            if (refreshed && !omitted) {
+                try { publishManifest(root, records); } catch (const std::exception&) {}
+            }
         }
     }
     return sourcesFromRecords(std::move(records));
@@ -1230,8 +1242,9 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
     fs::create_directories(root);
     const CacheLock lock(root / "operation.lock", stop);
     bool refreshed = false;
-    auto records = readManifest(root, &refreshed);
-    if (refreshed) publishManifest(root, records);
+    bool omitted = false;
+    auto records = readManifest(root, stop, &refreshed, &omitted);
+    if (refreshed && !omitted) publishManifest(root, records);
     for (const auto& record : records) reclaimSupersededSources(cacheDir, record, stop);
     const auto complete = [&] {
         for (std::size_t index = 0; index <= static_cast<std::size_t>(through); ++index) {
@@ -1383,7 +1396,7 @@ std::vector<BasemapSource> importBasemapSources(const fs::path& cacheDir, const 
     const auto root = cacheDir / "basemap";
     fs::create_directories(root);
     const CacheLock lock(root / "operation.lock", stop);
-    auto records = readManifest(root);
+    auto records = readManifest(root, stop);
     bool imported = false;
     for (std::size_t index = 0; index < levelNames.size(); ++index) {
         const auto resolution = static_cast<BasemapResolution>(index);

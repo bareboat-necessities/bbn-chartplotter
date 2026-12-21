@@ -975,11 +975,25 @@ void testLocalChartInsideCache(const std::filesystem::path& base, chart::WorkerP
     fs::copy_file(base, input);
     sources.localInputs = {input};
     sources.offline = true;
-    chart::ChartLoader loader(workers);
-    std::optional<chart::Chart> loaded;
-    loader.stream(sources, [&](chart::Chart chart) { loaded = std::move(chart); }, {}, {});
-    require(loaded && loaded->generation, "Could not load a local chart stored inside the cache");
-    require(loader.isCurrentGeneration(*loaded), "A local chart inside the cache lost its installed generation");
+    const auto load = [&](const fs::path& cache, const fs::path& chart) {
+        sources.cacheDirectory = cache;
+        sources.localInputs = {chart};
+        chart::ChartLoader loader(workers);
+        std::optional<chart::Chart> loaded;
+        loader.stream(sources, [&](chart::Chart chart) { loaded = std::move(chart); }, {}, {});
+        require(loaded && loaded->generation, "Could not load a local chart stored inside the cache");
+        require(loader.isCurrentGeneration(*loaded), "A local chart inside the cache lost its installed generation");
+        return chart::InventoryStore(cache / "chart-inventory.sqlite").installedGenerations().size();
+    };
+    const auto original = sources.cacheDirectory;
+    require(load(original, input) == 1, "Could not install a local chart stored inside the cache");
+    // A copy of the cache keeps the chart's key, and its installed generation.
+    const auto copy = scratch.path / "copy";
+    fs::copy(original, copy, fs::copy_options::recursive);
+    const auto copied = copy / input.lexically_relative(original);
+    require(load(copy, copied) == 1, "A copied cache installed its local chart again");
+    // The original chart is now outside the copy, and a chart of its own.
+    require(load(copy, input) == 2, "A local chart outside the copy took the copied chart's generation");
 }
 
 void testExplicitSafetyDefaultsReuseMesh(const std::filesystem::path& base, chart::WorkerPool& workers) {

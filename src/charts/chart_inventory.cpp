@@ -3,6 +3,7 @@
 */
 
 #include "platform/files.hpp"
+#include "cache/cache_paths.hpp"
 #include "charts/chart_inventory.hpp"
 #include "downloader/chart_provider.hpp"
 #include "charts/charts.hpp"
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <set>
 #include <stdexcept>
@@ -243,6 +245,24 @@ std::string ChartInventoryCell::id() const {
     if (provider != ChartProvider::local) return std::string(chartProvider(provider).id) + ':' + cell;
     const auto local = source.generic_string();
     return "file:" + std::to_string(local.size()) + ':' + local + member;
+}
+
+std::string installedLocalChartId(const std::filesystem::path& cacheDirectory, std::string_view key) {
+    const auto separator = key.find(':');
+    std::size_t size{};
+    if (separator == 0 || separator == key.npos ||
+        std::from_chars(key.data(), key.data() + separator, size).ptr != key.data() + separator ||
+        size > key.size() - separator - 1) return {};
+    const auto source = key.substr(separator + 1, size);
+    const auto member = key.substr(separator + 1 + size);
+    if (absolutePathText(source)) return "file:" + std::string(key);
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(cacheDirectory, error);
+    if (error) return "file:" + std::string(key);
+    const auto root = std::filesystem::weakly_canonical(absolute, error);
+    if (error) return "file:" + std::string(key);
+    const auto local = (root / std::filesystem::path(std::string(source)).make_preferred()).generic_string();
+    return "file:" + std::to_string(local.size()) + ':' + local + std::string(member);
 }
 
 Bounds ChartInventory::projectedBounds() const {

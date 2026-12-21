@@ -120,9 +120,13 @@ std::optional<std::string> portableName(const std::vector<fs::path>& paths, cons
     std::string identity = "sources-portable-v1\n";
     identity += context;
     for (std::size_t i = 0; i < paths.size(); ++i) {
+        // Classify the file that is read, so a link in the cache to a file
+        // elsewhere is treated like that file.
         std::error_code error;
-        const auto location = cacheRecordPath(cacheDirectory, fs::absolute(paths[i], error));
-        if (error || location.empty() || absolutePathText(location)) return std::nullopt;
+        const auto resolved = fs::canonical(paths[i], error);
+        if (error) return std::nullopt;
+        const auto location = cacheRecordPath(cacheDirectory, resolved);
+        if (location.empty() || absolutePathText(location)) return std::nullopt;
         identity += '\n';
         identity += location;
         identity += '\0';

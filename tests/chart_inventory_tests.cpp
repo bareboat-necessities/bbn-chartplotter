@@ -507,6 +507,21 @@ void testPortableSources(const std::filesystem::path& root) {
            sources["local"] == portablePathText(outside.cell.source),
            "Store cache sources relative to the cache and other sources absolutely");
 
+    // "link/.." names the parent of the link's target, not of the link.
+    fs::create_directories(root / "targets" / "child");
+    fs::create_directory_symlink(root / "targets" / "child", root / "child-link");
+    const auto parented = root / "child-link" / ".." / "parented";
+    auto beside = inside;
+    beside.identity = beside.cell.cell = "US5PORT3";
+    beside.cell.source = parented / "noaa" / "US5PORT3.zip";
+    {
+        InventoryStore store(parented / "chart-inventory.sqlite");
+        expect(store.activateGeneration(beside, 0) &&
+               store.active("installed", "US5PORT3")->cell.source ==
+                   fs::canonical(root / "targets" / "parented") / "noaa" / "US5PORT3.zip",
+               "Resolve a cache named through a link's parent where the link leads");
+    }
+
     const auto unpacked = root / "unpacked";
     fs::rename(cache, unpacked);
     {

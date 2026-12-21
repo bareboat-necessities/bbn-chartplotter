@@ -672,6 +672,14 @@ struct WorldTerrainSource::Impl {
                 const bool cachedHeader = readSourceHeader(*source, i);
                 if (!cachedHeader) {
                     source->generation = usePackagedDigest ? packagedGeneration(path) : contentGeneration(path, cache, stop);
+                } else if (!usePackagedDigest) {
+                    // A grid read just after it was written has no record for
+                    // copies of the cache yet. Its remembered digest records
+                    // one once the grid is settled, without reading it again.
+                    try {
+                        static_cast<void>(contentGeneration(path, cache, stop));
+                    } catch (const std::exception&) {
+                    }
                 }
                 if (source->generation.empty()) continue;
                 const bool bundled = usePackagedDigest && loadPackagedTiles(*source);

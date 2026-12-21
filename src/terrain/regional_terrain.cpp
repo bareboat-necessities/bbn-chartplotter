@@ -131,13 +131,17 @@ bool rasterOrder(const RegionalReliefRaster& a, const RegionalReliefRaster& b) {
     return a.raster().path < b.raster().path;
 }
 
-std::vector<RegionalReliefRaster> validatedCandidates(const RegionalReliefInputs& inputs, bool* replaced = nullptr) {
+// Empty once `stop` is requested, since identities may then be incomplete.
+std::vector<RegionalReliefRaster> validatedCandidates(const RegionalReliefInputs& inputs, bool* replaced,
+                                                      std::stop_token stop) {
     if (replaced) *replaced = false;
     std::vector<RegionalReliefRaster> candidates;
     for (const auto& source : inputs.rasters) {
+        if (stop.stop_requested()) return {};
         if (candidates.size() == maxCandidates) break;
         if (!eligible(source)) continue;
-        const auto identity = rawIdentity(source.raster());
+        const auto identity = rawIdentity(source.raster(), stop);
+        if (stop.stop_requested()) return {};
         if (identity == source.raster().identity) candidates.push_back(source);
         else if (replaced && !identity.empty()) *replaced = true;
     }
@@ -805,11 +809,11 @@ std::vector<TerrainTileId> RegionalTerrainInventory::detailDomains(Bounds footpr
 }
 
 std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, const RegionalReliefInputs& inputs,
-                                                       bool* replaced) {
+                                                       bool* replaced, std::stop_token stop) {
     const terrain_trace::Scope generation("regional_source_generation", world.id);
     if (replaced) *replaced = false;
     if (world.id.zoom < 1 || !validTerrainTileId(world.id)) return {};
-    const auto candidates = validatedCandidates(inputs, replaced);
+    const auto candidates = validatedCandidates(inputs, replaced, stop);
     if (candidates.empty()) return {};
     Xxh64 hash;
     addText(hash, normalizationVersion);
@@ -907,7 +911,7 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
         geographicLattice[index] = toGeographic(projectedLattice[index]);
     }
     std::exception_ptr error, invalid;
-    for (auto& source : validatedCandidates(inputs)) {
+    for (auto& source : validatedCandidates(inputs, nullptr, stop)) {
         if (stop.stop_requested()) return {};
         try {
             RegionalReader reader(source, world.id);

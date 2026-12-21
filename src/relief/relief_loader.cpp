@@ -538,7 +538,16 @@ public:
         if (grid.sidecars != relief_detail::rasterSidecarIdentity(path, netcdf)) return {};
         const RawGrid published{info, grid.sidecars, grid.metadata};
         remember(path, info, grid.sidecars, grid.metadata);
-        if (useMemos_ && !memo.empty()) storeMemo(memo, relief_detail::rasterIdentity(path, netcdf), published);
+        if (useMemos_ && !memo.empty()) {
+            // Keep the memo only for the raster that was verified, unchanged
+            // while it was hashed.
+            const auto identity = relief_detail::rasterIdentity(path, netcdf);
+            chart::platform::FileInfo after {};
+            if (!identity.empty() && chart::platform::lstat(path, &after) == 0 && sameFile(info, after) &&
+                grid.sidecars == relief_detail::rasterSidecarIdentity(path, netcdf)) {
+                storeMemo(memo, identity, published);
+            }
+        }
         return published;
     }
 

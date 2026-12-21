@@ -1426,10 +1426,10 @@ std::uintmax_t preparedBasemapTemporaryBytes(const std::filesystem::path& cacheD
 
 namespace {
 
-void validateInstalledSource(const fs::path& cacheDir, const BasemapSource& source) {
+void validateInstalledSource(const fs::path& cacheDir, const BasemapSource& source, std::stop_token stop) {
     const auto root = cacheDir / "basemap";
     if (!fs::exists(root / "manifest.json")) return;
-    const auto installed = installedBasemapSources(cacheDir);
+    const auto installed = installedBasemapSources(cacheDir, stop);
     const auto current = std::ranges::find(installed, source.resolution, &BasemapSource::resolution);
     if (current == installed.end() || current->fingerprint != source.fingerprint || current->version != source.version ||
         current->wrapAntimeridian != source.wrapAntimeridian) {
@@ -1457,7 +1457,7 @@ BasemapPreparationStats prepareBasemapWithPool(const std::filesystem::path& cach
     const auto sourceLockPath = cacheDir / "basemap" / "operation.lock";
     {
         const CacheLock sourceLock(sourceLockPath, stop);
-        validateInstalledSource(cacheDir, source);
+        validateInstalledSource(cacheDir, source, stop);
         if (const auto file = meshFileStamp(path)) {
             try {
                 const LevelReader reader(path, *file, source.resolution, nullptr);
@@ -1504,7 +1504,7 @@ BasemapPreparationStats prepareBasemapWithPool(const std::filesystem::path& cach
         // Install/import releases its source lock while expensive preparation
         // runs. Recheck the source identity before publishing the result.
         const CacheLock sourceLock(sourceLockPath, stop);
-        validateInstalledSource(cacheDir, source);
+        validateInstalledSource(cacheDir, source, stop);
         checkStop(stop);
         staged->publish();
         synchronize(directory, O_DIRECTORY);

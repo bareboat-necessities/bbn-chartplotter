@@ -61,6 +61,12 @@ struct ChartInventoryCell {
     [[nodiscard]] std::string id() const;
 };
 
+// The id() of an installed local chart's source, from its inventory key. A
+// source inside the cache is keyed relative to the cache, which is resolved
+// against `cacheDirectory`, as the inventory resolves it. Empty for a key
+// of another provider.
+[[nodiscard]] std::string installedLocalChartId(const std::filesystem::path& cacheDirectory, std::string_view key);
+
 struct DeferredLocalChart {
     std::filesystem::path source;
     std::filesystem::path base;

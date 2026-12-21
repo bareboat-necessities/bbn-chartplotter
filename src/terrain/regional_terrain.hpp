@@ -45,8 +45,9 @@ private:
 
 // The key covers the worldwide payload and the eligible raster generations.
 // Calls inspect raw file identities and belong on a preparation worker.
+// Empty once `stop` is requested.
 [[nodiscard]] std::optional<std::string> regionalTerrainGeneration(
-    const HeightTile& world, const RegionalReliefInputs& inputs, bool* replaced = nullptr);
+    const HeightTile& world, const RegionalReliefInputs& inputs, bool* replaced = nullptr, std::stop_token stop = {});
 
 // Shared across the composition workers of one regional store. The lock
 // is only held while assigning names after all source reads and resampling.

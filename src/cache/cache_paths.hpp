@@ -47,21 +47,32 @@ namespace chart {
 // The text that a cache record stores for `path`. A file inside the cache
 // is stored relative to the cache directory, so a cache can be moved, copied
 // to another machine or unpacked on another operating system. A path
-// elsewhere, such as a local chart folder, stays absolute. Text without a
-// root is already a record and is returned unchanged.
+// elsewhere, such as a local chart folder, stays absolute, and so does a
+// name that would read as an absolute path, such as "C:harbor.000". Text
+// without a root is already a record and is returned unchanged.
 [[nodiscard]] inline std::string cacheRecordPath(const std::filesystem::path& cacheDirectory,
                                                  const std::filesystem::path& path) {
     if (path.empty() || !path.has_root_path()) return portablePathText(path);
+    const auto relative = [&](const std::filesystem::path& file, const std::filesystem::path& directory) {
+        const auto inside = pathWithin(file, directory);
+        if (inside.empty()) return std::string{};
+        auto text = portablePathText(inside);
+        return absolutePathText(text) ? std::string{} : text;
+    };
     std::error_code error;
     auto root = cacheDirectory.empty() ? std::filesystem::path{} : std::filesystem::absolute(cacheDirectory, error);
-    if (error) root.clear();
-    if (auto relative = pathWithin(path, root); !relative.empty()) return portablePathText(relative);
-    if (!root.empty()) {
-        // Sources are usually named through the canonical cache directory.
-        const auto canonical = std::filesystem::weakly_canonical(root, error);
-        if (!error && canonical != root) {
-            if (auto relative = pathWithin(path, canonical); !relative.empty()) return portablePathText(relative);
-        }
+    if (error || root.empty()) return portablePathText(path);
+    if (auto text = relative(path, root); !text.empty()) return text;
+    // Sources are usually named through the canonical cache directory, but
+    // may also pass through another link to it.
+    const auto canonical = std::filesystem::weakly_canonical(root, error);
+    if (error) return portablePathText(path);
+    if (canonical != root) {
+        if (auto text = relative(path, canonical); !text.empty()) return text;
+    }
+    const auto resolved = std::filesystem::weakly_canonical(path, error);
+    if (!error && resolved != path) {
+        if (auto text = relative(resolved, canonical); !text.empty()) return text;
     }
     return portablePathText(path);
 }

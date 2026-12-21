@@ -1198,6 +1198,13 @@ std::string inventoryKey(const fs::path& path, const std::string& member) {
     return std::to_string(source.size()) + ':' + source + member;
 }
 
+// Installed local charts are keyed by their source's cache record, so a
+// chart kept inside the cache, such as an extracted archive, keeps its key
+// in a copy of the cache.
+std::string localInventoryKey(const fs::path& cacheDirectory, const fs::path& origin, const std::string& member) {
+    return inventoryKey(pathFromPortableText(cacheRecordPath(cacheDirectory, origin)), member);
+}
+
 InventoryRevision preparedRevision(ChartProvider provider, std::string identity, const fs::path& source,
                                    const std::string& member, const std::string& key,
                                    const ChartRecordSource& dataset, const Chart& chart,
@@ -1907,8 +1914,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             result.generation = generation;
             result.portrayalRevision = compiler.portrayalRevision();
             if (provider == ChartProvider::local) {
-                // Direct file and archive loads use the same ID as viewport discovery.
-                result.inventoryId = "file:" + identity;
+                // Direct file and archive loads use the same ID as viewport
+                // discovery, which names the source wherever it is.
+                result.inventoryId = "file:" + inventoryKey(origin, member);
             } else if (provider != ChartProvider::noaa) {
                 result.inventoryId = identity;
                 result.sourcePackageVersion = advertised ? advertised->version() :
@@ -2340,7 +2348,7 @@ std::optional<Chart> loadLocalGeneration(const ChartCompiler& compiler, const fs
                           std::string_view expectedFingerprint, std::stop_token stop, const ChartMeshRequest& request,
                           bool warmOnly = false) {
     const auto origin = fs::absolute(source).lexically_normal();
-    const auto identity = inventoryKey(origin, member);
+    const auto identity = localInventoryKey(compiler.cacheDirectory(), origin, member);
     const auto lockDir = localLockDirectory(compiler);
     std::optional<CacheLock> archiveLock;
     if (archiveIndex) archiveLock.emplace(localArchiveLock(lockDir, origin, stop), stop, LOCK_SH);
@@ -2914,10 +2922,8 @@ bool ChartLoader::isCurrentGeneration(const Chart& chart) const {
         return head && DatasetVersionRef{datasetSourceRecord(cache, portablePathText(head->cell.source)),
             head->cell.provider == ChartProvider::noaa ? std::string{} : head->cell.member, head->cell.fingerprint} == version;
     };
-    // A local chart's identity names its absolute origin, while the version
-    // names a file inside the cache relative to it.
-    const auto origin = resolveCacheRecordPath(cache, version.source).lexically_normal();
-    return matches(chart.id()) || matches(inventoryKey(origin, version.member));
+    // A local chart's key and version both name its source's cache record.
+    return matches(chart.id()) || matches(inventoryKey(pathFromPortableText(version.source), version.member));
 }
 
 namespace {

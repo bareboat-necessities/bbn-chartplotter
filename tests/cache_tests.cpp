@@ -4,6 +4,7 @@
 
 #include "cache/cache_file.hpp"
 #include "cache/cache_lock.hpp"
+#include "cache/cache_paths.hpp"
 #include "cache/freshness.hpp"
 #include "cache/source_fingerprint.hpp"
 
@@ -128,6 +129,39 @@ void fingerprints(const fs::path& root) {
     fs::copy(root / "fingerprints", elsewhere / "fingerprints");
     expect(fingerprintSources({elsewhere / "nested" / "fixture.dat"}, {}, {}, elsewhere) != key,
            "A file at another place in the cache reused a stale digest");
+
+    // A link in the cache to a file elsewhere is treated like that file: it
+    // can be replaced without the cache, so its place in the cache says nothing.
+    const auto linked = root / "linked";
+    const auto external = root / "external.dat";
+    fs::create_directories(linked);
+    std::ofstream(external) << "abc";
+    fs::last_write_time(external, modified);
+    fs::create_symlink(external, linked / "fixture.dat");
+    expect(fingerprintSources({linked / "fixture.dat"}, {}, {}, linked) == key, "Cannot read a linked source");
+    std::ofstream(root / "external.new") << "xyz";
+    fs::last_write_time(root / "external.new", modified);
+    fs::rename(root / "external.new", external);
+    expect(fingerprintSources({linked / "fixture.dat"}, {}, {}, linked) != key,
+           "A link to a replaced file elsewhere reused a stale digest");
+}
+
+void records(const fs::path& root) {
+    const auto cache = root / "records";
+    fs::create_directories(cache / "data");
+    expect(cacheRecordPath(cache, cache / "data" / "cell.000") == "data/cell.000" &&
+           resolveCacheRecordPath(cache, "data/cell.000") == cache / "data" / "cell.000",
+           "A file in the cache was not recorded relative to it");
+    expect(cacheRecordPath(cache, root / "elsewhere.000") == portablePathText(root / "elsewhere.000"),
+           "A file elsewhere was not recorded absolutely");
+    // Such a name would read as a Windows path, on any system.
+    const auto drive = cache / "C:harbor.000";
+    expect(cacheRecordPath(cache, drive) == portablePathText(drive) &&
+           resolveCacheRecordPath(cache, cacheRecordPath(cache, drive)) == drive,
+           "A name that reads as an absolute path was recorded relative to the cache");
+    fs::create_directory_symlink(cache, root / "records-link");
+    expect(cacheRecordPath(cache, root / "records-link" / "data" / "cell.000") == "data/cell.000",
+           "A file named through another link to the cache was not recorded relative to it");
 }
 
 void freshness(const fs::path& root) {
@@ -150,6 +184,7 @@ int main() {
         publication(scratch.root);
         locks(scratch.root);
         fingerprints(scratch.root);
+        records(scratch.root);
         freshness(scratch.root);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
