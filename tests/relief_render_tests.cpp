@@ -801,9 +801,10 @@ void testCommunityWaterPattern(chart::Renderer& renderer) {
     auto atlas = paletteAtlas(communityWaterPaletteIndex, water, color(100, 100, 100));
     atlas.waterPattern = {{0, 0, 1, 1}, {8, 3}, {49, 42}, -11, ink};
     atlas.palette[37] = water;
+    atlas.palette[communityWaterPaletteIndex - 1] = water;
     renderer.setAtlas(atlas);
 
-    // Two adjacent OSEA tiles have independent origins. The third panel
+    // Adjacent OSEA base and depth fills have independent origins. The third panel
     // uses an ordinary token with the same display colour as the water.
     Chart chart;
     chart.bounds = {-300, -180, 300, 180};
@@ -814,7 +815,7 @@ void testCommunityWaterPattern(chart::Renderer& renderer) {
         tile.origin = tile.bounds.center();
         for (auto point : triangles({-100, -180, 100, 180})) {
             tile.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0,
-                                     paletteToken(i == 2 ? 37 : communityWaterPaletteIndex)});
+                                     paletteToken(i == 2 ? 37 : communityWaterPaletteIndex - i)});
         }
     }
     renderer.addChart(chart);

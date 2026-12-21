@@ -142,7 +142,13 @@ The renderer reads the `PRTSUR01P` glyph and row spacing from the IHO portrayal
 catalogue. The community palette uses a blue tint for this glyph. Vulkan repeats
 it in chart coordinates, so the dashes meet across tile boundaries and follow
 the chart during rotation and panning. The pattern is clipped to the water
-triangles. Land, the separate OSM basemap and official chart fills keep their
+triangles. OSEA depth and dredged areas use the same pattern phase with
+their own palette colors. Contour lines and sounding labels remain above
+the pattern. No extra water polygon or separate pattern mesh is required.
+Historical MSL contours use scale-dependent detail. Short paths become
+visible on zoom and paths touching a tile edge retain their original limit.
+Long contours carry spaced labels with explicit metres and MSL. Inspection
+retains the original geometry at all scales. Land, the separate OSM basemap and official chart fills keep their
 own portrayal rules.
 
 ## German OSEA v6 contour comparisons

@@ -16,6 +16,7 @@
 #include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "portrayal/osea_density.hpp"
+#include "portrayal/osea_water.hpp"
 #include "portrayal/native_enc/scan.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -352,6 +353,9 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
 
 void run(const fs::path& cache, const fs::path& portrayal) {
     constexpr std::size_t mib = 1024 * 1024;
+    static_assert(oseaContourScale(.2) == 500 && oseaContourScale(5.) == 2500 && oseaContourScale(250.) == 65000);
+    require(oseaTileEdge(8.,55.034) && oseaTileEdge(7.98,55.25) && !oseaTileEdge(7.98,55.034),
+            "Contour filtering must preserve shared tile endpoints");
     const auto amsterdam = oseaDecoderReservation(4 * mib + 6 * 40738982);
     require(amsterdam == 128 * mib && oseaDecoderReservation(512 * mib) == amsterdam,
             "Dense OSEA preparation should reserve one streaming workspace");

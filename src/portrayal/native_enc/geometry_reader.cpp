@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "portrayal/osea_water.hpp"
 #include "portrayal/native_enc/detail.hpp"
 
 namespace chart {
@@ -271,6 +272,9 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
             approximate = approximate_boundary(feature, attributes, primitive, safety_line);
             style.approximate_boundary = approximate.strokes.empty() ? nullptr : &approximate;
         }
+    }
+    if (community_ && patterns_ && primitive == 3 && (acronym == "DEPARE" || acronym == "DRGARE")) {
+        style.fill = oseaDepthFill(patterns_->palette, style.fill);
     }
     if (patterns_ && safety_line) {
         // The S-101 depth-area rule emits DEPSC on the shared safety edge.

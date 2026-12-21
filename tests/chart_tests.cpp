@@ -11,6 +11,7 @@
 #include "charts/inventory_store.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
+#include "portrayal/osea_water.hpp"
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
@@ -1569,7 +1570,7 @@ void testSharedVertices(const fs::path& path) {
 // A stylesheet with the 67 colors of an IHO palette, each a shade of the base.
 std::string paletteStylesheet(unsigned base) {
     std::string css;
-    std::vector<std::string> names{"CHBLK", "DEPCN", "DEPDW", "LANDA", "LANDF"};
+    std::vector<std::string> names{"CHBLK", "DEPCN", "DEPDW", "LANDA", "LANDF", "DEPIT", "DEPVS", "DEPMS", "DEPMD"};
     while (names.size() < 67) names.push_back("TOKEN" + std::to_string(names.size()));
     for (std::size_t index = 0; index < names.size(); ++index) {
         std::array<char, 32> hex{};
@@ -1593,6 +1594,15 @@ void testPaletteTokens() {
             expect(colors[(token >> 16U) & 0xffU] == display.color(name),
                    "A palette token resolved to another color of the palette");
         }
+        for (unsigned i = 0; i < chart::oseaDepthNames.size(); ++i) {
+            const auto name = chart::oseaDepthNames[i];
+            const auto token = tokens.color(name);
+            const auto fill = chart::oseaDepthFill(tokens, (token & 0xffffffU) | 0xaa000000U);
+            expect(fill == chart::paletteToken(chart::oseaDepthFirst + i, 170), "Incorrect patterned depth token");
+            expect(colors[chart::oseaDepthFirst + i] == display.color(name), "Changed depth color");
+        }
+        expect(chart::oseaDepthFill(tokens, tokens.color("LANDA")) == tokens.color("LANDA"),
+               "Land received a survey pattern");
         expect(colors.back() == chart::paletteToken(chart::paletteTokenCount - 1),
                "Indices beyond the palette should keep their token value");
     }

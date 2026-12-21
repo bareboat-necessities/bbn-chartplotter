@@ -134,14 +134,15 @@ void main() {
         pagePosition = (world - transform.pageCenter) * transform.pageScale;
     }
     color = vec4(srgbTarget ? toLinear(ink) : ink, display.a);
-    // The community water token is 1,2,250. Test the stored bytes before
+    // Community depth fills use 245-249 and unknown water uses 250. Test the stored bytes before
     // palette resolution, including the compact uniform-color mesh format.
 #ifdef FORMAT_UNIFORM
     uint token = transform.uniformColor;
 #else
     uint token = packUnorm4x8(rgba);
 #endif
-    bool water = uv.x < 0.0 && (transform.flags & 2u) == 0u && (token & 0xffffffu) == 0xfa0201u;
+    bool water = uv.x < 0.0 && (transform.flags & 2u) == 0u && (token & 0xffffu) == 0x0201u &&
+                 ((token >> 16u) & 255u) - 245u <= 5u;
     texturePosition = water ? (vec2(position.x, -position.y) + transform.waterOffset) *
                               transform.pixelsPerMeter + transform.waterPhase : uv;
     usesAtlas = water ? 2u : uv.x >= 0.0 ? 1u : 0u;
