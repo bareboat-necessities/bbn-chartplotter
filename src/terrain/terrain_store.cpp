@@ -971,22 +971,26 @@ std::vector<HeightTile> readPackagedTerrain(const std::filesystem::path& path, s
     return tiles;
 }
 
-TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDirectory, bool verify) {
+TerrainStoreStatus normalizedTerrainStatus(
+    const std::filesystem::path& cacheDirectory, bool verify, TerrainInspection mode) {
     if (cacheDirectory.empty()) return {};
     const auto path = cacheDirectory / terrainStoreCacheDirectory / normalizedTerrainDatabaseName;
     const auto databaseBytes = storedBytes(path);
     if (!databaseBytes) return {};
     const auto walBytes = storedBytes(path.string() + "-wal").value_or(0);
-    const bool liveWal = walBytes != 0;
-    if (liveWal && !storedBytes(path.string() + "-shm").value_or(0)) {
+    const bool passive = mode == TerrainInspection::passive;
+    if (passive && walBytes && !storedBytes(path.string() + "-shm").value_or(0)) {
         throw std::runtime_error("Normalized terrain WAL requires SQLite recovery before inspection");
     }
 
     // Opening a checkpointed WAL database normally creates SQLite sidecars,
     // even with SQLITE_OPEN_READONLY. Immutable mode reads the existing main
-    // file directly. Active WAL databases need the normal reader's snapshot.
-    const auto filename = liveWal ? path.string() : immutableSqliteUri(path);
-    const auto db = openDatabase(chart::platform::narrow(filename).c_str(), SQLITE_OPEN_READONLY | (liveWal ? 0 : SQLITE_OPEN_URI));
+    // file directly. A concurrent writer may start its first transaction
+    // or checkpoint after the size check, even when no WAL was visible.
+    const bool immutable = passive && walBytes == 0;
+    const auto filename = immutable ? immutableSqliteUri(path) : path.string();
+    const auto db = openDatabase(chart::platform::narrow(filename).c_str(),
+                                 SQLITE_OPEN_READONLY | (immutable ? SQLITE_OPEN_URI : 0));
     execute(db.get(), "PRAGMA query_only = ON; BEGIN");
     TerrainStoreStatus status{.bytes = *databaseBytes + walBytes};
     // Opening a new store creates its file before the schema transaction

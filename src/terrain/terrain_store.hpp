@@ -49,10 +49,16 @@ struct TerrainCertificateEntry {
     TerrainSurfaceApproximation error;
 };
 
+// Use a locking SQLite snapshot if a writer can start during inspection.
+// Passive inspection avoids creating sidecars on a quiescent store.
+enum class TerrainInspection { passive, concurrent };
+
 // Counts every stored row, including invalid rows identified during verification.
 // Bytes include the database and any WAL. Missing stores return an empty status.
 // An unreadable database or unsupported schema throws.
-[[nodiscard]] TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDirectory, bool verify);
+[[nodiscard]] TerrainStoreStatus normalizedTerrainStatus(
+    const std::filesystem::path& cacheDirectory, bool verify,
+    TerrainInspection mode = TerrainInspection::passive);
 
 // Explicit maintenance on derived terrain. Reclaims low-retention tiles and
 // compacts the store. Original worldwide and regional rasters are untouched.
