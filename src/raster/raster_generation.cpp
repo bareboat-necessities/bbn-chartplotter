@@ -38,6 +38,8 @@
 #include <system_error>
 #include <tuple>
 
+#include "charts/pack_roots.hpp"
+
 namespace chart {
 namespace {
 
@@ -995,7 +997,7 @@ std::optional<Chart> loadPublishedRaster(const InventoryRevision& revision, cons
     if (revision.standard != InventoryStandard::bsbKap) throw std::invalid_argument("Expected a BSB/KAP generation");
     auto generation = std::make_shared<DatasetGeneration>(cache,
         DatasetVersionRef{portablePathText(revision.cell.source), revision.cell.member, revision.cell.fingerprint},
-        fs::path{}, stop);
+        fs::path{}, stop, std::ranges::count(packRoots(), cache) != 0);
     if (revision.generationManifest != (generation->bundle() / manifestName).lexically_relative(cache)) {
         throw std::runtime_error("Raster publication points outside its generation manifest");
     }

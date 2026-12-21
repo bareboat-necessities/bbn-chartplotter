@@ -1,0 +1,643 @@
+// Copyright (c) 2026 Mikhail Grushinskiy
+#include "packs/manager.hpp"
+#include "charts/pack_roots.hpp"
+#include "cache/cache_lock.hpp"
+#include "downloader/http_fetch.hpp"
+#include <nlohmann/json.hpp>
+#include <openssl/evp.h>
+#include <zstd.h>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <numbers>
+#include <fstream>
+#include <iomanip>
+#include <map>
+#include <set>
+#include <sstream>
+#include <thread>
+
+namespace bbn::packs {
+namespace {
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+using U64 = std::uint64_t;
+using sqlite::Statement;
+using namespace std::chrono_literals;
+
+constexpr auto base = "https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/";
+fs::path directory;
+Acquire acquireRaster{};
+void require(bool ok, const std::string& message) {
+    if (!ok) throw std::runtime_error(message);
+}
+void check(std::stop_token stop) {
+    if (stop.stop_requested()) throw chart::DownloadCanceled();
+}
+Json read(const fs::path& path) {
+    require(fs::file_size(path) <= 8 << 20, "Oversize pack metadata");
+    return Json::parse(std::ifstream(path, std::ios::binary));
+}
+std::string field(const Json& j, const char* key) { return j.at(key).get<std::string>(); }
+U64 number(const Json& j, const char* key, U64 maximum) {
+    auto& v = j.at(key);
+    require(v.is_number_unsigned() && v.get<U64>() <= maximum, std::string("Invalid ") + key);
+    return v.get<U64>();
+}
+bool token(std::string_view s) {
+    return !s.empty() && s.size() <= 100 &&
+        s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") == s.npos;
+}
+bool digestText(std::string_view s) {
+    return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == s.npos;
+}
+void safePath(std::string_view s) {
+    require(!s.empty() && s.size() <= 1024 && s.back() != '/', "Invalid path");
+    while (!s.empty()) {
+        auto part = s.substr(0,s.find('/'));
+        require(!part.empty() && part.size() <= 200 && part.back() != '.' && part.back() != ' ' &&
+            part.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.@+ =,-") == part.npos,
+            "Unsafe pack filename");
+        std::string name(part.substr(0,part.find('.')));
+        for (auto& c : name) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
+        require(name != "nul" && name != "prn" && name != "aux" && name != "con" &&
+            !(name.size()==4 && (name.starts_with("com") || name.starts_with("lpt")) &&
+              name[3]>='0' && name[3]<='9'), "Reserved filename");
+        if (s.size()==part.size()) break;
+        s.remove_prefix(part.size()+1);
+    }
+}
+void validate(const Json& m) {
+    const auto id = field(m,"id"), rev = field(m,"revision"), type = field(m,"type");
+    require(token(id) && id.find('-') != id.npos && token(rev) && m.at("format")=="bbn-pack" &&
+        m.at("version")==1 && m.at("portable")==true && m.at("byte_order")=="little" &&
+        m.at("feature_shards")==4 && m.at("depth_shades")==4 && m.at("compatibility")=="bbn-cache-1" &&
+        !m.contains("architecture") && !m.contains("os"), "Incompatible pack " + id);
+    require(m.at("dependencies").is_array() && m.at("dependencies").empty(), "Unsupported dependencies");
+    require(m.at("coverage").at("type")=="MultiPolygon" && !m.at("coverage").at("coordinates").empty(),
+            "Missing coverage");
+    require(field(m,"generator").size()==40 && m.contains("sources") && m.contains("attribution"),
+            "Missing pack provenance");
+    if (type=="vector") {
+        require(m.at("feature_schema")==11 && m.at("inventory_schema")==5 &&
+                m.at("mesh_format")=="enc-pages-16" &&
+                m.at("safety_profile")==Json{{"shallow_contour",5},{"safety_contour",30},
+                                             {"safety_depth",30},{"deep_contour",30}},
+                "Unsupported vector schema or portrayal");
+    }
+    if (type=="terrain") require(m.at("terrain_schema")==3,"Unsupported terrain schema");
+    const auto size = number(m,"installed_size",1ULL<<40);
+    const auto count = number(m,"file_count",2000000);
+    const auto& parts = m.at("volumes");
+    require(parts.is_array() && parts.size() <= 999 && digestText(field(m,"content_sha256")), "Invalid volumes");
+    U64 bytes=0;
+    int i=0;
+    for (const auto& part : parts) {
+        std::ostringstream expected;
+        expected << id << ".bbnpak." << std::setfill('0') << std::setw(3) << ++i;
+        auto n = number(part,"size",1800ULL<<20);
+        require(n && part.at("name")==expected.str() && digestText(field(part,"sha256")), "Invalid volume");
+        bytes+=n;
+    }
+    require(bytes == number(m,"compressed_size",1ULL<<40), "Invalid compressed length");
+    if (type=="virtual") {
+        require((id=="peru-raster" || id=="brazil-raster") && !count && !size && !bytes, "Unknown acquisition");
+    } else {
+        require((type=="vector" || type=="terrain" || type=="hydro" || type=="shapes") &&
+                count && size && bytes, "Empty or unsupported pack");
+    }
+}
+struct Hash {
+    std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx{EVP_MD_CTX_new(),EVP_MD_CTX_free};
+    Hash() { require(ctx && EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"SHA-256 init"); }
+    void add(const void* data, size_t n) { require(EVP_DigestUpdate(ctx.get(),data,n)==1,"SHA-256 update"); }
+    std::string finish() {
+        unsigned char bytes[32];
+        require(EVP_DigestFinal_ex(ctx.get(),bytes,nullptr)==1,"SHA-256 finish");
+        std::ostringstream out;
+        for (auto b : bytes) out << std::hex << std::setw(2) << std::setfill('0') << unsigned(b);
+        return out.str();
+    }
+};
+template<class F> void blocks(const fs::path& path, std::stop_token stop, F consume) {
+    std::vector<char> buffer(256*1024);
+    std::ifstream file(path,std::ios::binary);
+    while (file) {
+        check(stop);
+        file.read(buffer.data(),buffer.size());
+        if (auto n=file.gcount()) consume(buffer.data(),size_t(n));
+    }
+    require(file.eof() && !file.bad(),"Pack read failed");
+}
+std::string sha(const fs::path& path, std::stop_token stop) {
+    Hash h;
+    blocks(path,stop,[&](const char* p,size_t n){ h.add(p,n); });
+    return h.finish();
+}
+sqlite::Connection openDb(const fs::path& path, int flags) {
+    return sqlite::open(reinterpret_cast<const char*>(path.u8string().c_str()),flags);
+}
+void integrity(const fs::path& path) {
+    if (path.extension()!=".sqlite" && path.extension()!=".sqlite3") return;
+    auto db = openDb(path,SQLITE_OPEN_READONLY);
+    sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF; PRAGMA cache_size=-2048");
+    const auto name=path.filename().string();
+    if (name=="chart-inventory.sqlite" || name.starts_with("features.sqlite")) {
+        Statement schema(db.get(),"PRAGMA user_version");
+        require(schema.row() && schema.integer(0)==(name=="chart-inventory.sqlite"?5:11),"Wrong SQLite schema");
+        if (name=="features.sqlite") {
+            Statement layout(db.get(),"SELECT count FROM feature_layout");
+            require(layout.row() && layout.integer(0)==4 && !layout.row(),"Wrong feature layout");
+        }
+    }
+    Statement test(db.get(),"PRAGMA quick_check");
+    require(test.row() && test.textView(0)=="ok" && !test.row(),"Corrupt pack database");
+}
+
+// A volume boundary can bisect a frame, header, name or file. Keep at most
+// one record open. The index stores the original headers for readback.
+class Extract {
+    fs::path root;
+    std::ofstream index, file;
+    std::string pending;
+    size_t needed=8;
+    enum class Phase { magic, header, path, body } phase=Phase::magic;
+    U64 remaining{}, total, count;
+    Hash hash;
+    void complete() {
+        file.close();
+        phase=Phase::header;
+        needed=12;
+    }
+public:
+    Extract(fs::path to,const Json& m): root(std::move(to)), index(root/".bbn-index",std::ios::binary),
+        total(m.at("installed_size").get<U64>()),count(m.at("file_count").get<U64>()) {
+        index.exceptions(std::ios::failbit|std::ios::badbit);
+        file.exceptions(std::ios::failbit|std::ios::badbit);
+    }
+    void accept(const char* data,size_t length) {
+        hash.add(data,length);
+        std::string_view input(data,length);
+        while (!input.empty()) {
+            if (phase==Phase::body) {
+                auto n=std::min<U64>(remaining,input.size());
+                file.write(input.data(),n);
+                input.remove_prefix(n);
+                if (!(remaining-=n)) complete();
+                continue;
+            }
+            auto n=std::min(needed-pending.size(),input.size());
+            pending.append(input.substr(0,n));
+            input.remove_prefix(n);
+            if (pending.size()!=needed) continue;
+            if (phase==Phase::magic) {
+                require(pending==std::string("BBNPAK1\0",8),"Invalid BBN signature");
+                phase=Phase::header;
+                needed=12;
+            } else if (phase==Phase::header) {
+                require(count>0,"Too many files");
+                --count;
+                static_assert(std::endian::native==std::endian::little);
+                std::uint32_t bytes{};
+                std::memcpy(&bytes,pending.data(),4);
+                std::memcpy(&remaining,pending.data()+4,8);
+                require(bytes && bytes<=1024 && remaining<=total,"Invalid record size");
+                total-=remaining;
+                needed=bytes;
+                phase=Phase::path;
+                index << pending;
+            } else {
+                safePath(pending);
+                auto path=root/pending;
+                fs::create_directories(path.parent_path());
+                require(!fs::exists(path),"Duplicate entry");
+                index << pending;
+                file.open(path,std::ios::binary);
+                phase=Phase::body;
+                if (!remaining) complete();
+            }
+            pending.clear();
+        }
+    }
+    void finish(const Json& m) {
+        index.close();
+        require(!total && !count && pending.empty() && phase==Phase::header &&
+            m.at("content_sha256")==hash.finish(),"Incomplete or damaged pack");
+    }
+};
+void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool rehash) {
+    Hash hash;
+    hash.add("BBNPAK1\0",8);
+    std::ifstream index(root/".bbn-index",std::ios::binary);
+    index.exceptions(std::ios::badbit|std::ios::failbit);
+    for (U64 i=0;i<m.at("file_count").get<U64>();++i) {
+        check(stop);
+        std::uint32_t len{};
+        U64 size{};
+        index.read(reinterpret_cast<char*>(&len),4);
+        index.read(reinterpret_cast<char*>(&size),8);
+        require(len && len<=1024,"Bad file index");
+        std::string name(len,' ');
+        index.read(name.data(),len);
+        safePath(name);
+        auto path=root/name;
+        require(fs::canonical(path)==fs::canonical(root)/name && fs::file_size(path)==size,"Changed pack file "+name);
+        integrity(path);
+        if (rehash) {
+            hash.add(&len,4);
+            hash.add(&size,8);
+            hash.add(name.data(),len);
+            blocks(path,stop,[&](const char* p,size_t n){hash.add(p,n);});
+        }
+    }
+    if (rehash) require(m.at("content_sha256")==hash.finish(),"Pack checksum changed");
+    if (m.at("type")=="terrain") {
+        require(fs::is_regular_file(root/"normalized-terrain-v3/pack.sqlite3") &&
+                fs::is_regular_file(root/"normalized-terrain-v3/runs.txt"),"Missing terrain index");
+    }
+    if (m.at("type")=="hydro") require(fs::is_regular_file(root/"hydro/hydro.sqlite"),"Missing hydro database");
+    if (m.at("type")=="shapes")
+        for (auto level:{"crude","low","medium","high","full"})
+            require(fs::is_regular_file(root/"basemap/prepared"/level/"mesh.sqlite"),"Missing basemap mesh");
+    if (m.at("type")=="vector") {
+        for (auto name:{"features.sqlite","chart-inventory.sqlite","features.sqlite.part-0.sqlite",
+                        "features.sqlite.part-1.sqlite","features.sqlite.part-2.sqlite","features.sqlite.part-3.sqlite"})
+            require(fs::is_regular_file(root/name),"Missing vector database");
+    }
+}
+void download(const std::string& url,const fs::path& dest,const Json& part,
+              std::stop_token stop,std::ostream& out) {
+    auto size=part.at("size").get<U64>();
+    for (int attempt=0;;++attempt) {
+        check(stop);
+        chart::HttpFetchOptions options;
+        options.timeoutSeconds=7200;
+        options.identityEncoding=true;
+        options.resumeFrom=fs::exists(dest)?fs::file_size(dest):0;
+        chart::HttpFetchResult result;
+        chart::DownloadProgress report=[&](U64 n,U64){out << n << "/" << size << " bytes\n" << std::flush;};
+        options.progress=&report;
+        try {
+            if (options.resumeFrom<size) chart::fetchHttps(url,dest,size,stop,options,result);
+            if (fs::file_size(dest)==size && sha(dest,stop)==field(part,"sha256")) return;
+            fs::remove(dest);
+            throw std::runtime_error("Volume checksum mismatch");
+        } catch (...) {
+            if (result.rangeRefused) fs::remove(dest);
+            if (attempt>=3 || stop.stop_requested()) throw;
+            std::this_thread::sleep_for(500ms*(1<<attempt));
+        }
+    }
+}
+void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop_token stop,std::ostream& out) {
+    const auto id=field(m,"id");
+    Extract sink(stage,m);
+    std::unique_ptr<ZSTD_DCtx,decltype(&ZSTD_freeDCtx)> decoder(ZSTD_createDCtx(),ZSTD_freeDCtx);
+    require(decoder && !ZSTD_isError(ZSTD_DCtx_setParameter(decoder.get(),ZSTD_d_windowLogMax,25)),
+            "Cannot create bounded Zstd decoder");
+    std::vector<char> buffer(256*1024);
+    size_t more=1;
+    for (const auto& part:m.at("volumes")) {
+        auto name=field(part,"name");
+        out << name << '\n' << std::flush;
+        auto path=source/name;
+        if (source.empty()) {
+            path=stage.parent_path()/(field(part,"sha256")+".part");
+            download(std::string(base)+id+"-v1-"+field(m,"revision")+"/"+name,path,part,stop,out);
+        } else if (!fs::exists(path) && m.at("volumes").size()==1) path=source/(id+".bbnpak");
+        require(!fs::is_symlink(path) && fs::file_size(path)==part.at("size").get<U64>(),"Wrong volume size");
+        Hash hash;
+        blocks(path,stop,[&](const char* data,size_t n) {
+            hash.add(data,n);
+            ZSTD_inBuffer input{data,n,0};
+            while (input.pos<n) {
+                check(stop);
+                require(more!=0,"Trailing compressed bytes");
+                ZSTD_outBuffer output{buffer.data(),buffer.size(),0};
+                more=ZSTD_decompressStream(decoder.get(),&output,&input);
+                require(!ZSTD_isError(more),"Corrupt Zstd frame");
+                sink.accept(buffer.data(),output.pos);
+            }
+        });
+        require(hash.finish()==field(part,"sha256"),"Incorrect volume hash");
+    }
+    require(!more,"Truncated compressed frame");
+    sink.finish(m);
+    verifyTree(stage,m,stop,false);
+}
+struct Box { double west=180,south=90,east=-180,north=-90; };
+std::vector<Box> bounds(const Json& m) {
+    std::vector<Box> result;
+    for (const auto& polygon:m.at("coverage").at("coordinates")) {
+        Box box;
+        for (const auto& point:polygon.at(0)) {
+            auto x=point.at(0).get<double>(), y=point.at(1).get<double>();
+            require(std::abs(x)<=180 && std::abs(y)<=90,"Invalid geographic extent");
+            box.west=std::min(box.west,x); box.east=std::max(box.east,x);
+            box.south=std::min(box.south,y); box.north=std::max(box.north,y);
+        }
+        require(box.west<=box.east && box.south<=box.north,"Empty footprint");
+        result.push_back(box);
+    }
+    return result;
+}
+Box selection(std::string value,bool radius) {
+    std::replace(value.begin(),value.end(),',',' ');
+    std::istringstream in(value);
+    Box b;
+    require(bool(in>>b.west>>b.south>>b.east) && std::abs(b.west)<=180 && std::abs(b.south)<=90,
+            "Expected longitude,latitude and radius or extent");
+    if (radius) {
+        require(b.east>0 && b.east<=11000,"Invalid radius in NM");
+        double dy=b.east/59.6, latitude=std::min(90.,std::abs(b.south)+dy);
+        double dx=std::min(180.,dy/std::cos(latitude*std::numbers::pi/180));
+        b.east=b.west+dx; b.west-=dx;
+        b.north=b.south+dy; b.south-=dy;
+    } else {
+        require(bool(in>>b.north) && std::abs(b.east)<=180 && b.north>=b.south && b.north<=90,"Invalid bounds");
+        if (b.east<b.west) b.east+=360;
+    }
+    require((in>>std::ws).eof(),"Unexpected geographic selection argument");
+    return b;
+}
+bool overlaps(Box area, const Json& m) {
+    for (auto b:bounds(m)) for (int dx:{-360,0,360})
+        if (b.west+dx<=area.east && b.east+dx>=area.west &&
+            b.north>=area.south && b.south<=area.north) return true;
+    return false;
+}
+using Entries=std::map<std::string,Json>;
+class Registry {
+    sqlite::Connection db;
+public:
+    Registry():db(openDb(directory/"registry.sqlite",SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE)) {
+        sqlite3_busy_timeout(db.get(),3000);
+        sqlite::execute(db.get(),R"(
+            CREATE TABLE IF NOT EXISTS active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);
+            CREATE TABLE IF NOT EXISTS history(id TEXT,revision TEXT,manifest TEXT,PRIMARY KEY(id,revision));
+            CREATE TABLE IF NOT EXISTS footprints(n INTEGER PRIMARY KEY,id TEXT);
+            CREATE VIRTUAL TABLE IF NOT EXISTS extent USING rtree(n,w,e,s,north);
+        )");
+    }
+    Entries installed() {
+        Entries entries;
+        Statement rows(db.get(),"SELECT id, manifest FROM active");
+        while(rows.row()) {
+            auto m=Json::parse(rows.text(1));
+            validate(m);
+            require(field(m,"id")==rows.text(0),"Invalid registry entry");
+            entries.emplace(rows.text(0),std::move(m));
+        }
+        return entries;
+    }
+    void change(const std::string& id,const Json* m) {
+        sqlite::Transaction txn(db.get());
+        for (auto sql:{"INSERT OR REPLACE INTO history SELECT * FROM active WHERE id=?",
+                      "DELETE FROM active WHERE id=?",
+                      "DELETE FROM extent WHERE n IN (SELECT n FROM footprints WHERE id=?)",
+                      "DELETE FROM footprints WHERE id=?"}) {
+            Statement s(db.get(),sql); s.bind(1,id); s.run();
+        }
+        if (m) {
+            Statement add(db.get(),"INSERT INTO active VALUES(?,?,?)");
+            add.bind(1,id); add.bind(2,field(*m,"revision")); add.bind(3,m->dump()); add.run();
+            Statement ref(db.get(),"INSERT INTO footprints(id) VALUES(?)");
+            Statement geo(db.get(),"INSERT INTO extent VALUES(?,?,?,?,?)");
+            for (auto b:bounds(*m)) {
+                ref.bind(1,id); ref.run();
+                geo.bind(1,sqlite3_last_insert_rowid(db.get()));
+                geo.bind(2,b.west); geo.bind(3,b.east); geo.bind(4,b.south); geo.bind(5,b.north);
+                geo.run();
+            }
+        }
+        txn.commit();
+        chart::setPackRoot(directory);
+    }
+    void prune(std::string_view only={}) {
+        Statement rows(db.get(),"SELECT id,revision FROM history EXCEPT SELECT id,revision FROM active");
+        std::vector<std::pair<std::string,std::string>> stale;
+        while(rows.row()) stale.emplace_back(rows.text(0),rows.text(1));
+        for (auto& [id,rev]:stale) {
+            if (!only.empty() && id!=only) continue;
+            require(token(id) && token(rev) && !fs::is_symlink(directory/id),"Invalid retired pack");
+            try {
+                chart::CacheLock lock(directory/id/(rev+".lease"),{},LOCK_EX|LOCK_NB);
+                fs::remove_all(directory/id/rev);
+                Statement del(db.get(),"DELETE FROM history WHERE id=? AND revision=?");
+                del.bind(1,id); del.bind(2,rev); del.run();
+            } catch (const std::system_error& e) {
+                if (e.code()!=std::errc::resource_unavailable_try_again) throw;
+            }
+        }
+    }
+};
+void verify(const Json& m,const fs::path& path,std::stop_token stop) {
+    if (m.at("type")=="virtual") integrity(path/"chart-inventory.sqlite");
+    else verifyTree(path,m,stop,true);
+}
+void install(Registry& registry,Json m,const fs::path& source,bool offline,std::stop_token stop,std::ostream& out) {
+    auto id=field(m,"id"), rev=field(m,"revision");
+    auto parent=directory/id, dest=parent/rev, stage=parent/(".stage-"+rev);
+    require(!fs::is_symlink(parent) && !fs::is_symlink(dest) && !fs::is_symlink(stage),"Unsafe destination");
+    fs::create_directories(parent);
+    if (fs::exists(dest)) {
+        verify(m,dest,stop);
+    } else {
+        auto raster=m.at("type")=="virtual";
+        if (!raster) fs::remove_all(stage);
+        fs::create_directories(stage);
+        if (raster) {
+            require(!offline && acquireRaster && m.at("operation")==id,"Virtual packs need original provider access");
+            acquireRaster(id,stage,out,stop);
+            integrity(stage/"chart-inventory.sqlite");
+            U64 size=0;
+            for (auto& item:fs::recursive_directory_iterator(stage)) if (item.is_regular_file()) size+=item.file_size();
+            m["disk_usage"]=size;
+        } else unpack(m,stage,source,stop,out);
+        check(stop);
+        fs::rename(stage,dest);
+    }
+    registry.change(id,&m);
+    if (source.empty()) for (auto& v:m.at("volumes")) fs::remove(parent/(field(v,"sha256")+".part"));
+    out << "Activated " << id << ' ' << rev << '\n';
+}
+fs::path utf8Path(const std::string& name) {
+    return fs::path(std::u8string(reinterpret_cast<const char8_t*>(name.data()),name.size()));
+}
+int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_token stop) {
+    bool offline=false, json=false, dry=false, terrain=false, all=false, updates=false;
+    std::string operation;
+    std::set<std::string> ids,groups,regions;
+    std::vector<Box> areas;
+    std::map<std::string,fs::path> sources;
+    Entries entries;
+    auto select=[&](std::string op) {
+        require(operation.empty() || operation==op,"Conflicting pack commands");
+        operation=op;
+    };
+    auto local=[&](fs::path path) {
+        auto filename=path.filename().string();
+        auto pos=filename.find(".bbnpak");
+        if (pos!=filename.npos) path=path.parent_path()/(filename.substr(0,pos)+".manifest.json");
+        auto m=read(path);
+        validate(m);
+        auto id=field(m,"id");
+        require(entries.emplace(id,m).second,"Multiple revisions supplied for "+id);
+        sources[id]=fs::absolute(path).parent_path();
+        ids.insert(id);
+    };
+    for (size_t i=0;i<args.size();++i) {
+        const auto& arg=args[i];
+        auto next=[&](){require(++i<args.size(),"Missing argument for "+arg);return args[i];};
+        if (arg=="--offline") offline=true;
+        else if (arg=="--json") json=true;
+        else if (arg=="--dry-run") dry=true;
+        else if (arg=="--with-3d") terrain=true;
+        else if (arg=="--with-shapes") ids.insert("world-shapes");
+        else if (arg=="--with-tides-currents") ids.insert("tides-currents");
+        else if (arg=="--list-installed-packs" || arg=="--pack-status") select("installed");
+        else if (arg=="--list-packs") select("list");
+        else if (arg=="--list-pack-regions") select("regions");
+        else if (arg=="--pack-info") {select("info");ids.insert(next());}
+        else if (arg=="--check-pack-updates") select("check");
+        else if (arg=="--prune-packs") select("prune");
+        else if (arg=="--verify-packs") {select("verify");all=true;}
+        else if (arg=="--verify-pack") {select("verify");ids.insert(next());}
+        else if (arg=="--remove-pack") {select("remove");ids.insert(next());}
+        else if (arg=="--update-packs") {select("download");updates=true;all=true;}
+        else if (arg=="--update-pack") {select("download");updates=true;ids.insert(next());}
+        else if (arg=="--install-pack") {select("local");local(utf8Path(next()));}
+        else if (arg=="--install-pack-dir") {
+            select("local");
+            for (auto& file:fs::directory_iterator(utf8Path(next())))
+                if (file.path().filename().string().ends_with(".manifest.json")) local(file.path());
+        } else if (arg=="--download-pack") {select("download");ids.insert(next());}
+        else if (arg=="--download-pack-region") {select("download");regions.insert(next());}
+        else if (arg=="--download-packs-radius" || arg=="--download-packs-bbox") {
+            select("download");areas.push_back(selection(next(),arg.ends_with("radius")));
+        } else if (arg=="--download-packs-noaa-usa") {select("download");groups.insert("noaa");}
+        else if (arg=="--download-packs-osea-europe" || arg=="--download-packs-osea-japan" ||
+                 arg=="--download-packs-osea-australia") {
+            select("download");groups.insert(arg.substr(arg.rfind('-')+1));
+        } else throw std::invalid_argument("Unknown pack argument "+arg);
+    }
+    require(!operation.empty() && !directory.empty(),"Missing pack operation or directory");
+    fs::create_directories(directory);
+    chart::CacheLock lock(directory/".pack-lock",stop);
+    Registry registry;
+    auto active=registry.installed();
+    if (operation=="prune") {if (!dry) registry.prune(); return 0;}
+    if (operation=="verify" || operation=="remove" || operation=="installed") entries=active;
+    else if (operation!="local") {
+        require(!offline,"Remote catalogue unavailable in offline mode");
+        auto temp=directory/".catalog.tmp";
+        chart::fetchHttps(std::string(base)+"catalog-v1/catalog.json",temp,8<<20,stop);
+        auto catalog=read(temp);
+        fs::remove(temp);
+        for (auto& m:catalog.at("packs")) {
+            validate(m);
+            require(entries.emplace(field(m,"id"),m).second,"Duplicate catalog ID");
+        }
+    }
+    if (all) for (auto& [id,m]:active) ids.insert(id);
+    if (operation=="list" || operation=="regions" || operation=="installed" || operation=="check" || operation=="info") {
+        if (operation=="list") for (auto& [id,m]:active) if (!entries.contains(id)) {
+            entries[id]=m;
+            entries[id]["installed_only"]=true;
+        }
+        Json list=Json::array();
+        for (auto [id,m]:entries) {
+            auto old=active.contains(id)?field(active.at(id),"revision"):"";
+            m["installed_revision"]=old;
+            if (operation=="check" && (old.empty() || old==field(m,"revision"))) continue;
+            if (operation=="regions" && (m.at("type")!="vector" && m.at("type")!="virtual")) continue;
+            if (operation=="info" && !ids.contains(id)) continue;
+            if (!json) {
+                if (operation=="info") out << m.dump(2) << '\n';
+                else out << (operation=="regions"?field(m,"region"):id) << "  " << field(m,"name")
+                    << "  " << field(m,"revision") << "  " << m.at("compressed_size") << " bytes  installed "
+                    << (old.empty()?"-":old) << '\n';
+            }
+            list.push_back(std::move(m));
+        }
+        require(operation!="info" || !list.empty(),"Unknown pack");
+        if (json) out << Json{{"packs",list},{"available_space",fs::space(directory).available}}.dump();
+        return 0;
+    }
+    for (auto& [id,m]:entries) {
+        if (m.at("type")!="vector" && m.at("type")!="virtual") continue;
+        if (groups.contains(field(m,"collection")) || regions.contains(field(m,"region")) ||
+            std::ranges::any_of(areas,[&](Box box){return overlaps(box,m);})) ids.insert(id);
+    }
+    if (terrain) for (const auto& id:std::set<std::string>(ids))
+        if (entries.at(id).contains("terrain")) ids.insert(field(entries.at(id),"terrain"));
+    require(all || !ids.empty(),"No matching packs");
+    U64 installed=0,downloadBytes=0,temporary=0;
+    std::vector<std::string> pending;
+    for (const auto& id:ids) {
+        require(entries.contains(id),"Missing pack "+id);
+        const auto& m=entries.at(id);
+        auto old=active.contains(id)?field(active.at(id),"revision"):"";
+        require(!updates || !old.empty(),"Not installed: "+id);
+        if (operation=="verify") {
+            verify(m,directory/id/old,stop);
+            out << "Verified " << id << '\n';
+        } else if (operation=="remove") {
+            if (!dry) {registry.change(id,nullptr);registry.prune(id);}
+            out << "Remove " << id << '\n';
+        } else {
+            out << id << " installed " << (old.empty()?"-":old) << " requested " << m.at("revision")
+                << " dependencies " << m.at("dependencies") << '\n';
+            if (old==field(m,"revision")) {
+                require(active.at(id).at("content_sha256")==m.at("content_sha256"),"Revision content conflict");
+                continue;
+            }
+            pending.push_back(id);
+            installed+=m.at("installed_size").get<U64>();
+            if (m.at("type")=="virtual") out << "Provider transfer and storage estimates: "
+                << m.at("download_bytes") << " / " << m.at("installed_bytes") << " bytes (null = unknown)\n";
+            if (operation=="download") {
+                U64 bytes=0;
+                for (auto& v:m.at("volumes")) {
+                    auto file=directory/id/(field(v,"sha256")+".part");
+                    auto n=v.at("size").get<U64>();
+                    bytes+=n-(fs::exists(file)?std::min<U64>(n,fs::file_size(file)):0);
+                }
+                downloadBytes+=bytes;
+                temporary=std::max(temporary,bytes);
+            }
+        }
+    }
+    if (pending.empty()) return 0;
+    auto space=fs::space(directory).available;
+    out << "Bytes: download " << downloadBytes << ", install " << installed << ", temporary "
+        << temporary << ", available " << space << '\n';
+    if (!dry) {
+        require(installed+temporary+(16<<20)<space,"Not enough space for pack installation");
+        for (auto& id:pending) install(registry,entries.at(id),sources[id],offline,stop,out);
+    }
+    return 0;
+}
+} // namespace
+
+void configure(fs::path root,Acquire handler) {
+    directory=std::move(root);
+    acquireRaster=handler;
+    chart::setPackRoot(directory);
+}
+int run(const std::vector<std::string>& args,std::ostream& out,const std::atomic_bool* cancel) {
+    try {
+        std::stop_source source;
+        std::jthread watcher;
+        if (cancel) watcher=std::jthread([&](std::stop_token stop) {
+            while (!stop.stop_requested() && !cancel->load()) std::this_thread::sleep_for(100ms);
+            if (cancel->load()) source.request_stop();
+        });
+        return execute(args,out,source.get_token());
+    } catch (const std::exception& error) {
+        out << "Pack operation failed: " << error.what() << '\n';
+        return 1;
+    }
+}
+} // namespace bbn::packs

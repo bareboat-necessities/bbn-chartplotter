@@ -4,6 +4,8 @@
 
 #include "platform/files.hpp"
 #include "terrain/terrain_store.hpp"
+#include "charts/pack_roots.hpp"
+#include <fstream>
 
 #include "terrain/terrain_trace.hpp"
 #include "util/zstd_codec.hpp"
@@ -174,7 +176,7 @@ std::string immutableSqliteUri(const std::filesystem::path& path) {
     constexpr char hexadecimal[] = "0123456789ABCDEF";
     std::string uri = "file:";
     const auto absolute = std::filesystem::absolute(path);
-    for (const unsigned char ch : absolute.generic_string()) {
+    for (const unsigned char ch : absolute.generic_u8string()) {
         if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
             ch == '/' || ch == '-' || ch == '_' || ch == '.' || ch == '~') {
             uri.push_back(static_cast<char>(ch));
@@ -969,6 +971,71 @@ std::vector<HeightTile> readPackagedTerrain(const std::filesystem::path& path, s
     if (result != SQLITE_DONE) databaseError(db.get());
     if (tiles.size() != 5) return {};
     return tiles;
+}
+
+// A small per-worker pool keeps the serial SQLite handles private. An index
+// of contiguous runs rules out other regions before opening their databases.
+std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
+    struct Region {
+        std::filesystem::path root;
+        std::map<std::tuple<int,int,int>, int> runs;
+    };
+    struct Reader {
+        std::filesystem::path root;
+        Database db;
+        Statement query{nullptr, sqlite3_finalize};
+        explicit Reader(const std::filesystem::path& path)
+            : root(path), db(openDatabase(immutableSqliteUri(root / terrainStoreCacheDirectory / "pack.sqlite3").c_str(),
+                                           SQLITE_OPEN_READONLY | SQLITE_OPEN_URI)) {
+            validateSchema(db.get());
+            execute(db.get(), "PRAGMA cache_size=-256");
+            query = prepare(db.get(), (std::string("SELECT ") + tileFields +
+                " FROM terrain_tiles WHERE generation=?1 AND zoom=?2 AND x=?3 AND y=?4").c_str());
+        }
+    };
+    thread_local std::vector<std::filesystem::path> snapshot;
+    thread_local std::vector<Region> regions;
+    thread_local std::array<std::unique_ptr<Reader>, 2> pool;
+    auto roots = packRoots();
+    if (roots != snapshot) {
+        regions.clear();
+        pool = {};
+        for (const auto& root : roots) {
+            if (!root.parent_path().filename().string().ends_with("-3d")) continue;
+            std::ifstream index(root / terrainStoreCacheDirectory / "runs.txt");
+            Region region{root,{}};
+            int z, y, first, last;
+            while (index >> z >> y >> first >> last) {
+                if (!validTerrainTileId({z,first,y}) || !validTerrainTileId({z,last,y}) ||
+                    last < first || region.runs.size() >= 1000000)
+                    throw std::runtime_error("Invalid terrain pack index");
+                region.runs.emplace(std::tuple{z,y,first},last);
+            }
+            regions.push_back(std::move(region));
+        }
+        snapshot = std::move(roots);
+    }
+    for (const auto& region : regions) {
+        auto run = region.runs.upper_bound(std::tuple{id.zoom,id.y,id.x});
+        if (run == region.runs.begin()) continue;
+        --run;
+        if (std::get<0>(run->first) != id.zoom || std::get<1>(run->first) != id.y || run->second < id.x)
+            continue;
+        if (!pool.front() || pool.front()->root != region.root) {
+            if (!pool.back() || pool.back()->root != region.root)
+                pool.back() = std::make_unique<Reader>(region.root);
+            pool.front().swap(pool.back());
+        }
+        auto* query = pool.front()->query.get();
+        const StatementUse use(query);
+        bindKey(use,id,"bbn-pack-v1");
+        auto tile = std::make_shared<HeightTile>();
+        tile->id = id;
+        if (use.step() != SQLITE_ROW || !unpackTile(query,*tile))
+            throw std::runtime_error("Damaged terrain pack tile");
+        return tile;
+    }
+    return {};
 }
 
 TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDirectory, bool verify) {

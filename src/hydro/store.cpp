@@ -2,6 +2,7 @@
 #include "hydro/norway.hpp"
 #include "hydro/supplement.hpp"
 #include "hydro/hydro.hpp"
+#include "charts/pack_roots.hpp"
 #include "cache/cache_file.hpp"
 #include "cache/cache_lock.hpp"
 #include "downloader/http_fetch.hpp"
@@ -81,6 +82,19 @@ std::vector<Sample> load(sqlite3* db, const Path& cache, std::int64_t id, Time n
     return out;
 }
 
+// A station rowid and its product files belong to the same database.
+// Never resolve a packed product using a writable database's rowid.
+template<class F>
+void withInstalledHydro(F visit) {
+    for (const auto& root : packRoots()) {
+        if (root.parent_path().filename() != "tides-currents") continue;
+        const auto path = (root / "hydro" / "hydro.sqlite").u8string();
+        auto db = sqlite::open(reinterpret_cast<const char*>(path.c_str()), SQLITE_OPEN_READONLY);
+        sqlite::execute(db.get(), "PRAGMA trusted_schema=OFF; PRAGMA cache_size=-512");
+        visit(db.get(),root);
+    }
+}
+
 using Candidate = std::pair<std::int64_t, Station>;
 std::vector<Candidate> candidates(sqlite3* db, const Request& r) {
     std::vector<Candidate> result;
@@ -135,6 +149,15 @@ std::vector<Station> StationIndex::nearby(Request r) const {
         if (out.size() >= r.limit) break;
         out.push_back(std::move(entry.second));
     }
+    withInstalledHydro([&](sqlite3* db, const Path&) {
+        for (auto& [id, station] : candidates(db,r)) {
+            if (std::ranges::none_of(out,[&](const Station& local) {
+                    return local.id == station.id && local.bin == station.bin;
+                })) out.push_back(std::move(station));
+        }
+    });
+    std::ranges::stable_sort(out,{},&Station::distance);
+    if (out.size() > r.limit) out.resize(r.limit);
     return out;
 }
 
@@ -210,7 +233,7 @@ std::optional<Sample> Series::at(Time utc) const {
     return Sample{utc,std::lerp(a->value,b->value,t),std::lerp(a->north,b->north,t)};
 }
 
-Report prepare(const Path& cache, Request request, std::stop_token stop) {
+static Report prepareLocal(const Path& cache, Request request, std::stop_token stop) {
     if (request.days < 1 || request.days > 28 || request.limit > 64 ||
         !(request.radiusMetres > 0 && request.radiusMetres <= 100000 &&
           std::abs(request.position.latitude)<=90 && std::abs(request.position.longitude)<=180))
@@ -286,6 +309,37 @@ Report prepare(const Path& cache, Request request, std::stop_token stop) {
             report.stations.push_back(std::move(events));
         }
     }
+    return report;
+}
+
+Report prepare(const Path& cache, Request request, std::stop_token stop) {
+    auto report = prepareLocal(cache,request,stop);
+    request.offline = true;
+    const auto now = floor<seconds>(system_clock::now());
+    withInstalledHydro([&](sqlite3* db, const Path& root) {
+        Statement count(db, "SELECT count(*) FROM stations WHERE product=?");
+        count.bind(1,productId(request.provider,request.product));
+        if (count.row()) report.catalogue = std::max(report.catalogue,unsigned(count.integer(0)));
+        unsigned accepted{};
+        for (auto& [id, station] : candidates(db, request)) {
+            if (stop.stop_requested() || accepted >= request.limit) break;
+            if (std::ranges::any_of(report.stations,[&](const Series& local) {
+                    return local.station.id == station.id;
+                })) continue;
+            Series series{station,station.subordinate ? Kind::events :
+                request.provider == Provider::xtide ? Kind::harmonic : Kind::prediction,{}};
+            series.samples = load(db,root,id,now,request.provider);
+            if (request.provider == Provider::noaa)
+                supplement(db,root / "hydro",id,series,request,now,stop);
+            if (series.samples.empty() && !series.nextEvent(now)) continue;
+            if (series.observed && !series.observed->recent(now)) series.observed.reset();
+            prepareCivilTime(series,stationZone(station));
+            report.stations.push_back(std::move(series));
+            ++accepted;
+        }
+        std::ranges::stable_sort(report.stations,{},[](const Series& s) { return s.station.distance; });
+        if (report.stations.size() > request.limit) report.stations.resize(request.limit);
+    });
     return report;
 }
 }

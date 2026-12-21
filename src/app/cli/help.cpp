@@ -12,6 +12,21 @@ Usage
   chartplotter [options] [INPUT.000 | INPUT.zip | DIRECTORY]...
   chartplotter HEADLESS-COMMAND [options]
 
+Prepared packs
+  --packs-dir DIR                  Use this registry for commands and viewing.
+  --list-packs | --list-pack-regions | --pack-info ID
+  --list-installed-packs | --pack-status
+  --download-pack ID               Repeat for multiple packs.
+  --download-pack-region REGION    Example: japan
+  --download-packs-noaa-usa | --download-packs-osea-europe
+  --download-packs-osea-japan | --download-packs-osea-australia
+  --download-packs-radius LON,LAT,NM | --download-packs-bbox W,S,E,N
+  --with-3d --with-shapes --with-tides-currents --dry-run
+  --install-pack MANIFEST          Keep all volumes beside the manifest.
+  --install-pack-dir DIR           Install all manifests from DIR.
+  --check-pack-updates | --update-packs | --update-pack ID
+  --verify-packs | --verify-pack ID | --remove-pack ID | --prune-packs
+
 Examples
   chartplotter --cell US5NYCBG
   chartplotter --offline --view=-74.1,40.5,-73.9,40.8

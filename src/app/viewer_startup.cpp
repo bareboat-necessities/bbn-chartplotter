@@ -3,7 +3,7 @@
 */
 
 #include "app/viewer.hpp"
-#include "charts/inventory_store.hpp"
+#include "charts/pack_inventory.hpp"
 #include "core/navigation.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 #include "noaa/noaa_catalog.hpp"
@@ -125,7 +125,7 @@ StartupPlan resolveStartup(const Options& options) {
     // A partial installed inventory must not replace the other sheets in
     // the archive or prevent the loader from opening a second provider.
     std::error_code catalogError;
-    const bool cachedCatalog = startupSources.providerCatalogue ||
+    const bool cachedCatalog = startupSources.providerCatalogue || !chartPackRoots().empty() ||
         (options.sources.enableNoaa && std::filesystem::is_regular_file(
         options.sources.cacheDirectory / "noaa" / "catalog-v1.txt", catalogError)) ||
         std::ranges::any_of(options.sources.providers, [&](const auto provider) {
@@ -206,8 +206,8 @@ void selectStartupCharts(StartupPlan& plan, const Options& options, View camera,
         const bool viewportNoaa = plan.requestedView && startupSources.enableNoaa &&
             !chart::usesWorldOverview(camera, logicalSize) &&
             ((plan.followViewport && !startupSources.offline) ||
-             (startupSources.offline && std::filesystem::is_regular_file(
-                 startupSources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored)));
+             (startupSources.offline && (hasNoaaPacks() || std::filesystem::is_regular_file(
+                 startupSources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored))));
         if (plan.requestedView && canUseCatalogue &&
             (viewportNoaa || (localTerrain && startupSources.enableNoaa && plan.cachedCatalog) ||
              !visibleProviders.empty())) {

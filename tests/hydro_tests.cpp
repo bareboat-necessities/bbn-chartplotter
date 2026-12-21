@@ -1,4 +1,5 @@
 #include "hydro/civil_time.hpp"
+#include "charts/pack_roots.hpp"
 #include "hydro/hydro.hpp"
 #include "hydro/worker.hpp"
 #include <atomic>
@@ -70,6 +71,26 @@ int main() {
         while (worker.pending() && steady_clock::now() < deadline) std::this_thread::sleep_for(50ms);
         check(!worker.pending() && worker.read()->tides.stations.empty());
     }
+    const auto packs = dir / "packs";
+    const auto root = packs / "tides-currents" / "20261221";
+    std::filesystem::create_directories(root);
+    std::filesystem::rename(dir / "hydro", root / "hydro");
+    {
+        const auto name = (packs / "registry.sqlite").u8string();
+        auto db = sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
+        sqlite::execute(db.get(),"CREATE TABLE active(id TEXT,revision TEXT);"
+                                "INSERT INTO active VALUES('tides-currents','20261221')");
+    }
+    chart::setPackRoot(packs);
+    check(StationIndex(dir).nearby(request).size()==1);
+    auto packed = prepare(dir,request);
+    check(packed.stations.size()==1 && packed.stations.front().at(now)->value==1.5);
+    ingest(dir,Product::tide,stations);
+    data.samples = {{now-5min,2},{now+5min,4}};
+    save(dir,data);
+    auto merged = prepare(dir,request);
+    check(merged.stations.size()==1 && merged.stations.front().at(now)->value==3);
+    chart::setPackRoot({});
     std::filesystem::remove_all(dir / "hydro/noaa");
     check(prepare(dir,request).stations.empty());
     std::filesystem::remove_all(dir);

@@ -3,6 +3,8 @@
 */
 
 #include "app/cli/commands.hpp"
+#include "packs/manager.hpp"
+#include "packs/raster.hpp"
 #include "hydro/hydro.hpp"
 #include "ui/language.hpp"
 #include "app/background_loader.hpp"
@@ -78,7 +80,31 @@ int main(int argc, char** argv) {
         SDL_SetMainReady();
 #endif
         chart::ui::selectLanguage();
+        std::filesystem::path packDirectory;
+        bool managePacks=false;
+        int kept=1;
+        for (int i=1;i<argc;++i) {
+            std::string_view arg(argv[i]);
+            if (arg=="--packs-dir") {
+                if (++i>=argc) throw std::invalid_argument("--packs-dir requires a directory");
+                packDirectory=std::filesystem::path(reinterpret_cast<const char8_t*>(argv[i]));
+                continue;
+            }
+            if (arg.starts_with("--") && arg.find("pack")!=arg.npos &&
+                (arg.starts_with("--pack-") || arg.ends_with("-pack") || arg.ends_with("-packs") ||
+                 arg.find("-pack-")!=arg.npos || arg.find("-packs-")!=arg.npos)) managePacks=true;
+            argv[kept++]=argv[i];
+        }
+        argc=kept;
+        argv[argc]=nullptr;
+        if (managePacks) {
+            if (packDirectory.empty()) packDirectory=chart::defaultCacheDirectory()/"packs";
+            bbn::packs::configure(packDirectory,bbn::packs::raster);
+            return bbn::packs::run({argv+1,argv+argc},std::cout);
+        }
         auto options = parse(argc, argv);
+        if (packDirectory.empty()) packDirectory=options.sources.cacheDirectory/"packs";
+        bbn::packs::configure(packDirectory,bbn::packs::raster);
         if (options.help) {
             std::cout << usage;
             return 0;

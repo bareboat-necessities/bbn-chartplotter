@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/pack_roots.hpp"
 #include "app/background/detail.hpp"
 
 namespace chart {
@@ -116,7 +117,7 @@ void BackgroundLoader::Session::warmVectorPages(const NoaaViewport& viewport, st
     // demand. Do not recurse through the nearby or download queues.
     std::error_code ignored;
     const bool noaa = providers.selection.contains(ChartProvider::noaa) &&
-        std::filesystem::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
+        ((sources.offline && hasNoaaPacks()) || std::filesystem::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored));
     std::size_t remaining = std::min(owner.cacheBytes_ / 4, vectorReadAheadBytes);
     std::size_t slots = decodedPrefetchCells;
     for (const auto& next : loader_detail::vectorZoomViews(viewport, motion.zoom)) {

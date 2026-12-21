@@ -48,7 +48,7 @@ bool noaaCatalogueForView(const ChartSources& sources, std::span<const ChartProv
     if (!sources.offline && (!sources.automaticRegionalProviders || regional.empty() ||
         std::ranges::find(regional, ChartProvider::usace) != regional.end())) return true;
     std::error_code ignored;
-    return fs::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
+    return (sources.offline && hasNoaaPacks()) || fs::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
 }
 
 std::shared_ptr<const ProviderCatalogue> loadProviderCatalogues(const ChartSources& sources,

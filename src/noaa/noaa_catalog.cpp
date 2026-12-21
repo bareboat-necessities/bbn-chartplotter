@@ -7,7 +7,7 @@
 #include "downloader/chart_provider.hpp"
 #include "charts/chart_plan.hpp"
 #include "cache/source_fingerprint.hpp"
-#include "charts/inventory_store.hpp"
+#include "charts/pack_inventory.hpp"
 #include "core/chart.hpp"
 #include "core/navigation.hpp"
 #include "downloader/downloads.hpp"
@@ -578,7 +578,7 @@ double minimumGapArea(const NoaaViewport& viewport, Bounds bounds) {
 CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, const Catalog* catalogue,
                                std::span<const ChartInventoryCell> local, const fs::path& downloadDir,
                                bool offline, std::span<const std::string> unavailable, std::stop_token stop,
-                               bool rasterOnly = false) {
+                               bool rasterOnly = false, std::span<const InventoryRevision> packed = {}) {
     const Point center = bounds.center();
     const double longitudeScale = std::cos(center.y * radians);
     const auto advertised = catalogue ? catalogue->inventory.candidates(catalogCollection, bounds)
@@ -592,6 +592,9 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
     std::map<std::string, const InventoryRevision*, std::less<>> installedById;
     for (const auto& revision : installed) {
         installedById.emplace(revision.cell.id(), &revision);
+    }
+    for (const auto& revision : packed) {
+        installedById.try_emplace(revision.cell.id(), &revision);
     }
     std::vector<CoverageCandidate> ordered;
     ordered.reserve(advertised.size() + local.size());
@@ -664,7 +667,9 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
             : active && (cell.edition.empty() || (active->cell.edition == cell.edition && active->cell.update == cell.update));
         const auto* prepared = active && active->quality == CoverageQuality::cellPolygon &&
             !cell.symbolReachOnly && (sameVersion || (offline && hasManifest)) ? active : nullptr;
-        add(id, localBand(prepared ? prepared->cell : cell), localCell || !offline || hasManifest || cell.cachedParts ||
+        const auto band = cell.provider == ChartProvider::noaa && id.size() > 2 &&
+            id[2] >= '1' && id[2] <= '6' ? static_cast<unsigned>(id[2] - '0') : localBand(prepared ? prepared->cell : cell);
+        add(id, band, localCell || !offline || hasManifest || cell.cachedParts ||
             fs::is_regular_file(cell.source), prepared ? prepared->cell.coverage : cell.coverage,
             prepared ? prepared->polygons : noPolygons, cell.symbolReachOnly,
             prepared ? prepared->cell.compilationScale : cell.compilationScale,
@@ -681,6 +686,31 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
             ? viewport.rasterSelectionScale : displayedScale(*viewport.view);
     }
     return selectCoverage(request, ordered, stop);
+}
+
+std::vector<InventoryRevision> installedPacks(Bounds bounds, bool noaa, std::span<const ChartInventoryCell> local,
+                                              std::stop_token stop) {
+    std::vector<InventoryRevision> matches;
+    std::set<std::string, std::less<>> seen;
+    for (const auto& root : chartPackRoots()) {
+        checkStop(stop);
+        const auto name = root.parent_path().filename().string();
+        const auto provider = name.starts_with("noaa-") ? ChartProvider::noaa :
+            name.starts_with("osea-") ? ChartProvider::openseamap :
+            name == "brazil-raster" ? ChartProvider::brasil : ChartProvider::peru;
+        if (provider == ChartProvider::noaa ? !noaa :
+            std::ranges::none_of(local, [&](const auto& cell) { return cell.provider == provider; })) continue;
+        if (!packIntersects(root, bounds.west, bounds.south, bounds.east, bounds.north)) continue;
+        for (auto& item : packInventory(root)->candidates("installed", bounds, provider)) {
+            checkStop(stop);
+            if (item.status != InventoryStatus::prepared || item.generationManifest.empty() ||
+                !seen.insert(item.identity).second) continue;
+            // Transient, resolved only for the availability check in visibleCells.
+            item.generationManifest = root / item.generationManifest;
+            matches.push_back(std::move(item));
+        }
+    }
+    return matches;
 }
 
 std::vector<Record> coverageRecords(std::span<const ChartInventoryCell> cells, std::stop_token stop) {
@@ -847,6 +877,11 @@ NoaaArea parseNoaaArea(std::string_view coordinates, std::string_view option) {
 std::vector<std::string> noaaCellsForArea(const NoaaArea& area, const fs::path& cacheDir, bool refresh,
                                          bool offline, std::stop_token stop) {
     const auto bounds = areaBounds(area);
+    if (offline && hasNoaaPacks() && !fs::exists(cacheDir / "noaa" / "catalog-v1.txt")) {
+        std::vector<ChartInventoryCell> cells;
+        for (auto& item : installedPacks(bounds, true, {}, stop)) cells.push_back(std::move(item.cell));
+        return cellsForArea(bounds, coverageRecords(cells, stop), stop);
+    }
     return cellsForArea(bounds, openCatalog(cacheDir / "noaa", refresh, offline, stop)->records, stop);
 }
 
@@ -895,13 +930,23 @@ NoaaViewSelection chartCellsForViewportAndNearby(const NoaaViewport& viewport,
                                                  std::span<const std::string> unavailable) {
     const auto bounds = areaBounds(viewport.area);
     const auto downloads = cacheDir / "noaa";
-    const auto catalog = includeNoaa ? openCatalog(downloads, refresh, offline, stop) : nullptr;
+    const bool packedOnly = offline && includeNoaa && hasNoaaPacks() && !fs::exists(downloads / "catalog-v1.txt");
+    const auto catalog = includeNoaa && !packedOnly ? openCatalog(downloads, refresh, offline, stop) : nullptr;
+    const auto packed = installedPacks(bounds, includeNoaa, local, stop);
+    std::vector<ChartInventoryCell> combined;
+    if (packedOnly) {
+        combined.assign(local.begin(), local.end());
+        for (const auto& item : packed) {
+            if (item.cell.provider == ChartProvider::noaa) combined.push_back(item.cell);
+        }
+        local = combined;
+    }
     const auto localRecords = coverageRecords(local, stop);
     const std::array sources{catalog ? std::span<const Record>{catalog->records} : std::span<const Record>{},
                              std::span<const Record>{localRecords}};
-    auto visible = visibleCells(viewport, bounds, catalog.get(), local, downloads, offline, unavailable, stop);
+    auto visible = visibleCells(viewport, bounds, catalog.get(), local, downloads, offline, unavailable, stop, false, packed);
     if (std::ranges::any_of(local, [](const auto& cell) { return isRasterProvider(cell.provider); })) {
-        auto raster = visibleCells(viewport, bounds, nullptr, local, downloads, offline, unavailable, stop, true);
+        auto raster = visibleCells(viewport, bounds, nullptr, local, downloads, offline, unavailable, stop, true, packed);
         if (visible.charts.empty()) visible.targetBand = raster.targetBand;
         visible.charts.insert(visible.charts.end(), raster.charts.begin(), raster.charts.end());
         visible.unavailable.insert(visible.unavailable.end(), raster.unavailable.begin(), raster.unavailable.end());

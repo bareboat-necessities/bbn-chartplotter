@@ -4,6 +4,8 @@
 
 #include "platform/files.hpp"
 #include "charts/basemap_mesh.hpp"
+#include "charts/pack_roots.hpp"
+#include <cstddef>
 
 #include "charts/cache.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -71,7 +73,8 @@ struct Position {
 
     bool operator==(const Position&) const = default;
 };
-static_assert(sizeof(Position) == 8);
+static_assert(sizeof(Position) == 8 && alignof(Position) == 4);
+static_assert(offsetof(Position, x) == 0 && offsetof(Position, y) == 4);
 
 class GridDensity : public ResourcePressure {
 public:
@@ -92,7 +95,7 @@ std::string immutableSqliteUri(const fs::path& file) {
     constexpr char hex[] = "0123456789ABCDEF";
     auto uri = std::string("file:");
     const auto absolute = fs::absolute(file);
-    for (const unsigned char ch : absolute.generic_string()) {
+    for (const unsigned char ch : absolute.generic_u8string()) {
         if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
             ch == '/' || ch == '-' || ch == '_' || ch == '.' || ch == '~') {
             uri.push_back(static_cast<char>(ch));
@@ -1368,6 +1371,7 @@ public:
     }
 
     [[noreturn]] void corrupt(const char* message) const {
+        if (packed) throw std::runtime_error(message);
         const auto marker = damageMarker();
         const auto descriptor = chart::platform::open(marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
         if (descriptor >= 0) chart::platform::close(descriptor);
@@ -1377,6 +1381,7 @@ public:
     std::timed_mutex mutex;
     fs::path directory;
     MeshFileStamp stamp;
+    bool packed{};
     ResourceReservation charge;
     std::unique_ptr<Database> db;
     FileMetadata metadata;
@@ -1537,7 +1542,16 @@ BasemapMeshStore::BasemapMeshStore(const std::filesystem::path& cacheDir, const 
     : impl_(std::make_unique<Impl>()) {
     for (const auto level : levels) {
         const auto index = levelIndex(level);
-        const auto file = preparedBasemapPath(cacheDir, level);
+        auto file = preparedBasemapPath(cacheDir, level);
+        bool packed = false;
+        if (!meshFileStamp(file)) {
+            for (const auto& root : packRoots()) {
+                if (root.parent_path().filename() != "world-shapes") continue;
+                file = preparedBasemapPath(root, level);
+                packed = true;
+                break;
+            }
+        }
         const auto stamp = meshFileStamp(file);
         if (!stamp) continue;
         auto previous = prior ? prior->impl_->sources[index] : nullptr;
@@ -1550,6 +1564,7 @@ BasemapMeshStore::BasemapMeshStore(const std::filesystem::path& cacheDir, const 
                 continue;
             }
             auto source = std::make_shared<LevelReader>(file, *stamp, level, resources);
+            source->packed = packed;
             if (!fs::exists(source->damageMarker())) impl_->sources[index] = std::move(source);
         } catch (const ResourcePressure&) {
             impl_->resourceLimited = true;

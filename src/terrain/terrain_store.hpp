@@ -19,6 +19,8 @@ namespace chart {
 inline constexpr std::string_view terrainStoreCacheDirectory = "normalized-terrain-v3";
 inline constexpr std::string_view normalizedTerrainDatabaseName = "world.sqlite3";
 
+[[nodiscard]] std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id);
+
 struct TerrainStoreStatus {
     std::uint64_t rows{};
     std::uint64_t invalid{};

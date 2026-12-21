@@ -117,6 +117,7 @@ RemoteDownloads::RemoteDownloads(const ChartSources& sources, const std::vector<
             checkStop(stop);
             const auto& id = cells_[index];
             const auto* provider = remoteProviderCell(sources_, id);
+            if (packedChart(id, provider ? provider->version() : std::string{})) return true;
             std::error_code error;
             if (provider && provider->osea && !provider->osea->depthPath.empty() &&
                 sources.meshRequest.oseaPass == OseaPass::refine &&
@@ -221,6 +222,10 @@ void RemoteDownloads::download(std::stop_token stop) {
         if ((skip_ && skip_->cancelled(cell)) ||
             (provider && (provider->installedOnly() || provider->packageSource == PackageSource::cachedArchive))) {
             // No transfer is needed for installed charts or retained local archives.
+            completed(index, std::move(result));
+            continue;
+        }
+        if (preparation_ && !refresh_ && packedChart(cell, provider ? provider->version() : std::string{})) {
             completed(index, std::move(result));
             continue;
         }

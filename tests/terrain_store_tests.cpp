@@ -3,6 +3,8 @@
 */
 
 #include "terrain/terrain_store.hpp"
+#include "charts/pack_roots.hpp"
+#include <fstream>
 
 #include <sqlite3.h>
 #include <sys/wait.h>
@@ -103,6 +105,30 @@ int count(const fs::path& file, const char* command) {
     const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(raw, sqlite3_finalize);
     expect(prepared == SQLITE_OK && sqlite3_step(query.get()) == SQLITE_ROW, "Could not count SQLite fixture rows");
     return sqlite3_column_int(query.get(), 0);
+}
+
+void packRelocation(const FixtureDirectory& fixture) {
+    const auto root = fixture.file("packs");
+    const auto directory = root / "osea-japan-3d" / "20261221" / terrainStoreCacheDirectory;
+    fs::create_directories(directory);
+    auto input = tile({5,2,3});
+    {
+        TerrainStore store(directory / "pack.sqlite3");
+        expect(store.write("bbn-pack-v1",input), "Terrain fixture could not be persisted");
+    }
+    mutate(directory / "pack.sqlite3","PRAGMA journal_mode=DELETE");
+    std::ofstream(directory / "runs.txt") << "5 3 2 2\n";
+    mutate(root / "registry.sqlite","CREATE TABLE active(id TEXT,revision TEXT);"
+           "INSERT INTO active VALUES('osea-japan-3d','20261221')");
+    const auto relocated = fixture.file("moved # 東京");
+    fs::rename(root, relocated);
+    setPackRoot(relocated);
+    auto result = installedTerrain(input.id);
+    expect(result && result->elevations == input.elevations && result->provenance == input.provenance,
+           "Relocation damaged the prepared heightfield");
+    expect(!installedTerrain({5,3,3}), "Out-of-bounds terrain lookup crossed the run boundary");
+    setPackRoot({});
+    expect(!installedTerrain(input.id), "Removed pack remained visible");
 }
 
 void sharedCoordinates() {
@@ -504,6 +530,7 @@ int main() {
         compactAttribution();
         sharedCoordinates();
         const FixtureDirectory fixture;
+        packRelocation(fixture);
         reopenAndRepair(fixture);
         boundedStore(fixture);
         parallelBatches(fixture);

@@ -8,6 +8,84 @@ namespace chart {
 
 namespace chart_loading {
 
+// A pack has its own inventory, record order and generation tree. Reuse its
+// exact page directory without touching timestamps or creating per-cell locks.
+std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart& packed,
+                               std::stop_token stop, ChartMeshRequest request, bool warmOnly) {
+    const auto& [root, revision] = packed;
+    const auto& cell = revision.cell;
+    if (isRasterProvider(cell.provider)) {
+        auto page = loadPublishedRaster(revision, root, request, warmOnly, compiler.portrayalRevision(),
+                                        compiler.resources(), stop, &compiler.rasterCache());
+        if (page) compiler.retain(*page, request);
+        return page;
+    }
+    const bool community = cell.provider == ChartProvider::openseamap;
+    if ((community && !currentOseaGeneration(revision)) ||
+        (!community && cell.provider != ChartProvider::noaa)) {
+        throw std::runtime_error("Incompatible prepared pack generation: " + revision.identity);
+    }
+    auto generation = std::make_shared<DatasetGeneration>(root,
+        DatasetVersionRef{portablePathText(cell.source), cell.member, cell.fingerprint},
+        root / "features.sqlite", stop, true);
+    const auto manifest = readGenerationManifest(root, revision);
+    const auto base = manifest.member.empty() ? manifest.source.filename() : fs::path(manifest.member).filename();
+    const auto config = compiler.configurationFor(base, stop);
+    const auto selector = fingerprintSources({}, stop, community ? oseaNormalization : std::string_view(manifest.member));
+    const auto digest = fingerprintSources({}, stop, config + ":" + selector);
+    const auto family = manifest.mesh.parent_path();
+    const auto order = family.parent_path();
+    if (order.parent_path() != generation->bundle() / preparedMeshDirectory ||
+        !order.filename().string().starts_with(preparedOrderPrefix(CHART_CACHE_VERSION)) ||
+        family.filename() != (community ? oseaMeshFamily : std::string_view("m"))) {
+        throw std::runtime_error("Incompatible pack mesh order: " + revision.identity);
+    }
+    if (warmOnly) {
+        request.viewport.reset();
+        request.metadataOnly = true;
+    }
+    std::optional<Chart> page;
+    if (manifest.mesh.filename() == digest + ".mesh") {
+        page = cachedChart(manifest.mesh, compiler.resources(), stop, request, nullptr, false);
+        if (!page) throw std::runtime_error("Unreadable prepared pack mesh: " + revision.identity);
+    } else {
+        // Alternate safety settings reuse the immutable pack records and
+        // publish a private mesh in the ordinary cache only.
+#ifdef BBN_HAS_FEATURE_DATABASE
+        const auto variant = compiler.cacheDirectory() / "pack-portrayal" / cell.fingerprint / order.filename();
+        const auto mesh = variant / (digest + ".mesh");
+        const CacheLock lock(variant / (digest + ".lock"), stop);
+        page = compiler.read(mesh, stop, request);
+        if (!page) {
+            if (request.preparedOnly) return {};
+            auto memory = compiler.reservePreparation(base, preparationWorkspaceBytes, stop);
+            FeatureStore store(generation->featureDatabase(), FeatureStore::Mode::readOnly, {.pageCacheKiB = 256});
+            const auto records = store.records(generation->version(), stop, 256);
+            if (!records) throw std::runtime_error("Missing prepared pack features: " + revision.identity);
+            const TemporaryDirectory workspace(variant);
+            compiler.compileToCache(base, *records, workspace.path(), mesh, variant / "areas.sqlite", true, stop);
+            memory.reset();
+            page = compiler.read(mesh, stop, request);
+            if (!page) throw std::runtime_error("Cannot reopen alternate pack portrayal");
+        }
+#else
+        throw std::runtime_error("Alternate chart pack settings require feature index support");
+#endif
+    }
+    if (warmOnly) return {};
+    page->encSource = {manifest.source, cell.archiveIndex, cell.fingerprint, updateNumber(cell.update)};
+    page->generation = std::move(generation);
+    page->portrayalRevision = compiler.portrayalRevision();
+    if (community) {
+        page->inventoryId = revision.identity;
+        page->sourcePackageVersion = revision.providerFingerprint;
+        page->usageBand = chartBandForScale(page->compilationScale);
+    }
+    compiler.display(*page);
+    compiler.retain(*page, request);
+    return page;
+}
+
 std::optional<Chart> loadPublished(const ChartCompiler& compiler, const InventoryRevision& revision,
                                    std::stop_token stop, const ChartMeshRequest& request, bool warmOnly) {
     if (isRasterProvider(revision.cell.provider)) {

@@ -4,6 +4,7 @@
 
 #include "platform/files.hpp"
 #include "charts/basemap_runtime.hpp"
+#include "charts/pack_roots.hpp"
 
 #include "charts/basemap_mesh.hpp"
 #include "charts/cache.hpp"
@@ -184,6 +185,10 @@ private:
             };
             while (waitForIdle(stop)) {
                 try {
+                    if (std::ranges::any_of(packRoots(), [level](const auto& root) {
+                            return root.parent_path().filename() == "world-shapes" &&
+                                   std::filesystem::is_regular_file(preparedBasemapPath(root, level));
+                        })) break;
                     // The installer releases operation.lock before preparation
                     // retakes it to verify and publish the new generation.
                     const auto source = install(level, stop);

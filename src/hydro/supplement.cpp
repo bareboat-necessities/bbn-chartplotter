@@ -60,10 +60,10 @@ serde::Buffer encode(std::string_view json,const Station& station, Kind kind) {
 }
 
 void supplement(sqlite3* db,const std::filesystem::path& dir,std::int64_t id,Series& s,
-                Request request,Time now,std::stop_token stop) {
+                Request request,Time now,std::stop_token stop,bool observations) {
     const bool tide = s.station.product == Product::tide;
     for (auto kind : {Kind::observation,Kind::events}) {
-        if (kind==Kind::observation && (!tide || s.station.subordinate)) continue;
+        if (kind==Kind::observation && (!observations || !tide || s.station.subordinate)) continue;
         auto path = pathFor(dir,id,kind);
         sqlite::Statement q(db,"SELECT checked,checksum FROM supplemental WHERE station=? AND kind=?");
         q.bind(1,id);

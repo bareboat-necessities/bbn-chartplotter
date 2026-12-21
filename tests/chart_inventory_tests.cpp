@@ -6,7 +6,7 @@
 #include "charts/cached_coverage.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
-#include "charts/inventory_store.hpp"
+#include "charts/pack_inventory.hpp"
 #include "downloader/chart_provider.hpp"
 #include "cache/cache_paths.hpp"
 #include "cache/freshness.hpp"
@@ -347,6 +347,52 @@ void testOfflineManifest(const std::filesystem::path& root) {
     expect(noaaCellsForViewport(viewport, root, false, true) == expected &&
            noaaCellsForViewportAndNearby(viewport, root, false, true, {}, 0).visible == expected,
            "Offline viewport planning must admit the published generation without a ZIP alias");
+}
+
+void testPackInventory(const std::filesystem::path& directory) {
+    namespace fs = std::filesystem;
+    const auto staging = directory / "build";
+    for (const auto* name : {"noaa-east", "noaa-lakes-rivers"}) {
+        const auto pack = staging / name / "20261221";
+        fs::create_directories(pack / "noaa");
+        InventoryStore inventory(pack / "chart-inventory.sqlite");
+        InventoryRevision revision;
+        revision.identity = revision.cell.cell = "US4GAPAA";
+        revision.cell.provider = ChartProvider::noaa;
+        revision.cell.source = pack / "noaa" / "US4GAPAA.zip";
+        revision.cell.fingerprint = std::string(64, 'a');
+        revision.cell.usageBand = 4;
+        revision.cell.coverage = {{2, 2, 4, 4}};
+        revision.status = InventoryStatus::prepared;
+        revision.generationManifest = "installed.manifest";
+        expect(inventory.activateGeneration(revision, 0), "Publish pack fixture generation");
+        std::ofstream(pack / revision.generationManifest).put('\n');
+    }
+    {
+        auto registry = sqlite::open((staging / "registry.sqlite").string().c_str(),
+                                     SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+        sqlite::execute(registry.get(),
+            "CREATE TABLE active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);"
+            "CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);"
+            "CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);"
+            "INSERT INTO footprints VALUES(1,'noaa-east'),(2,'noaa-lakes-rivers');"
+            "INSERT INTO extent VALUES(1,2,4,2,4),(2,2,4,2,4);"
+            "INSERT INTO active VALUES('noaa-east','20261221','{}'),('noaa-lakes-rivers','20261221','{}');");
+    }
+    const auto root = directory / u8"航海 charts";
+    fs::rename(staging, root);
+    setPackRoot(root);
+    expect(chartPackRoots().size() == 2, "Both relocated packs must be active");
+    auto found = packedChart("US4GAPAA");
+    expect(found && found->revision.cell.source == found->root / "noaa" / "US4GAPAA.zip",
+           "Pack source must resolve relative to the new installation");
+    const NoaaViewport viewport{{2.5, 2.5, 3.5, 3.5}, 4, {}, {}};
+    const auto writable = directory / "empty";
+    expect(noaaCellsForViewport(viewport, writable, false, true) == std::vector<std::string>{"US4GAPAA"},
+           "Offline pack viewport should deduplicate shared sheets without a writable catalogue");
+    expect(!fs::exists(writable / "chart-inventory.sqlite"), "Pack selection created a local inventory");
+    setPackRoot({});
+    expect(!packedChart("US4GAPAA"), "Deactivated packs remained visible");
 }
 
 void testArtifactPath(const std::filesystem::path& root) {
@@ -702,6 +748,7 @@ int main() {
         testGeneration(directory);
         testMixedViewport(std::filesystem::path(directory) / "mixed");
         testOfflineManifest(std::filesystem::path(directory) / "offline");
+        testPackInventory(std::filesystem::path(directory) / "packs");
         testArtifactPath(directory);
         testInvalidGenerationFiles(std::filesystem::path(directory) / "invalid-generation");
         testFreshness(directory);

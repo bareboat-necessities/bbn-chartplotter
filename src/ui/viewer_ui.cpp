@@ -16,7 +16,8 @@ namespace chart::app {
 
 ViewerUi::ViewerUi(Renderer& renderer, SelectionInspector& inspector, bool touchCrosshair,
                    ViewerLayers& layers, LayerMenuOptions options)
-    : renderer_(renderer), inspector_(inspector), layers_(layers), options_(options), crosshair_(touchCrosshair) {
+    : renderer_(renderer), inspector_(inspector), layers_(layers), options_(options), crosshair_(touchCrosshair),
+      packs_(options.offline) {
     traceStatus_ = std::getenv("BBN_STATUS_TRACE") != nullptr;
     layerMenu_.setEntries(layers_.entries(options_));
 }
@@ -43,9 +44,18 @@ ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
 }
 
 ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interaction& interaction) {
+    if (packs_.handle(event, size)) {
+        if (event.type < SDL_USEREVENT) {
+            interaction.cancelGesture();
+            piano_.cancel();
+            crosshair_.cancelGesture();
+        }
+        return Action::redraw;
+    }
     const bool joinMap = interaction.navigating() &&
         (event.type == SDL_FINGERDOWN || event.type == SDL_MOUSEBUTTONDOWN);
     if (!joinMap && statusBar_.handle(event)) {
+        if (statusBar_.takePackRequest()) packs_.show();
         piano_.cancel();
         crosshair_.cancelGesture();
         return Action::redraw;
@@ -58,6 +68,7 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
             crosshair_.cancelGesture();
             piano_.cancel();
         }
+        if (layerMenu_.takePackRequest()) packs_.show();
         return applyLayers(interaction);
     }
 
@@ -182,7 +193,7 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     crosshair_.setViewport(frame.logical, statusHeight());
     piano_.layout(frame.logical, statusHeight() + (crosshair_.visible() ? 96 : 0), frame.palette,
         !frame.batchMode && !frame.worldOverview && !frame.official && layers_.display.showsNautical() &&
-        !layerMenu_.open() && !crosshair_.detailsOpen());
+        !menuOpen() && !crosshair_.detailsOpen());
     if (auto batch = piano_.draw()) {
         renderer_.applyOverlayBatch(std::move(batch->coverage));
         if (!renderer_.applyUiBatch(std::move(batch->ui)).rejected.empty()) {
@@ -214,6 +225,12 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     crosshair_.draw(renderer_, inspector_);
     layerMenu_.setViewport(frame.logical, statusHeight());
     layerMenu_.draw(renderer_, !frame.batchMode);
+    std::optional<GeoPoint> boat;
+    if (const auto& p = vessel.state.position; p && (fix == navigation::Fix::recent ||
+            fix == navigation::Fix::enhanced || fix == navigation::Fix::degraded)) {
+        boat = GeoPoint{p->longitude, p->latitude};
+    }
+    packs_.draw(renderer_, frame.logical, frame.palette, frame.view, boat);
 }
 
 bool ViewerUi::presented() {

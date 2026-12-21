@@ -28,7 +28,13 @@ prepare_cached() {
         "$plotter" --prepare-cached --prepare-jobs 2 --cache-dir "$cache" "$@"
 }
 
-prepare_cached --profile > "$work/cold.log" 2>&1
+printf '%s\n' US5BOSCD US9BAD99 > "$work/selection"
+if prepare_cached --prepare-cell-list "$work/selection" > "$work/missing.log" 2>&1; then
+    exit 1
+fi
+grep -Fq 'Missing cached ENC cell: US9BAD99' "$work/missing.log"
+printf '%s\n' US5BOSCD > "$work/selection"
+prepare_cached --prepare-cell-list "$work/selection" --profile > "$work/cold.log" 2>&1
 grep -Eq '^Preparation workers: [12]$' "$work/cold.log"
 grep -Fq 'Cached preparation budget:' "$work/cold.log"
 grep -Fq '0 serial retries in' "$work/cold.log"

@@ -75,6 +75,10 @@ public:
 
     std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop) {
         const terrain_trace::Scope trace("canvas_tile_load", id);
+        if (auto prepared = installedTerrain(id)) {
+            // Keep chart overlays dynamic so newer ENC soundings can replace packed evidence.
+            return surface_.load()->apply(std::move(prepared), stop);
+        }
         if (id.zoom == 0 && world_.revision() == 0 && !packagedRoot_.load()) {
             try {
                 if (auto root = world_.loadPackagedRoot(stop)) {
