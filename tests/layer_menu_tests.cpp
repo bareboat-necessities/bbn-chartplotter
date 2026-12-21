@@ -220,8 +220,14 @@ void testViewerUiPresentation() {
     Interaction interaction(window.get(), bounds, true, false, {}, 0, 0, false, {});
     UiFrame frame{.logical = windowSize(window.get()), .palette = ChartPalette::day};
     frame.status.fields.push_back({StatusIcon::scale, "1:24000"});
-    const ActivePlan plan;
-    ui.piano().setStack({{"US5PORT1", 10000, 5, bounds}, {"peru:112", 100000, 3, bounds}}, plan);
+    // A drawn chart with soundings, so the sounding units label is shown.
+    Chart sounded{.name = "US5PORT1", .bounds = bounds};
+    sounded.tiles.emplace_back().layer = ChartLayer::soundings;
+    ActivePlan plan;
+    plan.charts.push_back({&sounded});
+    frame.view = interaction.view();
+    ui.piano().setStack({{"US5PORT1", 10000, 5, bounds}, {"peru:112", 100000, 3, bounds}}, plan,
+                        frame.view.center);
     const auto present = [&] {
         for (int attempt = 0; attempt < 10; ++attempt) {
             SDL_PumpEvents();
@@ -241,11 +247,22 @@ void testViewerUiPresentation() {
 
     const auto initial = present();
     expect(initial.uiElements && ui.piano().height(), "The chart piano did not appear");
+    press(SDLK_u, KMOD_CTRL);
+    expect(present().uiElements < initial.uiElements, "The sounding units label was not shown");
+    press(SDLK_u, KMOD_CTRL);
+    const auto labelled = present();
+    expect(labelled.uiElements == initial.uiElements, "The sounding units label did not return");
     for (const auto code : {SDLK_RIGHT, SDLK_PLUS}) {
         expect(interaction.handle(key(code)) == Interaction::Action::navigate, "Could not pan or zoom");
-        expect(present().uiGeneration == initial.uiGeneration && ui.piano().height(),
+        expect(present().uiGeneration == labelled.uiGeneration && ui.piano().height(),
                "Navigation rebuilt or removed the piano while awaiting the next stack");
     }
+    // The camera has left the center the stack was made for, so the center
+    // chart stays unknown until the next stack. The units must not wait.
+    frame.view = interaction.view();
+    expect(!ui.piano().centerChart(frame.view.center), "The camera did not leave the stack center");
+    expect(present().uiElements == labelled.uiElements,
+           "The sounding units label disappeared while awaiting the next stack");
     expect(ui.statusHeight() == 36, "Default status bar was missing");
     const auto beforeToggle = interaction.view();
     press(SDLK_s, KMOD_CTRL);

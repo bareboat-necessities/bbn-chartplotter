@@ -17,8 +17,11 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
     const bool visible = controls && !frame.worldOverview && !frame.official && layers_.display.showsNautical();
     Units units;
     std::string warning;
-    if (visible && key) {
-        if (reference_ != key->id) {
+    // The center chart lookup lags the camera while it pans or zooms. Only
+    // magnification needs it: the units follow the drawn charts, so the
+    // label must not disappear on every frame of a camera move.
+    if (visible) {
+        if (key && reference_ != key->id) {
             zoom_ = ZoomLevel::normal;
             reference_ = key->id;
         }
@@ -31,7 +34,7 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
                          std::ranges::any_of(chart.tiles, [](const Tile& t) { return t.layer == ChartLayer::soundings; }))
                     units.add(layers_.display.soundingUnit);
             }
-            if (!layers_.showZoom || chart.id() != key->id) continue;
+            if (!key || !layers_.showZoom || chart.id() != key->id) continue;
             const auto native = page && page->panelScale ? page->panelScale :
                 chart.compilationScale ? chart.compilationScale : key->scale;
             const auto ratio = magnification(native, displayedScale(frame.view), zoom_);
