@@ -157,6 +157,17 @@ void attribute(std::vector<FeatureAttribute>& fields, const std::string& name, c
     else fields.emplace_back(name, std::monostate{});
 }
 
+std::size_t hydroFrameLength(std::istream& in) {
+    namespace h = osea::hydro;
+    h::Bytes prefix;
+    do {
+        const auto byte = in.get();
+        h::check(byte != std::char_traits<char>::eof() && prefix.size() < 5);
+        prefix.push_back(static_cast<std::uint8_t>(byte));
+    } while (prefix.back() & 128);
+    return h::Cursor{prefix}.number(34u << 20);
+}
+
 // Keep each multipoint as one feature throughout spooling and indexing.
 // The native portrayal and navigation queries both read its individual Z values.
 // Keep the independently distributed raster vectors intact. Use the
@@ -229,12 +240,7 @@ void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::
     bool skippedSurvey = false;
     while (in.peek() != std::char_traits<char>::eof()) {
         if (stop.stop_requested()) throw std::runtime_error("OSEA depth import cancelled");
-        h::Bytes prefix;
-        do {
-            h::check(in.good() && prefix.size() < 5);
-            prefix.push_back(static_cast<std::uint8_t>(in.get()));
-        } while (prefix.back() & 128);
-        h::Bytes bytes(h::Cursor{prefix}.number(34u << 20));
+        h::Bytes bytes(hydroFrameLength(in));
         h::check(bool(in.read(reinterpret_cast<char*>(bytes.data()), bytes.size())));
         auto block = h::decode(bytes);
         const auto factor = h::validate(block.source);
@@ -488,6 +494,38 @@ std::size_t oseaDecoderReservation(std::size_t wholeCellEstimate) {
     constexpr auto frame = std::max(limits.surfaceBytes, limits.blockBytes);
     constexpr std::size_t streaming = limits.blockBytes + (1ULL << limits.windowLog) + frame + 6 * frame;
     return std::min(wholeCellEstimate, streaming);
+}
+
+std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::size_t estimate,
+                                       std::stop_token stop) {
+    namespace h = osea::hydro;
+    auto peak = oseaDecoderReservation(estimate);
+    auto depth = tile;
+    depth.replace_extension(".oh6");
+    if (!std::filesystem::is_regular_file(depth)) return peak;
+    const auto size = std::filesystem::file_size(depth);
+    h::check(size > 0 && size <= (128u << 20));
+    std::ifstream in(depth, std::ios::binary);
+    h::check(in.good());
+    // Geography and hydro frames are consumed sequentially. Read only the
+    // frame headers, accounting for compressed input, decoded bytes and
+    // the same 6x conversion allowance used for geometry and spool buffers.
+    while (in.peek() != std::char_traits<char>::eof()) {
+        if (stop.stop_requested()) throw std::runtime_error("OSEA depth admission cancelled");
+        const auto length = hydroFrameLength(in);
+        const auto start = static_cast<std::streamoff>(in.tellg());
+        h::check(start >= 0 && static_cast<std::uintmax_t>(start) + length <= size);
+        std::array<char, 18> header{}; // maximum Zstandard frame header
+        const auto count = std::min(header.size(), length);
+        h::check(bool(in.read(header.data(), count)));
+        const auto decoded = ZSTD_getFrameContentSize(header.data(), count);
+        h::check(decoded >= 3 && decoded <= (32u << 20));
+        peak = std::max(peak, hydroFrameBudget(length, decoded));
+        in.seekg(start + static_cast<std::streamoff>(length));
+        h::check(in.good());
+    }
+    h::check(in.eof() && !in.bad());
+    return peak;
 }
 
 DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRecordConsumer& consume,

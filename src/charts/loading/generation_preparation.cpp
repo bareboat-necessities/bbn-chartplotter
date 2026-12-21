@@ -124,7 +124,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             workspaceBytes = std::min(preparationWorkspaceBytes, estimate);
             const bool community = provider == ChartProvider::openseamap;
             const bool s101 = !dataset && !community && isS101Cell(base);
-            const auto decoderBytes = dataset ? 0 : community ? oseaDecoderReservation(estimate)
+            const auto decoderBytes = dataset ? 0 : community ? oseaPreparationReservation(base, estimate, stop)
                                                                : compiler.decoderBudget(estimate, s101);
             work = compiler.reservePreparation(base, std::max(workspaceBytes, decoderBytes), stop);
             if (ingesting) observe({IngestionState::running});
