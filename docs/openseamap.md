@@ -33,7 +33,7 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 4 Approach | > 65,000 to 200,000 | 0.25° |
 | 5 Harbor | ≤ 65,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/7fc357ee8d784232810eb979a7506f5ee444ef41/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/311a9e2561700c6b8dd8ecafcd923060846eec03/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -118,7 +118,7 @@ and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
 are omitted unless there is boating or nautical evidence. From one to five
 hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/7fc357ee8d784232810eb979a7506f5ee444ef41/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/311a9e2561700c6b8dd8ecafcd923060846eec03/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
@@ -274,3 +274,27 @@ One cold run took 7.276 s. Three immediate cachedOseaSlice checks took
 0.412, 0.167 and 0.137 ms with a warm filesystem cache. These timings
 exclude preparation, rendering and catalog retrieval. Live v6 regional
 checks remain dependent on production publication.
+
+### Three-cell write audit
+
+These separate runs used two preparation workers on Linux amd64 with
+a debug build, the same Texel, Zeeland and Cuxhaven Harbor cells, and a
+fresh workspace volume cache for each cold pass. The final rows use
+consecutive edges and spatial grouping. An immutable depth pack is hard
+linked into staging where supported, with a copy fallback. Warm passes
+use the installed generation.
+
+| Input | Cold s | Warm s | Peak RSS MB | WAL writes MB | Linux write_bytes MB | Prepared MB |
+|---|---:|---:|---:|---:|---:|---:|
+| Geography | 13.45 | 0.350 | 147.58 | 10.93 | 70.08 | 22.39 |
+| Initial edges, shared headers | 61.22 | 0.363 | 147.99 | 49.80 | 567.50 | 106.05 |
+| Grouped edges, shared headers and staging links | 64.82 | 0.397 | 148.14 | 49.50 | 540.88 | 101.12 |
+
+The process counters were sampled every 10 ms from /proc. The WAL column
+counts successful pwrite64 bytes on paths ending in -wal. The final cold
+pass wrote 49,503,632 WAL bytes in 31,740 calls with 33 process-wide
+fdatasync calls. Peak WAL file size was 30,187,304 bytes. The final warm
+pass issued no WAL writes. Linux write_bytes is a sampled kernel counter,
+not device-level flash wear. Prepared sizes count apparent file lengths
+and exclude the provider directory. Concurrent verification and variable
+machine load affect timing. No cold speed improvement is established.

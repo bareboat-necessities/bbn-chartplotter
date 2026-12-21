@@ -133,6 +133,7 @@ inline Bytes encode(const Block& block) {
             check(path.size() <= 1000000);
             varint(raw,path.size());
             vertex(path.front());
+            size_t expected=0; // Code 1 continues a directed run of adjacent edge IDs.
             for (size_t i=1;i<path.size();++i) {
                 auto a=last,b=path[i];
                 check(a!=b && edges.size()<1000000);
@@ -141,7 +142,9 @@ inline Bytes encode(const Block& block) {
                     varint(raw,0);
                     vertex(b);
                 } else {
-                    varint(raw,it->second ^ (a>b));
+                    auto ref=it->second ^ (a>b);
+                    varint(raw,ref==expected ? 1 : ref);
+                    expected=(ref&1) ? ref-2 : ref+2;
                     last=b;
                 }
             }
@@ -194,10 +197,13 @@ inline Block decode(const Bytes& data) {
             budget-=length;
             auto& p=shape.paths.emplace_back();
             p.push_back(vertex());
+            size_t expected=0; // Code 1 continues a directed run of adjacent edge IDs.
             while (p.size()<length) {
                 auto ref=c.number(2*edges.size()+1);
                 if (ref) {
-                    check(ref>=2);
+                    if(ref==1) ref=expected;
+                    check(ref>=2 && ref/2<=edges.size());
+                    expected=(ref&1) ? ref-2 : ref+2;
                     auto e=edges[ref/2-1];
                     check(e[ref&1]==last);
                     last=e[1-(ref&1)];

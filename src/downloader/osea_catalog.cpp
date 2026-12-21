@@ -334,17 +334,34 @@ void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::p
     osea::Query directory;
     directory.features = directory.surfaces = false;
     osea::read(tile, directory, {}, {}, stop);
+    auto companion = target;
+    companion.replace_extension(".oh6");
+    // Never keep a companion from a previous use of this staging path.
+    if (companion == target) throw std::runtime_error("Invalid OSEA staging path");
+    fs::remove(companion);
     if (!slice.depthSha256.empty()) {
         const auto depth = pack.parent_path() / (slice.depthSha256 + ".depth.pack");
         if (!fs::is_regular_file(depth)) return;
         if (fs::file_size(depth) != slice.depthBytes) throw std::runtime_error("Bad OSEA depth pack length");
         std::ifstream source(depth, std::ios::binary);
-        auto companion = target;
-        companion.replace_extension(".oh6");
-        std::ofstream output(companion, std::ios::binary);
-        verifyBytes(source,slice.depthBytes,slice.depthSha256,stop,&output);
-        output.close();
-        if (!output) throw std::runtime_error("Incomplete OSEA depth pack");
+        std::error_code error;
+        if (!fs::is_symlink(depth)) fs::create_hard_link(depth, companion, error);
+        else throw std::runtime_error("Unexpected OSEA depth symlink");
+        try {
+            if (!error) {
+                std::ifstream staged(companion, std::ios::binary);
+                verifyBytes(staged, slice.depthBytes, slice.depthSha256, stop);
+            } else {
+                // FAT and cross-volume staging cannot share inodes.
+                std::ofstream output(companion, std::ios::binary);
+                verifyBytes(source, slice.depthBytes, slice.depthSha256, stop, &output);
+                output.close();
+                if (!output) throw std::runtime_error("Incomplete OSEA depth pack");
+            }
+        } catch (...) {
+            fs::remove(companion, error);
+            throw;
+        }
     }
 }
 

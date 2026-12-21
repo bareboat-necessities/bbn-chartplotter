@@ -615,7 +615,11 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             }
         },{});
         require(groups==1 && areas==1,"Hydrographic layer was not ingested");
-        fs::remove(fs::path(output).replace_extension(".oh6"));
+        extractOseaTile(path, cell, output, {});
+        require(!fs::exists(fs::path(output).replace_extension(".oh6")), "Stale depth survived geography extraction");
+        std::ofstream(depth, std::ios::binary) << std::string(raw.size(), 'x');
+        rejects([&]{extractOseaTile(path,views.back(),output,{});});
+        require(!fs::exists(fs::path(output).replace_extension(".oh6")), "Corrupt depth staged");
         fs::resize_file(depth,raw.size()-1);
         rejects([&]{extractOseaTile(path,views.back(),output,{});});
         fs::remove(depth);
