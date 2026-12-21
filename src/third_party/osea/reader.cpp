@@ -92,6 +92,11 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
       require(t.band == 4 && digest(t.depthSha256) &&
                   depth.at("bytes").is_number_unsigned(),
               "invalid depth reference");
+      t.depthSource = depth.at("source").get<std::string>();
+      t.depthDatum = depth.at("datum").get<std::string>();
+      require((t.depthSource == "RWS" && !t.depthDatum.empty() && t.depthDatum.size() <= 48) ||
+                  (t.depthSource == "PANGAEA.972152" && t.depthDatum == "MSL"),
+              "unknown hydrographic source or datum");
       t.depthBytes = depth.at("bytes").get<uint64_t>();
       require(t.depthBytes > 0 && t.depthBytes <= (128ull << 20),
               "invalid depth size");

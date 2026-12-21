@@ -31,6 +31,7 @@ struct OseaSlice {
     std::uint64_t depthBytes{};
     std::filesystem::path depthPath{};
     bool localEvaluation{};
+    std::string depthSource{}, depthDatum{};
 };
 
 std::vector<ProviderCell> readOseaCatalogue(const std::filesystem::path&, std::stop_token);

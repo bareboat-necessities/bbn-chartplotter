@@ -81,7 +81,7 @@ std::string ProviderCell::version() const {
     std::array<unsigned char, 32> result;
     if (!EVP_Digest(key.data(), key.size(), result.data(), nullptr, EVP_sha256(), nullptr))
         throw std::runtime_error("Cannot fingerprint OSEA layers");
-    return "hydro6-" + hexDigest(result);
+    return (osea->depthSource=="PANGAEA.972152" ? "grid6-" : "hydro6-") + hexDigest(result);
 }
 
 void cacheOseaDepth(const ProviderCell& cell, bool offline, std::stop_token stop) {
@@ -145,7 +145,7 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
             static_cast<std::uint32_t>(tile.length), tile.featureCount.value(), binaryDigest(tile.sha256),
             descriptor, bounds(tile.display), tile.viewMask, tile.depthSha256, tile.depthBytes,
             tile.depthSha256.empty() ? fs::path{} : path.parent_path() / "packages" / (tile.depthSha256+".depth.pack"),
-            catalogue.metadata.value("localEvaluation",false));
+            catalogue.metadata.value("localEvaluation",false),tile.depthSource,tile.depthDatum);
         cells.push_back(std::move(cell));
     }
     return cells;

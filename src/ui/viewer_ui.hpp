@@ -100,7 +100,7 @@ private:
     navigation::ZoomLevel zoom_{};
     std::string reference_;
     std::optional<std::tuple<Point, ChartPalette, std::string, std::string, unsigned, double>> indicators_;
-    void updateAttribution(bool visible, const UiFrame& frame, bool community, bool depth);
+    void updateAttribution(bool visible, const UiFrame& frame, bool community, unsigned depth);
 
     Renderer& renderer_;
     SelectionInspector& inspector_;
@@ -112,7 +112,7 @@ private:
     StatusBar statusBar_;
     bool traceStatus_{};
     std::string lastStatus_;
-    std::optional<std::tuple<Point, double, bool, bool, ChartPalette>> attributionLayout_;
+    std::optional<std::tuple<Point, double, bool, unsigned, ChartPalette>> attributionLayout_;
 };
 
 } // namespace chart::app

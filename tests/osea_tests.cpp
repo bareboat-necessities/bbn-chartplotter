@@ -596,7 +596,10 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         payload.insert(payload.end(),block.begin(),block.end());
         const std::string raw(payload.begin(),payload.end());
         auto sample = catalog;
-        sample["tiles"][0]["depth"] = {{"bytes",raw.size()},{"sha256",digest(raw)}};
+        sample["tiles"][0]["depth"] = {{"bytes",raw.size()},{"sha256",digest(raw)},{"source","PANGAEA.972152"},{"datum","LAT"}};
+        std::ofstream(index) << sample;
+        rejects([&]{readOseaCatalogue(index,{});});
+        sample["tiles"][0]["depth"]["source"]="RWS";
         std::ofstream(index) << sample;
         auto views = readOseaCatalogue(index,{});
         require(views.back().osea->depthSha256 == digest(raw), "Lost depth reference");

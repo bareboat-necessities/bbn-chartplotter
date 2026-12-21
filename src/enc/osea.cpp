@@ -205,6 +205,11 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
             f.sourceAttributes.emplace_back("osea:sourceIndex",source->second);
             f.sourceAttributes.emplace_back("osea:datum",header.at("datum").get<std::string>());
             f.sourceAttributes.emplace_back("osea:restrictions",header.at("restrictions").get<std::string>());
+            if (header.at("kind")=="interpolated") {
+                f.sourceAttributes.emplace_back("osea:kind",std::string("interpolated"));
+                f.sourceAttributes.emplace_back("osea:survey",header.at("survey").get<std::string>());
+                f.sourceAttributes.emplace_back("osea:quality",header.at("quality").get<std::string>());
+            }
             f.attributes.emplace_back("sourceIndication.source",publisher);
             for (const auto& [key,value] : attrs.items()) attribute(f.sourceAttributes,key,value);
             if (block.source.contains("dsid") && block.source.at("dsid").contains("DSPM_SDAT")) {

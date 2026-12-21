@@ -130,7 +130,7 @@ void ViewerUi::resetInspection() {
     else inspector_.clear(renderer_);
 }
 
-void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool community, bool depth) {
+void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool community, unsigned depth) {
     constexpr auto attributionId = std::numeric_limits<OverlayId>::max();
     const auto logical = frame.logical;
     if (!visible) {
@@ -147,7 +147,11 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
     const auto ink = community && frame.palette == chart::ChartPalette::day
         ? chart::color(28, 45, 56) : chart::color(246, 249, 252);
     auto result = renderer_.applyUiBatch({{{attributionId,
-        chart::OverlayAnnotation{position, depth ?
+        chart::OverlayAnnotation{position, depth == 2 ?
+                                 "© OpenStreetMap · ODbL · OpenSeaMap · 2023 MSL grid contours · Keller et al. (2025) PANGAEA.972152 CC BY 4.0 · Not for navigation" :
+                                 depth == 3 ?
+                                 "© OpenStreetMap · ODbL · OpenSeaMap · Rijkswaterstaat + Keller et al. PANGAEA.972152 CC BY 4.0 · Mixed datums · Evaluation only" :
+                                 depth ?
                                  "© OpenStreetMap · ODbL · OpenSeaMap · Rijkswaterstaat · Partial depths · Evaluation only" :
                                  community && logical.x >= 520 ?
                                  "© OpenStreetMap contributors · ODbL · OpenSeaMap · " + ui::tr("Depths unknown") :
@@ -181,9 +185,12 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     }
     const bool community = layers_.display.showsNautical() && std::ranges::any_of(plan.charts,
         [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
-    const bool depth = community && std::ranges::any_of(plan.charts, [](const auto& entry) {
-        return chart::isCommunityChart(entry.chart->id()) && entry.chart->sourcePackageVersion.starts_with("hydro6-");
-    });
+    unsigned depth = 0;
+    if (community) for (const auto& entry : plan.charts) {
+        if (!chart::isCommunityChart(entry.chart->id())) continue;
+        if (entry.chart->sourcePackageVersion.starts_with("hydro6-")) depth |= 1;
+        if (entry.chart->sourcePackageVersion.starts_with("grid6-")) depth |= 2;
+    }
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
                       frame, community, depth);
     indicators(frame, plan);

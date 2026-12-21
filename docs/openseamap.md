@@ -33,7 +33,7 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 4 Approach | > 65,000 to 200,000 | 0.25° |
 | 5 Harbor | ≤ 65,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/311a9e2561700c6b8dd8ecafcd923060846eec03/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/62d1eb46a63a6f166ffda5a400f58b423b6b1b74/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -118,7 +118,7 @@ and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
 are omitted unless there is boating or nautical evidence. From one to five
 hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/311a9e2561700c6b8dd8ecafcd923060846eec03/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/62d1eb46a63a6f166ffda5a400f58b423b6b1b74/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
@@ -307,3 +307,20 @@ disabled, --prepare-cached found both Approach and Harbor and completed
 2/2 meshes in 5.470 s cold and 0.188 s warm on the debug build. The
 application tests also exercise an idle offscreen sweep from a full pack
 and from a slice, and reject same-length corruption during discovery.
+
+### Historical survey contours
+
+The Helgoland research pilot is a separate geographic supplement within
+OSEA. Its contour lines derive from the 2 m multibeam grid surveyed in
+June 2023, referenced to mean sea level. No grid cells become point
+soundings. Displayed grid contours retain the source survey and quality
+fields, and their attribution distinguishes the grid from Dutch charted
+values. Mixed views carry a warning. Depths outside contributed coverage
+remain unknown.
+
+Source credit to Keller, Mareike, Jochen Mohrmann, Julian B Stauffer and
+Sophie Baban (2025), [HE622 Tiefe Rinne](https://doi.org/10.1594/PANGAEA.972152),
+PANGAEA, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The generator interpolated one-metre contours and transformed projected
+coordinates to WGS84. This historical research pilot is unsuitable for
+navigation.

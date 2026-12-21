@@ -59,6 +59,7 @@ struct Tile {
   unsigned viewMask{};
   std::string depthSha256{};
   uint64_t depthBytes{};
+  std::string depthSource{}, depthDatum{};
 };
 struct Query {
   Bounds bounds{-180, -90, 180, 90};
