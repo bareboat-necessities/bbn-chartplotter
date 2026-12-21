@@ -43,3 +43,35 @@ See [detailed source decisions](https://github.com/bareboat-necessities/osm-char
 * The public release validator rejects unreviewed source headers, local-only evaluations, changed survey attachments, invalid source footprints and missing provenance. Keep the original catalog with each set of packs; no local-only product is published.
 * For any supplementary depth, the chart must remain visibly incompletely surveyed and explicitly not for navigation. Contours and colored depth ranges are contextual graphics, not official ENCs or route-clearance evidence.
 * Source credit, license links, changed-data indication and the corresponding machine-readable database must accompany redistribution. This document supplements, not replaces, the actual license texts and notices.
+
+## Netherlands · channel grid review
+
+Only the following standalone raster products are in scope. Each dataset
+record links to CC0 1.0. That dedication is the basis for redistribution
+of modified raster derivatives. The warning is about intended use and does
+not grant rights to the separate Inland ENC exchange sets or their partner
+layers. Those sets remain excluded from publication. Preserve the RWS
+non-navigation notice in the installed notices and the chart display.
+
+| RWS record | Reviewed footprint | Vertical reference | File date |
+|---|---|---|---|
+| [West-Nederland Noord](https://www.nationaalgeoregister.nl/geonetwork/srv/api/records/1986875a-f58b-4511-8323-96881f456673/formatters/xml) | Amsterdam and North Sea Canal | NAP | 2026-12-19 |
+| [IJmuiden](https://www.nationaalgeoregister.nl/geonetwork/srv/api/records/48259a21-983e-4f44-9f21-5fb7b89c0ebd/formatters/xml) | Sea approach | LAT | 2026-03-01 |
+| [Zee en Delta Zuid](https://www.nationaalgeoregister.nl/geonetwork/srv/api/records/54adb0e3-a17f-41fc-b0aa-13df1896bcbc/formatters/xml) | Vlissingen window | NAP | 2026-12-19 |
+| [Waddenzee](https://www.nationaalgeoregister.nl/geonetwork/srv/api/records/eafd7b8c-a60a-4721-b3c4-df7f37931cf6/formatters/xml) | Marsdiep window | NAP | 2026-12-18 |
+| [Rotterdam](https://www.nationaalgeoregister.nl/geonetwork/srv/api/records/851dcb53-ff98-41cb-ab8d-0433e11f12b2/formatters/xml) | Sea approach window | LAT | 2026-03-02 |
+
+File dates describe the server snapshots, not individual surveys. The
+source grids are 1 m RD New elevations. The displayed model samples at
+1/6000 degree, about 11 by 19 m. The shared Approach and Harbor supplement
+contains no synthetic soundings. NAP and LAT stay distinct. The overlapping
+Amsterdam and IJmuiden extents are partitioned at 4.53° E without blending.
+This can leave unknown water where the assigned grid has gaps.
+
+Set OSEA_ENABLE_NL_RWS_GRIDS=OFF to exclude acquisition and generation.
+The registry pins whole TIFF bytes or a native projected window specified
+as left, top, columns and rows. Window hashes cover uncompressed row-major
+little-endian Float32 elevations including NoData. Verify RD New, pixel
+alignment and size before hashing. An upstream change at the same URL
+requires a new review before a clean build can use it. A restored cache
+can reuse only the pinned edition. Never remove checksum checks to refresh.
