@@ -1,0 +1,99 @@
+// Replay the Linux reference artifact through the production download and
+// activation code. Only the HTTPS transport is substituted in this executable.
+#include "downloader/http_fetch.hpp"
+#include "packs/manager.hpp"
+#include <nlohmann/json.hpp>
+#include <array>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+
+namespace fs=std::filesystem;
+using nlohmann::json;
+namespace {
+constexpr std::string_view origin="https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/";
+json manifest;
+int bodies{}, catalogues{}, resumes{};
+std::uint64_t transferred{};
+bool interrupted{}, corrupted{};
+
+void check(bool ok,const char* message) {
+    if(!ok) throw std::runtime_error(message);
+}
+std::string execute(const std::vector<std::string>& args,bool success=true) {
+    std::ostringstream out;
+    if((bbn::packs::run(args,out)==0)!=success) throw std::runtime_error("Unexpected management result "+out.str());
+    return out.str();
+}
+}
+
+namespace chart {
+void fetchHttps(const std::string& url,const fs::path& path,std::uint64_t limit,
+                std::stop_token,long,const char*) {
+    check(url==std::string(origin)+"catalog-v1/catalog.json","Unexpected catalogue origin");
+    ++catalogues;
+    const auto data=json{{"version",1},{"packs",json::array({manifest})}}.dump();
+    check(data.size()<limit,"Catalogue limit");
+    std::ofstream(path)<<data;
+}
+
+void fetchHttps(const std::string& url,const fs::path& path,std::uint64_t limit,
+                std::stop_token,const HttpFetchOptions& options,HttpFetchResult&) {
+    ++bodies;
+    const auto name=url.substr(url.rfind('/')+1);
+    check(url==std::string(origin)+"noaa-east-v1-ci-1/"+name,"Unexpected volume origin");
+    check(name.starts_with("noaa-east.bbnpak.") && name.size()==20,"Invalid part name");
+    const auto file=fs::path("reference")/name;
+    check(fs::file_size(file)==limit && options.identityEncoding && options.onWrite,"Incorrect transfer bounds");
+    std::ifstream in(file,std::ios::binary);
+    if(options.resumeFrom) {
+        ++resumes;
+        check(options.resumeFrom==357 && fs::file_size(path)==357,"Bad range retry");
+        in.seekg(357);
+    }
+    std::ofstream output(path,std::ios::binary | (options.resumeFrom?std::ios::app:std::ios::trunc));
+    std::array<char,357> block;
+    while(in) {
+        in.read(block.data(),block.size());
+        auto n=in.gcount();
+        if(!n) break;
+        if(!corrupted && name.ends_with(".002")) {
+            block[0]^=1;
+            corrupted=true;
+        }
+        output.write(block.data(),n);
+        options.onWrite(block.data(),n);
+        transferred+=n;
+        if(!interrupted) {
+            interrupted=true;
+            throw RetryableDownloadError("Interrupted test volume");
+        }
+    }
+}
+}
+
+int main() try {
+    const fs::path root="transport-test";
+    check(!fs::exists(root),"Use a fresh test directory");
+    manifest=json::parse(std::ifstream("reference/noaa-east.manifest.json"));
+    bbn::packs::configure(root,nullptr);
+    execute({"--download-pack","noaa-east","--offline"},false);
+    check(!catalogues && !bodies,"Offline command contacted the network");
+    execute({"--download-packs-bbox","-74.2,40.6,-74,40.8","--dry-run"});
+    check(catalogues==1 && !bodies,"Dry run downloaded chart files");
+    execute({"--download-pack-region","noaa-east"});
+    check(resumes==1 && corrupted && bodies==int(manifest.at("volumes").size())+2,"Retry count mismatch");
+    const auto expected=manifest.at("compressed_size").get<std::uint64_t>()+
+                        manifest.at("volumes").at(1).at("size").get<std::uint64_t>();
+    check(transferred==expected,"Resumed transfer copied bytes twice");
+    execute({"--verify-packs","--offline"});
+    execute({"--update-packs"});
+    check(catalogues==3 && transferred==expected,"Unchanged revision downloaded twice");
+    execute({"--remove-pack","noaa-east","--offline"});
+    check(!fs::exists(root/"noaa-east/ci-1"),"Removal failed");
+    std::cout<<"Catalogue replay, range recovery, checksum retry, offline verification and removal passed\n";
+} catch(const std::exception& e) {
+    std::cerr<<e.what()<<'\n';
+    return 1;
+}

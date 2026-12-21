@@ -64,6 +64,7 @@ jobs:
           done
           cd reference
           sha256sum *.manifest.json > manifests.sha256
+          sha256sum manifests.sha256
           echo "digest=$(sha256sum manifests.sha256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -115,6 +116,7 @@ jobs:
           echo "$MANIFEST_SHA256  reference/manifests.sha256" | sha256sum -c -
           (cd reference && sha256sum -c manifests.sha256)
           "$GITHUB_WORKSPACE/build/pack-reader"
+          "$GITHUB_WORKSPACE/build/pack-transport"
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         if: runner.os == 'Windows'
         with:
@@ -144,3 +146,4 @@ jobs:
             if ((Get-FileHash -Algorithm SHA256 "reference/$file").Hash -ne $expected) { throw "Wrong manifest $file" }
           }
           & "$env:GITHUB_WORKSPACE/build/Release/pack-reader.exe"
+          & "$env:GITHUB_WORKSPACE/build/Release/pack-transport.exe"

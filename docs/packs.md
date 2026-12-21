@@ -71,3 +71,14 @@ Use approved charts for navigation. Check data dates and local notices. OSEA cov
 ## Verifying the same files on each platform
 
 The [reference workflow](../.github/workflows/universal-pack.yml) generates four synthetic packs once on Linux amd64 and publishes a single temporary test artifact. Each runner checks the same manifest list against the producer digest, checks every manifest and installs the verified volumes offline. The test executable has no chart compiler. It reads 127 vector meshes, tests geographic routing across four feature shards, checks terrain halo and surface classes, decodes all five basemap detail levels and reads two time-stamped samples through the station index. It repeats these checks after relocation. The support checks exercise file layouts and indexing. They do not run a Vulkan display or compare real-world terrain quality.
+
+### Raspberry Pi verification
+
+Use a native 64-bit Debian Trixie system. Extract the single `universal-reference` artifact from a successful producer job. Copy the digest printed by `sha256sum manifests.sha256` in that job. The last argument selects an existing directory on microSD or NVMe.
+
+```sh
+sudo apt install build-essential cmake libcurl4-openssl-dev libssl-dev libsqlite3-dev libzstd-dev nlohmann-json3-dev time
+bash tests/pack_reference/verify-device.sh /media/usb/universal-reference "$DIGEST" /mnt/nvme
+```
+
+The script verifies all manifests, builds only the reader and records the device model, filesystem, elapsed time, peak RSS and block I/O. Timings cover the combined reference test. They cannot establish per-GiB rates on real chart collections.
