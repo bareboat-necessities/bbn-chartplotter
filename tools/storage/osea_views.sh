@@ -28,7 +28,11 @@ shopt -s nullglob
 for file in "$root/after/$dir/packages/"*.depth.pack; do
     ln "$file" "$root/after/$dir/"
 done
-python3 tiles/tools/bathymetry.py "$region" "$root/after/$index" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
+# A released model catalog is already populated. Reattaching would find
+# no eligible owners and fail the generator's nonempty-output check.
+if ! jq -e 'any(.hydrography[]?; .kind=="modeled")' "$root/after/$index" >/dev/null; then
+    python3 tiles/tools/bathymetry.py "$region" "$root/after/$index" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
+fi
 python3 tiles/tools/check-depth.py "$region" "$root/after/$index" --files
 for file in "$root/after/$dir/"*.depth.pack; do
     target="$root/after/$dir/packages/${file##*/}"
