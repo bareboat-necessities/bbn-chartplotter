@@ -168,7 +168,7 @@ the June 2023 grids by Keller, Mohrmann, Stauffer and Baban (2025),
 [PANGAEA.972152](https://doi.org/10.1594/PANGAEA.972152) and
 [PANGAEA.972153](https://doi.org/10.1594/PANGAEA.972153),
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-See [source and modification notices](OSEA-NOTICES.md).
+See [source and modification notices](OSEA-NOTICES.md) and the [source provenance and licensing review](OSEA-DATA-PROVENANCE.md).
 The views use `--view=7.854,54.117,7.950,54.155` and
 `--view=7.932,55.021,7.971,55.036` respectively.
 
@@ -582,6 +582,6 @@ bytes available on disk and excludes those transfer effects.
 
 ### European depth evaluation
 
-The same OSEA reader accepts selected Norwegian grid derivatives and Finnish inland contours. Inspect a modeled feature for its dataset, edition, quality and nominal resolution in metres where available. The source record retains unverified vertical references. Never infer safe water from these contours. The [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/7e01303896570859891a2689f1005c3ba79af61c/docs/europe-bathymetry.md) distinguishes regional models from individual surveys and local evaluations.
+The same OSEA reader accepts selected Norwegian grid derivatives, Finnish inland contours, EMODnet contextual grid derivatives, and the reviewed Fehmarn and SOCIB surveys. All are non-navigational supplements; partial-survey portrayal remains. Inspect a modeled feature for its dataset, edition, quality and nominal resolution in metres where available. The source record retains unverified vertical references. Never infer safe water from these contours. The [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/bacdf5e4baabdfb1eb7e70a73b803a0c502580c3/docs/europe-bathymetry.md) distinguishes regional models from individual surveys and local evaluations.
 
 Run `bash tools/storage/osea_views.sh europe` in the rendering workflow environment for paired offline captures. It requires a complete released v6 geography catalog. The before cache omits depth references. The after cache keeps existing survey supplements and uses the pinned generator for uncovered cells. Compare all views, including the night, rotated and tilted examples, against land and survey boundaries before release.

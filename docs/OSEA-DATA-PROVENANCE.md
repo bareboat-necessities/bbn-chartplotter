@@ -1,0 +1,45 @@
+# OSEA v6 data provenance, licenses, and use boundaries
+
+Reviewed 2026-12-21. OSEA is an unofficial community geographic database with independent supplementary depth layers. **For reference and evaluation only. Not for navigation, route-clearance decisions, or safety at sea.** The absence of a depth, reef, obstruction, or hazard is not evidence that it is absent in the real world.
+
+## Which data is used and why
+
+The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/bacdf5e4baabdfb1eb7e70a73b803a0c502580c3/config/bathymetry.json) govern the corresponding attachments.
+
+| Source | Data incorporated | Rights / basis for redistribution | Conditions and limitations |
+| --- | --- | --- | --- |
+| [OpenStreetMap](https://www.openstreetmap.org/copyright), including [OpenSeaMap](https://www.openseamap.org/) seamarks; extracts via [Geofabrik](https://download.geofabrik.de/) and [BBBike](https://download.bbbike.org/osm/bbbike/) | Coastlines, water, objects, names, seamark tags, selected land context | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) | Visible attribution, derivative database share-alike and corresponding machine-readable access. Geofabrik and BBBike are delivery services, not independent licenses over OSM content. |
+| [OpenCPN OSMSHP 2024.4](https://github.com/chartcatalogs/shapefiles/releases/tag/2024.4) | OSM-derived broad-scale coastline geometry | ODbL; preserve OSM provenance and credits | Independent from depth measurements. Geometry is simplified and clipped. |
+| [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) | Global geographic context | Public domain | Retain provenance. No bathymetric sounding inference. |
+| [GEBCO 2026](https://doi.org/10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa) | Global/regional coarse depth context | Public domain, [GEBCO terms](https://www.gebco.net/data-products/gridded-bathymetry-data) | Observe non-navigation/safety warning, acknowledge GEBCO and no endorsement. 15 arc-second grid is not survey resolution. |
+| [Geoscience Australia 250 m](https://doi.org/10.26186/151280), [Perth 30 m](https://doi.org/10.26186/151514) | Reviewed Australian compilation and regional subset | CC BY 4.0; [source-specific notices](OSEA-NOTICES.md) include AHO and CSIRO contributions | Credit Commonwealth and contributors, record changes, retain datum and original limitations. |
+| [NIED Global tsunami Terrain Model](https://doi.org/10.17598/NIED.0021) | Selected Japanese grid windows | CC BY 4.0 for NIED's released composite | No direct extraction of independently restricted upstream data; unverified native datum, no fabricated soundings. |
+| [PANGAEA HE622 Helgoland](https://doi.org/10.1594/PANGAEA.972152), [Sylt](https://doi.org/10.1594/PANGAEA.972153) | Historical survey-derived contours and areas | CC BY 4.0 | Credit authors, transformations, original date and MSL reference. Historical data is not a current navigation chart. |
+| [Kartverket 50 m](https://kartkatalog.geonorge.no/metadata/uuid/8896c751-f3e0-4e4c-86e2-7579cea1f111) | Reviewed Norwegian coastal windows | CC BY 4.0 | Attribution, variable resolution and unverified vertical reference. |
+| [Syke inland depths](https://www.syke.fi/en/environmental-data/downloadable-spatial-datasets) | Selected Finnish lake contours | CC BY 4.0 | Historical contours, local lake reference, not coastal coverage. |
+| [EMODnet European DTM 2024](https://doi.org/10.12770/cf51df64-56f9-4a99-b1aa-36b8d7b743a1) | Selected Baltic and Mediterranean composite LAT grid subsets, generalized to depth contours and areas | [Official product metadata](https://erddap.emodnet.eu/erddap/info/bathymetry_dtm_2024/index.html) expressly allows free use and redistribution; credit the consortium under its published terms | Separate dataset warning specifically excludes navigation/safety-at-sea use. OSEA uses these as non-navigational contextual visualization only; partial-survey pattern and explicit warning remain. Nominal grid spacing ~115 m, effective resolution is often worse. No inference of surveyed soundings. |
+| [RV Littorina L13-20](https://doi.org/10.1594/PANGAEA.938628) | Narrow Fehmarn Belt research strip | CC BY 4.0 | Unknown vertical reference. No soundings or safety assessment; do not extend past the raster footprint. |
+| [SOCIB coastal topobathymetries](https://doi.org/10.5281/zenodo.20379067) | Cala Millor, Muro and Son Bou 10 m grids, selected pinned 2024 survey times | CC BY 4.0 | Credit researchers and SOCIB, preserve geoid reference and QC status. Gridded values are interpolated, not charted soundings. |
+
+CC BY sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unless explicitly noted. The source-specific citations, dates and transformation records are packaged in [OSEA-NOTICES.md](OSEA-NOTICES.md) and catalog headers. The ODbL geography and separately licensed OH6 attachments are independently encoded; the MIT software license does not relicense the data. Combining layers for display does not eliminate the original obligations.
+
+## What is not redistributed
+
+| Source/category | Reason |
+| --- | --- |
+| [Baltic Sea Bathymetry Database](https://www.bshc.pro/data/) | Additional restrictions explicitly exclude electronic chart display and route planning; a disclaimer cannot remove those restrictions. |
+| German BSH nautical products and [10 m Baltic DTM](https://gdi.bsh.de/de/metadata/Digital-Terain-Model-of-the-Baltic-Sea-10-m.xml) | Explicit navigation prohibition or separate chart-product terms; excluded pending product-specific clearance. |
+| EMODnet high-resolution inventory | Individual licenses, third-party contributions, datum and coverage need separate review; no approval inferred from the composite DTM. |
+| RWS exchange sets, Traficom, Danish DDM50, Spanish MBAR24 and other unresolved national models | Missing source-specific clearance for the intended derivative and distribution or unresolved limitations. |
+| ICGC contours, 2003 Gulf of Lions shapes | Valid usable geometry, coordinate reference or documented vertical reference not yet established for these downloads. |
+| Any other proprietary electronic chart, chart screenshot, web-map rendering, unknown-license data, or raw restricted survey | Access is not a license; conversion to polygons, lines, or a different format cannot cure a restriction. |
+
+See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/bacdf5e4baabdfb1eb7e70a73b803a0c502580c3/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/bacdf5e4baabdfb1eb7e70a73b803a0c502580c3/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
+
+## Enforcement
+
+* A machine-readable registry pins source, edition, source URL, digest, bounds, datum, quality, allowed bands, license and restrictions; acquisition refuses digest drift.
+* The generator clips to geographic chart ownership and BBN clips modeled geometries to mapped water. Voids are never filled with invented surveyed depths. The decoder separately checks source identity, datum, band and SHA.
+* The public release validator rejects unreviewed source headers, local-only evaluations, changed survey attachments, invalid source footprints and missing provenance. Keep the original catalog with each set of packs; no local-only product is published.
+* For any supplementary depth, the chart must remain visibly incompletely surveyed and explicitly not for navigation. Contours and colored depth ranges are contextual graphics, not official ENCs or route-clearance evidence.
+* Source credit, license links, changed-data indication and the corresponding machine-readable database must accompany redistribution. This document supplements, not replaces, the actual license texts and notices.

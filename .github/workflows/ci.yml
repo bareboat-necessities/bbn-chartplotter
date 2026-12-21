@@ -361,7 +361,7 @@ jobs:
             ca-certificates curl jq time python3-gdal xauth xvfb mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk \
             build-essential cmake pkg-config libgdal-dev libgeos-dev libxml2-dev libosmium2-dev libprotozero-dev \
             libssl-dev libsqlite3-dev libcairo2-dev libexpat1-dev libzstd-dev nlohmann-json3-dev zlib1g-dev
-          echo "pin=$(sed -n 's/^ *ref: \([0-9a-f]\{40\}\)$/\1/p' .github/workflows/osea-europe.yml)" >> "$GITHUB_ENV"
+          echo "pin=$(sed -n 's/^ *ref: \([0-9a-f]\{40\}\)$/\1/p' .github/workflows/osea-europe.yml | head -1)" >> "$GITHUB_ENV"
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles

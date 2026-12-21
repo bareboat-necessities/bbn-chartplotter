@@ -36,8 +36,19 @@ VIEWS = {
         "trench": (140.3,35.7,147.65,40.6),
     },
     "europe": {
-        # General scale exercises the public GEBCO layer. Port-scale
-        # views below can legitimately have no supplementary coverage.
+        # Overview and detail share independent chart ownership. These
+        # paired extents exercise the two logical views of physical b4.
+        "fehmarn-approach": (10.76,54.50,11.21,54.67),
+        "fehmarn-harbor": (10.950,54.565,11.035,54.602),
+        "stockholm-approach": (18.28,59.24,18.81,59.40),
+        "stockholm-harbor": (18.46,59.295,18.56,59.333),
+        "muro-approach": (2.95,39.68,3.29,39.94),
+        "muro-harbor": (3.09,39.787,3.16,39.835),
+        "cala-millor-approach": (3.23,39.48,3.55,39.72),
+        "cala-millor-harbor": (3.36,39.580,3.43,39.625),
+        "barcelona-approach": (2.01,41.22,2.35,41.47),
+        "barcelona-harbor": (2.13,41.29,2.20,41.34),
+        # General scale exercises the public GEBCO layer.
         "gotland-basin": (15,55.2,22.5,58.1),
         "balearic-sea": (1.5,39.2,8.7,42.7),
         "adriatic": (13.4,41.6,19.4,44.35),
@@ -135,7 +146,7 @@ def main():
                 raise ValueError(f"Mismatched extent for {image}")
             if image.stat().st_size<4096:
                 raise ValueError("Empty image")
-            if args.phase=="after" and name in {"gotland-basin","balearic-sea","adriatic"}:
+            if args.phase=="after" and name in {"gotland-basin","balearic-sea","adriatic","fehmarn-approach","fehmarn-harbor","stockholm-approach","stockholm-harbor","muro-approach","muro-harbor","cala-millor-approach","cala-millor-harbor","barcelona-approach","barcelona-harbor"}:
                 baseline=args.output/f"{name}-{mode}-before.png"
                 if filecmp.cmp(baseline,image,shallow=False):
                     raise ValueError(f"No visible regional bathymetry change in {image}")

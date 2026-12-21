@@ -11,7 +11,7 @@ trap 'rm -r "$work"' EXIT
 check_grid() (
     # Use the pinned, independent geographic inventory. The live catalog
     # cannot establish completeness by reporting its own row count.
-    cd tiles
+    cd "${OSEA_LIVE_GRID_ROOT:-tiles}"
     export OSEA_MARKET=${2:-europe}
     export OSEA_CONFIG=config
     if [[ $OSEA_MARKET != europe ]]; then OSEA_CONFIG=config/$OSEA_MARKET; fi

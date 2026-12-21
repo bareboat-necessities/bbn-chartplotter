@@ -32,6 +32,8 @@ No sampled pixel is a sounding. No conversion to a chart datum was made.
 
 * © Kartverket, [50 m seabed terrain model](https://kartkatalog.geonorge.no/metadata/uuid/8896c751-f3e0-4e4c-86e2-7579cea1f111). Selected windows reprojected, masked, contoured and generalized.
 * Syke, [Järvien ja jokien syvyysaineisto](https://www.syke.fi/en/environmental-data/downloadable-spatial-datasets), 2016. Selected inland isolines transformed, clipped and simplified.
-* Local evaluation only — EMODnet Bathymetry Consortium (2024), [European DTM](https://doi.org/10.12770/cf51df64-56f9-4a99-b1aa-36b8d7b743a1). Derived contours and areas from interpolated elevations.
+* Contextual visualization only — EMODnet Bathymetry Consortium (2024), [European DTM](https://doi.org/10.12770/cf51df64-56f9-4a99-b1aa-36b8d7b743a1). Derived contours and areas from interpolated elevations. [Product metadata and use warning](https://erddap.emodnet.eu/erddap/info/bathymetry_dtm_2024/index.html).
+* Mohrmann, J.; Kampmeier, M. (2021), [RV Littorina L13-20 research survey](https://doi.org/10.1594/PANGAEA.938628). Derived contours and areas from the reprojected TIFF.
+* Soriano-González et al. (2026), SOCIB, [High-resolution coastal topobathymetries v1.0.0](https://doi.org/10.5281/zenodo.20379067). Latest reviewed slices, quality masking, resampling, derived contours and areas.
 
-These inputs are credited under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Processing is by OSEA. No endorsement is implied. These derivatives are unsuitable for navigation.
+These inputs are credited under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Processing is by OSEA. No endorsement is implied. These derivatives are unsuitable for navigation or safety at sea. They never constitute complete survey coverage.
