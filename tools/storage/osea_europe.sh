@@ -2,6 +2,7 @@
 # Compare the pinned sources on every reader change. Full verification is
 # opt-in because it downloads and decodes every European pack.
 set -euo pipefail
+cmp tiles/OSEA-NOTICES.md docs/OSEA-NOTICES.md
 for file in tiles/include/osea/{reader,identity,vocabulary,hydro}.hpp tiles/src/{public.hpp,frames.hpp,reader.cpp} tiles/LICENSE; do
     cmp "$file" "src/third_party/osea/${file##*/}"
 done

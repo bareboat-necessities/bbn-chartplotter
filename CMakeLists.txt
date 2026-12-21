@@ -407,6 +407,7 @@ if(TARGET chart-feature-store)
     install(FILES assets/FEATURE-PAYLOAD-NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 endif()
 install(FILES src/third_party/osea/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.osea)
+install(FILES docs/OSEA-NOTICES.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)
 
 if(WIN32)

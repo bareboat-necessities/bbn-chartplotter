@@ -160,12 +160,12 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
                                  depth == 2 ?
                                  "© OpenStreetMap · ODbL · OpenSeaMap · 2023 MSL grid contours · Keller et al. (2025) PANGAEA.972152 CC BY 4.0 · Not for navigation" :
                                  depth == 3 ?
-                                 "© OpenStreetMap · ODbL · OpenSeaMap · Rijkswaterstaat + Keller et al. PANGAEA.972152 CC BY 4.0 · Mixed datums · Evaluation only" :
+                                 "© OpenStreetMap · ODbL · OpenSeaMap · Rijkswaterstaat + Keller et al. PANGAEA.972152 CC BY 4.0 · Mixed datums · Not for navigation" :
                                  depth ?
-                                 "© OpenStreetMap · ODbL · OpenSeaMap · Rijkswaterstaat · Partial depths · Evaluation only" :
+                                 "© OpenStreetMap · ODbL · OpenSeaMap · Rijkswaterstaat · Partial depths · Not for navigation" :
                                  community && logical.x >= 520 ?
-                                 "© OpenStreetMap contributors · ODbL · OpenSeaMap · " + ui::tr("Depths unknown") :
-                                 community ? "© OpenStreetMap · ODbL · " + ui::tr("Depths unknown") :
+                                 "© OpenStreetMap contributors · ODbL · OpenSeaMap · Not for navigation · " + ui::tr("Depths unknown") :
+                                 community ? "© OpenStreetMap · ODbL · Not for navigation" :
                                  logical.x >= 240 ? "© OpenStreetMap contributors · ODbL" :
                                  "© OpenStreetMap · ODbL", true, maxWidth},
         {ink, chart::color(8, 18, 24, 232), 1, 11},
