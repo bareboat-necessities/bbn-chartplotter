@@ -238,3 +238,25 @@ and interval attributes. Separate quality and survey polygons support metadata l
 Do not treat a nearby sounding as an observation at the cursor. The base water pattern
 remains conservative where coverage cannot be established. Source rights and datum
 reconciliation are still under review. These experimental packs are unsuitable for navigation.
+
+### Local candidate measurements, December 21, 2026
+
+Linux amd64, Debian 13, debug build (-O0), two workers, offline. Each cold run
+used a fresh cache with the portrayal ZIP and candidate packs installed.
+Warm runs immediately repeated the command above. Elapsed time includes
+process startup. WAL is the maximum combined file length sampled at 30 ms
+intervals, which is different from cumulative writes. Prepared bytes exclude
+the provider directory. Each measurement is a single run under variable load.
+
+| Three Harbor cells | Cold s | Warm s | SQLite bytes | Peak WAL bytes | Mesh bytes | Prepared bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| Geographic base | 13.40 | 0.305 | 9625600 | 8446064 | 5729824 | 22387207 |
+| Depths with repeated source headers | 65.17 | 0.425 | 61202432 | 50276424 | 46604959 | 127409065 |
+| Depths with shared source headers | 55.62 | 0.363 | 39845888 | 30117264 | 46604959 | 106052527 |
+
+The final run retained 32,238 Texel and 36,392 Zeeland soundings. Cuxhaven
+had no depth supplement. A point query at 4.864 E, 53.028 N returned an
+incomplete 20–30 m interval. The separate nearest-sounding query reported
+a point 29.60 m away, preserving the distinction between position and depth.
+These are evaluation results only. They do not establish current depth,
+safe passage, Raspberry Pi performance or equivalent full-market coverage.

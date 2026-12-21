@@ -158,7 +158,7 @@ void attribute(std::vector<FeatureAttribute>& fields, const std::string& name, c
 
 // Keep each multipoint as one feature throughout spooling and indexing.
 // The native portrayal and navigation queries both read its individual Z values.
-void emitHydro(const std::filesystem::path& file, const osea::Tile& tile,
+void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, DatasetMetadata& metadata,
                const ChartRecordConsumer& consume, const std::optional<OseaWindow>& window,
                std::stop_token stop) {
     namespace h = osea::hydro;
@@ -170,6 +170,9 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile,
                            y >= window->bounds.minY && y <= window->bounds.maxY);
     };
     std::size_t ordinal = 0;
+    std::unordered_map<std::string,std::int64_t> sources;
+    std::optional<std::string> commonDatum;
+    bool mixed = false;
     while (in.peek() != std::char_traits<char>::eof()) {
         if (stop.stop_requested()) throw std::runtime_error("OSEA depth import cancelled");
         h::Bytes prefix;
@@ -181,21 +184,32 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile,
         h::check(bool(in.read(reinterpret_cast<char*>(bytes.data()), bytes.size())));
         auto block = h::decode(bytes);
         const auto factor = h::validate(block.source);
+        // The exchange-set header belongs to the dataset. Repeating its
+        // fields on every contour also repeats them in the full-text index.
+        auto header = block.source;
+        header.erase("attributes");
+        const auto [source, fresh] = sources.try_emplace(header.dump(), sources.size());
+        if (fresh) {
+            h::check(sources.size() <= 4096);
+            attribute(metadata.sourceAttributes, "osea:source[" + std::to_string(source->second) + "]", header);
+        }
+        metadata.depthUnits = "m";
+        if (!commonDatum) commonDatum = header.at("datum").get<std::string>();
+        if (header.at("datum") != *commonDatum) mixed = true;
+        const auto publisher = header.at("source").get<std::string>();
         auto record = [&](const std::string& type, const Json& attrs) {
             ChartFeature f;
             f.sourceId = tile.id + "/depth/" + std::to_string(ordinal++);
             f.type = type;
             f.sourceType = "osea:" + type;
-            attribute(f.sourceAttributes, "osea:hydro", block.source);
-            attribute(f.sourceAttributes, "osea:chart", attrs);
-            f.attributes.emplace_back("sourceIndication.source", block.source.at("source").get<std::string>());
+            f.sourceAttributes.emplace_back("osea:sourceIndex",source->second);
+            f.sourceAttributes.emplace_back("osea:datum",header.at("datum").get<std::string>());
+            f.sourceAttributes.emplace_back("osea:restrictions",header.at("restrictions").get<std::string>());
+            f.attributes.emplace_back("sourceIndication.source",publisher);
+            for (const auto& [key,value] : attrs.items()) attribute(f.sourceAttributes,key,value);
             if (block.source.contains("dsid") && block.source.at("dsid").contains("DSPM_SDAT")) {
                 auto code = std::stoll(block.source.at("dsid").at("DSPM_SDAT").get<std::string>());
                 if (code > 0) f.attributes.emplace_back("sourceVerticalCrs", std::int64_t(code));
-            }
-            for (auto field : {"SORDAT","SURSTA","SUREND","SURATH","SURTYP","CATZOC","QUASOU",
-                               "TECSOU","SOUACC","POSACC","QUAPOS","SORIND"}) {
-                if (attrs.contains(field)) attribute(f.sourceAttributes, field, attrs.at(field));
             }
             if (attrs.contains("EXPSOU"))
                 f.attributes.emplace_back("expositionOfSounding",
@@ -255,7 +269,9 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile,
                             f.bounds->minY <= window->bounds.maxY && f.bounds->maxY >= window->bounds.minY)) consume(f);
         }
     }
-    h::check(in.eof() && !in.bad());
+    h::check(in.eof() && !in.bad() && commonDatum.has_value());
+    if (!mixed && *commonDatum != "unknown") metadata.depthDatum = *commonDatum;
+    if (mixed) metadata.sourceAttributes.emplace_back("osea:mixedDatums",true);
 }
 
 struct ClassNames {
@@ -423,7 +439,7 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
     depth.replace_extension(".oh6");
     if (tile.band >= 4 && std::filesystem::is_regular_file(depth)) {
         metadata.sourceAttributes.emplace_back("osea:depth", std::string("Partial charted depths, evaluation only"));
-        emitHydro(depth,tile,consume,window,stop);
+        emitHydro(depth,tile,metadata,consume,window,stop);
     }
     return metadata;
 }
