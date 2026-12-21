@@ -11,11 +11,9 @@ namespace chart {
 // Bound open inventory connections independently of the number installed.
 // No feature database is opened to discover charts or draw the piano.
 inline std::shared_ptr<InventoryStore> packInventory(const std::filesystem::path& root) {
-    using Entry = std::pair<std::filesystem::path, std::shared_ptr<InventoryStore>>;
-    static std::mutex mutex;
-    static std::list<Entry> recent;
-    const std::scoped_lock lock(mutex);
-    auto it = std::ranges::find(recent, root, &Entry::first);
+    const std::scoped_lock lock(pack_roots_detail::mutex);
+    auto& recent = pack_roots_detail::inventories;
+    auto it = std::ranges::find(recent, root, &pack_roots_detail::InventoryEntry::first);
     if (it == recent.end()) {
         recent.emplace_front(root, std::make_shared<InventoryStore>(root / "chart-inventory.sqlite", true));
         if (recent.size() > 4) recent.pop_back();

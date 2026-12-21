@@ -69,6 +69,29 @@ bool cachedNoaaArchive(const std::filesystem::path& cacheDirectory, const std::s
     return std::filesystem::is_regular_file(cacheDirectory / "noaa" / (cell + ".zip"), error);
 }
 
+// In a fresh offline profile start on real installed coverage instead of
+// requesting a hard-coded New York cell from an unrelated region.
+std::optional<NoaaArea> packHome(const ChartSources& sources) {
+    for (const auto& root : chartPackRoots()) {
+        const auto id = root.parent_path().filename().string();
+        const auto provider = id.starts_with("noaa-") ? ChartProvider::noaa :
+            id.starts_with("osea-") ? ChartProvider::openseamap :
+            id == "brazil-raster" ? ChartProvider::brasil : ChartProvider::peru;
+        if (provider == ChartProvider::noaa ? !sources.enableNoaa :
+            std::ranges::find(sources.providers, provider) == sources.providers.end()) continue;
+        const auto file = (root / "chart-inventory.sqlite").u8string();
+        auto db = sqlite::open(reinterpret_cast<const char*>(file.c_str()), SQLITE_OPEN_READONLY);
+        sqlite::Statement row(db.get(),
+            "SELECT p.west,p.south,p.east,p.north FROM head h JOIN revision r ON h.active=r.id "
+            "JOIN part p ON p.revision=r.id WHERE h.collection='installed' AND r.generation_manifest<>'' "
+            "AND p.excluded=0 AND p.east>p.west AND p.north>p.south AND p.south>-85 AND p.north<85 "
+            "AND p.east-p.west<=2 AND p.north-p.south<=2 LIMIT 1");
+        if (row.row()) return NoaaArea{std::remainder(row.real(0),360.),row.real(1),
+                                      std::remainder(row.real(2),360.),row.real(3)};
+    }
+    return {};
+}
+
 bool hasInstalledRegionalCharts(const chart::ChartSources& sources) {
     const auto database = sources.cacheDirectory / "chart-inventory.sqlite";
     std::error_code error;
@@ -151,7 +174,10 @@ StartupPlan resolveStartup(const Options& options) {
         }
         if (options.sources.offline && !cachedCatalog && startupSources.noaaCells.empty()) saved.reset();
     }
-    const auto& requestedView = options.view ? options.view : options.sources.area;
+    auto requestedView = options.view ? options.view : options.sources.area;
+    if (resume && !saved && options.sources.offline && !requestedView) {
+        requestedView = packHome(startupSources);
+    }
     // A camera position alone may have no installed nautical coverage.
     const bool optionalNauticalCoverage =
         (options.basemapEnabled && options.view && !hasSources(options.sources) && options.portrayal != Portrayal::noaa) ||

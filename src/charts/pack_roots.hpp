@@ -6,11 +6,14 @@
 #include <algorithm>
 #include <filesystem>
 #include <map>
+#include <list>
 #include <mutex>
 #include <string>
 #include <vector>
 
 namespace chart {
+
+class InventoryStore;
 
 // One snapshot per activation. Readers never walk staging directories or
 // resolve stored absolute paths. A registry moved with its parent still works.
@@ -18,6 +21,9 @@ namespace pack_roots_detail {
 struct Box { double west, east, south, north; };
 using Extents = std::map<std::filesystem::path, std::vector<Box>>;
 inline Extents extents;
+using InventoryEntry = std::pair<std::filesystem::path, std::shared_ptr<InventoryStore>>;
+inline std::list<InventoryEntry> inventories;
+inline std::size_t generation{};
 inline std::mutex mutex;
 inline std::vector<std::filesystem::path> roots;
 }
@@ -55,6 +61,13 @@ inline void setPackRoot(const std::filesystem::path& directory) {
     std::scoped_lock lock(pack_roots_detail::mutex);
     pack_roots_detail::roots.swap(next);
     pack_roots_detail::extents.swap(extents);
+    pack_roots_detail::inventories.clear();
+    ++pack_roots_detail::generation;
+}
+
+inline std::size_t packGeneration() {
+    std::scoped_lock lock(pack_roots_detail::mutex);
+    return pack_roots_detail::generation;
 }
 
 inline bool packIntersects(const std::filesystem::path& root, double west, double south,

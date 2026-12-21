@@ -38,14 +38,32 @@ void hydrography(const Path& cache, unsigned window) {
         const auto file = (dir / "hydro.sqlite").u8string();
         auto db = sqlite::open(reinterpret_cast<const char*>(file.c_str()),SQLITE_OPEN_READWRITE);
         sqlite::Statement find(db.get(),"SELECT id FROM stations WHERE product=? AND external=? AND bin=?");
+        sqlite::execute(db.get(),"CREATE TABLE IF NOT EXISTS unavailable(station INTEGER PRIMARY KEY,reason TEXT)");
         for (const auto& station : rows) {
+            find.bind(1,int(product)); find.bind(2,station.id); find.bind(3,station.bin);
+            if (!find.row()) throw std::runtime_error("Missing station "+station.id);
+            const auto key = find.integer(0);
+            find.reset();
             if (!station.subordinate) {
                 Series series{station,Kind::prediction,{}};
-                // Stay within the provider's monthly time-series request window.
-                for (unsigned offset=0; offset<window; offset+=28) {
+                // NOAA permits a year for regular tides and a month for regular currents.
+                const auto step = product == Product::tide ? window : 27u;
+                bool unavailable = false;
+                for (unsigned offset=0; offset<window; offset+=step) {
                     std::this_thread::sleep_for(250ms);
-                    auto segment = parsePredictions(retrieve(dir,product,&station,start+days(offset),
-                                                               std::min(28u,window-offset),{}),product);
+                    std::vector<Sample> segment;
+                    try {
+                        segment = parsePredictions(retrieve(dir,product,&station,start+days(offset),
+                                                            std::min(step,window-offset),{}),product);
+                    } catch (const PredictionUnavailable& error) {
+                        if (offset) throw;
+                        sqlite::Statement mark(db.get(),"INSERT OR REPLACE INTO unavailable VALUES(?,?)");
+                        mark.bind(1,key);
+                        mark.bind(2,error.what());
+                        mark.run();
+                        unavailable = true;
+                        break;
+                    }
                     for (const auto& sample : segment) {
                         if (!series.samples.empty() && sample.utc <= series.samples.back().utc) continue;
                         if (!series.samples.empty() && sample.utc-series.samples.back().utc > minutes(10))
@@ -53,15 +71,12 @@ void hydrography(const Path& cache, unsigned window) {
                         series.samples.push_back(sample);
                     }
                 }
+                if (unavailable) continue;
                 if (series.samples.empty() || series.samples.front().utc > now ||
                     series.samples.back().utc < start+days(window))
                     throw std::runtime_error("Incomplete NOAA forecast for "+station.id);
                 save(cache,series);
             }
-            find.bind(1,int(product)); find.bind(2,station.id); find.bind(3,station.bin);
-            if (!find.row()) throw std::runtime_error("Missing station "+station.id);
-            const auto key = find.integer(0);
-            find.reset();
             Series events{station,Kind::events,{}};
             // Request extrema/slack only. Live observations stay in the local cache.
             supplement(db.get(),dir,key,events,Request{product,station.position,window},now,{},false);

@@ -13,6 +13,12 @@ int main() {
     auto stations = parseCatalogue(R"({"count":1,"stations":[{"id":"T","name":"Channel","lng":179.999,"lat":45,"type":"R"}]})",Product::tide);
     auto tide = parsePredictions(R"({"predictions":[{"t":"2026-03-08 06:50","v":"-1.0"},{"t":"2026-03-08 07:00","v":"2.0"}]})",Product::tide);
     auto current = parsePredictions(R"({"current_predictions":{"cp":[{"Time":"2026-01-01 00:00","Speed":1,"Direction":90},{"Time":"2026-01-01 00:10","Speed":1,"Direction":270}]}})",Product::current);
+    bool unavailable = false;
+    try {
+        (void)parsePredictions(R"({"error":{"message":"Currents predictions are not available from the requested station."}})",
+                               Product::current);
+    } catch (const PredictionUnavailable&) { unavailable = true; }
+    check(unavailable);
     check(current[0].value>.51 && current[1].value<-.51);
     auto observation = parseObservation(R"({"metadata":{"id":"T"},"data":[{"t":"2026-03-08 06:50","v":"2.1","q":"p","f":"1,0,0,0"}]})","T");
     check(observation.quality=="p" && observation.recent(observation.utc+15min) && !observation.recent(observation.utc+31min));
@@ -79,6 +85,8 @@ int main() {
         const auto name = (packs / "registry.sqlite").u8string();
         auto db = sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
         sqlite::execute(db.get(),"CREATE TABLE active(id TEXT,revision TEXT);"
+           "CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);"
+           "CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);"
                                 "INSERT INTO active VALUES('tides-currents','20261221')");
     }
     chart::setPackRoot(packs);

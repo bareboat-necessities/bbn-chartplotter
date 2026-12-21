@@ -328,6 +328,7 @@ public:
 
     std::uint64_t portrayalRevision() const { return portrayalRevision_; }
     std::string configurationFor(const fs::path& base, std::stop_token stop) const;
+    std::string defaultConfiguration(std::stop_token stop) const { return meshConfiguration({}, stop); }
 
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
     const fs::path& featureDatabase() const { return vector_->featureDatabase; }

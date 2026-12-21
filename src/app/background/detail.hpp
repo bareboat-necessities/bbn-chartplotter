@@ -161,6 +161,7 @@ struct ProviderInventory {
     std::optional<std::vector<Bounds>> peruHints;
     ChartProviderSelection selection;
     std::uint64_t oseaRevision{};
+    std::size_t packRevision{};
 
     explicit ProviderInventory(ChartSources& inputs) : sources(inputs), selection(inputs.selectedProviders()) {}
 

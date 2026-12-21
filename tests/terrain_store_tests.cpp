@@ -119,6 +119,8 @@ void packRelocation(const FixtureDirectory& fixture) {
     mutate(directory / "pack.sqlite3","PRAGMA journal_mode=DELETE");
     std::ofstream(directory / "runs.txt") << "5 3 2 2\n";
     mutate(root / "registry.sqlite","CREATE TABLE active(id TEXT,revision TEXT);"
+           "CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);"
+           "CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);"
            "INSERT INTO active VALUES('osea-japan-3d','20261221')");
     const auto relocated = fixture.file("moved # 東京");
     fs::rename(root, relocated);

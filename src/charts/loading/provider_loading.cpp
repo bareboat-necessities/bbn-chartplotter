@@ -49,6 +49,9 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
         page = cachedChart(manifest.mesh, compiler.resources(), stop, request, nullptr, false);
         if (!page) throw std::runtime_error("Unreadable prepared pack mesh: " + revision.identity);
     } else {
+        if (config == compiler.defaultConfiguration(stop)) {
+            throw std::runtime_error("Incompatible prepared portrayal: " + revision.identity);
+        }
         // Alternate safety settings reuse the immutable pack records and
         // publish a private mesh in the ordinary cache only.
 #ifdef BBN_HAS_FEATURE_DATABASE

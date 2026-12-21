@@ -993,11 +993,12 @@ std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
                 " FROM terrain_tiles WHERE generation=?1 AND zoom=?2 AND x=?3 AND y=?4").c_str());
         }
     };
-    thread_local std::vector<std::filesystem::path> snapshot;
+    thread_local std::size_t snapshot{};
     thread_local std::vector<Region> regions;
     thread_local std::array<std::unique_ptr<Reader>, 2> pool;
-    auto roots = packRoots();
-    if (roots != snapshot) {
+    const auto generation = packGeneration();
+    if (generation != snapshot) {
+        auto roots = packRoots();
         regions.clear();
         pool = {};
         for (const auto& root : roots) {
@@ -1013,7 +1014,7 @@ std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
             }
             regions.push_back(std::move(region));
         }
-        snapshot = std::move(roots);
+        snapshot = generation;
     }
     for (const auto& region : regions) {
         auto run = region.runs.upper_bound(std::tuple{id.zoom,id.y,id.x});
