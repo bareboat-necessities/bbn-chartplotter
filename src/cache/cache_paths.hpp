@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -59,15 +60,23 @@ namespace chart {
         auto text = portablePathText(inside);
         return absolutePathText(text) ? std::string{} : text;
     };
+    // After a link, ".." names the parent of the link's target, which a
+    // lexical comparison cannot see. Compare such paths once resolved.
+    const auto parentReference = [](const std::filesystem::path& name) {
+        return std::ranges::any_of(name, [](const std::filesystem::path& part) { return part == ".."; });
+    };
     std::error_code error;
     auto root = cacheDirectory.empty() ? std::filesystem::path{} : std::filesystem::absolute(cacheDirectory, error);
     if (error || root.empty()) return portablePathText(path);
-    if (auto text = relative(path, root); !text.empty()) return text;
+    const bool lexical = !parentReference(path);
+    if (lexical && !parentReference(root)) {
+        if (auto text = relative(path, root); !text.empty()) return text;
+    }
     // Sources are usually named through the canonical cache directory, but
     // may also pass through another link to it.
     const auto canonical = std::filesystem::weakly_canonical(root, error);
     if (error) return portablePathText(path);
-    if (canonical != root) {
+    if (lexical && canonical != root) {
         if (auto text = relative(path, canonical); !text.empty()) return text;
     }
     const auto resolved = std::filesystem::weakly_canonical(path, error);

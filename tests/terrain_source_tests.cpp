@@ -454,7 +454,7 @@ void testSettledGridRecordsCopies() {
     const auto grid = raw / "coarse.grid";
     writeStandingWaterFixture(grid);
     // Within its timestamp resolution, a grid could still be replaced unseen.
-    const auto settledAt = std::chrono::system_clock::now() + std::chrono::milliseconds(300);
+    const auto settledAt = std::chrono::system_clock::now() + std::chrono::seconds(2);
     fs::last_write_time(grid, std::chrono::clock_cast<fs::file_time_type::clock>(settledAt));
     const auto copyRecords = [&] {
         std::size_t count = 0;
@@ -470,7 +470,9 @@ void testSettledGridRecordsCopies() {
     };
     {
         WorldTerrainSource fresh(directory.path, directory.path / "unavailable.nc");
-        require(fresh.refresh() && fresh.load({}) && copyRecords() == 0,
+        require(fresh.refresh() && fresh.load({}), "Cannot read a fresh world grid");
+        // Only meaningful while the grid is still unsettled.
+        require(std::chrono::system_clock::now() >= settledAt || copyRecords() == 0,
                 "A grid within its timestamp resolution must not be recorded for copies");
     }
     std::this_thread::sleep_until(settledAt + std::chrono::milliseconds(300));

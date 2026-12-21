@@ -1291,8 +1291,20 @@ std::optional<ReliefRaster> describeReliefRaster(Source source, RawRaster raw, R
                                                  std::stop_token token, std::optional<VerticalDatum> usgsDatum = {}) {
     if (!raw.hasElevation() || token.stop_requested()) return {};
     const auto& provider = reliefProviderInfo(source);
-    auto identity = relief_detail::rasterIdentity(raw.path, token);
-    if (identity.empty()) return {};
+    // The identity must name the raster that was verified, so check that it
+    // is unchanged before and after hashing.
+    const bool netcdf = raw.path.extension() == ".nc";
+    const auto verified = [&] {
+        chart::platform::FileInfo info {};
+        const auto& expected = raw.grid.info;
+        return chart::platform::lstat(raw.path, &info) == 0 && info.st_dev == expected.st_dev &&
+               info.st_ino == expected.st_ino && info.st_size == expected.st_size &&
+               info.st_mtim.tv_sec == expected.st_mtim.tv_sec && info.st_mtim.tv_nsec == expected.st_mtim.tv_nsec &&
+               relief_detail::rasterSidecarIdentity(raw.path, netcdf) == raw.grid.sidecars;
+    };
+    if (!verified()) return {};
+    auto identity = relief_detail::rasterIdentity(raw.path, netcdf, token);
+    if (identity.empty() || !verified()) return {};
     VerticalDatum datum;
     if (source == Source::etopo) {
         datum = raw.grid.metadata.datum == GridDatum::egm2008 ? VerticalDatum::egm2008() :

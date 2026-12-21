@@ -255,13 +255,16 @@ std::string installedLocalChartId(const std::filesystem::path& cacheDirectory, s
         size > key.size() - separator - 1) return {};
     const auto source = key.substr(separator + 1, size);
     const auto member = key.substr(separator + 1 + size);
-    if (absolutePathText(source)) return "file:" + std::string(key);
-    std::error_code error;
-    const auto absolute = std::filesystem::absolute(cacheDirectory, error);
-    if (error) return "file:" + std::string(key);
-    const auto root = std::filesystem::weakly_canonical(absolute, error);
-    if (error) return "file:" + std::string(key);
-    const auto local = (root / std::filesystem::path(std::string(source)).make_preferred()).generic_string();
+    auto path = pathFromPortableText(source);
+    if (!absolutePathText(source)) {
+        std::error_code error;
+        const auto absolute = std::filesystem::absolute(cacheDirectory, error);
+        if (error) return {};
+        const auto root = std::filesystem::weakly_canonical(absolute, error);
+        if (error) return {};
+        path = root / path.make_preferred();
+    }
+    const auto local = path.generic_string();
     return "file:" + std::to_string(local.size()) + ':' + local + std::string(member);
 }
 

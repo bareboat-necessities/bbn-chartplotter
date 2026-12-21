@@ -1198,11 +1198,15 @@ std::string inventoryKey(const fs::path& path, const std::string& member) {
     return std::to_string(source.size()) + ':' + source + member;
 }
 
-// Installed local charts are keyed by their source's cache record, so a
-// chart kept inside the cache, such as an extracted archive, keeps its key
-// in a copy of the cache.
+// Installed local charts are keyed by their source's cache record, as UTF-8
+// text, so a chart kept inside the cache, such as an extracted archive,
+// keeps its key in a copy of the cache on any system.
+std::string recordInventoryKey(std::string_view record, std::string_view member) {
+    return std::to_string(record.size()) + ':' + std::string(record) + std::string(member);
+}
+
 std::string localInventoryKey(const fs::path& cacheDirectory, const fs::path& origin, const std::string& member) {
-    return inventoryKey(pathFromPortableText(cacheRecordPath(cacheDirectory, origin)), member);
+    return recordInventoryKey(cacheRecordPath(cacheDirectory, origin), member);
 }
 
 InventoryRevision preparedRevision(ChartProvider provider, std::string identity, const fs::path& source,
@@ -2923,7 +2927,7 @@ bool ChartLoader::isCurrentGeneration(const Chart& chart) const {
             head->cell.provider == ChartProvider::noaa ? std::string{} : head->cell.member, head->cell.fingerprint} == version;
     };
     // A local chart's key and version both name its source's cache record.
-    return matches(chart.id()) || matches(inventoryKey(pathFromPortableText(version.source), version.member));
+    return matches(chart.id()) || matches(recordInventoryKey(version.source, version.member));
 }
 
 namespace {

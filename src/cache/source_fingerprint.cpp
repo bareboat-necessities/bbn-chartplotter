@@ -129,6 +129,9 @@ std::optional<std::string> portableName(const std::vector<fs::path>& paths, cons
         if (location.empty() || absolutePathText(location)) return std::nullopt;
         identity += '\n';
         identity += location;
+        // The digest names the file as the caller does, such as a link.
+        identity += '\0';
+        identity += portablePathText(paths[i].filename());
         identity += '\0';
         identity += std::to_string(status.files[i].st_size);
         identity += ' ';

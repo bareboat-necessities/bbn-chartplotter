@@ -75,7 +75,16 @@ void visitRasterSidecars(const std::filesystem::path& path, bool netcdf, const V
         auto name = portablePathText(entry->path().filename());
         if (std::ranges::find(names, asciiLower(name)) != names.end()) found.push_back(std::move(name));
     }
+    if (error) {
+        // A directory may allow lookups but not listing. Name every
+        // companion that a lookup finds, as spelled here.
+        found.clear();
+        for (const auto& candidate : candidates) {
+            if (present(candidate)) found.push_back(portablePathText(candidate.filename()));
+        }
+    }
     std::ranges::sort(found);
+    found.erase(std::unique(found.begin(), found.end()), found.end());
     for (const auto& name : found) {
         const auto sidecar = path.parent_path() / pathFromPortableText(name);
         if (present(sidecar)) visit(sidecar, info);

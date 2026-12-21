@@ -144,6 +144,19 @@ void fingerprints(const fs::path& root) {
     fs::rename(root / "external.new", external);
     expect(fingerprintSources({linked / "fixture.dat"}, {}, {}, linked) != key,
            "A link to a replaced file elsewhere reused a stale digest");
+
+    // The digest names a source as the caller does, so a renamed link to a
+    // file in the cache gets the digest of its new name.
+    std::ofstream(linked / "real.dat") << "abc";
+    fs::last_write_time(linked / "real.dat", modified);
+    fs::create_symlink("real.dat", linked / "CELL.001");
+    const auto first = fingerprintSources({linked / "CELL.001"}, {}, {}, linked);
+    fs::rename(linked / "CELL.001", linked / "CELL.002");
+    const auto renamed = fingerprintSources({linked / "CELL.002"}, {}, {}, linked);
+    fs::create_directories(root / "plain");
+    std::ofstream(root / "plain" / "CELL.002") << "abc";
+    expect(renamed != first && renamed == fingerprintSources({root / "plain" / "CELL.002"}, {}, {}),
+           "A renamed link reused the digest of its earlier name");
 }
 
 void records(const fs::path& root) {
@@ -162,6 +175,17 @@ void records(const fs::path& root) {
     fs::create_directory_symlink(cache, root / "records-link");
     expect(cacheRecordPath(cache, root / "records-link" / "data" / "cell.000") == "data/cell.000",
            "A file named through another link to the cache was not recorded relative to it");
+    // "child/.." after a link names the parent of the link's target.
+    fs::create_directories(root / "records-targets" / "child");
+    fs::create_directories(root / "records-targets" / "parented");
+    fs::create_directory_symlink(root / "records-targets" / "child", root / "records-child");
+    fs::create_directories(root / "parented");
+    const auto parented = root / "records-child" / ".." / "parented";
+    expect(cacheRecordPath(parented, root / "parented" / "LOCAL.000") ==
+               portablePathText(root / "parented" / "LOCAL.000") &&
+           cacheRecordPath(parented, root / "records-targets" / "parented" / "LOCAL.000") == "LOCAL.000" &&
+           cacheRecordPath(parented, parented / "LOCAL.000") == "LOCAL.000",
+           "A cache named through a link's parent was compared where the name reads, not where it leads");
 }
 
 void freshness(const fs::path& root) {
