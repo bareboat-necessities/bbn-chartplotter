@@ -1,5 +1,5 @@
 // Sorted Unicode repertoire for chart labels. Includes kana, full-width forms,
-// JIS X 0208 level 1 kanji, and additional characters in Japan OSEA v5 names
+// JIS X 0208 level 1 kanji, and additional characters in Japan OSEA v6 names
 // (OpenStreetMap contributors, 2026-12-18) covered by Noto Sans CJK JP.
 U"ⅠⅡ⇒⇔①②③④⑤⑥□○♡♭、。〃〄々〆〇〈〉《》「」『』【】〒〓〔〕〖〗〘"
 U"〙〚〛〜〝〞〟〱〲ぁあぃいぅうぇえぉおかがきぎくぐけげこごさざしじすずせぜそぞた"

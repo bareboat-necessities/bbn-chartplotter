@@ -5,18 +5,18 @@ mark water with unknown depth. Community coverage cannot establish hydrographic 
 navigation query. These tiles contain no official soundings. The source model
 uses S-101 feature names and has provisional mappings.
 
-The `openseamap` provider reads three independent OSEA v5 catalogs. Choose a region for a full download, or combine the options. Add `--offline` to check the saved catalogs and packs.
+The `openseamap` provider reads three independent OSEA v6 catalogs. Choose a region for a full download, or combine the options. Add `--offline` to check the saved catalogs and packs.
 
 | Catalog | Download option |
 | --- | --- |
-| [Europe](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v5/catalog.json) | `--download-osea-europe` |
-| [Australia](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-australia-catalog-v5/catalog.json) | `--download-osea-australia` |
-| [Japan](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-japan-catalog-v5/catalog.json) | `--download-osea-japan` |
+| [Europe](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v6/catalog.json) | `--download-osea-europe` |
+| [Australia](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-australia-catalog-v6/catalog.json) | `--download-osea-australia` |
+| [Japan](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-japan-catalog-v6/catalog.json) | `--download-osea-japan` |
 
 The viewer combines available regions. Each catalog has independent refresh state.
 Each pack belongs to one 15° by 15° area. The downloader checks its release
 tag against the tile location and its filename against the pack digest. For
-example, Amsterdam uses `tiles-europe-v5-n45-e0`. Sydney uses `tiles-australia-v5-s45-e150` and Tokyo uses `tiles-japan-v5-n30-e135`.
+example, Amsterdam uses `tiles-europe-v6-n45-e0`. Sydney uses `tiles-australia-v6-s45-e150` and Tokyo uses `tiles-japan-v6-n30-e135`.
 The catalog determines coverage. The European coastal plan includes areas that
 may have no published tiles yet. Even a complete shoreline in a tile does not
 guarantee complete nautical data.
@@ -33,7 +33,7 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 4 Approach | > 65,000 to 200,000 | 0.25° |
 | 5 Harbor | ≤ 65,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/5e6ae8de43168d3955187afc6ceeef5fde13c700/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/abc278f44730f95a275a2ac79040b36e3a6e225f/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -82,21 +82,21 @@ The first command verifies the cached packs by length and SHA-256. The second
 checks the catalog and can replace a damaged download. Use `--cache-dir DIR`
 consistently on all commands to select a separate cache. The catalog and
 packages are under `providers/openseamap` in that directory. The regional
-catalog uses `europe-catalog-v5-shared.json` with its own refresh state. Download
+catalog uses `europe-catalog-v6-shared.json` with its own refresh state. Download
 the required areas once online before using this layout offline.
 
-BBN validates each selected tile's SHA-256 and uses the upstream OSEA 5
+BBN validates each selected tile's SHA-256 and uses the upstream OSEA 6
 reader to stream its band-specific surface and thematic records into the feature
 store and prepared mesh. This avoids raw OSM imports and a second shoreline
-download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain nautical tags and UTC Unix timestamps. Each tile carries its own shared shoreline coordinates. Overview, General and Coastal use OpenCPN Crude, Low and Medium respectively. Scale limits are numeric and object details omit the generator’s visibility explanations. Minor roads and small isolated lakes may be omitted. The five-band OSEA 5 catalog requires a fresh download of each area. Earlier catalog files,
+download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain nautical tags and UTC Unix timestamps. Each tile carries its own shared shoreline coordinates. Overview, General and Coastal use OpenCPN Crude, Low and Medium respectively. Scale limits are numeric and object details omit the generator’s visibility explanations. Minor roads and small isolated lakes may be omitted. The five-band OSEA 6 catalog requires a fresh download of each area. Earlier catalog files,
 tile packs and installed generations cannot supply offline selection,
 search results or rendering. For an incompatible feature index or inventory, follow the [fresh database instructions](feature-storage.md#format-and-rebuild).
 
-Stop older Chartplotter processes before using this cache with OSEA 5.
+Stop older Chartplotter processes before using this cache with OSEA 6.
 Installed tile identities share one inventory across versions. If you run
 an older binary again, give it a separate `--cache-dir` so it cannot
-replace the active charts in the OSEA 5 cache. The live URL now serves
-shared-shoreline tiles. Earlier OSEA 5 builds need a matching archived
+replace the active charts in the OSEA 6 cache. The live URL now serves
+shared-shoreline tiles. Earlier OSEA 6 builds need a matching archived
 catalog and its packs to work offline. An empty cache cannot restore
 the earlier data from the live URL.
 
@@ -118,7 +118,7 @@ and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
 are omitted unless there is boating or nautical evidence. From one to five
 hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/5e6ae8de43168d3955187afc6ceeef5fde13c700/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/abc278f44730f95a275a2ac79040b36e3a6e225f/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
@@ -148,7 +148,7 @@ own portrayal rules.
 ## Vulkan examples
 
 These screenshots and the [README gallery](../README.md#openseamap-community-tiles)
-use OSEA v5 tiles generated locally with [osm-chart-tiles #44](https://github.com/bareboat-necessities/osm-chart-tiles/pull/44).
+use OSEA v6 tiles generated locally with [osm-chart-tiles #44](https://github.com/bareboat-necessities/osm-chart-tiles/pull/44).
 The source extracts cover Uusimaa and Veneto (December 17, 2026), the Balearic
 Islands (December 16) and Amsterdam (December 12). The published European
 packs can differ in coverage and source dates.
@@ -196,3 +196,18 @@ Maps and adapted database © [OpenStreetMap contributors](https://www.openstreet
 under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
 [OpenSeaMap](https://www.openseamap.org/) supplies the seamark vocabulary.
 See [upstream source credits and limitations](https://github.com/bareboat-necessities/osm-chart-tiles/blob/main/docs/model.md).
+
+## Viewport range cache
+
+Interactive preparation can fetch a byte range from a content-addressed pack.
+Adjacent requested slices can share a transfer up to 2 MiB with gaps up to
+16 KiB. At 60% of the pack, the downloader chooses a complete transfer.
+These thresholds are provisional. Full-region CLI downloads retain bulk
+pack verification.
+
+A sibling .ranges file uses the original pack offsets. Readers take the pack
+lock and accept only slices matching the catalog digest. An interrupted write
+cannot validate as a complete pack. A valid full response to a range request
+can be installed as the pack after whole-file verification. The partial
+container is discarded when the complete pack is installed. File length
+alone does not indicate the number of valid or physically allocated bytes.

@@ -1213,7 +1213,7 @@ void testManagedPublication(const std::filesystem::path& root, unsigned shards =
     revision.cell.source = "/test/tiles.pack";
     revision.cell.member = "b5_0_0.osea";
     revision.cell.coverage = {{0, 0, .25, .25}};
-    revision.standard = "osea-v5";
+    revision.standard = "osea-v6";
     revision.generationManifest = "dataset-generations/obsolete.manifest";
     DatasetVersionRef tile{revision.cell.source.string(), revision.cell.member, std::string(64, 'd')};
     cell.metadata.cell = revision.cell.cell;
@@ -1227,7 +1227,7 @@ void testManagedPublication(const std::filesystem::path& root, unsigned shards =
             reader.search({}).front().datasetVersion() == third &&
             !reader.metadata(tile.source, tile.member), "obsolete OSEA entered search or offline selection");
     tile.fingerprint.assign(64, 'e');
-    revision.standard = "osea-v5-shared";
+    revision.standard = "osea-v6-shared";
     revision.generationManifest = "dataset-generations/current.manifest";
     stage(tile);
     require(inventory.activateGeneration(revision, 0) && community().size() == 1 &&

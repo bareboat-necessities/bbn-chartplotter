@@ -33,7 +33,7 @@ if [[ $1 == check-pin ]]; then
 fi
 if [[ $1 == check-grid ]]; then check_grid "$(realpath "$2")"; exit 0; fi
 [[ $1 == verify || $1 == check-live ]]
-url=https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v5/catalog.json
+url=https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v6/catalog.json
 grep -Fq "\"$url\"" src/downloader/osea_catalog.hpp
 source tiles/tools/sources.sh
 index=$work/catalog.json
@@ -43,7 +43,7 @@ python3 tools/storage/pack.py --check-catalog "$index"
 if [[ $1 == check-live ]]; then
     echo "Verified European catalog $(hash_file "$index")"
     for country in australia japan; do
-        url="https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-$country-catalog-v5/catalog.json"
+        url="https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-$country-catalog-v6/catalog.json"
         grep -Fq "\"$url\"" src/downloader/chart_provider.cpp
         fetch "$url" "$work/$country.json" "" 33554432
         check_grid "$work/$country.json" "$country"

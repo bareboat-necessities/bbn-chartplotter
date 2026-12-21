@@ -106,7 +106,7 @@ std::string tile(const std::string& name = "B42", bool mixed = false,
         for (unsigned i = 0; i < width; ++i) header += static_cast<char>(value >> (8 * i));
     };
     const auto bounds = [&] { for (auto n : {0, 500000000, 2500000, 502500000}) put(n); };
-    put(5, 2);
+    put(6, 2);
     put(views, 2);
     bounds();
     put(2);
@@ -163,8 +163,8 @@ std::string tile(const std::string& name = "B42", bool mixed = false,
                     1704067200}));
             } else inspection.push_back(Json::array({empty, nullptr}));
         }
-        const auto raw = Json::to_cbor(Json::array({mixed && thematic ? 4 : 5, pool, core, Json::binary({})}));
-        const auto info = Json::to_cbor(Json::array({5, pool, inspection}));
+        const auto raw = Json::to_cbor(Json::array({mixed && thematic ? 4 : 6, pool, core, Json::binary({})}));
+        const auto info = Json::to_cbor(Json::array({6, pool, inspection}));
         const auto compress = [](const auto& bytes) {
             std::string frame(ZSTD_compressBound(bytes.size()), 0);
             const auto size = ZSTD_compress(frame.data(), frame.size(), bytes.data(), bytes.size(), 1);
@@ -373,7 +373,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const auto path = cache / name;
     const auto index = providerCataloguePath(cache, ChartProvider::openseamap);
     fs::create_directories(index.parent_path());
-    require(index.filename() == "europe-catalog-v5-shared.json", "Regional catalog needs its own refresh state");
+    require(index.filename() == "europe-catalog-v6-shared.json", "Regional catalog needs its own refresh state");
     const auto output = cache / "b5_0_500000000.osea";
     {
         std::ofstream(output, std::ios::binary) << tile("東京湾・横浜港");
@@ -433,20 +433,20 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         fs::remove(output);
     }
     auto obsolete = data;
-    obsolete[4] = 4;
+    obsolete[4] = 5;
     for (auto& invalid : {obsolete, tile("B42", true)}) {
         std::ofstream(output, std::ios::binary) << invalid;
         rejects([&] { readOseaRecords(output, [](const auto&) {}, {}); });
         fs::remove(output);
     }
     const std::string base = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/";
-    const auto packUrl = base + "tiles-europe-v5-n45-e0/" + name;
+    const auto packUrl = base + "tiles-europe-v6-n45-e0/" + name;
     const Json asset = {{"bytes", pack.size()}, {"sha256", digest(pack)},
                         {"url", packUrl}, {"band", 4}};
     const Json entry = {{"id", "b4_0_500000000.osea"}, {"pack", name}, {"offset", 0},
                         {"features", {0, 6}}, {"length", data.size()}, {"sha256", digest(data)}, {"bounds", {0, 50, .25, 50.25}},
                         {"display", {-.1, 50, .25, 50.25}}};
-    Json catalog = {{"format", 5}, {"schema", 5}, {"coveragePolicy", 3}, {"bands", osea::bandTable()},
+    Json catalog = {{"format", 6}, {"schema", 6}, {"coveragePolicy", 3}, {"bands", osea::bandTable()},
                     {"assets", {{name, asset}}}, {"tiles", Json::array({entry})}};
     std::ofstream(index) << catalog;
     std::ofstream(path, std::ios::binary) << pack;
@@ -458,13 +458,13 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         auto sample = catalog;
         sample["tiles"][0]["id"] = "b4_1510000000_-340000000.osea";
         sample["tiles"][0]["display"] = {151, -34, 151.25, -33.75};
-        sample["assets"][name]["url"] = base + "tiles-australia-v5-s45-e150/" + name;
+        sample["assets"][name]["url"] = base + "tiles-australia-v6-s45-e150/" + name;
         std::ofstream(au) << sample;
         std::ofstream(jp) << sample;
         rejects([&] { (void)openOseaRegion(OseaRegion::japan, regional, {}, true, {}, nullptr); });
         sample["tiles"][0]["id"] = "b4_1397500000_355000000.osea";
         sample["tiles"][0]["display"] = {139.75, 35.5, 140, 35.75};
-        sample["assets"][name]["url"] = base + "tiles-japan-v5-n30-e135/" + name;
+        sample["assets"][name]["url"] = base + "tiles-japan-v6-n30-e135/" + name;
         std::ofstream(jp) << sample;
         const auto merged = openProviderCatalogue(ChartProvider::openseamap, regional, {}, true, {});
         require(merged->size() == 4 && merged->contains("openseamap:b5_1510000000_-340000000") &&
@@ -515,6 +515,31 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const auto& cell = cells.back();
     require(preparedMeshDirectory == "p" && preparedMeshOrder("enc-pages-15", 0xfedcba9876543210ULL) ==
             "15-fedcba9876543210", "Expected a compact mesh directory with the complete record order");
+    {
+        HttpFetchResult response;
+        response.status = 206;
+        response.bytes = 10;
+        response.contentRange = "bytes 10-19/25";
+        require(validOseaRange(response, 10, 20, 25), "Rejected exact range");
+        require(!validOseaRange(response, 10, 20, 26), "Accepted incorrect pack size");
+        response.contentLength = 9;
+        require(!validOseaRange(response, 10, 20, 25), "Accepted short response");
+        response.contentLength = 10;
+        for (auto status : {200, 416}) {
+            response.status = status;
+            require(!validOseaRange(response, 10, 20, 25), "Accepted refused range");
+        }
+        auto partial = cache / "partial.pack";
+        std::ofstream(partial.string()+".ranges", std::ios::binary) << data;
+        require(cachedOseaSlice(partial, cell, {}) && cachedOseaSlice(partial, cells.front(), {}),
+                "Shared range not reusable");
+        extractOseaTile(partial, cell, output, {});
+        fs::remove(output);
+        fs::resize_file(partial.string()+".ranges", data.size()-1);
+        require(!cachedOseaSlice(partial, cell, {}), "Truncated range accepted");
+        rejects([&]{ extractOseaTile(partial, cell, output, {}); });
+        fs::remove(output);
+    }
     const auto package = providerPackagePath(cache / "new profile", cell);
     const auto lockPath = providerCellLockPath(package, cell);
     require(lockPath == package.parent_path() / "b5_0_500000000.cell.lock" &&
@@ -677,7 +702,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         row["sha256"] = hash;
         row["length"] = payload.size();
         sparse["assets"] = {{file, {{"sha256", hash}, {"bytes", payload.size()}, {"band", 4},
-                                    {"url", base + "tiles-europe-v5-n45-e0/" + file}}}};
+                                    {"url", base + "tiles-europe-v6-n45-e0/" + file}}}};
         std::ofstream(index) << sparse;
         std::ofstream(cache / file, std::ios::binary) << payload;
         remote.clear();
@@ -692,7 +717,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         }, {});
         require(metadata.usageBand == 5 && buoy, "Harbor-only view lost its close-zoom features");
     }
-    require(cell.downloadUrl() == packUrl && oseaCatalogUrl == base + "tiles-europe-catalog-v5/catalog.json",
+    require(cell.downloadUrl() == packUrl && oseaCatalogUrl == base + "tiles-europe-catalog-v6/catalog.json",
             "The catalog and regional download locations were confused");
     require(cell.version() == digest(data) && cell.archiveId() == digest(pack) &&
             cell.downloadBytes() == pack.size(), "Confused tile and archive identity");
@@ -716,13 +741,13 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     west["tiles"][0]["display"] = {-.25, 50, 0, 50.25};
     std::ofstream(index) << west;
     rejects([&] { readOseaCatalogue(index, {}); });
-    const auto westUrl = base + "tiles-europe-v5-n45-w15/" + name;
+    const auto westUrl = base + "tiles-europe-v6-n45-w15/" + name;
     west["assets"][name]["url"] = westUrl;
     std::ofstream(index) << west;
     require(readOseaCatalogue(index, {}).front().downloadUrl() == westUrl, "Wrong release west of Greenwich");
-    for (const auto& url : {base + "tiles-europe-v5/" + name, base + "tiles-europe-catalog-v5/" + name,
+    for (const auto& url : {base + "tiles-europe-v6/" + name, base + "tiles-europe-catalog-v6/" + name,
                             packUrl + "?alt",
-                            base + "tiles-europe-v5-n45-e0/../" + name, base + "tiles-europe-v5-n45-e0/other.pack"}) {
+                            base + "tiles-europe-v6-n45-e0/../" + name, base + "tiles-europe-v6-n45-e0/other.pack"}) {
         auto bad = catalog;
         bad["assets"][name]["url"] = url;
         std::ofstream(index) << bad;
@@ -733,7 +758,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     std::ofstream(index) << wrongBand;
     rejects([&] { readOseaCatalogue(index, {}); });
     auto old = catalog;
-    old["format"] = old["schema"] = 4;
+    old["format"] = old["schema"] = 5;
     std::ofstream(index) << old;
     rejects([&] { readOseaCatalogue(index, {}); });
     for (unsigned n : {0u, 7u}) {

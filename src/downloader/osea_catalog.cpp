@@ -8,6 +8,8 @@
 #include <osea/reader.hpp>
 #include <openssl/evp.h>
 #include <algorithm>
+#include <thread>
+#include "downloader/downloads.hpp"
 #include <cmath>
 #include <numbers>
 #include <fstream>
@@ -189,10 +191,96 @@ void validateOseaPack(const fs::path& path, const ProviderCell& cell, std::stop_
     verifyBytes(input, cell.downloadBytes(), cell.archiveId(), stop);
 }
 
+// The caller holds the exclusive pack lock. A partial container never has
+// the complete pack name. A slice is present iff its digest matches, even
+// after an interrupted write. Both logical detail views share that digest.
+bool cachedOseaSlice(const fs::path& pack, const ProviderCell& cell, std::stop_token stop) {
+    if (!cell.osea) return false;
+    std::ifstream input(pack.string() + ".ranges", std::ios::binary);
+    if (!input || !input.seekg(cell.osea->offset)) return false;
+    try {
+        verifyBytes(input, cell.osea->length, cell.version(), stop);
+        return true;
+    } catch (const std::runtime_error&) {
+        checkStop(stop);
+        return false;
+    }
+}
+
+bool validOseaRange(const HttpFetchResult& response, std::uint64_t first,
+                    std::uint64_t end, std::uint64_t size) {
+    return first < end && end <= size && response.status == 206 && response.bytes == end-first &&
+        (response.contentLength < 0 || std::uint64_t(response.contentLength) == end-first) &&
+        response.contentRange == "bytes " + std::to_string(first) + "-" + std::to_string(end-1) +
+                                 "/" + std::to_string(size);
+}
+
+bool fetchOseaRange(const fs::path& pack, const fs::path& incoming,
+                    const ProviderCell& cell, std::vector<const ProviderCell*> nearby, std::stop_token stop) {
+    const auto size = cell.downloadBytes();
+    std::uint64_t first = cell.osea->offset, end = first + cell.osea->length;
+    std::vector<const ProviderCell*> slices{&cell};
+    std::ranges::sort(nearby, {}, [](auto c) { return c->osea->offset; });
+    for (auto other : nearby) {
+        const auto offset = other->osea->offset;
+        if (offset < end || other->archiveId() != cell.archiveId()) continue;
+        if (offset-end > 16384 || offset+other->osea->length-first > 2*1024*1024) break;
+        if (cachedOseaSlice(pack, *other, stop)) break;
+        slices.push_back(other);
+        end = std::uint64_t(offset) + other->osea->length;
+    }
+    if (end > size || end-first >= size*3/5) return false;
+    HttpFetchOptions options;
+    options.range = std::to_string(first) + "-" + std::to_string(end-1);
+    options.identityEncoding = options.checkPayloadSpace = true;
+    HttpFetchResult response;
+    for (int attempt = 0;; ++attempt) {
+        checkStop(stop);
+        try {
+            fetchHttps(cell.downloadUrl(), incoming, size, stop, options, response);
+            break;
+        } catch (const std::runtime_error& e) {
+            checkStop(stop);
+            if (response.status == 416) return false;
+            if (attempt >= 2 || (response.status != 403 && !dynamic_cast<const RetryableDownloadError*>(&e))) throw;
+            for (int i=0; i < (5 << attempt); ++i) {
+                checkStop(stop);
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            response = {};
+        }
+    }
+    if (response.status == 200) {
+        validateOseaPack(incoming, cell, stop);
+        commitChartDownload(incoming, pack);
+        return true;
+    }
+    if (!validOseaRange(response, first, end, size) || fs::file_size(incoming) != end-first)
+        throw std::runtime_error("Invalid OSEA Content-Range");
+    std::ifstream input(incoming, std::ios::binary);
+    for (auto c : slices) {
+        input.seekg(c->osea->offset-first);
+        verifyBytes(input, c->osea->length, c->version(), stop);
+    }
+    const auto partial = pack.string() + ".ranges";
+    if (!fs::exists(partial)) std::ofstream(partial, std::ios::binary).close();
+    std::fstream output(partial, std::ios::binary|std::ios::in|std::ios::out);
+    for (auto c : slices) {
+        input.seekg(c->osea->offset-first);
+        output.seekp(c->osea->offset);
+        verifyBytes(input, c->osea->length, c->version(), stop, &output);
+    }
+    output.close();
+    if (!output) throw std::runtime_error("Cannot cache OSEA range");
+    input.close();
+    fs::remove(incoming);
+    return true;
+}
+
 void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::path& target, std::stop_token stop) {
     if (!cell.osea) throw std::runtime_error("Missing OpenSeaMap tile descriptor");
     const auto& slice = *cell.osea;
-    std::ifstream in(pack, std::ios::binary);
+    std::ifstream in(fs::exists(pack) ? pack : fs::path(pack.string() + ".ranges"), std::ios::binary);
     in.seekg(slice.offset);
     std::ofstream out(target, std::ios::binary);
     verifyBytes(in, slice.length, cell.version(), stop, &out);

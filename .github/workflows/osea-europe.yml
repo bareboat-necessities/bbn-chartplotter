@@ -1,4 +1,4 @@
-name: Verify the European OSEA 5 product
+name: Verify the European OSEA 6 product
 on:
   workflow_dispatch:
   pull_request:
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: 5e6ae8de43168d3955187afc6ceeef5fde13c700
+          ref: abc278f44730f95a275a2ac79040b36e3a6e225f
           path: tiles
           persist-credentials: false
       - name: Match the upstream reader, vocabulary and license
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch'
         with:
-          name: osea-v5
+          name: osea-v6
           path: report/
           if-no-files-found: error
           retention-days: 7

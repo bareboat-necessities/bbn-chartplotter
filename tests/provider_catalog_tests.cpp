@@ -627,14 +627,14 @@ void testCachedEncDiscovery(const fs::path& cache) {
            unmatched.errors.front().find("--download-radius") != std::string::npos,
            "Report undeliverable offline coverage instead of preparing zero charts silently");
     fs::remove(orphan);
-    install(community.front(), "openseamap:b6_0_0", "obsolete-osea", "osea-v5");
+    install(community.front(), "openseamap:b6_0_0", "obsolete-osea", "osea-v6");
     const auto obsolete = discoverCachedEncSources(cache, true, activeChartProviders, {}, {});
     expect(obsolete.archives == found.archives && obsolete.errors.size() == 1,
            "Report obsolete installations without dropping other providers");
     constexpr std::array inland{ChartProvider::usace};
     expect(discoverCachedEncSources(cache, true, inland, {}, {}).errors.empty(),
            "A disabled community provider must not fail preparation");
-    install(community.front(), "openseamap:b5_2500000_0", "current-osea", "osea-v5-shared");
+    install(community.front(), "openseamap:b5_2500000_0", "current-osea", "osea-v6-shared");
     const auto current = discoverCommunity();
     expect(current.errors.empty() && current.archives.size() == 1 &&
            current.archives.contains("openseamap:b5_2500000_0"),

@@ -115,7 +115,7 @@ if radius:
 
 if region.startswith("osea-"):
     name = region.removeprefix("osea-").removesuffix("-full")
-    catalog = json.loads((cache / "providers/openseamap" / f"{name}-catalog-v5-shared.json").read_bytes())
+    catalog = json.loads((cache / "providers/openseamap" / f"{name}-catalog-v6-shared.json").read_bytes())
     if not catalog.get("progress", {}).get("complete", True):
         sys.exit("Incomplete OSEA release")
     # A radius selects entire packs. Normal --prepare-cached imports every

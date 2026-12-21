@@ -268,6 +268,12 @@ void RemoteDownloads::download(std::stop_token stop) {
                 transfer = std::move(*charge);
             }
             const bool existed = fs::is_regular_file(saved);
+            if (!existed && preparation_ && provider && provider->osea && !replace &&
+                cachedOseaSlice(saved, *provider, cellToken)) {
+                sourceLock.reset();
+                completed(index, std::move(result));
+                continue;
+            }
             const auto status = readRefreshStatus(saved);
             const bool newPackage = provider && !advertisedPackageVersion(saved, *provider);
             const bool retryPackage = status.failure.empty() || refreshNow() - status.lastAttempt >= policy_.retryAfter;
@@ -302,27 +308,44 @@ void RemoteDownloads::download(std::stop_token stop) {
                 const auto incoming = saved.parent_path() /
                     (provider->archiveId() + ".incoming" + std::string(descriptor.archiveExtension));
                 const PackageTransfer transferring(skip_, cell);
-                const auto downloaded = downloadChartPackage(provider->downloadUrl(), incoming, descriptor.transferLimit,
-                    [&](const fs::path& path) {
-                        if (descriptor.profile == ProductProfile::osea) {
-                            validateOseaPack(path, *provider, cellToken);
-                            return;
-                        }
-                        if (descriptor.profile == ProductProfile::rasterBsb) {
-                            validateRasterPackage(path, cellToken, resources_.get());
-                            return;
-                        }
-                        const auto members = listEncArchiveCells(path, cellToken, maxChartArchiveExpandedBytes, resources_.get());
-                        if (std::ranges::count_if(members, [&](const auto& base) {
-                                return base.stem() == provider->cell;
-                            }) != 1) {
-                            throw std::runtime_error("Chart package must contain exactly one base for " + cell);
-                        }
-                    }, cellToken, replace || repair || newPackage ? fs::path{} : saved);
-                changedPackage = downloaded != saved;
-                commitChartDownload(downloaded, saved);
-                writePackageVersion(saved, *provider);
-                noteRefresh(saved);
+                bool ranged = false;
+                if (immutable && !existed && preparation_ && !replace && sources_.meshRequest.viewport) {
+                    std::vector<const ProviderCell*> nearby;
+                    for (auto i = index+1; i < std::min(index+17, cells_.size()); ++i) {
+                        auto next = remoteProviderCell(sources_, this->cell(i));
+                        if (next && next->osea && next->archiveId() == provider->archiveId()) nearby.push_back(next);
+                    }
+                    ranged = fetchOseaRange(saved, incoming, *provider, std::move(nearby), cellToken);
+                }
+                if (ranged) {
+                    changedPackage = true;
+                } else {
+                    const auto downloaded = downloadChartPackage(provider->downloadUrl(), incoming, descriptor.transferLimit,
+                        [&](const fs::path& path) {
+                            if (descriptor.profile == ProductProfile::osea) {
+                                validateOseaPack(path, *provider, cellToken);
+                                return;
+                            }
+                            if (descriptor.profile == ProductProfile::rasterBsb) {
+                                validateRasterPackage(path, cellToken, resources_.get());
+                                return;
+                            }
+                            const auto members = listEncArchiveCells(path, cellToken, maxChartArchiveExpandedBytes, resources_.get());
+                            if (std::ranges::count_if(members, [&](const auto& base) {
+                                    return base.stem() == provider->cell;
+                                }) != 1) {
+                                throw std::runtime_error("Chart package must contain exactly one base for " + cell);
+                            }
+                        }, cellToken, replace || repair || newPackage ? fs::path{} : saved);
+                    changedPackage = downloaded != saved;
+                    commitChartDownload(downloaded, saved);
+                    writePackageVersion(saved, *provider);
+                    noteRefresh(saved);
+                }
+                if (immutable && fs::is_regular_file(saved)) {
+                    std::error_code ignored;
+                    fs::remove(saved.string() + ".ranges", ignored);
+                }
             } else if (!provider && refreshDue) {
                 const OriginTransfer origin("https://www.charts.noaa.gov", chartProvider(ChartProvider::noaa).perOrigin, cellToken);
                 result.checked = true;
@@ -350,10 +373,11 @@ void RemoteDownloads::download(std::stop_token stop) {
                 else if (result.checked) noteRefresh(saved);
             }
             if (inventory_ && startedTransfer) {
-                const auto path = result.staged ? result.staged->archive : saved;
+                const auto path = result.staged ? result.staged->archive :
+                    immutable && !fs::is_regular_file(saved) ? fs::path(saved.string() + ".ranges") : saved;
                 std::error_code error;
                 const auto bytes = fs::file_size(path, error);
-                observe({SourceAvailability::local, {}, {}, saved.lexically_relative(sources_.cacheDirectory),
+                observe({SourceAvailability::local, {}, {}, path.lexically_relative(sources_.cacheDirectory),
                          error ? 0 : bytes});
                 const bool changed = changedPackage || (result.staged && result.staged->archive != saved);
                 if (!changed && provider && provider->provider == ChartProvider::peru) {

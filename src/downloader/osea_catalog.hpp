@@ -4,6 +4,7 @@
 #pragma once
 
 #include "downloader/chart_provider.hpp"
+#include "downloader/http_fetch.hpp"
 
 namespace chart {
 
@@ -11,7 +12,7 @@ namespace chart {
 unsigned oseaViewportBand(unsigned usage);
 
 inline constexpr std::string_view oseaCatalogUrl =
-    "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v5/catalog.json";
+    "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v6/catalog.json";
 
 struct OseaPack {
     std::string id, url;
@@ -39,6 +40,10 @@ struct OseaReadAhead {
 OseaReadAhead oseaReadAhead(const ProviderCatalogue&, const std::filesystem::path& cache,
                             const ChartViewport&, unsigned prefetchNm, std::stop_token,
                             ChartMotion motion = {}, bool online = false);
+bool cachedOseaSlice(const std::filesystem::path&, const ProviderCell&, std::stop_token);
+bool validOseaRange(const HttpFetchResult&, std::uint64_t, std::uint64_t, std::uint64_t);
+bool fetchOseaRange(const std::filesystem::path&, const std::filesystem::path&, const ProviderCell&,
+                    std::vector<const ProviderCell*>, std::stop_token);
 void validateOseaPack(const std::filesystem::path&, const ProviderCell&, std::stop_token);
 void extractOseaTile(const std::filesystem::path& pack, const ProviderCell& cell,
                      const std::filesystem::path& target, std::stop_token);

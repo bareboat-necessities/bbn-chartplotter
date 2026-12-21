@@ -22,7 +22,7 @@ std::string packUrl(Bounds b, const std::string &pack) {
       b[0] >= 120 && b[0] < 165 && b[1] >= 15 && b[1] < 60 ? "japan" :
       "europe";
   return "https://github.com/bareboat-necessities/osm-chart-tiles/releases/"
-         "download/tiles-" + region + "-v5-" +
+         "download/tiles-" + region + "-v6-" +
          origin(b[1], 's', 'n') + "-" + origin(b[0], 'w', 'e') + "/" + pack;
 }
 Tile tileIdentity(const std::string &id) {
@@ -58,7 +58,7 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
     require(depth <= 40, "catalog too deep");
     return true;
   });
-  require(j.at("format") == 5 && j.at("schema") == 5 &&
+  require(j.at("format") == 6 && j.at("schema") == 6 &&
               j.at("coveragePolicy") == 3 && j.at("bands") == bandTable() &&
               j.at("tiles").is_array() && j.at("assets").is_object(),
           "unsupported scale catalog");
@@ -219,11 +219,11 @@ Stats readFrames(const Tile &t, const Query &q, const Visitor &visit, Limits lim
   const bool shared = views & 256u;
   views &= ~256u;
   std::vector<Point> shore;
-  require(le(header.data()) == 0x4145534f && le(header.data() + 4, 2) == 5 &&
+  require(le(header.data()) == 0x4145534f && le(header.data() + 4, 2) == 6 &&
               views == (t.band < 4 ? selected : detailViews) &&
               (views & selected) && (!t.viewMask || t.viewMask == views) &&
               (!q.scale || t.band == bandForScale(q.scale)),
-          "invalid OSEA 5 view");
+          "invalid OSEA 6 view");
   auto box = bbox(header.data() + 8);
   require(box == t.bounds, "catalog tile mismatch");
   auto count = le(header.data() + 24);

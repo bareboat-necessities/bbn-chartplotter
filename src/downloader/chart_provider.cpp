@@ -87,7 +87,7 @@ bool oseaRegion(Bounds view) {
 constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap", oseaProduct,
     "OpenSeaMap community tiles (evaluation only)", spelling(osea::Producer::OpenStreetMap),
     "https://www.openstreetmap.org/copyright", oseaCatalogUrl, ProductProfile::osea, DeliveryProtection::none,
-    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v5-shared.json", ".pack", oseaRegion};
+    32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v6-shared.json", ".pack", oseaRegion};
 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(
@@ -118,7 +118,7 @@ std::shared_ptr<ProviderCatalogue> readCatalogue(const ProviderDescriptor& provi
     auto result = std::make_shared<ProviderCatalogue>();
     auto cells = provider.readCatalogue(path, stop);
     if (provider.provider == ChartProvider::openseamap) {
-        const auto prefix = provider.catalogUrl.substr(0, provider.catalogUrl.find("-catalog-v5/"));
+        const auto prefix = provider.catalogUrl.substr(0, provider.catalogUrl.find("-catalog-v6/"));
         for (const auto& cell : cells) {
             if (!cell.downloadUrl().starts_with(prefix))
                 throw std::runtime_error("Wrong regional OSEA pack in " + std::string(provider.title));
@@ -286,7 +286,7 @@ static void appendCandidates(std::vector<ChartInventoryCell>& cells, const auto&
 }
 
 // The five logical views have independent IDs even when they share pack bytes.
-// Probe the validated v5 grid directly so panning never scans the other bands.
+// Probe the validated v6 grid directly so panning never scans the other bands.
 static void appendOseaPianoCells(std::vector<ChartInventoryCell>& cells, const ProviderCatalogue& catalogue,
                                  const fs::path& cache, const ChartViewport& viewport,
                                  ChartProviderSelection providers) {
@@ -546,14 +546,14 @@ ProviderDescriptor oseaProvider(OseaRegion region) {
     case OseaRegion::australia:
         descriptor.title = "OSEA Australia";
         descriptor.overlapsCoverageHint = [](Bounds area) { return providerCoverageIntersects({90, -60, 180, 0}, area); };
-        descriptor.catalogUrl = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-australia-catalog-v5/catalog.json";
-        descriptor.catalogueFile = "australia-catalog-v5-shared.json";
+        descriptor.catalogUrl = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-australia-catalog-v6/catalog.json";
+        descriptor.catalogueFile = "australia-catalog-v6-shared.json";
         break;
     case OseaRegion::japan:
         descriptor.title = "OSEA Japan";
         descriptor.overlapsCoverageHint = [](Bounds area) { return providerCoverageIntersects({120, 15, 165, 60}, area); };
-        descriptor.catalogUrl = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-japan-catalog-v5/catalog.json";
-        descriptor.catalogueFile = "japan-catalog-v5-shared.json";
+        descriptor.catalogUrl = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-japan-catalog-v6/catalog.json";
+        descriptor.catalogueFile = "japan-catalog-v6-shared.json";
         break;
     }
     return descriptor;
@@ -589,7 +589,7 @@ std::shared_ptr<ProviderCatalogue> openOseaRegions(const fs::path& cache, Refres
         // Keep the last verified rows for that region just as on a read error.
         if (!previous) continue;
         const auto descriptor = oseaProvider(region);
-        const auto prefix = descriptor.catalogUrl.substr(0, descriptor.catalogUrl.find("-catalog-v5/"));
+        const auto prefix = descriptor.catalogUrl.substr(0, descriptor.catalogUrl.find("-catalog-v6/"));
         for (const auto& [id, cell] : *previous) {
             if (stop.stop_requested()) throw std::runtime_error("Chart catalogue read canceled");
             if (cell.provider == ChartProvider::openseamap && cell.downloadUrl().starts_with(prefix))
@@ -745,7 +745,7 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
     if ((unmatchedOseaPacks || obsoleteOsea) &&
         std::ranges::find(providers, ChartProvider::openseamap) != providers.end() &&
         std::ranges::none_of(result.archives, [](const auto& entry) { return isCommunityChart(entry.first); })) {
-        result.errors.emplace_back("No usable OpenSeaMap v5 charts in this cache. Download the required areas "
+        result.errors.emplace_back("No usable OpenSeaMap v6 charts in this cache. Download the required areas "
                                    "online with --chart-provider openseamap --download-radius before preparing offline.");
     }
     result.providerCatalogue = std::move(catalogue);
