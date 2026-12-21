@@ -109,7 +109,9 @@ std::pair<EncOrigin, std::optional<double>> scanEncRecords(const ChartRecordSour
                 drawable = object.bounds;
             }
         }
-        if (object.type != "DepthContour" || object.geometry.empty() || best == requested) return;
+        // Community evaluation contours cannot define the navigational safety contour.
+        if (object.type != "DepthContour" || object.sourceType == "osea:DepthContour" ||
+            object.geometry.empty() || best == requested) return;
         const auto* attribute = featureAttribute(object.attributes, "valueOfDepthContour");
         if (!attribute) return;
         double depth{};

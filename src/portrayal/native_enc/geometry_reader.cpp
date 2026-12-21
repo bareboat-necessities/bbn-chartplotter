@@ -178,7 +178,7 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
     }
     CatalogueCommands commands;
     ApproximateBoundary approximate;
-    const bool safety_line = acronym == "DEPCNT" && number(feature, "VALDCO") == safety_contour_;
+    const bool safety_line = !community_ && acronym == "DEPCNT" && number(feature, "VALDCO") == safety_contour_;
     // S-57 Group 1 provides continuous land/water coverage and the
     // safety contour remains available as the view scale changes.
     style.max_scale = safety_line || number(feature, "GRUP") == 1 ? 0 : feature_scale_limit(feature);
@@ -218,6 +218,12 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
         style.pass = Pass::boundaries;
         style.dashed = acronym == "ISTZNE";
         style.width_mm = 0.24;
+    } else if (community_ && acronym == "DEPCNT" &&
+               (featureAttribute(object.sourceAttributes, "osea:kind") ||
+                number(feature, "VALDCO") == safety_contour_)) {
+        // Grid-derived MSL lines remain ordinary contours, even on an
+        // exact match with the requested depth. Skip safety styling in Lua.
+        style.width_mm = 0.20;
     } else if (community_ && primitive == 2 && acronym == "LOKBSN") {
         // Keep the lock axis without invoking the basin surface rule.
     } else if (community_ && primitive == 2 && (acronym == "CANALS" || acronym == "RIVERS")) {

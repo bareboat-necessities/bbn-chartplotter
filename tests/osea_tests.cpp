@@ -16,6 +16,7 @@
 #include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "portrayal/osea_density.hpp"
+#include "portrayal/native_enc/scan.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
@@ -590,6 +591,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         b.points = {{100000,500100000,41},{150000,500120000,-3}};
         b.shapes = {{{{"layer","DEPARE"},{"DRVAL1","0"},{"DRVAL2","5"}},
                      {{{0,500000000},{200000,500000000},{200000,500200000},{0,500000000}}},true}};
+        b.shapes.push_back({{{"layer","DEPCNT"},{"VALDCO","44"}},{{{0,500000000},{10000,500010000}}},false});
         auto block = h::encode(b);
         h::Bytes payload;
         h::varint(payload,block.size());
@@ -618,6 +620,15 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             }
         },{});
         require(groups==1 && areas==1,"Hydrographic layer was not ingested");
+        {
+            const auto records = spoolOseaDataset(output, cache, {});
+            PortrayalSettings settings{};
+            for (double threshold : {30.,44.}) {
+                settings.safety_contour = threshold;
+                require(!native_enc_detail::scanEncRecords(records, EncOrigin{}, settings, {}).second,
+                        "An evaluation contour was selected as a safety contour");
+            }
+        }
         extractOseaTile(path, cell, output, {});
         require(!fs::exists(fs::path(output).replace_extension(".oh6")), "Stale depth survived geography extraction");
         std::ofstream(depth, std::ios::binary) << std::string(raw.size(), 'x');

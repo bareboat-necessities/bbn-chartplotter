@@ -5,7 +5,7 @@
 #pragma once
 
 #include "platform/files.hpp"
-#include "portrayal/enc.hpp"
+#include "portrayal/native_enc/scan.hpp"
 #include "portrayal/osea_density.hpp"
 #include "charts/chart_viewport.hpp"
 #include "enc/feature_model_gdal.hpp"
@@ -636,10 +636,6 @@ private:
     Associations structures_;
     Associations ranges_;
 };
-
-std::pair<EncOrigin, std::optional<double>> scanEncRecords(const ChartRecordSource& source,
-                                                          std::optional<EncOrigin> origin,
-                                                          const PortrayalSettings& settings, std::stop_token stop);
 
 EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Chart1Patterns* patterns,
                             const PortrayalSettings& settings, bool feature_info, const ChartRecordSource& records,
