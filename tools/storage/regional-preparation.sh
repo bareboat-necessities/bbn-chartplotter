@@ -29,6 +29,18 @@ fi
 cache=$(mktemp -d "$PWD/region.XXXXXXXX")
 trap 'rm -rf -- "$cache"' EXIT
 report=preparation-report/$region${storage:+-$storage}
+snapshot=${4:-}
+if [[ -n $snapshot ]]; then
+    [[ $region == osea-europe && -z $storage && $snapshot =~ /(before|after)$ ]] || exit 2
+    report+=-${snapshot##*/}
+    # Copy inputs only. Viewer caches already contain prepared viewport cells.
+    provider=providers/openseamap
+    mkdir -p "$cache/$provider"
+    cp -a "$snapshot/portrayal" "$cache/"
+    cp "$snapshot/$provider/europe-catalog-v6-shared.json" "$cache/$provider/"
+    cp -al "$snapshot/$provider/packages" "$cache/$provider/"
+    providers=(--chart-provider openseamap --no-relief)
+fi
 mkdir -p "$report"
 exec > >(tee "$report/summary.txt") 2>&1
 echo "$region $(date -u) $(uname -m) $(nproc) CPUs"
@@ -56,12 +68,16 @@ run() {
     fi
     du -sh "$cache"
 }
-run catalogue --prepare-catalogue
-for attempt in 1 2 3; do
-    if run "download-$attempt" "${download[@]}"; then break; fi
-    if (( attempt == 3 )); then exit 1; fi
-    sleep 10
-done
+if [[ -z $snapshot ]]; then
+    run catalogue --prepare-catalogue
+    for attempt in 1 2 3; do
+        if run "download-$attempt" "${download[@]}"; then break; fi
+        if (( attempt == 3 )); then exit 1; fi
+        sleep 10
+    done
+else
+    run coverage --offline "${download[@]}"
+fi
 if [[ -n $radius ]]; then
     # Confirm the selected coverage before starting either preparation timer.
     run coverage --offline "${download[@]}"
@@ -145,7 +161,7 @@ limits = {
 storage = sys.argv[5]
 if storage:
     limits = {"cold": {"nvme": 600, "microsd": 1500}[storage]}
-title = f"{region} · {storage}" if storage else region
+title = report.name
 summary = [f"### {title} · {len(expected)} cells", "", "| Pass | Wall seconds | Limit |", "|---|---:|---:|"]
 failed = False
 for phase in ("cold", "warm"):
@@ -158,9 +174,14 @@ for phase in ("cold", "warm"):
     if phase == "warm" and re.search(r"Preprocessing |Preparing safety portrayal ", log):
         sys.exit("Warm preparation unexpectedly rebuilt meshes")
     seconds = float(re.search(r"wall=([0-9.]+)", (report / f"{phase}.time").read_text())[1])
+    if seconds:
+        print(phase, "charts/s", round(len(expected) / seconds, 2))
     summary.append(f"| {phase} | {seconds:.2f} | {limits.get(phase, '—')} |")
     if phase in limits:
         failed |= seconds >= limits[phase] if storage else seconds > limits[phase]
+if region == "osea-europe":
+    for pattern in ("features*.sqlite", "*.mesh"):
+        print(pattern, "bytes after warm pass", sum(p.stat().st_size for p in cache.rglob(pattern)))
 print("\n".join(summary))
 if "GITHUB_STEP_SUMMARY" in os.environ:
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:

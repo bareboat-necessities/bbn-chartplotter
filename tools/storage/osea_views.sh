@@ -40,3 +40,9 @@ for file in "$root/after/$dir/"*.depth.pack; do
 done
 chartplotter --cache-dir "$root/after" --offline "--download-osea-$region"
 render after
+if [[ $region == europe && ${OSEA_COMPARE_PREPARATION:-0} == 1 ]]; then
+    for phase in before after; do
+        bash tools/storage/regional-preparation.sh chartplotter osea-europe "" "$root/$phase"
+    done
+    cmp preparation-report/osea-europe-{before,after}/cold.cells
+fi
