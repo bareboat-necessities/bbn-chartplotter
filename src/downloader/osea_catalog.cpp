@@ -81,9 +81,7 @@ std::string ProviderCell::version() const {
     std::array<unsigned char, 32> result;
     if (!EVP_Digest(key.data(), key.size(), result.data(), nullptr, EVP_sha256(), nullptr))
         throw std::runtime_error("Cannot fingerprint OSEA layers");
-    if (osea->depthSource=="PANGAEA.898407") return "points6-" + hexDigest(result);
-    if (osea->depthSource=="PANGAEA.972153") return "syltgrid6-" + hexDigest(result);
-    return (osea->depthSource=="PANGAEA.972152" ? "grid6-" : "hydro6-") + hexDigest(result);
+    return "oh6-" + hexDigest(result);
 }
 
 void cacheOseaDepth(const ProviderCell& cell, bool offline, std::stop_token stop) {

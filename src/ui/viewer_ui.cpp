@@ -147,22 +147,8 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
     const auto ink = community && frame.palette == chart::ChartPalette::day
         ? chart::color(28, 45, 56) : chart::color(246, 249, 252);
     auto result = renderer_.applyUiBatch({{{attributionId,
-        chart::OverlayAnnotation{position, depth == 4 ?
-                                 "© OpenStreetMap · ODbL · OpenSeaMap · 2016 NN soundings · Cysewski et al. PANGAEA.898407 CC BY 4.0 · Not for navigation" :
-                                 (depth & 4) ?
-                                 "© OpenStreetMap · ODbL · OpenSeaMap · Mixed datums · 2016 NN survey · See source credits · Not for navigation" :
-                                 depth == 8 ?
-                                 "© OpenStreetMap · ODbL · OpenSeaMap · 2023 MSL grid contours · Keller et al. (2025) PANGAEA.972153 CC BY 4.0 · Not for navigation" :
-                                 depth == 10 ?
-                                 "© OpenStreetMap · ODbL · OpenSeaMap · MSL · Keller et al. (2025) PANGAEA.972152 / 972153 CC BY 4.0 · Not for navigation" :
-                                 (depth & 8) ?
-                                 "© OpenStreetMap · ODbL · OpenSeaMap · Mixed datums · See source credits · Not for navigation" :
-                                 depth == 2 ?
-                                 "© OpenStreetMap · ODbL · OpenSeaMap · 2023 MSL grid contours · Keller et al. (2025) PANGAEA.972152 CC BY 4.0 · Not for navigation" :
-                                 depth == 3 ?
-                                 "© OpenStreetMap · ODbL · OpenSeaMap · Rijkswaterstaat + Keller et al. PANGAEA.972152 CC BY 4.0 · Mixed datums · Not for navigation" :
-                                 depth ?
-                                 "© OpenStreetMap · ODbL · OpenSeaMap · Rijkswaterstaat · Partial depths · Not for navigation" :
+        chart::OverlayAnnotation{position, depth ?
+                                 "© OpenStreetMap · ODbL · OpenSeaMap · Supplementary depths · See source credits · Not for navigation" :
                                  community && logical.x >= 520 ?
                                  "© OpenStreetMap contributors · ODbL · OpenSeaMap · Not for navigation · " + ui::tr("Depths unknown") :
                                  community ? "© OpenStreetMap · ODbL · Not for navigation" :
@@ -198,10 +184,7 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     unsigned depth = 0;
     if (community) for (const auto& entry : plan.charts) {
         if (!chart::isCommunityChart(entry.chart->id())) continue;
-        if (entry.chart->sourcePackageVersion.starts_with("hydro6-")) depth |= 1;
-        if (entry.chart->sourcePackageVersion.starts_with("grid6-")) depth |= 2;
-        if (entry.chart->sourcePackageVersion.starts_with("points6-")) depth |= 4;
-        if (entry.chart->sourcePackageVersion.starts_with("syltgrid6-")) depth |= 8;
+        if (entry.chart->sourcePackageVersion.starts_with("oh6-")) depth = 1;
     }
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
                       frame, community, depth);

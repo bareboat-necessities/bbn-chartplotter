@@ -1,6 +1,30 @@
 #include "public.hpp"
 
 namespace osea {
+namespace {
+struct DepthRule {
+  std::string_view id, datum;
+  unsigned bands;
+  std::string_view region{}, sha{};
+};
+const DepthRule& depthRule(std::string_view id) {
+  static constexpr DepthRule rules[]{
+    {"RWS","",8},
+    {"PANGAEA.972152","MSL",8},
+    {"PANGAEA.972153","MSL",8},
+    {"PANGAEA.898407","Normal Null, EGG97, geoid separation 40.17 m",8},
+    // BEGIN generated bathymetry rules
+    {"nied-nankaiTrough-2020","GtTM native (unspecified)",4,"japan","ef67ea90fcf8baea2a098db81e37515f75fcaea9c054c65e2a89b723fd1b72e3"},
+    {"ga-perth-2026","MSL",12,"australia","a8d2b62d9d530042c00d7520e09e57defe6109d00300fa34cf6dbcc40843aeb9"},
+    {"ga-australia-2026","MSL",6,"australia","4f1409ce9edcd451a850611791c300eeb383d905ce48fa1823a9b8ca5e6ddec6"},
+    {"gebco-2026-japan","MSL",7,"japan","0806f3c91426fc9f8cf4ae73bd64511f02f4964c494aa3160a8101ff99e4cc8a"},
+    {"gebco-2026-australia","MSL",7,"australia","145618156590f79021fb179084c5f03a958cf09ee3e5843dc30977ea87b8e7d2"},
+    // END generated bathymetry rules
+  };
+  for(const auto& rule:rules) if(rule.id==id) return rule;
+  throw std::runtime_error("unknown hydrographic source");
+}
+}
 Json bandTable() {
   Json table = Json::array();
   unsigned n = 0;
@@ -89,15 +113,35 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
     if (row.contains("depth")) {
       const auto &depth = row.at("depth");
       t.depthSha256 = depth.at("sha256").get<std::string>();
-      require(t.band == 4 && digest(t.depthSha256) &&
+      require(digest(t.depthSha256) &&
                   depth.at("bytes").is_number_unsigned(),
               "invalid depth reference");
-      t.depthSource = depth.at("source").get<std::string>();
-      t.depthDatum = depth.at("datum").get<std::string>();
-      require((t.depthSource == "RWS" && !t.depthDatum.empty() && t.depthDatum.size() <= 48) ||
-                  ((t.depthSource == "PANGAEA.972152" || t.depthSource == "PANGAEA.972153") && t.depthDatum == "MSL") ||
-                  (t.depthSource == "PANGAEA.898407" && t.depthDatum == "Normal Null, EGG97, geoid separation 40.17 m"),
-              "unknown hydrographic source or datum");
+      Json origins;
+      if (depth.contains("sources")) {
+        origins=depth.at("sources");
+        require(origins.is_object() && origins.size()>=2 && origins.size()<=16 &&
+                !depth.contains("source") && !depth.contains("datum"),"ambiguous depth sources");
+      } else {
+        origins[depth.at("source").get<std::string>()]=depth.at("datum");
+      }
+      for (const auto &[id,value]:origins.items()) {
+        auto datum=value.get<std::string>();
+        const auto &rule=depthRule(id);
+        require((rule.bands & bandBit(t.band)) && !datum.empty() && datum.size()<=48 &&
+                (rule.datum.empty() || datum==rule.datum),"invalid depth source band or datum");
+        if (!rule.region.empty()) {
+          const auto &meta=j.at("hydrography").at(id);
+          require(a.at("url").get<std::string>().find("/tiles-"+std::string(rule.region)+"-v6-")!=std::string::npos &&
+                  meta.at("dataset")==id && meta.at("datum")==datum &&
+                  meta.at("sha256")==std::string(rule.sha) && meta.at("navigationSuitable")==false &&
+                  meta.at("kind")=="modeled" && meta.at("units")=="m" &&
+                  digest(meta.at("processingSha256").get<std::string>()),"invalid modeled depth metadata");
+        } else require(origins.size()==1,"private sources cannot be mixed");
+        if(!t.depthSource.empty()) t.depthSource+=",";
+        t.depthSource+=id;
+        if(t.depthDatum.empty()) t.depthDatum=datum;
+        else if(t.depthDatum!=datum) t.depthDatum="mixed";
+      }
       t.depthBytes = depth.at("bytes").get<uint64_t>();
       require(t.depthBytes > 0 && t.depthBytes <= (128ull << 20),
               "invalid depth size");

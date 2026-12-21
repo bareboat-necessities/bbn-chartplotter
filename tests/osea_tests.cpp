@@ -664,6 +664,34 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                         "An evaluation contour was selected as a safety contour");
             }
         }
+        {
+            auto modeled = b;
+            modeled.source["kind"]="modeled";
+            modeled.source["navigationSuitable"]=false;
+            modeled.source["dataset"]="fixture";
+            modeled.source["edition"]="2026";
+            modeled.source["processingSha256"]=digest("test");
+            auto stage=[&] {
+                auto encoded=h::encode(modeled);
+                h::Bytes frame;
+                h::varint(frame,encoded.size());
+                frame.insert(frame.end(),encoded.begin(),encoded.end());
+                std::ofstream(fs::path(output).replace_extension(".oh6"),std::ios::binary)
+                    .write(reinterpret_cast<const char*>(frame.data()),frame.size());
+            };
+            stage();
+            rejects([&]{ readOseaRecords(output,[](const ChartFeature&){},{}); });
+            modeled.points.clear();
+            stage();
+            int derived=0;
+            readOseaRecords(output,[&](const ChartFeature& f) {
+                if (f.sourceType!="osea:DepthContour" && f.sourceType!="osea:DepthArea") return;
+                require(featureAttribute(f.sourceAttributes,"osea:edition") &&
+                        featureAttribute(f.sourceAttributes,"osea:dataset"),"Missing modeled provenance");
+                ++derived;
+            },{});
+            require(derived==2,"Missing modeled contours or depth areas");
+        }
         // Read a previously extracted point-only sidecar even in the OFF build.
         b.shapes.clear();
         b.source["country"]="DE";

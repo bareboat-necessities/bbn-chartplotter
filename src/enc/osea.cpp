@@ -185,6 +185,12 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
         h::check(bool(in.read(reinterpret_cast<char*>(bytes.data()), bytes.size())));
         auto block = h::decode(bytes);
         const auto factor = h::validate(block.source);
+        if (block.source.at("kind")=="modeled") {
+            h::check(block.points.empty() && block.source.at("navigationSuitable")==false &&
+                     block.source.contains("dataset") && block.source.contains("processingSha256"));
+            for (const auto& shape:block.shapes)
+                h::check(shape.attributes.at("layer")==(shape.polygon?"DEPARE":"DEPCNT"));
+        }
         if (block.source.value("dataset","")=="PANGAEA.898407") {
             h::check(block.shapes.empty() && block.source.value("country","")=="DE");
 #ifndef OSEA_GERMAN_SOUNDINGS
@@ -214,7 +220,11 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
             f.sourceAttributes.emplace_back("osea:sourceIndex",source->second);
             f.sourceAttributes.emplace_back("osea:datum",header.at("datum").get<std::string>());
             f.sourceAttributes.emplace_back("osea:restrictions",header.at("restrictions").get<std::string>());
-            if (header.at("kind")=="interpolated" || header.at("kind")=="measured") {
+            if (header.at("kind")=="modeled") {
+                // The complete survey record belongs to the shared dataset header.
+                for (auto key:{"dataset","kind","edition","quality"})
+                    f.sourceAttributes.emplace_back(std::string("osea:")+key,header.at(key).get<std::string>());
+            } else if (header.at("kind")=="interpolated" || header.at("kind")=="measured") {
                 f.sourceAttributes.emplace_back("osea:kind",header.at("kind").get<std::string>());
                 f.sourceAttributes.emplace_back("osea:survey",header.at("survey").get<std::string>());
                 f.sourceAttributes.emplace_back("osea:quality",header.at("quality").get<std::string>());
@@ -460,7 +470,7 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
     osea::read(tile, query, [&](osea::Feature&& row) { emitFeature(row, classes, b, consume, window); }, {}, stop);
     auto depth = path;
     depth.replace_extension(".oh6");
-    if (tile.band >= 4 && std::filesystem::is_regular_file(depth)) {
+    if (std::filesystem::is_regular_file(depth)) {
         emitHydro(depth,tile,metadata,consume,window,stop);
     }
     return metadata;

@@ -15,3 +15,15 @@ OSM extracts include [Geofabrik](https://download.geofabrik.de/) and [BBBike](ht
 Independent of the ODbL geography. Mareike Keller, Jochen Mohrmann, Julian B Stauffer and Sophie Baban (2025), RV HEINCKE HE622 multibeam bathymetry, PANGAEA. [Tiefe Rinne, Helgoland, PANGAEA.972152](https://doi.org/10.1594/PANGAEA.972152) and [Sylt, PANGAEA.972153](https://doi.org/10.1594/PANGAEA.972153). Both are [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/). Retain attribution, license and source links and indicate further changes.
 
 OSEA derived one-metre contours from the June 2023 grids, negated elevation, transformed UTM 32N coordinates to WGS84, split at tile edges and grouped paths. These historical interpolated depths refer to mean sea level. Accuracy and subsequent seabed changes are unknown. They do not establish a safe depth or official chart datum.
+
+## Pacific bathymetry
+
+These independent evaluation layers are separate from the ODbL geography.
+Do not use them for navigation or safety at sea. No endorsement is implied.
+The grids were sampled on a common geographic lattice, clipped and converted
+to contours and depth ranges. Elevations were negated where necessary.
+No sampled pixel is a sounding. No conversion to a chart datum was made.
+
+* Commonwealth of Australia (Geoscience Australia) 2026, [AusBathyTopo Australia 250 m](https://doi.org/10.26186/151280) and [AusBathyTopo Perth 30 m](https://doi.org/10.26186/151514), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Includes Australian Hydrographic Office material © Commonwealth of Australia, reproduced in the source compilations by permission. Retain the original dataset credits and source lists.
+* N. Chikasada (2020), NIED, [Global tsunami Terrain Model](https://doi.org/10.17598/NIED.0021), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Includes Cabinet Office models and GEBCO 2019. The two arc-second lattice includes resampled, blended data.
+* GEBCO Bathymetric Compilation Group 2026 (2026). [The GEBCO_2026 Grid, a continuous terrain model for oceans and land at 15 arc-second intervals](https://doi.org/10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa). Public domain. [Terms and disclaimer](https://www.gebco.net/data-products/gridded-bathymetry-data). Supplied as is, without warranty. GEBCO, IHO and IOC do not endorse this product.
