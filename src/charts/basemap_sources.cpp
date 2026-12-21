@@ -1246,8 +1246,9 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
     auto records = readManifest(root, stop, &refreshed, &omitted);
     if (refreshed && !omitted) publishManifest(root, records);
     for (const auto& record : records) reclaimSupersededSources(cacheDir, record, stop);
+    const auto first = options.singleLevel ? static_cast<std::size_t>(through) : 0;
     const auto complete = [&] {
-        for (std::size_t index = 0; index <= static_cast<std::size_t>(through); ++index) {
+        for (std::size_t index = first; index <= static_cast<std::size_t>(through); ++index) {
             if (findLevel(records, static_cast<BasemapResolution>(index)) == records.end()) return false;
         }
         return true;
@@ -1258,7 +1259,7 @@ std::vector<BasemapSource> installBasemapSources(const fs::path& cacheDir, Basem
     if (progress) progress({BasemapSourcePhase::catalogue, through});
     const auto catalogue = getCatalogue(root, offline, refresh, stop);
     std::vector<const BasemapCatalogueEntry*> pending;
-    for (std::size_t index = 0; index <= static_cast<std::size_t>(through); ++index) {
+    for (std::size_t index = first; index <= static_cast<std::size_t>(through); ++index) {
         const auto resolution = static_cast<BasemapResolution>(index);
         const auto current = findLevel(records, resolution);
         if (current != records.end() && !refresh) continue;

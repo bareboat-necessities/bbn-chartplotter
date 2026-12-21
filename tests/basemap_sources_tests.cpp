@@ -297,14 +297,15 @@ void backgroundInstall(const Scratch& scratch) {
             "Shutting down did not cancel queued basemap work independently");
     release.set_value();
     occupied.get();
-    require(chart::installedBasemapSources(cache).size() == 1 && !fs::exists(packagePath(cache, "crude")),
+    require(chart::installedBasemapSources(cache).size() == 1 && !fs::exists(packagePath(cache, "low")) &&
+            fs::exists(packagePath(cache, "crude")),
             "A cancelled preparation should leave just its installed source ready to resume");
 
-    // Hold Low until the stationary viewer has presented Crude. The normal
+    // Hold Medium until the stationary viewer has presented Low. The normal
     // external inventory poll takes four seconds, longer than each wait.
-    const auto lockPath = chart::basemapPreparationLockPath(cache, BasemapResolution::low);
+    const auto lockPath = chart::basemapPreparationLockPath(cache, BasemapResolution::medium);
     fs::create_directories(lockPath.parent_path());
-    std::optional<chart::CacheLock> holdLow(std::in_place, lockPath, std::stop_token{});
+    std::optional<chart::CacheLock> holdMedium(std::in_place, lockPath, std::stop_token{});
     chart::BasemapRuntime map(workers, cache, resources);
     const auto shows = [&](std::string_view resolution) {
         map.update(view, {400, 300});
@@ -313,17 +314,18 @@ void backgroundInstall(const Scratch& scratch) {
     map.updateInstallation(false);
     waitFor([&] { return shows("resolution natural-earth"); }, "Missing initial bundled coastline");
     map.updateInstallation(true);
-    waitFor([&] { return shows("resolution crude"); }, "Crude was not published ahead of Low");
+    waitFor([&] { return shows("resolution low"); }, "Low was not published ahead of Medium");
     require(map.usingOsm(), "The stationary viewer failed to switch to OSM");
     map.confirmPresentation();
     const auto previous = map.renderSet().pages.front().geometry;
-    holdLow.reset();
+    holdMedium.reset();
     waitFor([&] { return shows("resolution full"); }, "The stationary viewer failed to upgrade through Full");
     require(std::ranges::any_of(map.renderSet().pages, [&](const auto& page) {
         return page.geometry == previous && !page.target;
     }) && map.confirmPresentation(), "Upgrade discarded visible coverage before presentation");
     const chart::BasemapMeshStore store(cache);
-    for (std::size_t i = 0; i < ids.size(); ++i) {
+    require(!store.available(BasemapResolution::crude), "Background preparation should skip Crude");
+    for (std::size_t i = 1; i < ids.size(); ++i) {
         require(store.available(static_cast<BasemapResolution>(i)), "An intermediate mesh was skipped");
     }
 }

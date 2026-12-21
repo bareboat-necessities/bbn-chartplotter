@@ -36,7 +36,11 @@ static_assert(terrainLodRetainScale + std::numbers::sqrt2 / terrainLodRangeScale
     const auto pixels = std::isfinite(requested) && requested > 0 ? requested : ReliefStyle{}.lodErrorPixels;
     const auto angle = view.tilt * std::numbers::pi / 180.0;
     const auto right = viewBasis(view).horizontal;
-    const auto standoff = terrainLodRangeScale * HeightTile::intervals * view.metersPerPixel * pixels;
+    // Halve the projected knot spacing for continental and world views.
+    // Interpolate in log scale so zooming out never moves the camera closer.
+    const auto wide = std::clamp(std::log2(std::max(1.0, view.metersPerPixel / 500.0)) / 4.0, 0.0, 1.0);
+    const auto spacing = std::max(1.0, pixels * std::exp2(-wide));
+    const auto standoff = terrainLodRangeScale * HeightTile::intervals * view.metersPerPixel * spacing;
     const auto horizontal = standoff * std::sin(angle);
     return {{view.center.x + right.y * horizontal, view.center.y - right.x * horizontal}, standoff * std::cos(angle)};
 }

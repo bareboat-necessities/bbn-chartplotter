@@ -475,7 +475,7 @@ std::filesystem::path packagedTerrainGrid() {
     std::error_code error;
     const auto executable = chart::platform::executablePath();
     if (executable.is_absolute()) {
-        const auto grid = executable.parent_path().parent_path() / "share/bbn-chartplotter/gebco-2026-coarse.nc";
+        const auto grid = executable.parent_path().parent_path() / "share/bbn-chartplotter/gebco-2026-medium.nc";
         if (fs::is_regular_file(grid, error)) return grid;
     }
 #ifdef BBN_TERRAIN_GRID_PATH
@@ -509,13 +509,12 @@ struct WorldTerrainSource::Impl {
         std::atomic<Clock::time_point> retryAfter{};
         std::atomic<unsigned> readFailures{};
 
-        // Bound the spatial footprint of a native read. Small standalone
-        // grids can also supply the overview. Large installations leave
-        // coarse nodes on the coarse level or the packaged fallback.
+        // Medium and smaller grids can supply the entire overview. Bound
+        // native read windows for finer grids by using them only at depth.
         bool fits(int zoom) const {
             constexpr double maximumPixelsPerInterval = 12.0;
             const auto spacing = 360.0 / ((1 << zoom) * HeightTile::intervals);
-            return (columns <= 1400 && rows <= 700) ||
+            return (columns <= 5400 && rows <= 2700) ||
                    spacing <= maximumPixelsPerInterval * std::min(columnSpacing, rowSpacing);
         }
     };
@@ -685,10 +684,10 @@ struct WorldTerrainSource::Impl {
                 const bool bundled = usePackagedDigest && loadPackagedTiles(*source);
                 if (!cachedHeader) {
                     if (bundled) {
-                        // The asset contains the canonical tiles of the 16′
+                        // The asset contains the canonical tiles of the 4′
                         // GEBCO package with the matching raw file digest.
-                        source->columns = 1350;
-                        source->rows = 675;
+                        source->columns = 5400;
+                        source->rows = 2700;
                         source->columnSpacing = source->rowSpacing = 360.0 / source->columns;
                         source->datum = WorldDatum::gebco;
                         source->netCdf = true;
