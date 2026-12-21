@@ -48,7 +48,7 @@ constexpr std::array scaleBoundaries{25'000'000.0, 1'000'000.0, 50'000.0};
 constexpr std::size_t maxVisiblePages = 768;
 constexpr std::size_t maxNearbyPages = 48;
 constexpr std::size_t minimumResidentPages = 160;
-constexpr std::size_t maximumReadBatch = 8;
+constexpr std::size_t maximumReadBatch = 192;
 constexpr auto inventoryInterval = 4s;
 constexpr std::size_t mebibyte = 1U << 20;
 
@@ -345,7 +345,7 @@ private:
         BasemapPage page;
         std::stop_source stop;
     };
-    using ReadResults = std::array<DecodedPage, maximumReadBatch>;
+    using ReadResults = std::vector<DecodedPage>;
     struct Pending {
         std::vector<PageRead> reads;
         Scheduled<ReadResults> job;
@@ -648,8 +648,13 @@ void BasemapRuntime::Impl::collect() {
             continue;
         }
         auto results = batch->job.future.get();
-        for (std::size_t i = 0; i < batch->reads.size(); ++i) {
+        for (std::size_t i = 0; i < results.size(); ++i) {
             collectPage(batch->reads[i], std::move(results[i]));
+        }
+        // A batch reaching its decoded byte limit leaves the tail eligible
+        // for rescheduling at the current viewport priority.
+        for (std::size_t i = results.size(); i < batch->reads.size(); ++i) {
+            pendingKeys_.erase(batch->reads[i].key);
         }
         batch = pending_.erase(batch);
     }
@@ -702,9 +707,13 @@ void BasemapRuntime::Impl::schedule() {
         if (next == requests_.end()) break;
         if (!next->visible && (haveMissing || pending_.size() >= std::max(1U, readers_ / 2))) break;
         const auto priority = priorityFor(*next);
-        // Small coarse pages can be read ahead while the UI presents a frame.
-        // Fine pages stay individual to bound queued decoded bytes and prioritize motion.
-        const auto limit = next->visible && next->page.resolution <= BasemapResolution::low ? maximumReadBatch : 1;
+        // The render loop only collects completed work once per frame.
+        // Give overview readers enough small pages to cover a world view
+        // in a handful of frames. Keep speculative and fine reads individual.
+        const auto level = next->page.resolution;
+        const std::size_t limit = !next->visible ? 1 :
+            level <= BasemapResolution::low ? maximumReadBatch :
+            level == BasemapResolution::medium ? 64 : 1;
         std::vector<PageRead> reads;
         reads.reserve(limit);
         for (; next != requests_.end() && reads.size() < limit && priorityFor(*next) == priority; ++next) {
@@ -712,8 +721,13 @@ void BasemapRuntime::Impl::schedule() {
         }
         auto job = trySubmit(workers_, priority, wake_, [store = store_, reads, resources = resources_] {
             ReadResults results;
-            for (std::size_t i = 0; i < reads.size(); ++i) {
-                results[i] = decode(*store, reads[i].page, resources.get(), reads[i].stop.get_token());
+            results.reserve(reads.size());
+            std::size_t bytes = 0;
+            for (const auto& read : reads) {
+                auto& result = results.emplace_back(decode(*store, read.page, resources.get(), read.stop.get_token()));
+                if (result.resourceLimited) break;
+                if (result.geometry) bytes += chart::residentBytes(*result.geometry);
+                if (bytes >= 2 * mebibyte) break;
             }
             return results;
         });

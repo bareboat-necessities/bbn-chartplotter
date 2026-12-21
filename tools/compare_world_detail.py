@@ -67,8 +67,12 @@ def main():
     with tempfile.TemporaryDirectory() as work, (args.output / "profiles.jsonl").open("w") as log:
         for source in (["bundled", "osm"] if args.osm else ["bundled"]):
             if source == "osm":
-                subprocess.run([builds[1][1], "--cache-dir", Path(work) / "osm",
-                                "--install-basemap", "medium"], check=True, timeout=420)
+                try:
+                    subprocess.run([builds[1][1], "--cache-dir", Path(work) / "osm",
+                                    "--install-basemap", "medium"], check=True, timeout=420)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                    print(f"::warning::OSM comparison unavailable. {error}")
+                    continue
             for name in VIEWS:
                 for mode in MODES:
                     if source == "osm" and mode != "flat":
