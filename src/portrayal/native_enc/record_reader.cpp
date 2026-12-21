@@ -228,7 +228,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
         records.replayKind(RecordKind::feature, [&](const ChartFeature& object, std::size_t) {
             if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
             const auto acronym = portrayalAcronym(object, standard, inland24);
-            const bool depths = acronym == "DEPARE";
+            const bool depths = acronym == "DEPARE" && !object.sourceType.starts_with("osea:");
             const bool lights = s57 && SectorLightRelationships::considers(acronym);
             if (!depths && !lights) return;
             const auto feature = makePortrayalRecord(object, standard, input);

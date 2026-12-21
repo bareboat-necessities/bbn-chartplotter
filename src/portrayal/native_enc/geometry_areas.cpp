@@ -171,7 +171,7 @@ void GeometryReader::fill_and_symbol(const OGRPolygon& polygon, std::string_view
     }
     if (style.surface_symbol) {
         place_symbol(std::move(shape), location, acronym, feature);
-    } else if (acronym == "DEPARE") {
+    } else if (!community_ && acronym == "DEPARE") {
         if (const auto minimum = number(feature, "DRVAL1")) {
             surrounding_depths_.area(std::move(shape), *minimum);
         }
