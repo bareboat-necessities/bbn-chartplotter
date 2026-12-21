@@ -445,6 +445,20 @@ std::string packagedGeneration(const fs::path& path) {
     return identity.str();
 }
 
+// A downloaded or imported world grid is identified by its name, size and
+// content, so its normalized tiles stay valid in a copy of the cache on
+// another machine or operating system. The digest is remembered in the cache.
+std::string contentGeneration(const fs::path& path, const fs::path& cache, std::stop_token stop) {
+    try {
+        return std::string(normalizationVersion) + ":sha256:" + fingerprintSources({path}, stop, normalizationVersion, cache);
+    } catch (const std::exception&) {
+        if (stop.stop_requested()) return {};
+        throw;
+    }
+}
+
+// Detects a replaced grid within this machine. It also keys the derived
+// header beside the cache, which a copy elsewhere rebuilds.
 std::string rasterGeneration(const fs::path& path) {
     chart::platform::FileInfo status{};
     if (chart::platform::stat(path, &status) != 0 || !S_ISREG(status.st_mode)) return {};
@@ -513,7 +527,7 @@ struct WorldTerrainSource::Impl {
         return cache / terrainStoreCacheDirectory / ("world-source-" + std::to_string(level) + ".meta");
     }
 
-    static bool validPackagedGeneration(std::string_view generation) {
+    static bool validGeneration(std::string_view generation) {
         const auto prefix = std::string(normalizationVersion) + ":sha256:";
         if (!generation.starts_with(prefix)) return false;
         generation.remove_prefix(prefix.size());
@@ -562,7 +576,7 @@ struct WorldTerrainSource::Impl {
             if (!(stream >> identity >> generation >> columns >> rows >> columnSpacing >> rowSpacing >> datum >> netCdf) ||
                 identity != source.fileIdentity ||
                 (!source.generation.empty() && generation != source.generation) ||
-                (source.generation.empty() && !validPackagedGeneration(generation)) ||
+                (source.generation.empty() && !validGeneration(generation)) ||
                 columns < 4 || columns > 172800 || rows < 2 || rows > 86400 ||
                 !std::isfinite(columnSpacing) || !std::isfinite(rowSpacing) ||
                 columnSpacing <= 0 || std::abs(columnSpacing * columns - 360) > columnSpacing * 0.01 ||
@@ -654,10 +668,19 @@ struct WorldTerrainSource::Impl {
                 auto source = std::make_shared<Source>();
                 source->path = path;
                 source->fileIdentity = identity;
-                if (!usePackagedDigest) source->generation = identity;
                 source->packaged = packaged;
                 const bool cachedHeader = readSourceHeader(*source, i);
-                if (!cachedHeader && usePackagedDigest) source->generation = packagedGeneration(path);
+                if (!cachedHeader) {
+                    source->generation = usePackagedDigest ? packagedGeneration(path) : contentGeneration(path, cache, stop);
+                } else if (!usePackagedDigest) {
+                    // A grid read just after it was written has no record for
+                    // copies of the cache yet. Its remembered digest records
+                    // one once the grid is settled, without reading it again.
+                    try {
+                        static_cast<void>(contentGeneration(path, cache, stop));
+                    } catch (const std::exception&) {
+                    }
+                }
                 if (source->generation.empty()) continue;
                 const bool bundled = usePackagedDigest && loadPackagedTiles(*source);
                 if (!cachedHeader) {

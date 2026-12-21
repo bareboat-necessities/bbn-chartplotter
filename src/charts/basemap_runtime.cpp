@@ -139,7 +139,7 @@ private:
     }
 
     std::optional<BasemapSource> install(BasemapResolution level, std::stop_token stop) {
-        const auto installed = installedBasemapSources(cache_);
+        const auto installed = installedBasemapSources(cache_, stop);
         const auto existing = std::ranges::find(installed, level, &BasemapSource::resolution);
         if (existing != installed.end()) return *existing;
         // Interrupt transfers when a new viewport needs the network. Do not

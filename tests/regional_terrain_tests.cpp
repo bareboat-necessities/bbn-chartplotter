@@ -69,10 +69,9 @@ public:
 };
 
 std::string rasterIdentity(const fs::path& path) {
-    if (path.extension() != ".nc") return relief_detail::rawTiffIdentity(path);
-    struct stat status{};
-    expect(::lstat(path.c_str(), &status) == 0, "Cannot get NetCDF fixture identity");
-    return relief_detail::fileIdentity(status) + relief_detail::rasterSidecarIdentity(path, true);
+    auto identity = relief_detail::rasterIdentity(path);
+    expect(!identity.empty(), "Cannot get raster fixture identity");
+    return identity;
 }
 
 TerrainTileId fixtureTile(double longitude, double latitude) {

@@ -16,8 +16,13 @@ namespace chart {
     return text.size() == 64 && text.find_first_not_of("0123456789abcdef") == std::string_view::npos;
 }
 
-// With a cache directory, digests are remembered by file identity (device,
-// inode, size, modification and change times), so unchanged files are not read again.
+// The digest covers each file's name, size and content, never its location,
+// so it is the same on every installation. With a cache directory, digests
+// are remembered by file identity (device, inode, size, modification and
+// change times), so unchanged files are not read again. Files inside the
+// cache are also remembered by their place in it, size and modification
+// time, which a copy or archive of the cache that keeps timestamps
+// reproduces on another machine or operating system.
 std::string fingerprintSources(const std::vector<std::filesystem::path>& paths,
                                std::stop_token stop, std::string_view context = {},
                                const std::filesystem::path& cacheDirectory = {});

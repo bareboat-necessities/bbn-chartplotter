@@ -93,7 +93,8 @@ enum class InventoryCoverage { polygons, bounds, none };
 
 class InventoryStore {
 public:
-    static constexpr int schemaVersion = 4;
+    // Schema 5 names files inside the cache relative to it.
+    static constexpr int schemaVersion = 5;
     explicit InventoryStore(const std::filesystem::path& database);
     ~InventoryStore();
 

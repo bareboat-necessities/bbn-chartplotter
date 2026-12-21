@@ -200,7 +200,8 @@ void testRawReliefDownload(const std::filesystem::path& cache) {
     if (islandTiles != 4) throw std::runtime_error("The radius should retain all four eligible 3DEP detail tiles");
     for (const auto& dir : {pacific, boston}) {
         for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-            if (entry.path().filename() != "relief-v1") {
+            // Content digests of the rasters are memos, not prepared artifacts.
+            if (entry.path().filename() != "relief-v1" && entry.path().filename() != "fingerprints") {
                 throw std::runtime_error("Raw relief download created a prepared artifact");
             }
         }

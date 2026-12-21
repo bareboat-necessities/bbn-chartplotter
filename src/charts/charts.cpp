@@ -37,6 +37,7 @@
 #include "scheduler/resource_manager.hpp"
 #include "cache/cache_file.hpp"
 #include "cache/cache_lock.hpp"
+#include "cache/cache_paths.hpp"
 #include "cache/source_fingerprint.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -1197,6 +1198,17 @@ std::string inventoryKey(const fs::path& path, const std::string& member) {
     return std::to_string(source.size()) + ':' + source + member;
 }
 
+// Installed local charts are keyed by their source's cache record, as UTF-8
+// text, so a chart kept inside the cache, such as an extracted archive,
+// keeps its key in a copy of the cache on any system.
+std::string recordInventoryKey(std::string_view record, std::string_view member) {
+    return std::to_string(record.size()) + ':' + std::string(record) + std::string(member);
+}
+
+std::string localInventoryKey(const fs::path& cacheDirectory, const fs::path& origin, const std::string& member) {
+    return recordInventoryKey(cacheRecordPath(cacheDirectory, origin), member);
+}
+
 InventoryRevision preparedRevision(ChartProvider provider, std::string identity, const fs::path& source,
                                    const std::string& member, const std::string& key,
                                    const ChartRecordSource& dataset, const Chart& chart,
@@ -1611,7 +1623,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         const auto featureMember = provider == ChartProvider::openseamap ? baseName.string() :
             provider == ChartProvider::noaa ? std::string{} : member;
         auto generation = std::make_shared<DatasetGeneration>(compiler.cacheDirectory(),
-            DatasetVersionRef{origin.generic_string(), featureMember, key}, compiler.featureDatabase(), stop);
+            DatasetVersionRef{portablePathText(origin), featureMember, key}, compiler.featureDatabase(), stop);
         if (publishing) observe({ActivationState::staged});
         auto files = encSourceFiles({input, archiveIndex, key});
         if (files.empty()) throw std::runtime_error("Missing chart inputs for " + origin.string());
@@ -1757,8 +1769,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             }
         }
         if (syncWithLedger || (needsIndex && !generation->featureDatabase().empty())) {
-            const auto database = generation->featureDatabase().string();
-            const auto ledger = bundle / "feature-stores" / fingerprintSources({}, stop, database);
+            const auto database = generationLedgerEntry(compiler.cacheDirectory(), generation->featureDatabase());
+            const auto ledger = generationLedger(bundle, database, stop);
             // Public bundles in a group share their ancestor barriers.
             const auto& ledgerRoot = initial ? ledger.parent_path() : compiler.cacheDirectory();
             if (!fs::is_regular_file(ledger)) {
@@ -1906,8 +1918,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             result.generation = generation;
             result.portrayalRevision = compiler.portrayalRevision();
             if (provider == ChartProvider::local) {
-                // Direct file and archive loads use the same ID as viewport discovery.
-                result.inventoryId = "file:" + identity;
+                // Direct file and archive loads use the same ID as viewport
+                // discovery, which names the source wherever it is.
+                result.inventoryId = "file:" + inventoryKey(origin, member);
             } else if (provider != ChartProvider::noaa) {
                 result.inventoryId = identity;
                 result.sourcePackageVersion = advertised ? advertised->version() :
@@ -1984,7 +1997,8 @@ std::optional<Chart> loadPublished(const ChartCompiler& compiler, const Inventor
                                  ". Download and prepare the current tile pack.");
     }
     const DatasetGeneration pin(compiler.cacheDirectory(),
-        {revision.cell.source.generic_string(), revision.cell.member, revision.cell.fingerprint}, compiler.featureDatabase(), stop);
+        {portablePathText(revision.cell.source), revision.cell.member, revision.cell.fingerprint},
+        compiler.featureDatabase(), stop);
     const auto manifest = readGenerationManifest(compiler.cacheDirectory(), revision);
     return prepareGeneration(compiler, revision.cell.provider, revision.identity, revision.cell.source,
                              manifest.source, manifest.member, revision.cell.archiveIndex, revision.cell.fingerprint,
@@ -2338,7 +2352,7 @@ std::optional<Chart> loadLocalGeneration(const ChartCompiler& compiler, const fs
                           std::string_view expectedFingerprint, std::stop_token stop, const ChartMeshRequest& request,
                           bool warmOnly = false) {
     const auto origin = fs::absolute(source).lexically_normal();
-    const auto identity = inventoryKey(origin, member);
+    const auto identity = localInventoryKey(compiler.cacheDirectory(), origin, member);
     const auto lockDir = localLockDirectory(compiler);
     std::optional<CacheLock> archiveLock;
     if (archiveIndex) archiveLock.emplace(localArchiveLock(lockDir, origin, stop), stop, LOCK_SH);
@@ -2906,12 +2920,14 @@ void ChartLoader::reusePortrayal(const ChartLoader& prepared) {
 bool ChartLoader::isCurrentGeneration(const Chart& chart) const {
     if (!impl_->compiler || !chart.generation) return false;
     const auto& version = chart.generation->version();
+    const auto& cache = impl_->compiler->cacheDirectory();
     const auto matches = [&](std::string_view identity) {
         const auto head = impl_->compiler->inventory().active("installed", identity, false);
-        return head && DatasetVersionRef{head->cell.source.generic_string(),
+        return head && DatasetVersionRef{datasetSourceRecord(cache, portablePathText(head->cell.source)),
             head->cell.provider == ChartProvider::noaa ? std::string{} : head->cell.member, head->cell.fingerprint} == version;
     };
-    return matches(chart.id()) || matches(inventoryKey(version.source, version.member));
+    // A local chart's key and version both name its source's cache record.
+    return matches(chart.id()) || matches(recordInventoryKey(version.source, version.member));
 }
 
 namespace {

@@ -702,7 +702,10 @@ struct BackgroundLoader::CachedMeshSweep {
         }
         for (const auto& [id, path] : found.archives) {
             if (token.stop_requested()) return;
-            if (!providers.localById.contains(id) && !providers.localById.contains("file:" + id)) add(id, path);
+            if (providers.localById.contains(id)) continue;
+            if (const auto local = installedLocalChartId(sources.cacheDirectory, id);
+                !local.empty() && providers.localById.contains(local)) continue;
+            add(id, path);
         }
         std::erase_if(preparedMeshSources, [&](const auto& entry) {
             return !providers.localById.contains(entry.first) && !found.archives.contains(entry.first);

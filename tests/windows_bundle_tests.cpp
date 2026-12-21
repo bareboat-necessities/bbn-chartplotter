@@ -4,6 +4,8 @@
 #include "platform/files.hpp"
 #include "downloader/downloads.hpp"
 #ifdef BBN_HAS_FEATURE_DATABASE
+#include "cache/cache_paths.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/feature_store.hpp"
 #include "charts/inventory_store.hpp"
 #endif
@@ -51,8 +53,9 @@ int main(int argc, char** argv) {
             if (!installed || installed->generationManifest.empty())
                 throw std::runtime_error("Missing installed NOAA generation");
             const chart::FeatureStore features(cache / "features.sqlite", chart::FeatureStore::Mode::readOnly);
-            const chart::DatasetVersionRef version{installed->cell.source.generic_string(), installed->cell.member,
-                                                    installed->cell.fingerprint};
+            const chart::DatasetVersionRef version{
+                chart::datasetSourceRecord(cache, chart::portablePathText(installed->cell.source)), installed->cell.member,
+                installed->cell.fingerprint};
             if (!features.containsManaged(version) || features.managedRecordOrders(version.fingerprint).size() != 1)
                 throw std::runtime_error("NOAA inventory and feature index disagree on the unique source path");
             if (!features.metadata(version.source, version.member))

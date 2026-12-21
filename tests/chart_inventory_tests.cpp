@@ -8,8 +8,10 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
 #include "downloader/chart_provider.hpp"
+#include "cache/cache_paths.hpp"
 #include "cache/freshness.hpp"
 #include "noaa/noaa_catalog.hpp"
+#include "sqlite/sqlite.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -459,6 +462,89 @@ void testUnknownPublisherCurrency(const std::filesystem::path& root) {
            "A checked and installed raster source can still have unknown publisher currency");
 }
 
+std::map<std::string, std::string> storedSources(const std::filesystem::path& cache) {
+    auto db = sqlite::open((cache / "chart-inventory.sqlite").string().c_str(), SQLITE_OPEN_READONLY);
+    sqlite::Statement rows(db.get(), "SELECT identity, source FROM revision");
+    std::map<std::string, std::string> sources;
+    while (rows.row()) sources[rows.text(0)] = rows.text(1);
+    return sources;
+}
+
+// Sources inside the cache are stored relative to it, through any spelling
+// of the cache directory. Sources elsewhere stay absolute.
+void testPortableSources(const std::filesystem::path& root) {
+    namespace fs = std::filesystem;
+    const auto cache = root / "portable";
+    fs::create_directories(cache / "noaa");
+    InventoryRevision inside;
+    inside.identity = inside.cell.cell = "US5PORT1";
+    inside.cell.provider = ChartProvider::noaa;
+    inside.cell.source = cache / "noaa" / "US5PORT1.zip";
+    inside.cell.fingerprint.assign(64, 'a');
+    inside.status = InventoryStatus::prepared;
+    inside.generationManifest = "dataset-generations/portable.manifest";
+    auto outside = inside;
+    outside.identity = "local";
+    outside.cell.provider = ChartProvider::local;
+    outside.cell.source = root / "local-charts" / "harbour.zip";
+    outside.cell.fingerprint.assign(64, 'b');
+    {
+        InventoryStore store(cache / "chart-inventory.sqlite");
+        expect(store.activateGeneration(inside, 0) && store.activateGeneration(outside, 0), "Install portable sources");
+    }
+    const auto link = root / "portable-link";
+    fs::create_directory_symlink(cache, link);
+    auto linked = inside;
+    linked.identity = linked.cell.cell = "US5PORT2";
+    linked.cell.source = link / "noaa" / "US5PORT2.zip";
+    linked.cell.fingerprint.assign(64, 'c');
+    {
+        InventoryStore store(link / "chart-inventory.sqlite");
+        expect(store.activateGeneration(linked, 0), "Install a source named through a link to the cache");
+    }
+    auto sources = storedSources(cache);
+    expect(sources["US5PORT1"] == "noaa/US5PORT1.zip" && sources["US5PORT2"] == "noaa/US5PORT2.zip" &&
+           sources["local"] == portablePathText(outside.cell.source),
+           "Store cache sources relative to the cache and other sources absolutely");
+
+    // "link/.." names the parent of the link's target, not of the link.
+    fs::create_directories(root / "targets" / "child");
+    fs::create_directory_symlink(root / "targets" / "child", root / "child-link");
+    const auto parented = root / "child-link" / ".." / "parented";
+    auto beside = inside;
+    beside.identity = beside.cell.cell = "US5PORT3";
+    beside.cell.source = parented / "noaa" / "US5PORT3.zip";
+    {
+        InventoryStore store(parented / "chart-inventory.sqlite");
+        expect(store.activateGeneration(beside, 0) &&
+               store.active("installed", "US5PORT3")->cell.source ==
+                   fs::canonical(root / "targets" / "parented") / "noaa" / "US5PORT3.zip",
+               "Resolve a cache named through a link's parent where the link leads");
+    }
+
+    const auto unpacked = root / "unpacked";
+    fs::rename(cache, unpacked);
+    {
+        const InventoryStore store(unpacked / "chart-inventory.sqlite");
+        expect(store.active("installed", "US5PORT1")->cell.source == fs::canonical(unpacked) / "noaa" / "US5PORT1.zip" &&
+               store.active("installed", "local")->cell.source == outside.cell.source,
+               "Resolve cache sources in the directory the cache moved to");
+    }
+
+    // Schema 4 stored absolute sources and is not read.
+    {
+        auto db = sqlite::open((unpacked / "chart-inventory.sqlite").string().c_str(), SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(), "PRAGMA user_version=4");
+    }
+    bool rejected = false;
+    try {
+        const InventoryStore store(unpacked / "chart-inventory.sqlite");
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    expect(rejected, "An inventory with absolute sources was accepted");
+}
+
 void testLifecycle(const std::filesystem::path& root) {
     const auto database = root / "lifecycle.sqlite";
     InventoryStore store(database);
@@ -620,6 +706,7 @@ int main() {
         testInvalidGenerationFiles(std::filesystem::path(directory) / "invalid-generation");
         testFreshness(directory);
         testUnknownPublisherCurrency(directory);
+        testPortableSources(directory);
         testLifecycle(directory);
         testBulkPublication(directory);
     } catch (const std::exception& failure) {

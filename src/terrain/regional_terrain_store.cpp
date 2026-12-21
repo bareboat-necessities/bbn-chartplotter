@@ -63,7 +63,8 @@ RegionalTerrainTile RegionalTerrainStore::load(const HeightTile& base, const Reg
     using Clock = std::chrono::steady_clock;
     if (stop.stop_requested()) return {};
     bool replaced{};
-    auto key = regionalTerrainGeneration(base, inputs, &replaced);
+    auto key = regionalTerrainGeneration(base, inputs, &replaced, stop);
+    if (stop.stop_requested()) return {};
     if (replaced) throw std::runtime_error("Regional elevation input is awaiting verification of a replacement");
     if (!key) return {};
     if (auto connection = takeConnection()) {
@@ -95,7 +96,9 @@ RegionalTerrainTile RegionalTerrainStore::load(const HeightTile& base, const Reg
     auto tile = composeRegionalTerrain(base, inputs, stop, &complete, &vocabulary_);
     if (stop.stop_requested()) return {};
     // Keep the resident surface until a replacement generation is verified.
-    if (regionalTerrainGeneration(base, inputs, &replaced) != key || replaced) {
+    const auto current = regionalTerrainGeneration(base, inputs, &replaced, stop);
+    if (stop.stop_requested()) return {};
+    if (current != key || replaced) {
         throw std::runtime_error("Regional elevation inputs changed during normalization");
     }
     if (!complete) throw std::runtime_error("Regional elevation source temporarily unreadable");

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "cache/cache_paths.hpp"
 #include "cache/preparation_profile.hpp"
 #include "charts/feature_store.hpp"
 #include "charts/feature_payload.hpp"
@@ -682,7 +683,7 @@ void testSchemaRejection(const std::filesystem::path& root) {
         }
         preserved(file, version);
     }
-    for (const int version : {0, 1, 2, 3, 5}) {
+    for (const int version : {0, 1, 2, 3, 4, 6}) {
         const auto file = root / ("inventory-" + std::to_string(version));
         const auto index = root / ("bound-" + std::to_string(version));
         if (version) {
@@ -699,6 +700,92 @@ void testSchemaRejection(const std::filesystem::path& root) {
         require(rejected([&] { standalone.bindInventory(file); }), "Bound an incompatible inventory");
         preserved(file, version);
     }
+}
+
+// A cache directory with one installed NOAA cell.
+chart::DatasetVersionRef preparePortableCache(const std::filesystem::path& cache, unsigned shards) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    fs::create_directories(cache / "noaa");
+    const auto source = cache / "noaa" / "US5MOVE1.zip";
+    std::ofstream(source).put('\n');
+    InventoryRevision revision;
+    revision.identity = revision.cell.cell = "US5MOVE1";
+    revision.cell.provider = ChartProvider::noaa;
+    revision.cell.source = source;
+    revision.cell.fingerprint.assign(64, 'e');
+    revision.status = InventoryStatus::prepared;
+    revision.generationManifest = "dataset-generations/move.manifest";
+    const DatasetVersionRef version{datasetSourceRecord(cache, portablePathText(source)), {}, revision.cell.fingerprint};
+    require(version.source == "noaa/US5MOVE1.zip", "a source inside the cache kept its absolute path");
+    ChartDataset cell;
+    cell.metadata.cell = revision.cell.cell;
+    const OGRPoint position(1, 1);
+    cell.features.push_back(feature("mark", "Portable seamark", &position));
+    InventoryStore inventory(cache / "chart-inventory.sqlite");
+    FeatureStore writer(cache / "features.sqlite", FeatureStore::Mode::readWrite,
+                        {.inventory = cache / "chart-inventory.sqlite", .shards = shards});
+    writer.stage(version, cell);
+    require(inventory.activateGeneration(revision, 0), "could not install the portable cell");
+    return version;
+}
+
+// Whether any cache database still names the directory of `cache`.
+bool namesDirectory(const std::filesystem::path& cache, const std::filesystem::path& directory) {
+    const auto text = std::filesystem::weakly_canonical(directory).string();
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(cache)) {
+        if (!entry.is_regular_file()) continue;
+        std::ifstream input(entry.path(), std::ios::binary);
+        const std::string bytes(std::istreambuf_iterator<char>(input), {});
+        if (bytes.find(text) != std::string::npos) return true;
+    }
+    return false;
+}
+
+// A cache moved or copied as a whole, here or after unpacking it on another
+// installation, keeps its prepared charts.
+void testCacheRelocation(const std::filesystem::path& root, unsigned shards) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    const auto original = root / "original";
+    const auto version = preparePortableCache(original, shards);
+    require(!namesDirectory(original, original), "a cache file names its own directory");
+    const auto moved = root / "moved";
+    fs::rename(original, moved);
+    const auto visible = [&](const fs::path& cache) {
+        const FeatureStore reader(cache / "features.sqlite", FeatureStore::Mode::readOnly);
+        const auto found = reader.search({});
+        return found.size() == 1 && found.front().datasetVersion() == version;
+    };
+    {
+        const InventoryStore inventory(moved / "chart-inventory.sqlite");
+        const auto head = inventory.active("installed", "US5MOVE1", false);
+        require(head && head->cell.source == fs::canonical(moved) / "noaa" / "US5MOVE1.zip",
+                "a moved inventory did not resolve its source in the new directory");
+        require(visible(moved), "a moved cache hid its charts from a reader");
+        const FeatureStore writer(moved / "features.sqlite", FeatureStore::Mode::readWrite,
+                                  {.inventory = moved / "chart-inventory.sqlite", .shards = shards});
+        require(writer.containsManaged(version), "a moved cache rejected or lost its feature index");
+    }
+    fs::copy(moved, original, fs::copy_options::recursive);
+    {
+        const InventoryStore inventory(original / "chart-inventory.sqlite");
+        const FeatureStore writer(original / "features.sqlite", FeatureStore::Mode::readWrite,
+                                  {.inventory = original / "chart-inventory.sqlite", .shards = shards});
+        require(writer.containsManaged(version) && visible(original) && visible(moved),
+                "a copy beside its original did not keep its charts");
+        require(!namesDirectory(original, moved) && !namesDirectory(moved, original), "copies refer to each other");
+    }
+    // An index outside the cache still names its inventory absolutely.
+    const auto external = root / "external" / "features.sqlite";
+    fs::create_directories(external.parent_path());
+    {
+        const FeatureStore writer(external, FeatureStore::Mode::readWrite, {.inventory = moved / "chart-inventory.sqlite"});
+    }
+    auto db = sqlite::open(external.string().c_str(), SQLITE_OPEN_READONLY);
+    sqlite::Statement bound(db.get(), "SELECT path FROM generation_inventory_path");
+    require(bound.row() && fs::path(bound.text(0)) == fs::canonical(moved / "chart-inventory.sqlite"),
+            "an index outside the cache lost its inventory");
 }
 
 void testExactSpatialGeometry(const std::filesystem::path& path) {
@@ -2479,7 +2566,8 @@ void testNoaaInitialImport(const std::filesystem::path& root) {
     const FeatureStore reopened(file, FeatureStore::Mode::readOnly);
     for (const auto& id : cells) {
         const auto head = inventory.active("installed", id, false);
-        if (head) require(reopened.containsManaged({head->cell.source.generic_string(), {}, head->cell.fingerprint}),
+        if (head) require(reopened.containsManaged(
+            {datasetSourceRecord(root, portablePathText(head->cell.source)), {}, head->cell.fingerprint}),
                           "Published NOAA generation not reachable after reopening shards");
     }
 }
@@ -2559,7 +2647,8 @@ void testNoaaBatchedImport(const std::filesystem::path& root) {
     const FeatureStore reopened(root / "features.sqlite", FeatureStore::Mode::readOnly);
     for (const auto& id : cells) {
         const auto head = inventory.active("installed", id, false);
-        if (head) require(reopened.containsManaged({head->cell.source.generic_string(), {}, head->cell.fingerprint}),
+        if (head) require(reopened.containsManaged(
+            {datasetSourceRecord(root, portablePathText(head->cell.source)), {}, head->cell.fingerprint}),
                           "Batched NOAA generation not reachable after reopening");
     }
 }
@@ -2772,7 +2861,8 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
                 "read protected inventory path");
         const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> row(stmt, sqlite3_finalize);
         require(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == 7 &&
-                fs::canonical(authority) == reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)) &&
+                // The index beside its inventory binds it by the relative path.
+                authority.filename() == reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1)) &&
                 sqlite3_column_int(stmt, 2) == 2, "rejected rebuild modified the original index");
     };
     for (const auto& requested : {authority, other, fs::path{}}) {
@@ -2824,7 +2914,8 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
             "pruning did not keep the default variant without a replacement");
     sources.portrayal = {};
     require(prepare(true) == bundle && prepare(false) == bundle, "a stale default mesh changed the active generation");
-    pruneCache(sources.cacheDirectory);
+    // A cache named relative to the working directory, as with --cache-dir cache.
+    pruneCache(sources.cacheDirectory.lexically_proximate(fs::current_path()));
     require(!fs::exists(oldDefault) && !fs::exists(oldDepth7) &&
             std::ranges::all_of(manifests, [](const auto& file) { return fs::is_regular_file(file); }),
             "pruning kept a superseded mesh or lost an active manifest");
@@ -2988,6 +3079,8 @@ int main() {
         testExactSpatialGeometry(root / "exact.sqlite");
         testSharedS57FeatureName(root / "shared-s57-name.sqlite");
         testSchemaRejection(root / "schema");
+        testCacheRelocation(root / "relocation", 1);
+        testCacheRelocation(root / "sharded-relocation", 4);
         testReplayBudget(root / "replay-budget.sqlite");
         testManagedPublication(root / "generation-test");
         testManagedPublication(root / "sharded-publication", 4);

@@ -109,11 +109,8 @@ bool nativeGebcoGrid(GDALDataset& dataset, const std::array<double, 6>& transfor
         west >= -180.0 - epsilon && east <= 180.0 + epsilon && south >= -90.0 - epsilon && north <= 90.0 + epsilon;
 }
 
-std::string rawIdentity(const ReliefRaster& source) {
-    if (source.path.extension() != ".nc") return relief_detail::rawTiffIdentity(source.path);
-    chart::platform::FileInfo status{};
-    if (chart::platform::lstat(source.path, &status) != 0 || !S_ISREG(status.st_mode)) return {};
-    return relief_detail::fileIdentity(status) + relief_detail::rasterSidecarIdentity(source.path, true);
+std::string rawIdentity(const ReliefRaster& source, std::stop_token stop = {}) {
+    return relief_detail::rasterIdentity(source.path, stop);
 }
 
 bool eligible(const RegionalReliefRaster& source) noexcept {
@@ -134,13 +131,17 @@ bool rasterOrder(const RegionalReliefRaster& a, const RegionalReliefRaster& b) {
     return a.raster().path < b.raster().path;
 }
 
-std::vector<RegionalReliefRaster> validatedCandidates(const RegionalReliefInputs& inputs, bool* replaced = nullptr) {
+// Empty once `stop` is requested, since identities may then be incomplete.
+std::vector<RegionalReliefRaster> validatedCandidates(const RegionalReliefInputs& inputs, bool* replaced,
+                                                      std::stop_token stop) {
     if (replaced) *replaced = false;
     std::vector<RegionalReliefRaster> candidates;
     for (const auto& source : inputs.rasters) {
+        if (stop.stop_requested()) return {};
         if (candidates.size() == maxCandidates) break;
         if (!eligible(source)) continue;
-        const auto identity = rawIdentity(source.raster());
+        const auto identity = rawIdentity(source.raster(), stop);
+        if (stop.stop_requested()) return {};
         if (identity == source.raster().identity) candidates.push_back(source);
         else if (replaced && !identity.empty()) *replaced = true;
     }
@@ -647,7 +648,7 @@ struct RegionalTerrainInventory::Impl {
         for (const auto& [relative, entry] : changes) {
             if (stop.stop_requested()) return;
             const auto& raster = entry.source.raster();
-            if (rawIdentity(raster) != raster.identity) continue;
+            if (rawIdentity(raster, stop) != raster.identity) continue;
             auto* statement = insert.get();
             catalogText(db, statement, 1, relative.generic_string());
             catalogText(db, statement, 2, raster.identity);
@@ -738,7 +739,7 @@ std::vector<TerrainTileId> RegionalTerrainInventory::refresh(std::stop_token sto
                 .identity = catalogText(query.get(), 1), .coverage = static_cast<ReliefRasterCoverage>(coverage),
                 .nativePreview = static_cast<ReliefNativePreview>(preview),
             }};
-            if (eligible(source) && rawIdentity(source.raster()) == source.raster().identity) {
+            if (eligible(source) && rawIdentity(source.raster(), stop) == source.raster().identity) {
                 fresh.push_back({domain, std::move(source)});
             }
         }
@@ -808,18 +809,19 @@ std::vector<TerrainTileId> RegionalTerrainInventory::detailDomains(Bounds footpr
 }
 
 std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, const RegionalReliefInputs& inputs,
-                                                       bool* replaced) {
+                                                       bool* replaced, std::stop_token stop) {
     const terrain_trace::Scope generation("regional_source_generation", world.id);
     if (replaced) *replaced = false;
     if (world.id.zoom < 1 || !validTerrainTileId(world.id)) return {};
-    const auto candidates = validatedCandidates(inputs, replaced);
+    const auto candidates = validatedCandidates(inputs, replaced, stop);
     if (candidates.empty()) return {};
     Xxh64 hash;
     addText(hash, normalizationVersion);
     for (const auto& source : candidates) {
         addText(hash, reliefProviderInfo(source.provider).key);
         addText(hash, reliefProviderInfo(source.provider).version);
-        addText(hash, source.raster().path.generic_string());
+        // Only the place in the cache enters, so a copied cache keeps its tiles.
+        addText(hash, relief_detail::rasterLocation(source.raster().path));
         addText(hash, source.raster().identity);
         addText(hash, source.raster().datum.id);
     }
@@ -909,7 +911,7 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
         geographicLattice[index] = toGeographic(projectedLattice[index]);
     }
     std::exception_ptr error, invalid;
-    for (auto& source : validatedCandidates(inputs)) {
+    for (auto& source : validatedCandidates(inputs, nullptr, stop)) {
         if (stop.stop_requested()) return {};
         try {
             RegionalReader reader(source, world.id);
@@ -944,7 +946,7 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
                 }
             }
             if (std::ranges::any_of(candidate.grid, [](const auto& sample) { return std::isfinite(sample.height); }) &&
-                rawIdentity(candidate.source.raster()) == candidate.source.raster().identity) {
+                rawIdentity(candidate.source.raster(), stop) == candidate.source.raster().identity) {
                 candidates.push_back(std::move(candidate));
             }
         } catch (const InvalidRegionalRaster&) {
@@ -1123,7 +1125,7 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
         provenance.resolutionMetres = provenance.resolutionMetres < 0 ? candidate.resolution :
                                       std::min(provenance.resolutionMetres, candidate.resolution);
         Xxh64 sourceId;
-        addText(sourceId, candidate.source.raster().path.generic_string());
+        addText(sourceId, relief_detail::rasterLocation(candidate.source.raster().path));
         addText(sourceId, candidate.source.raster().identity);
         addContribution(index, {
             .source = candidate.source.raster().source,

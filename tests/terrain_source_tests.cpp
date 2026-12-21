@@ -447,6 +447,40 @@ void testInitiallyUnavailable() {
             "An initially empty source must recover after a worldwide grid is installed");
 }
 
+void testSettledGridRecordsCopies() {
+    TemporaryDirectory directory;
+    const auto raw = directory.path / worldReliefCacheDirectory;
+    fs::create_directories(raw);
+    const auto grid = raw / "coarse.grid";
+    writeStandingWaterFixture(grid);
+    // Within its timestamp resolution, a grid could still be replaced unseen.
+    const auto settledAt = std::chrono::system_clock::now() + std::chrono::seconds(2);
+    fs::last_write_time(grid, std::chrono::clock_cast<fs::file_time_type::clock>(settledAt));
+    const auto copyRecords = [&] {
+        std::size_t count = 0;
+        std::error_code error;
+        for (const auto& entry : fs::directory_iterator(directory.path / "fingerprints", error)) {
+            // Records for copies list modification time fractions after the digest.
+            std::ifstream input(entry.path());
+            std::string digest, next;
+            if (input >> digest >> next && next.size() < 16 &&
+                next.find_first_not_of("0123456789") == std::string::npos) ++count;
+        }
+        return count;
+    };
+    {
+        WorldTerrainSource fresh(directory.path, directory.path / "unavailable.nc");
+        require(fresh.refresh() && fresh.load({}), "Cannot read a fresh world grid");
+        // Only meaningful while the grid is still unsettled.
+        require(std::chrono::system_clock::now() >= settledAt || copyRecords() == 0,
+                "A grid within its timestamp resolution must not be recorded for copies");
+    }
+    std::this_thread::sleep_until(settledAt + std::chrono::milliseconds(300));
+    WorldTerrainSource settled(directory.path, directory.path / "unavailable.nc");
+    require(settled.refresh() && settled.load({}) && copyRecords() == 1,
+            "A settled grid with a cached header was not recorded for copies of the cache");
+}
+
 void testSparseComposition() {
     TemporaryDirectory directory;
     const auto raw = directory.path / worldReliefCacheDirectory;
@@ -530,6 +564,7 @@ int main(int argc, char** argv) {
         require(!asset.empty(), "Supply the packaged GEBCO asset path");
         test(asset);
         testInitiallyUnavailable();
+        testSettledGridRecordsCopies();
         testSparseComposition();
         testAntialias();
         testPackagedBootstrap(asset);
