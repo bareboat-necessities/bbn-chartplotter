@@ -145,10 +145,31 @@ the chart during rotation and panning. The pattern is clipped to the water
 triangles. Land, the separate OSM basemap and official chart fills keep their
 own portrayal rules.
 
-## Vulkan examples
+## German OSEA v6 contour comparisons
+
+Open each image for a 1200 × 800 Vulkan capture. Both columns use
+the same Harbor view and camera. German sounding points are disabled.
+Unknown-depth markings remain visible. **Not for navigation.**
+
+| Location | Geography only | Historical MSL contours |
+| --- | --- | --- |
+| Helgoland | [![Helgoland before](openseamap/helgoland-before.png)](openseamap/helgoland-before.png) | [![Helgoland after](openseamap/helgoland-after.png)](openseamap/helgoland-after.png) |
+| West of Sylt | [![Sylt before](openseamap/sylt-before.png)](openseamap/sylt-before.png) | [![Sylt after](openseamap/sylt-after.png)](openseamap/sylt-after.png) |
+
+© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
+ODbL 1.0, OpenSeaMap, OpenCPN OSMSHP. One-metre contours derived from
+the June 2023 grids by Keller, Mohrmann, Stauffer and Baban (2025),
+[PANGAEA.972152](https://doi.org/10.1594/PANGAEA.972152) and
+[PANGAEA.972153](https://doi.org/10.1594/PANGAEA.972153),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+See [source and modification notices](OSEA-NOTICES.md).
+The views use `--view=7.854,54.117,7.950,54.155` and
+`--view=7.932,55.021,7.971,55.036` respectively.
+
+## Earlier Vulkan examples
 
 These screenshots and the [README gallery](../README.md#openseamap-community-tiles)
-use OSEA v6 tiles generated locally with [osm-chart-tiles #44](https://github.com/bareboat-necessities/osm-chart-tiles/pull/44).
+use earlier OSEA tiles generated locally with [osm-chart-tiles #44](https://github.com/bareboat-necessities/osm-chart-tiles/pull/44).
 The source extracts cover Uusimaa and Veneto (December 17, 2026), the Balearic
 Islands (December 16) and Amsterdam (December 12). The published European
 packs can differ in coverage and source dates.
