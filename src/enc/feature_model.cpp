@@ -897,6 +897,27 @@ std::vector<FeatureAttribute> nativeLegacyFields(const ChartFeature& feature, in
 
 } // namespace
 
+void normalizeOseaSoundingCodes(ChartFeature& feature) {
+    for (auto& field : feature.sourceAttributes) {
+        if (field.code != "QUASOU" && field.code != "TECSOU" && field.code != "STATUS") continue;
+        const auto* mapped = s57Attribute(field.code);
+        if (!mapped || mapped->kind != ValueKind::list) continue;
+        // OGR renders list fields as (count:v1,v2). Keep the original
+        // spelling on the source record and normalize only the portrayal.
+        auto codes = field;
+        if (const auto* raw = std::get_if<std::string>(&field.value()); raw && raw->starts_with('(')) {
+            const auto colon = raw->find(':');
+            if (colon == std::string::npos || !raw->ends_with(')')) continue;
+            const auto count = unsignedField(std::string_view(*raw).substr(1, colon - 1));
+            auto text = raw->substr(colon + 1, raw->size() - colon - 2);
+            if (count != 1 + std::count(text.begin(), text.end(), ',')) continue;
+            codes = FeatureAttribute(field.code, std::move(text));
+        }
+        feature.attributes.push_back(normalizeS57Codes(codes, FeatureName(std::string_view(mapped->target)),
+                                                       field.code == "TECSOU"));
+    }
+}
+
 bool isS101Cell(const std::filesystem::path& path) {
     std::array<char, 24> leader{};
     const std::unique_ptr<VSILFILE, decltype(&VSIFCloseL)> input(VSIFOpenL(chart::platform::narrow(path).c_str(), "rb"), VSIFCloseL);

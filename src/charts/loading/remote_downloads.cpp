@@ -336,6 +336,7 @@ void RemoteDownloads::download(std::stop_token stop) {
                     ranged = fetchOseaRange(saved, incoming, *provider, std::move(nearby), cellToken);
                 }
                 if (ranged) {
+                    noteRefresh(saved);
                     changedPackage = true;
                 } else {
                     const auto downloaded = downloadChartPackage(provider->downloadUrl(), incoming, descriptor.transferLimit,

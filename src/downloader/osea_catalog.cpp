@@ -100,7 +100,15 @@ void cacheOseaDepth(const ProviderCell& cell, bool offline, std::stop_token stop
     const CacheLock lock(path.string()+".lock", stop);
     if (fs::is_regular_file(path)) {
         try { return validate(path); }
-        catch (const std::runtime_error&) { checkStop(stop); }
+        catch (const std::runtime_error&) {
+            checkStop(stop);
+            // A failed replacement must not leave a corrupt companion
+            // masking the usable geographic pack. Only touch this cache.
+            auto bad = path;
+            bad += ".invalid";
+            if (fs::is_regular_file(bad)) fs::remove(bad);
+            fs::rename(path, bad);
+        }
     }
     const auto& url = cell.downloadUrl();
     const auto depthUrl = url.substr(0,url.rfind('/')+1) + path.filename().string();

@@ -591,7 +591,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         h::Block b;
         b.source = {{"source","test"},{"survey","unknown"},{"datum","LAT"},{"quality","unknown"},
                     {"units","m"},{"factor",10},{"kind","charted"},{"restrictions","test only"},
-                    {"attributes",Json::object()}};
+                    {"attributes",{{"QUASOU","(2:1,4)"},{"TECSOU","7"},{"STATUS","1"}}}};
         b.points = {{100000,500100000,41},{150000,500120000,-3}};
         b.shapes = {{{{"layer","DEPARE"},{"DRVAL1","0"},{"DRVAL2","5"}},
                      {{{0,500000000},{200000,500000000},{200000,500200000},{0,500000000}}},true}};
@@ -635,6 +635,14 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         readOseaRecords(output,[&](const ChartFeature& f) {
             if (f.type=="Sounding") {
                 ++groups;
+                const auto* quality = featureAttribute(f.attributes, "qualityOfVerticalMeasurement");
+                const auto* technique = featureAttribute(f.attributes, "techniqueOfVerticalMeasurement");
+                const auto* status = featureAttribute(f.attributes, "status");
+                require(quality && technique && status &&
+                        std::get<std::vector<std::int64_t>>(*quality) == std::vector<std::int64_t>{1,4} &&
+                        std::get<std::vector<std::int64_t>>(*technique) == std::vector<std::int64_t>{15} &&
+                        std::get<std::vector<std::int64_t>>(*status) == std::vector<std::int64_t>{1},
+                        "Lost sounding quality or technique crosswalk");
                 require(f.bounds && f.bounds->minX==.01 && f.bounds->maxX==.015,"Lost multipoint extent");
             }
             if (f.type=="DepthContour") {

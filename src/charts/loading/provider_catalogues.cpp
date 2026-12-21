@@ -223,7 +223,7 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
     const bool checkUpdates = !sources.offline && (sources.catalogueRefresh.manualSince != RefreshTime{} ||
                                                   sources.catalogueRefresh.maxAge.count() > 0);
     const auto failure = checkUpdates ? readRefreshStatus(catalogue).failure : std::string{};
-    std::size_t failed = 0;
+    std::size_t failed = 0, supplemental = 0;
     if (provider == ChartProvider::noaa && !sources.offline) {
         cacheNoaaCollection(cache / "noaa", cells, sources.cellRefresh, sources.refresh,
             [&](std::size_t done, std::size_t total, std::string label) {
@@ -237,12 +237,19 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
                 if (stop.stop_requested()) return;
                 if (!cell.osea || cell.osea->depthSha256.empty() ||
                     !seen.insert(cell.osea->depthSha256).second) continue;
-                cacheOseaDepth(cell,sources.offline,stop);
+                ++supplemental;
+                try {
+                    cacheOseaDepth(cell, sources.offline, stop);
+                } catch (const std::exception& error) {
+                    if (stop.stop_requested()) return;
+                    ++failed;
+                    std::osyncstream(std::cerr) << "OSEA supplement " << id << ": " << error.what() << '\n';
+                }
             }
         }
     }
     if (stop.stop_requested()) return;
-    if (failed) throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(cells.size()) +
+    if (failed) throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(cells.size() + supplemental) +
                                          " chart packages missing or invalid");
     if (!failure.empty()) throw std::runtime_error("Used the cached catalogue after refresh failed: " + failure);
     if (!complete) throw std::runtime_error("OSEA release is still in progress. Retry with --refresh.");

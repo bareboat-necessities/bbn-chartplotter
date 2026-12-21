@@ -20,6 +20,7 @@
 #include "raster/brazil_chart_inputs.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "cache/cache_file.hpp"
+#include "platform/files.hpp"
 #include "cache/cache_lock.hpp"
 
 #include <algorithm>
@@ -699,8 +700,11 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
                 if (package == packages.end()) {
                     if (!cell.osea || !partial.contains(cell.archiveId())) continue;
                     const auto pack = providerPackagePath(cache, cell);
-                    if (!cachedOseaSlice(pack, cell, stop)) continue;
-                    result.archives.emplace(id, pack.string() + ".ranges");
+                    const CacheLock lock(pack.string() + ".lock", stop, LOCK_SH);
+                    // A downloader may have promoted the pack since discovery.
+                    if (fs::is_regular_file(pack)) result.archives.emplace(id, pack);
+                    else if (cachedOseaSlice(pack, cell, stop)) result.archives.emplace(id, pack.string() + ".ranges");
+                    else continue;
                 } else result.archives.emplace(id, package->second);
                 catalogue->try_emplace(id, cell);
                 describedPackages.insert(cell.archiveId());

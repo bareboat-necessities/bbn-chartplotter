@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compare the pinned sources on every reader change. Full verification is
-# opt-in because it downloads and decodes every European pack.
+# opt-in because it downloads and decodes every regional pack.
 set -euo pipefail
 cmp tiles/OSEA-NOTICES.md docs/OSEA-NOTICES.md
 for file in tiles/include/osea/{reader,identity,vocabulary,hydro}.hpp tiles/src/{public.hpp,frames.hpp,reader.cpp} tiles/LICENSE; do
@@ -38,42 +38,42 @@ if [[ $1 == check-grid ]]; then check_grid "$(realpath "$2")"; exit 0; fi
 url=https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v6/catalog.json
 grep -Fq "\"$url\"" src/downloader/osea_catalog.hpp
 source tiles/tools/sources.sh
-index=$work/catalog.json
-fetch "$url" "$index" "" 33554432
-check_grid "$index"
-python3 tools/storage/pack.py --check-catalog "$index"
-if [[ $1 == check-live ]]; then
-    echo "Verified European catalog $(hash_file "$index")"
-    for country in australia japan; do
-        url="https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-$country-catalog-v6/catalog.json"
-        grep -Fq "\"$url\"" src/downloader/chart_provider.cpp
-        fetch "$url" "$work/$country.json" "" 33554432
-        check_grid "$work/$country.json" "$country"
-        echo "Verified $country catalog $(hash_file "$work/$country.json")"
-    done
-    exit 0
-fi
+for country in europe australia japan; do
+    url="https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-$country-catalog-v6/catalog.json"
+    if [[ $country != europe ]]; then grep -Fq "\"$url\"" src/downloader/chart_provider.cpp; fi
+    index=$work/$country.json
+    fetch "$url" "$index" "" 33554432
+    check_grid "$index" "$country"
+    if [[ $country == europe ]]; then python3 tools/storage/pack.py --check-catalog "$index"; fi
+    echo "Verified $country catalog $(hash_file "$index")"
+done
+if [[ $1 == check-live ]]; then exit 0; fi
 mkdir report
 cmake -S tiles -B native -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DOSEA_GENERATOR=OFF
 cmake --build native --parallel 4 --target osea-inspect
 cmake -S . -B checker -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build checker --parallel 4 --target osea-product-check
-native/osea-inspect "$index" --catalog-only
-# The reader has checked every pack name, URL, group and physical interval.
-jq -r '. as $m | (.assets | to_entries[] | [.value.url,.key,.value.sha256]),
-    (.tiles[] | select(has("depth")) | (.depth.sha256+".depth.pack") as $key |
-     [($m.assets[.pack].url | sub("[^/]+$";$key)),$key,.depth.sha256]) | @tsv' "$index" > "$work/packs"
-export -f fetch hash_file
-export work
-xargs -n3 -P4 bash -euc 'fetch "$1" "$work/$2" "$3" 134217728' _ < "$work/packs"
-jq -cS '[.bands,.sourceRegions,[.tiles[]|[.id,.display,.features]]]' "$index" | sha256sum > report/coverage.sha256
-# Stream the complete geometry and attributes without storing a JSON dump.
-native/osea-inspect "$index" --verify --dump | sha256sum > report/rows.sha256
-checker/osea-product-check "$index" > report/models.tsv
-test "$(wc -l < report/models.tsv)" -eq "$(jq '[.tiles[].features|length] | add' "$index")"
-{
-    echo "Catalog $(hash_file "$index")"
-    jq -r '.assets as $a | .tiles | group_by($a[.pack].band)[] |
-        "Group \($a[.[0].pack].band) · \(length) physical slices · \(map(.features|length)|add) logical charts · \(map(.length)|add) bytes  "' "$index"
-    sha256sum report/models.tsv
-} | tee report/summary.md >> "$GITHUB_STEP_SUMMARY"
+for country in europe australia japan; do
+    index=$work/$country.json
+    mkdir "report/$country"
+    native/osea-inspect "$index" --catalog-only
+    # The reader has checked every pack name, URL, group and physical interval.
+    jq -r '. as $m | (.assets | to_entries[] | [.value.url,.key,.value.sha256]),
+        (.tiles[] | select(has("depth")) | (.depth.sha256+".depth.pack") as $key |
+         [($m.assets[.pack].url | sub("[^/]+$";$key)),$key,.depth.sha256]) | @tsv' "$index" > "$work/packs"
+    export -f fetch hash_file
+    export work
+    xargs -n3 -P4 bash -euc 'fetch "$1" "$work/$2" "$3" 134217728' _ < "$work/packs"
+    jq -cS '[.bands,.sourceRegions,[.tiles[]|[.id,.display,.features]]]' "$index" | sha256sum > report/$country/coverage.sha256
+    # Stream the complete geometry and attributes without storing a JSON dump.
+    native/osea-inspect "$index" --verify --dump | sha256sum > report/$country/rows.sha256
+    checker/osea-product-check "$index" > report/$country/models.tsv
+    test "$(wc -l < report/$country/models.tsv)" -eq "$(jq '[.tiles[].features|length] | add' "$index")"
+    {
+        echo "$country catalog $(hash_file "$index") · $(stat -c %s "$index") bytes"
+        jq -r '"Geography \([.assets[].bytes]|add) bytes · Depth \([.tiles[].depth? | select(.)] | unique_by(.sha256) | map(.bytes) | add // 0) bytes"' "$index"
+        jq -r '.assets as $a | .tiles | group_by($a[.pack].band)[] |
+            "Group \($a[.[0].pack].band) · \(length) physical slices · \(map(.features|length)|add) logical charts · \(map(.length)|add) bytes  "' "$index"
+        sha256sum report/$country/models.tsv
+    } | tee -a report/summary.md "$GITHUB_STEP_SUMMARY"
+done

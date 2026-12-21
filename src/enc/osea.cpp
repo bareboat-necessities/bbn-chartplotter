@@ -244,6 +244,7 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
         };
         if (!block.points.empty()) {
             auto f = record("Sounding", block.source.at("attributes"));
+            normalizeOseaSoundingCodes(f);
             if (header.value("dataset","")=="PANGAEA.898407")
                 f.sourceAttributes.emplace_back("osea:dataset",std::string("PANGAEA.898407"));
             OGRMultiPoint points;
