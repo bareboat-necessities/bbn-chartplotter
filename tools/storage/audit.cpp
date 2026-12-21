@@ -1,4 +1,5 @@
 // Counterfactual byte counts using the candidate encoder and real records.
+#include "charts/feature_store/schema.hpp"
 #include "enc/feature_model_codec.hpp"
 #include "versions.hpp"
 
@@ -8,6 +9,10 @@ int main(int argc, char** argv) {
     using namespace chart;
     using namespace chart::feature_model_codec;
     if (argc != 2) return 2;
+    if (std::string_view(argv[1]) == "--dataset-view-sql") {
+        std::cout << feature_store_detail::attachedDatasetViewSql();
+        return 0;
+    }
     FeatureStore store(argv[1], FeatureStore::Mode::readOnly);
     std::size_t oldKeys{}, keys{}, occurrences{}, beforeSharing{}, inlineValues{}, dictionary{}, bounds{};
     for (const auto& key : versions(argv[1])) {

@@ -57,12 +57,10 @@ def ranks(db, table):
     return dict(hits=hits, sha256=digest.hexdigest())
 
 
-def plans(db, cache):
+def plans(db, cache, view_sql):
     db.execute('attach database ? as generation_inventory',
                ((cache / 'chart-inventory.sqlite').resolve().as_uri() + '?mode=ro',))
-    source = (HERE.parents[1] / 'src/charts/feature_store.cpp').read_text()
-    marker = 'CREATE TEMP VIEW visible_dataset AS SELECT d.*'
-    db.execute(marker + source.split(marker)[1].split(')sql')[0])
+    db.execute(view_sql)
     search = """SELECT d.cell,f.source_id,f.type,f.source_type,f.name,f.west,f.south,f.east,f.north
                 FROM dataset_record f JOIN dataset d ON d.id=f.dataset_id {}
                 WHERE f.name IS NOT NULL AND +f.dataset_id IN (SELECT id FROM visible_dataset) AND ({})
@@ -88,7 +86,7 @@ def value_size(column):
         ELSE coalesce(length(cast({column} AS blob)),0) END"""
 
 
-def physical(folder, group, side, audit):
+def physical(folder, group, side, audit, view_sql):
     cache = folder / group
     stats = load(folder / (group + '.json'))
     objects = stats['dbstat']
@@ -129,7 +127,7 @@ def physical(folder, group, side, audit):
                      inventory=(cache / 'chart-inventory.sqlite').stat().st_size,
                      area_cache=sum(p.stat().st_size for p in cache.rglob('*.sqlite') if 'geometry' in p.parts))
         score = ranks(db, 'dataset_record' if new else 'feature')
-        return dict(sizes=sizes, dbstat=objects), score, plans(db, cache) if new and group == 'osea' else None
+        return dict(sizes=sizes, dbstat=objects), score, plans(db, cache, view_sql) if new and group == 'osea' else None
 
 
 def main():
@@ -137,6 +135,7 @@ def main():
     cli.add_argument('output', type=Path, help='paired.py output')
     cli.add_argument('audit', type=Path, help='candidate storage-audit executable')
     args = cli.parse_args()
+    view_sql = subprocess.check_output([args.audit.resolve(), "--dataset-view-sql"], text=True)
     root = args.output
     report = dict(sqlite=sqlite3.sqlite_version, dbstat_columns=['bytes', 'payload', 'unused', 'overflow_pages'],
                   audit={}, checks={})
@@ -145,7 +144,7 @@ def main():
         report['audit'][group] = audit
         for side in ('before', 'after'):
             row = report.setdefault(side, {})
-            row[group], scores, plan = physical(root / (side + '-3'), group, side, audit)
+            row[group], scores, plan = physical(root / (side + '-3'), group, side, audit, view_sql)
             if plan:
                 report['plans'] = plan
             for i in range(1, 4):
