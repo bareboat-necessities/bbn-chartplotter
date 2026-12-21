@@ -34,8 +34,8 @@ jobs:
           gdalinfo "$grid" | grep 'Size is 5400, 2700'
           sha256sum "$grid"
           rm "$db"
-          printf '\nadd_executable(world-bootstrap tools/benchmark_world_source.cpp)\ntarget_link_libraries(world-bootstrap PRIVATE chart-data)\n' >> CMakeLists.txt
-          cmake -B build -G Ninja
+          printf '\nadd_executable(world-bootstrap tools/benchmark_world_source.cpp)\ntarget_link_libraries(world-bootstrap PRIVATE chart-data deps::chart-data)\n' >> CMakeLists.txt
+          cmake -B build -G Ninja -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG"
           cmake --build build -j4 --target world-bootstrap terrain-source-tests
           build/world-bootstrap /tmp/fresh --bootstrap
           find /tmp/fresh -type f
