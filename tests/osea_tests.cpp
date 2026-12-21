@@ -670,6 +670,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             modeled.source["navigationSuitable"]=false;
             modeled.source["dataset"]="fixture";
             modeled.source["edition"]="2026";
+            modeled.source["resolutionMetres"]=50;
             modeled.source["processingSha256"]=digest("test");
             auto stage=[&] {
                 auto encoded=h::encode(modeled);
@@ -687,6 +688,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             readOseaRecords(output,[&](const ChartFeature& f) {
                 if (f.sourceType!="osea:DepthContour" && f.sourceType!="osea:DepthArea") return;
                 require(featureAttribute(f.sourceAttributes,"osea:edition") &&
+                        featureAttribute(f.sourceAttributes,"osea:nominalResolutionMetres") &&
                         featureAttribute(f.sourceAttributes,"osea:dataset"),"Missing modeled provenance");
                 ++derived;
             },{});

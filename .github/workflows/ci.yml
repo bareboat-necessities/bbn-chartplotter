@@ -368,8 +368,7 @@ jobs:
           ref: ${{ env.pin }}
           path: tiles
           persist-credentials: false
-      - name: Build the pinned raster processor
-        if: matrix.region != 'europe'
+      - name: Build the pinned depth processor
         run: |
           bash tools/storage/osea_europe.sh check-pin
           cmake -S tiles -B tiles/build -DOSEA_GENERATOR=ON -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release

@@ -27,3 +27,11 @@ No sampled pixel is a sounding. No conversion to a chart datum was made.
 * Commonwealth of Australia (Geoscience Australia) 2026, [AusBathyTopo Australia 250 m](https://doi.org/10.26186/151280) and [AusBathyTopo Perth 30 m](https://doi.org/10.26186/151514), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Includes Australian Hydrographic Office material © Commonwealth of Australia, reproduced in the source compilations by permission. Retain the original dataset credits and source lists.
 * N. Chikasada (2020), NIED, [Global tsunami Terrain Model](https://doi.org/10.17598/NIED.0021), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Includes Cabinet Office models and GEBCO 2019. The two arc-second lattice includes resampled, blended data.
 * GEBCO Bathymetric Compilation Group 2026 (2026). [The GEBCO_2026 Grid, a continuous terrain model for oceans and land at 15 arc-second intervals](https://doi.org/10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa). Public domain. [Terms and disclaimer](https://www.gebco.net/data-products/gridded-bathymetry-data). Supplied as is, without warranty. GEBCO, IHO and IOC do not endorse this product.
+
+## European depth derivatives
+
+* © Kartverket, [50 m seabed terrain model](https://kartkatalog.geonorge.no/metadata/uuid/8896c751-f3e0-4e4c-86e2-7579cea1f111). Selected windows reprojected, masked, contoured and generalized.
+* Syke, [Järvien ja jokien syvyysaineisto](https://www.syke.fi/en/environmental-data/downloadable-spatial-datasets), 2016. Selected inland isolines transformed, clipped and simplified.
+* Local evaluation only — EMODnet Bathymetry Consortium (2024), [European DTM](https://doi.org/10.12770/cf51df64-56f9-4a99-b1aa-36b8d7b743a1). Derived contours and areas from interpolated elevations.
+
+These inputs are credited under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Processing is by OSEA. No endorsement is implied. These derivatives are unsuitable for navigation.

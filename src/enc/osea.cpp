@@ -221,6 +221,8 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
             f.sourceAttributes.emplace_back("osea:datum",header.at("datum").get<std::string>());
             f.sourceAttributes.emplace_back("osea:restrictions",header.at("restrictions").get<std::string>());
             if (header.at("kind")=="modeled") {
+                if (header.contains("resolutionMetres"))
+                    attribute(f.sourceAttributes,"osea:nominalResolutionMetres",header.at("resolutionMetres"));
                 // The complete survey record belongs to the shared dataset header.
                 for (auto key:{"dataset","kind","edition","quality"})
                     f.sourceAttributes.emplace_back(std::string("osea:")+key,header.at(key).get<std::string>());
@@ -303,7 +305,8 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
     if (!commonDatum && skippedSurvey) return;
     h::check(commonDatum.has_value());
     metadata.sourceAttributes.emplace_back("osea:depth", std::string("Partial depths, evaluation only"));
-    if (!mixed && *commonDatum != "unknown") metadata.depthDatum = *commonDatum;
+    if (!mixed && *commonDatum != "unknown" && !commonDatum->ends_with(", unverified"))
+        metadata.depthDatum = *commonDatum;
     if (mixed) metadata.sourceAttributes.emplace_back("osea:mixedDatums",true);
 }
 
