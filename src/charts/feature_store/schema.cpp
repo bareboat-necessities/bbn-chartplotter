@@ -166,15 +166,10 @@ void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::pat
     execute(db, "PRAGMA synchronous = FULL");
 }
 
-void setDatasetView(sqlite3* db, bool attached) {
-    execute(db, "DROP VIEW IF EXISTS temp.visible_dataset");
-    if (!attached) {
-        execute(db, "CREATE TEMP VIEW visible_dataset AS SELECT * FROM main.dataset");
-        return;
-    }
+std::string attachedDatasetViewSql() {
     // Probe revision_source_version first, then head_active. Without the
     // join order SQLite can walk every installed head once per dataset.
-    const auto view = R"sql(
+    return R"sql(
         CREATE TEMP VIEW visible_dataset AS SELECT d.* FROM main.dataset d
         WHERE EXISTS (
             SELECT 1 FROM generation_inventory.revision r CROSS JOIN generation_inventory.head h ON h.active = r.id
@@ -187,7 +182,15 @@ void setDatasetView(sqlite3* db, bool attached) {
             SELECT 1 FROM generation_inventory.catalogue c WHERE c.collection='local-archive:' || d.source
         )))
     )sql";
-    execute(db, view.c_str());
+}
+
+void setDatasetView(sqlite3* db, bool attached) {
+    execute(db, "DROP VIEW IF EXISTS temp.visible_dataset");
+    if (!attached) {
+        execute(db, "CREATE TEMP VIEW visible_dataset AS SELECT * FROM main.dataset");
+        return;
+    }
+    execute(db, attachedDatasetViewSql().c_str());
 }
 
 } // namespace chart::feature_store_detail

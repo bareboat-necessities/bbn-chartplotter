@@ -18,6 +18,7 @@ inline constexpr int boundarySchemaVersion = 10;
 
 void initialize(sqlite3* db, FeatureStore::Mode mode, const std::filesystem::path& inventory,
                 unsigned shards, sqlite3_int64 created);
+std::string attachedDatasetViewSql();
 void setDatasetView(sqlite3* db, bool attached);
 std::optional<std::filesystem::path> readBinding(sqlite3* db);
 void checkInventoryVersion(sqlite3* db, const char* query);
