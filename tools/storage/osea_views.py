@@ -1,5 +1,6 @@
 """Capture the same offline chart views before and after attaching OH6."""
 import argparse
+import filecmp
 import json
 from pathlib import Path
 import subprocess
@@ -35,6 +36,11 @@ VIEWS = {
         "trench": (140.3,35.7,147.65,40.6),
     },
     "europe": {
+        # General scale exercises the public GEBCO layer. Port-scale
+        # views below can legitimately have no supplementary coverage.
+        "gotland-basin": (15,55.2,22.5,58.1),
+        "balearic-sea": (1.5,39.2,8.7,42.7),
+        "adriatic": (13.4,41.6,19.4,44.35),
         "stockholm": (18.47,59.24,18.93,59.46),
         "gothenburg": (11.59,57.53,12.05,57.75),
         "helsinki": (24.71,60.01,25.17,60.23),
@@ -129,6 +135,10 @@ def main():
                 raise ValueError(f"Mismatched extent for {image}")
             if image.stat().st_size<4096:
                 raise ValueError("Empty image")
+            if args.phase=="after" and name in {"gotland-basin","balearic-sea","adriatic"}:
+                baseline=args.output/f"{name}-{mode}-before.png"
+                if filecmp.cmp(baseline,image,shallow=False):
+                    raise ValueError(f"No visible regional bathymetry change in {image}")
 
 
 if __name__=="__main__":
