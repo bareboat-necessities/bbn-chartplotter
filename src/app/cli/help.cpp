@@ -62,6 +62,8 @@ Headless chart and cache commands
                                   For KAP use --view and --size to cache the
                                   original and filtered tiles at that scale.
   --prepare-cached                Build or verify cached ENC and basemap meshes.
+  --prepare-cell-list FILE        Restrict --prepare-cached to the listed ENC IDs,
+                                  one per line, e.g. US5BOSCD or openseamap:b1_0_0.
                                   Use the same portrayal options as the viewer.
   --prepare-catalogue             Compile IHO rules and build palette atlases.
   --prune-cache                   Prune cache data unused across 30 active days.
@@ -138,7 +140,7 @@ Portrayal and inspection
   --safety-contour M              Set the safety contour threshold.
   --shallow-contour M             Set the shallow water shade boundary.
   --deep-contour M                Set the deep water shade boundary.
-  --depth-shades 2|4              Choose two or four water depth shades.
+  --depth-shades 2|4              Choose two or four water depth shades (default 4).
   --shallow-pattern on|off        Toggle the shallow-water pattern.
   --contour-labels on|off         Toggle depth contour labels.
   --symbols traditional|simplified
@@ -184,7 +186,7 @@ Performance and memory
   --present fifo|mailbox          Choose Vulkan presentation (default fifo).
   --gpu-cache-mib MIB             GPU geometry cache target (default 128).
   --chart-cache-mib MIB           Decoded chart budget (default automatic).
-  --feature-writers N             Limit concurrent feature writes per store (1-8, default per shard).
+  --feature-writers N             Limit feature writes (1-8, one per shard by default, four new shards).
   --prepare-memory-mib MIB        Limit preparation memory (default automatic).
   --managed-cpu-mib MIB           Total managed CPU memory (default automatic).
   --gpu-memory-mib MIB            Limit managed GPU memory (default automatic).

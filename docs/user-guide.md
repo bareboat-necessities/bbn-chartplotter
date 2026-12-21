@@ -15,6 +15,10 @@ chartplotter --cell US4NY1AQ --cell US5NYCBG --cell US5NYCDG
 
 The viewer starts with the visible area. Broader charts can appear first while finer detail loads. At world scale the basemap takes over. Start without a location or file to restore the last saved NOAA view, including rotation and tilt. Use **Home** to return to the starting view during a session.
 
+To manage prepared charts, tap the status bar and then **Packs**, use **Layers → Packs**, or press **Ctrl+K**. Filter by installed packs (**Saved**), viewport (**View**), screen **Center**, or **Boat** with a current position. Select an entry to preview its coverage and check data dates and storage requirements. Use **Charts + 3D** for a combined download, or select the terrain entry separately. **Pause** requests cancellation of the current operation. **Resume** retries it using any retained downloads. Close the panel to continue browsing while work runs. After changes, reopen the viewer to refresh the chart inventory.
+
+For USB installation, drag a pack into the viewer from the file manager and confirm **Install**. In offline mode the panel uses the installed catalogue. Use **Verify** to check the selected installation, **Refresh** to reload the listing, and **Remove** followed by **Confirm removal** to remove one pack.
+
 Press **Shift+L** to switch individual providers, including **Local ENC files** when present. **Show all** followed by **Apply** also enables NOAA online tiles and can start downloads. **Nautical charts** hides the whole group without losing the individual selections. The basemap and 3D relief have separate switches. The **Layers hidden** notice indicates a filter on a layer enabled at startup.
 
 **German inland (ELWIS)** and **US inland (USACE)** start enabled. The online viewer queues overlapping waterway packages from a country or regional view, starting near the center. A country view can fetch the whole inland catalog. ELWIS groups several charts in one ZIP. At country scale, blue lines trace the charted waterways over the map as packages arrive, even while the camera stays still. The overview uses generalized waterway axes, tracks or banks from cached charts. It also works offline. Zoom closer for detailed inland charts. The blue lines show where charts are available and do not indicate depth or a safe route. Use `--prefetch-nm 0` to skip read-ahead, or turn off an inland layer to exclude it.
@@ -186,7 +190,7 @@ Use `--chart-cell openseamap:b5_247500000_600000000` with `--chart-provider open
 | `--layer NAME` | Use `relief` for terrain alone, `nautical` for charts alone, `all` for every layer, or select an individual layer listed by `chartplotter --help`. |
 | `--boundaries symbolized\|plain` | Select the area boundary style. |
 | `--safety-depth M` and `--safety-contour M` | Set the sounding and contour thresholds. |
-| `--shallow-contour M`, `--deep-contour M` and `--depth-shades 2\|4` | Set the depth shading. |
+| `--shallow-contour M`, `--deep-contour M` and `--depth-shades 2\|4` | The default is four shades, including PDF output. Explicit `--depth-shades 4` reuses the default mesh. Use `--depth-shades 2` to prepare a separate two-shade mesh. Older default meshes need one preparation with the new settings. |
 | `--shallow-pattern on\|off`, `--contour-labels on\|off` and `--data-quality on\|off` | Select chart overlays. |
 | `--shallow-water-dangers on\|off` | Use isolated-danger symbols for hazards in shallow water. |
 | `--date-range YYYY-MM-DD,YYYY-MM-DD` | Show date-dependent features active in the inclusive range. |
@@ -371,7 +375,7 @@ On Raspberry Pi, CPU and GPU share physical memory. If a relief tile is waiting 
 | `--disk-cache-mib MIB` | Set a quota for disposable chart meshes and raster tiles. The default is 2,048 MiB. Downloads and installed data can use additional space. |
 | `--present fifo\|mailbox` | Show frames in order (default) or the newest available frame at each refresh on supported displays. |
 | `--download-jobs COUNT` | Download 1–8 chart packages in parallel. The default is 4. |
-| `--feature-writers COUNT` | Limit simultaneous feature inserts per store to 1–8. By default each shard can write independently. The limit leaves the cache layout and preparation worker count unchanged. |
+| `--feature-writers COUNT` | Limit simultaneous feature inserts per store to 1–8. New default caches use four geographic shards on all platforms. Keep `features.sqlite` and its four siblings `features.sqlite.part-0.sqlite` through `features.sqlite.part-3.sqlite` together. Existing databases retain their stored layout. By default each shard can write independently. The limit leaves the cache layout and preparation worker count unchanged. |
 | `--prepare-jobs COUNT` | Use 1–64 preparation workers for headless jobs, or reduce concurrency in the viewer. Available memory can limit simultaneous jobs. |
 | `--prefetch-nm RADIUS` | Set the nearby download radius in nautical miles. The default is 200. Use 0 to disable read-ahead. |
 

@@ -161,7 +161,7 @@ chartplotter --download-radius -74.0060,40.7128,100
 chartplotter --prepare-catalogue
 ```
 
-Prepare the cached charts and terrain, then open the harbor offline. The depth settings below are examples in metres. Use the same chart settings for preparation and viewing. For a different location, change the final `--area` box as well.
+Prepare the cached charts and terrain, then open the harbor offline. New caches use four SQLite feature shards on all platforms. The viewer and PDF generator default to four depth shades. Explicit `--depth-shades 4` reuses the default mesh. Use `--depth-shades 2` for two shades. The depth settings below are examples in metres. Use the same chart settings for preparation and viewing. For a different location, change the final `--area` box as well.
 
 ```sh
 chartplotter --offline --prepare-jobs 8 --prepare-cached \
