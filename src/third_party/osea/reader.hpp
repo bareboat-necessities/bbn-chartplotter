@@ -121,6 +121,9 @@ struct Catalog {
   std::vector<Tile> tiles;
   static Catalog open(const std::filesystem::path &, Limits = {});
   std::vector<Tile> query(Bounds, unsigned scale, bool includeDisplay = true) const;
+  // Check independently staged modeled packs against the reviewed catalog.
+  // Catalog::open remains usable before any packs have been downloaded.
+  void verifyModeledDepths(std::stop_token = {}) const;
   // Rebuild after changing tiles in a caller-constructed catalog.
   // Catalogs returned by open() already have an index.
   void rebuildIndex();

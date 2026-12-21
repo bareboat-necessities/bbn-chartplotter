@@ -8,7 +8,7 @@ namespace chart {
 
 static std::size_t cachedDecoderBytes(const ChartSources& sources, const std::string& id) {
     const auto* cell = remoteProviderCell(sources, id);
-    return cell && cell->osea ? oseaSliceReservation(cell->osea->length) : 0;
+    return cell && cell->osea ? oseaSliceReservation(cell->osea->length, cell->osea->depthBytes) : 0;
 }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
