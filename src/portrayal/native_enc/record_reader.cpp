@@ -4,9 +4,33 @@
 
 #include "portrayal/native_enc/detail.hpp"
 
+#include <map>
+
 namespace chart {
 
 namespace native_enc_detail {
+
+// Historical Sylt track samples can be centimetres apart. Select the
+// shallowest observation per fixed ~20 m bin within each survey group.
+// Only the transient portrayal geometry changes. The source record and
+// spatial queries retain the original multipoint and its full Z values.
+static void selectSurveyLabels(OGRFeature& feature) {
+    const auto* geometry = feature.GetGeometryRef();
+    if (!geometry || wkbFlatten(geometry->getGeometryType()) != wkbMultiPoint) return;
+    std::map<std::pair<int,int>, const OGRPoint*> bins;
+    for (const auto* point : *geometry->toMultiPoint()) {
+        const auto key = std::pair{int(std::floor(point->getX()*3200)),
+                                   int(std::floor(point->getY()*5500))};
+        auto& best = bins[key];
+        if (!best || point->getZ() < best->getZ()) best = point;
+    }
+    OGRMultiPoint labels;
+    for (const auto& entry : bins)
+        if (labels.addGeometry(entry.second) != OGRERR_NONE)
+            throw std::runtime_error("Cannot prepare OSEA survey labels");
+    if (feature.SetGeometry(&labels) != OGRERR_NONE)
+        throw std::runtime_error("Cannot set OSEA survey labels");
+}
 
 bool drawable_layer(std::string_view name) {
     return !name.empty() && name != "DSID" && name != "IsolatedNode" && name != "ConnectedNode" &&
@@ -261,6 +285,10 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
             std::abs(number(*feature, "VALMAG").value_or(181)) <= 180;
         if (feature_info || paper_isogon) {
             reader.inspect(cell_id, acronym, *feature, paper_isogon);
+        }
+        if (object.sourceType == "osea:Sounding") {
+            const auto* dataset = featureAttribute(object.sourceAttributes,"osea:dataset");
+            if (dataset && attributeText(*dataset) == "PANGAEA.898407") selectSurveyLabels(*feature);
         }
         if (!paper_isogon) {
             if (acronym == "M_QUAL" && !data_quality) ++rejected.category;

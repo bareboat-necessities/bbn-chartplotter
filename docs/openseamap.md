@@ -33,7 +33,7 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 4 Approach | > 65,000 to 200,000 | 0.25° |
 | 5 Harbor | ≤ 65,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/62d1eb46a63a6f166ffda5a400f58b423b6b1b74/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/a5fccdc6ac65fdc171e34ec57d9adc03262c5153/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 900 MB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -118,7 +118,7 @@ and service roads 30 m. Isolated lakes, reservoirs and ponds below one hectare
 are omitted unless there is boating or nautical evidence. From one to five
 hectares, names also qualify a water body for inclusion.
 It can omit small buildings and unnamed minor roads, and favors the first
-visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/62d1eb46a63a6f166ffda5a400f58b423b6b1b74/docs/model.md#dense-waterfronts)
+visible row of buildings in dense waterfronts. The [selection rules](https://github.com/bareboat-necessities/osm-chart-tiles/blob/a5fccdc6ac65fdc171e34ec57d9adc03262c5153/docs/model.md#dense-waterfronts)
 protect landmarks, marine structures, linked features and road references.
 Local streets use thin grey lines so waterfront
 buildings remain distinct from roads. Churches, forts, airports, runways, beaches, cave
@@ -324,3 +324,62 @@ PANGAEA, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 The generator interpolated one-metre contours and transformed projected
 coordinates to WGS84. This historical research pilot is unsuitable for
 navigation.
+
+### Disable or enable German point soundings at build time
+
+`OSEA_GERMAN_SOUNDINGS` is **OFF by default**. This preserves the existing
+behavior for the historical 2016 Sylt point source. BBN drops its pack
+reference before scheduling and rejects installed generations carrying
+its version marker when the build excludes German points. The switch
+leaves Helgoland contours, Rijkswaterstaat soundings and other providers
+unchanged. No source files are deleted. Enabling the option requires a
+catalog containing the separately generated point pack.
+
+```sh
+cmake -S . -B build -DOSEA_GERMAN_SOUNDINGS=ON
+cmake --build build --target chartplotter
+```
+
+Set `-DOSEA_GERMAN_SOUNDINGS=OFF` and rebuild to turn it off again.
+The optional points are research observations relative to Normal Null,
+with no present-day chart correction. They are unsuitable for navigation.
+The survey dates and method are retained for inspection. See
+[Cysewski et al. (2019), PANGAEA.898407](https://doi.org/10.1594/PANGAEA.898407),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). OSEA groups
+observations by cell and day and delta encodes the coordinates and depths.
+
+For this survey only, portrayal selects the least depth per approximately
+20 m geographic bin within each group. The mesh limit stays at 512 MiB.
+The original 480,641 points in the eastern test cell remain grouped for
+queries. The Harbor test rendered 4,118 sounding candidates with the
+option enabled. Opening the same cache with the option disabled gave
+zero soundings and retained all 360 other mapped points. The two builds
+used the same offline viewport and software Vulkan device.
+
+### Full Pacific candidate preparation
+
+[Candidate artifacts](https://github.com/bareboat-necessities/osm-chart-tiles/actions/runs/50862377965)
+were checked against their catalog asset digests. Linux amd64 Release
+build 849 used four workers, local geographic packs, a fresh feature
+database and no relief. Repeat the command with the same cache for
+the warm pass. These measurements precede the Sylt option. There were
+no depth packs in either Pacific candidate.
+
+```sh
+chartplotter --cache-dir "$cache" --feature-db "$cache/features.sqlite" --offline --no-relief --chart-provider openseamap --prepare-cached --profile --prepare-jobs 4
+```
+
+| Region | Physical tiles | Logical charts | Pack bytes | Catalog bytes | Cold seconds | Warm seconds | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Japan | 908 | 1,633 | 84,166,232 | 481,541 | 58.03 | 0.80 | 291,460 |
+| Australia | 2,017 | 3,582 | 79,292,667 | 1,030,499 | 78.87 | 1.64 | 283,212 |
+
+| Region | SQLite bytes | Sampled peak WAL bytes | Mesh bytes | Cold filesystem output bytes | Warm filesystem output bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Japan | 531,324,928 | 279,517,344 | 445,020,539 | 3,300,179,968 | 188,416 |
+| Australia | 385,372,160 | 277,708,664 | 459,743,974 | 3,125,301,248 | 294,912 |
+
+Wall time includes process startup. Filesystem output uses Linux child
+resource accounting in 512-byte blocks. WAL totals are sampled at
+200 ms intervals and measure concurrent file size. Physical microSD
+writes and native Pi timings remain unmeasured.

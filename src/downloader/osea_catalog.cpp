@@ -81,6 +81,7 @@ std::string ProviderCell::version() const {
     std::array<unsigned char, 32> result;
     if (!EVP_Digest(key.data(), key.size(), result.data(), nullptr, EVP_sha256(), nullptr))
         throw std::runtime_error("Cannot fingerprint OSEA layers");
+    if (osea->depthSource=="PANGAEA.898407") return "points6-" + hexDigest(result);
     return (osea->depthSource=="PANGAEA.972152" ? "grid6-" : "hydro6-") + hexDigest(result);
 }
 
@@ -141,6 +142,15 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
         // The public reader bounds both fields within a 128 MiB pack.
         if (!std::in_range<std::uint32_t>(tile.offset) || !std::in_range<std::uint32_t>(tile.length))
             throw std::runtime_error("OpenSeaMap slice exceeds pack limits");
+#ifndef OSEA_GERMAN_SOUNDINGS
+        // Drop only the point-survey reference, before cache lookup or scheduling.
+        if (tile.depthSource=="PANGAEA.898407") {
+            tile.depthSha256.clear();
+            tile.depthBytes=0;
+            tile.depthSource.clear();
+            tile.depthDatum.clear();
+        }
+#endif
         cell.osea = std::make_shared<OseaSlice>(static_cast<std::uint32_t>(tile.offset),
             static_cast<std::uint32_t>(tile.length), tile.featureCount.value(), binaryDigest(tile.sha256),
             descriptor, bounds(tile.display), tile.viewMask, tile.depthSha256, tile.depthBytes,

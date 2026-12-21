@@ -601,7 +601,23 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         sample["tiles"][0]["depth"] = {{"bytes",raw.size()},{"sha256",digest(raw)},{"source","PANGAEA.972152"},{"datum","LAT"}};
         std::ofstream(index) << sample;
         rejects([&]{readOseaCatalogue(index,{});});
-        sample["tiles"][0]["depth"]["source"]="RWS";
+        auto& layer = sample["tiles"][0]["depth"];
+        layer["source"]="PANGAEA.898407";
+        layer["datum"]="Normal Null, EGG97, geoid separation 40.17 m";
+        std::ofstream(index) << sample;
+        const auto sylt = readOseaCatalogue(index,{});
+#ifdef OSEA_GERMAN_SOUNDINGS
+        require(!sylt.back().osea->depthPath.empty(),"Enabled German sounding source lost");
+#else
+        require(sylt.back().osea->depthPath.empty() && sylt.back().osea->depthSha256.empty(),
+                "Disabled German sounding source still requested");
+#endif
+        layer["source"]="PANGAEA.972152";
+        layer["datum"]="MSL";
+        std::ofstream(index) << sample;
+        require(!readOseaCatalogue(index,{}).back().osea->depthPath.empty(),"German contour source lost");
+        layer["source"]="RWS";
+        layer["datum"]="LAT";
         std::ofstream(index) << sample;
         auto views = readOseaCatalogue(index,{});
         require(views.back().osea->depthSha256 == digest(raw), "Lost depth reference");
@@ -629,6 +645,33 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                         "An evaluation contour was selected as a safety contour");
             }
         }
+        // Read a previously extracted point-only sidecar even in the OFF build.
+        b.shapes.clear();
+        b.source["country"]="DE";
+        b.source["dataset"]="PANGAEA.898407";
+        b.source["datum"]="Normal Null, EGG97, geoid separation 40.17 m";
+        b.source["kind"]="measured";
+        b.source["survey"]="2016-09-22";
+        block = h::encode(b);
+        payload.clear();
+        h::varint(payload,block.size());
+        payload.insert(payload.end(),block.begin(),block.end());
+        std::ofstream(fs::path(output).replace_extension(".oh6"),std::ios::binary)
+            .write(reinterpret_cast<const char*>(payload.data()),payload.size());
+        groups=0;
+        const auto survey = readOseaRecords(output,[&](const ChartFeature& f) {
+            if (f.type!="Sounding") return;
+            ++groups;
+            require(featureAttribute(f.sourceAttributes,"osea:dataset") &&
+                    featureAttribute(f.sourceAttributes,"osea:survey"),"Missing survey provenance");
+        },{});
+#ifdef OSEA_GERMAN_SOUNDINGS
+        require(groups==1 && survey.depthDatum=="Normal Null, EGG97, geoid separation 40.17 m",
+                "Missing opt-in Sylt survey");
+#else
+        require(!groups && !featureAttribute(survey.sourceAttributes,"osea:depth"),
+                "Disabled Sylt sidecar restored cached depths");
+#endif
         extractOseaTile(path, cell, output, {});
         require(!fs::exists(fs::path(output).replace_extension(".oh6")), "Stale depth survived geography extraction");
         std::ofstream(depth, std::ios::binary) << std::string(raw.size(), 'x');

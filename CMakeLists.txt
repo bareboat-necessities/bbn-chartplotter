@@ -27,6 +27,11 @@ if(NOT WIN32)
     pkg_check_modules(TERRAIN_HDF5 QUIET IMPORTED_TARGET hdf5-serial)
 endif()
 
+option(OSEA_GERMAN_SOUNDINGS "Enable historical German OSEA point surveys (independent of contours)" OFF)
+if(OSEA_GERMAN_SOUNDINGS)
+    set_property(SOURCE src/downloader/osea_catalog.cpp src/enc/osea.cpp src/charts/loading/generation_inputs.cpp tests/osea_tests.cpp
+                 APPEND PROPERTY COMPILE_DEFINITIONS OSEA_GERMAN_SOUNDINGS=1)
+endif()
 option(BBN_TCD "Enable local XTide reference tide calculations with libtcd" OFF)
 option(BBN_FEATURE_DATABASE "Build the SQLite chart feature database when SQLite3 is available" ON)
 option(BBN_CLI_SMOKE_TESTS "Enable the chartplotter CLI smoke test with Python and Xvfb" OFF)

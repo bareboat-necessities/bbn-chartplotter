@@ -173,6 +173,7 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
     std::unordered_map<std::string,std::int64_t> sources;
     std::optional<std::string> commonDatum;
     bool mixed = false;
+    bool skippedSurvey = false;
     while (in.peek() != std::char_traits<char>::eof()) {
         if (stop.stop_requested()) throw std::runtime_error("OSEA depth import cancelled");
         h::Bytes prefix;
@@ -184,10 +185,18 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
         h::check(bool(in.read(reinterpret_cast<char*>(bytes.data()), bytes.size())));
         auto block = h::decode(bytes);
         const auto factor = h::validate(block.source);
+        if (block.source.value("dataset","")=="PANGAEA.898407") {
+            h::check(block.shapes.empty() && block.source.value("country","")=="DE");
+#ifndef OSEA_GERMAN_SOUNDINGS
+            skippedSurvey = true;
+            continue;
+#endif
+        }
         // The exchange-set header belongs to the dataset. Repeating its
         // fields on every contour also repeats them in the full-text index.
         auto header = block.source;
         header.erase("attributes");
+        header.erase("lonE9_latE8_residuals_UTM32cm_timeMs"); // preserved in the immutable pack
         const auto [source, fresh] = sources.try_emplace(header.dump(), sources.size());
         if (fresh) {
             h::check(sources.size() <= 4096);
@@ -205,8 +214,8 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
             f.sourceAttributes.emplace_back("osea:sourceIndex",source->second);
             f.sourceAttributes.emplace_back("osea:datum",header.at("datum").get<std::string>());
             f.sourceAttributes.emplace_back("osea:restrictions",header.at("restrictions").get<std::string>());
-            if (header.at("kind")=="interpolated") {
-                f.sourceAttributes.emplace_back("osea:kind",std::string("interpolated"));
+            if (header.at("kind")=="interpolated" || header.at("kind")=="measured") {
+                f.sourceAttributes.emplace_back("osea:kind",header.at("kind").get<std::string>());
                 f.sourceAttributes.emplace_back("osea:survey",header.at("survey").get<std::string>());
                 f.sourceAttributes.emplace_back("osea:quality",header.at("quality").get<std::string>());
             }
@@ -235,6 +244,8 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
         };
         if (!block.points.empty()) {
             auto f = record("Sounding", block.source.at("attributes"));
+            if (header.value("dataset","")=="PANGAEA.898407")
+                f.sourceAttributes.emplace_back("osea:dataset",std::string("PANGAEA.898407"));
             OGRMultiPoint points;
             for (auto p : block.points) {
                 const double x = p[0]/1e7, y = p[1]/1e7;
@@ -274,7 +285,10 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
                             f.bounds->minY <= window->bounds.maxY && f.bounds->maxY >= window->bounds.minY)) consume(f);
         }
     }
-    h::check(in.eof() && !in.bad() && commonDatum.has_value());
+    h::check(in.eof() && !in.bad());
+    if (!commonDatum && skippedSurvey) return;
+    h::check(commonDatum.has_value());
+    metadata.sourceAttributes.emplace_back("osea:depth", std::string("Partial depths, evaluation only"));
     if (!mixed && *commonDatum != "unknown") metadata.depthDatum = *commonDatum;
     if (mixed) metadata.sourceAttributes.emplace_back("osea:mixedDatums",true);
 }
@@ -443,7 +457,6 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
     auto depth = path;
     depth.replace_extension(".oh6");
     if (tile.band >= 4 && std::filesystem::is_regular_file(depth)) {
-        metadata.sourceAttributes.emplace_back("osea:depth", std::string("Partial charted depths, evaluation only"));
         emitHydro(depth,tile,metadata,consume,window,stop);
     }
     return metadata;
