@@ -182,7 +182,8 @@ bool validVertices(const TileVertices& vertices) {
 bool validReliefKind(std::uint32_t kind) {
     return kind == static_cast<std::uint32_t>(ReliefKind::area) ||
            kind == static_cast<std::uint32_t>(ReliefKind::geographicLabel) ||
-           kind == static_cast<std::uint32_t>(ReliefKind::buoy);
+           kind == static_cast<std::uint32_t>(ReliefKind::buoy) ||
+           kind == static_cast<std::uint32_t>(ReliefKind::lighthouse);
 }
 
 bool validReliefRanges(const Tile& tile) {

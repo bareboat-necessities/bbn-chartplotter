@@ -95,7 +95,10 @@ constexpr std::uint32_t paletteToken(std::uint32_t index, std::uint32_t alpha = 
     return color(1, 2, index, alpha);
 }
 
-enum class ReliefKind : std::uint8_t { area, geographicLabel, buoy };
+// Subsets of a tile that stay visible over terrain. Buoys include their
+// moored light floats and light vessels, and the lights and topmarks they carry.
+// Lighthouses are lit landmarks and buildings, with their lights.
+enum class ReliefKind : std::uint8_t { area, geographicLabel, buoy, lighthouse };
 
 enum class LayoutKind : std::uint8_t { none, aid, symbol, navigationText, sounding, name, berthName, text, geometry };
 
@@ -362,6 +365,7 @@ struct ReliefStyle {
     bool showLand{true};
     bool showWater{true};
     bool showLabels{true};
+    bool showAids{true}; // Buoys, their mooring chains and lighthouses.
 
     bool operator==(const ReliefStyle&) const = default;
 };

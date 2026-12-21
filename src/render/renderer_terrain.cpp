@@ -1067,6 +1067,29 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
     return recorded;
 }
 
+std::size_t Renderer::Impl::recordMooringChains(VkCommandBuffer commands) const {
+    if (mooringChains_.empty() || !mooringChainPipeline_) return 0;
+    // Dark galvanized steel. Night and dusk keep it a little lighter than
+    // their dimmed seabed, so the chain stays readable without glare.
+    std::array<float, 4> color{0.20F, 0.21F, 0.23F, 0.92F};
+    if (requestedBasemapPalette_ == ChartPalette::dusk) color = {0.27F, 0.28F, 0.30F, 0.9F};
+    if (requestedBasemapPalette_ == ChartPalette::night) color = {0.27F, 0.25F, 0.24F, 0.85F};
+    // Chains share the terrain depth range. Nearer relief hides them.
+    const VkViewport terrainDepth{0, 0, static_cast<float>(extent_.width), static_cast<float>(extent_.height),
+                                  0.5F, 1.0F};
+    vkCmdSetViewport(commands, 0, 1, &terrainDepth);
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mooringChainPipeline_);
+    for (auto chain : mooringChains_) {
+        chain.color = color;
+        vkCmdPushConstants(commands, mooringChainLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(chain), &chain);
+        vkCmdDraw(commands, 6, 1, 0, 0);
+    }
+    const VkViewport full{0, 0, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0F, 1.0F};
+    vkCmdSetViewport(commands, 0, 1, &full);
+    return mooringChains_.size();
+}
+
 std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, ViewBasis basis,
                                         int width, int height, std::span<const VisibleTile> coastline,
                                         std::span<const VisibleTile> fills) const {

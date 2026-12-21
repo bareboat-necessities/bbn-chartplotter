@@ -148,6 +148,9 @@ void testViewerLayers() {
     menu.toggle(local);
     menu.toggle(row("NOAA online tiles"));
     menu.toggle(row("Standard nautical chart"));
+    const auto aids = row("Buoys and lighthouses");
+    expect(menu.visible(aids), "Buoys and lighthouses should start visible over terrain");
+    menu.toggle(aids);
     const auto depth = row("Seabed exaggeration");
     expect(menu.adjust(depth, 1), "Could not adjust the seabed setting");
     const auto adjusted = menu.number(depth);
@@ -159,7 +162,8 @@ void testViewerLayers() {
            layers.providers.charts.contains(ChartProvider::local) && layers.providers.noaaTiles,
            "Apply mixed provider switches or the independent online tile switch");
     expect(layers.reliefStyle.mode == ReliefPresentation::standard && !layers.display.shows(ChartLayer::relief) &&
-           layers.reliefStyle.depthExaggeration == adjusted, "The applied terrain controls disagree with the view");
+           layers.reliefStyle.depthExaggeration == adjusted && !layers.reliefStyle.showAids &&
+           layers.reliefStyle.showLabels, "The applied terrain controls disagree with the view");
     menu.setEntries(layers.entries(options));
     expect(!menu.visible(peru) && menu.visible(local) && menu.number(depth) == adjusted &&
            !menu.visible(row("3D relief")), "Refreshing the picker lost applied changes");

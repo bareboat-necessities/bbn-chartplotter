@@ -347,7 +347,8 @@ def run_suite(args, work):
     cli("packaged terrain with a top-down shaded chart", *view, "--relief-mode", "shaded",
         "--relief-shading", "1.25", "--relief-light-azimuth", "290", "--relief-light-elevation", "30",
         "--relief-opacity", "0.75", "--relief-lod-error", "8", "--relief-land", "on", "--relief-water", "on",
-        "--relief-labels", "off", "--snapshot", shaded, expect="Relief draft first frame after", headless=False)
+        "--relief-labels", "off", "--relief-aids", "off", "--snapshot", shaded, expect="Relief draft first frame after",
+        headless=False)
     png(shaded)
     if shaded.read_bytes() == standard.read_bytes():
         raise AssertionError("Packaged 2D shaded terrain did not change the chart frame")
@@ -387,7 +388,7 @@ def run_suite(args, work):
         ("--relief-shading", "3"), ("--relief-light-azimuth", "nan"), ("--relief-light-elevation", "-1"),
         ("--relief-opacity", "1.1"), ("--relief-lod-error", "0"),
         ("--relief-land", "true"), ("--relief-water", "false"),
-        ("--relief-labels", "yes"), ("--relief-nautical", "no"),
+        ("--relief-labels", "yes"), ("--relief-aids", "true"), ("--relief-nautical", "no"),
     ):
         cli(f"reject invalid {option}", option, bad_value, status=1, expect=option)
 

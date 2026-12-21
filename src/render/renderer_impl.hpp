@@ -391,6 +391,7 @@ struct ScreenAnnotation {
     bool compactable{};
     SymbolAtlas::PointDetail detail{};
     float glyphScale{1};
+    bool moored{}; // A floating buoy over the seabed.
 };
 
 struct AnnotationDraw {
@@ -399,6 +400,26 @@ struct AnnotationDraw {
     std::size_t sequence{};
     std::size_t paintBefore{noAnnotation};
     std::size_t next{noAnnotation};
+};
+
+// A buoy shown over the seabed. Its chain hangs from the placed symbol.
+struct ReliefMooring {
+    Point anchor; // Projected, in the world copy of its draw.
+    Point offset; // Symbol placement, in logical pixels with y up.
+    std::size_t draw{}; // One of its symbol draws in visible_.
+};
+
+// Push constants of one chain. Ends are framebuffer pixels from the top
+// left. Depths use the terrain's normalized device depth.
+struct MooringChain {
+    std::array<float, 4> ends;
+    std::array<float, 2> depths;
+    std::array<float, 2> viewport;
+    std::array<float, 4> color;
+    float width;
+    float pitch;
+    float stroke;
+    float padding{};
 };
 
 struct Upload {
@@ -486,6 +507,7 @@ struct PipelineSet {
     VkPipeline raster{};
     ChartPipelines reliefFill{}, reliefChartFill{};
     VkPipeline terrain{}, terrainShade{};
+    VkPipeline mooringChain{};
 };
 
 struct ChartTransform {
@@ -634,9 +656,10 @@ inline std::uint32_t terrainIndexCount(const TerrainDraw& draw) {
     return view.relief.mode == ReliefPresentation::shaded;
 }
 
-enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade };
+enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade, mooringChain };
 
 static_assert(sizeof(ChartTransform) == 104);
+static_assert(sizeof(MooringChain) == 64);
 static_assert(sizeof(RasterTransform) == 52);
 static_assert(sizeof(TerrainTransform) == 128);
 static_assert(offsetof(TerrainTransform, sunDirection) == 64);
@@ -779,6 +802,8 @@ private:
     void prepareBasemap(Frame& frame, View view, int width, int height);
     void projectOverlays(View view, int width, int height, Point drawable);
     bool updateOverlayTerrain(View view);
+    [[nodiscard]] std::vector<OverlayTerrainPatch> terrainSurfacePatches() const;
+    void prepareMooringChains(View view, int width, int height);
     void retireUnusedOverlayTextures(OverlayLayer& layer);
     void projectUi(Point logical, Point drawable);
     void prepareOverlays(OverlayLayer& layer, OverlayFrame& frame);
@@ -818,6 +843,7 @@ private:
     std::size_t recordTerrain(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height) const;
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> coastline, std::span<const VisibleTile> fills) const;
+    std::size_t recordMooringChains(VkCommandBuffer commands) const;
     std::size_t recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view, ViewBasis basis,
                              int width, int height, bool filtered = false) const;
     std::size_t recordNative(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
@@ -893,6 +919,8 @@ private:
     VkPipelineLayout terrainLayout_{};
     VkPipeline terrainPipeline_{};
     VkPipeline terrainShadePipeline_{};
+    VkPipelineLayout mooringChainLayout_{};
+    VkPipeline mooringChainPipeline_{};
     std::shared_ptr<TextureDescriptorPool> terrainDescriptors_;
     Buffer terrainIndices_;
     std::uint64_t terrainIndicesLastUse_{};
@@ -967,6 +995,8 @@ private:
     Point uiSize_, uiDrawable_;
     bool uiDirty_{};
     std::vector<OverlayTerrainPatch> overlayTerrain_;
+    std::vector<ReliefMooring> reliefMoorings_;
+    std::vector<MooringChain> mooringChains_;
     std::optional<View> overlayView_;
     Point overlaySize_;
     Point overlayDrawable_;

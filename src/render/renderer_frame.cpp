@@ -142,6 +142,7 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
     if (showsRelief(view, width, height) && !shadesChart(view)) {
         draws += recordRelief(commands, view, basis, width, height, coastline,
                               native.subspan(coastlineTileCount_, reliefAreaCount_ - coastlineTileCount_));
+        draws += recordMooringChains(commands);
         draws += recordNative(commands, view, basis, width, height, native.subspan(reliefAreaCount_), true);
     } else {
         auto chartTiles = native;
@@ -509,6 +510,11 @@ bool Renderer::Impl::draw(View view) {
         prepareOverlays(overlays_, frame.overlays);
         reservationsChanged = !selectedView_;
     }
+    if (!reliefMoorings_.empty() && !visibleTerrain_.empty() && !mooringChainPipeline_ &&
+        depthFormat_ != VK_FORMAT_UNDEFINED) {
+        createDrawPipeline(format_, DrawPass::mooringChain, mooringChainPipeline_);
+    }
+    prepareMooringChains(view, width, height);
     visibilityReport_.terrainTransitionPending = terrainTransitionPending_ || reservationsChanged || fillFallbackChanged;
     visibilityReport_.terrainAwaitingHierarchy = terrainStartup_ == TerrainStartup::staging;
     visibilityReport_.visibleDraftRelief = std::ranges::count(visibleTerrain_, false, &TerrainDraw::outsideClip);

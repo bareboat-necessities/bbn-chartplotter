@@ -248,29 +248,79 @@ void Renderer::Impl::retireUnusedOverlayTextures(OverlayLayer& layer) {
     }
 }
 
+std::vector<OverlayTerrainPatch> Renderer::Impl::terrainSurfacePatches() const {
+    std::vector<OverlayTerrainPatch> patches;
+    patches.reserve(visibleTerrain_.size());
+    for (const auto& draw : visibleTerrain_) {
+        auto tile = draw.geometry->source.lock();
+        auto parent = draw.parent->source.lock();
+        if (!tile || !parent) continue;
+        patches.push_back({std::move(tile), std::move(parent),
+                           draw.geometry->previous ? draw.geometry->previous->source : nullptr,
+                           draw.parent->previous ? draw.parent->previous->source : nullptr,
+                           draw.startupBlend ? terrain_.at(TerrainTileId{}).source.lock() : nullptr,
+                           draw.quadrant, draw.edgeModes, draw.edgeAdmissions, draw.cornerAdmissions,
+                           draw.pinnedCorners, draw.replacementPhase, draw.admissionMorph, draw.shift});
+    }
+    return patches;
+}
+
 bool Renderer::Impl::updateOverlayTerrain(View view) {
     const terrain_trace::Scope preparation("terrain_overlay_surface");
     std::vector<OverlayTerrainPatch> next;
     if (!visibleTerrain_.empty() && !shadesChart(view) && view.tilt > 0.0 && view.relief.opacity > 0.0F &&
         (view.relief.showLand || view.relief.showWater) && overlays_.scene.hasTerrainOverlays()) {
-        next.reserve(visibleTerrain_.size());
-        for (const auto& draw : visibleTerrain_) {
-            auto tile = draw.geometry->source.lock();
-            auto parent = draw.parent->source.lock();
-            if (!tile || !parent) continue;
-            next.push_back({std::move(tile), std::move(parent),
-                            draw.geometry->previous ? draw.geometry->previous->source : nullptr,
-                            draw.parent->previous ? draw.parent->previous->source : nullptr,
-                            draw.startupBlend ? terrain_.at(TerrainTileId{}).source.lock() : nullptr,
-                            draw.quadrant, draw.edgeModes, draw.edgeAdmissions, draw.cornerAdmissions,
-                            draw.pinnedCorners, draw.replacementPhase, draw.admissionMorph, draw.shift});
-        }
+        next = terrainSurfacePatches();
     }
     if (next == overlayTerrain_) return false;
     overlayTerrain_ = std::move(next);
     ++overlayTerrainRevision_;
     overlayView_.reset();
     return true;
+}
+
+void Renderer::Impl::prepareMooringChains(View view, int width, int height) {
+    mooringChains_.clear();
+    if (reliefMoorings_.empty() || !view.relief.showAids || !view.relief.showWater || view.relief.opacity <= 0.0F ||
+        visibleTerrain_.empty() || !showsRelief(view, width, height) || shadesChart(view) ||
+        protectsNauticalCoverage(view) || width <= 0 || height <= 0) return;
+    const terrain_trace::Scope preparation("mooring_chains");
+    const auto computed = overlayTerrain_.empty() ? terrainSurfacePatches() : std::vector<OverlayTerrainPatch>{};
+    const auto& patches = overlayTerrain_.empty() ? computed : overlayTerrain_;
+    const ReliefProjection projection(view, height);
+    const auto eye = terrainLodCamera(view);
+    const auto basis = viewBasis(view);
+    const Point forward{-basis.horizontal.y, basis.horizontal.x};
+    const Point scale{static_cast<double>(extent_.width) / width, static_cast<double>(extent_.height) / height};
+    const auto depthScale = 0.49 / terrainDepthHalfSpan_;
+    // Sizes are logical pixels: a short link chain under a buoy symbol.
+    const auto pixels = static_cast<float>(scale.y);
+    for (const auto& mooring : reliefMoorings_) {
+        if (mooring.draw >= visible_.size() || !visible_[mooring.draw].geometry.page) continue;
+        std::optional<double> seabed;
+        for (const auto& patch : patches) {
+            if ((seabed = sampleOverlayTerrain(patch, mooring.anchor, projection, eye, view.relief))) break;
+        }
+        // A buoy over drying ground or land has nothing to hang into.
+        if (!seabed || *seabed * projection.sine > -view.metersPerPixel) continue;
+        const Point offset{mooring.anchor.x - view.center.x, mooring.anchor.y - view.center.y};
+        const auto distance = dot(offset, forward);
+        const auto x = width * 0.5 + dot(offset, basis.horizontal) / view.metersPerPixel;
+        const auto surface = height * 0.5 - dot(offset, basis.vertical) / view.metersPerPixel;
+        const Point top{x + mooring.offset.x, surface - mooring.offset.y};
+        const Point bottom{x, surface - *seabed * projection.sine / view.metersPerPixel};
+        if (std::max(top.y, bottom.y) < 0.0 || std::min(top.y, bottom.y) > height ||
+            std::max(top.x, bottom.x) < -8.0 || std::min(top.x, bottom.x) > width + 8.0) continue;
+        const auto depth = [&](double elevation) {
+            return static_cast<float>(0.5 + (distance * projection.sine - elevation * projection.cosine) * depthScale);
+        };
+        mooringChains_.push_back({
+            {static_cast<float>(top.x * scale.x), static_cast<float>(top.y * scale.y),
+             static_cast<float>(bottom.x * scale.x), static_cast<float>(bottom.y * scale.y)},
+            {depth(0.0), depth(*seabed)},
+            {static_cast<float>(extent_.width), static_cast<float>(extent_.height)},
+            {}, 4.5F * pixels, 5.5F * pixels, 1.25F * pixels});
+    }
 }
 
 void Renderer::Impl::projectOverlays(View view, int width, int height, Point drawable) {

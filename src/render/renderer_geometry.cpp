@@ -13,6 +13,7 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
     selectedWidth_ = width;
     selectedHeight_ = height;
     visible_.clear();
+    reliefMoorings_.clear();
     visibilityReport_ = {};
     visibilityFindings_.clear();
     const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)}, chartSymbolMarginPixels);

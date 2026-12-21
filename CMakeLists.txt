@@ -66,7 +66,8 @@ if(NOT BBN_SANITIZER STREQUAL "none")
 endif()
 
 set(SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-foreach(SHADER chart.vert solid.vert uniform.vert glyph.vert chart.frag raster.vert raster.frag terrain.vert terrain.frag)
+foreach(SHADER chart.vert solid.vert uniform.vert glyph.vert chart.frag raster.vert raster.frag terrain.vert terrain.frag
+               chain.vert chain.frag)
     string(REPLACE "." "_" SYMBOL "${SHADER}")
     set(SPV "${SHADER_DIR}/${SHADER}.spv")
     set(HEADER "${SHADER_DIR}/${SYMBOL}_spv.hpp")
@@ -226,7 +227,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
 endif()
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-set(CACHE_VERSION "enc-pages-15")
+set(CACHE_VERSION "enc-pages-16")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 
 # Embed the fixed OpenBridge subset. Runtime annotations cannot load arbitrary SVGs.

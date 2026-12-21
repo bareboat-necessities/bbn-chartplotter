@@ -246,6 +246,8 @@ Terrain settings
   --relief-water on|off          Toggle seabed relief.
   --relief-nautical on|off       Show or hide nautical charts in every mode.
   --relief-labels on|off         Toggle geographic labels over terrain.
+  --relief-aids on|off           Toggle buoys, their mooring chains and lighthouses
+                                 over terrain.
 
 Portrayal and inspection
   --raster-scaling MODE           BSB/KAP detail (default), smooth or original.
@@ -558,7 +560,8 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--relief-lod-error") {
             options.reliefStyle.lodErrorPixels = terrainSetting(next(), argument, 1, 24);
         } else if (argument == "--relief-land" || argument == "--relief-water" ||
-                   argument == "--relief-nautical" || argument == "--relief-labels") {
+                   argument == "--relief-nautical" || argument == "--relief-labels" ||
+                   argument == "--relief-aids") {
             const auto value = next();
             if (value != "on" && value != "off") {
                 throw std::invalid_argument(std::string(argument) + " requires on or off");

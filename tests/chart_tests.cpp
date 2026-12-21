@@ -1313,6 +1313,12 @@ void testCache(const fs::path& path) {
     expect(ranges.size() == 2 && ranges.front().kind == chart::ReliefKind::area &&
         ranges.back().kind == chart::ReliefKind::buoy && ranges.back().firstVertex == 3 &&
         ranges.back().vertexCount == 3, "Cached steep relief feature ranges changed");
+    auto lit = source;
+    lit.tiles.front().reliefRanges.back().kind = chart::ReliefKind::lighthouse;
+    chart::writeCache(path, lit);
+    expect(chart::readCache(path).tiles.front().reliefRanges.back().kind == chart::ReliefKind::lighthouse,
+           "Cached lighthouse relief range changed");
+    chart::writeCache(path, source);
     expect(!restored.atlas, "The source loader must attach the shared atlas after reading each chart");
     std::size_t decodeBytes;
     {
