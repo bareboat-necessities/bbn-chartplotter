@@ -284,7 +284,8 @@ void RemoteDownloads::download(std::stop_token stop) {
                     std::osyncstream(std::clog) << "Optional OSEA depth unavailable for " << cell << ": " << error.what() << '\n';
                 }
             };
-            if (!existed && preparation_ && provider && provider->osea && !replace &&
+            const bool predicted = !preparation_ && priority_ == Priority::nearbyChart;
+            if (!existed && (preparation_ || predicted) && provider && provider->osea && !replace &&
                 cachedOseaSlice(saved, *provider, cellToken)) {
                 sourceLock.reset();
                 refineDepth();
@@ -326,7 +327,7 @@ void RemoteDownloads::download(std::stop_token stop) {
                     (provider->archiveId() + ".incoming" + std::string(descriptor.archiveExtension));
                 const PackageTransfer transferring(skip_, cell);
                 bool ranged = false;
-                if (immutable && !existed && preparation_ && !replace && sources_.meshRequest.viewport) {
+                if (immutable && !existed && !replace && (predicted || (preparation_ && sources_.meshRequest.viewport))) {
                     std::vector<const ProviderCell*> nearby;
                     for (auto i = index+1; i < std::min(index+17, cells_.size()); ++i) {
                         auto next = remoteProviderCell(sources_, this->cell(i));

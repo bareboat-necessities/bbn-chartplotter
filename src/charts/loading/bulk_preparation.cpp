@@ -281,7 +281,8 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
         std::string failure;
         if (const auto* provider = remoteProviderCell(cached, id); provider &&
             !isRasterProvider(provider->provider) &&
-            fs::is_regular_file(providerPackagePath(compiler.cacheDirectory(), *provider))) {
+            (fs::is_regular_file(providerPackagePath(compiler.cacheDirectory(), *provider)) ||
+             (provider->osea && cachedOseaSlice(providerPackagePath(compiler.cacheDirectory(), *provider), *provider, stop)))) {
             loadProviderCell(cached, compiler, *provider, stop, true, failure, true);
             if (!failure.empty()) throw std::runtime_error(failure);
         } else if (const auto installed = compiler.inventory().active("installed", id, false);

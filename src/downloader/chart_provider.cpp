@@ -669,7 +669,18 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
         if (provider == ChartProvider::noaa || provider == ChartProvider::local || isRasterProvider(provider)) continue;
         const auto& descriptor = chartProvider(provider);
         auto packages = cachedProviderPackages(cache, provider, stop);
-        if (packages.empty()) continue;
+        std::unordered_set<std::string> partial;
+        if (provider == ChartProvider::openseamap) {
+            const auto directory = cache / "providers" / descriptor.id / "packages";
+            std::error_code error;
+            for (fs::directory_iterator it(directory,error), end; !error && it!=end; it.increment(error)) {
+                checkCacheDiscoveryStop(stop);
+                const auto& file = it->path();
+                if (file.extension() != ".ranges" || file.stem().extension() != descriptor.archiveExtension) continue;
+                partial.insert(file.stem().stem().string());
+            }
+        }
+        if (packages.empty() && partial.empty()) continue;
         auto metadata = current;
         if (!metadata || std::ranges::none_of(*metadata, [&](const auto& entry) { return entry.second.provider == provider; })) {
             try {
@@ -685,8 +696,12 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
                 checkCacheDiscoveryStop(stop);
                 if (cell.provider != provider) continue;
                 const auto package = packages.find(cell.archiveId());
-                if (package == packages.end()) continue;
-                result.archives.emplace(id, package->second);
+                if (package == packages.end()) {
+                    if (!cell.osea || !partial.contains(cell.archiveId())) continue;
+                    const auto pack = providerPackagePath(cache, cell);
+                    if (!cachedOseaSlice(pack, cell, stop)) continue;
+                    result.archives.emplace(id, pack.string() + ".ranges");
+                } else result.archives.emplace(id, package->second);
                 catalogue->try_emplace(id, cell);
                 describedPackages.insert(cell.archiveId());
             }

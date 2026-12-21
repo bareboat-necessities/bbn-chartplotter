@@ -220,7 +220,9 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
     }
     std::error_code archiveError;
     const bool localGenerationOnly = (cell.snapshotOnly() || (!sources.refresh && !sources.refreshCachedCells)) &&
-        !fs::is_regular_file(saved, archiveError);
+        !fs::is_regular_file(saved, archiveError) &&
+        !(cell.osea && installed && installed->providerFingerprint != cell.version() &&
+          cachedOseaSlice(saved, cell, stop));
     if (!useCachedArchive && installed && !installed->generationManifest.empty() &&
         (cell.installedOnly() || (sources.offline && !cell.osea) || !refreshFailure.empty() || localGenerationOnly)) {
         return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);

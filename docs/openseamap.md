@@ -298,3 +298,12 @@ pass issued no WAL writes. Linux write_bytes is a sampled kernel counter,
 not device-level flash wear. Prepared sizes count apparent file lengths
 and exclude the provider directory. Concurrent verification and variable
 machine load affect timing. No cold speed improvement is established.
+
+### Offline slice discovery
+
+A second test staged only the Cuxhaven v6 detail slice in a sparse range
+container at byte 7,257,299. No complete pack was present. With networking
+disabled, --prepare-cached found both Approach and Harbor and completed
+2/2 meshes in 5.470 s cold and 0.188 s warm on the debug build. The
+application tests also exercise an idle offscreen sweep from a full pack
+and from a slice, and reject same-length corruption during discovery.

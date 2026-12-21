@@ -106,7 +106,9 @@ void BackgroundLoader::Session::warmNearby(CachedMeshSweep& sweep, std::stop_tok
                 : vectorReadAheadBytes;
             if (!loader_detail::canWarmOsea(*cell.osea, std::min(available, vectorReadAheadBytes))) return;
         }
-        const auto source = cachedMeshSource(providerPackagePath(sources.cacheDirectory, cell));
+        const auto pack = providerPackagePath(sources.cacheDirectory, cell);
+        auto source = cachedMeshSource(pack);
+        if (!source && cachedOseaSlice(pack, cell, token)) source = cachedMeshSource(pack.string() + ".ranges");
         if (!source) return;
         const auto prior = sweep.preparedMeshSources.find(id);
         if (prior == sweep.preparedMeshSources.end() || prior->second != *source) {
