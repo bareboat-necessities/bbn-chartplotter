@@ -15,6 +15,8 @@ const DepthRule& depthRule(std::string_view id) {
     {"PANGAEA.898407","Normal Null, EGG97, geoid separation 40.17 m",8},
     // BEGIN generated bathymetry rules
     {"nied-nankaiTrough-2020","GtTM native (unspecified)",4,"japan","ef67ea90fcf8baea2a098db81e37515f75fcaea9c054c65e2a89b723fd1b72e3"},
+    {"nied-eastJapan-2020","GtTM native (unspecified)",4,"japan","c7fc32f52d002eac159be5495cd54c2d0d835916dd591612a7bbb0579a7c8b25"},
+    {"nied-japanSea-2020","GtTM native (unspecified)",4,"japan","7b06e3523a7c620e3ff89de344c83f7b4ee92df28542e55dcbbebb4578cfa3b9"},
     {"ga-perth-2026","MSL",12,"australia","a8d2b62d9d530042c00d7520e09e57defe6109d00300fa34cf6dbcc40843aeb9"},
     {"ga-australia-2026","MSL",6,"australia","4f1409ce9edcd451a850611791c300eeb383d905ce48fa1823a9b8ca5e6ddec6"},
     {"gebco-2026-japan","MSL",7,"japan","0806f3c91426fc9f8cf4ae73bd64511f02f4964c494aa3160a8101ff99e4cc8a"},
