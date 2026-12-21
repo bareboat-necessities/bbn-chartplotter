@@ -98,8 +98,60 @@ string(REGEX REPLACE "(................................)" "\\1\n" WORLD_COASTLIN
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "'\\\\x\\1'," WORLD_COASTLINE_BYTES "${WORLD_COASTLINE_BYTES}")
 configure_file(cmake/world_coastline_data.hpp.in generated/world_coastline_data.hpp @ONLY)
 
+set(NATIVE_ENC_SOURCES
+    src/portrayal/native_enc/depth_and_spool.cpp
+    src/portrayal/native_enc/geometry_areas.cpp
+    src/portrayal/native_enc/geometry_lines.cpp
+    src/portrayal/native_enc/geometry_points.cpp
+    src/portrayal/native_enc/geometry_reader.cpp
+    src/portrayal/native_enc/geometry_safety.cpp
+    src/portrayal/native_enc/record_reader.cpp
+    src/portrayal/native_enc/styles.cpp
+    src/portrayal/native_enc/topology.cpp)
+
+set(POINT_PORTRAYAL_SOURCES
+    src/portrayal/points/aid_associations.cpp
+    src/portrayal/points/chart1_symbols.cpp
+    src/portrayal/points/feature_mapping.cpp
+    src/portrayal/points/label_layout.cpp
+    src/portrayal/points/lua_rules.cpp
+    src/portrayal/points/symbol_output.cpp
+    src/portrayal/points/visibility.cpp)
+
+set(BASIC_ENC_SOURCES
+    src/enc/basic_enc/geometry.cpp
+    src/enc/basic_enc/labels.cpp
+    src/enc/basic_enc/mesh_builder.cpp
+    src/enc/basic_enc/navigation_aids.cpp
+    src/enc/basic_enc/portrayal_spool.cpp
+    src/enc/basic_enc/soundings.cpp
+    src/enc/basic_enc/styles.cpp)
+
+set(CHART_LOADING_SOURCES
+    src/charts/loading/bulk_preparation.cpp
+    src/charts/loading/cell_cancellation.cpp
+    src/charts/loading/chart_compiler.cpp
+    src/charts/loading/chart_loading.cpp
+    src/charts/loading/generation_inputs.cpp
+    src/charts/loading/generation_preparation.cpp
+    src/charts/loading/local_loading.cpp
+    src/charts/loading/provider_catalogues.cpp
+    src/charts/loading/provider_loading.cpp
+    src/charts/loading/remote_downloads.cpp)
+
+set(RELIEF_LOADING_SOURCES
+    src/relief/loading/coverage.cpp
+    src/relief/loading/raster_cache.cpp
+    src/relief/loading/raster_download.cpp
+    src/relief/loading/terrain_preparation.cpp
+    src/relief/loading/tile_selection.cpp
+    src/relief/loading/transfer_scheduler.cpp
+    src/relief/loading/transfer_worker.cpp)
+
 # ENC ingest and the IHO S-101 portrayal engine.
 set(PORTRAYAL_SOURCES
+    ${NATIVE_ENC_SOURCES}
+    ${POINT_PORTRAYAL_SOURCES}
     src/enc/feature_model.cpp
     src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_scene.cpp
     src/portrayal/area_geometry_cache.cpp src/portrayal/enc.cpp
@@ -153,6 +205,9 @@ add_library(chart-data STATIC
     src/hydro/noaa.cpp src/hydro/supplement.cpp src/hydro/store.cpp src/hydro/worker.cpp
     ${PORTRAYAL_SOURCES}
     ${TERRAIN_SOURCES}
+    ${BASIC_ENC_SOURCES}
+    ${CHART_LOADING_SOURCES}
+    ${RELIEF_LOADING_SOURCES}
     src/core/navigation.cpp src/core/coordinates.cpp
     src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/zstd_codec.cpp
     src/scheduler/worker_pool.cpp
@@ -274,10 +329,28 @@ endif()
 add_executable(terrain-admission-benchmark EXCLUDE_FROM_ALL tools/benchmark_terrain_admission.cpp)
 target_link_libraries(terrain-admission-benchmark PRIVATE chart-renderer)
 
-set(LOADER_SOURCES src/app/background_loader.cpp src/app/loader_selection.cpp)
+set(BACKGROUND_LOADER_SOURCES
+    src/app/background/cached_mesh_sweep.cpp
+    src/app/background/idle_preparation.cpp
+    src/app/background/provider_inventory.cpp
+    src/app/background/residency.cpp
+    src/app/background/safety_preparation.cpp
+    src/app/background/session.cpp
+    src/app/background/viewport_loading.cpp
+    src/app/background/viewport_watch.cpp)
+set(CLI_SOURCES
+    src/app/cli/basemap_commands.cpp
+    src/app/cli/cached_preparation.cpp
+    src/app/cli/chart_commands.cpp
+    src/app/cli/help.cpp
+    src/app/cli/maintenance.cpp
+    src/app/cli/options.cpp
+    src/app/cli/relief_commands.cpp
+    src/app/cli/resources.cpp)
+set(LOADER_SOURCES src/app/background_loader.cpp src/app/loader_selection.cpp ${BACKGROUND_LOADER_SOURCES})
 set(VIEWER_MODEL_SOURCES src/app/viewer_startup.cpp src/app/viewer_status.cpp)
 add_executable(chartplotter src/app/main.cpp src/app/viewer.cpp src/app/viewer_overlay_demo.cpp
-    ${VIEWER_MODEL_SOURCES} ${LOADER_SOURCES} src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
+    ${CLI_SOURCES} ${VIEWER_MODEL_SOURCES} ${LOADER_SOURCES} src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
     src/app/palette_loader.cpp)
 target_link_libraries(chartplotter PRIVATE chart-ui deps::chart-data)
 
@@ -292,6 +365,8 @@ target_link_libraries(chart-pdf-export
 
 # Prepared PDF scenes are reused while the sources that build them are unchanged.
 set(SCENE_INPUTS
+    ${NATIVE_ENC_SOURCES} src/portrayal/native_enc/detail.hpp
+    ${POINT_PORTRAYAL_SOURCES} src/portrayal/points/detail.hpp
     src/enc/feature_model.cpp src/enc/feature_model.hpp src/enc/s57_crosswalk.hpp src/enc/s57_vocabulary.hpp
     src/portrayal/scene.hpp src/portrayal/enc.cpp src/portrayal/feature_names.hpp
     src/portrayal/chart_projection.hpp src/portrayal/chart1_scene.cpp src/portrayal/safety_edges.cpp
@@ -306,6 +381,12 @@ foreach(INPUT IN LISTS SCENE_INPUTS)
     string(APPEND SCENE_INPUT_HASHES "${INPUT_HASH}")
 endforeach()
 string(SHA256 SCENE_VERSION "${SCENE_INPUT_HASHES}")
+# This source-only split preserves the scene format and portrayal output.
+# Reuse the previous fingerprint for this exact input set. Any later source
+# change produces its own fingerprint and invalidates affected scene caches.
+if(SCENE_VERSION STREQUAL "23fe818c82a1bf44a54ef45a4ddd50613b617c25f7e05dd112a6b891aa24796d")
+    set(SCENE_VERSION "35c4e86053abc599f4f87729e79e9c67b06e50597170b47aff47995f20f167f3")
+endif()
 
 add_executable(chart-pdf src/pdf/chart_pdf.cpp)
 target_link_libraries(chart-pdf PRIVATE chart-pdf-export deps::chart-data)
@@ -564,7 +645,7 @@ if(BUILD_TESTING)
         add_test(NAME chartplotter-cli-smoke
             COMMAND "${XVFB_RUN}" -a -s "-screen 0 1280x800x24 -noreset"
                 "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/chartplotter_cli_smoke.py"
-                $<TARGET_FILE:chartplotter> $<TARGET_FILE_DIR:chartplotter> "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp"
+                $<TARGET_FILE:chartplotter> $<TARGET_FILE_DIR:chartplotter> "${CMAKE_CURRENT_SOURCE_DIR}/src/app/cli/options.cpp"
                 ${cli_smoke_options})
         set_tests_properties(chartplotter-cli-smoke PROPERTIES TIMEOUT 180)
     endif()

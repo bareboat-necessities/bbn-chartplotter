@@ -15,6 +15,7 @@ on:
     paths:
       - '.github/workflows/world-relief-visuals.yml'
       - 'src/app/main.cpp'
+      - 'src/app/cli/**'
       - 'src/app/viewer*'
       - 'src/cache/**'
       - 'src/relief/**'
