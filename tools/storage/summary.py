@@ -60,7 +60,7 @@ def ranks(db, table):
 def plans(db, cache):
     db.execute('attach database ? as generation_inventory',
                ((cache / 'chart-inventory.sqlite').resolve().as_uri() + '?mode=ro',))
-    source = (HERE.parents[1] / 'src/charts/feature_store.cpp').read_text()
+    source = (HERE.parents[1] / 'src/charts/feature_store/schema.cpp').read_text()
     marker = 'CREATE TEMP VIEW visible_dataset AS SELECT d.*'
     db.execute(marker + source.split(marker)[1].split(')sql')[0])
     search = """SELECT d.cell,f.source_id,f.type,f.source_type,f.name,f.west,f.south,f.east,f.north

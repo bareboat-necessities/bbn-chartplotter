@@ -211,6 +211,10 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     endforeach()
     configure_file(cmake/feature_payload_dictionaries.hpp.in generated/feature_payload_dictionaries.hpp @ONLY)
     add_library(chart-feature-store STATIC src/navigation/geography.cpp src/charts/feature_store.cpp
+        src/charts/feature_store/schema.cpp src/charts/feature_store/shard_routing.cpp
+        src/charts/feature_store/transactions.cpp src/charts/feature_store/maintenance.cpp
+        src/charts/feature_store/index.cpp src/charts/feature_store/writer.cpp
+        src/charts/feature_store/reader.cpp src/charts/feature_store/spatial_queries.cpp
         src/charts/feature_payload.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
     target_include_directories(chart-feature-store PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes
