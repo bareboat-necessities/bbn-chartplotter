@@ -7,6 +7,7 @@
 #include "charts/basemap_sources.hpp"
 #include "core/chart.hpp"
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -21,6 +22,13 @@ class WorkerPool;
 
 [[nodiscard]] BasemapResolution basemapResolutionForScale(double denominator,
     std::optional<BasemapResolution> previous = {});
+
+// The installed world pyramid has four increasingly detailed tiers.
+// Its selection follows the same scale and hysteresis as the shoreline.
+constexpr int worldTerrainZoom(BasemapResolution tier) {
+    constexpr std::array zooms{3, 5, 7, 9};
+    return zooms.at(static_cast<unsigned>(tier));
+}
 
 // Geometry batches stay independent of the nautical chart inventory. Each is
 // drawn as a unit so an admitted water fill cannot hide a rejected land mesh.

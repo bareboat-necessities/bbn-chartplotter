@@ -90,8 +90,7 @@ renderer metrics.
 
 ### Candidate measurements
 
-The measurements below predate removal of the former lowest level. The initial amd64 software-Vulkan run with original OpenCPN crude, low and
-medium data took **1.502 s** for cold preparation and **0.114 s** for median warm
+The initial historical amd64 software-Vulkan run with OpenCPN data took **1.502 s** for cold preparation and **0.114 s** for median warm
 preparation. Every prepared mesh path, size and modification time was retained.
 At the Helsinki viewport the median change from enabling the basemap was
 **+8.151 ms** mean CPU frame time and **+8.267 ms** mean software GPU frame time.
@@ -105,12 +104,11 @@ time at the same Helsinki view. The two configurations in that run measured:
 | OSM basemap enabled | 10.171 ms | 17.629 ms | 9.738 ms | 15.430 ms |
 | OSM basemap disabled | 6.030 ms | 10.153 ms | 5.656 ms | 9.815 ms |
 
-A later amd64 Release build prepared all five authentic 2024.4 sources offline.
+A later amd64 Release build prepared the 2024.4 sources offline. Results for the four supported levels follow.
 The reported cold per-level times and prepared storage were:
 
 | Resolution | Cold preparation | Prepared bytes |
 | --- | ---: | ---: |
-| Crude | 0.092 s | 1,179,648 |
 | Low | 0.171 s | 4,608,000 |
 | Medium | 0.638 s | 16,347,136 |
 | High | 27.072 s | 193,662,976 |
@@ -125,12 +123,12 @@ and loaded Full on the matched Lido view.
 On the same setup, rapid input and shutdown under synchronization validation
 completed without a validation error. The partial install replay cancelled 54
 requests and still had two pending pages on exit. It reported a page-read p95 of
-2.39 ms. With all five levels available, the same replay cancelled 83 page
+2.39 ms. With the historical dataset available, the same replay cancelled 83 page
 requests, exited with four pending, and reported a page-read p95 of 1.91 ms.
 Vulkan synchronization validation passed for both runs. The complete on-disk
 geometry measurements and renderer profiles are recorded with the captures.
 
-Matched OpenCPN captures across all five resolutions classified the same
+Matched OpenCPN captures across the original test resolutions classified the same
 land or water at **99.346%** of mutually classifiable worldwide interior
 samples and **at least 99.998%** of samples in the seven other paired views,
 including Venice Lido at Full.
@@ -150,7 +148,7 @@ OpenStreetMap data © OpenStreetMap contributors, ODbL. [License and attribution
 
 ### Worldwide viewport loading
 
-Five alternating starts per build on the same 1200×800 llvmpipe display loaded all 72 Crude pages from the warm operating-system cache. Grouping visible coarse pages within the existing four-reader limit reduced the median time from first request to complete presentation from 556.15 ms to 297.69 ms. Individual grouped runs took 177.94–330.75 ms. Progressive presentations dropped from 20 to five, and median per-run page-read p95 fell from 3.13 to 2.63 ms. Both builds used 9 MiB of basemap GPU geometry and admitted all visible pages. A separate dense Full view in Tierra del Fuego presented in 157.77 ms with a 64 MiB CPU and 32 MiB total GPU budget.
+Five alternating starts per build on the same 1200×800 llvmpipe display loaded 72 historical overview pages from the warm operating-system cache. Grouping visible coarse pages within the existing four-reader limit reduced the median time from first request to complete presentation from 556.15 ms to 297.69 ms. Individual grouped runs took 177.94–330.75 ms. Progressive presentations dropped from 20 to five, and median per-run page-read p95 fell from 3.13 to 2.63 ms. Both builds used 9 MiB of basemap GPU geometry and admitted all visible pages. A separate dense Full view in Tierra del Fuego presented in 157.77 ms with a 64 MiB CPU and 32 MiB total GPU budget.
 
 ## Faster preparation of High and Full
 
@@ -169,7 +167,7 @@ memory. The operating-system cache was kept in its normal state.
 | Triangles | 107,987,706 | 107,254,745 |
 
 The new all-level cold run took 51.181 s of process wall time and peaked at
-235,792 KiB RSS. A warm run reused all five databases in 0.142 s. Full used
+235,792 KiB RSS. A warm run reused all test databases in 0.142 s. Full used
 47.25 worker-seconds of triangulation and 41.30 s in the combined clipping
 timers. Its writer spent 16.48 s compressing and 9.61 s writing. Worker
 timings can overlap each other and the writer. In a separate paired High

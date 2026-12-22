@@ -222,9 +222,7 @@ public:
                     const auto pixel = drawable.x > 0 && drawable.y > 0 && size.x > 0 && size.y > 0
                         ? view.metersPerPixel * std::min(size.x/drawable.x,size.y/drawable.y) : view.metersPerPixel;
                     tier_ = basemapResolutionForScale(displayedScale(view,pixel),tier_);
-                    constexpr std::array limits{3,5,7,9};
-                    const auto level = std::max(BasemapResolution::low,*tier_);
-                    worldLimit_ = limits.at(static_cast<unsigned>(level)-static_cast<unsigned>(BasemapResolution::low));
+                    worldLimit_ = worldTerrainZoom(*tier_);
                 } else worldLimit_ = maximumTerrainZoom;
                 refreshSources();
                 const auto viewport = viewportBounds(view, displayedSize(view, size), terrainLodGuardPixels);

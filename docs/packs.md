@@ -113,9 +113,9 @@ The script verifies all manifests, builds only the reader and records the device
 
 | Detail | Target display scale denominator | Maximum base zoom |
 | --- | --- | ---: |
-| Low | Above 25,000,000 | 3 |
-| Medium | Above 1,000,000 through 25,000,000 | 5 |
-| High | Above 50,000 through 1,000,000 | 7 |
-| Full | Up to 50,000 | 9 |
+| Low | Above 50,000,000 | 3 |
+| Medium | Above 2,000,000 through 50,000,000 | 5 |
+| High | Above 100,000 through 2,000,000 | 7 |
+| Full | Up to 100,000 | 9 |
 
 Both layers use the same 15% margin when changing detail. One continuous CDLOD pyramid includes all parents. Actual visible resolution varies with slope, perspective and available data. Regional terrain takes priority where installed. Local overlays can add finer detail. Full denotes the finest global base tier. It does not promise survey-grade depth or native resolution at every location. Use approved charts for navigation.

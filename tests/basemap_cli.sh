@@ -25,7 +25,7 @@ fi
 status=$("$plotter" --basemap-status --cache-dir "$cache")
 grep -F 'low | source missing | prepared missing' <<<"$status"
 [[ $(grep -c ' | source missing | prepared missing' <<<"$status") == 4 ]]
-if "$plotter" --install-basemap crude --offline --cache-dir "$cache" >"$work/unsupported.log" 2>&1; then
+if "$plotter" --install-basemap invalid --offline --cache-dir "$cache" >"$work/unsupported.log" 2>&1; then
     exit 1
 fi
 grep -F 'requires low, medium, high, full or all' "$work/unsupported.log"
