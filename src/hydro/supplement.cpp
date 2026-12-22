@@ -95,19 +95,28 @@ std::vector<Event> forecastEvents(const Station& station, Time now, unsigned win
         validate(events);
         return events;
     } catch (const std::exception& original) {
+        // Only a consistent provider denial for the whole range and every
+        // segment is an unavailable product. Mixed answers are incomplete.
+        const bool denied = dynamic_cast<const PredictionUnavailable*>(&original)!=nullptr;
         std::vector<Event> events;
+        bool missingSegment = false;
         for (auto first=today-days(1); first<=end;) {
             const auto yearEnd = sys_days(year_month_day(first).year()/December/31);
             const auto last = std::min({end,yearEnd,first+days(26)});
             try {
                 auto part = request(first,last);
                 events.insert(events.end(),part.begin(),part.end());
+            } catch (const PredictionUnavailable& error) {
+                missingSegment = true;
+                if (!denied) throw std::runtime_error("Missing NOAA event segment: "+std::string(error.what()));
             } catch (const std::exception& error) {
                 throw std::runtime_error(std::format("Full request: {}. Retry {:%F} through {:%F}: {}",
                                                       original.what(),first,last,error.what()));
             }
             first=last+days(1);
         }
+        if (denied && events.empty()) throw;
+        if (missingSegment) throw std::runtime_error("Partial NOAA event coverage");
         validate(events);
         return events;
     }
@@ -163,6 +172,8 @@ void supplement(sqlite3* db,const std::filesystem::path& dir,std::int64_t id,Ser
             put.bind(4,std::bit_cast<std::int64_t>(hash(bytes)));
             put.run();
             decode(bytes,s,kind);
+        } catch (const PredictionUnavailable&) {
+            if (!observations && s.station.subordinate) throw;
         } catch (const std::exception& e) {
             if (!observations && s.station.subordinate)
                 throw std::runtime_error("NOAA events for "+s.station.id+" bin "+std::to_string(s.station.bin)+": "+e.what());

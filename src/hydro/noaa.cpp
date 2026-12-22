@@ -64,7 +64,14 @@ std::vector<Station> parseCatalogue(std::string_view json, Product product) {
 std::vector<Event> parseEvents(std::string_view json, Product product) {
     const auto data = Json::parse(json);
     const bool tide = product == Product::tide;
-    if (data.contains("error")) throw std::runtime_error("NOAA event response: "+data.at("error").dump().substr(0,300));
+    if (data.contains("error")) {
+        const auto message = data.at("error").value("message","");
+        if (tide && message=="No Predictions data was found. Please make sure the Datum input is valid.")
+            throw PredictionUnavailable("NOAA returned no MLLW high/low events for this window");
+        if (!tide && message=="Currents predictions are not available from the requested station.")
+            throw PredictionUnavailable("NOAA does not provide current predictions for this station");
+        throw std::runtime_error("NOAA event response: "+data.at("error").dump().substr(0,300));
+    }
     const auto& rows = tide ? data.at("predictions") : data.at("current_predictions").at("cp");
     std::vector<Event> events;
     for (const auto& row : rows) {

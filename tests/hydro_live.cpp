@@ -11,11 +11,20 @@ int main(int argc, char** argv) {
         station.subordinate = true;
         const auto now = floor<seconds>(system_clock::now());
         try {
-            const auto events = forecastEvents(station,now,90,[](const std::string& url) {
+            auto fetch = [](const std::string& url) {
                 std::this_thread::sleep_for(250ms);
                 return fetchProduct("live-cache",url,{});
-            });
-            std::cout << station.id << " events=" << events.size() << " last UTC=" << events.back().utc << '\n';
+            };
+            Station control = station;
+            control.id = "1610367";
+            const auto reference = forecastEvents(control,now,90,fetch);
+            std::cout << control.id << " events=" << reference.size() << '\n';
+            try {
+                const auto events = forecastEvents(station,now,90,fetch);
+                std::cout << station.id << " events=" << events.size() << " last UTC=" << events.back().utc << '\n';
+            } catch (const PredictionUnavailable& e) {
+                std::cout << station.id << " confirmed unavailable: " << e.what() << '\n';
+            }
             return 0;
         } catch (const std::exception& e) {
             std::cerr << station.id << ' ' << e.what() << '\n';

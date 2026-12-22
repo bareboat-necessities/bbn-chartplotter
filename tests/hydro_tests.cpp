@@ -54,6 +54,23 @@ int main(int argc, char** argv) {
         rejectedForecast = std::string_view(e.what()).find("unavailable station")!=std::string_view::npos;
     }
     check(rejectedForecast);
+    const std::string noProduct = R"({"error":{"message":"No Predictions data was found. Please make sure the Datum input is valid."}})";
+    requests=0;
+    bool confirmedMissing{};
+    try {
+        (void)forecastEvents(malakal,today,90,[&](const std::string&) { ++requests; return noProduct; });
+    } catch (const PredictionUnavailable&) { confirmedMissing=true; }
+    check(confirmedMissing && requests==6);
+    requests=0;
+    bool rejectedPartial{};
+    try {
+        (void)forecastEvents(malakal,today,2,[&](const std::string&) -> std::string {
+            if (++requests<3) return noProduct;
+            return R"({"predictions":[{"t":"2027-01-01 01:00","v":"1","type":"H"},{"t":"2027-01-02 13:00","v":"0","type":"L"}]})";
+        });
+    } catch (const PredictionUnavailable&) { throw; }
+      catch (const std::runtime_error&) { rejectedPartial=true; }
+    check(rejectedPartial);
     Series subordinate{};
     subordinate.kind=Kind::events;
     subordinate.events=events;

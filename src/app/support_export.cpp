@@ -69,6 +69,15 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
             if (!find.row()) throw std::runtime_error("Missing station "+station.id);
             const auto key = find.integer(0);
             find.reset();
+            const auto markUnavailable = [&](const PredictionUnavailable& error) {
+                if (pilot) throw std::runtime_error("Missing pilot forecast for "+station.id);
+                sqlite::Statement mark(db.get(),"INSERT OR REPLACE INTO unavailable VALUES(?,?)");
+                mark.bind(1,key);
+                mark.bind(2,error.what());
+                mark.run();
+                std::cout << "Unavailable forecast " << station.id << " bin " << station.bin
+                          << ": " << error.what() << '\n';
+            };
             if (!station.subordinate) {
                 Series series{station,Kind::prediction,{}};
                 // NOAA permits a year for regular tides and a month for regular currents.
@@ -82,10 +91,7 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
                                                             std::min(step,window-offset),{}),product);
                     } catch (const PredictionUnavailable& error) {
                         if (offset) throw;
-                        sqlite::Statement mark(db.get(),"INSERT OR REPLACE INTO unavailable VALUES(?,?)");
-                        mark.bind(1,key);
-                        mark.bind(2,error.what());
-                        mark.run();
+                        markUnavailable(error);
                         unavailable = true;
                         break;
                     }
@@ -104,7 +110,13 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
             }
             Series events{station,Kind::events,{}};
             // Request extrema/slack only. Live observations stay in the local cache.
-            supplement(db.get(),dir,key,events,Request{product,station.position,window},now,{},false);
+            try {
+                supplement(db.get(),dir,key,events,Request{product,station.position,window},now,{},false);
+            } catch (const PredictionUnavailable& error) {
+                if (!station.subordinate) throw;
+                markUnavailable(error);
+                continue;
+            }
             if (station.subordinate && (!events.nextEvent(now) || events.events.back().utc < start+days(window)-days(1)))
                 throw std::runtime_error("Missing or truncated subordinate predictions for "+station.id);
         }
