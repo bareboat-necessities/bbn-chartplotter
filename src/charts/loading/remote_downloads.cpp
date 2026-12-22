@@ -102,6 +102,15 @@ OriginTransfer::~OriginTransfer() {
     transfers_.changed.notify_all();
 }
 
+// A missing advertised companion is an independent cold input even when
+// the geography is already prepared or supplied by a portable pack.
+static bool needsOseaDepth(const ProviderCell* cell) {
+    if (!cell || !cell->osea || cell->osea->depthPath.empty() || cell->osea->localEvaluation)
+        return false;
+    std::error_code error;
+    return fs::file_size(cell->osea->depthPath, error) != cell->osea->depthBytes || bool(error);
+}
+
 RemoteDownloads::RemoteDownloads(const ChartSources& sources, const std::vector<std::string>& cells, std::size_t ahead,
               PreparationBatch* preparation, Priority priority, std::stop_token stop,
               CellCancellation* skip , bool verifyCached )
@@ -117,11 +126,9 @@ RemoteDownloads::RemoteDownloads(const ChartSources& sources, const std::vector<
             checkStop(stop);
             const auto& id = cells_[index];
             const auto* provider = remoteProviderCell(sources_, id);
+            if (needsOseaDepth(provider)) return false;
             if (packedChart(id, provider ? provider->version() : std::string{})) return true;
             std::error_code error;
-            if (provider && provider->osea && !provider->osea->depthPath.empty() &&
-                sources.meshRequest.oseaPass == OseaPass::refine &&
-                !fs::is_regular_file(provider->osea->depthPath, error)) return false;
             if ((provider && provider->installedOnly()) || fs::is_regular_file(remoteArchive(sources_, id), error)) {
                 return true;
             }
@@ -226,7 +233,7 @@ void RemoteDownloads::download(std::stop_token stop) {
             continue;
         }
         const auto saved = remoteArchive(sources_, cell);
-        if (preparation_ && !refresh && reusePackedChart(cell, provider ? provider->version() : std::string{},
+        if (preparation_ && !refresh && !needsOseaDepth(provider) && reusePackedChart(cell, provider ? provider->version() : std::string{},
                 saved, sources_.refreshCachedCells ? policy_ : RefreshPolicy{}, refreshNow())) {
             completed(index, std::move(result));
             continue;
@@ -277,11 +284,11 @@ void RemoteDownloads::download(std::stop_token stop) {
                 transfer = std::move(*charge);
             }
             const bool existed = fs::is_regular_file(saved);
-            // Fetch optional detail only on refinement. The preview is
-            // independent and remains usable if the supplement is absent.
-            const auto refineDepth = [&] {
-                if (!provider || !provider->osea || provider->osea->depthPath.empty() ||
-                    !preparation_ || sources_.meshRequest.oseaPass != OseaPass::refine) return;
+            // A preview may be the complete page (especially at coarse
+            // scales). Both initial display and preview need the advertised
+            // supplement; geometry remains usable if the transfer fails.
+            const auto acquireDepth = [&] {
+                if (!preparation_ || !needsOseaDepth(provider)) return;
                 try {
                     const OriginTransfer origin(provider->downloadUrl(), chartProvider(provider->provider).perOrigin, cellToken);
                     cacheOseaDepth(*provider, false, cellToken, resources_.get(), priority_);
@@ -294,7 +301,7 @@ void RemoteDownloads::download(std::stop_token stop) {
             if (!existed && (preparation_ || predicted) && provider && provider->osea && !replace &&
                 cachedOseaSlice(saved, *provider, cellToken)) {
                 sourceLock.reset();
-                refineDepth();
+                acquireDepth();
                 completed(index, std::move(result));
                 continue;
             }
@@ -397,7 +404,7 @@ void RemoteDownloads::download(std::stop_token stop) {
                 if (provider) result.downloadedAlias = changedPackage;
                 else if (result.checked) noteRefresh(saved);
             }
-            refineDepth();
+            acquireDepth();
             if (inventory_ && startedTransfer) {
                 const auto path = result.staged ? result.staged->archive :
                     immutable && !fs::is_regular_file(saved) ? fs::path(saved.string() + ".ranges") : saved;

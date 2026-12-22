@@ -126,21 +126,28 @@ void validateNoaaAgreement(const Json& m) {
 }
 void validate(const Json& m) {
     const auto id = field(m,"id"), rev = field(m,"revision"), type = field(m,"type");
-    static const std::set<std::string_view> charts{
-        "noaa-east","noaa-lakes-rivers","noaa-west-north","noaa-pacific",
-        "osea-europe-north","osea-europe-northwest","osea-europe-southwest",
-        "osea-europe-southeast","osea-africa-mideast","osea-japan",
-        "osea-australia-east","osea-australia-west","osea-australia-other"};
+    // Regional names belong to the publisher. Only the supported readers
+    // and virtual operations are fixed in the application.
     const auto provider=field(m,"provider");
+    const bool regional=provider=="noaa" || provider=="osea";
     const bool raster=id=="peru-raster" || id=="brazil-raster";
-    const auto parent=id.ends_with("-3d") ? id.substr(0,id.size()-3) : std::string{};
-    require((charts.contains(id) && type=="vector") ||
-            ((charts.contains(parent) || parent=="world") && type=="terrain") ||
-            (type=="virtual" && raster && field(m,"operation")==id) ||
-            (id=="world-shapes" && type=="shapes") || (id=="tides-currents" && type=="hydro"),
-            "Unsupported pack ID or type");
-    require(!provider.empty() && (id.starts_with(provider+"-") || (id=="tides-currents" && provider=="hydro")),
-            "Incorrect pack provider");
+    const bool relief=id.ends_with("-3d");
+    const auto parent=relief ? id.substr(0,id.size()-3) : id;
+    if (regional) {
+        require(parent.starts_with(provider+"-") && parent.size()>provider.size()+1 &&
+                !parent.ends_with("-3d") && token(field(m,"region")) && token(field(m,"collection")),
+                "Invalid regional identity");
+        require((type=="vector" && !relief && (!m.contains("terrain") || field(m,"terrain")==id+"-3d")) ||
+                (type=="terrain" && relief && field(m,"charts")==parent),
+                "Invalid regional pack pairing");
+    } else {
+        require((type=="virtual" && raster && field(m,"operation")==id &&
+                 provider==(id=="peru-raster" ? "peru" : "brazil")) ||
+                (provider=="world" && ((id=="world-shapes" && type=="shapes") ||
+                                       (id=="world-3d" && type=="terrain"))) ||
+                (id=="tides-currents" && type=="hydro" && provider=="hydro"),
+                "Unsupported pack provider or operation");
+    }
     safePath(rev);
     require(token(id) && token(rev) && m.at("format")=="bbn-pack" &&
         m.at("version")==1 && m.at("portable")==true && m.at("byte_order")=="little" &&
@@ -736,11 +743,6 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
         check(stop);
         fs::rename(stage,dest);
     }
-    if (m.at("type")=="vector" && ensurePortrayal) {
-        out << "Checking IHO S-101 symbol catalogue and palette atlases\n" << std::flush;
-        ensurePortrayal(source,offline,stop);
-        check(stop);
-    }
     registry.change(id,&m);
     if (source.empty()) for (auto& v:m.at("volumes")) fs::remove(parent/(field(v,"sha256")+".part"));
     out << "Activated " << id << ' ' << rev << '\n';
@@ -822,9 +824,20 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
         chart::fetchHttps(std::string(base)+"catalog-v1/catalog.json",temp,8<<20,stop);
         auto catalog=read(temp);
         fs::remove(temp);
+        require(number(catalog,"version",1)==1 && catalog.at("packs").is_array() &&
+                catalog.at("packs").size()<=1024,"Unsupported published catalogue");
         for (auto& m:catalog.at("packs")) {
             validate(m);
             require(entries.emplace(field(m,"id"),m).second,"Duplicate catalog ID");
+        }
+        for (const auto& [id,entry]:entries) {
+            if (entry.at("type")!="vector" || !entry.contains("terrain")) continue;
+            auto child=entries.find(field(entry,"terrain"));
+            if (child==entries.end()) continue; // A region may precede its optional terrain release.
+            const auto& relief=child->second;
+            require(relief.at("type")=="terrain" && field(relief,"charts")==id &&
+                    relief.at("region")==entry.at("region") && relief.at("coverage")==entry.at("coverage") &&
+                    relief.at("collection")==entry.at("collection"),"Mismatched regional relief");
         }
     }
     if (all) for (auto& [id,m]:active) ids.insert(id);
@@ -893,6 +906,12 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
                         "Unsupported IHO portrayal catalogue");
             validateNoaaAgreement(m);
             pending.push_back(id);
+            // An interrupted activation can leave a complete revision on
+            // disk. install() verifies it before changing the registry.
+            const auto parent=directory/id;
+            const auto revision=parent/field(m,"revision");
+            require(!fs::is_symlink(parent) && !fs::is_symlink(revision),"Unsafe destination");
+            if (fs::is_directory(revision)) continue;
             installed+=m.at("installed_size").get<U64>();
             if (m.at("type")=="virtual") {
                 // USB manifests still fetch from the provider. Reserve space
@@ -945,6 +964,16 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
         << temporary << ", available " << space << '\n';
     if (!dry) {
         require(installed+temporary+(16<<20)<space,"Not enough space for pack installation");
+        // Resolve symbols after consent, before writing any member of a
+        // mixed install. A missing USB catalogue must not strand a whole pack.
+        if (ensurePortrayal) {
+            for (const auto& id:pending) {
+                if (entries.at(id).at("type")!="vector") continue;
+                out << "Checking IHO S-101 symbol catalogue and palette atlases\n" << std::flush;
+                ensurePortrayal(sources[id],offline,stop);
+                check(stop);
+            }
+        }
         for (auto& id:pending) install(registry,entries.at(id),sources[id],offline,stop,out);
     }
     return 0;

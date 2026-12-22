@@ -3,8 +3,10 @@
 #include "cache/cache_file.hpp"
 #include "charts/pack_roots.hpp"
 #include "downloader/http_fetch.hpp"
+#include "downloader/pack_retry.hpp"
 #include "hydro/hydro.hpp"
 #include "hydro/iwls.hpp"
+#include "app/forecast_availability.hpp"
 #include "app/forecast_samples.hpp"
 #include "hydro/supplement.hpp"
 #include "relief/relief_loader.hpp"
@@ -73,10 +75,7 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
             find.reset();
             const auto markUnavailable = [&](const PredictionUnavailable& error) {
                 if (pilot) throw std::runtime_error("Missing pilot forecast for "+station.id);
-                sqlite::Statement mark(db.get(),"INSERT OR REPLACE INTO unavailable VALUES(?,?)");
-                mark.bind(1,key);
-                mark.bind(2,error.what());
-                mark.run();
+                chart::hydro::markUnavailable(db.get(),key,error.what());
                 std::cout << "Unavailable forecast " << station.id << " bin " << station.bin
                           << ": " << error.what() << '\n';
             };
@@ -94,11 +93,25 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
                                 return retrieve(dir,product,&station,begin,span,{});
                             });
                     } catch (const PredictionUnavailable& error) {
-                        if (offset) throw;
-                        markUnavailable(error);
-                        unavailable = true;
-                        break;
+                        if (!series.samples.empty()) throw;
+                        // A current range can span several 27-day calls. Require
+                        // all of them to be denied before probing extrema.
+                        unavailable=true;
+                        if (offset+step<window) continue;
+                        try {
+                            (void)forecastEvents(station,now,window,[&](const std::string& url) {
+                                std::this_thread::sleep_for(250ms);
+                                return fetchProduct(dir,url,{});
+                            });
+                        } catch (const PredictionUnavailable&) {
+                            if (product==Product::tide)
+                                markUnavailable(PredictionUnavailable("NOAA returned no MLLW samples or events for this window"));
+                            else markUnavailable(error);
+                            break;
+                        }
+                        throw std::runtime_error("NOAA events available without regular samples for "+station.id);
                     }
+                    if (unavailable) throw std::runtime_error("Partial NOAA sample coverage for "+station.id);
                     for (const auto& sample : segment) {
                         if (!series.samples.empty() && sample.utc <= series.samples.back().utc) continue;
                         if (!series.samples.empty() && sample.utc-series.samples.back().utc > minutes(10))
@@ -121,6 +134,9 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
                 markUnavailable(error);
                 continue;
             }
+            sqlite::Statement clear(db.get(),"DELETE FROM unavailable WHERE station=?");
+            clear.bind(1,key);
+            clear.run();
             if (station.subordinate && (!events.nextEvent(now) || events.events.back().utc < start+days(window)-days(1)))
                 throw std::runtime_error("Missing or truncated subordinate predictions for "+station.id);
         }
@@ -138,22 +154,36 @@ void canadianPredictions(const Path& cache, unsigned window, const Path& snapsho
     std::vector<Station> stations;
     for (const auto& site:sites) stations.push_back(site.station);
     ingest(cache,Product::tide,stations);
+    const auto file=(cache/"hydro/hydro.sqlite").u8string();
+    auto db=sqlite::open(reinterpret_cast<const char*>(file.c_str()),SQLITE_OPEN_READWRITE);
+    sqlite::execute(db.get(),"CREATE TABLE IF NOT EXISTS unavailable(station INTEGER PRIMARY KEY,reason TEXT)");
     const auto start=floor<days>(system_clock::now());
+    unsigned unavailable{};
     for (const auto& site:sites) {
-        Series series{site.station,Kind::prediction,{}};
-        for (unsigned offset=0;offset<window;offset+=30) {
-            const Time from=start+days(offset), to=start+days(std::min(window,offset+30));
+        auto series=iwls::forecast(site,start,window,[&](Time from,Time to) {
             const auto url=std::format("https://api-iwls.dfo-mpo.gc.ca/api/v1/stations/{}/data?"
                 "time-series-code=wlp&from={:%FT%T}Z&to={:%FT%T}Z&resolution=FIVE_MINUTES",site.key,from,to);
             std::this_thread::sleep_for(250ms);
-            try {
-                iwls::append(series,site.series,from,to,nlohmann::json::parse(fetchProduct(cache/"hydro",url,{})));
-            } catch (const std::exception& e) {
-                throw std::runtime_error("IWLS "+site.station.id+" day "+std::to_string(offset)+": "+e.what());
-            }
+            return nlohmann::json::parse(packRequest([&]{ return fetchProduct(cache/"hydro",url,{}); }));
+        });
+        sqlite::Statement find(db.get(),"SELECT id FROM stations WHERE product=2 AND external=? AND bin=?");
+        find.bind(1,site.station.id);
+        find.bind(2,site.station.bin);
+        if (!find.row()) throw std::runtime_error("Missing IWLS station "+site.station.id);
+        const auto key=find.integer(0);
+        find.reset();
+        if (series.samples.empty()) {
+            markUnavailable(db.get(),key,"CHS returned no WLP predictions for this inactive station and window");
+            ++unavailable;
+            std::cout<<"Unavailable IWLS forecast "<<site.station.id<<'\n';
+        } else {
+            save(cache,series);
+            sqlite::Statement clear(db.get(),"DELETE FROM unavailable WHERE station=?");
+            clear.bind(1,key);
+            clear.run();
         }
-        save(cache,series);
     }
+    if (unavailable==sites.size()) throw std::runtime_error("No usable IWLS predictions");
     std::cout<<"IWLS prediction stations "<<stations.size()<<'\n';
 }
 

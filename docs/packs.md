@@ -4,6 +4,9 @@ Use **Ctrl+K**, **Layers → Packs**, or the expanded status bar. The panel show
 
 This feature is under validation. The [pack repository](https://github.com/bareboat-necessities/bbn-charts-packs) lists planned coverage. Only published revisions appear in online discovery. Before first publication the catalogue request can return 404. Ordinary chart downloads and local preparation remain available.
 
+The panel and CLI read the [published v1 catalogue](https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/catalog-v1/catalog.json) from GitHub Releases. New regions for supported NOAA and OSEA readers appear on the next online refresh. Use `--list-pack-regions` for current names. USB installation and offline startup use the same manifest rules without a catalogue request.
+
+
 ## NOAA agreement
 
 For a new NOAA vector installation or a pack that lists NOAA ENC input, Chartplotter displays the [NOAA ENC User Agreement](https://charts.noaa.gov/ENCs/Agreement.shtml) and identifies [NOAA's original download site](https://charts.noaa.gov/ENCs/ENCs.shtml). The agreement is bundled for offline USB use. Read all pages and choose **I agree** to proceed or **Decline** to cancel the whole batch. The CLI prints the terms and returns status 3 before transferring any volumes. If you agree, repeat that command with `--accept-noaa-enc`. Acceptance covers that operation only. BBN checks the manifest's NOAA agreement URL and SHA-256 against the bundled display text before transferring or extracting any volume. An unknown edition of the terms requires an updated reader. The same gate covers NOAA-derived terrain and mixed installation batches. Public release assets are transport containers. Read and accept NOAA's agreement before extracting or otherwise using the NOAA data, including outside BBN. Keep the source and licence notices with every copy. Planning, verification and removal do not require acceptance. NOAA tide and current products have separate terms.
@@ -26,6 +29,9 @@ On a 4 GB Raspberry Pi, start with the region you need. A fast USB SSD or NVMe d
 ```sh
 chartplotter --download-packs-osea-europe --with-3d --with-shapes --with-tides-currents
 chartplotter --download-pack noaa-east --with-3d --with-shapes --with-tides-currents
+chartplotter --download-pack noaa-gulf --with-3d --with-shapes --with-tides-currents
+chartplotter --download-pack noaa-west --with-3d
+chartplotter --download-pack noaa-north --with-3d
 chartplotter --download-pack world-3d
 chartplotter --download-pack world-shapes --with-3d
 chartplotter --download-pack brazil-raster --download-pack peru-raster --with-3d --with-shapes --with-tides-currents
@@ -40,6 +46,8 @@ The Brazil pack installer streams the snapshot with a 16 MiB XZ decoder budget. 
 ## USB and offline use
 
 Keep the trusted release manifest and all numbered volumes together. A standalone volume alone is insufficient. Place the [official IHO catalogue](https://registry.iho.int/cmm/downLoad.do?idx=1138) beside the manifest as `Signed101_PC_2.1.0.zip` when the destination has no cached symbols and you have rights to use it. The expected SHA-256 is `33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c`. Online installation can acquire it directly. This is a shared symbol dependency. Creating the initial palette atlases is separate from feature ingestion and chart mesh preparation.
+
+If the symbol catalogue is missing, put the file beside the manifest and retry the same command. Chartplotter checks the symbols before extracting any pack in the batch. If a previous installation already finished extraction and stopped before activation, the retry verifies those files in place. Keep the original manifest and volumes until verification succeeds.
 
 ```sh
 chartplotter --offline --install-pack /media/usb/osea-japan.manifest.json

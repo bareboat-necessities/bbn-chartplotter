@@ -19,8 +19,6 @@ jobs:
     runs-on: ubuntu-24.04
     container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 300
-    env:
-      OSEA_LIVE_GRID_ROOT: tiles-live-grid
     defaults:
       run:
         shell: bash
@@ -42,19 +40,11 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: 59fb50ea8a3fd518caeb84c67eabb2881a543ff8
+          ref: 0f1df9e6347389827ef683ffd1bb7194c5ace24d
           path: tiles
           persist-credentials: false
       - name: Match the upstream reader, vocabulary and license
         run: bash tools/storage/osea_europe.sh check-pin
-      # Verify the currently published geography separately until the
-      # new European generation has reached the live catalog.
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          repository: bareboat-necessities/osm-chart-tiles
-          ref: 7e01303896570859891a2689f1005c3ba79af61c
-          path: tiles-live-grid
-          persist-credentials: false
       - name: Check live European, Australian and Japanese coverage
         if: github.event_name == 'pull_request'
         run: bash tools/storage/osea_europe.sh check-live

@@ -4,7 +4,7 @@ Reviewed 2026-12-21. OSEA is an unofficial community geographic database with in
 
 ## Which data is used and why
 
-The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/59fb50ea8a3fd518caeb84c67eabb2881a543ff8/config/bathymetry.json) govern the corresponding attachments.
+The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/0f1df9e6347389827ef683ffd1bb7194c5ace24d/config/bathymetry.json) govern the corresponding attachments.
 
 | Source | Data incorporated | Rights / basis for redistribution | Conditions and limitations |
 | --- | --- | --- | --- |
@@ -34,7 +34,7 @@ CC BY sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unle
 | ICGC contours, 2003 Gulf of Lions shapes | Valid usable geometry, coordinate reference or documented vertical reference not yet established for these downloads. |
 | Any other proprietary electronic chart, chart screenshot, web-map rendering, unknown-license data, or raw restricted survey | Access is not a license; conversion to polygons, lines, or a different format cannot cure a restriction. |
 
-See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/59fb50ea8a3fd518caeb84c67eabb2881a543ff8/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/59fb50ea8a3fd518caeb84c67eabb2881a543ff8/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
+See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/0f1df9e6347389827ef683ffd1bb7194c5ace24d/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/0f1df9e6347389827ef683ffd1bb7194c5ace24d/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
 
 ## Enforcement
 

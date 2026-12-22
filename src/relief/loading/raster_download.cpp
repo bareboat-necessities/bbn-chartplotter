@@ -3,6 +3,7 @@
 */
 
 #include "relief/loading/detail.hpp"
+#include "downloader/pack_retry.hpp"
 
 namespace chart {
 
@@ -375,7 +376,7 @@ std::optional<ReliefRaster> describeReliefRaster(Source source, RawRaster raw, R
 void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cache, bool offline,
                             const ResourceManager* resources, const ReliefDownloadProgress& progress,
                             std::stop_token stop, const ReliefDownload& download, const ReliefDownload& metadata,
-                            ReliefProviderSelection providers) {
+                            ReliefProviderSelection providers, bool packExport) {
     if (stop.stop_requested()) throw std::runtime_error("Relief download canceled");
     std::size_t total{};
     std::string capped;
@@ -431,20 +432,27 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
                 }
                 if (!raster && offline) throw std::runtime_error("no readable cached raster");
                 if (!raster || (!offline && !hasMetadata)) {
-                    std::optional<ResourceReservation> buffer;
-                    if (resources) {
-                        buffer = resources->reserve(ResourceKind::download, transferMemory(source), stop, Priority::visibleRelief);
+                    const auto reserve = [&]() -> std::optional<ResourceReservation> {
+                        if (!resources) return std::nullopt;
+                        auto buffer = resources->reserve(ResourceKind::download, transferMemory(source), stop, Priority::visibleRelief);
                         if (!buffer) throw std::runtime_error("relief download memory budget is unavailable");
-                    }
+                        return buffer;
+                    };
                     if (!raster) {
-                        raster = fetchRaw(cache, source, tile, download, checks, copernicus.get(), providers, stop);
+                        const auto request = [&] {
+                            const auto buffer = reserve();
+                            return fetchRaw(cache, source, tile, download, checks, copernicus.get(), providers, stop);
+                        };
+                        raster = packExport ? packRequest(request) : request();
                         if (stop.stop_requested()) return;
                         if (raster.substitutedGlo30) rasterSource = Source::copernicus30;
                         status = raster.substitutedGlo30 ? " covered by cached Copernicus GLO-30" :
                             !raster.hasElevation() ? " no coverage" : " downloaded";
                     }
-                    if (raster && !hasMetadata && !fetchUsgsDatums(raster.path, tile, metadataTransport, stop)) {
-                        throw std::runtime_error("3DEP catalogue supplied no usable datum metadata");
+                    if (raster && !hasMetadata) {
+                        const auto buffer = reserve();
+                        if (!fetchUsgsDatums(raster.path, tile, metadataTransport, stop))
+                            throw std::runtime_error("3DEP catalogue supplied no usable datum metadata");
                     }
                 } else if (!hasMetadata) {
                     throw std::runtime_error("no usable cached 3DEP datum metadata");
@@ -564,7 +572,7 @@ void downloadPackRelief(PackReliefPlan plan, const fs::path& cache, const Relief
     ResourceManager resources;
     ReliefRequests batch;
     batch.tiles = std::move(plan.tiles);
-    downloadReliefRequests(batch, cache, false, &resources, progress, {}, {}, {}, defaultReliefProviders());
+    downloadReliefRequests(batch, cache, false, &resources, progress, {}, {}, {}, defaultReliefProviders(), true);
 }
 
 void downloadReliefRasters(Bounds area, const fs::path& cache, bool offline, const ResourceManager* resources,

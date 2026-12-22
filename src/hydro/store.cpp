@@ -233,7 +233,10 @@ std::optional<Sample> Series::at(Time utc) const {
     if (b->utc == utc) return *b;
     if (b == samples.begin() || kind == Kind::observation) return {};
     const auto a = b-1;
-    if (b->utc-a->utc > 10min) return {};
+    if (b->utc-a->utc > 10min &&
+        !(station.provider==Provider::canada && kind==Kind::prediction &&
+          samples[1].utc-samples[0].utc==15min && b->utc-a->utc==15min))
+        return {};
     const auto t = float((utc-a->utc).count()) / (b->utc-a->utc).count();
     return Sample{utc,std::lerp(a->value,b->value,t),std::lerp(a->north,b->north,t)};
 }
