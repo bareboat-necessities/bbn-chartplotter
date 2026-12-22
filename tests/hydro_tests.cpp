@@ -86,6 +86,52 @@ int main(int argc, char** argv) {
         (void)forecastEvents(malakal,today,90,[&](const std::string&) { ++requests; return noProduct; });
     } catch (const PredictionUnavailable&) { confirmedMissing=true; }
     check(confirmedMissing && requests==6);
+    // CI saw an inconclusive 90-day response for 1841275 followed by an
+    // explicit MLLW denial. A single failed segment is never enough.
+    requests=0;
+    confirmedMissing=false;
+    try {
+        (void)forecastEvents(malakal,today,90,[&](const std::string& url) {
+            if (++requests==1) return std::string("{}");
+            if (requests==7) check(url.find("begin_date=20261230&end_date=20270331")!=std::string::npos);
+            return noProduct;
+        });
+    } catch (const PredictionUnavailable&) { confirmedMissing=true; }
+    check(confirmedMissing && requests==7);
+    auto mustReject=[&](auto request) {
+        bool failed=false;
+        try { request(); }
+        catch (const PredictionUnavailable&) { throw; }
+        catch (const std::runtime_error&) { failed=true; }
+        check(failed);
+    };
+    requests=0;
+    mustReject([&] {
+        forecastEvents(malakal,today,2,[&](const std::string&) {
+            if (++requests==1) return std::string(R"({"predictions":[{"t":"2026-12-30 01:00","v":"1","type":"H"}]})");
+            return noProduct;
+        });
+    });
+    requests=0;
+    mustReject([&] {
+        forecastEvents(malakal,today,2,[&](const std::string&) {
+            ++requests;
+            return requests==1 || requests==4 ? std::string(R"({"error":{"message":"temporary"}})") : noProduct;
+        });
+    });
+    check(requests==4);
+    Station currentSite=malakal;
+    currentSite.product=Product::current;
+    currentSite.subordinate=false;
+    requests=0;
+    confirmedMissing=false;
+    try {
+        forecastSamples(currentSite,today,1,[&](sys_days,unsigned) -> std::string {
+            if (++requests==1) throw std::runtime_error("temporary failure");
+            return R"({"error":{"message":"Currents predictions are not available from the requested station."}})";
+        });
+    } catch (const PredictionUnavailable&) { confirmedMissing=true; }
+    check(confirmedMissing && requests==4);
     requests=0;
     bool rejectedPartial{};
     try {
