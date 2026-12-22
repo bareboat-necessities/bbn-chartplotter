@@ -1,9 +1,10 @@
 """Capture the same offline chart views before and after attaching OH6."""
 import argparse
-import filecmp
 import json
 from pathlib import Path
 import subprocess
+
+from osgeo import gdal
 
 # Geographic bounds in west, south, east, north order.
 VIEWS = {
@@ -115,6 +116,16 @@ EXTRA = {
 }
 
 
+def chart_pixels(path):
+    # The 1280x800 snapshots show source-dependent credits along the bottom.
+    # Compare decoded RGB above the footer, ignoring PNG metadata and alpha.
+    gdal.UseExceptions()
+    frame = gdal.Open(str(path))
+    if (frame.RasterXSize, frame.RasterYSize) != (1280, 800) or frame.RasterCount < 3:
+        raise ValueError(f"Unexpected screenshot format for {path}")
+    return frame.ReadRaster(0, 0, 1280, 752, band_list=[1, 2, 3])
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("region",choices=VIEWS)
@@ -151,7 +162,7 @@ def main():
                 raise ValueError("Empty image")
             if args.phase=="after" and name in {"saimaa-syke","gotland-basin","balearic-sea","adriatic","fehmarn-approach","fehmarn-harbor","stockholm-approach","stockholm-harbor","muro-approach","muro-harbor","cala-millor-approach","cala-millor-harbor","barcelona-approach","barcelona-harbor"}:
                 baseline=args.output/f"{name}-{mode}-before.png"
-                if filecmp.cmp(baseline,image,shallow=False):
+                if chart_pixels(baseline) == chart_pixels(image):
                     raise ValueError(f"No visible regional bathymetry change in {image}")
 
 
