@@ -4,15 +4,17 @@
 
 namespace chart::hydro {
 // NOAA returns inclusive calendar dates. A long request can fail even when
-// each shorter interval is available. Keep the fast path and retry only once.
+// each shorter interval is available. Use a bounded retry and confirm explicit product denials.
 template<class Fetch>
 std::vector<Sample> forecastSamples(const Station& station, std::chrono::sys_days first,
                                     unsigned window, Fetch fetch) {
     using namespace std::chrono;
     if (!window || window>90) throw std::invalid_argument("Invalid forecast window");
     const auto end=first+days(window);
+    bool sawSamples=false;
     auto request=[&](sys_days begin, sys_days last) {
         auto rows=parsePredictions(fetch(begin,unsigned((last-begin).count())),station.product);
+        sawSamples=true;
         if (rows.front().utc!=begin || rows.back().utc<last || rows.back().utc>=last+days(1))
             throw std::runtime_error("Incomplete NOAA forecast dates");
         return rows;
@@ -20,7 +22,7 @@ std::vector<Sample> forecastSamples(const Station& station, std::chrono::sys_day
     try {
         return request(first,end);
     } catch (const std::exception& original) {
-        bool denied=dynamic_cast<const PredictionUnavailable*>(&original)!=nullptr;
+        const bool denied=dynamic_cast<const PredictionUnavailable*>(&original)!=nullptr;
         bool absent=false;
         std::vector<Sample> combined;
         for (auto begin=first;begin<=end;) {
@@ -39,7 +41,12 @@ std::vector<Sample> forecastSamples(const Station& station, std::chrono::sys_day
             }
             begin=last+days(1);
         }
-        if (absent && denied && combined.empty()) throw;
+        if (absent && !sawSamples) {
+            if (denied) throw;
+            // All segments denied the product. Recheck an inconclusive full
+            // response before allowing the exporter to retain a denial.
+            (void)request(first,end);
+        }
         if (absent) throw std::runtime_error("Partial NOAA forecast for "+station.id);
         return combined;
     }

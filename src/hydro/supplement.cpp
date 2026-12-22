@@ -76,8 +76,10 @@ std::vector<Event> forecastEvents(const Station& station, Time now, unsigned win
     if (!window || window>90) throw std::invalid_argument("Invalid NOAA event window");
     const auto today = floor<days>(now);
     const auto end = today+days(window);
+    bool sawEvents = false;
     auto request = [&](sys_days first, sys_days last) {
         auto events = parseEvents(fetch(eventUrl(station,first,last)),station.product);
+        sawEvents = true;
         if (events.front().utc<first || events.front().utc>=first+days(2) ||
             events.back().utc<last-days(1) || events.back().utc>=last+days(1))
             throw std::runtime_error("Incomplete NOAA event dates");
@@ -106,16 +108,21 @@ std::vector<Event> forecastEvents(const Station& station, Time now, unsigned win
             try {
                 auto part = request(first,last);
                 events.insert(events.end(),part.begin(),part.end());
-            } catch (const PredictionUnavailable& error) {
+            } catch (const PredictionUnavailable&) {
                 missingSegment = true;
-                if (!denied) throw std::runtime_error("Missing NOAA event segment: "+std::string(error.what()));
             } catch (const std::exception& error) {
                 throw std::runtime_error(std::format("Full request: {}. Retry {:%F} through {:%F}: {}",
                                                       original.what(),first,last,error.what()));
             }
             first=last+days(1);
         }
-        if (denied && events.empty()) throw;
+        if (!sawEvents && missingSegment) {
+            if (denied) throw;
+            // The first response may have been a transport failure or malformed
+            // JSON. Require an explicit full-range denial as well as every
+            // segment before marking the product unavailable.
+            (void)request(today-days(1),end);
+        }
         if (missingSegment) throw std::runtime_error("Partial NOAA event coverage");
         validate(events);
         return events;
