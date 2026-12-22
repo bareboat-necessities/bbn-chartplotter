@@ -10,6 +10,7 @@
 #include <fstream>
 #include <geos_c.h>
 #include <ogr_geometry.h>
+#include <ogr_api.h>
 
 #include <unordered_map>
 
@@ -169,12 +170,66 @@ std::size_t hydroFrameLength(std::istream& in) {
 
 // Keep each multipoint as one feature throughout spooling and indexing.
 // The native portrayal and navigation queries both read its individual Z values.
-void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, DatasetMetadata& metadata,
+// Keep the independently distributed raster vectors intact. Use the
+// exact local chart surface (including island holes) only at import time.
+class WaterMask {
+    OGRMultiPolygon polygons;
+    std::unique_ptr<OGRGeometry> repaired;
+    OGRPreparedGeometryUniquePtr index;
+public:
+    void add(const ChartFeature& record) {
+        OGRGeometry* raw{};
+        if (OGRGeometryFactory::createFromWkb(record.geometry.data(), nullptr, &raw,
+                record.geometry.size(), wkbVariantIso) != OGRERR_NONE)
+            throw std::runtime_error("Cannot read OSEA water mask");
+        std::unique_ptr<OGRGeometry> geometry(raw);
+        if (const auto* parts = dynamic_cast<const OGRGeometryCollection*>(raw)) {
+            for (auto* part : *parts) addPolygon(part);
+        } else addPolygon(raw);
+    }
+
+    bool encodeWet(ChartFeature& feature, OGRGeometry& input) {
+        if (polygons.IsEmpty()) return false;
+        if (!index) {
+            if (!polygons.IsValid()) {
+                repaired.reset(polygons.MakeValid());
+                if (!repaired) throw std::runtime_error("Invalid OSEA water mask");
+            }
+            index.reset(OGRCreatePreparedGeometry(OGRGeometry::ToHandle(mask())));
+            if (!index) throw std::runtime_error("Cannot index OSEA water mask");
+        }
+        const auto handle = OGRGeometry::ToHandle(&input);
+        if (OGRPreparedGeometryContains(index.get(), handle)) {
+            encode(feature, input);
+            return true;
+        }
+        if (!OGRPreparedGeometryIntersects(index.get(), handle)) return false;
+        std::unique_ptr<OGRGeometry> wet(input.Intersection(mask()));
+        if (!wet) throw std::runtime_error("Cannot clip modeled depth to OSEA water");
+        if (wet->IsEmpty() || wet->getDimension() != input.getDimension()) return false;
+        if (wkbFlatten(wet->getGeometryType()) == wkbGeometryCollection) {
+            wet.reset(OGRGeometryFactory::removeLowerDimensionSubGeoms(wet.get()));
+            if (!wet || wet->IsEmpty()) return false;
+        }
+        encode(feature, *wet);
+        return true;
+    }
+private:
+    OGRGeometry* mask() { return repaired ? repaired.get() : &polygons; }
+    void addPolygon(const OGRGeometry* part) {
+        if (polygons.addGeometry(part) != OGRERR_NONE)
+            throw std::runtime_error("Invalid OSEA water polygon");
+    }
+};
+
+void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::Tile& tile, DatasetMetadata& metadata,
                const ChartRecordConsumer& consume, const std::optional<OseaWindow>& window,
                std::stop_token stop) {
     namespace h = osea::hydro;
     std::ifstream in(file, std::ios::binary);
-    h::check(in.good() && std::filesystem::file_size(file) <= (128u << 20));
+    // Standalone tiles have no catalog to enforce the coarse-band policy.
+    const bool detail = (osea::detailViews & osea::bandBit(tile.band)) != 0;
+    h::check(in.good() && std::filesystem::file_size(file) <= ((detail ? 128u : 4u) << 20));
     const auto& b = tile.bounds;
     auto intersects = [&](double x, double y) {
         return !window || (x >= window->bounds.minX && x <= window->bounds.maxX &&
@@ -191,6 +246,13 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
         h::check(bool(in.read(reinterpret_cast<char*>(bytes.data()), bytes.size())));
         auto block = h::decode(bytes);
         const auto factor = h::validate(block.source);
+        h::check(detail || block.source.at("kind") == "modeled");
+        if (block.source.at("kind")=="modeled") {
+            h::check(block.points.empty() && block.source.at("navigationSuitable")==false &&
+                     block.source.contains("dataset") && block.source.contains("processingSha256"));
+            for (const auto& shape:block.shapes)
+                h::check(shape.attributes.at("layer")==(shape.polygon?"DEPARE":"DEPCNT"));
+        }
         if (block.source.value("dataset","")=="PANGAEA.898407") {
             h::check(block.shapes.empty() && block.source.value("country","")=="DE");
 #ifndef OSEA_GERMAN_SOUNDINGS
@@ -219,13 +281,20 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
             f.sourceType = "osea:" + type;
             f.sourceAttributes.emplace_back("osea:sourceIndex",source->second);
             f.sourceAttributes.emplace_back("osea:datum",header.at("datum").get<std::string>());
-            f.sourceAttributes.emplace_back("osea:restrictions",header.at("restrictions").get<std::string>());
-            if (header.at("kind")=="interpolated" || header.at("kind")=="measured") {
+            const bool modeled = header.at("kind")=="modeled";
+            if (!modeled) {
+                f.sourceAttributes.emplace_back("osea:restrictions",header.at("restrictions").get<std::string>());
+                f.attributes.emplace_back("sourceIndication.source",publisher);
+            }
+            if (modeled) {
+                // The complete survey record belongs to the shared dataset header.
+                f.conversion = Conversion::modeledDepth;
+                f.sourceAttributes.emplace_back("osea:kind",std::string("modeled"));
+            } else if (header.at("kind")=="interpolated" || header.at("kind")=="measured") {
                 f.sourceAttributes.emplace_back("osea:kind",header.at("kind").get<std::string>());
                 f.sourceAttributes.emplace_back("osea:survey",header.at("survey").get<std::string>());
                 f.sourceAttributes.emplace_back("osea:quality",header.at("quality").get<std::string>());
             }
-            f.attributes.emplace_back("sourceIndication.source",publisher);
             for (const auto& [key,value] : attrs.items()) attribute(f.sourceAttributes,key,value);
             if (block.source.contains("dsid") && block.source.at("dsid").contains("DSPM_SDAT")) {
                 auto code = std::stoll(block.source.at("dsid").at("DSPM_SDAT").get<std::string>());
@@ -288,9 +357,14 @@ void emitHydro(const std::filesystem::path& file, const osea::Tile& tile, Datase
                 if (s.polygon) h::check(polygon.addRing(&ring) == OGRERR_NONE);
                 else h::check(lines.addGeometry(&line) == OGRERR_NONE);
             }
-            if (s.polygon) encode(f,polygon);
-            else if (lines.getNumGeometries()==1) encode(f,*lines.getGeometryRef(0));
-            else encode(f,lines);
+            OGRGeometry* geometry = &polygon;
+            if (!s.polygon) {
+                geometry = &lines;
+                if (lines.getNumGeometries()==1) geometry = lines.getGeometryRef(0);
+            }
+            if (block.source.at("kind")=="modeled") {
+                if (!water.encodeWet(f,*geometry)) continue;
+            } else encode(f,*geometry);
             if (!window || (f.bounds->minX <= window->bounds.maxX && f.bounds->maxX >= window->bounds.minX &&
                             f.bounds->minY <= window->bounds.maxY && f.bounds->maxY >= window->bounds.minY)) consume(f);
         }
@@ -426,13 +500,9 @@ std::size_t oseaDecoderReservation(std::size_t wholeCellEstimate) {
     return std::min(wholeCellEstimate, streaming);
 }
 
-std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::size_t estimate,
-                                       std::stop_token stop) {
+std::size_t oseaDepthReservation(const std::filesystem::path& depth, std::stop_token stop) {
     namespace h = osea::hydro;
-    auto peak = oseaDecoderReservation(estimate);
-    auto depth = tile;
-    depth.replace_extension(".oh6");
-    if (!std::filesystem::is_regular_file(depth)) return peak;
+    std::size_t peak{};
     const auto size = std::filesystem::file_size(depth);
     h::check(size > 0 && size <= (128u << 20));
     std::ifstream in(depth, std::ios::binary);
@@ -456,6 +526,15 @@ std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::s
     }
     h::check(in.eof() && !in.bad());
     return peak;
+}
+
+std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::size_t estimate,
+                                       std::stop_token stop) {
+    auto depth = tile;
+    depth.replace_extension(".oh6");
+    const auto geography = oseaDecoderReservation(estimate);
+    if (!std::filesystem::is_regular_file(depth)) return geography;
+    return std::max(geography, oseaDepthReservation(depth, stop));
 }
 
 DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRecordConsumer& consume,
@@ -495,12 +574,20 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
         query.scale = window->scale;
     }
     Classes classes;
-    osea::read(tile, query, [&](osea::Feature&& row) { emitFeature(row, classes, b, consume, window); }, {}, stop);
     auto depth = path;
     depth.replace_extension(".oh6");
-    if (tile.band >= 4 && std::filesystem::is_regular_file(depth)) {
-        emitHydro(depth,tile,metadata,consume,window,stop);
-    }
+    const bool supplemented = std::filesystem::is_regular_file(depth);
+    WaterMask water;
+    const ChartRecordConsumer collect = [&](const ChartFeature& record) {
+        if (record.type == "UnsurveyedArea" && !record.scaleMinimum && record.sourceType != "osea:boundary")
+            water.add(record);
+        consume(record);
+    };
+    osea::read(tile, query, [&](osea::Feature&& row) {
+        emitFeature(row, classes, b, supplemented && row.classCode == osea::vocabulary::Class::KUnsurveyedArea
+                    ? collect : consume, window);
+    }, {}, stop);
+    if (supplemented) emitHydro(water,depth,tile,metadata,consume,window,stop);
     return metadata;
 }
 

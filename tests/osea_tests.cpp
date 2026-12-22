@@ -112,7 +112,9 @@ std::string tile(const std::string& name = "B42", bool mixed = false,
     const auto bounds = [&] { for (auto n : {0, 500000000, 2500000, 502500000}) put(n); };
     put(6, 2);
     put(views, 2);
-    bounds();
+    if (views == osea::bandBit(3)) {
+        for (auto n : {0, 500000000, 12500000, 512500000}) put(n);
+    } else bounds();
     put(2);
     for (unsigned i = 0; i < 2; ++i) {
         const bool thematic = i == 1;
@@ -466,6 +468,20 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         sample["tiles"][0]["id"] = "b4_1510000000_-340000000.osea";
         sample["tiles"][0]["display"] = {151, -34, 151.25, -33.75};
         sample["assets"][name]["url"] = base + "tiles-australia-v6-s45-e150/" + name;
+        {
+            auto bounded = sample;
+            const std::string id = "ga-perth-2026";
+            bounded["hydrography"][id] = {{"dataset",id},{"datum","MSL"},{"kind","modeled"},
+                {"units","m"},{"navigationSuitable",false},{"processingSha256",digest("fixture")},
+                {"sha256","a8d2b62d9d530042c00d7520e09e57defe6109d00300fa34cf6dbcc40843aeb9"}};
+            auto& ref = bounded["tiles"][0]["depth"];
+            ref = {{"bytes",4u << 20},{"sha256",digest("depth")},{"source",id},{"datum","MSL"}};
+            std::ofstream(au) << bounded;
+            require(readOseaCatalogue(au, {}).size() == 2, "Valid modeled depth limit rejected");
+            ref["bytes"] = (4u << 20) + 1;
+            std::ofstream(au) << bounded;
+            rejects([&] { readOseaCatalogue(au, {}); });
+        }
         std::ofstream(au) << sample;
         std::ofstream(jp) << sample;
         rejects([&] { (void)openOseaRegion(OseaRegion::japan, regional, {}, true, {}, nullptr); });
@@ -625,6 +641,10 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         const auto sylt = readOseaCatalogue(index,{});
 #ifdef OSEA_GERMAN_SOUNDINGS
         require(!sylt.back().osea->depthPath.empty(),"Enabled German sounding source lost");
+        fs::create_directories(sylt.back().osea->depthPath.parent_path());
+        std::ofstream(sylt.back().osea->depthPath, std::ios::binary) << raw;
+        require(sylt.back().version().starts_with("points6-"),"Cached point survey lost its exclusion marker");
+        fs::remove(sylt.back().osea->depthPath);
 #else
         require(sylt.back().osea->depthPath.empty() && sylt.back().osea->depthSha256.empty(),
                 "Disabled German sounding source still requested");
@@ -669,6 +689,105 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         }
         auto depth = path.parent_path() / (digest(raw)+".depth.pack");
         std::ofstream(depth, std::ios::binary) << raw;
+        {
+            auto layered = views.back();
+            auto slice = std::make_shared<OseaSlice>(*layered.osea);
+            slice->depthPath = depth;
+            layered.osea = slice;
+            const auto hash = digest(digest(data) + digest(raw));
+            require(layered.version() == "hydro6-" + hash, "Depth fingerprint changed");
+            // Interleave a cache commit between extraction and publication,
+            // then evict the cached depth while its staged copy is still in use.
+            fs::remove(depth);
+            const auto plain = extractOseaTile(path, layered, output, {});
+            std::ofstream(depth, std::ios::binary) << raw;
+            require(plain.version() == digest(data) && layered.version() == "hydro6-" + hash,
+                    "Late depth download relabeled a geography-only generation");
+            const auto supplemented = extractOseaTile(path, layered, output, {});
+            fs::remove(depth);
+            require(supplemented.version() == "hydro6-" + hash && layered.version() == digest(data),
+                    "Cache eviction relabeled an extracted depth generation");
+            std::ofstream(depth, std::ios::binary) << raw;
+            // This checksummed fixture contains charted observations. A
+            // modeled catalog reference must never promote those to soundings.
+            slice->depthSource = "ga-perth-2026";
+            rejects([&]{ cacheOseaDepth(layered, true, {}); });
+            rejects([&]{ extractOseaTile(path, layered, output, {}); });
+            require(!fs::exists(fs::path(output).replace_extension(".oh6")),
+                    "Rejected source left a staged companion");
+            // Attribution validation accounts for the whole pack and the
+            // largest decoded frame, and cannot quarantine a valid pack when
+            // preparation has temporarily consumed the available memory.
+            auto modeled = b;
+            modeled.points.clear();
+            modeled.source["dataset"] = "ga-perth-2026";
+            modeled.source["kind"] = "modeled";
+            auto frame = h::encode(modeled);
+            h::Bytes modeledPayload;
+            h::varint(modeledPayload, frame.size());
+            modeledPayload.insert(modeledPayload.end(), frame.begin(), frame.end());
+            const std::string modeledRaw(modeledPayload.begin(), modeledPayload.end());
+            auto modeledSlice = std::make_shared<OseaSlice>(*slice);
+            auto modeledPack = std::make_shared<OseaPack>(*slice->pack);
+            modeledPack->hydrography = std::make_shared<const Json>(Json{{"ga-perth-2026", modeled.source}});
+            modeledSlice->pack = modeledPack;
+            modeledSlice->depthPath = path.parent_path() / (digest(modeledRaw) + ".depth.pack");
+            modeledSlice->depthBytes = modeledRaw.size();
+            modeledSlice->depthSha256 = digest(modeledRaw);
+            modeledSlice->localEvaluation = false;
+            auto modeledCell = layered;
+            modeledCell.osea = modeledSlice;
+            const fs::path incoming = modeledSlice->depthPath.string() + ".incoming";
+            std::ofstream(incoming, std::ios::binary) << modeledRaw;
+            const auto required = modeledRaw.size() + hydroFrameBudget(frame.size(),
+                ZSTD_getFrameContentSize(frame.data(), frame.size()));
+            ResourceManager resources({.cpuBytes = 64*mib, .temporaryBytes = 16*mib});
+            {
+                auto busy = resources.tryReserve(ResourceKind::preparation, 13*mib);
+                require(bool(busy), "Could not simulate concurrent preparation");
+                bool denied = false;
+                try { cacheOseaDepth(modeledCell, false, {}, &resources); }
+                catch (const ResourcePressure&) { denied = true; }
+                require(denied && fs::is_regular_file(incoming) && !fs::exists(modeledSlice->depthPath),
+                        "Decoder contention discarded or published a completed transfer");
+            }
+            cacheOseaDepth(modeledCell, false, {}, &resources);
+            require(!fs::exists(incoming) && fs::is_regular_file(modeledSlice->depthPath),
+                    "Retry did not validate and install the completed transfer");
+            {
+                auto busy = resources.tryReserve(ResourceKind::preparation, 13*mib);
+                require(bool(busy), "Could not simulate concurrent preparation");
+                const auto geography = extractOseaTile(path, modeledCell, output, {}, &resources);
+                require(geography.version() == digest(data) &&
+                        !fs::exists(fs::path(output).replace_extension(".oh6")),
+                        "Decoder contention blocked or mislabeled the geographic tile");
+                bool denied = false;
+                try { cacheOseaDepth(modeledCell, false, {}, &resources); }
+                catch (const ResourcePressure&) { denied = true; }
+                require(denied && fs::is_regular_file(modeledSlice->depthPath) &&
+                        !fs::exists(modeledSlice->depthPath.string() + ".invalid"),
+                        "Memory contention quarantined a valid depth pack");
+            }
+            cacheOseaDepth(modeledCell, false, {}, &resources);
+            const auto memory = resources.snapshot();
+            const auto kind = static_cast<std::size_t>(ResourceKind::decompression);
+            require(memory.peakBytes[kind] >= required && memory.bytes[kind] == 0,
+                    "Depth attribution decoder was not admitted or leaked its charge");
+            const auto refined = extractOseaTile(path, modeledCell, output, {}, &resources);
+            require(refined.version() == modeledCell.version() && refined.version() != digest(data),
+                    "Refinement did not recover the cached depth after memory became available");
+            fs::remove(modeledSlice->depthPath);
+            std::ofstream(incoming, std::ios::binary) << std::string(modeledRaw.size(), 'x');
+            rejects([&]{ cacheOseaDepth(modeledCell, false, {}, &resources); });
+            require(!fs::exists(incoming) && !fs::exists(modeledSlice->depthPath),
+                    "An altered incoming companion survived validation");
+            slice->depthSource = "PANGAEA.898407";
+            require(layered.version() == "points6-" + hash, "Lost historical soundings marker");
+            slice->depthSource = "PANGAEA.972152";
+            require(layered.version() == "grid6-" + hash, "Survey fingerprint changed");
+            slice->depthSource = "PANGAEA.972153";
+            require(layered.version() == "syltgrid6-" + hash, "Sylt fingerprint changed");
+        }
         extractOseaTile(path,views.back(),output,{});
         int groups = 0, areas = 0, contours = 0;
         readOseaRecords(output,[&](const ChartFeature& f) {
@@ -702,6 +821,60 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 require(!native_enc_detail::scanEncRecords(records, EncOrigin{}, settings, {}).second,
                         "An evaluation contour was selected as a safety contour");
             }
+        }
+        {
+            auto modeled = b;
+            modeled.source["kind"]="modeled";
+            modeled.source["navigationSuitable"]=false;
+            modeled.source["dataset"]="fixture";
+            modeled.source["edition"]="2026";
+            modeled.source["processingSha256"]=digest("test");
+            auto stage=[&] {
+                auto encoded=h::encode(modeled);
+                h::Bytes frame;
+                h::varint(frame,encoded.size());
+                frame.insert(frame.end(),encoded.begin(),encoded.end());
+                std::ofstream(fs::path(output).replace_extension(".oh6"),std::ios::binary)
+                    .write(reinterpret_cast<const char*>(frame.data()),frame.size());
+            };
+            stage();
+            rejects([&]{ readOseaRecords(output,[](const ChartFeature&){},{}); });
+            modeled.points.clear();
+            // A contour wholly inside the fixture island must disappear.
+            modeled.shapes.push_back({{{"layer","DEPCNT"},{"VALDCO","30"}},
+                {{{600000,500600000},{900000,500900000}}},false});
+            stage();
+            int derived=0;
+            auto modelMetadata = readOseaRecords(output,[&](const ChartFeature& f) {
+                if (f.sourceType!="osea:DepthContour" && f.sourceType!="osea:DepthArea") return;
+                const auto* index = featureAttribute(f.sourceAttributes,"osea:sourceIndex");
+                require(std::string_view(f.conversion) == Conversion::modeledDepth &&
+                        index && std::get<std::int64_t>(*index) == 0 &&
+                        !featureAttribute(f.sourceAttributes,"osea:quality"),"Modeled header was not shared");
+                ++derived;
+            },{});
+            require(featureAttribute(modelMetadata.sourceAttributes,"osea:source[0].edition") &&
+                    featureAttribute(modelMetadata.sourceAttributes,"osea:source[0].dataset"),"Missing modeled provenance");
+            require(derived==2,"Missing modeled contours or depth areas");
+
+            // Direct-file opens bypass Catalog::open. Even a well-formed charted
+            // frame following a valid model must not inject coarse soundings.
+            const auto coastal = cache / "b3_0_500000000.osea";
+            const auto sidecar = fs::path(coastal).replace_extension(".oh6");
+            std::ofstream(coastal, std::ios::binary) << tile("B42", false, osea::bandBit(3));
+            fs::copy_file(fs::path(output).replace_extension(".oh6"), sidecar);
+            int models = 0, soundings = 0;
+            auto inspect = [&](const ChartFeature& f) {
+                if (std::string_view(f.conversion) == Conversion::modeledDepth) ++models;
+                if (f.type == "Sounding") ++soundings;
+            };
+            readOseaRecords(coastal, inspect, {});
+            require(models == 2, "Standalone coastal model lost");
+            std::ofstream(sidecar, std::ios::binary | std::ios::app) << raw;
+            rejects([&]{ readOseaRecords(coastal, inspect, {}); });
+            require(!soundings, "Standalone coastal survey supplied navigation observations");
+            fs::remove(sidecar);
+            fs::remove(coastal);
         }
         // Read a previously extracted point-only sidecar even in the OFF build.
         b.shapes.clear();

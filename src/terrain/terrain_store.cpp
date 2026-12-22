@@ -1063,7 +1063,8 @@ std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
     return lookupTerrain(id, nullptr);
 }
 
-TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDirectory, bool verify) {
+TerrainStoreStatus normalizedTerrainStatus(
+    const std::filesystem::path& cacheDirectory, bool verify, TerrainInspection mode) {
     if (cacheDirectory.empty()) return {};
     const auto path = cacheDirectory / terrainStoreCacheDirectory / normalizedTerrainDatabaseName;
     std::unique_lock inspecting(schemaPublication);
@@ -1072,14 +1073,15 @@ TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDir
     const auto wal = storedBytes(path.string() + "-wal");
     const auto walBytes = wal.value_or(0);
     const auto shared = storedBytes(path.string() + "-shm");
-    if (walBytes && !shared.value_or(0) && storedBytes(path.string() + "-wal").value_or(0)) {
+    if (mode == TerrainInspection::passive && walBytes && !shared.value_or(0) && storedBytes(path.string() + "-wal").value_or(0)) {
         throw std::runtime_error("Normalized terrain WAL requires SQLite recovery before inspection");
     }
 
     // The first schema commit uses a rollback journal, before WAL mode
     // starts. Even an empty WAL can belong to a live writer. Let SQLite
     // obtain its read lock in both cases. Preserve sidecar-free idle reads.
-    const bool active = wal || shared || storedBytes(path.string() + "-journal");
+    const bool active = mode == TerrainInspection::concurrent || wal || shared ||
+                        storedBytes(path.string() + "-journal");
     const auto filename = active ? path.string() : immutableSqliteUri(path);
     const auto db = openDatabase(chart::platform::narrow(filename).c_str(), SQLITE_OPEN_READONLY | (active ? 0 : SQLITE_OPEN_URI));
     execute(db.get(), "PRAGMA query_only = ON; BEGIN");

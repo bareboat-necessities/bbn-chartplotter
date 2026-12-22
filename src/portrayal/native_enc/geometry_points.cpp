@@ -54,7 +54,8 @@ void GeometryReader::read_geometry(const OGRGeometry& geometry, std::string_view
             const auto& tags = current_feature_->sourceAttributes;
             const auto* kind = featureAttribute(tags, "osea:kind");
             const auto* datum = featureAttribute(tags, "osea:datum");
-            if (kind && datum && attributeText(*kind) == "interpolated" && attributeText(*datum) == "MSL") {
+            const bool modeled = kind && attributeText(*kind) == "modeled";
+            if (kind && datum && (modeled || (attributeText(*kind) == "interpolated" && attributeText(*datum) == "MSL"))) {
                 const auto& curve = *geometry.toLineString();
                 OGREnvelope box;
                 curve.getEnvelope(&box);
@@ -72,11 +73,12 @@ void GeometryReader::read_geometry(const OGRGeometry& geometry, std::string_view
                 }
                 // Explicit units and reference prevent an interpolated isoline
                 // label from looking like a single observed sounding.
-                if (const auto* value = featureAttribute(tags, "VALDCO"); value && span >= 600.) {
-                    const auto label = attributeText(*value) + " m MSL";
+                if (const auto* value = featureAttribute(tags, "VALDCO"); value && span >= (modeled ? 6000. : 600.)) {
+                    const auto label = attributeText(*value) + (modeled ?
+                        (attributeText(*datum) == "MSL" ? " m MSL (model)" : " m (model)") : " m MSL");
                     const PositionedText text{.label = label, .offset_y = -3., .font_size = 9};
                     add_chart_instruction(project(curve, last / 2), feature, catalogue_text_instruction(text),
-                        true, stricter_scale_limit(style.max_scale, 18000), label, acronym);
+                        true, stricter_scale_limit(style.max_scale, modeled ? 700000 : 18000), label, acronym);
                 }
                 break;
             }

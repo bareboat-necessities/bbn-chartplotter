@@ -1,6 +1,6 @@
 The MIT-licensed OSEA 6 reader is copied unchanged from
-[osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles/tree/5f9c2ece6a557c7c5d1f7f3f221fbc70a6099ce2)
-at revision 5f9c2ece6a557c7c5d1f7f3f221fbc70a6099ce2.
+[osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles/tree/fe7e207b643c31fdcc7daafcfc55146ebc104e19)
+at revision fe7e207b643c31fdcc7daafcfc55146ebc104e19.
 
 Update `include/osea/hydro.hpp`, `src/reader.cpp`, `src/frames.hpp`, `src/public.hpp`,
 `include/osea/identity.hpp`, `include/osea/reader.hpp`, `include/osea/vocabulary.hpp` and `LICENSE` together. Also sync `OSEA-NOTICES.md` into `docs/` for installed packages.

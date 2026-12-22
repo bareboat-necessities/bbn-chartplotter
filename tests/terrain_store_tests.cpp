@@ -430,9 +430,13 @@ void inspectStore(const FixtureDirectory& fixture) {
 
     {
         TerrainStore writer(database);
+        expect(normalizedTerrainStatus(cache, false, TerrainInspection::concurrent).rows == 0,
+               "Concurrent reader saw rows before the first terrain write");
         for (const auto* generation : {"clean", "payload", "provenance", "coordinate", "generation"}) {
             expect(writer.write(generation, tile({4, 1, 1})), "Could not publish verification fixture");
         }
+        const auto snapshot = normalizedTerrainStatus(cache, true, TerrainInspection::concurrent);
+        expect(snapshot.rows == 5 && snapshot.invalid == 0, "Concurrent reader missed committed terrain");
         const auto live = normalizedTerrainStatus(cache, true);
         expect(live.rows == 5 && live.invalid == 0 && live.bytes == fs::file_size(database) + fs::file_size(wal),
                "Inspector omitted normalized terrain committed in the live WAL");

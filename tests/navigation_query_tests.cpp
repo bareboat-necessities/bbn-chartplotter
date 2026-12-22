@@ -253,6 +253,9 @@ void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore
     auto depth = feature("repeat-depth", "DepthArea", "DEPARE", rectangle(9, 40, 9.02, 40.02));
     depth.sourceAttributes = {{"DRVAL1", 2.0}, {"DRVAL2", 5.0}};
     cell.features.push_back(std::move(depth));
+    auto modeled = feature("modeled-depth", "DepthArea", "osea:DepthArea", rectangle(9, 40, 9.02, 40.02));
+    modeled.sourceAttributes = {{"osea:kind", std::string("modeled")}, {"DRVAL1", 1.0}, {"DRVAL2", 3.0}};
+    cell.features.push_back(std::move(modeled));
     writer.replace("repeat-route", "repeat-route.000", "rr-1-0", cell);
 
     NavigationQuery query;
@@ -264,11 +267,26 @@ void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore
         query.points.push_back({i % 2 ? 9.018 : 9.002, 40.01});
     }
     const auto repeated = queryNavigation(store, query);
+    const auto& grid = match(repeated, "modeled-depth");
+    require(grid.chartedValues.empty() &&
+            std::ranges::find(grid.roles, NavigationFeatureRole::shallowDepthArea) == grid.roles.end(),
+            "Modeled OSEA limits became navigational depths");
     const auto& same = match(repeated, "repeat-depth");
     require(same.metadataRegions.size() == 1 && same.chartedValues.front().datum == "12" &&
             same.chartedValues.front().units == "m" && !same.chartedValues.front().uncertain &&
             std::ranges::find(same.roles, NavigationFeatureRole::shallowDepthArea) != same.roles.end(),
             "Repeated route legs consumed the distinct metadata piece budget");
+
+    // Keep the untagged observation guard above. Newly imported layers
+    // must also leave room for charted features in the spatial scan.
+    cell.features.back().conversion = Conversion::modeledDepth;
+    std::swap(cell.features[1], cell.features[2]);
+    writer.replace("repeat-route", "repeat-route.000", "rr-tagged", cell);
+    auto bounded = query;
+    bounded.limit = bounded.candidateLimit = 1;
+    const auto one = queryNavigation(store, bounded);
+    require(!one.next && one.matches.size() == 1 && !match(one, "repeat-depth").chartedValues.empty(),
+            "Modeled area consumed the only navigation slot");
 
     const auto local = [](std::string id, double west, double east) {
         auto featureRecord = feature(std::move(id), "SoundingDatum", "M_SDAT", rectangle(west, 40, east, 40.02));

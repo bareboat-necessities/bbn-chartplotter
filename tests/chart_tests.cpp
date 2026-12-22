@@ -1581,6 +1581,8 @@ std::string paletteStylesheet(unsigned base) {
 }
 
 void testPaletteTokens() {
+    static_assert(chart::oseaWaterTint(chart::color(0, 60, 255, 170), chart::color(90, 120, 60))
+                  == chart::color(30, 80, 190, 170));
     const auto day = paletteStylesheet(20);
     const auto tokens = chart::PaletteColors::tokens(day);
     for (const auto base : {20U, 90U, 200U}) {

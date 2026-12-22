@@ -20,6 +20,8 @@ inline constexpr bool oseaPointEquipment(std::string_view type) {
 void normalizeOseaSoundingCodes(ChartFeature& feature);
 std::size_t oseaDecoderReservation(std::size_t wholeCellEstimate);
 inline constexpr std::size_t wholeCellDecoderOverhead = 4 * 1024 * 1024;
+// Inspect only depth frame headers; no decompression or geometry allocation.
+std::size_t oseaDepthReservation(const std::filesystem::path& depth, std::stop_token stop);
 std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::size_t estimate,
                                        std::stop_token stop);
 // Queue admission precedes extraction. Charge the largest possible single

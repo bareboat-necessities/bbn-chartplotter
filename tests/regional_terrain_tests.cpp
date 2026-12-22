@@ -264,7 +264,9 @@ void testBackgroundRelief(const FixtureDirectory& fixture) {
         }
         return false;
     };
-    const auto prepared = [&] { return normalizedTerrainStatus(cache, false).rows >= 1; };
+    const auto prepared = [&] {
+        return normalizedTerrainStatus(cache, false, TerrainInspection::concurrent).rows >= 1;
+    };
     std::atomic<bool> started{}, release{}, aborted{};
     std::atomic<int> calls{};
     {

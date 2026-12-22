@@ -331,6 +331,59 @@ jobs:
           compression-level: 0
           overwrite: true
 
+  osea-views:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[osea-views]')
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        region: [japan, australia, europe]
+    timeout-minutes: 100
+    container: public.ecr.aws/docker/library/debian:trixie
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bbn-chartplotter-trixie-amd64
+          path: packages
+      - name: Install the tested binary and rendering tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get -o Acquire::Retries=3 update -qq
+          apt-get -o Acquire::Retries=3 install -y --no-install-recommends ./packages/*.deb \
+            ca-certificates curl jq python3-gdal xauth xvfb mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk \
+            build-essential cmake pkg-config libgdal-dev libgeos-dev libxml2-dev libosmium2-dev libprotozero-dev \
+            libssl-dev libsqlite3-dev libcairo2-dev libexpat1-dev libzstd-dev nlohmann-json3-dev zlib1g-dev
+          echo "pin=$(sed -n 's/^ *ref: \([0-9a-f]\{40\}\)$/\1/p' .github/workflows/osea-europe.yml)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: bareboat-necessities/osm-chart-tiles
+          ref: ${{ env.pin }}
+          path: tiles
+          persist-credentials: false
+      - name: Build the pinned raster processor
+        if: matrix.region != 'europe'
+        run: |
+          bash tools/storage/osea_europe.sh check-pin
+          cmake -S tiles -B tiles/build -DOSEA_GENERATOR=ON -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build tiles/build --target osea-bathymetry --parallel 3
+      - name: Capture paired offline Vulkan frames
+        run: bash tools/storage/osea_views.sh "${{ matrix.region }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: osea-views-${{ matrix.region }}
+          path: evidence/*.png
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish Trixie Debian packages
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.cli_smoke

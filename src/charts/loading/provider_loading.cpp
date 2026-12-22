@@ -335,14 +335,15 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
             // copying or decoding its neighbours on every warm page load.
             const TemporaryDirectory staging(saved.parent_path());
             const auto tile = staging.path() / (cell.cell + ".osea");
+            ProviderCell stagedCell;
             {
                 prep::Timer timer(prep::extract);
-                extractOseaTile(saved, cell, tile, stop);
+                stagedCell = extractOseaTile(saved, cell, tile, stop, sources.resources.get());
             }
             packageLock.reset();
             if (!warmOnly && (pass == OseaPass::preview || current)) {
                 try {
-                    if (auto page = previewOseaPage(sources, compiler, cell, tile, stop)) return page;
+                    if (auto page = previewOseaPage(sources, compiler, stagedCell, tile, stop)) return page;
                 } catch (const ResourcePressure&) {
                     throw;
                 } catch (const std::exception& failure) {
@@ -356,19 +357,19 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
                 // Publish the entire cell independently of whether every
                 // visible mesh frame fits in the decoded chart budget.
                 prepareGeneration(compiler, cell.provider, cell.id(), saved, tile, {}, {}, key,
-                                  installed, stop, sources.meshRequest, true, false, &cell, decoderFinished);
+                                  installed, stop, sources.meshRequest, true, false, &stagedCell, decoderFinished);
                 const auto ready = compiler.inventory().active("installed", cell.id(), /*includeCoverage=*/false);
                 if (!ready) throw std::runtime_error("Missing prepared OpenSeaMap cell " + cell.cell);
                 try {
                     return loadPublished(compiler, *ready, stop, sources.meshRequest);
                 } catch (const ChartPageTooLarge&) {
                     checkStop(stop);
-                    if (auto page = previewOseaPage(sources, compiler, cell, tile, stop)) return page;
+                    if (auto page = previewOseaPage(sources, compiler, stagedCell, tile, stop)) return page;
                     throw;
                 }
             }
             return prepareGeneration(compiler, cell.provider, cell.id(), saved, tile, {}, {}, key,
-                                     installed, stop, sources.meshRequest, warmOnly, false, &cell, decoderFinished, initial);
+                                     installed, stop, sources.meshRequest, warmOnly, false, &stagedCell, decoderFinished, initial);
         }
         const auto key = fingerprintSources({saved}, stop, {}, compiler.cacheDirectory());
         auto available = cell;

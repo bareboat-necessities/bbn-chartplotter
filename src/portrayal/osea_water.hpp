@@ -12,6 +12,15 @@ inline constexpr std::array oseaDepthNames{"DEPIT", "DEPVS", "DEPMS", "DEPMD", "
 inline constexpr unsigned oseaDepthFirst = communityWaterPaletteIndex - oseaDepthNames.size();
 static_assert(oseaDepthFirst == 245);
 
+// Soften saturated shallows and black deep water toward the active
+// community palette. Keep the survey glyph and drying areas unchanged.
+constexpr std::uint32_t oseaWaterTint(std::uint32_t depth, std::uint32_t water) {
+    auto channel = [=](unsigned shift) {
+        return (2 * ((depth >> shift) & 255u) + ((water >> shift) & 255u) + 1) / 3;
+    };
+    return color(channel(0), channel(8), channel(16), depth >> 24);
+}
+
 inline std::uint32_t oseaDepthFill(const PaletteColors& tokens, std::uint32_t fill) {
     if ((fill & 0xffffu) != (paletteToken(0) & 0xffffu)) return fill;
     for (unsigned i = 0; i < oseaDepthNames.size(); ++i) {

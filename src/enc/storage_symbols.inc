@@ -754,3 +754,4 @@
     {933, "osea:Daymark"},
     {934, "osea:DepthArea"},
     {935, "osea:MooringWarpingFacility"},
+    {936, "Supplementary modeled depth for inspection only"},

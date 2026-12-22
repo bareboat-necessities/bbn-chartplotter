@@ -708,6 +708,11 @@ void observations(const Geos& geos, const std::vector<QueryPart>& parts, const O
     const auto& feature = match.feature;
     const auto& record = match.record;
     auto& values = match.chartedValues;
+    // Supplementary grids remain inspectable, but cannot supply charted depths.
+    if (feature.sourceType.starts_with("osea:")) {
+        const auto* kind = featureAttribute(record.sourceAttributes, "osea:kind");
+        if (kind && attributeText(*kind) == "modeled") return;
+    }
     const auto append = [&](ChartedValueKind kind, std::optional<double> value, std::optional<double> upper,
                             std::string source) {
         values.push_back({kind, value, upper, {}, {}, {}, std::move(source), false, true, {}});

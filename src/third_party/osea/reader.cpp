@@ -1,6 +1,34 @@
 #include "public.hpp"
+#include <osea/hydro.hpp>
 
 namespace osea {
+namespace {
+constexpr uint64_t modeledDepthLimit = 4ull << 20;
+struct DepthRule {
+  std::string_view id, datum;
+  unsigned bands;
+  std::string_view region{}, sha{};
+};
+const DepthRule& depthRule(std::string_view id) {
+  static constexpr DepthRule rules[]{
+    {"RWS","",8},
+    {"PANGAEA.972152","MSL",8},
+    {"PANGAEA.972153","MSL",8},
+    {"PANGAEA.898407","Normal Null, EGG97, geoid separation 40.17 m",8},
+    // BEGIN generated bathymetry rules
+    {"nied-nankaiTrough-2020","GtTM native (unspecified)",4,"japan","ef67ea90fcf8baea2a098db81e37515f75fcaea9c054c65e2a89b723fd1b72e3"},
+    {"nied-eastJapan-2020","GtTM native (unspecified)",4,"japan","c7fc32f52d002eac159be5495cd54c2d0d835916dd591612a7bbb0579a7c8b25"},
+    {"nied-japanSea-2020","GtTM native (unspecified)",4,"japan","7b06e3523a7c620e3ff89de344c83f7b4ee92df28542e55dcbbebb4578cfa3b9"},
+    {"ga-perth-2026","MSL",12,"australia","a8d2b62d9d530042c00d7520e09e57defe6109d00300fa34cf6dbcc40843aeb9"},
+    {"ga-australia-2026","MSL",6,"australia","4f1409ce9edcd451a850611791c300eeb383d905ce48fa1823a9b8ca5e6ddec6"},
+    {"gebco-2026-japan","MSL",7,"japan","0806f3c91426fc9f8cf4ae73bd64511f02f4964c494aa3160a8101ff99e4cc8a"},
+    {"gebco-2026-australia","MSL",7,"australia","145618156590f79021fb179084c5f03a958cf09ee3e5843dc30977ea87b8e7d2"},
+    // END generated bathymetry rules
+  };
+  for(const auto& rule:rules) if(rule.id==id) return rule;
+  throw std::runtime_error("unknown hydrographic source");
+}
+}
 Json bandTable() {
   Json table = Json::array();
   unsigned n = 0;
@@ -89,18 +117,39 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
     if (row.contains("depth")) {
       const auto &depth = row.at("depth");
       t.depthSha256 = depth.at("sha256").get<std::string>();
-      require(t.band == 4 && digest(t.depthSha256) &&
+      require(digest(t.depthSha256) &&
                   depth.at("bytes").is_number_unsigned(),
               "invalid depth reference");
-      t.depthSource = depth.at("source").get<std::string>();
-      t.depthDatum = depth.at("datum").get<std::string>();
-      require((t.depthSource == "RWS" && !t.depthDatum.empty() && t.depthDatum.size() <= 48) ||
-                  ((t.depthSource == "PANGAEA.972152" || t.depthSource == "PANGAEA.972153") && t.depthDatum == "MSL") ||
-                  (t.depthSource == "PANGAEA.898407" && t.depthDatum == "Normal Null, EGG97, geoid separation 40.17 m"),
-              "unknown hydrographic source or datum");
       t.depthBytes = depth.at("bytes").get<uint64_t>();
       require(t.depthBytes > 0 && t.depthBytes <= (128ull << 20),
               "invalid depth size");
+      Json origins;
+      if (depth.contains("sources")) {
+        origins=depth.at("sources");
+        require(origins.is_object() && origins.size()>=2 && origins.size()<=16 &&
+                !depth.contains("source") && !depth.contains("datum"),"ambiguous depth sources");
+      } else {
+        origins[depth.at("source").get<std::string>()]=depth.at("datum");
+      }
+      for (const auto &[id,value]:origins.items()) {
+        auto datum=value.get<std::string>();
+        const auto &rule=depthRule(id);
+        require((rule.bands & bandBit(t.band)) && !datum.empty() && datum.size()<=48 &&
+                (rule.datum.empty() || datum==rule.datum),"invalid depth source band or datum");
+        if (!rule.region.empty()) {
+          require(t.depthBytes <= modeledDepthLimit, "modeled depth size limit");
+          const auto &meta=j.at("hydrography").at(id);
+          require(a.at("url").get<std::string>().find("/tiles-"+std::string(rule.region)+"-v6-")!=std::string::npos &&
+                  meta.at("dataset")==id && meta.at("datum")==datum &&
+                  meta.at("sha256")==std::string(rule.sha) && meta.at("navigationSuitable")==false &&
+                  meta.at("kind")=="modeled" && meta.at("units")=="m" &&
+                  digest(meta.at("processingSha256").get<std::string>()),"invalid modeled depth metadata");
+        } else require(origins.size()==1,"private sources cannot be mixed");
+        if(!t.depthSource.empty()) t.depthSource+=",";
+        t.depthSource+=id;
+        if(t.depthDatum.empty()) t.depthDatum=datum;
+        else if(t.depthDatum!=datum) t.depthDatum="mixed";
+      }
     }
     const auto &counts = row.at("features");
     require(counts.is_array() && std::is_sorted(counts.begin(), counts.end()) &&
@@ -221,6 +270,54 @@ std::vector<Tile> Catalog::query(Bounds b, unsigned scale, bool display) const {
   hits.reserve(selected.size());
   for (auto i : selected) hits.push_back(tiles[i]);
   return hits;
+}
+void verifyModeledDepth(const Tile &tile, const std::filesystem::path &path,
+                        const Json &hydrography, std::stop_token stop) {
+  auto first = tile.depthSource.substr(0, tile.depthSource.find(','));
+  if (depthRule(first).region.empty()) return;
+  Tile file;
+  file.file = path;
+  Limits limits;
+  limits.tileBytes = modeledDepthLimit;
+  Input input(file, limits);
+  require(input.size == tile.depthBytes, "depth length mismatch");
+  const auto data = input.get(0, input.size);
+  require(sha(data) == tile.depthSha256, "depth digest mismatch");
+  hydro::Cursor cursor{data};
+  std::string sources, prior;
+  while (cursor.pos < data.size()) {
+    poll(stop);
+    auto n = cursor.number(34u << 20);
+    require(n <= data.size() - cursor.pos, "short depth block");
+    auto begin = data.begin() + cursor.pos;
+    auto block = hydro::decode(Bytes(begin, begin + n));
+    cursor.pos += n;
+    const auto id = block.source.at("dataset").get<std::string>();
+    require(id > prior && block.source == hydrography.at(id) &&
+            block.points.empty() && !block.shapes.empty(), "invalid depth attribution");
+    if (!sources.empty()) sources += ',';
+    sources += id;
+    prior = id;
+    for (const auto &shape : block.shapes) {
+      require(shape.attributes.at("layer") == (shape.polygon ? "DEPARE" : "DEPCNT"),
+              "invalid modeled feature");
+      for (const auto &path : shape.paths)
+        for (auto [x, y] : path)
+          require(x / 1e7 >= tile.bounds[0] && x / 1e7 <= tile.bounds[2] &&
+                  y / 1e7 >= tile.bounds[1] && y / 1e7 <= tile.bounds[3],
+                  "depth geometry outside tile");
+    }
+  }
+  require(sources == tile.depthSource, "depth source list mismatch");
+}
+void Catalog::verifyModeledDepths(std::stop_token stop) const {
+  const Json empty;
+  const auto &registry = metadata.contains("hydrography") ? metadata.at("hydrography") : empty;
+  for (const auto &tile : tiles) {
+    poll(stop);
+    if (tile.depthSha256.empty() || tile.band == 5) continue; // shared with approach
+    verifyModeledDepth(tile, tile.file.parent_path() / (tile.depthSha256 + ".depth.pack"), registry, stop);
+  }
 }
 namespace {
 Stats readFrames(const Tile &t, const Query &q, const Visitor &visit, Limits limits,
