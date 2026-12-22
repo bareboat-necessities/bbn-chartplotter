@@ -132,11 +132,13 @@ inline int visibilityPriority(const VisibilityMetadata& feature, double groundMp
     switch (feature.category) {
     case VisibilityClass::hazard: return 900;
     case VisibilityClass::landfall: return 820;
-    case VisibilityClass::routing: return 800;
     case VisibilityClass::offshoreAid: return 750;
     case VisibilityClass::channelAid: return 700;
     case VisibilityClass::notice: return 660;
     case VisibilityClass::localMark: return 600;
+    // Area names and symbols must never hide a charted aid or notice mark.
+    // On regional views, routeing still outranks ordinary place names.
+    case VisibilityClass::routing: return groundMpp >= 500 ? 640 : 590;
     case VisibilityClass::majorGeographic: return groundMpp >= 500 ? 850 : 575;
     case VisibilityClass::sounding: return 550;
     case VisibilityClass::geographic: return groundMpp >= 500 ? 620 : 475;
