@@ -272,12 +272,12 @@ def run_suite(args, work):
     shapes = work / "shapefiles"
     run("generate OSM shapefile fixture", assets / "basemap-mesh-tests", "--write-fixture", shapes)
     cli("import OSM shapefiles", *empty, "--import-basemap", shapes, "--wrap-basemap-antimeridian",
-        "--prepare-jobs", "2", expect="resolution crude | built",
+        "--prepare-jobs", "2", expect="resolution low | built",
         extra_env={"PROJ_DATA": str(work / "nonexistent-proj-data")})
-    cli("installed basemap status", *empty, "--basemap-status", expect="crude | source local-")
-    cli("reinstall cached OSM basemap", *empty, *offline, "--install-basemap", "crude",
-        "--download-jobs", "2", expect="resolution crude | reused")
-    cli("prepare cached basemap", *empty, *offline, "--prepare-basemap", expect="resolution crude | reused")
+    cli("installed basemap status", *empty, "--basemap-status", expect="low | source local-")
+    cli("reinstall cached OSM basemap", *empty, *offline, "--install-basemap", "low",
+        "--download-jobs", "2", expect="resolution low | reused")
+    cli("prepare cached basemap", *empty, *offline, "--prepare-basemap", expect="resolution low | reused")
     prepared = cli("prepare cached charts headlessly", *empty, *offline, "--prepare-cached",
                    "--prepare-jobs", "2", "--profile",
                    expect="Cached ENC meshes ready: 0/0")

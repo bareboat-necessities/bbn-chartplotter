@@ -215,7 +215,7 @@ void testViewerUiPresentation() {
     Renderer renderer(window.get(), {.samples = 1});
     SelectionInspector inspector(5, {});
     ViewerLayers layers;
-    ViewerUi ui(renderer, inspector, false, layers, {});
+    ViewerUi ui(renderer, inspector, false, layers, {.offline = true});
     const Bounds bounds{-10000, -10000, 10000, 10000};
     Interaction interaction(window.get(), bounds, true, false, {}, 0, 0, false, {});
     UiFrame frame{.logical = windowSize(window.get()), .palette = ChartPalette::day};
@@ -271,6 +271,16 @@ void testViewerUiPresentation() {
            interaction.view().tilt == beforeToggle.tilt, "Ctrl+S changed the piano or tilted the chart");
     press(SDLK_s, KMOD_CTRL);
     expect(present().uiElements == initial.uiElements && ui.statusHeight(), "Bar did not return");
+    press(SDLK_k, KMOD_CTRL);
+    for (const auto palette : {ChartPalette::day, ChartPalette::dusk, ChartPalette::night}) {
+        frame.palette = palette;
+        expect(present().uiElements && ui.menuOpen() && !ui.piano().height(),
+               "Pack manager failed to open over the chart");
+    }
+    frame.palette = ChartPalette::day;
+    press(SDLK_ESCAPE);
+    present();
+    expect(!ui.menuOpen() && ui.piano().height(), "Closing the pack manager left a modal panel");
     press(SDLK_l, KMOD_SHIFT);
     present();
     expect(ui.menuOpen() && !ui.piano().height(), "The layer picker did not cover the piano");

@@ -4,6 +4,7 @@
 
 #include "platform/files.hpp"
 #include "charts/basemap_runtime.hpp"
+#include "charts/pack_roots.hpp"
 
 #include "charts/basemap_mesh.hpp"
 #include "charts/cache.hpp"
@@ -41,9 +42,9 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
-constexpr std::array levels{BasemapResolution::crude, BasemapResolution::low, BasemapResolution::medium,
+constexpr std::array levels{BasemapResolution::low, BasemapResolution::medium,
                             BasemapResolution::high, BasemapResolution::full};
-constexpr std::array<std::string_view, levels.size()> levelNames{"crude", "low", "medium", "high", "full"};
+constexpr std::array<std::string_view, levels.size()> levelNames{"low", "medium", "high", "full"};
 constexpr std::array scaleBoundaries{25'000'000.0, 1'000'000.0, 50'000.0};
 constexpr std::size_t maxVisiblePages = 768;
 constexpr std::size_t maxNearbyPages = 48;
@@ -174,7 +175,7 @@ private:
         // writes. Use the same optional memory limits as chart prefetch.
         scheduler_detail::runningPriority = Priority::nearbyChart;
         chart::platform::lowerThreadPriority(); // Best effort; scheduler and memory limits still apply.
-        for (const auto level : levels | std::views::drop(1)) {
+        for (const auto level : levels) {
             auto delay = 2s;
             const auto report = [&](const std::exception& error) {
                 if (!stop.stop_requested()) {
@@ -184,6 +185,10 @@ private:
             };
             while (waitForIdle(stop)) {
                 try {
+                    if (std::ranges::any_of(packRoots(), [level](const auto& root) {
+                            return root.parent_path().filename() == "world-shapes" &&
+                                   std::filesystem::is_regular_file(preparedBasemapPath(root, level));
+                        })) break;
                     // The installer releases operation.lock before preparation
                     // retakes it to verify and publish the new generation.
                     const auto source = install(level, stop);
@@ -295,13 +300,11 @@ DecodedPage decode(const BasemapMeshStore& store, const BasemapPage& page, const
 } // namespace
 
 BasemapResolution basemapResolutionForScale(double denominator, std::optional<BasemapResolution> previous) {
-    if (!std::isfinite(denominator) || denominator <= 0) return BasemapResolution::crude;
-    // Crude remains available to the fallback search but is never the target.
-    constexpr std::size_t first = 1;
-    auto level = previous ? std::max(first, resolutionIndex(*previous)) : first;
+    if (!std::isfinite(denominator) || denominator <= 0) return BasemapResolution::low;
+    auto level = previous ? resolutionIndex(*previous) : 0;
     const auto closer = previous ? 0.85 : 1.0;
-    while (level + 1 < levels.size() && denominator <= scaleBoundaries[level - first] * closer) ++level;
-    while (level > first && denominator > scaleBoundaries[level - first - 1] * 1.15) --level;
+    while (level + 1 < levels.size() && denominator <= scaleBoundaries[level] * closer) ++level;
+    while (level > 0 && denominator > scaleBoundaries[level - 1] * 1.15) --level;
     return levels[level];
 }
 

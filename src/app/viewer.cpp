@@ -245,7 +245,7 @@ struct ViewerState {
                 const auto field = *status.safetyInput;
                 const auto value = depth(status.safetyText, safetyLabel(field));
                 auto& portrayal = status.requestedSafety.portrayal;
-                if (field == SafetyField::contour && !portrayal.two_shades.value_or(true) &&
+                if (field == SafetyField::contour && !portrayal.two_shades.value_or(chart::PortrayalSettings{}.two_shades) &&
                     (value < portrayal.shallow_contour.value_or(0) ||
                      value > portrayal.deep_contour.value_or(std::numeric_limits<double>::infinity()))) {
                     throw std::invalid_argument("Safety contour must be between the shallow and deep contours");
@@ -1082,7 +1082,8 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     status.layers = {options.display, status.initialProviders, options.reliefStyle};
     ViewerUi ui(renderer, inspector, options.touchCrosshair, status.layers,
                 {.initialProviders = status.initialProviders, .basemapOnly = options.basemapOnly,
-                 .localInputs = !options.sources.localInputs.empty(), .reliefEnabled = options.reliefEnabled});
+                 .localInputs = !options.sources.localInputs.empty(), .reliefEnabled = options.reliefEnabled,
+                 .offline = options.sources.offline});
     renderer.setChartDisplay(status.layers.display);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
     const auto camera = chart::presentationView(interaction.view(), status.layers.display);

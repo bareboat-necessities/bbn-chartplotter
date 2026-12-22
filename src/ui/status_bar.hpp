@@ -10,6 +10,7 @@
 
 #include <optional>
 #include <span>
+#include <utility>
 
 union SDL_Event;
 
@@ -22,6 +23,7 @@ public:
     [[nodiscard]] bool expanded() const { return page_ != 0; }
     [[nodiscard]] const StatusContent& content() const { return content_; }
 
+    bool takePackRequest() { return std::exchange(packRequest_, false); }
     bool handle(const SDL_Event& event);
     // Empty content suppresses the bar in batch mode. The editor is transient
     // and remains usable even when the user has switched the bar off.
@@ -45,6 +47,7 @@ private:
     double height_{};
     std::size_t page_{}, pages_{};
     std::vector<DynamicOverlay> rendered_;
+    bool packRequest_{};
     bool enabled_{true}, ready_{}, redraw_{};
 };
 

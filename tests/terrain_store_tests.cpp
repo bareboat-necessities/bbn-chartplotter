@@ -3,6 +3,9 @@
 */
 
 #include "terrain/terrain_store.hpp"
+#include "charts/pack_roots.hpp"
+#include "terrain/pack_index.hpp"
+#include <fstream>
 
 #include <sqlite3.h>
 #include <sys/wait.h>
@@ -103,6 +106,57 @@ int count(const fs::path& file, const char* command) {
     const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(raw, sqlite3_finalize);
     expect(prepared == SQLITE_OK && sqlite3_step(query.get()) == SQLITE_ROW, "Could not count SQLite fixture rows");
     return sqlite3_column_int(query.get(), 0);
+}
+
+void packRelocation(const FixtureDirectory& fixture) {
+    const auto root = fixture.file("packs");
+    const auto directory = root / "osea-japan-3d" / "20261221" / terrainStoreCacheDirectory;
+    fs::create_directories(directory);
+    auto input = tile({5,2,3});
+    {
+        TerrainStore store(directory / "pack.sqlite3");
+        for (int z=0; z<5; ++z)
+            expect(store.write("bbn-pack-v1",tile({z,2>>(5-z),3>>(5-z)})), "Missing parent terrain");
+        expect(store.write("bbn-pack-v1",input), "Terrain fixture could not be persisted");
+    }
+    mutate(directory / "pack.sqlite3","PRAGMA journal_mode=DELETE");
+    std::ofstream(directory / "runs.txt") << "0 0 0 0\n1 0 0 0\n2 0 0 0\n3 0 0 0\n4 1 1 1\n5 3 2 2\n";
+    mutate(root / "registry.sqlite","CREATE TABLE active(id TEXT,revision TEXT);"
+           "CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);"
+           "CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);"
+           "INSERT INTO active VALUES('osea-japan-3d','20261221')");
+    const auto relocated = fixture.file("moved # 東京");
+    fs::rename(root, relocated);
+    setPackRoot(relocated);
+    auto result = installedTerrain(input.id);
+    expect(result && result->elevations == input.elevations && result->provenance == input.provenance,
+           "Relocation damaged the prepared heightfield");
+    expect(!installedTerrain({5,3,3}), "Out-of-bounds terrain lookup crossed the run boundary");
+    const auto runs=relocated / "osea-japan-3d" / "20261221" / terrainStoreCacheDirectory / "runs.txt";
+    // A second worker should use the published snapshot without reopening
+    // the index. Changing the registry must invalidate it.
+    fs::remove(runs);
+    expect(std::async(std::launch::async,[&]{return installedTerrain(input.id)!=nullptr;}).get(),
+           "Second terrain worker reread the run index");
+    for (auto bad : {"", "0 0 0", "0 0 0 0\ntruncated", "2 0 1 2\n2 0 2 3", "2 1 0 0\n1 0 0 0",
+                     "0 0 0 0\n2 1 1 1", "0 0 0 0\n1 0 0 0\n2 0 0 2",
+                     "0 0 0 0\n1 0 0 0\n2 2 0 0", "0 0 0 0\n1 0 0 1\n1 0 1 1",
+                     "2 0 0 4", "25 0 0 0"}) {
+        std::ofstream(runs) << bad;
+        setPackRoot(relocated);
+        bool rejected=false;
+        try { (void)installedTerrain(input.id); }
+        catch (const std::runtime_error&) { rejected=true; }
+        expect(rejected,"Malformed terrain run index was accepted");
+    }
+    std::ofstream(runs) << "0 0 0 0\n1 0 0 1\n2 0 0 1\n3 0 0 2\n4 1 1 4\n5 3 2 2\n5 3 6 8\n";
+    TerrainPackIndex index(runs);
+    std::ofstream(runs) << "0 0 0 0\n1 0 0 1\n2 0 0 0\n2 0 3 3\n3 0 6 7\n3 1 0 1\n";
+    expect(TerrainPackIndex(runs).size()==9,"Split parent ranges failed on the second child row");
+    expect(index.size()==16 && index.maximumZoom()==5 && index.contains(5,2,3) && index.contains(5,8,3) &&
+           !index.contains(5,3,3) && !index.contains(5,6,4), "Terrain range lookup failed");
+    setPackRoot({});
+    expect(!installedTerrain(input.id), "Removed pack remained visible");
 }
 
 void sharedCoordinates() {
@@ -333,6 +387,29 @@ void boundedWal(const FixtureDirectory& fixture) {
     expect(writer.write("generation", value), "Cache did not recover after its pinned reader closed");
 }
 
+void inspectDuringSchemaWrite(const FixtureDirectory& fixture) {
+    const auto cache = fixture.file("cold-inspect");
+    const auto file = cache / terrainStoreCacheDirectory / normalizedTerrainDatabaseName;
+    fs::create_directories(file.parent_path());
+    mutate(file, "PRAGMA auto_vacuum = INCREMENTAL");
+    sqlite3* raw{};
+    expect(sqlite3_open(file.c_str(), &raw)==SQLITE_OK,"Open initializing store");
+    std::unique_ptr<sqlite3,decltype(&sqlite3_close)> writer(raw,sqlite3_close);
+    expect(sqlite3_exec(raw,"BEGIN EXCLUSIVE; CREATE TABLE partial(a INTEGER)",nullptr,nullptr,nullptr)==SQLITE_OK,
+           "Start uncommitted schema write");
+    expect(fs::exists(file.string()+"-journal"),"Fixture has no rollback journal");
+    std::promise<void> started;
+    auto status=std::async(std::launch::async,[&] {
+        started.set_value();
+        return normalizedTerrainStatus(cache,false);
+    });
+    started.get_future().wait();
+    const auto state=status.wait_for(std::chrono::milliseconds(25));
+    expect(sqlite3_exec(raw,"ROLLBACK",nullptr,nullptr,nullptr)==SQLITE_OK,"Rollback schema write");
+    expect(state==std::future_status::timeout && status.get().rows==0,
+           "Inspection bypassed the SQLite lock during schema publication");
+}
+
 void inspectStore(const FixtureDirectory& fixture) {
     const auto cache = fixture.file("inspection?#");
     const auto database = cache / terrainStoreCacheDirectory / normalizedTerrainDatabaseName;
@@ -503,16 +580,29 @@ void verifyErrorCertificates(const FixtureDirectory& fixture) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--pack-reference") {
+            const auto directory = fs::path(argv[2]) / terrainStoreCacheDirectory;
+            fs::create_directories(directory);
+            TerrainStore store(directory / "pack.sqlite3");
+            expect(store.write("bbn-pack-v1",tile({0,0,0})), "Missing fixture terrain");
+            for (int y=0; y<2; ++y)
+                for (int x=0; x<2; ++x)
+                    expect(store.write("bbn-pack-v1",tile({1,x,y})), "Missing fixture child");
+            std::ofstream(directory / "runs.txt") << "0 0 0 0\n1 0 0 1\n1 1 0 1\n";
+            return 0;
+        }
         compactAttribution();
         sharedCoordinates();
         const FixtureDirectory fixture;
+        packRelocation(fixture);
         reopenAndRepair(fixture);
         boundedStore(fixture);
         parallelBatches(fixture);
         recoverInterruptedPublication(fixture);
         boundedWal(fixture);
+        inspectDuringSchemaWrite(fixture);
         inspectStore(fixture);
         pruneStore(fixture);
         verifyErrorCertificates(fixture);

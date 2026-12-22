@@ -172,7 +172,7 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
         }
         return;
     }
-    auto style = style_for(acronym, feature, patterns_, safety_contour_);
+    auto style = style_for(acronym, feature, patterns_, settings_, safety_contour_);
     if (patterns_ && acronym != "NEWOBJ") {
         style.fill = patterns_->palette.from_day(style.fill);
         style.edge = patterns_->palette.from_day(style.edge);

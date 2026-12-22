@@ -4,6 +4,8 @@
 
 #include "platform/files.hpp"
 #include "charts/basemap_mesh.hpp"
+#include "charts/pack_roots.hpp"
+#include <cstddef>
 
 #include "charts/cache.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -47,11 +49,11 @@ namespace {
 
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
-constexpr std::array levels{BasemapResolution::crude, BasemapResolution::low, BasemapResolution::medium,
+constexpr std::array levels{BasemapResolution::low, BasemapResolution::medium,
                             BasemapResolution::high, BasemapResolution::full};
-constexpr std::array names{"crude", "low", "medium", "high", "full"};
-constexpr std::array steps{30.0, 5.0, 2.0, 1.0, 0.25};
-constexpr std::array quanta{1.0, 0.5, 0.25, 0.125, 0.0625};
+constexpr std::array names{"low", "medium", "high", "full"};
+constexpr std::array steps{5.0, 2.0, 1.0, 0.25};
+constexpr std::array quanta{0.5, 0.25, 0.125, 0.0625};
 constexpr int legacyMeshFormat = 2;
 constexpr int halfDegreeFullFormat = 3;
 constexpr int applicationId = 0x42424D50; // BBMP
@@ -71,7 +73,8 @@ struct Position {
 
     bool operator==(const Position&) const = default;
 };
-static_assert(sizeof(Position) == 8);
+static_assert(sizeof(Position) == 8 && alignof(Position) == 4);
+static_assert(offsetof(Position, x) == 0 && offsetof(Position, y) == 4);
 
 class GridDensity : public ResourcePressure {
 public:
@@ -92,7 +95,7 @@ std::string immutableSqliteUri(const fs::path& file) {
     constexpr char hex[] = "0123456789ABCDEF";
     auto uri = std::string("file:");
     const auto absolute = fs::absolute(file);
-    for (const unsigned char ch : absolute.generic_string()) {
+    for (const unsigned char ch : absolute.generic_u8string()) {
         if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
             ch == '/' || ch == '-' || ch == '_' || ch == '.' || ch == '~') {
             uri.push_back(static_cast<char>(ch));
@@ -712,7 +715,7 @@ FileMetadata readMetadata(const Database& db, BasemapResolution level, std::uint
         "SELECT resolution, version, fingerprint, generation, pages, frames, vertices, peak_work,"
         " elapsed, source_time, clip_time, triangle_time, zstd_time, write_time, crs, attribution, license"
         " FROM metadata WHERE rowid=1");
-    if (!data.next() || data.number(0) != static_cast<int>(level) || data.text(14) != "EPSG:4326" ||
+    if (!data.next() || data.number(0) != 1 + static_cast<int>(level) || data.text(14) != "EPSG:4326" ||
         data.text(15).empty() || data.text(16).empty()) {
         throw std::runtime_error("Missing basemap mesh metadata");
     }
@@ -843,7 +846,8 @@ public:
                         "?11,?12,?13,?14,'EPSG:4326',?15,?16,?17,?18)");
         const std::string generation = source.fingerprint + "-" + std::to_string(chart::platform::getpid()) + "-" +
             std::to_string(Clock::now().time_since_epoch().count());
-        meta.bind(1, static_cast<sqlite3_int64>(source.resolution));
+        // Portable metadata IDs stay 1 through 4 for existing low through full meshes.
+        meta.bind(1, 1 + static_cast<sqlite3_int64>(source.resolution));
         meta.bind(2, source.version);
         meta.bind(3, source.fingerprint);
         meta.bind(4, generation);
@@ -1368,6 +1372,7 @@ public:
     }
 
     [[noreturn]] void corrupt(const char* message) const {
+        if (packed) throw std::runtime_error(message);
         const auto marker = damageMarker();
         const auto descriptor = chart::platform::open(marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
         if (descriptor >= 0) chart::platform::close(descriptor);
@@ -1377,6 +1382,7 @@ public:
     std::timed_mutex mutex;
     fs::path directory;
     MeshFileStamp stamp;
+    bool packed{};
     ResourceReservation charge;
     std::unique_ptr<Database> db;
     FileMetadata metadata;
@@ -1537,7 +1543,16 @@ BasemapMeshStore::BasemapMeshStore(const std::filesystem::path& cacheDir, const 
     : impl_(std::make_unique<Impl>()) {
     for (const auto level : levels) {
         const auto index = levelIndex(level);
-        const auto file = preparedBasemapPath(cacheDir, level);
+        auto file = preparedBasemapPath(cacheDir, level);
+        bool packed = false;
+        if (!meshFileStamp(file)) {
+            for (const auto& root : packRoots()) {
+                if (root.parent_path().filename() != "world-shapes") continue;
+                file = preparedBasemapPath(root, level);
+                packed = true;
+                break;
+            }
+        }
         const auto stamp = meshFileStamp(file);
         if (!stamp) continue;
         auto previous = prior ? prior->impl_->sources[index] : nullptr;
@@ -1550,6 +1565,7 @@ BasemapMeshStore::BasemapMeshStore(const std::filesystem::path& cacheDir, const 
                 continue;
             }
             auto source = std::make_shared<LevelReader>(file, *stamp, level, resources);
+            source->packed = packed;
             if (!fs::exists(source->damageMarker())) impl_->sources[index] = std::move(source);
         } catch (const ResourcePressure&) {
             impl_->resourceLimited = true;

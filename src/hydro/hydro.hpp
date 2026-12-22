@@ -3,6 +3,7 @@
 #include <chrono>
 #include <algorithm>
 #include <stop_token>
+#include <stdexcept>
 #include <string>
 
 namespace chart::hydro {
@@ -84,6 +85,7 @@ unsigned prepareHarmonics(const std::filesystem::path& cache, const std::filesys
 std::vector<Station> parseCatalogue(std::string_view json, Product);
 ObservedLevel parseObservation(std::string_view json, std::string_view station);
 std::vector<Event> parseEvents(std::string_view json, Product);
+struct PredictionUnavailable : std::runtime_error { using std::runtime_error::runtime_error; };
 std::vector<Sample> parsePredictions(std::string_view json, Product);
 Report prepare(const std::filesystem::path& cache, Request, std::stop_token = {});
 void ingest(const std::filesystem::path& cache, Product product, const std::vector<Station>&);

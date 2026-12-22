@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/pack_roots.hpp"
 #include "app/background/detail.hpp"
 
 namespace chart {
@@ -18,6 +19,11 @@ void ProviderInventory::selectProviders(ChartProviderSelection next) {
 }
 
 void ProviderInventory::refreshProviders(std::vector<ChartProvider> providers, std::stop_token token) {
+    const auto current = packGeneration();
+    if (packRevision != current) {
+        providerPoll.clear();
+        packRevision = current;
+    }
     const auto now = Clock::now();
     std::erase_if(providers, [&](auto provider) {
         const auto checked = providerPoll.find(provider);

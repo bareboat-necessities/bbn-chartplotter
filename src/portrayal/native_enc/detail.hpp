@@ -114,7 +114,7 @@ std::string_view text_field(const OGRFeature& feature, const char* name);
 
 bool visible_on_dates(const OGRFeature& feature, const std::optional<PortrayalDateRange>& selection);
 
-Color depth_color(const OGRFeature& feature, double safety_contour);
+Color depth_color(const OGRFeature& feature, const PortrayalSettings& settings, double safety_contour);
 
 enum class Pass : std::size_t {
     water, land, structures, boundaries, hazards, count
@@ -205,7 +205,7 @@ Color chart_one_color(std::string_view token, const Chart1Patterns* patterns = n
 Style chart_one_style(const OGRFeature& feature, const Chart1Patterns* patterns);
 
 Style style_for(std::string_view acronym, const OGRFeature& feature, const Chart1Patterns* patterns,
-                double safety_contour);
+                const PortrayalSettings& settings, double safety_contour);
 
 std::optional<double> numeric_token(std::string_view value);
 

@@ -3,7 +3,7 @@
 */
 
 #include "charts/cached_coverage.hpp"
-#include "charts/inventory_store.hpp"
+#include "charts/pack_inventory.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/chart_provider.hpp"
 #include "downloader/osea_catalog.hpp"
@@ -190,6 +190,15 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
             checkStop(stop);
             if (std::ranges::find(activeChartProviders, revision.cell.provider) == activeChartProviders.end() ||
                 !providers.contains(revision.cell.provider) || !installed(cache, revision)) continue;
+            outlines.revision(revision);
+            described.insert(revision.identity);
+        }
+    });
+    for (const auto& root : chartPackRoots()) read("prepared packs", [&] {
+        for (const auto& revision : packInventory(root)->candidates("installed", footprint.value_or(world))) {
+            checkStop(stop);
+            if (!providers.contains(revision.cell.provider) || described.contains(revision.identity) ||
+                !installed(root, revision)) continue;
             outlines.revision(revision);
             described.insert(revision.identity);
         }

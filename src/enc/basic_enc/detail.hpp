@@ -61,11 +61,10 @@ inline constexpr Color routeBoundary = color(116, 133, 147);
 inline constexpr Color regulation = color(186, 93, 196);
 inline constexpr Color purple = color(151, 47, 127);
 inline constexpr Color danger = color(146, 44, 103);
-inline constexpr double shallowContour = 2.0;
 
 std::optional<double> number(const OGRFeature& feature, const char* field);
 
-Color depthColor(const OGRFeature& feature, double safetyContour);
+Color depthColor(const OGRFeature& feature, const PortrayalSettings& settings, double safetyContour);
 
 enum class Pass : std::uint32_t {
     coverage, depths, dredged, land, structures, contours, shoreline, routes,
@@ -93,7 +92,7 @@ struct Style {
 
 bool renderedLayer(std::string_view name);
 
-Style styleFor(std::string_view name, const OGRFeature& feature, double safetyContour);
+Style styleFor(std::string_view name, const OGRFeature& feature, const PortrayalSettings& settings, double safetyContour);
 
 struct GeosContext {
     GEOSContextHandle_t handle{GEOS_init_r()};
@@ -341,7 +340,7 @@ private:
 class MeshBuilder {
 public:
     MeshBuilder(Chart chart, Point reference, std::stop_token stop, const std::filesystem::path& workspace,
-                double safetyDepth, double safetyContour, bool inland, const TileSink& sink = {});
+                const PortrayalSettings& settings, double safetyContour, bool inland, const TileSink& sink = {});
 
     void linkAid(std::uint64_t child, std::uint64_t parent) { store_.linkAid(child, parent); }
 
@@ -676,7 +675,7 @@ private:
     Chart chart_;
     std::stop_token stop_;
     GeosContext geos_;
-    const double safetyDepth_;
+    const PortrayalSettings& settings_;
     const double safetyContour_;
     const bool inland_;
     const double longitude_;

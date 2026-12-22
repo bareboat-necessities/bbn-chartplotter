@@ -4,6 +4,7 @@
 
 #include "app/background_loader.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/pack_roots.hpp"
 #include "platform/files.hpp"
 #include <SDL.h>
 #include "cache/cache_lock.hpp"
@@ -960,7 +961,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         // As in the Amsterdam snapshot, three jobs can run but only one
         // decoder fits. Exercise full cells with no viewport or warm-up.
         ChartSources sources;
-        sources.cacheDirectory = cache / "cold";
+        sources.cacheDirectory = cache / "packs/osea-europe-north/cold";
         sources.catalogue = portrayal;
         sources.enableNoaa = false;
         sources.offline = true;
@@ -986,6 +987,36 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 stats.peakPending == 0 && stats.rejected == 0,
                 "Full-cell OSEA decoders competed for the same workspace");
 
+        // The light crosses the edge of the installed tile. Its base
+        // footprint cannot be found by a query west of longitude zero.
+        {
+            const auto root = cache / "packs";
+            const auto registry = (root / "registry.sqlite").u8string();
+            auto db = sqlite::open(reinterpret_cast<const char*>(registry.c_str()), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+            sqlite::execute(db.get(), R"(
+                CREATE TABLE active(id,revision);
+                CREATE TABLE footprints(id,n);
+                CREATE TABLE extent(n,w,e,s,north);
+                INSERT INTO active VALUES('osea-europe-north','cold');
+                INSERT INTO footprints VALUES('osea-europe-north',1);
+                INSERT INTO extent VALUES(1,0,1,50,51);
+            )");
+            const ChartViewport view{{-.08, 50.1, -.02, 50.2}, 6};
+            const auto empty = cache / "offline";
+            fs::create_directories(empty);
+            std::vector<ChartInventoryCell> reach;
+            appendViewportCells(reach, *catalogue, empty, view);
+            require(reach.size()==1 && reach.front().symbolReachOnly, "Expected a cross-edge symbol");
+            auto select = [&] {
+                return chartCellsForViewportAndNearby(view, reach, empty, false, false, true, {}, 0).visible;
+            };
+            require(select().empty(), "Uninstalled symbol marked available");
+            setPackRoot(root);
+            const auto visible = select();
+            setPackRoot({});
+            require(visible == std::vector{cell.id()} && select().empty(), "Offline pack lost a cross-edge light");
+        }
+
         // A distant stationary camera cannot select either band by prediction.
         for (bool partialOnly : {false, true}) {
             // Either a full pack or a verified slice must produce both meshes.
@@ -1005,6 +1036,11 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             {
                 WorkerPool pool(3, sources.resources);
                 InventoryStore inventory(sources.cacheDirectory / "chart-inventory.sqlite");
+                // Hold most of the optional workspace briefly on the slice
+                // pass. The first denied decoder must still get another turn.
+                auto held = sources.resources->tryReserve(ResourceKind::preparation,
+                    partialOnly ? 95 * mib : 0, Priority::visibleChart);
+                require(held.has_value(), "Cannot reserve idle sweep test workspace");
                 BackgroundLoader loader(pool, sources, true, false, 16);
                 const auto ready = [&](const ProviderCell& item) {
                     const auto head = inventory.active("installed", item.id(), false);
@@ -1014,7 +1050,16 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 };
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
                 while (!std::ranges::all_of(cells, ready)) {
-                    require(std::chrono::steady_clock::now() < deadline, "Idle sweep missed a downloaded OSEA band");
+                    const auto now = std::chrono::steady_clock::now();
+                    const auto usage = sources.resources->snapshot();
+                    if (held && (usage.rejected || now >= deadline - std::chrono::seconds(6))) held.reset();
+                    if (now >= deadline) {
+                        std::cerr << "Idle OSEA " << (partialOnly ? "slice" : "archive")
+                                  << " rejected=" << usage.rejected << " pending=" << usage.pending;
+                        for (const auto& item : cells) if (!ready(item)) std::cerr << " missing=" << item.id();
+                        std::cerr << '\n';
+                        throw std::runtime_error("Idle sweep missed a downloaded OSEA band");
+                    }
                     if (auto update = loader.take()) {
                         require(update->error.empty(), update->error.c_str());
                         require(update->charts.empty(), "Offscreen OSEA mesh reached the viewer");

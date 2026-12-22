@@ -18,7 +18,7 @@ namespace chart {
 class DatasetGeneration {
 public:
     DatasetGeneration(const std::filesystem::path& cacheDirectory, DatasetVersionRef version,
-                      std::filesystem::path featureDatabase, std::stop_token stop = {});
+                      std::filesystem::path featureDatabase, std::stop_token stop = {}, bool packed = false);
     ~DatasetGeneration();
     DatasetGeneration(const DatasetGeneration&) = delete;
     DatasetGeneration& operator=(const DatasetGeneration&) = delete;

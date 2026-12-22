@@ -24,6 +24,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <numbers>
 #include <span>
@@ -288,6 +289,24 @@ void testGdalCancellationDiagnostics() {
     CPLErrorReset();
     if (seen != std::vector<CPLErrorNum>{CPLE_UserInterrupt, CPLE_HttpResponse, CPLE_UserInterrupt}) {
         throw std::runtime_error("GDAL must only suppress interruptions from intentionally cancelled work");
+    }
+}
+
+void testPackReliefPlanning() {
+    const chart::Bounds east{179.5,51.0,180.0,51.5}, west{-180.0,51.0,-179.5,51.5};
+    const chart::Bounds coast{-74,40,-71,43};
+    const auto single = chart::planPackRelief(std::array{coast});
+    const auto repeated = chart::planPackRelief(std::array{coast,coast});
+    if (single.windows<=1 || !single.unique || repeated.requests!=2*single.requests ||
+        repeated.unique!=single.unique || repeated.tiles!=single.tiles)
+        throw std::runtime_error("Capped relief windows must split and share provider requests");
+    const auto left = chart::planPackRelief(std::array{east});
+    const auto right = chart::planPackRelief(std::array{west});
+    const auto both = chart::planPackRelief(std::array{west,east,east});
+    for (std::size_t i=0; i<both.tiles.size(); ++i) {
+        std::vector<chart::ReliefTile> expected;
+        std::ranges::set_union(left.tiles[i],right.tiles[i],std::back_inserter(expected));
+        if (expected!=both.tiles[i]) throw std::runtime_error("Lost or duplicate date line terrain");
     }
 }
 
@@ -633,6 +652,7 @@ int main(int argc, char** argv) {
         testRawReliefDownload(cache / "raw-download");
         testAuxiliaryReliefTransport(cache / "raw-auxiliary");
         testGdalCancellationDiagnostics();
+        testPackReliefPlanning();
         testWorldwideReliefProviderSelection(cache / "raw-worldwide");
         testGebcoTypeIdentifiers(cache / "gebco-types");
         testReliefCacheVerification(cache / "verify-cache");

@@ -161,6 +161,7 @@ struct ProviderInventory {
     std::optional<std::vector<Bounds>> peruHints;
     ChartProviderSelection selection;
     std::uint64_t oseaRevision{};
+    std::size_t packRevision{};
 
     explicit ProviderInventory(ChartSources& inputs) : sources(inputs), selection(inputs.selectedProviders()) {}
 
@@ -192,6 +193,7 @@ struct BackgroundLoader::CachedMeshSweep {
     struct CachedMeshJob {
         std::string cell;
         CachedMeshSource source;
+        Clock::time_point retryAt = Clock::time_point::min();
     };
     struct CachedMeshResult {
         CachedMeshJob job;

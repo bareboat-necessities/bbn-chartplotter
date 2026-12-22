@@ -123,7 +123,7 @@ void GeometryReader::paint_deferred_hazards() {
         const auto& source = *hazard.feature;
         const auto acronym = scene_.points[hazard.first_point].acronym;
         source_record_ = scene_.points[hazard.first_point].source_record;
-        auto style = style_for(acronym, source, patterns_, safety_contour_);
+        auto style = style_for(acronym, source, patterns_, settings_, safety_contour_);
         style.max_scale = feature_scale_limit(source);
         style.edge = patterns_->palette.from_day(style.edge);
         // Apply the catalogue with the data-derived surrounding-depth attribute.

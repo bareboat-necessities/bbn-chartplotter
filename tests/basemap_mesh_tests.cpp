@@ -340,8 +340,8 @@ void checkLargeRecordGrid(const fs::path& path) {
 }
 
 void checkSourceSupersession(const fs::path& path, const ResourceManager& resources) {
-    const auto original = path / "superseded" / "basemap_crude_10x10.shp";
-    const auto replacement = path / "current" / "basemap_crude_10x10.shp";
+    const auto original = path / "superseded" / "basemap_low.shp";
+    const auto replacement = path / "current" / "basemap_low.shp";
     const auto cache = path / "cache-supersession";
     createFixture(original);
     createFixture(replacement, true);
@@ -357,36 +357,36 @@ void checkSourceSupersession(const fs::path& path, const ResourceManager& resour
     rejects([&] { (void)prepareBasemap(cache, old.front(), 2, resources); },
             "Old preparation replaced a newer installed source");
     const BasemapMeshStore store(cache);
-    require(store.sourceFingerprint(BasemapResolution::crude) == current.front().fingerprint,
+    require(store.sourceFingerprint(BasemapResolution::low) == current.front().fingerprint,
             "The active mesh was rolled back to an old source");
 }
 
 void checkImportPolicyAndSeams(const fs::path& path, const ResourceManager& resources) {
-    const auto input = path / "planar" / "basemap_crude_10x10.shp";
+    const auto input = path / "planar" / "basemap_low.shp";
     const auto cache = path / "cache with ? and #% characters";
-    constexpr auto crude = BasemapResolution::crude;
+    constexpr auto low = BasemapResolution::low;
     createFixture(input);
     const auto planar = importBasemapSources(cache, input.parent_path());
     require(planar.size() == 1 && !planar.front().wrapAntimeridian, "Imported WGS 84 did not default to planar edges");
     (void)prepareBasemap(cache, planar.front(), 2, resources);
     {
         const BasemapMeshStore store(cache);
-        const auto location = pageAt(store, crude, 1, 10.5);
+        const auto location = pageAt(store, low, 1, 10.5);
         require(hasLand(store.read(location), 1, 10.5), "A broad planar rectangle was inverted west of Greenwich");
-        require(!hasLand(store.read(pageAt(store, crude, 179, 10.5)), 179, 10.5),
+        require(!hasLand(store.read(pageAt(store, low, 179, 10.5)), 179, 10.5),
                 "A broad planar rectangle was incorrectly wrapped at the antimeridian");
 
         const auto expectRoundedCoverage = [&](Point point) {
             const Bounds required{point.x, point.y, point.x, point.y};
-            const auto selected = store.pages(crude, required, 4);
+            const auto selected = store.pages(low, required, 4);
             require(std::ranges::any_of(selected, [&](const auto& page) { return page.bounds.contains(required); }),
                     "A point between rounded and unrounded grid seams had no page");
         };
         expectRoundedCoverage({(mercator(30, 0).x + std::round(mercator(30, 0).x)) * 0.5, 1000});
         expectRoundedCoverage({1000, (mercator(0, 30).y + std::round(mercator(0, 30).y)) * 0.5});
     }
-    modifyDatabase(preparedBasemapPath(cache, crude), "DROP TABLE geometry_options");
-    require(!BasemapMeshStore(cache).available(crude), "A legacy imported mesh was mounted with its old policy");
+    modifyDatabase(preparedBasemapPath(cache, low), "DROP TABLE geometry_options");
+    require(!BasemapMeshStore(cache).available(low), "A legacy imported mesh was mounted with its old policy");
     require(!prepareBasemap(cache, planar.front(), 2, resources).reused,
             "Warm preparation reused a legacy implicit-wrap import");
 
@@ -396,30 +396,30 @@ void checkImportPolicyAndSeams(const fs::path& path, const ResourceManager& reso
             "Antimeridian policy change did not change source identity");
     require(!prepareBasemap(cache, wrapped.front(), 2, resources).reused, "Changing import policy kept old geometry");
     const BasemapMeshStore store(cache);
-    require(hasLand(store.read(pageAt(store, crude, -179.8, 35.1)), -179.8, 35.1),
+    require(hasLand(store.read(pageAt(store, low, -179.8, 35.1)), -179.8, 35.1),
             "An explicitly wrapped narrow crossing did not survive import");
-    require(!hasLand(store.read(pageAt(store, crude, 1, 35.1)), 1, 35.1),
+    require(!hasLand(store.read(pageAt(store, low, 1, 35.1)), 1, 35.1),
             "An explicitly wrapped narrow crossing painted across Greenwich");
 }
 
 void checkPartialIndexPressure(const fs::path& path, const ResourceManager& resources) {
     const auto input = path / "pressure" / "basemap_full.shp";
     const auto cache = path / "cache-pressured";
-    constexpr auto crude = BasemapResolution::crude;
+    constexpr auto low = BasemapResolution::low;
     constexpr auto full = BasemapResolution::full;
     createFixture(input, true);
-    (void)prepareBasemap(cache, fixtureSource(input, crude, "crude-pressure"), 2, resources);
+    (void)prepareBasemap(cache, fixtureSource(input, low, "low-pressure"), 2, resources);
     (void)prepareBasemap(cache, fixtureSource(input, full, "full-pressure"), 2, resources);
     const ResourceManager limited({2U << 20, 512U << 10, 32U << 20, 1, 0});
     auto transient = limited.tryReserve(ResourceKind::decodedBasemap, 512U << 10);
     require(transient.has_value(), "Could not simulate transient resource pressure");
     const BasemapMeshStore partial(cache, &limited);
-    require(partial.available(crude) && !partial.available(full) && partial.resourceLimited(),
+    require(partial.available(low) && !partial.available(full) && partial.resourceLimited(),
             "Finer index pressure discarded an admitted coarse level");
     transient.reset();
     const BasemapMeshStore recovered(cache, &limited, &partial);
-    require(recovered.available(crude) && recovered.available(full) && !recovered.resourceLimited() &&
-            partial.identity(crude) == recovered.identity(crude),
+    require(recovered.available(low) && recovered.available(full) && !recovered.resourceLimited() &&
+            partial.identity(low) == recovered.identity(low),
             "Discovery could not reuse the held coarse index and admit the fine level after pressure cleared");
 }
 
@@ -518,8 +518,17 @@ void runTests() {
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 3 && std::string_view(argv[1]) == "--write-fixture") {
-            createFixture(fs::path(argv[2]) / "basemap_crude_10x10.shp");
+        if (argc == 3 && std::string_view(argv[1]) == "--pack-reference") {
+            Directory temporary;
+            const auto input = temporary.path / "basemap_full.shp";
+            createFixture(input);
+            const ResourceManager resources({128U << 20, 64U << 20, 64U << 20, 1, 0});
+            for (unsigned i = 0; i < 4; ++i) {
+                auto source = fixtureSource(input, static_cast<BasemapResolution>(i), "synthetic", true);
+                (void)prepareBasemap(argv[2], source, 2, resources);
+            }
+        } else if (argc == 3 && std::string_view(argv[1]) == "--write-fixture") {
+            createFixture(fs::path(argv[2]) / "basemap_low.shp");
         } else {
             runTests();
         }

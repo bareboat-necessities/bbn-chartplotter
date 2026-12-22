@@ -19,7 +19,7 @@ namespace chart {
 
 class ResourceManager;
 
-enum class BasemapResolution : unsigned char { crude, low, medium, high, full };
+enum class BasemapResolution : unsigned char { low, medium, high, full };
 
 std::string_view basemapResolutionName(BasemapResolution resolution);
 std::optional<BasemapResolution> parseBasemapResolution(std::string_view name);

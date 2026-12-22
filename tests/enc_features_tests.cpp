@@ -999,7 +999,7 @@ void testLocalChartInsideCache(const std::filesystem::path& base, chart::WorkerP
 void testExplicitSafetyDefaultsReuseMesh(const std::filesystem::path& base, chart::WorkerPool& workers) {
     namespace fs = std::filesystem;
     for (const auto& [name, depth, contour, twoShades] :
-         {std::tuple{"ordinary.000", 30, 30, true}, std::tuple{"AA4C1XMS.000", 8, 10, false}}) {
+         {std::tuple{"ordinary.000", 30, 30, false}, std::tuple{"AA4C1XMS.000", 8, 10, false}}) {
         const ScratchDirectory scratch("default-safety-mesh");
         const auto input = scratch.path / name;
         fs::copy_file(base, input);
@@ -1046,7 +1046,7 @@ void testExplicitSafetyDefaultsReuseMesh(const std::filesystem::path& base, char
         // The compact key combines the canonical profile with the member
         // selector. Switching back to implicit defaults must reuse the file.
         const auto selector = chart::encSourcesFingerprint({}, {});
-        const auto digest = chart::encSourcesFingerprint({}, {}, "basic:" + selector);
+        const auto digest = chart::encSourcesFingerprint({}, {}, "basic-depth-v2:" + selector);
         require(mesh.filename() == digest + ".mesh" && mesh.parent_path().filename() == "m",
                 "The mesh filename lost the canonical configuration or archive selector");
         sources.portrayal = {};
@@ -1452,7 +1452,7 @@ void testGeometryScale(bool safetyBenchmark = false) {
     std::size_t charts{};
     chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
     require(charts == 1, "A symlinked cache root prevented chart publication");
-    const auto basicMesh = chart::encSourcesFingerprint({}, {}, "basic:" + chart::encSourcesFingerprint({}, {})) + ".mesh";
+    const auto basicMesh = chart::encSourcesFingerprint({}, {}, "basic-depth-v2:" + chart::encSourcesFingerprint({}, {})) + ".mesh";
     const auto prepared = std::ranges::count_if(
         std::filesystem::recursive_directory_iterator(root / "storage" / "dataset-generations"),
         [&](const auto& entry) { return entry.path().filename() == basicMesh; });
@@ -1970,13 +1970,23 @@ void testLargePolygonHoles() {
     chart::PortrayalSettings settings;
     settings.safety_depth = 8;
     settings.safety_contour = 10;
-    settings.two_shades = false;
+    require(!settings.two_shades, "Four shades must be the default");
+    require(chart::depthShade(4, 5, settings, 10) == chart::DepthShade::veryShallow &&
+            chart::depthShade(5, 10, settings, 10) == chart::DepthShade::mediumShallow &&
+            chart::depthShade(10, 30, settings, 10) == chart::DepthShade::mediumDeep &&
+            chart::depthShade(30, 40, settings, 10) == chart::DepthShade::deep,
+            "Incorrect four-shade thresholds");
+    auto two = settings;
+    two.two_shades = true;
+    require(chart::depthShade(5, 10, two, 10) == chart::DepthShade::veryShallow &&
+            chart::depthShade(10, 30, two, 10) == chart::DepthShade::deep,
+            "Two-shade override failed to collapse the intermediate shades");
     std::size_t cursor{};
     consumer.vertexBufferBytes = 0;
     consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
         for (const auto& vertex : vertices) {
             require(vertex.source_record == 3 && vertex.max_scale == replayScaleLimit &&
-                    vertex.color == chart::rgba(201, 237, 255),
+                    vertex.color == chart::rgba(167, 217, 251),
                     "Replayed geometry used stale picking, scale or depth-area color");
             require(cursor < originalTriangles.size() &&
                     originalTriangles[cursor++] == chart::AreaGeometryCache::Position{vertex.x, vertex.y},

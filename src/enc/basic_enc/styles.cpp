@@ -23,7 +23,7 @@ std::optional<double> number(const OGRFeature& feature, const char* field) {
     return std::isfinite(value) ? std::optional{value} : std::nullopt;
 }
 
-Color depthColor(const OGRFeature& feature, double safetyContour) {
+Color depthColor(const OGRFeature& feature, const PortrayalSettings& settings, double safetyContour) {
     auto depth = number(feature, "DRVAL1");
     if (!depth) {
         return covered;
@@ -31,10 +31,12 @@ Color depthColor(const OGRFeature& feature, double safetyContour) {
     if (*depth < 0) {
         return color(120, 183, 150);
     }
-    if (*depth < shallowContour) {
-        return color(130, 189, 255);
+    switch (depthShade(*depth, number(feature, "DRVAL2"), settings, safetyContour)) {
+    case DepthShade::veryShallow: return color(130, 189, 255);
+    case DepthShade::mediumShallow: return color(145, 198, 250);
+    case DepthShade::mediumDeep: return color(151, 202, 251);
+    case DepthShade::deep: return deep;
     }
-    if (*depth < safetyContour) return color(145, 198, 250);
     return deep;
 }
 
@@ -42,17 +44,17 @@ bool renderedLayer(std::string_view name) {
     return !name.starts_with("M_") && name != "DSID" && name != "SOUNDG" && !name.starts_with('$');
 }
 
-Style styleFor(std::string_view name, const OGRFeature& feature, double safetyContour) {
+Style styleFor(std::string_view name, const OGRFeature& feature, const PortrayalSettings& settings, double safetyContour) {
     if (name == "DEPARE") {
-        return {Pass::depths, depthColor(feature, safetyContour)};
+        return {Pass::depths, depthColor(feature, settings, safetyContour)};
     }
     if (name == "DRGARE") {
-        return {Pass::dredged, depthColor(feature, safetyContour), depthContour, 1.0F, Mark::none, false, LinePattern::dashed};
+        return {Pass::dredged, depthColor(feature, settings, safetyContour), depthContour, 1.0F, Mark::none, false, LinePattern::dashed};
     }
     if (name == "DEPCNT") {
         const auto depth = number(feature, "VALDCO");
         if (depth == safetyContour) return {Pass::contours, 0, ink, 2.2F};
-        const bool shallow = depth == shallowContour;
+        const bool shallow = depth == settings.shallow_contour;
         return {Pass::contours, 0, shallow ? shore : depthContour, shallow ? 1.15F : 0.85F};
     }
     if (name == "SLCONS") {
