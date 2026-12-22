@@ -746,7 +746,8 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             int derived=0;
             auto modelMetadata = readOseaRecords(output,[&](const ChartFeature& f) {
                 if (f.sourceType!="osea:DepthContour" && f.sourceType!="osea:DepthArea") return;
-                require(featureAttribute(f.sourceAttributes,"osea:sourceIndex") &&
+                const auto* index = featureAttribute(f.sourceAttributes,"osea:sourceIndex");
+                require(index && std::get<std::int64_t>(*index) == 0 &&
                         !featureAttribute(f.sourceAttributes,"osea:quality"),"Modeled header was not shared");
                 ++derived;
             },{});
