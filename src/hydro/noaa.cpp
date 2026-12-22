@@ -62,7 +62,7 @@ std::vector<Station> parseCatalogue(std::string_view json, Product product) {
     return stations;
 }
 
-std::vector<Event> parseEvents(std::string_view json, Product product) {
+std::vector<Event> parseEvents(std::string_view json, Product product, bool subordinate) {
     const auto data = Json::parse(json);
     const bool tide = product == Product::tide;
     if (data.contains("error")) {
@@ -94,9 +94,17 @@ std::vector<Event> parseEvents(std::string_view json, Product product) {
     // Subordinate high and low water offsets can put NOAA's returned rows
     // out of UTC order (e.g. Christmas Bay, 8772132). Keep each time, level
     // and event type together. Never infer a replacement or remove a row.
-    if (tide) std::ranges::sort(events,{},&Event::utc);
-    for (std::size_t i=1;i<events.size();++i)
-        if (events[i].utc<=events[i-1].utc) throw std::runtime_error("Invalid NOAA event sequence");
+    if (tide) std::ranges::stable_sort(events,{},&Event::utc);
+    for (std::size_t i=1;i<events.size();++i) {
+        const auto& a=events[i-1];
+        const auto& b=events[i];
+        if (b.utc>a.utc) continue;
+        // TEC4769 reports both low and high at 19:35 UTC on 2027-02-22.
+        // Preserve NOAA's order at minute precision, at most one of each.
+        if (tide && subordinate && a.utc==b.utc && a.type!=b.type &&
+            (i==1 || events[i-2].utc!=b.utc)) continue;
+        throw std::runtime_error("Invalid NOAA event sequence");
+    }
     return events;
 }
 

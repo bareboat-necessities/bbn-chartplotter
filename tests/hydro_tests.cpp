@@ -133,6 +133,29 @@ int main(int argc, char** argv) {
             {"t":"2027-01-15 22:40","v":"0.09","type":"H"},
             {"t":"2027-01-15 22:40","v":"0.035","type":"L"}]})",Product::tide);
     });
+    Station paired=malakal;
+    paired.id="TEC4769";
+    const auto together=forecastEvents(paired,sys_days{2027y/February/22},1,[](const std::string&) {
+        return std::string(R"({"predictions":[
+            {"t":"2027-02-21 21:03","v":"0.104","type":"L"},
+            {"t":"2027-02-22 19:35","v":"0.137","type":"L"},
+            {"t":"2027-02-22 19:35","v":"0.32","type":"H"},
+            {"t":"2027-02-23 02:03","v":"0.15","type":"L"}]})");
+    });
+    check(together.size()==4 && together[1].utc==together[2].utc &&
+          together[1].type==EventType::low && together[1].value==0.137f &&
+          together[2].type==EventType::high && together[2].value==0.32f);
+    mustReject([]{
+        (void)parseEvents(R"({"predictions":[
+            {"t":"2027-02-22 19:35","v":"0.12","type":"L"},
+            {"t":"2027-02-22 19:35","v":"0.13","type":"L"}]})",Product::tide,true);
+    });
+    mustReject([]{
+        (void)parseEvents(R"({"predictions":[
+            {"t":"2027-02-22 19:35","v":"0.12","type":"L"},
+            {"t":"2027-02-22 19:35","v":"0.32","type":"H"},
+            {"t":"2027-02-22 19:35","v":"0.12","type":"L"}]})",Product::tide,true);
+    });
     Station eugene=malakal;
     eugene.id="8764311";
     eugene.subordinate=false;
