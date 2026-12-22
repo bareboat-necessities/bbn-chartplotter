@@ -79,9 +79,9 @@ std::vector<Event> parseEvents(std::string_view json, Product product, bool subo
     const bool tide = product == Product::tide;
     if (data.contains("error")) {
         const auto message = data.at("error").value("message","");
-        if (tide && message=="No Predictions data was found. Please make sure the Datum input is valid.")
+        if (data.size()==1 && tide && message=="No Predictions data was found. Please make sure the Datum input is valid.")
             throw PredictionUnavailable("NOAA returned no MLLW high/low events for this window");
-        if (!tide && message=="Currents predictions are not available from the requested station.")
+        if (data.size()==1 && !tide && message=="Currents predictions are not available from the requested station.")
             throw PredictionUnavailable("NOAA does not provide current predictions for this station");
         throw std::runtime_error("NOAA event response: "+data.at("error").dump().substr(0,300));
     }
@@ -139,7 +139,7 @@ std::vector<Sample> parsePredictions(std::string_view json, Product product) {
     if (product == Product::tide && data.size()==1 && data.contains("error") &&
         data.at("error").value("message","") == "No Predictions data was found. Please make sure the Datum input is valid.")
         throw PredictionUnavailable("NOAA returned no MLLW samples for this window");
-    if (product == Product::current && data.contains("error") &&
+    if (product == Product::current && data.size()==1 && data.contains("error") &&
         data.at("error").value("message","") == "Currents predictions are not available from the requested station.")
         throw PredictionUnavailable("NOAA does not provide current predictions for this station");
     if (data.contains("error"))

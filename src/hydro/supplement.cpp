@@ -140,7 +140,9 @@ void supplement(sqlite3* db,const std::filesystem::path& dir,std::int64_t id,Ser
         sqlite::Statement q(db,"SELECT checked,checksum FROM supplemental WHERE station=? AND kind=?");
         q.bind(1,id);
         q.bind(2,int(kind));
-        if (q.row()) {
+        // Prepared snapshots require a freshly validated window. The viewer
+        // can reuse its local cache, including on offline requests.
+        if ((observations || request.offline) && q.row()) {
             const auto checked = Time(seconds(q.integer(0)));
             const auto checksum = std::uint64_t(q.integer(1));
             q.reset();
@@ -164,7 +166,7 @@ void supplement(sqlite3* db,const std::filesystem::path& dir,std::int64_t id,Ser
                 return fetchProduct(dir,target,stop);
             };
             auto bytes = [&] {
-                if (!observations && s.station.subordinate && kind==Kind::events) {
+                if (!observations && kind==Kind::events) {
                     auto forecast = forecastEvents(s.station,now,request.days,fetch);
                     return encode({},s.station,kind,&forecast);
                 }
@@ -182,9 +184,9 @@ void supplement(sqlite3* db,const std::filesystem::path& dir,std::int64_t id,Ser
             put.run();
             decode(bytes,s,kind);
         } catch (const PredictionUnavailable&) {
-            if (!observations && s.station.subordinate) throw;
+            if (!observations) throw;
         } catch (const std::exception& e) {
-            if (!observations && s.station.subordinate)
+            if (!observations)
                 throw std::runtime_error("NOAA events for "+s.station.id+" bin "+std::to_string(s.station.bin)+": "+e.what());
             // A station without observations must still expose valid predictions.
         }

@@ -68,6 +68,12 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
         auto db = sqlite::open(reinterpret_cast<const char*>(file.c_str()),SQLITE_OPEN_READWRITE);
         sqlite::Statement find(db.get(),"SELECT id FROM stations WHERE product=? AND external=? AND bin=?");
         sqlite::execute(db.get(),"CREATE TABLE IF NOT EXISTS unavailable(station INTEGER PRIMARY KEY,reason TEXT)");
+        if (product==Product::tide) {
+            // Rebuild the event-only evidence once per complete snapshot.
+            sqlite::execute(db.get(),"CREATE TABLE IF NOT EXISTS reference_event_denials("
+                                     "station INTEGER PRIMARY KEY,reason TEXT NOT NULL);"
+                                     "DELETE FROM reference_event_denials");
+        }
         for (const auto& station : rows) {
             find.bind(1,int(product)); find.bind(2,station.id); find.bind(3,station.bin);
             if (!find.row()) throw std::runtime_error("Missing station "+station.id);
@@ -130,9 +136,16 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
             try {
                 supplement(db.get(),dir,key,events,Request{product,station.position,window},now,{},false);
             } catch (const PredictionUnavailable& error) {
-                if (!station.subordinate) throw;
-                markUnavailable(error);
-                continue;
+                if (station.subordinate) {
+                    markUnavailable(error);
+                    continue;
+                }
+                // Only a confirmed denial of the entire event window can
+                // leave a reference with samples alone. Keep those samples.
+                if (pilot) throw;
+                markEventsUnavailable(db.get(),key,error.what());
+                std::cout << "Unavailable reference events " << station.id << " bin " << station.bin
+                          << ": " << error.what() << '\n';
             }
             sqlite::Statement clear(db.get(),"DELETE FROM unavailable WHERE station=?");
             clear.bind(1,key);
