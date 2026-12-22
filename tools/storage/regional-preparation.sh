@@ -38,7 +38,14 @@ if [[ -n $snapshot ]]; then
     mkdir -p "$cache/$provider"
     cp -a "$snapshot/portrayal" "$cache/"
     cp "$snapshot/$provider/europe-catalog-v6-shared.json" "$cache/$provider/"
-    cp -al "$snapshot/$provider/packages" "$cache/$provider/"
+    # The snapshot can be on the container's temporary filesystem while
+    # the benchmark cache lives on a separate workspace mount.
+    packages="$snapshot/$provider/packages"
+    if [[ $(stat -c %d "$packages") == $(stat -c %d "$cache/$provider") ]]; then
+        cp -al "$packages" "$cache/$provider/"
+    else
+        cp -a "$packages" "$cache/$provider/"
+    fi
     providers=(--chart-provider openseamap --no-relief)
 fi
 mkdir -p "$report"
