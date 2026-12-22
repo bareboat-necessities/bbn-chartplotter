@@ -33,6 +33,8 @@ int main(int argc, char** argv) {
         auto levels=evaluateHarmonics(db.get(),1,site,start,1);
         check(levels.at(start)->value==3 && levels.at(start+6h)->value==-1 &&
               levels.at(start+24h)->value==3);
+        for (auto day:{sys_days{2026y/January/1},sys_days{2027y/December/29}})
+            check(evaluateHarmonics(db.get(),1,site,day,1).samples.size()==577);
         site.subordinate=true;
         auto sub=evaluateHarmonics(db.get(),2,site,start,1);
         check(sub.samples.empty() && sub.nextEvent(start) && sub.nextEvent(start)->utc==start+30min &&
@@ -494,6 +496,11 @@ int main(int argc, char** argv) {
            "CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);"
            "CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);"
                                 "INSERT INTO active VALUES('tides-currents','20261221')");
+    }
+    {
+        const auto file=(root/"hydro/hydro.sqlite").u8string();
+        auto mixed=sqlite::open(reinterpret_cast<const char*>(file.c_str()),SQLITE_OPEN_READWRITE);
+        sqlite::execute(mixed.get(),"CREATE TABLE harmonic_sites(id INTEGER PRIMARY KEY)");
     }
     chart::setPackRoot(packs);
     check(StationIndex(dir).nearby(request).size()==1);

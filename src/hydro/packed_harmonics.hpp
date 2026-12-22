@@ -35,8 +35,17 @@ inline Series evaluateHarmonics(sqlite3* db,std::int64_t id,Station station,Time
     int previousYear{};
     double left{},mid{};
     const auto step=minutes(5);
-    const auto first=begin-days(1);
-    for (Time t=first;t<=end+days(1);t+=step) {
+    auto first=begin-days(1);
+    auto last=end+days(1);
+    // A missing padding year must not discard an otherwise complete query.
+    sqlite::Statement range(db,"SELECT min(year),max(year) FROM annual");
+    if (!range.row() || range.null(0)) return s;
+    const auto earliest=sys_days(year(int(range.integer(0)))/January/1);
+    const auto until=sys_days(year(int(range.integer(1))+1)/January/1);
+    if (begin<earliest || end>=until) return s;
+    first=std::max(first,earliest);
+    last=std::min(last,until);
+    for (Time t=first;t<=last && t<until;t+=step) {
         const int y=int(year_month_day(floor<days>(t)).year());
         if (y!=previousYear) {
             sqlite::Statement q(db,"SELECT amp*factor,speed,equilibrium-phase FROM terms "
