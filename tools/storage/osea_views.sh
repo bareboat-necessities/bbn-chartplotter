@@ -53,7 +53,11 @@ if jq -e 'any(.[]; length>0)' <<< "$groups" >/dev/null; then
     fi
     python3 tiles/tools/bathymetry.py "$region" --update-models "$root/after/$index" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
 fi
-missing_models | jq -e 'all(.[]; length==0)' >/dev/null
+unattached=$(missing_models | jq -r '.[][]')
+if [[ -n $unattached ]]; then
+    printf 'Reviewed %s models missing from the regenerated catalog:\n%s\n' "$region" "$unattached" >&2
+    exit 1
+fi
 python3 tiles/tools/check-depth.py "$region" "$root/after/$index" --files
 for file in "$root/after/$dir/"*.depth.pack; do
     target="$root/after/$dir/packages/${file##*/}"
