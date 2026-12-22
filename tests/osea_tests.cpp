@@ -856,6 +856,11 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             {
                 WorkerPool pool(3, sources.resources);
                 InventoryStore inventory(sources.cacheDirectory / "chart-inventory.sqlite");
+                // Hold most of the optional workspace briefly on the slice
+                // pass. The first denied decoder must still get another turn.
+                auto held = sources.resources->tryReserve(ResourceKind::preparation,
+                    partialOnly ? 95 * mib : 0, Priority::visibleChart);
+                require(held.has_value(), "Cannot reserve idle sweep test workspace");
                 BackgroundLoader loader(pool, sources, true, false, 16);
                 const auto ready = [&](const ProviderCell& item) {
                     const auto head = inventory.active("installed", item.id(), false);
@@ -865,7 +870,16 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 };
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
                 while (!std::ranges::all_of(cells, ready)) {
-                    require(std::chrono::steady_clock::now() < deadline, "Idle sweep missed a downloaded OSEA band");
+                    const auto now = std::chrono::steady_clock::now();
+                    const auto usage = sources.resources->snapshot();
+                    if (held && (usage.rejected || now >= deadline - std::chrono::seconds(6))) held.reset();
+                    if (now >= deadline) {
+                        std::cerr << "Idle OSEA " << (partialOnly ? "slice" : "archive")
+                                  << " rejected=" << usage.rejected << " pending=" << usage.pending;
+                        for (const auto& item : cells) if (!ready(item)) std::cerr << " missing=" << item.id();
+                        std::cerr << '\n';
+                        throw std::runtime_error("Idle sweep missed a downloaded OSEA band");
+                    }
                     if (auto update = loader.take()) {
                         require(update->error.empty(), update->error.c_str());
                         require(update->charts.empty(), "Offscreen OSEA mesh reached the viewer");

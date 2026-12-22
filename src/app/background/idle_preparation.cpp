@@ -132,7 +132,7 @@ void BackgroundLoader::Session::idle(std::unique_lock<std::mutex>& lock, CachedM
     const auto now = Clock::now();
     const auto inventoryAt = providers.inventory.deferred.empty() ? Clock::time_point::max() : retryInventoryAt;
     auto meshAt = !owner.warmCachedMeshes_ || owner.warmingCachedMesh_ ? Clock::time_point::max() : sweep.cachedMeshJobs.empty()
-        ? sweep.nextMeshScan : now;
+        ? sweep.nextMeshScan : std::max(now, sweep.cachedMeshJobs.front().retryAt);
     // Even with spare workers, keep disk and decoder bandwidth free during navigation.
     if (owner.viewport_) {
         meshAt = std::max(meshAt, owner.viewport_->requested + optionalPreparationSettle);
@@ -161,7 +161,10 @@ void BackgroundLoader::Session::idle(std::unique_lock<std::mutex>& lock, CachedM
         owner.changed_.wait(lock, stop, interrupted);
         return;
     }
-    if (owner.changed_.wait_until(lock, stop, idleWorkAt, interrupted) || stop.stop_requested()) return;
+    // Never subtract a past sentinel from a native clock in wait_until.
+    if (interrupted() || stop.stop_requested()) return;
+    if (idleWorkAt > now &&
+        (owner.changed_.wait_until(lock, stop, idleWorkAt, interrupted) || stop.stop_requested())) return;
 
     // Run a bounded amount of idle work before checking the viewport again.
     owner.activity_ = Activity::background;

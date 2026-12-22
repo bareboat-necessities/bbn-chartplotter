@@ -4,6 +4,7 @@
 #include "packs/manager.hpp"
 #include <nlohmann/json.hpp>
 #include <array>
+#include "sqlite/sqlite.hpp"
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -119,7 +120,40 @@ int main() try {
                          {"indexed_footprints",3},{"indexed_ids",json::array({"brasil:1","brasil:10"})},
                          {"download_bytes",247737112},{"installed_bytes",nullptr}});
     const std::vector<std::string> plan{"--download-pack","brazil-raster","--dry-run"};
-    execute(plan);
+    auto summary=execute(plan);
+    check(summary.find("Bytes: download 247737112, install 587202560, temporary 834939672")!=std::string::npos,
+          "Virtual provider costs missing from space checks");
+    manifest["installed_bytes"]=700000000;
+    check(execute(plan).find("install 700000000, temporary 947737112")!=std::string::npos,
+          "Larger provider estimate ignored");
+    manifest["download_bytes"]=-1;
+    execute(plan,false);
+    manifest["download_bytes"]=247737112;
+    bbn::packs::configure(root,[](const std::string&,const fs::path& stage,std::ostream&,std::stop_token) {
+        auto db=sqlite::open(reinterpret_cast<const char*>((stage/"chart-inventory.sqlite").u8string().c_str()),
+                             SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
+        sqlite::execute(db.get(),R"(
+            PRAGMA user_version=5;
+            CREATE TABLE head(collection,identity,active);
+            CREATE TABLE revision(id,generation_manifest);
+            INSERT INTO head VALUES('installed','brasil:1',1),('installed','brasil:10',2);
+            INSERT INTO revision VALUES(1,'one/raster.manifest'),(2,'ten/raster.manifest');
+        )");
+        for (auto sheet:{"one","ten"}) {
+            fs::create_directories(stage/sheet/"source");
+            std::ofstream(stage/sheet/"raster.manifest")<<sheet;
+            std::ofstream(stage/sheet/"source"/"panel.KaP")<<"original";
+        }
+    });
+    execute({"--download-pack","brazil-raster"});
+    const std::vector<std::string> verify{"--offline","--verify-pack","brazil-raster"};
+    execute(verify);
+    const auto panel=root/"brazil-raster/ci-1/ten/source/panel.KaP";
+    std::ofstream(panel)<<"modified";
+    execute(verify,false);
+    fs::remove(panel);
+    execute(verify,false);
+    execute({"--remove-pack","brazil-raster","--offline"});
     manifest["indexed_sheets"]=3;
     execute(plan,false);
     manifest["indexed_sheets"]=2;

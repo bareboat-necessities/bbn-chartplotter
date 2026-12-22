@@ -10,6 +10,8 @@
 #include "raster/brazil_chart_import.hpp"
 #include "raster/raster_generation.hpp"
 
+#include "scheduler/resource_manager.hpp"
+
 #include <map>
 #include <ostream>
 #include <stdexcept>
@@ -69,7 +71,10 @@ void raster(const std::string& id, const std::filesystem::path& cache,
     chart::HttpFetchSession session;
     if (id == "brazil-raster") {
         out << "Brazil BSB/KAP snapshot " << chart::brazilRasterSnapshotDate << std::endl;
-        const auto result = chart::importBrazilRasterSnapshot(cache,out,nullptr,stop,
+        // Leave room for the viewer and inventory. The 24 MiB temporary
+        // budget selects the streaming 16 MiB XZ path, even on many-core hosts.
+        const chart::ResourceManager budget({.temporaryBytes = 24ULL << 20});
+        const auto result = chart::importBrazilRasterSnapshot(cache,out,&budget,stop,
             chart::BrazilSnapshotScope::indexed);
         chart::ProviderCatalogue indexed;
         chart::addBrazilRasterSnapshotCoverage(indexed);
@@ -81,7 +86,12 @@ void raster(const std::string& id, const std::filesystem::path& cache,
             const auto active = inventory.active("installed",identity,false);
             if (!active || !chart::isImportedBrazilRaster(*active))
                 throw std::runtime_error("Missing indexed Brazil raster " + identity);
+            (void)chart::loadPublishedRaster(*active,cache,chart::ChartMeshRequest{},true,0,&budget,stop);
         }
+        // Only the private pack staging tree is ours. Retain the snapshot on
+        // interrupted imports and leave ordinary provider caches untouched.
+        if (stop.stop_requested()) throw chart::DownloadCanceled();
+        fs::remove(chart::brazilRasterSnapshotPath(cache));
         out << "Verified " << indexed.size() << " indexed Brazil charts\n";
     } else if (id == "peru-raster") {
         peru(cache,out,stop);

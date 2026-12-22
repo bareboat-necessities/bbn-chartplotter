@@ -193,6 +193,7 @@ struct BackgroundLoader::CachedMeshSweep {
     struct CachedMeshJob {
         std::string cell;
         CachedMeshSource source;
+        Clock::time_point retryAt = Clock::time_point::min();
     };
     struct CachedMeshResult {
         CachedMeshJob job;

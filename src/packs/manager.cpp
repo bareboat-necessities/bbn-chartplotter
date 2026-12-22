@@ -604,26 +604,62 @@ public:
         }
     }
 };
+// Fingerprint provider-owned panels locally. The public virtual manifest
+// never contains redistributed charts or a device-specific installation hash.
+std::string rasterDigest(const Json& m,const fs::path& path,std::stop_token stop) {
+    const auto root=fs::canonical(path);
+    require(!fs::is_symlink(path/"chart-inventory.sqlite"),"Unsafe raster inventory");
+    Hash hash;
+    auto add=[&](const fs::path& file) {
+        const auto name=file.lexically_relative(path).generic_u8string();
+        const U64 len=name.size(), size=fs::file_size(file);
+        hash.add(&len,8);
+        hash.add(name.data(),name.size());
+        hash.add(&size,8);
+        blocks(file,stop,[&](const char* p,size_t n){hash.add(p,n);});
+    };
+    integrity(path/"chart-inventory.sqlite");
+    auto db=openDb(path/"chart-inventory.sqlite",SQLITE_OPEN_READONLY);
+    sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF");
+    auto expected = rasterIdentities(m);
+    Statement heads(db.get(),"SELECT r.generation_manifest,h.identity FROM head h JOIN revision r ON h.active=r.id "
+                             "WHERE h.collection='installed' ORDER BY h.identity");
+    while(heads.row()) {
+        check(stop);
+        const auto identity = heads.text(1);
+        // The live Peru listings may add sheets beyond the indexed minimum.
+        if (!expected.erase(identity))
+            require(m.at("id")=="peru-raster" && identity.starts_with("peru:"),
+                    "Unexpected raster identity " + identity);
+        auto manifest=heads.text(0);
+        safePath(manifest);
+        const auto file=path/manifest;
+        require(fs::is_regular_file(file) && fs::canonical(file)==root/manifest,"Missing or unsafe raster generation");
+        hash.add(identity.data(),identity.size()+1);
+        add(file);
+        const auto source=file.parent_path()/"source";
+        require(!fs::is_symlink(source),"Unsafe raster source");
+        std::map<std::u8string,fs::path> members;
+        bool panel=false;
+        for (const auto& item:fs::recursive_directory_iterator(source)) {
+            check(stop);
+            require(!item.is_symlink(),"Unsafe raster member");
+            if (item.is_directory()) continue;
+            require(item.is_regular_file() && members.size()<4096,"Invalid raster members");
+            auto ext=item.path().extension().u8string();
+            for (auto& c:ext) if (c>=u8'A' && c<=u8'Z') c+=32;
+            if (ext==u8".kap" && item.file_size()) panel=true;
+            members.emplace(item.path().lexically_relative(source).generic_u8string(),item.path());
+        }
+        require(panel,"Missing raster panel "+identity);
+        for (const auto& member:members) add(member.second);
+    }
+    if (!expected.empty()) throw std::runtime_error("Missing raster chart " + *expected.begin());
+    return hash.finish();
+}
 void verify(const Json& m,const fs::path& path,std::stop_token stop) {
     if (m.at("type")=="virtual") {
-        integrity(path/"chart-inventory.sqlite");
-        auto db=openDb(path/"chart-inventory.sqlite",SQLITE_OPEN_READONLY);
-        sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF");
-        auto expected = rasterIdentities(m);
-        Statement heads(db.get(),"SELECT r.generation_manifest,h.identity FROM head h JOIN revision r ON h.active=r.id "
-                                 "WHERE h.collection='installed'");
-        while(heads.row()) {
-            check(stop);
-            const auto identity = heads.text(1);
-            // The live Peru listings may add sheets beyond the indexed minimum.
-            if (!expected.erase(identity))
-                require(m.at("id")=="peru-raster" && identity.starts_with("peru:"),
-                        "Unexpected raster identity " + identity);
-            auto manifest=heads.text(0);
-            safePath(manifest);
-            require(fs::is_regular_file(path/manifest),"Missing installed raster generation");
-        }
-        if (!expected.empty()) throw std::runtime_error("Missing raster chart " + *expected.begin());
+        require(rasterDigest(m,path,stop)==field(m,"local_raster_sha256"),"Raster contents changed");
     } else verifyTree(path,m,stop,true);
 }
 void install(Registry& registry,Json m,const fs::path& source,bool offline,std::stop_token stop,std::ostream& out) {
@@ -631,19 +667,27 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
     auto parent=directory/id, dest=parent/rev, stage=parent/(".stage-"+rev);
     require(!fs::is_symlink(parent) && !fs::is_symlink(dest) && !fs::is_symlink(stage),"Unsafe destination");
     fs::create_directories(parent);
+    const bool raster=m.at("type")=="virtual";
+    auto recordRaster=[&](const fs::path& root) {
+        m["local_raster_sha256"]=rasterDigest(m,root,stop);
+        U64 size=0;
+        for (const auto& item:fs::recursive_directory_iterator(root)) {
+            check(stop);
+            require(!item.is_symlink(),"Unsafe raster file");
+            if (item.is_regular_file()) size+=item.file_size();
+        }
+        m["disk_usage"]=size;
+    };
     if (fs::exists(dest)) {
-        verify(m,dest,stop);
+        if (raster) recordRaster(dest);
+        else verify(m,dest,stop);
     } else {
-        auto raster=m.at("type")=="virtual";
         if (!raster) fs::remove_all(stage);
         fs::create_directories(stage);
         if (raster) {
             require(!offline && acquireRaster && m.at("operation")==id,"Virtual packs need original provider access");
             acquireRaster(id,stage,out,stop);
-            verify(m,stage,stop);
-            U64 size=0;
-            for (auto& item:fs::recursive_directory_iterator(stage)) if (item.is_regular_file()) size+=item.file_size();
-            m["disk_usage"]=size;
+            recordRaster(stage);
         } else unpack(m,stage,source,stop,out);
         check(stop);
         fs::rename(stage,dest);
@@ -794,8 +838,25 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
             }
             pending.push_back(id);
             installed+=m.at("installed_size").get<U64>();
-            if (m.at("type")=="virtual") out << "Provider transfer and storage estimates: "
-                << m.at("download_bytes") << " / " << m.at("installed_bytes") << " bytes (null = unknown)\n";
+            if (m.at("type")=="virtual") {
+                // USB manifests still fetch from the provider. Reserve space
+                // for the snapshot and staging even with older null estimates.
+                auto estimate=[&](const char* key,U64 fallback) {
+                    return !m.contains(key) || m.at(key).is_null() ? fallback : number(m,key,1ULL<<40);
+                };
+                const bool brazil=id=="brazil-raster";
+                const U64 transfer=estimate("download_bytes",brazil?247737112:0);
+                const U64 storage=estimate("installed_bytes",0);
+                const U64 budget=std::max<U64>(storage,brazil?560ULL<<20:336ULL<<20);
+                downloadBytes+=transfer;
+                installed+=budget;
+                // On filesystems without hard links the staging copy may
+                // coexist with installed panels until the import finishes.
+                if (brazil) temporary=std::max(temporary,std::max<U64>(transfer,247737112)+budget);
+                out << "Provider download " << (transfer?std::to_string(transfer):"unknown")
+                    << ", install budget " << budget << " bytes (estimated)\n";
+                continue;
+            }
             if (operation=="download") {
                 U64 bytes=0;
                 for (auto& v:m.at("volumes")) {

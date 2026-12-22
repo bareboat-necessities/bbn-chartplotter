@@ -54,7 +54,12 @@ void BackgroundLoader::CachedMeshSweep::recordCachedMesh(CachedMeshResult result
     try {
         std::rethrow_exception(result.failure);
     } catch (const ResourcePressure&) {
-        // Admission may succeed on the next sweep.
+        // A transient denial must not strand a downloaded cell until
+        // the two-minute directory rescan. Retry once behind fresh jobs.
+        if (!result.prediction && result.job.retryAt == Clock::time_point::min()) {
+            result.job.retryAt = Clock::now() + inventoryRetryDelay;
+            cachedMeshJobs.push_back(std::move(result.job));
+        }
     } catch (const std::exception& error) {
         std::osyncstream(std::cerr) << "Cached ENC " << result.job.cell << ": " << error.what() << '\n';
     }
@@ -76,6 +81,7 @@ void BackgroundLoader::CachedMeshSweep::prepareCachedMesh(std::stop_token token,
             : vectorReadAheadBytes;
         while (jobs.size() < limit && !cachedMeshJobs.empty()) {
             auto& job = cachedMeshJobs.front();
+            if (job.retryAt > Clock::now()) break;
             const auto prior = preparedMeshSources.find(job.cell);
             if (prior != preparedMeshSources.end() && prior->second == job.source) {
                 cachedMeshJobs.pop_front(); // Already prepared by prediction.
