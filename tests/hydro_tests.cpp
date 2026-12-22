@@ -32,7 +32,24 @@ int main(int argc, char** argv) {
     Series data{stations.front(),Kind::prediction,tide};
     if (argc == 3 && std::string_view(argv[1]) == "--pack-reference") {
         ingest(argv[2],Product::tide,stations);
-        save(argv[2],data);
+        // Fixed UTC epoch and exactly representable floats for all four readers.
+        auto forecast = [&](const Station& station) {
+            Series series{station,Kind::prediction,{}};
+            for (int i=0; i<=90*24*6; ++i) {
+                const auto t = sys_seconds{seconds{1767225600}} + minutes{10*i};
+                const float signal = float(i%144-72)/64.f;
+                if (station.product==Product::tide) series.samples.push_back({t,signal,0.f});
+                else series.samples.push_back({t,signal*station.bin,-signal/float(station.bin)});
+            }
+            save(argv[2],series);
+        };
+        forecast(stations.front());
+        auto bins = parseCatalogue(R"({"count":2,"units":"feet","stations":[
+            {"id":"C","name":"Channel","lng":179.999,"lat":45,"type":"R","currbin":1,"depth":10},
+            {"id":"C","name":"Channel","lng":179.999,"lat":45,"type":"R","currbin":2,"depth":20}]})",Product::current);
+        check(bins.size()==2);
+        ingest(argv[2],Product::current,bins);
+        for (const auto& bin : bins) forecast(bin);
         return 0;
     }
     check(data.at(tide[0].utc + 5min)->value == .5 && !data.at(tide[1].utc+1s));

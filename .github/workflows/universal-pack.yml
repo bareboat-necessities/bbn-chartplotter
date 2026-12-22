@@ -25,7 +25,7 @@ concurrency:
 jobs:
   generate:
     runs-on: ubuntu-24.04
-    container: public.ecr.aws/docker/library/debian:trixie
+    container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie' || 'public.ecr.aws/docker/library/debian:trixie' }}
     timeout-minutes: 45
     outputs:
       digest: ${{ steps.pack.outputs.digest }}
@@ -37,27 +37,27 @@ jobs:
             build-essential ca-certificates cmake fonts-dejavu-core fonts-noto-cjk git glslang-tools ninja-build pkg-config \
             libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev liblua5.4-dev \
             libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev \
-            libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev zlib1g-dev
+            libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev libxxhash0 nlohmann-json3-dev libzstd-dev zlib1g-dev
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/bbn-charts-packs
-          ref: 6934e508abac9ae0c1806c9369c6c7a0a76e4f6a
+          ref: 2a7da4ca2e07ac7189717975cd1d45a6e18caa4d
           path: writer
           persist-credentials: false
       - name: Compile four synthetic packs once on Linux amd64
         id: pack
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build --parallel 4 --target feature-store-tests terrain-store-tests hydro-tests basemap-mesh-tests
+          cmake --build build -j "$(nproc)" --target feature-store-tests terrain-store-tests hydro-tests basemap-mesh-tests
           build/feature-store-tests --pack-reference noaa-east
           build/terrain-store-tests --pack-reference noaa-east-3d
           build/hydro-tests --pack-reference tides-currents
           build/basemap-mesh-tests --pack-reference world-shapes
           cmake -S writer -B writer-build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build writer-build --parallel 4 --target bbn-pack
+          cmake --build writer-build -j "$(nproc)" --target bbn-pack
           c++ -std=c++20 -O2 tests/pack_reference/generate.cpp -lcrypto -o build/reference
           for id in noaa-east noaa-east-3d tides-currents world-shapes; do
             build/reference metadata writer/regions/catalog.json "$id" metadata.json "$id"
@@ -113,7 +113,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y libcurl4-openssl-dev libssl-dev libsqlite3-dev libzstd-dev nlohmann-json3-dev
           cmake -S tests/pack_reference -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --parallel 2
+          cmake --build build -j "$(nproc)"
           cd "$RUNNER_TEMP/bbn"
           echo "$MANIFEST_SHA256  reference/manifests.sha256" | sha256sum -c -
           (cd reference && sha256sum -c manifests.sha256)
@@ -139,7 +139,7 @@ jobs:
           cmake -S tests/pack_reference -B build -A '${{ matrix.platform }}' `
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
             '-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}'
-          cmake --build build --config Release --parallel 2
+          cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
           Set-Location "$env:RUNNER_TEMP/bbn"
           $actual = (Get-FileHash -Algorithm SHA256 reference/manifests.sha256).Hash
           if ($actual -ne $env:MANIFEST_SHA256) { throw 'Wrong pack' }

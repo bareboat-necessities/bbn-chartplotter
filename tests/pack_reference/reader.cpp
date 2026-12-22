@@ -7,6 +7,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <set>
@@ -64,23 +65,35 @@ void inspectSupport(const fs::path& directory) {
 
     const auto folder=directory/"tides-currents/ci-1/hydro";
     const auto hydro=db(folder/"hydro.sqlite");
-    sqlite::Statement prediction(hydro.get(),"SELECT path,start,end FROM stations s JOIN bounds b USING(id)"
-        " JOIN products p ON s.id=p.station JOIN files USING(path) WHERE external='T' AND b.x0>0 AND b.y0>0");
-    expect(prediction.row(), "Missing hydro station");
-    const auto name=prediction.text(0);
-    expect(name.starts_with("noaa/") && name.size()==25 && name.ends_with(".bin") &&
-           name.substr(5,16).find_first_not_of("0123456789abcdef")==std::string::npos,"Invalid prediction path");
-    std::ifstream input(folder/name,std::ios::binary);
+    sqlite::Statement prediction(hydro.get(),"SELECT path,start,end,product,external,bin,depth FROM stations s"
+        " JOIN bounds b USING(id) JOIN products p ON s.id=p.station JOIN files USING(path)"
+        " WHERE b.x0>1799900000 AND b.x1<=1800000000 AND b.y0<=450000000 AND b.y1>=450000000"
+        " AND p.kind=0 ORDER BY product,bin");
     static_assert(std::endian::native==std::endian::little && sizeof(float)==4);
-    for (int i=0;i<2;++i) {
-        std::int64_t utc{};
-        std::array<float,2> components{};
-        input.read(reinterpret_cast<char*>(&utc),8);
-        input.read(reinterpret_cast<char*>(components.data()),8);
-        expect(input && utc==prediction.integer(i+1) && components[0]==(i?2.f:-1.f), "Hydro sample mismatch");
+    constexpr int intervals = 90*24*6;
+    for (int bin=0; bin<=2; ++bin) {
+        expect(prediction.row() && prediction.integer(3)==(bin ? 1 : 0) &&
+               prediction.text(4)==(bin ? "C" : "T") && prediction.integer(5)==bin, "Missing hydro station or bin");
+        if (bin) expect(std::abs(prediction.real(6)-3.048*bin)<0.001,"Wrong current depth");
+        const auto name=prediction.text(0);
+        expect(name.starts_with("noaa/") && name.size()==25 && name.ends_with(".bin") &&
+               name.substr(5,16).find_first_not_of("0123456789abcdef")==std::string::npos,"Invalid prediction path");
+        std::ifstream input(folder/name,std::ios::binary);
+        constexpr std::int64_t start=1767225600;
+        expect(prediction.integer(1)==start && prediction.integer(2)==start+intervals*600, "Wrong time range");
+        for (int i=0;i<=intervals;++i) {
+            std::int64_t utc{};
+            std::array<float,2> components{};
+            input.read(reinterpret_cast<char*>(&utc),8);
+            input.read(reinterpret_cast<char*>(components.data()),8);
+            const float signal=float(i%144-72)/64.f;
+            expect(input && utc==start+i*600 && components[0]==(bin ? signal*bin : signal) &&
+                   components[1]==(bin ? -signal/float(bin) : 0.f), "Hydro sample mismatch");
+        }
+        expect(input.peek()==EOF,"Trailing predictions");
     }
-    expect(input.peek()==EOF,"Trailing predictions");
-    std::cout<<"Decoded terrain, five basemap levels and indexed tide samples\n";
+    expect(!prediction.row(),"Duplicate tide or current prediction");
+    std::cout<<"Decoded terrain, five basemap levels and 90 days of tides and two current bins\n";
 }
 
 void inspect(const fs::path& directory) {
