@@ -161,6 +161,16 @@ int main() try {
     execute(plan,false);
     manifest["indexed_ids"][1]="peru:10";
     execute(plan,false);
+    manifest=json::parse(std::ifstream("reference/tides-currents.manifest.json"));
+    manifest["valid_from"]=100;
+    manifest["expires"]=101;
+    const auto before=bodies;
+    check(execute({"--list-packs"}).find("offered predictions expired")!=std::string::npos,
+          "Stale prediction catalogue not flagged");
+    execute({"--download-pack","tides-currents"},false);
+    check(bodies==before,"Downloaded expired predictions");
+    manifest["expires"]=100;
+    execute({"--list-packs"},false);
     std::cout<<"Catalogue replay, range recovery, checksum retry, offline verification and removal passed\n";
 } catch(const std::exception& e) {
     std::cerr<<e.what()<<'\n';

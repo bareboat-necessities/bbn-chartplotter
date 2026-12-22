@@ -74,7 +74,11 @@ Use approved charts for navigation. Check data dates and local notices. OSEA cov
 
 ## Verifying the same files on each platform
 
-The [reference workflow](../.github/workflows/universal-pack.yml) generates four synthetic packs once on Linux amd64 and publishes a single temporary test artifact. Each runner checks the same manifest list against the producer digest, checks every manifest and installs the verified volumes offline. The test executable has no chart compiler. It reads 127 vector meshes, tests geographic routing across four feature shards, checks terrain halo and surface classes, decodes all five basemap detail levels and reads two time-stamped samples through the station index. It repeats these checks after relocation. The support checks exercise file layouts and indexing. They do not run a Vulkan display or compare real-world terrain quality.
+The [reference workflow](../.github/workflows/universal-pack.yml) generates four synthetic packs once on Linux amd64 and publishes a single temporary test artifact. Each runner checks the same manifest list against the producer digest, checks every manifest and installs the verified volumes offline. The test executable has no chart compiler. It reads 127 vector meshes, tests geographic routing across four feature shards, checks terrain halo and surface classes, decodes all five basemap detail levels and checks a 90-day synthetic forecast with two current depth bins through the station index. It repeats these checks after relocation. The support checks exercise file layouts and indexing. They do not run a Vulkan display or compare real-world terrain quality.
+
+### Forecast freshness
+
+Use `chartplotter --offline --list-installed-packs` to check the installed forecast and `chartplotter --pack-info tides-currents` to inspect the offered revision. Forecast validity uses UTC Unix seconds. The manager warns when predictions expire and refuses to activate an expired download or USB copy. Use `chartplotter --update-pack tides-currents` when a fresh revision is available. Individual station coverage can end earlier. An offline forecast cannot provide a live observation.
 
 ### Raspberry Pi verification
 

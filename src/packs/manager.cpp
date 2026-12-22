@@ -11,6 +11,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <chrono>
 #include <cstring>
 #include <numbers>
 #include <fstream>
@@ -100,6 +101,12 @@ void validateCoverage(const Json& geometry) {
         }
     }
 }
+bool expiredForecast(const Json& m) {
+    if (m.at("type")!="hydro" || !m.contains("expires")) return false;
+    const auto now=std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+    return now.time_since_epoch().count() >= m.at("expires").get<std::int64_t>();
+}
+
 void validate(const Json& m) {
     const auto id = field(m,"id"), rev = field(m,"revision"), type = field(m,"type");
     static const std::set<std::string_view> charts{
@@ -134,6 +141,10 @@ void validate(const Json& m) {
                 m.at("safety_profile")==Json{{"shallow_contour",5},{"safety_contour",30},
                                              {"safety_depth",30},{"deep_contour",30}},
                 "Unsupported vector schema or portrayal");
+    }
+    if (type=="hydro" && (m.contains("valid_from") || m.contains("expires"))) {
+        const auto first=number(m,"valid_from",253402300799ULL);
+        require(first && number(m,"expires",253402300799ULL)>first,"Invalid prediction validity window");
     }
     if (type=="terrain") require(m.at("terrain_schema")==3,"Unsupported terrain schema");
     const auto size = number(m,"installed_size",1ULL<<40);
@@ -793,14 +804,21 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
         for (auto [id,m]:entries) {
             auto old=active.contains(id)?field(active.at(id),"revision"):"";
             m["installed_revision"]=old;
-            if (operation=="check" && (old.empty() || old==field(m,"revision"))) continue;
+            const bool expired = !old.empty() && expiredForecast(active.at(id));
+            if (id=="tides-currents") {
+                m["predictions_expired"]=expiredForecast(m);
+                m["installed_predictions_expired"]=expired;
+            }
+            if (operation=="check" && (old.empty() || (!expired && old==field(m,"revision")))) continue;
             if (operation=="regions" && (m.at("type")!="vector" && m.at("type")!="virtual")) continue;
             if (operation=="info" && !ids.contains(id)) continue;
             if (!json) {
                 if (operation=="info") out << m.dump(2) << '\n';
                 else out << (operation=="regions"?field(m,"region"):id) << "  " << field(m,"name")
                     << "  " << field(m,"revision") << "  " << m.at("compressed_size") << " bytes  installed "
-                    << (old.empty()?"-":old) << '\n';
+                    << (old.empty()?"-":old)
+                    << (expired ? "  installed predictions expired" : "")
+                    << (expiredForecast(m) && old!=field(m,"revision") ? "  offered predictions expired" : "") << '\n';
             }
             list.push_back(std::move(m));
         }
@@ -830,6 +848,7 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
             if (!dry) {registry.change(id,nullptr);registry.prune(id);}
             out << "Remove " << id << '\n';
         } else {
+            require(!expiredForecast(m),"Refusing expired predictions for "+id);
             out << id << " installed " << (old.empty()?"-":old) << " requested " << m.at("revision")
                 << " dependencies " << m.at("dependencies") << '\n';
             if (old==field(m,"revision")) {

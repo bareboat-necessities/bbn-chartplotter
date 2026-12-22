@@ -25,7 +25,7 @@ using Ring = std::vector<Point>;
 struct Item {
     std::string id, name, type, installed, revision, date, terrain;
     std::uint64_t download{}, size{};
-    bool localOnly{};
+    bool localOnly{}, expired{}, offerExpired{};
     std::vector<std::vector<Ring>> coverage;
 
     explicit Item(const Json& p)
@@ -34,6 +34,10 @@ struct Item {
           date(p.value("generated_utc", "")), terrain(p.value("terrain", "")),
           download(p.value("compressed_size", std::uint64_t{})), size(p.value("installed_size", std::uint64_t{})) {
         localOnly = p.value("installed_only", false);
+        if (type == "hydro") {
+            expired = p.value("installed_predictions_expired", false);
+            offerExpired = p.value("predictions_expired", false);
+        }
         if (type == "virtual") {
             if (p.contains("download_bytes") && p.at("download_bytes").is_number_unsigned())
                 download = p.at("download_bytes").get<std::uint64_t>();
@@ -423,7 +427,8 @@ void PackManager::Panel::paint(Renderer& renderer) {
             const Item& p = *found;
             label(area(unit), p.name + " · " + p.type, ink, font+1);
             label(area(2*unit), p.revision + "  " + p.date.substr(0,10) +
-                  (p.installed.empty() ? "" : " · Installed " + p.installed), accent,font-1);
+                  (p.expired ? " · Installed predictions expired" : p.offerExpired ? " · Predictions expired" :
+                   p.installed.empty() ? "" : " · Installed " + p.installed), accent,font-1);
             label(area(3*unit), bytes(p.download)+" download · "+bytes(p.size)+" installed · "+
                   bytes(catalogue.available)+" free", ink,font-1);
             // Equirectangular overview of the catalogue polygons. Keep it
@@ -447,7 +452,7 @@ void PackManager::Panel::paint(Renderer& renderer) {
                     "location-generic",false,0,OverlayAnnotation::Style::openBridge}, {ink,0,1,14},254);
             }
             if (!busy) {
-                if (!offline && !p.localOnly && !p.revision.empty()) {
+                if (!offline && !p.localOnly && !p.offerExpired && !p.revision.empty()) {
                     if (p.installed.empty() || p.update())
                         button(area(footer-2*unit,0,2), p.update() ? "Update" : "Download", [this]{
                             launch({"--download-pack", selected});
@@ -485,7 +490,7 @@ void PackManager::Panel::paint(Renderer& renderer) {
             page = std::min(page,pages-1);
             for (auto i=page*rows; i<std::min(matches.size(),(page+1)*rows); ++i) {
                 const auto& p = *matches[i];
-                const auto info = p.update() ? "Update" : p.installed.empty() ? bytes(p.download) : "Saved";
+                const auto info = p.expired || p.offerExpired ? "Predictions expired" : p.update() ? "Update" : p.installed.empty() ? bytes(p.download) : "Saved";
                 button(area((2+i%rows)*unit),p.name+" · "+info,[this,id=p.id]{ selected = id; confirm = false; });
             }
             if (matches.empty() && !busy) label(area(2*unit),

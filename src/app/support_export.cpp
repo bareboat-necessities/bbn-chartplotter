@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
 // Headless pack generation. The codecs and compositors are shared with the viewer.
+#include "cache/cache_file.hpp"
 #include "charts/pack_roots.hpp"
 #include "downloader/http_fetch.hpp"
 #include "hydro/hydro.hpp"
@@ -11,6 +12,7 @@
 #include "terrain/terrain_source.hpp"
 #include "terrain/terrain_store.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <array>
 #include <deque>
@@ -29,7 +31,8 @@ using namespace chart;
 using namespace std::chrono;
 using Path = std::filesystem::path;
 
-void hydrography(const Path& cache, unsigned window) {
+// The live pilot must never replace full catalogue acquisition in a pack build.
+void hydrography(const Path& cache, unsigned window, bool pilot = false, const Path& snapshot = {}) {
     using namespace chart::hydro;
     if (window == 0 || window > 90) throw std::invalid_argument("Expected 1 to 90 days");
     HttpFetchSession session;
@@ -38,7 +41,24 @@ void hydrography(const Path& cache, unsigned window) {
     auto now = floor<seconds>(system_clock::now());
     const auto start = floor<days>(now);
     for (const auto product : {Product::tide, Product::current}) {
-        auto rows = parseCatalogue(retrieve(dir,product,nullptr,start,0,{}),product);
+        // A release must prepare exactly the station inventories in its input digest.
+        const auto catalogue = [&]() -> std::string {
+            if (snapshot.empty()) return retrieve(dir,product,nullptr,start,0,{});
+            const auto file = product == Product::tide ? "tidepredictions.json" : "currentpredictions.json";
+            const auto bytes = readWholeFile(snapshot/file,12u<<20);
+            if (bytes.empty()) throw std::runtime_error("Empty NOAA station inventory");
+            return {reinterpret_cast<const char*>(bytes.data()),bytes.size()};
+        }();
+        auto rows = parseCatalogue(catalogue,product);
+        if (pilot) {
+            // Honolulu and Nonopapa (its subordinate), Pollock Rip and Eastport.
+            std::erase_if(rows, [product](const Station& s) {
+                if (product == Product::tide) return s.id != "1612340" && s.id != "1610367";
+                return s.bin != 1 || (s.id != "ACT1616" && s.id != "ACT0091");
+            });
+            if (rows.size() != 2 || rows[0].subordinate == rows[1].subordinate)
+                throw std::runtime_error("NOAA pilot station catalogue changed");
+        }
         ingest(cache,product,rows);
         const auto file = (dir / "hydro.sqlite").u8string();
         auto db = sqlite::open(reinterpret_cast<const char*>(file.c_str()),SQLITE_OPEN_READWRITE);
@@ -85,10 +105,44 @@ void hydrography(const Path& cache, unsigned window) {
             Series events{station,Kind::events,{}};
             // Request extrema/slack only. Live observations stay in the local cache.
             supplement(db.get(),dir,key,events,Request{product,station.position,window},now,{},false);
-            if (station.subordinate && !events.nextEvent(now))
-                throw std::runtime_error("Missing subordinate predictions for "+station.id);
+            if (station.subordinate && (!events.nextEvent(now) || events.events.back().utc < start+days(window)-days(1)))
+                throw std::runtime_error("Missing or truncated subordinate predictions for "+station.id);
         }
     }
+}
+
+// Run in a new process after relocating the registry. Use the same station
+// selection and sample interpolation as the viewer, with an empty cache.
+void checkHydroPilot(const Path& packs, const Path& emptyCache) {
+    using namespace chart::hydro;
+    if (std::filesystem::exists(emptyCache)) throw std::runtime_error("Expected unused cache path");
+    setPackRoot(packs);
+    const auto now = floor<seconds>(system_clock::now());
+    struct Site { Product product; GeoPoint position; const char* id; bool subordinate; };
+    constexpr Site sites[]{
+        {Product::tide, {-157.86453,21.30333}, "1612340", false},
+        {Product::tide, {-160.235,21.87}, "1610367", true},
+        {Product::current, {-69.9833,41.55}, "ACT1616", false},
+        {Product::current, {-66.98333,44.9}, "ACT0091", true}
+    };
+    for (const auto& site : sites) {
+        const Request query{site.product, site.position, 1, true, 1, 10000};
+        const auto report = prepare(emptyCache, query);
+        if (report.downloaded || report.stations.size() != 1)
+            throw std::runtime_error(std::string("Offline station lookup failed for ")+site.id);
+        const auto& series = report.stations.front();
+        if (series.station.id != site.id || series.station.subordinate != site.subordinate || series.observed ||
+            (site.product == Product::current && series.station.bin != 1))
+            throw std::runtime_error(std::string("Incorrect installed product for ")+site.id);
+        if (site.subordinate) {
+            if (!series.nextEvent(now) || !series.nextEvent(now+days(88)) || series.at(now))
+                throw std::runtime_error(std::string("Invalid event coverage for ")+site.id);
+        } else if (!series.at(now) || !series.at(now+days(89)) || series.at(series.samples.back().utc+seconds(1))) {
+            throw std::runtime_error(std::string("Invalid time series coverage for ")+site.id);
+        }
+        std::cout << site.id << " samples=" << series.samples.size() << " events=" << series.events.size() << '\n';
+    }
+    if (std::filesystem::exists(emptyCache)) throw std::runtime_error("Offline lookup populated local cache");
 }
 
 // Parse complete records only. Never treat a partial final row as a clean EOF.
@@ -167,9 +221,16 @@ void terrain(const Path& cache, const Path& runs) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 4) throw std::invalid_argument("bbn-support-export CACHE hydro DAYS | CACHE terrain RUNS | PACKS check-terrain RUNS");
+    if (argc == 5 && std::string_view(argv[2]) == "hydro-snapshot") {
+        if (!std::filesystem::is_directory(argv[4])) throw std::invalid_argument("Missing NOAA catalogues");
+        hydrography(argv[1],std::stoul(argv[3]),false,argv[4]);
+        return 0;
+    }
+    if (argc != 4) throw std::invalid_argument("bbn-support-export CACHE hydro DAYS | CACHE hydro-snapshot DAYS DIRECTORY | CACHE hydro-pilot 90 | PACKS check-hydro-pilot EMPTY-CACHE | CACHE terrain RUNS | PACKS check-terrain RUNS");
     const std::string action = argv[2];
     if (action == "hydro") hydrography(argv[1],std::stoul(argv[3]));
+    else if (action == "hydro-pilot" && std::string_view(argv[3]) == "90") hydrography(argv[1],90,true);
+    else if (action == "check-hydro-pilot") checkHydroPilot(argv[1],argv[3]);
     else if (action == "terrain") terrain(argv[1],argv[3]);
     else if (action == "check-terrain") checkTerrain(argv[1],argv[3]);
     else throw std::invalid_argument("Unknown export type");
