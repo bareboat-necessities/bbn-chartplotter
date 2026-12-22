@@ -185,7 +185,8 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     if (community) for (const auto& entry : plan.charts) {
         if (!chart::isCommunityChart(entry.chart->id())) continue;
         const auto& version = entry.chart->sourcePackageVersion;
-        if (version.starts_with("oh6-") || version.starts_with("points6-")) depth = 1;
+        if (version.starts_with("hydro6-") || version.starts_with("grid6-") ||
+            version.starts_with("points6-") || version.starts_with("syltgrid6-")) depth = 1;
     }
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
                       frame, community, depth);
