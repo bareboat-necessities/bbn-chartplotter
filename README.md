@@ -245,7 +245,7 @@ The online viewer downloads and prepares the worldwide OpenStreetMap coastline f
 
 BBN is on the left and OpenCPN is on the right. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
-![Worldwide Crude basemap in BBN and OpenCPN](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/osm-basemap/worldwide-comparison.jpg)
+Worldwide shoreline and `world-3d` relief use Low, Medium, High and Full. See [offline pack installation](docs/packs.md).
 
 ![Helsinki Medium basemap in BBN and OpenCPN](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/osm-basemap/helsinki-comparison.jpg)
 

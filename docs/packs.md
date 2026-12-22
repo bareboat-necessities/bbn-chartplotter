@@ -26,7 +26,8 @@ On a 4 GB Raspberry Pi, start with the region you need. A fast USB SSD or NVMe d
 ```sh
 chartplotter --download-packs-osea-europe --with-3d --with-shapes --with-tides-currents
 chartplotter --download-pack noaa-east --with-3d --with-shapes --with-tides-currents
-chartplotter --download-pack latam-3d
+chartplotter --download-pack world-3d
+chartplotter --download-pack world-shapes --with-3d
 chartplotter --download-pack brazil-raster --download-pack peru-raster --with-3d --with-shapes --with-tides-currents
 chartplotter --download-packs-radius -74.0445,40.6892,150 --dry-run
 chartplotter --download-packs-bbox 3,51,8,54 --dry-run
@@ -81,7 +82,7 @@ Use approved charts for navigation. Check data dates and local notices. OSEA cov
 
 ## Verifying the same files on each platform
 
-The [reference workflow](../.github/workflows/universal-pack.yml) generates four synthetic packs once on Linux amd64 and publishes a single temporary test artifact. Each runner checks the same manifest list against the producer digest, checks every manifest and installs the verified volumes offline. The test executable has no chart compiler. It reads 127 vector meshes, tests geographic routing across four feature shards, checks terrain halo and surface classes, decodes all five basemap detail levels and checks a 90-day synthetic forecast with two current depth bins through the station index. It repeats these checks after relocation. The support checks exercise file layouts and indexing. They do not run a Vulkan display or compare real-world terrain quality.
+The [reference workflow](../.github/workflows/universal-pack.yml) generates four synthetic packs once on Linux amd64 and publishes a single temporary test artifact. Each runner checks the same manifest list against the producer digest, checks every manifest and installs the verified volumes offline. The test executable has no chart compiler. It reads 127 vector meshes, tests geographic routing across four feature shards, checks terrain halo and surface classes, decodes all four basemap detail levels and checks a 90-day synthetic forecast with two current depth bins through the station index. It repeats these checks after relocation. The support checks exercise file layouts and indexing. They do not run a Vulkan display or compare real-world terrain quality.
 
 ### Forecast freshness
 
@@ -98,6 +99,15 @@ bash tests/pack_reference/verify-device.sh /media/usb/universal-reference "$DIGE
 
 The script verifies all manifests, builds only the reader and records the device model, filesystem, elapsed time, peak RSS and block I/O. Timings cover the combined reference test. They cannot establish per-GiB rates on real chart collections.
 
-### Latin America and Caribbean terrain
+### Worldwide relief
 
-Use `--download-pack latam-3d` independently, or add `--with-3d` when selecting Brazil, Peru or both. Both virtual chart downloads share one terrain selection. Removing either raster collection leaves terrain installed. The relief uses separate elevation and bathymetry sources. Raster pixels supply no numeric soundings. Check the published catalogue for availability. Relief is for visual context only.
+`world-3d` is a standalone global elevation and bathymetry base. It also appears alongside `world-shapes` in the pack manager. Install either one independently or use the combined download. The two raster providers do not have dedicated terrain downloads.
+
+| Detail | Target display scale denominator | Maximum base zoom |
+| --- | --- | ---: |
+| Low | Above 25,000,000 | 3 |
+| Medium | Above 1,000,000 through 25,000,000 | 5 |
+| High | Above 50,000 through 1,000,000 | 7 |
+| Full | Up to 50,000 | 9 |
+
+Both layers use the same 15% margin when changing detail. One continuous CDLOD pyramid includes all parents. Actual visible resolution varies with slope, perspective and available data. Regional terrain takes priority where installed. Local overlays can add finer detail. Full denotes the finest global base tier. It does not promise survey-grade depth or native resolution at every location. Use approved charts for navigation.

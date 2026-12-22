@@ -242,7 +242,9 @@ Check coverage, completeness, datums and units in the results. A query can miss 
 
 ## Basemap
 
-The online viewer automatically downloads and prepares the worldwide OpenStreetMap coastline in order from Low through Medium, High and Full. Chart downloads take priority. You can keep navigating on the bundled [Natural Earth coastline](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_50m_land.geojson) or an earlier level. Each completed level becomes available immediately, even if the view stays still. World views target Low. BBN switches to Medium around 1:25,000,000, High around 1:1,000,000 and Full around 1:50,000. A 15% margin limits switching near each boundary. Prepared Crude coverage remains available as a fallback.
+The online viewer automatically downloads and prepares the worldwide OpenStreetMap coastline in order from Low through Medium, High and Full. Chart downloads take priority. You can keep navigating on the bundled [Natural Earth coastline](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_50m_land.geojson) or an earlier level. Each completed level becomes available immediately, even if the view stays still. World views target Low. BBN switches to Medium around 1:25,000,000, High around 1:1,000,000 and Full around 1:50,000. A 15% margin limits switching near each boundary. Low is the minimum prepared level. If no usable shoreline mesh is available, the bundled Natural Earth coastline remains visible.
+
+For offline relief use `chartplotter --download-pack world-shapes --with-3d` or select `world-3d` by itself. Both worldwide packs follow the same four scale bands. See [prepared packs](packs.md) for release availability.
 
 The initial transfer can take hundreds of MB and the installed sources and meshes need several GB outside the chart cache quota. BBN reuses completed levels and resumes interrupted transfers when the server supports it. On a metered connection, use `--no-basemap-auto-download` to keep cached basemaps while other charts stay online. `--offline`, snapshots and fixed-frame runs skip the automatic installation.
 
@@ -255,7 +257,7 @@ chartplotter --install-basemap all
 chartplotter --install-basemap all --refresh
 ```
 
-To reuse OpenCPN shapefiles, keep the `.shx`, `.dbf` and WGS 84 `.prj` companions beside each `.shp` file. BBN recognizes `basemap_crude_10x10.shp`, `basemap_low.shp`, `basemap_medium.shp`, `basemap_high.shp` and `basemap_full.shp`. Reserve `--wrap-basemap-antimeridian` for custom rings that intentionally cross 180° by the shorter longitude path.
+To reuse OpenCPN shapefiles, keep the `.shx`, `.dbf` and WGS 84 `.prj` companions beside each `.shp` file. BBN recognizes `basemap_low.shp`, `basemap_medium.shp`, `basemap_high.shp` and `basemap_full.shp`. Reserve `--wrap-basemap-antimeridian` for custom rings that intentionally cross 180° by the shorter longitude path.
 
 ```sh
 chartplotter --offline --import-basemap /path/to/basemap_shp

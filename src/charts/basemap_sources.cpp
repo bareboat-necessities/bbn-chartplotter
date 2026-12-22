@@ -54,8 +54,8 @@ namespace {
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
-constexpr std::array<std::string_view, 5> levelNames{"crude", "low", "medium", "high", "full"};
-constexpr std::array<std::string_view, 5> catalogueIds{"basemap_c", "basemap_l", "basemap_i", "basemap_h", "basemap_f"};
+constexpr std::array<std::string_view, 4> levelNames{"low", "medium", "high", "full"};
+constexpr std::array<std::string_view, 4> catalogueIds{"basemap_l", "basemap_i", "basemap_h", "basemap_f"};
 constexpr std::array<std::string_view, 5> components{".shp", ".shx", ".dbf", ".prj", ".cpg"};
 constexpr std::string_view catalogueUrl = "https://raw.githubusercontent.com/chartcatalogs/catalogs/master/OSMSHP_Catalog.xml";
 constexpr std::string_view releasePrefix = "https://github.com/chartcatalogs/shapefiles/releases/download/";
@@ -106,12 +106,11 @@ bool safeVersion(std::string_view version) {
 }
 
 std::string officialStem(BasemapResolution resolution) {
-    return resolution == BasemapResolution::crude ? "basemap_crude_10x10" :
-        "basemap_" + std::string(basemapResolutionName(resolution));
+    return "basemap_" + std::string(basemapResolutionName(resolution));
 }
 
 bool recognizedStem(BasemapResolution resolution, std::string_view stem) {
-    return stem == officialStem(resolution) || (resolution == BasemapResolution::crude && stem == "basemap_crude");
+    return stem == officialStem(resolution);
 }
 
 std::string readXmlString(xmlTextReaderPtr reader) {
@@ -860,7 +859,7 @@ std::vector<SourceRecord> readManifest(const fs::path& root, std::stop_token sto
     const auto json = document.GetRoot();
     if (json.GetInteger("schema") != 1) return {};
     const auto entries = json.GetArray("sources");
-    if (entries.Size() > static_cast<int>(levelNames.size())) return {};
+    // Unknown levels are ignored below. The input is bounded by catalogueLimit.
     std::vector<SourceRecord> records;
     for (const auto& value : entries) {
         SourceRecord record;
@@ -1402,7 +1401,6 @@ std::vector<BasemapSource> importBasemapSources(const fs::path& cacheDir, const 
     for (std::size_t index = 0; index < levelNames.size(); ++index) {
         const auto resolution = static_cast<BasemapResolution>(index);
         auto path = directory / (officialStem(resolution) + ".shp");
-        if (resolution == BasemapResolution::crude && !fs::exists(path)) path = directory / "basemap_crude.shp";
         if (!fs::is_regular_file(fs::symlink_status(path))) continue;
         const auto current = findLevel(records, resolution);
         auto record = copySource(root, path, resolution, current == records.end() ? nullptr : &*current,

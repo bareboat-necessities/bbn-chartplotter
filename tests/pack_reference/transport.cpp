@@ -130,20 +130,24 @@ int main() try {
           "Virtual provider costs missing from space checks");
     auto relief=json::parse(std::ifstream("reference/noaa-east.manifest.json"));
     relief.erase("terrain");
-    relief.update(json{{"id","latam-3d"},{"region","latam"},{"provider","latam"},
-                       {"collection","latam"},{"type","terrain"},{"terrain_schema",3},
-                       {"coverage",json::parse(R"({"type":"MultiPolygon","coordinates":[[[[-73,-35],[-70,-35],[-70,-32],[-73,-32],[-73,-35]]]]})")}});
-    for (auto& part:relief["volumes"]) part["name"].get_ref<std::string&>().replace(0,9,"latam-3d");
-    manifest["terrain"]="latam-3d";
-    auto peru=manifest;
-    peru.update(json{{"id","peru-raster"},{"provider","peru"},{"operation","peru-raster"},
-                     {"indexed_ids",json::array({"peru:1","peru:10"})}});
-    extras=json::array({peru,relief});
-    const auto combined=execute({"--download-pack","brazil-raster","--download-pack","peru-raster","--with-3d","--dry-run"});
-    check(combined.find("latam-3d installed")!=std::string::npos &&
-          combined.find("latam-3d installed")==combined.rfind("latam-3d installed"),"Shared terrain duplicated or omitted");
-    check(execute({"--download-packs-bbox","-72,-34,-71,-33","--with-3d","--dry-run"}).find("latam-3d installed")!=std::string::npos,
-          "Chile terrain selection failed");
+    relief.update(json{{"id","world-3d"},{"region","world-shapes"},{"provider","world"},
+                       {"collection","world"},{"type","terrain"},{"terrain_schema",3},
+                       {"maximum_zoom",9},{"tiles_per_zoom",{1,4,16,64,256,1024,4096,16384,65536,262144}},
+                       {"detail_max_zoom",{{"low",3},{"medium",5},{"high",7},{"full",9}}}});
+    for (auto& part:relief["volumes"]) part["name"].get_ref<std::string&>().replace(0,9,"world-3d");
+    auto shapes=relief;
+    shapes.update(json{{"id","world-shapes"},{"type","shapes"},{"terrain","world-3d"}});
+    for (auto& part:shapes["volumes"]) part["name"].get_ref<std::string&>().replace(0,8,"world-shapes");
+    extras=json::array({shapes,relief});
+    const std::vector<std::string> pair{"--download-pack","world-shapes","--with-3d","--dry-run"};
+    check(execute(pair).find("world-3d installed")!=std::string::npos,"Missing world relief");
+    check(execute({"--download-pack","world-3d","--dry-run"}).find("world-shapes installed")==std::string::npos,
+          "Independent relief requires shoreline download");
+    extras[1]["detail_max_zoom"]["high"]=6;
+    execute(pair,false);
+    extras[1]=relief;
+    extras[1]["tiles_per_zoom"][8]=65535;
+    execute(pair,false);
     extras.clear();
     manifest["installed_bytes"]=700000000;
     check(execute(plan).find("install 700000000, temporary 947737112")!=std::string::npos,

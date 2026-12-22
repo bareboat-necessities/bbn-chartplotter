@@ -184,7 +184,7 @@ unsigned inspectionMask(std::string_view name) {
 
 chart::BasemapResolution basemapInstallLevel(std::string_view value) {
     if (const auto level = chart::parseBasemapResolution(value)) return *level;
-    throw std::invalid_argument("--install-basemap requires crude, low, medium, high, full or all");
+    throw std::invalid_argument("--install-basemap requires low, medium, high, full or all");
 }
 
 Options parse(int argc, char** argv) {

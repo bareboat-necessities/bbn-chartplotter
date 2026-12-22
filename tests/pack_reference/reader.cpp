@@ -57,8 +57,8 @@ void inspectSupport(const fs::path& directory) {
         expect(decode(children,2).size()==samples.size(),"Child terrain layout differs from parent");
     }
     expect(!children.row(), "Duplicate terrain child");
-    int level = 0;
-    for (auto name : {"crude","low","medium","high","full"}) {
+    int level = 1;
+    for (auto name : {"low","medium","high","full"}) {
         const auto mesh = db(directory / "world-shapes/ci-1/basemap/prepared" / name / "mesh.sqlite");
         expect(count(mesh.get(),"SELECT resolution FROM metadata")==level++, "Wrong basemap level");
         sqlite::Statement frames(mesh.get(),"SELECT vertices,payload FROM frames ORDER BY ordinal");
@@ -101,7 +101,7 @@ void inspectSupport(const fs::path& directory) {
         expect(input.peek()==EOF,"Trailing predictions");
     }
     expect(!prediction.row(),"Duplicate tide or current prediction");
-    std::cout<<"Decoded terrain, five basemap levels and 90 days of tides and two current bins\n";
+    std::cout<<"Decoded terrain, four basemap levels and 90 days of tides and two current bins\n";
 }
 
 void inspect(const fs::path& directory) {

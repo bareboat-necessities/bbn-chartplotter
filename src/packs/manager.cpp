@@ -122,7 +122,7 @@ void validate(const Json& m) {
     const bool raster=id=="peru-raster" || id=="brazil-raster";
     const auto parent=id.ends_with("-3d") ? id.substr(0,id.size()-3) : std::string{};
     require((charts.contains(id) && type=="vector") ||
-            ((charts.contains(parent) || parent=="latam") && type=="terrain") ||
+            ((charts.contains(parent) || parent=="world") && type=="terrain") ||
             (type=="virtual" && raster && field(m,"operation")==id) ||
             (id=="world-shapes" && type=="shapes") || (id=="tides-currents" && type=="hydro"),
             "Unsupported pack ID or type");
@@ -151,6 +151,11 @@ void validate(const Json& m) {
         require(first && number(m,"expires",253402300799ULL)>first,"Invalid prediction validity window");
     }
     if (type=="terrain") require(m.at("terrain_schema")==3,"Unsupported terrain schema");
+    if (id=="world-3d") {
+        require(m.at("detail_max_zoom")==Json{{"low",3},{"medium",5},{"high",7},{"full",9}} &&
+                m.at("maximum_zoom")==9 && m.at("tiles_per_zoom")==Json::array({1,4,16,64,256,1024,4096,16384,65536,262144}),
+                "Incomplete worldwide relief hierarchy");
+    }
     const auto size = number(m,"installed_size",1ULL<<40);
     const auto count = number(m,"file_count",2000000);
     const auto& parts = m.at("volumes");
@@ -359,7 +364,7 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
     }
     if (m.at("type")=="hydro") require(fs::is_regular_file(root/"hydro/hydro.sqlite"),"Missing hydro database");
     if (m.at("type")=="shapes")
-        for (auto level:{"crude","low","medium","high","full"})
+        for (auto level:{"low","medium","high","full"})
             require(fs::is_regular_file(root/"basemap/prepared"/level/"mesh.sqlite"),"Missing basemap mesh");
     if (m.at("type")=="vector") {
         auto db=openDb(root/"chart-inventory.sqlite",SQLITE_OPEN_READONLY);
@@ -825,7 +830,7 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
                 m["installed_predictions_expired"]=expired;
             }
             if (operation=="check" && (old.empty() || (!expired && old==field(m,"revision")))) continue;
-            if (operation=="regions" && id!="latam-3d" && (m.at("type")!="vector" && m.at("type")!="virtual")) continue;
+            if (operation=="regions" && (m.at("type")!="vector" && m.at("type")!="virtual")) continue;
             if (operation=="info" && !ids.contains(id)) continue;
             if (!json) {
                 if (operation=="info") out << m.dump(2) << '\n';
@@ -842,9 +847,6 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
         return 0;
     }
     for (auto& [id,m]:entries) {
-        if (id=="latam-3d" && (regions.contains("latam") ||
-            (terrain && std::ranges::any_of(areas,[&](const Selection& query){return overlaps(query,m);}))))
-            ids.insert(id);
         if (m.at("type")!="vector" && m.at("type")!="virtual") continue;
         if (groups.contains(field(m,"collection")) || regions.contains(field(m,"region")) ||
             std::ranges::any_of(areas,[&](const Selection& query){return overlaps(query,m);})) ids.insert(id);

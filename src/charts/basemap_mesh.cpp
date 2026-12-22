@@ -49,11 +49,11 @@ namespace {
 
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
-constexpr std::array levels{BasemapResolution::crude, BasemapResolution::low, BasemapResolution::medium,
+constexpr std::array levels{BasemapResolution::low, BasemapResolution::medium,
                             BasemapResolution::high, BasemapResolution::full};
-constexpr std::array names{"crude", "low", "medium", "high", "full"};
-constexpr std::array steps{30.0, 5.0, 2.0, 1.0, 0.25};
-constexpr std::array quanta{1.0, 0.5, 0.25, 0.125, 0.0625};
+constexpr std::array names{"low", "medium", "high", "full"};
+constexpr std::array steps{5.0, 2.0, 1.0, 0.25};
+constexpr std::array quanta{0.5, 0.25, 0.125, 0.0625};
 constexpr int legacyMeshFormat = 2;
 constexpr int halfDegreeFullFormat = 3;
 constexpr int applicationId = 0x42424D50; // BBMP
@@ -715,7 +715,7 @@ FileMetadata readMetadata(const Database& db, BasemapResolution level, std::uint
         "SELECT resolution, version, fingerprint, generation, pages, frames, vertices, peak_work,"
         " elapsed, source_time, clip_time, triangle_time, zstd_time, write_time, crs, attribution, license"
         " FROM metadata WHERE rowid=1");
-    if (!data.next() || data.number(0) != static_cast<int>(level) || data.text(14) != "EPSG:4326" ||
+    if (!data.next() || data.number(0) != 1 + static_cast<int>(level) || data.text(14) != "EPSG:4326" ||
         data.text(15).empty() || data.text(16).empty()) {
         throw std::runtime_error("Missing basemap mesh metadata");
     }
@@ -846,7 +846,8 @@ public:
                         "?11,?12,?13,?14,'EPSG:4326',?15,?16,?17,?18)");
         const std::string generation = source.fingerprint + "-" + std::to_string(chart::platform::getpid()) + "-" +
             std::to_string(Clock::now().time_since_epoch().count());
-        meta.bind(1, static_cast<sqlite3_int64>(source.resolution));
+        // Portable metadata IDs stay 1 through 4 for existing low through full meshes.
+        meta.bind(1, 1 + static_cast<sqlite3_int64>(source.resolution));
         meta.bind(2, source.version);
         meta.bind(3, source.fingerprint);
         meta.bind(4, generation);

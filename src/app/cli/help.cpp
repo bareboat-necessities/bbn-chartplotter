@@ -16,7 +16,7 @@ Prepared packs
   --packs-dir DIR                  Use this registry for commands and viewing.
   --list-packs | --list-pack-regions | --pack-info ID
   --list-installed-packs | --pack-status
-  --download-pack ID               Repeat for multiple packs.
+  --download-pack ID               Repeat for multiple packs, e.g. world-3d.
   --download-pack-region REGION    Example: japan
   --accept-noaa-enc               Accept the displayed NOAA ENC agreement for this operation.
   --download-packs-noaa-usa | --download-packs-osea-europe
@@ -90,7 +90,7 @@ Headless chart and cache commands
 
 Basemap
   --install-basemap LEVEL         Download and prepare OSM levels through LEVEL.
-                                  Choose crude, low, medium, high, full or all.
+                                  Choose low, medium, high, full or all.
   --import-basemap DIR            Import and prepare local OpenCPN shapefiles.
   --wrap-basemap-antimeridian     Unwrap rings across 180° on basemap import.
   --prepare-basemap               Prepare installed shapefiles offline.

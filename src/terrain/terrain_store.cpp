@@ -982,10 +982,11 @@ std::vector<HeightTile> readPackagedTerrain(const std::filesystem::path& path, s
 
 // A small per-worker pool keeps the serial SQLite handles private. An index
 // of contiguous runs rules out other regions before opening their databases.
-std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
+static std::shared_ptr<const HeightTile> lookupTerrain(TerrainTileId id, bool* regional) {
     struct Region {
         std::filesystem::path root;
         TerrainPackIndex runs;
+        bool world;
     };
     struct Reader {
         std::filesystem::path root;
@@ -1016,8 +1017,11 @@ std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
             auto next = std::make_shared<Regions>();
             for (const auto& root : packRoots()) {
                 if (!root.parent_path().filename().string().ends_with("-3d")) continue;
-                next->push_back({root,TerrainPackIndex(root / terrainStoreCacheDirectory / "runs.txt")});
+                next->push_back({root,TerrainPackIndex(root / terrainStoreCacheDirectory / "runs.txt"),
+                                 root.parent_path().filename()=="world-3d"});
             }
+            // Preserve revision order within each group. The global base always comes last.
+            std::stable_partition(next->begin(), next->end(), [](const Region& r) { return !r.world; });
             shared = std::move(next);
             published = generation;
         }
@@ -1028,6 +1032,10 @@ std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
     if (!regions) return {};
     for (const auto& region : *regions) {
         if (!region.runs.contains(id.zoom,id.x,id.y)) continue;
+        if (regional) {
+            *regional = !region.world;
+            return {};
+        }
         if (!pool.front() || pool.front()->root != region.root) {
             if (!pool.back() || pool.back()->root != region.root)
                 pool.back() = std::make_unique<Reader>(region.root);
@@ -1043,6 +1051,16 @@ std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
         return tile;
     }
     return {};
+}
+
+bool installedRegionalTerrain(TerrainTileId id) {
+    bool regional{};
+    lookupTerrain(id, &regional);
+    return regional;
+}
+
+std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
+    return lookupTerrain(id, nullptr);
 }
 
 TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDirectory, bool verify) {
