@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <thread>
 #include <cstdlib>
 #include <filesystem>
@@ -464,6 +465,20 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
            "Composition copied common regional source metadata");
     expect(regionalTerrainRaster(inputs) && charted && *charted == *composed &&
            regionalTerrainGeneration(world, inputs) == key, "Chart coverage changed a normalized heightfield");
+    std::async(std::launch::async, [&] {
+        RegionalTerrainNames vocabulary;
+        for (int i = 0; i < 2; ++i) {
+            bool complete{};
+            auto packed = composePackTerrain(world, inputs, complete, vocabulary);
+            expect(complete && packed && *packed == *charted, "Reusing an export reader changed terrain");
+        }
+        auto stale = inputs;
+        auto record = inputs.rasters.front().raster();
+        record.identity += "-stale";
+        stale.rasters.front() = {source.provider, std::move(record)};
+        bool complete{};
+        expect(!composePackTerrain(world, stale, complete, vocabulary), "Export used a stale raster generation");
+    }).get();
     inputs.charted = false;
     const auto replacement = rasterFixture(world.id, path, -2800, source);
     bool replaced{};

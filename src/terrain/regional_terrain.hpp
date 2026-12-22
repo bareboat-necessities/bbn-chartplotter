@@ -62,4 +62,8 @@ struct RegionalTerrainNames {
     const HeightTile& world, const RegionalReliefInputs& inputs, std::stop_token stop = {},
     bool* complete = nullptr, RegionalTerrainNames* vocabulary = nullptr);
 
+// Only for the dedicated export pool. Handles close when its threads exit.
+[[nodiscard]] std::shared_ptr<const HeightTile> composePackTerrain(const HeightTile& world, const RegionalReliefInputs& inputs,
+                                                    bool& complete, RegionalTerrainNames& vocabulary);
+
 } // namespace chart

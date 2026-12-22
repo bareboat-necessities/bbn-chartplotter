@@ -301,7 +301,7 @@ void terrain(const Path& cache, const Path& runs) {
         auto sources = regional.sources(id);
         if (!sources.rasters.empty()) {
             bool complete{};
-            auto composed = composeRegionalTerrain(*tile,sources,{},&complete,&names);
+            auto composed = composePackTerrain(*tile,sources,complete,names);
             if (!complete) throw std::runtime_error("Incomplete regional source coverage");
             if (composed) tile = std::move(composed);
         }
