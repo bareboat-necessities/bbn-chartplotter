@@ -59,6 +59,9 @@ bool digestText(std::string_view s) {
 }
 void safePath(std::string_view s) {
     require(!s.empty() && s.size() <= 1024 && s.back() != '/', "Invalid path");
+    std::string first(s.substr(0,s.find('/')));
+    for (auto& c : first) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
+    require(first != ".bbn-index", "Reserved verification index");
     while (!s.empty()) {
         auto part = s.substr(0,s.find('/'));
         require(!part.empty() && part.size() <= 200 && part.back() != '.' && part.back() != ' ' &&
@@ -705,8 +708,6 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
         fs::rename(stage,dest);
     }
     if (m.at("type")=="vector" && ensurePortrayal) {
-        require(m.at("portrayal_catalogue")=="33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c",
-                "Unsupported IHO portrayal catalogue");
         out << "Checking IHO S-101 symbol catalogue and palette atlases\n" << std::flush;
         ensurePortrayal(source,offline,stop);
         check(stop);
@@ -858,6 +859,9 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
                 require(active.at(id).at("content_sha256")==m.at("content_sha256"),"Revision content conflict");
                 continue;
             }
+            if (m.at("type")=="vector" && ensurePortrayal)
+                require(m.value("portrayal_catalogue","")=="33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c",
+                        "Unsupported IHO portrayal catalogue");
             pending.push_back(id);
             installed+=m.at("installed_size").get<U64>();
             if (m.at("type")=="virtual") {

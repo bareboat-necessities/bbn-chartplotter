@@ -138,13 +138,20 @@ void inspect(const fs::path& directory) {
 }
 
 int main() try {
-    auto run = [](const fs::path& root, const std::vector<std::string>& args) {
-        bbn::packs::configure(root, nullptr);
+    unsigned portrayalChecks = 0;
+    auto run = [&](const fs::path& root, const std::vector<std::string>& args) {
+        // Exercise the viewer's catalogue fingerprint gate without distributing
+        // an IHO archive or downloading palettes in the offline reader test.
+        bbn::packs::configure(root, nullptr, [&](const fs::path& source, bool offline, std::stop_token) {
+            expect(offline && source.filename() == "reference", "Unexpected symbol dependency source");
+            ++portrayalChecks;
+        });
         expect(bbn::packs::run(args, std::cout) == 0, "Pack management operation failed");
     };
     const fs::path initial = "installed";
     const fs::path moved = u8"移動 charts";
     run(initial, {"--offline", "--install-pack-dir", "reference", "--accept-noaa-enc"});
+    expect(portrayalChecks == 1, "Missing or repeated portrayal check");
     inspect(initial);
     run(initial, {"--offline", "--verify-packs"});
     fs::rename(initial, moved);
