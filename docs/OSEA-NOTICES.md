@@ -63,3 +63,8 @@ OSEA reprojected and clipped the grids and converted elevations to depth
 contours and areas in metres relative to DHHN2016 (NHN). No chart datum
 conversion. Surveys and digitised chart sources span 1985–2026.
 Partially surveyed. For contextual display only. Not for navigation.
+
+* [BSH Baltic Sea 10 m terrain model](https://gdi.bsh.de/de/metadata/Digital-Terain-Model-of-the-Baltic-Sea-10-m.xml), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), Quelle: Bundesamt für Seeschifffahrt und Hydrographie. OSEA clipped, masked, reprojected, resampled and negated the input to contextual contours and depth ranges. Data spans mixed 1981–2025 surveys and digitised charts; the native vertical reference is unverified. Not for navigation; no measured soundings.
+
+* [Peterborough to Port Fairy multibeam survey (2018)](https://ecat.ga.gov.au/geonetwork/srv/api/records/03bd98e0-ea5f-4071-bb4a-d87ec9232d5e), Deakin University Marine Mapping Lab / Victorian Coastal Monitoring Program / Geoscience Australia, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Survey-derived 2 m modeled elevations referenced to MSL, clipped to the metadata footprint and resampled for OSEA. Not for navigation.
+* [DGM Trave 2023](https://doi.org/10.48437/0bda38-efde51), Dr. Guntram Seiß, Bundesanstalt für Wasserbau, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Interpolated 1991–2023 surveys, referenced to DHHN92 (EPSG:5783). OSEA decimated the 1 m grid to original samples spaced 5 m, masked missing cells and derived contextual contour and depth-area geometry in the original datum. Not for navigation.

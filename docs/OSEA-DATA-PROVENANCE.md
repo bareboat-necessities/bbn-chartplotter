@@ -4,7 +4,7 @@ Reviewed 2026-12-21. OSEA is an unofficial community geographic database with in
 
 ## Which data is used and why
 
-The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/f35bab0767700c5651f3a45c6d8b079e4a791325/config/bathymetry.json) govern the corresponding attachments.
+The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/3f6d0508ee0d4f9ac085942e645f4be2e434800d/config/bathymetry.json) govern the corresponding attachments.
 
 | Source | Data incorporated | Rights / basis for redistribution | Conditions and limitations |
 | --- | --- | --- | --- |
@@ -15,6 +15,9 @@ The list describes the reviewed source configuration, not a promise that every s
 | [Geoscience Australia 250 m](https://doi.org/10.26186/151280), [Perth 30 m](https://doi.org/10.26186/151514) | Reviewed Australian compilation and regional subset | CC BY 4.0; [source-specific notices](OSEA-NOTICES.md) include AHO and CSIRO contributions | Credit Commonwealth and contributors, record changes, retain datum and original limitations. |
 | [NIED Global tsunami Terrain Model](https://doi.org/10.17598/NIED.0021) | Selected Japanese grid windows | CC BY 4.0 for NIED's released composite | No direct extraction of independently restricted upstream data; unverified native datum, no fabricated soundings. |
 | [PANGAEA HE622 Helgoland](https://doi.org/10.1594/PANGAEA.972152), [Sylt](https://doi.org/10.1594/PANGAEA.972153) | Historical survey-derived contours | CC BY 4.0 | Credit authors, transformations, original date and MSL reference. Historical data is not a current navigation chart. |
+| [Peterborough to Port Fairy](https://ecat.ga.gov.au/geonetwork/srv/api/records/03bd98e0-ea5f-4071-bb4a-d87ec9232d5e) | 2 m survey-derived MSL grid, clipped to reviewed record bounds and resampled | CC BY 4.0, Deakin University / GA / AusSeabed | Historical 2018 survey-derived model; non-navigation and no soundings. |
+| [BAW Trave](https://doi.org/10.48437/0bda38-efde51) | Derived 5 m raster samples from 1 m XYZ compilation | CC BY 4.0, Dr. Guntram Seiß, BAW | DHHN92 NHN, not a low-water datum; interpolated and historical inputs; contextual only. |
+| [BSH Baltic 10 m DTM](https://gdi.bsh.de/de/metadata/Digital-Terain-Model-of-the-Baltic-Sea-10-m.xml) | Masked modeled Baltic depth | CC BY 4.0, credit Quelle: Bundesamt für Seeschifffahrt und Hydrographie | No navigational use; unknown vertical reference; mixed 1981–2025 observations and historical charts. |
 | [Kartverket 50 m](https://kartkatalog.geonorge.no/metadata/uuid/8896c751-f3e0-4e4c-86e2-7579cea1f111) | Reviewed Norwegian coastal windows | CC BY 4.0 | Attribution, variable resolution and unverified vertical reference. |
 | [Syke inland depths](https://www.syke.fi/en/environmental-data/downloadable-spatial-datasets) | Selected Finnish lake contours | CC BY 4.0 | Historical contours, local lake reference, not coastal coverage. |
 | [BSH 50 m North Sea and Baltic](https://gdi.bsh.de/en/feed/Elevation-Bathymetry.xml) | Modeled contours and areas relative to DHHN2016 | [Datenlizenz Deutschland – Namensnennung – Version 2.0](https://www.govdata.de/dl-de/by-2-0), source links and modification notice in OSEA-NOTICES.md | Mixed vintages, no nautical chart datum or surveyed soundings. Excludes nautical WMS and ENC layers. |
@@ -29,13 +32,13 @@ CC BY sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unle
 | Source/category | Reason |
 | --- | --- |
 | [Baltic Sea Bathymetry Database](https://www.bshc.pro/data/) | Additional restrictions explicitly exclude electronic chart display and route planning; a disclaimer cannot remove those restrictions. |
-| German BSH nautical products and [10 m Baltic DTM](https://gdi.bsh.de/de/metadata/Digital-Terain-Model-of-the-Baltic-Sea-10-m.xml) | Explicit navigation prohibition or separate chart-product terms; excluded pending product-specific clearance. |
+| German BSH nautical products | Explicit navigation prohibition or separate chart-product terms; excluded pending product-specific clearance. |
 | EMODnet high-resolution inventory | Individual licenses, third-party contributions, datum and coverage need separate review; no approval inferred from the composite DTM. |
 | RWS exchange sets, Traficom, Danish DDM50, Spanish MBAR24 and other unresolved national models | Missing source-specific clearance for the intended derivative and distribution or unresolved limitations. |
 | ICGC contours, 2003 Gulf of Lions shapes | Valid usable geometry, coordinate reference or documented vertical reference not yet established for these downloads. |
 | Any other proprietary electronic chart, chart screenshot, web-map rendering, unknown-license data, or raw restricted survey | Access is not a license; conversion to polygons, lines, or a different format cannot cure a restriction. |
 
-See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/f35bab0767700c5651f3a45c6d8b079e4a791325/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/f35bab0767700c5651f3a45c6d8b079e4a791325/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
+See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/3f6d0508ee0d4f9ac085942e645f4be2e434800d/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/3f6d0508ee0d4f9ac085942e645f4be2e434800d/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
 
 ## Enforcement
 

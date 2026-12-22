@@ -40,8 +40,17 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: f35bab0767700c5651f3a45c6d8b079e4a791325
+          ref: 3f6d0508ee0d4f9ac085942e645f4be2e434800d
           path: tiles
+          persist-credentials: false
+      # The reader must be released before the generator. Verify the
+      # currently published catalog with its immutable prior source policy
+      # when its metadata legitimately predates the candidate registry.
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: bareboat-necessities/osm-chart-tiles
+          ref: 22eeb2cf73e50d8077c4bbee47e89324933c7adf
+          path: tiles-live
           persist-credentials: false
       - name: Match the upstream reader, vocabulary and license
         run: bash tools/storage/osea_europe.sh check-pin

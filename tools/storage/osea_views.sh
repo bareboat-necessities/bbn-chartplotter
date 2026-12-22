@@ -40,7 +40,8 @@ missing_models() {
                       .navigationSuitable==false and (.localOnly|not))] |
         if length == 0 then error("No reviewed regional models") else
             group_by(.switch) | map({key:.[0].switch,
-                value:map(.dataset | select($used[.] == null))}) | from_entries
+                value:map(. as $row | select($used[$row.dataset] == null or
+                    ($used[$row.dataset] | del(.processingSha256)) != $row) | .dataset)}) | from_entries
         end' tiles/config/bathymetry.json
 }
 groups=$(missing_models)
