@@ -2,6 +2,7 @@
 #include "cache/cache_file.hpp"
 #include "downloader/http_fetch.hpp"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <charconv>
 #include <format>
 #include <numbers>
@@ -61,7 +62,19 @@ std::vector<Station> parseCatalogue(std::string_view json, Product product) {
     return stations;
 }
 
-std::vector<Event> parseEvents(std::string_view json, Product product) {
+// For weak currents NOAA supplies a sentence instead of a numeric array.
+// Other strings, mixed payloads and malformed responses are not denials.
+static const Json& currentRows(const Json& data) {
+    const auto& currents=data.at("current_predictions");
+    const auto& rows=currents.at("cp");
+    if (data.size()==1 && currents.size()==2 && currents.value("units","")=="feet, knots" &&
+        rows=="Currents are weak and variable")
+        throw PredictionUnavailable("NOAA reports weak and variable currents for this bin");
+    if (!rows.is_array()) throw std::runtime_error("Invalid NOAA current prediction array");
+    return rows;
+}
+
+std::vector<Event> parseEvents(std::string_view json, Product product, bool subordinate) {
     const auto data = Json::parse(json);
     const bool tide = product == Product::tide;
     if (data.contains("error")) {
@@ -72,7 +85,7 @@ std::vector<Event> parseEvents(std::string_view json, Product product) {
             throw PredictionUnavailable("NOAA does not provide current predictions for this station");
         throw std::runtime_error("NOAA event response: "+data.at("error").dump().substr(0,300));
     }
-    const auto& rows = tide ? data.at("predictions") : data.at("current_predictions").at("cp");
+    const auto& rows = tide ? data.at("predictions") : currentRows(data);
     std::vector<Event> events;
     for (const auto& row : rows) {
         const auto utc = timestamp(row.at(tide ? "t" : "Time").get<std::string>());
@@ -85,11 +98,28 @@ std::vector<Event> parseEvents(std::string_view json, Product product) {
         else if (!tide && tag == "ebb") type = EventType::ebb;
         else throw std::runtime_error("Unknown NOAA event");
         const auto value = number(row.at(tide ? "v" : "Velocity_Major")) * (tide ? 1. : 1852./3600.);
-        if (std::abs(value)>50 || (!events.empty() && utc<=events.back().utc))
+        if (std::abs(value)>50)
             throw std::runtime_error("Invalid NOAA event sequence");
         events.push_back({utc,type,float(value)});
     }
     if (events.empty()) throw std::runtime_error("No events");
+    // Subordinate high and low water offsets can put NOAA's returned rows
+    // out of UTC order (e.g. Christmas Bay, 8772132). Keep each time, level
+    // and event type together. Never infer a replacement or remove a row.
+    if (tide || subordinate) std::ranges::stable_sort(events,{},&Event::utc);
+    for (std::size_t i=1;i<events.size();++i) {
+        const auto& a=events[i-1];
+        const auto& b=events[i];
+        if (b.utc>a.utc) continue;
+        // TEC4769 reports both low and high at 19:35 UTC on 2027-02-22.
+        // ACT1466 bin 1 reports slack and ebb at 23:30 UTC on 2027-01-17.
+        // Keep provider order within the minute. For currents, one event
+        // must be slack and the other must be a flood or ebb maximum.
+        const bool pair=tide ? a.type!=b.type :
+            (a.type==EventType::slack)!=(b.type==EventType::slack);
+        if (subordinate && pair && a.utc==b.utc && (i==1 || events[i-2].utc!=b.utc)) continue;
+        throw std::runtime_error("Invalid NOAA event sequence");
+    }
     return events;
 }
 
@@ -106,13 +136,16 @@ ObservedLevel parseObservation(std::string_view json, std::string_view station) 
 
 std::vector<Sample> parsePredictions(std::string_view json, Product product) {
     auto data = Json::parse(json);
+    if (product == Product::tide && data.size()==1 && data.contains("error") &&
+        data.at("error").value("message","") == "No Predictions data was found. Please make sure the Datum input is valid.")
+        throw PredictionUnavailable("NOAA returned no MLLW samples for this window");
     if (product == Product::current && data.contains("error") &&
         data.at("error").value("message","") == "Currents predictions are not available from the requested station.")
         throw PredictionUnavailable("NOAA does not provide current predictions for this station");
     if (data.contains("error"))
         throw std::runtime_error("NOAA prediction response: "+data.at("error").dump().substr(0,300));
     const bool tide = product == Product::tide;
-    const auto& rows = tide ? data.at("predictions") : data.at("current_predictions").at("cp");
+    const auto& rows = tide ? data.at("predictions") : currentRows(data);
     std::vector<Sample> samples;
     for (const auto& r : rows) {
         const auto utc = timestamp(r.at(tide ? "t" : "Time").get<std::string>());

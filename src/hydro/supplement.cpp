@@ -57,7 +57,7 @@ serde::Buffer encode(std::string_view json,const Station& station, Kind kind,
         w.text(v.quality);
         w.text(v.flags);
     } else {
-        const auto parsed = forecast ? std::vector<Event>{} : parseEvents(json,station.product);
+        const auto parsed = forecast ? std::vector<Event>{} : parseEvents(json,station.product,station.subordinate);
         const auto& events = forecast ? *forecast : parsed;
         w.count(events.size());
         for (const auto& e : events) {
@@ -78,7 +78,7 @@ std::vector<Event> forecastEvents(const Station& station, Time now, unsigned win
     const auto end = today+days(window);
     bool sawEvents = false;
     auto request = [&](sys_days first, sys_days last) {
-        auto events = parseEvents(fetch(eventUrl(station,first,last)),station.product);
+        auto events = parseEvents(fetch(eventUrl(station,first,last)),station.product,station.subordinate);
         sawEvents = true;
         if (events.front().utc<first || events.front().utc>=first+days(2) ||
             events.back().utc<last-days(1) || events.back().utc>=last+days(1))
@@ -89,7 +89,9 @@ std::vector<Event> forecastEvents(const Station& station, Time now, unsigned win
         if (events.empty() || events.back().utc<=now || events.back().utc<end-days(1))
             throw std::runtime_error("Missing future NOAA events");
         for (std::size_t i=1; i<events.size(); ++i)
-            if (events[i].utc<=events[i-1].utc || events[i].utc-events[i-1].utc>days(2))
+            // parseEvents already validated same-minute pairs. Segments
+            // cover disjoint UTC dates, so ties cannot span two requests.
+            if (events[i].utc<events[i-1].utc || events[i].utc-events[i-1].utc>days(2))
                 throw std::runtime_error("Discontinuous NOAA event sequence");
     };
     try {

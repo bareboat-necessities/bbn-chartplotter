@@ -7,6 +7,8 @@
 #include "relief/pacific_relief.hpp"
 #include "relief/relief_cache.hpp"
 #include "relief/relief_loader.hpp"
+#include "relief/loading/detail.hpp"
+#include <limits>
 #include "scheduler/resource_manager.hpp"
 #include "util/gdal_cancellation.hpp"
 
@@ -476,6 +478,32 @@ void testReliefCacheVerification(const std::filesystem::path& cache) {
     }
 }
 
+void testEmptyCopernicusCrop(const std::filesystem::path& cache) {
+    using namespace chart::relief_loader_detail;
+    std::filesystem::create_directories(cache);
+    const auto path = cache / "crop.tif";
+    const auto bounds = chart::reliefTileBounds({11, 927, 845});
+    const auto read = [&](Source source) {
+        return readableRawGrid(path, source, false, std::filesystem::file_size(path), false, {});
+    };
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    writeElevationFixture(path, bounds, [=](double, double) { return nan; }, nan);
+    for (auto source : {Source::copernicus30, Source::copernicus90}) {
+        const auto empty = read(source);
+        if (!empty || !empty->empty) throw std::runtime_error("Empty Copernicus crop rejected");
+    }
+    if (read(Source::mapzen)) throw std::runtime_error("Unexpected empty raster accepted");
+    writeElevationFixture(path, bounds, [=](double x, double) { return x < bounds.center().x ? nan : 0.0f; }, nan);
+    const auto coast = read(Source::copernicus30);
+    if (!coast || coast->empty) throw std::runtime_error("Valid sea-level samples lost");
+    writeElevationFixture(path, bounds, [=](double, double) { return nan; });
+    if (read(Source::copernicus30)) throw std::runtime_error("Undeclared NaN accepted");
+    writeElevationFixture(path, bounds, [](double, double) { return std::numeric_limits<float>::infinity(); }, nan);
+    if (read(Source::copernicus90)) throw std::runtime_error("Invalid infinity accepted");
+    std::filesystem::resize_file(path, 3);
+    if (read(Source::copernicus90)) throw std::runtime_error("Truncated crop accepted");
+}
+
 void testCopernicusFallbackCoverage(const std::filesystem::path& cache) {
     const std::array tiles{chart::ReliefTile{13, 2301, 3061}, chart::ReliefTile{13, 2301, 3062}};
     const auto north = chart::reliefTileBounds(tiles.front());
@@ -656,6 +684,7 @@ int main(int argc, char** argv) {
         testWorldwideReliefProviderSelection(cache / "raw-worldwide");
         testGebcoTypeIdentifiers(cache / "gebco-types");
         testReliefCacheVerification(cache / "verify-cache");
+        testEmptyCopernicusCrop(cache / "empty-crop");
         testCopernicusFallbackCoverage(cache / "copernicus-fallback");
         testTileSelection();
         testPacificReliefFootprint(cache);

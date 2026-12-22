@@ -100,7 +100,7 @@ inline void writeReliefTile(const std::filesystem::path& cache, chart::ReliefTil
 
 // A padded Web Mercator GeoTIFF with 40 intervals across the tile.
 template<class Sample>
-void writeElevationFixture(const std::filesystem::path& path, chart::Bounds tile, Sample sample) {
+void writeElevationFixture(const std::filesystem::path& path, chart::Bounds tile, Sample sample, float missing = noElevation) {
     constexpr int intervals = 40;
     constexpr int pixels = intervals + 8;
     const double step = (tile.east - tile.west) / intervals;
@@ -123,7 +123,7 @@ void writeElevationFixture(const std::filesystem::path& path, chart::Bounds tile
         }
     }
     auto* band = raster->GetRasterBand(1);
-    if (band->SetNoDataValue(noElevation) != CE_None || band->SetUnitType("m") != CE_None ||
+    if (band->SetNoDataValue(missing) != CE_None || band->SetUnitType("m") != CE_None ||
         band->RasterIO(GF_Write, 0, 0, pixels, pixels, values.data(), pixels, pixels, GDT_Float32, 0, 0,
                        nullptr) != CE_None) {
         throw std::runtime_error("Could not populate the relief fusion fixture");

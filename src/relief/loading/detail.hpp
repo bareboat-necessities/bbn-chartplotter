@@ -316,7 +316,7 @@ std::optional<ReliefRaster> describeReliefRaster(Source source, RawRaster raw, R
 void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cache, bool offline,
                             const ResourceManager* resources, const ReliefDownloadProgress& progress,
                             std::stop_token stop, const ReliefDownload& download, const ReliefDownload& metadata,
-                            ReliefProviderSelection providers);
+                            ReliefProviderSelection providers, bool packExport = false);
 } // namespace relief_loader_detail
 
 
