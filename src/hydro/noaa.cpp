@@ -106,6 +106,9 @@ ObservedLevel parseObservation(std::string_view json, std::string_view station) 
 
 std::vector<Sample> parsePredictions(std::string_view json, Product product) {
     auto data = Json::parse(json);
+    if (product == Product::tide && data.size()==1 && data.contains("error") &&
+        data.at("error").value("message","") == "No Predictions data was found. Please make sure the Datum input is valid.")
+        throw PredictionUnavailable("NOAA returned no MLLW samples for this window");
     if (product == Product::current && data.contains("error") &&
         data.at("error").value("message","") == "Currents predictions are not available from the requested station.")
         throw PredictionUnavailable("NOAA does not provide current predictions for this station");

@@ -6,6 +6,7 @@
 #include "downloader/pack_retry.hpp"
 #include "hydro/hydro.hpp"
 #include "hydro/iwls.hpp"
+#include "app/forecast_availability.hpp"
 #include "app/forecast_samples.hpp"
 #include "hydro/supplement.hpp"
 #include "relief/relief_loader.hpp"
@@ -74,10 +75,7 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
             find.reset();
             const auto markUnavailable = [&](const PredictionUnavailable& error) {
                 if (pilot) throw std::runtime_error("Missing pilot forecast for "+station.id);
-                sqlite::Statement mark(db.get(),"INSERT OR REPLACE INTO unavailable VALUES(?,?)");
-                mark.bind(1,key);
-                mark.bind(2,error.what());
-                mark.run();
+                chart::hydro::markUnavailable(db.get(),key,error.what());
                 std::cout << "Unavailable forecast " << station.id << " bin " << station.bin
                           << ": " << error.what() << '\n';
             };
@@ -96,6 +94,21 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
                             });
                     } catch (const PredictionUnavailable& error) {
                         if (offset) throw;
+                        if (product==Product::tide) {
+                            // Reference sites have two products. Never discard
+                            // usable high/low events when only samples are missing.
+                            try {
+                                (void)forecastEvents(station,now,window,[&](const std::string& url) {
+                                    std::this_thread::sleep_for(250ms);
+                                    return fetchProduct(dir,url,{});
+                                });
+                            } catch (const PredictionUnavailable&) {
+                                markUnavailable(PredictionUnavailable("NOAA returned no MLLW samples or events for this window"));
+                                unavailable=true;
+                                break;
+                            }
+                            throw std::runtime_error("NOAA events available without regular samples for "+station.id);
+                        }
                         markUnavailable(error);
                         unavailable = true;
                         break;
@@ -122,6 +135,9 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
                 markUnavailable(error);
                 continue;
             }
+            sqlite::Statement clear(db.get(),"DELETE FROM unavailable WHERE station=?");
+            clear.bind(1,key);
+            clear.run();
             if (station.subordinate && (!events.nextEvent(now) || events.events.back().utc < start+days(window)-days(1)))
                 throw std::runtime_error("Missing or truncated subordinate predictions for "+station.id);
         }
@@ -158,10 +174,7 @@ void canadianPredictions(const Path& cache, unsigned window, const Path& snapsho
         const auto key=find.integer(0);
         find.reset();
         if (series.samples.empty()) {
-            sqlite::Statement mark(db.get(),"INSERT OR REPLACE INTO unavailable VALUES(?,?)");
-            mark.bind(1,key);
-            mark.bind(2,"CHS returned no WLP predictions for this inactive station and window");
-            mark.run();
+            markUnavailable(db.get(),key,"CHS returned no WLP predictions for this inactive station and window");
             ++unavailable;
             std::cout<<"Unavailable IWLS forecast "<<site.station.id<<'\n';
         } else {

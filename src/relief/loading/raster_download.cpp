@@ -432,13 +432,15 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
                 }
                 if (!raster && offline) throw std::runtime_error("no readable cached raster");
                 if (!raster || (!offline && !hasMetadata)) {
-                    std::optional<ResourceReservation> buffer;
-                    if (resources) {
-                        buffer = resources->reserve(ResourceKind::download, transferMemory(source), stop, Priority::visibleRelief);
+                    const auto reserve = [&]() -> std::optional<ResourceReservation> {
+                        if (!resources) return std::nullopt;
+                        auto buffer = resources->reserve(ResourceKind::download, transferMemory(source), stop, Priority::visibleRelief);
                         if (!buffer) throw std::runtime_error("relief download memory budget is unavailable");
-                    }
+                        return buffer;
+                    };
                     if (!raster) {
                         const auto request = [&] {
+                            const auto buffer = reserve();
                             return fetchRaw(cache, source, tile, download, checks, copernicus.get(), providers, stop);
                         };
                         raster = packExport ? packRequest(request) : request();
@@ -447,8 +449,10 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
                         status = raster.substitutedGlo30 ? " covered by cached Copernicus GLO-30" :
                             !raster.hasElevation() ? " no coverage" : " downloaded";
                     }
-                    if (raster && !hasMetadata && !fetchUsgsDatums(raster.path, tile, metadataTransport, stop)) {
-                        throw std::runtime_error("3DEP catalogue supplied no usable datum metadata");
+                    if (raster && !hasMetadata) {
+                        const auto buffer = reserve();
+                        if (!fetchUsgsDatums(raster.path, tile, metadataTransport, stop))
+                            throw std::runtime_error("3DEP catalogue supplied no usable datum metadata");
                     }
                 } else if (!hasMetadata) {
                     throw std::runtime_error("no usable cached 3DEP datum metadata");

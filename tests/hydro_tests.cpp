@@ -2,6 +2,7 @@
 #include "charts/pack_roots.hpp"
 #include "hydro/hydro.hpp"
 #include "hydro/iwls.hpp"
+#include "app/forecast_availability.hpp"
 #include "downloader/pack_retry.hpp"
 #include "app/forecast_samples.hpp"
 #include "hydro/worker.hpp"
@@ -121,6 +122,21 @@ int main(int argc, char** argv) {
         });
     });
     check(requests==4);
+    Station eugene=malakal;
+    eugene.id="8764311";
+    eugene.subordinate=false;
+    requests=0;
+    confirmedMissing=false;
+    try {
+        forecastSamples(eugene,today,90,[&](sys_days,unsigned){ ++requests; return noProduct; });
+    } catch (const PredictionUnavailable&) { confirmedMissing=true; }
+    check(confirmedMissing && requests==15);
+    mustReject([&] {
+        forecastSamples(eugene,today,1,[&](sys_days day,unsigned) {
+            return day==today ? noProduct : sampleDay(day);
+        });
+    });
+    mustReject([&] { (void)parsePredictions(noProduct,Product::current); });
     Station currentSite=malakal;
     currentSite.product=Product::current;
     currentSite.subordinate=false;
@@ -273,6 +289,39 @@ int main(int argc, char** argv) {
             if (b-a<days(30)) throw std::runtime_error("timeout");
             return empty(a,b);
         }));
+    }
+    {
+        auto db=sqlite::open(":memory:",SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
+        sqlite::execute(db.get(),R"(
+            CREATE TABLE products(station,kind,path,PRIMARY KEY(station,kind));
+            CREATE TABLE files(path PRIMARY KEY);
+            CREATE TABLE supplemental(station,kind);
+            INSERT INTO supplemental VALUES(1,3),(1,1);
+            CREATE TABLE unavailable(station INTEGER PRIMARY KEY,reason TEXT);
+            INSERT INTO products VALUES(1,0,'shared'),(2,0,'shared'),(1,1,'observation');
+            INSERT INTO files VALUES('shared'),('observation');
+        )");
+        auto count=[&](const char* sql) {
+            sqlite::Statement query(db.get(),sql);
+            check(query.row());
+            return query.integer(0);
+        };
+        markUnavailable(db.get(),1,"denied");
+        markUnavailable(db.get(),1,"denied");
+        check(count("SELECT count(*) FROM products WHERE station=1 AND kind=0")==0);
+        check(count("SELECT count(*) FROM products")==2);
+        check(count("SELECT count(*) FROM supplemental")==1);
+        check(count("SELECT count(*) FROM files")==2);
+        check(count("SELECT count(*) FROM unavailable")==1);
+        sqlite::execute(db.get(),"CREATE TRIGGER fail BEFORE INSERT ON unavailable "
+                                 "BEGIN SELECT raise(ABORT,'test rollback'); END");
+        bool failed=false;
+        try { markUnavailable(db.get(),2,"denied"); } catch (const std::exception&) { failed=true; }
+        check(failed && count("SELECT count(*) FROM products WHERE station=2")==1);
+        sqlite::execute(db.get(),"DROP TRIGGER fail");
+        markUnavailable(db.get(),2,"denied");
+        check(count("SELECT count(*) FROM files WHERE path='shared'")==0);
+        check(count("SELECT count(*) FROM products WHERE kind=1")==1);
     }
     rows[1]["qcFlagCode"]="bad";
     bool refused=false;
