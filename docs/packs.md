@@ -27,6 +27,8 @@ On a 4 GB Raspberry Pi, start with the region you need. A fast USB SSD or NVMe d
 chartplotter --download-packs-osea-europe --with-3d --with-shapes --with-tides-currents
 chartplotter --download-pack noaa-east --with-3d --with-shapes --with-tides-currents
 chartplotter --download-pack noaa-gulf --with-3d --with-shapes --with-tides-currents
+chartplotter --download-pack noaa-west --with-3d
+chartplotter --download-pack noaa-north --with-3d
 chartplotter --download-pack world-3d
 chartplotter --download-pack world-shapes --with-3d
 chartplotter --download-pack brazil-raster --download-pack peru-raster --with-3d --with-shapes --with-tides-currents

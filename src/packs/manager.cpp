@@ -127,7 +127,7 @@ void validateNoaaAgreement(const Json& m) {
 void validate(const Json& m) {
     const auto id = field(m,"id"), rev = field(m,"revision"), type = field(m,"type");
     static const std::set<std::string_view> charts{
-        "noaa-east","noaa-gulf","noaa-lakes-rivers","noaa-west-north","noaa-pacific",
+        "noaa-east","noaa-gulf","noaa-lakes-rivers","noaa-west","noaa-north","noaa-pacific",
         "osea-europe-north","osea-europe-northwest","osea-europe-southwest",
         "osea-europe-southeast","osea-africa-mideast","osea-japan",
         "osea-australia-east","osea-australia-west","osea-australia-other"};
