@@ -51,6 +51,7 @@ const DepthRule& depthRule(std::string_view id) {
     {"au-rottnest-2010-si50","EGM2008",12,"australia","230b8a946ff94952b55e495b98cc7f3fbfbc6efe79c5c61a3faac2aa40a96cb2","f9adff85dd76b186e7f08b93427583f934ae2a2b5cb6592e5409d2f6101c33d2"},
     {"au-rottnest-2010-sj50","EGM2008",12,"australia","230b8a946ff94952b55e495b98cc7f3fbfbc6efe79c5c61a3faac2aa40a96cb2","8639f412a772e61ee6cf7bd37fcb7a5c80984b9af94f167209c20950bc27db2c"},
     {"au-sydney-harbour-2004","EGM2008",12,"australia","1fae1314cfdecc1e32c5cb0e1c79346773b6b62f234f01166f4ba7af6e14760b","17baa4320bd960b220bbfb1884796fbfe2185446cfe0d1d6df193abbead9fca8"},
+    {"au-victoria-nearshore-2008-2009","Unverified source vertical reference",12,"australia","5b842d8e2c2b92cf3a310cb74cb09204f2eb85639a93b00ae0bd3170f6f67ffb"},
     {"au-peterborough-port-fairy-2018","MSL",12,"australia","4bcd6202414f446adc81c0e5483aba0d03385a0b760da83cba5578403af11015","9d979ec5b0a8c25a81611c782de02f5c5d36d374607d93451fccd0a35bcf651d"},
     {"au-darwin-harbour-2010-2011","MSL",12,"australia","9955a3726befd7c49321625ecea3d1786065850c5157949393ac5670e2e7e614","42e0a8c7dcb000866414f1e6b879ab70c40f3cb11e26bd175050393d17452d93"},
     {"au-sydney-harbour-1997","EGM2008",12,"australia","7208659232edf763c6cf5598ad8b1f1dcc809a60ff793c442be52ba802bcd6ab","1e26482962dd6accad7d496f3738c7fb5f68bd6afe56031b01d10899e99ed297"},
