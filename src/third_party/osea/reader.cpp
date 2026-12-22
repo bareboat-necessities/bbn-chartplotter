@@ -297,46 +297,52 @@ std::vector<Tile> Catalog::query(Bounds b, unsigned scale, bool display) const {
   for (auto i : selected) hits.push_back(tiles[i]);
   return hits;
 }
+void verifyModeledDepth(const Tile &tile, const std::filesystem::path &path,
+                        const Json &hydrography, std::stop_token stop) {
+  auto first = tile.depthSource.substr(0, tile.depthSource.find(','));
+  if (depthRule(first).region.empty()) return;
+  Tile file;
+  file.file = path;
+  Limits limits;
+  limits.tileBytes = 4u << 20;
+  Input input(file, limits);
+  require(input.size == tile.depthBytes, "depth length mismatch");
+  const auto data = input.get(0, input.size);
+  require(sha(data) == tile.depthSha256, "depth digest mismatch");
+  hydro::Cursor cursor{data};
+  std::string sources, prior;
+  while (cursor.pos < data.size()) {
+    poll(stop);
+    auto n = cursor.number(34u << 20);
+    require(n <= data.size() - cursor.pos, "short depth block");
+    auto begin = data.begin() + cursor.pos;
+    auto block = hydro::decode(Bytes(begin, begin + n));
+    cursor.pos += n;
+    const auto id = block.source.at("dataset").get<std::string>();
+    require(id > prior && block.source == hydrography.at(id) &&
+            block.points.empty() && !block.shapes.empty(), "invalid depth attribution");
+    if (!sources.empty()) sources += ',';
+    sources += id;
+    prior = id;
+    for (const auto &shape : block.shapes) {
+      require(shape.attributes.at("layer") == (shape.polygon ? "DEPARE" : "DEPCNT"),
+              "invalid modeled feature");
+      for (const auto &path : shape.paths)
+        for (auto [x, y] : path)
+          require(x / 1e7 >= tile.bounds[0] && x / 1e7 <= tile.bounds[2] &&
+                  y / 1e7 >= tile.bounds[1] && y / 1e7 <= tile.bounds[3],
+                  "depth geometry outside tile");
+    }
+  }
+  require(sources == tile.depthSource, "depth source list mismatch");
+}
 void Catalog::verifyModeledDepths(std::stop_token stop) const {
+  const Json empty;
+  const auto &registry = metadata.contains("hydrography") ? metadata.at("hydrography") : empty;
   for (const auto &tile : tiles) {
     poll(stop);
     if (tile.depthSha256.empty() || tile.band == 5) continue; // shared with approach
-    auto first = tile.depthSource.substr(0, tile.depthSource.find(','));
-    if (depthRule(first).region.empty()) continue;
-    Tile file;
-    file.file = tile.file.parent_path() / (tile.depthSha256 + ".depth.pack");
-    Limits limits;
-    limits.tileBytes = 4u << 20;
-    Input input(file, limits);
-    require(input.size == tile.depthBytes, "depth length mismatch");
-    const auto data = input.get(0, input.size);
-    require(sha(data) == tile.depthSha256, "depth digest mismatch");
-    hydro::Cursor cursor{data};
-    std::string sources, prior;
-    while (cursor.pos < data.size()) {
-      poll(stop);
-      auto n = cursor.number(34u << 20);
-      require(n <= data.size() - cursor.pos, "short depth block");
-      auto begin = data.begin() + cursor.pos;
-      auto block = hydro::decode(Bytes(begin, begin + n));
-      cursor.pos += n;
-      const auto id = block.source.at("dataset").get<std::string>();
-      require(id > prior && block.source == metadata.at("hydrography").at(id) &&
-              block.points.empty() && !block.shapes.empty(), "invalid depth attribution");
-      if (!sources.empty()) sources += ',';
-      sources += id;
-      prior = id;
-      for (const auto &shape : block.shapes) {
-        require(shape.attributes.at("layer") == (shape.polygon ? "DEPARE" : "DEPCNT"),
-                "invalid modeled feature");
-        for (const auto &path : shape.paths)
-          for (auto [x, y] : path)
-            require(x / 1e7 >= tile.bounds[0] && x / 1e7 <= tile.bounds[2] &&
-                    y / 1e7 >= tile.bounds[1] && y / 1e7 <= tile.bounds[3],
-                    "depth geometry outside tile");
-      }
-    }
-    require(sources == tile.depthSource, "depth source list mismatch");
+    verifyModeledDepth(tile, tile.file.parent_path() / (tile.depthSha256 + ".depth.pack"), registry, stop);
   }
 }
 namespace {
