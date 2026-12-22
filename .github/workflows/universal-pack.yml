@@ -44,7 +44,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/bbn-charts-packs
-          ref: 2a7da4ca2e07ac7189717975cd1d45a6e18caa4d
+          ref: b8eef52a989e57c76a8896f8f37233103d0ef07a
           path: writer
           persist-credentials: false
       - name: Compile four synthetic packs once on Linux amd64
@@ -56,6 +56,8 @@ jobs:
           build/terrain-store-tests --pack-reference noaa-east-3d
           build/hydro-tests --pack-reference tides-currents
           build/basemap-mesh-tests --pack-reference world-shapes
+          test "$(git -c safe.directory='*' -C writer rev-parse HEAD)" = "b8eef52a989e57c76a8896f8f37233103d0ef07a"
+          echo "Reference pack writer $(git -c safe.directory='*' -C writer rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
           cmake -S writer -B writer-build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build writer-build -j "$(nproc)" --target bbn-pack
           c++ -std=c++20 -O2 tests/pack_reference/generate.cpp -lcrypto -o build/reference
