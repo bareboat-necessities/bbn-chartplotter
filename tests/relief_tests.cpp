@@ -8,6 +8,7 @@
 #include "relief/relief_cache.hpp"
 #include "relief/relief_loader.hpp"
 #include "relief/loading/detail.hpp"
+#include "relief/loading/pack_gebco.hpp"
 #include <limits>
 #include "scheduler/resource_manager.hpp"
 #include "util/gdal_cancellation.hpp"
@@ -249,29 +250,77 @@ void testAuxiliaryReliefTransport(const std::filesystem::path& cache) {
 
 template<class Sample>
 void writeGebcoFixture(const std::filesystem::path& path, const char* name, GDALDataType type,
-                       std::array<double, 6> affine, int side, Sample sample) {
+                       std::array<double, 6> affine, int side, Sample sample, int rows = 0) {
+    if (!rows) rows = side;
     auto* memory = GetGDALDriverManager()->GetDriverByName("MEM");
     auto* netcdf = GetGDALDriverManager()->GetDriverByName("netCDF");
     if (!memory || !netcdf) throw std::runtime_error("GEBCO fixture drivers are unavailable");
     const std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster(
-        memory->Create("", side, side, 1, type, nullptr), GDALClose);
+        memory->Create("", side, rows, 1, type, nullptr), GDALClose);
     OGRSpatialReference reference;
     if (!raster || reference.importFromEPSG(4326) != OGRERR_NONE ||
         raster->SetSpatialRef(&reference) != CE_None || raster->SetGeoTransform(affine.data()) != CE_None) {
         throw std::runtime_error("Creating a GEBCO source type fixture failed");
     }
-    std::vector<float> samples(static_cast<std::size_t>(side) * side);
-    for (int row = 0; row < side; ++row) {
+    std::vector<float> samples(static_cast<std::size_t>(side) * rows);
+    for (int row = 0; row < rows; ++row) {
         for (int column = 0; column < side; ++column) samples[row * side + column] = sample(column, row);
     }
     auto* band = raster->GetRasterBand(1);
     if (band->SetMetadataItem("NETCDF_VARNAME", name) != CE_None ||
-        band->RasterIO(GF_Write, 0, 0, side, side, samples.data(), side, side, GDT_Float32, 0, 0, nullptr) != CE_None) {
+        band->RasterIO(GF_Write, 0, 0, side, rows, samples.data(), side, rows, GDT_Float32, 0, 0, nullptr) != CE_None) {
         throw std::runtime_error("Writing a GEBCO source type fixture failed");
     }
     const std::unique_ptr<GDALDataset, decltype(&GDALClose)> output(
         netcdf->CreateCopy(path.c_str(), raster.get(), true, nullptr, nullptr, nullptr), GDALClose);
     if (!output) throw std::runtime_error("Publishing a GEBCO source type fixture failed");
+}
+
+void testPackGebco(const std::filesystem::path& cache) {
+    using namespace chart::relief_loader_detail;
+    int transfers = 0;
+    auto fetch = [&](std::string_view url, const fs::path& path, std::stop_token) {
+        ++transfers;
+        const auto field = [&](std::string_view key) {
+            const auto at = url.find(key);
+            if (at == url.npos) throw std::runtime_error("Missing grid request field");
+            return std::stod(std::string(url.substr(at+key.size())));
+        };
+        const double x = field("&west="), y = field("&north="), step = field("&horizStride=")/240;
+        const int width = 1 + std::lround((field("&east=")-x)/step);
+        const int height = 1 + std::lround((y-field("&south="))/step);
+        const bool types = url.find("var=tid") != url.npos;
+        const std::array<double,6> geo{x-step/2,step,0,y+step/2,0,-step};
+        writeGebcoFixture(path, types ? "tid" : "elevation", types ? GDT_Byte : GDT_Int16,
+            geo, width, [&](int i, int j) {
+                return types ? 11 : -1000 + int(std::lround((x+i*step+y-j*step)*240))%500;
+            }, height);
+    };
+    PackGebco group(cache, fetch);
+    if (group.select({10,0,301}) || group.select({10,1023,301}))
+        throw std::runtime_error("Wrapped GEBCO window crossed the date line");
+    for (int z : {10,9,8}) {
+        const auto start = transfers;
+        for (int i : {0,1}) {
+            const chart::ReliefTile tile{z,(529>>(10-z))+i,301>>(10-z)};
+            const auto box = geographicRequest(requestBounds(tile));
+            const auto request = gebcoWindow(box);
+            const auto transfer = group.select(tile);
+            const auto path = cache / "test.nc";
+            const auto tid = chart::gebcoTypeIdentifierPath(path);
+            transfer(request.url(false), path, {});
+            transfer(request.url(true), tid, {});
+            if (!chart::validGebcoTypeIdentifiers(path,tid))
+                throw std::runtime_error("Cropped GEBCO identifiers lost alignment");
+            std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster(
+                static_cast<GDALDataset*>(GDALOpen(path.string().c_str(),GA_ReadOnly)), GDALClose);
+            int sample{};
+            if (!raster || raster->GetRasterBand(1)->RasterIO(GF_Read,0,0,1,1,&sample,1,1,GDT_Int32,0,0)!=CE_None ||
+                sample != -1000 + int(std::lround((request.bounds.west+request.bounds.north)*240))%500)
+                throw std::runtime_error("GEBCO crop changed an elevation");
+        }
+        if (transfers-start != 2) throw std::runtime_error("Did not reuse both GEBCO products");
+    }
 }
 
 void testGdalCancellationDiagnostics() {
@@ -681,6 +730,7 @@ int main(int argc, char** argv) {
         testAuxiliaryReliefTransport(cache / "raw-auxiliary");
         testGdalCancellationDiagnostics();
         testPackReliefPlanning();
+        testPackGebco(cache / "pack-gebco");
         testWorldwideReliefProviderSelection(cache / "raw-worldwide");
         testGebcoTypeIdentifiers(cache / "gebco-types");
         testReliefCacheVerification(cache / "verify-cache");

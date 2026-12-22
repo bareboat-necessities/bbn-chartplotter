@@ -112,6 +112,22 @@ int main() try {
     check(execute({"--list-pack-regions"}).find("new-bay")!=std::string::npos &&
           execute({"--download-packs-osea-europe","--dry-run"}).find("osea-new-bay installed")!=std::string::npos,
           "New catalogue region missing");
+    auto newRelief=future;
+    newRelief.erase("terrain");
+    newRelief.update(json{{"id","osea-new-bay-3d"},{"charts","osea-new-bay"},
+                          {"type","terrain"},{"terrain_schema",3}});
+    for (auto& part:newRelief["volumes"])
+        part["name"].get_ref<std::string&>().insert(std::string_view("osea-new-bay").size(),"-3d");
+    extras.push_back(newRelief);
+    const auto regionPlan=execute({"--download-pack-region","new-bay","--with-3d","--dry-run"});
+    const auto collectionPlan=execute({"--download-packs-osea-europe","--with-3d","--dry-run"});
+    check(regionPlan==collectionPlan && regionPlan.find("osea-new-bay installed")!=std::string::npos &&
+          regionPlan.find("osea-new-bay-3d installed")!=std::string::npos &&
+          regionPlan.find("noaa-east installed")==std::string::npos && !bodies,
+          "Catalogue-only OSEA region and terrain selection disagree");
+    extras[1]["region"]="other-bay";
+    execute({"--list-packs"},false);
+    extras=json::array({future});
     extras[0]["terrain"]="noaa-east-3d";
     execute({"--list-packs"},false);
     extras[0]=future;

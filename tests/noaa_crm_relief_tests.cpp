@@ -116,6 +116,42 @@ void coversNortheastHarbors(const fs::path& directory) {
           "Northeast CRM crop missed part of Boston Harbor");
 }
 
+void testPackArchive(const fs::path& directory) {
+    auto* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
+    check(driver, "Missing GeoTIFF driver");
+    // Only the sampled area has physical blocks in this fixture.
+    const char* options[]{"TILED=YES", "SPARSE_OK=YES", "COMPRESS=DEFLATE", nullptr};
+    const auto archive = directory / "crm_vol1_2023.tif";
+    Dataset input(driver->Create(archive.c_str(),43200,25200,1,GDT_Float32,
+                                 const_cast<char**>(options)),GDALClose);
+    OGRSpatialReference ref;
+    double transform[]{-77.,1./3600,0.,46.,0.,-1./3600};
+    check(input && ref.importFromEPSG(4326)==OGRERR_NONE && input->SetSpatialRef(&ref)==CE_None &&
+          input->SetGeoTransform(transform)==CE_None, "Cannot create CRM archive");
+    auto* band = input->GetRasterBand(1);
+    std::vector<float> data(512 * 512);
+    for (int y=0; y<512; ++y) for (int x=0; x<512; ++x)
+        data[y*512+x] = float(y-x);
+    check(band->SetNoDataValue(-99999)==CE_None &&
+          band->RasterIO(GF_Write,21400,14200,512,512,data.data(),512,512,GDT_Float32,0,0,nullptr)==CE_None,
+          "Cannot write CRM archive");
+    input.reset();
+    const auto out = directory / "pack.tif";
+    const Bounds window{-71.,42.,-70.93,42.04};
+    check(noaa_crm_detail::packCrop(window,out,{},directory), "Missing pack archive crop");
+    auto result = openCrop(out);
+    check(result->GetGeoTransform(transform)==CE_None,"Missing CRM grid");
+    const int width=result->GetRasterXSize(),height=result->GetRasterYSize();
+    std::vector<float> samples(width*height);
+    check(result->GetRasterBand(1)->RasterIO(GF_Read,0,0,width,height,samples.data(),width,height,
+                                              GDT_Float32,0,0,nullptr)==CE_None,"Cannot read CRM crop");
+    for (int y=0; y<height; ++y) for (int x=0; x<width; ++x) {
+        const int column=std::lround((77+transform[0]+(x+.5)*transform[1])*3600-.5)-21400;
+        const int row=std::lround((46-transform[3]-(y+.5)*transform[5])*3600-.5)-14200;
+        check(samples[y*width+x]==float(row-column),"Changed CRM sample or coordinate");
+    }
+}
+
 void validatesAndJoinsMainlandVolumes(const fs::path& directory) {
     const Bounds bounds{-124.58, 43.998, -124.576, 44.002};
     const auto file = directory / "mainland.tif";
@@ -173,6 +209,7 @@ int main() {
     try {
         fs::create_directories(directory);
         coversNortheastHarbors(directory);
+        testPackArchive(directory);
         validatesAndJoinsMainlandVolumes(directory);
         clipsIslandCoverageAndChecksResponse(directory);
         fs::remove_all(directory);

@@ -302,7 +302,7 @@ RawRaster completeCachedGlo30(const fs::path& cache, Source source, ReliefTile t
 
 RawRaster fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const ReliefDownload& download,
                    RawGridChecks& checks, CopernicusRelief* copernicus, ReliefProviderSelection enabled,
-                   std::stop_token stop);
+                   std::stop_token stop, const fs::path& crmDirectory = {});
 } // namespace relief_loader_detail
 
 using namespace relief_loader_detail;

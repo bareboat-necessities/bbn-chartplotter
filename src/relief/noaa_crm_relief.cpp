@@ -6,6 +6,7 @@
 #include "relief/noaa_crm_relief.hpp"
 
 #include "downloader/http_fetch.hpp"
+#include "downloader/downloads.hpp"
 #include "cache/cache_file.hpp"
 #include "util/gdal_registration.hpp"
 #include "util/gdal_write.hpp"
@@ -38,17 +39,18 @@ struct Volume {
     Bounds bounds;
     const char* datum;
     float noData;
+    std::uint64_t archiveBytes;
     bool tiledArchive{};
 };
 
 // NOAA's catalog names the Central Pacific as volume 7 and the Northwest
 // Pacific as volume 8. Bounds and fill values come from each NCSS descriptor.
 constexpr std::array volumes{
-    Volume{"crm_vol1_2023", {-77., 39., -65., 46.}, "EGM2008", -99999.F},
-    Volume{"crm_vol7_2025", {-127., 37., -120.75, 44.}, "EGM2008", -99999.F},
-    Volume{"crm_vol8_2025", {-127., 44., -121.75, 49.}, "EGM2008", -99999.F},
-    Volume{"crm_vol9_2023", {-68., 17., -64.25, 19.}, "NOAA_CRM_PUERTO_RICO_MSL", -99999.F, true},
-    Volume{"crm_vol10_2023", {-161., 18., -153.5, 23.}, "NOAA_CRM_HAWAII_MSL", -9999.F, true}
+    Volume{"crm_vol1_2023", {-77., 39., -65., 46.}, "EGM2008", -99999.F, 1324076523},
+    Volume{"crm_vol7_2025", {-127., 37., -120.75, 44.}, "EGM2008", -99999.F, 1149694240},
+    Volume{"crm_vol8_2025", {-127., 44., -121.75, 49.}, "EGM2008", -99999.F, 1150469021},
+    Volume{"crm_vol9_2023", {-68., 17., -64.25, 19.}, "NOAA_CRM_PUERTO_RICO_MSL", -99999.F, 202896430, true},
+    Volume{"crm_vol10_2023", {-161., 18., -153.5, 23.}, "NOAA_CRM_HAWAII_MSL", -9999.F, 638578812, true}
 };
 constexpr double cellsPerDegree = 3600;
 constexpr int maxCropSide = 256;
@@ -236,16 +238,25 @@ private:
     CPLStringList previous_;
 };
 
-std::vector<float> readTiledArchive(const Part& part, ArchiveWindow window, std::stop_token stop) {
+std::vector<float> readArchive(const Part& part, ArchiveWindow window, std::stop_token stop,
+                               const fs::path& directory = {}) {
     if (stop.stop_requested()) return {};
     registerGdalDrivers();
     const ArchiveOptions options;
-    const auto url = "/vsicurl/https://www.ngdc.noaa.gov/mgg/coastal/crm/data/geotiff/cudem/" +
-                     std::string(part.volume->name) + ".tif";
+    const auto name = std::string(part.volume->name) + ".tif";
+    const auto sourceUrl = "https://www.ngdc.noaa.gov/mgg/coastal/crm/data/geotiff/cudem/" + name;
+    const auto local = directory / name;
+    if (!directory.empty() && !fs::exists(local)) {
+        const auto bytes = part.volume->archiveBytes;
+        downloadChartPackage(sourceUrl, local, bytes, [bytes](const fs::path& path) {
+            if (fs::file_size(path) != bytes) throw std::runtime_error("Changed NOAA CRM archive size");
+        }, stop, {}, 1800, nullptr, {}, true);
+    }
+    const auto url = directory.empty() ? fs::path("/vsicurl/" + sourceUrl) : local;
     const char* allowed[]{"GTiff", nullptr};
     const Dataset raster(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(url).c_str(), GDAL_OF_RASTER, allowed, nullptr, nullptr)),
                          &GDALClose);
-    if (!raster) VSICurlPartialClearCache(url.c_str());
+    if (!raster && directory.empty()) VSICurlPartialClearCache(platform::narrow(url).c_str());
     if (stop.stop_requested()) return {};
     if (!raster) throw RetryableDownloadError("Cannot open the NOAA CRM tiled archive");
     const auto& bounds = part.volume->bounds;
@@ -266,14 +277,33 @@ std::vector<float> readTiledArchive(const Part& part, ArchiveWindow window, std:
     const auto noData = band->GetNoDataValue(&hasNoData);
     std::array<double, 6> transform{};
     constexpr double spacing = 1. / cellsPerDegree;
+    const bool strips = !directory.empty() && !part.volume->tiledArchive && blockWidth == width && blockHeight == 1;
     if (source.StripVertical() != OGRERR_NONE || !source.IsSame(&wgs84) ||
-        band->GetRasterDataType() != GDT_Float32 || blockWidth != 256 || blockHeight != 256 ||
+        band->GetRasterDataType() != GDT_Float32 || (!strips && (blockWidth != 256 || blockHeight != 256)) ||
         !hasNoData || noData != part.volume->noData || band->GetScale() != 1 || band->GetOffset() != 0 ||
         raster->GetGeoTransform(transform.data()) != CE_None ||
         !(std::abs(transform[0] - bounds.west) < 1e-7 && std::abs(transform[3] - bounds.north) < 1e-7 &&
           std::abs(transform[1] - spacing) < 1e-10 && std::abs(transform[5] + spacing) < 1e-10) ||
         transform[2] != 0 || transform[4] != 0) {
         throw std::runtime_error("NOAA CRM tiled archive differs from the verified layout");
+    }
+    if (!directory.empty()) {
+        // Read only the selected native rows. Never allocate the whole
+        // unstrided window or let GDAL interpolate or choose an overview.
+        std::vector<float> row(window.width);
+        std::vector<float> result(static_cast<std::size_t>(part.x.size()) * part.y.size(), missing);
+        for (int y = 0; y < part.y.size(); ++y) {
+            if (stop.stop_requested()) return {};
+            if (band->RasterIO(GF_Read, window.x, window.y + y * part.y.stride, window.width, 1,
+                               row.data(), window.width, 1, GDT_Float32, 0, 0, nullptr) != CE_None)
+                throw std::runtime_error("Cannot read local NOAA CRM archive row");
+            for (int x = 0; x < part.x.size(); ++x) {
+                const auto value = row[x * part.x.stride];
+                if (std::isfinite(value) && value != noData && std::abs(value) <= 12'000)
+                    result[static_cast<std::size_t>(y) * part.x.size() + x] = value;
+            }
+        }
+        return result;
     }
     std::vector<float> native(static_cast<std::size_t>(window.width) * window.height);
     GDALRasterIOExtraArg io;
@@ -284,7 +314,7 @@ std::vector<float> readTiledArchive(const Part& part, ArchiveWindow window, std:
     io.pProgressData = &stop;
     const auto read = band->RasterIO(GF_Read, window.x, window.y, window.width, window.height,
                                      native.data(), window.width, window.height, GDT_Float32, 0, 0, &io);
-    if (read != CE_None) VSICurlPartialClearCache(url.c_str());
+    if (read != CE_None) VSICurlPartialClearCache(platform::narrow(url).c_str());
     if (stop.stop_requested()) return {};
     if (read != CE_None) throw RetryableDownloadError("Cannot read the bounded NOAA CRM archive tile window");
     std::vector<float> cells(static_cast<std::size_t>(part.x.size()) * part.y.size(), missing);
@@ -328,7 +358,8 @@ void writeCrop(const fs::path& destination, const Axis& x, const Axis& y, const 
 }
 
 bool materializeCrop(Bounds geographic, const fs::path& destination, std::stop_token stop,
-                     const noaa_crm_detail::CropFetch& fetch, bool permitTiledArchive) {
+                     const noaa_crm_detail::CropFetch& fetch, bool permitTiledArchive,
+                     const fs::path& directory = {}) {
     if (stop.stop_requested()) return false;
     if (!geographic.valid() || geographic.west < -180 || geographic.east > 180 ||
         geographic.south < -90 || geographic.north > 90) {
@@ -353,16 +384,20 @@ bool materializeCrop(Bounds geographic, const fs::path& destination, std::stop_t
     for (const auto& part : parts) {
         if (stop.stop_requested()) return false;
         std::vector<float> partCells;
-        try {
-            fetch(cropUrl(part), response, stop);
-        } catch (const RetryableDownloadError&) {
+        if (!directory.empty()) {
+            partCells = readArchive(part, knownArchiveWindow(part), stop, directory);
+        } else {
+            try {
+                fetch(cropUrl(part), response, stop);
+            } catch (const RetryableDownloadError&) {
+                if (stop.stop_requested()) return false;
+                const auto window = knownArchiveWindow(part);
+                if (!permitTiledArchive || !part.volume->tiledArchive || !boundedArchiveWindow(window)) throw;
+                partCells = readArchive(part, window, stop);
+            }
             if (stop.stop_requested()) return false;
-            const auto window = knownArchiveWindow(part);
-            if (!permitTiledArchive || !part.volume->tiledArchive || !boundedArchiveWindow(window)) throw;
-            partCells = readTiledArchive(part, window, stop);
+            if (partCells.empty()) partCells = decodeCrop(readWholeFile(response, maxResponseBytes), part, stop);
         }
-        if (stop.stop_requested()) return false;
-        if (partCells.empty()) partCells = decodeCrop(readWholeFile(response, maxResponseBytes), part, stop);
         if (stop.stop_requested()) return false;
         const auto left = (part.x.first - x.first) / x.stride;
         const auto top = (y.last - part.y.last) / y.stride;
@@ -406,6 +441,12 @@ bool noaaCrmMayCover(Bounds geographic) {
 bool noaa_crm_detail::downloadCrop(Bounds geographic, const fs::path& destination, std::stop_token stop,
                                   const CropFetch& fetch) {
     return materializeCrop(geographic, destination, stop, fetch, false);
+}
+
+bool noaa_crm_detail::packCrop(Bounds geographic, const fs::path& destination, std::stop_token stop,
+                               const fs::path& directory) {
+    if (directory.empty()) throw std::invalid_argument("Missing NOAA CRM staging directory");
+    return materializeCrop(geographic, destination, stop, {}, false, directory);
 }
 
 bool downloadNoaaCrmRelief(Bounds geographic, const fs::path& destination, std::stop_token stop) {
