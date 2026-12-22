@@ -491,6 +491,22 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             std::ofstream(au) << bounded;
             rejects([&] { readOseaCatalogue(au, {}); });
         }
+        {
+            // The registered IMAS datum is longer than an unregistered one may be.
+            auto imas = sample;
+            const std::string id = "au-imas-sydney-shallow",
+                datum = "IMAS native composite vertical reference (unspecified)";
+            imas["hydrography"][id] = {{"dataset",id},{"datum",datum},{"kind","modeled"},
+                {"units","m"},{"navigationSuitable",false},{"processingSha256",digest("fixture")},
+                {"sha256","bcfcfbe57c80fb18e6ff190097050d158cabd031d4434f04156cd31147d33a13"}};
+            auto& ref = imas["tiles"][0]["depth"];
+            ref = {{"bytes",4u << 20},{"sha256",digest("depth")},{"source",id},{"datum",datum}};
+            std::ofstream(au) << imas;
+            require(readOseaCatalogue(au, {}).size() == 2, "Registered IMAS datum rejected");
+            ref["datum"] = imas["hydrography"][id]["datum"] = datum + " ";
+            std::ofstream(au) << imas;
+            rejects([&] { readOseaCatalogue(au, {}); });
+        }
         std::ofstream(au) << sample;
         std::ofstream(jp) << sample;
         rejects([&] { (void)openOseaRegion(OseaRegion::japan, regional, {}, true, {}, nullptr); });

@@ -44,6 +44,7 @@ missing_models() {
                     ($used[$row.dataset] | del(.processingSha256)) != $row) | .dataset)}) | from_entries
         end' tiles/config/bathymetry.json
 }
+cp "$root/after/$index" "$root/live.json"
 groups=$(missing_models)
 if jq -e 'any(.[]; length>0)' <<< "$groups" >/dev/null; then
     if [[ $region == japan && -n $cache_token ]]; then
@@ -53,12 +54,13 @@ if jq -e 'any(.[]; length>0)' <<< "$groups" >/dev/null; then
     fi
     python3 tiles/tools/bathymetry.py "$region" --update-models "$root/after/$index" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
 fi
+# Better grids can supersede a source completely. List it, and require every
+# cell with live depth to keep some.
 unattached=$(missing_models | jq -r '.[][]')
 if [[ -n $unattached ]]; then
-    printf 'Reviewed %s models missing from the regenerated catalog:\n%s\n' "$region" "$unattached" >&2
-    exit 1
+    printf 'Reviewed %s models without a tile of their own:\n%s\n' "$region" "$unattached"
 fi
-python3 tiles/tools/check-depth.py "$region" "$root/after/$index" --files
+python3 tiles/tools/check-depth.py "$region" "$root/after/$index" --files --coverage-floor "$root/live.json"
 for file in "$root/after/$dir/"*.depth.pack; do
     target="$root/after/$dir/packages/${file##*/}"
     if [[ ! $file -ef $target ]]; then mv "$file" "$target"; fi

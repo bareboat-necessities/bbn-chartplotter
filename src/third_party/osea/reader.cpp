@@ -323,8 +323,9 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
       for (const auto &[id,value]:origins.items()) {
         auto datum=value.get<std::string>();
         const auto &rule=depthRule(id);
-        require((rule.bands & bandBit(t.band)) && !datum.empty() && datum.size()<=48 &&
-                (rule.datum.empty() || datum==rule.datum),"invalid depth source band or datum");
+        require((rule.bands & bandBit(t.band)) && !datum.empty() &&
+                (rule.datum.empty() ? datum.size()<=48 : datum==rule.datum),
+                "invalid depth source band or datum");
         if (!rule.region.empty()) {
           require(t.depthBytes <= modeledDepthLimit, "modeled depth size limit");
           const auto &meta=j.at("hydrography").at(id);
