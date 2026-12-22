@@ -4,6 +4,7 @@
 
 #include "terrain/terrain_store.hpp"
 #include "charts/pack_roots.hpp"
+#include "terrain/pack_index.hpp"
 #include <fstream>
 
 #include <sqlite3.h>
@@ -129,6 +130,25 @@ void packRelocation(const FixtureDirectory& fixture) {
     expect(result && result->elevations == input.elevations && result->provenance == input.provenance,
            "Relocation damaged the prepared heightfield");
     expect(!installedTerrain({5,3,3}), "Out-of-bounds terrain lookup crossed the run boundary");
+    const auto runs=relocated / "osea-japan-3d" / "20261221" / terrainStoreCacheDirectory / "runs.txt";
+    // A second worker should use the published snapshot without reopening
+    // the index. Changing the registry must invalidate it.
+    fs::remove(runs);
+    expect(std::async(std::launch::async,[&]{return installedTerrain(input.id)!=nullptr;}).get(),
+           "Second terrain worker reread the run index");
+    for (auto bad : {"", "0 0 0", "0 0 0 0\ntruncated", "2 0 1 2\n2 0 2 3", "2 1 0 0\n1 0 0 0",
+                     "2 0 0 4", "25 0 0 0"}) {
+        std::ofstream(runs) << bad;
+        setPackRoot(relocated);
+        bool rejected=false;
+        try { (void)installedTerrain(input.id); }
+        catch (const std::runtime_error&) { rejected=true; }
+        expect(rejected,"Malformed terrain run index was accepted");
+    }
+    std::ofstream(runs) << "1 0 0 1\n5 3 2 2\n5 3 6 8\n";
+    TerrainPackIndex index(runs);
+    expect(index.size()==6 && index.contains(5,2,3) && index.contains(5,8,3) &&
+           !index.contains(5,3,3) && !index.contains(5,6,4), "Terrain range lookup failed");
     setPackRoot({});
     expect(!installedTerrain(input.id), "Removed pack remained visible");
 }

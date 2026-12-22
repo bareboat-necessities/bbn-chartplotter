@@ -10,6 +10,8 @@ on:
       - tests/hydro_tests.cpp
       - tests/terrain_store_tests.cpp
       - src/packs/**
+      - src/terrain/pack_index.hpp
+      - src/terrain/terrain_store.cpp
       - src/charts/cache.cpp
       - src/charts/feature_store/**
       - src/charts/feature_shards.hpp

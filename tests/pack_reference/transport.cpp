@@ -92,6 +92,25 @@ int main() try {
     check(catalogues==3 && transferred==expected,"Unchanged revision downloaded twice");
     execute({"--remove-pack","noaa-east","--offline"});
     check(!fs::exists(root/"noaa-east/ci-1"),"Removal failed");
+    auto originalCoverage=manifest.at("coverage");
+    auto& rings=manifest["coverage"]["coordinates"];
+    rings=json::parse(R"([[[[0,0],[10,0],[0,10],[0,0]],[[1,1],[1,3],[3,3],[3,1],[1,1]]]])");
+    auto box=[](std::string xy,bool hit) {
+        execute({"--download-packs-bbox",xy,"--dry-run"},hit);
+    };
+    box("8,8,9,9",false);   // inside the envelope, outside the triangle
+    box("2,2,2.1,2.1",false); // inside a hole
+    box("2,2,3,3",true);    // touches the hole boundary
+    box("4,4,4.1,4.1",true);
+    box("4,5,9,6",true);    // crosses an edge without enclosing its vertices
+    execute({"--download-packs-radius","6,6,80","--dry-run"},false);
+    execute({"--download-packs-radius","6,6,90","--dry-run"});
+    rings=json::parse(R"([[[[-180,2],[-179,2],[-179,3],[-180,3],[-180,2]]]])");
+    box("179,2.2,-179.8,2.4",true);
+    execute({"--download-packs-radius","179.9,2.5,10","--dry-run"});
+    rings[0][0].erase(4);
+    box("179,2.2,-179.8,2.4",false);
+    manifest["coverage"]=originalCoverage;
     // A multi-panel sheet is one inventory identity. Never let a duplicate
     // or a provider mismatch stand in for an expected chart.
     manifest.update(json{{"id","brazil-raster"},{"provider","brazil"},{"type","virtual"},

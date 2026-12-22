@@ -1,11 +1,13 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
 #include "packs/manager.hpp"
 #include "charts/pack_roots.hpp"
+#include "terrain/pack_index.hpp"
 #include "cache/cache_lock.hpp"
 #include "downloader/http_fetch.hpp"
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
 #include <zstd.h>
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -84,6 +86,20 @@ std::set<std::string> rasterIdentities(const Json& m) {
     }
     return expected;
 }
+void validateCoverage(const Json& geometry) {
+    const auto& polygons=geometry.at("coordinates");
+    require(geometry.at("type")=="MultiPolygon" && polygons.is_array() && !polygons.empty(),
+            "Missing coverage");
+    for (const auto& polygon:polygons) {
+        require(polygon.is_array() && !polygon.empty(),"Missing coverage exterior");
+        for (const auto& ring:polygon) {
+            require(ring.is_array() && ring.size()>=4 && ring.front()==ring.back(),"Open coverage ring");
+            for (const auto& p:ring)
+                require(p.is_array() && p.size()==2 && std::abs(p.at(0).get<double>())<=180 &&
+                        std::abs(p.at(1).get<double>())<=90,"Invalid coverage coordinate");
+        }
+    }
+}
 void validate(const Json& m) {
     const auto id = field(m,"id"), rev = field(m,"revision"), type = field(m,"type");
     static const std::set<std::string_view> charts{
@@ -107,8 +123,7 @@ void validate(const Json& m) {
         m.at("feature_shards")==4 && m.at("depth_shades")==4 && m.at("compatibility")=="bbn-cache-1" &&
         !m.contains("architecture") && !m.contains("os") && !m.contains("platform") && !m.contains("gpu"), "Incompatible pack " + id);
     require(m.at("dependencies").is_array() && m.at("dependencies").empty(), "Unsupported dependencies");
-    require(m.at("coverage").at("type")=="MultiPolygon" && !m.at("coverage").at("coordinates").empty(),
-            "Missing coverage");
+    validateCoverage(m.at("coverage"));
     const auto generator=field(m,"generator");
     require(generator.size()==40 && generator.find_first_not_of("0123456789abcdef")==generator.npos &&
             !m.at("sources").empty() && !m.at("attribution").empty(),
@@ -296,8 +311,25 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
     }
     if (rehash) require(m.at("content_sha256")==hash.finish(),"Pack checksum changed");
     if (m.at("type")=="terrain") {
-        require(fs::is_regular_file(root/"normalized-terrain-v3/pack.sqlite3") &&
-                fs::is_regular_file(root/"normalized-terrain-v3/runs.txt"),"Missing terrain index");
+        auto folder=root/"normalized-terrain-v3";
+        chart::TerrainPackIndex runs(folder/"runs.txt");
+        auto db=openDb(folder/"pack.sqlite3",SQLITE_OPEN_READONLY);
+        sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF; PRAGMA cache_size=-512");
+        Statement app(db.get(),"PRAGMA application_id"), schema(db.get(),"PRAGMA user_version");
+        require(app.row() && app.integer(0)==0x42424e54 && schema.row() && schema.integer(0)==3,
+                "Incompatible terrain database");
+        Statement tiles(db.get(),"SELECT zoom,x,y,generation FROM terrain_tiles ORDER BY generation,zoom,x,y");
+        U64 count=0;
+        while (tiles.row()) {
+            check(stop);
+            auto z=tiles.integer(0), x=tiles.integer(1), y=tiles.integer(2);
+            require(z>=0 && z<=24 && x>=0 && x<(1LL<<z) && y>=0 && y<(1LL<<z) &&
+                    tiles.textView(3)=="bbn-pack-v1" && runs.contains(int(z),int(x),int(y)),
+                    "Terrain tile outside its index");
+            ++count;
+        }
+        require(count==runs.size() && (!m.contains("terrain_tiles") ||
+                count==number(m,"terrain_tiles",1ULL<<40)), "Incomplete terrain index");
     }
     if (m.at("type")=="hydro") require(fs::is_regular_file(root/"hydro/hydro.sqlite"),"Missing hydro database");
     if (m.at("type")=="shapes")
@@ -407,14 +439,20 @@ std::vector<Box> bounds(const Json& m) {
     }
     return result;
 }
-Box selection(std::string value,bool radius) {
+struct Selection {
+    Box extent;
+    double radiusNm{};
+};
+Selection selection(std::string value,bool radius) {
     std::replace(value.begin(),value.end(),',',' ');
     std::istringstream in(value);
     Box b;
+    double radiusNm{};
     require(bool(in>>b.west>>b.south>>b.east) && std::abs(b.west)<=180 && std::abs(b.south)<=90,
             "Expected longitude,latitude and radius or extent");
     if (radius) {
         require(b.east>0 && b.east<=11000,"Invalid radius in NM");
+        radiusNm=b.east;
         double dy=b.east/59.6, latitude=std::min(90.,std::abs(b.south)+dy);
         double dx=std::min(180.,dy/std::cos(latitude*std::numbers::pi/180));
         b.east=b.west+dx; b.west-=dx;
@@ -424,12 +462,81 @@ Box selection(std::string value,bool radius) {
         if (b.east<b.west) b.east+=360;
     }
     require((in>>std::ws).eof(),"Unexpected geographic selection argument");
-    return b;
+    return {b,radiusNm};
 }
-bool overlaps(Box area, const Json& m) {
-    for (auto b:bounds(m)) for (int dx:{-360,0,360})
-        if (b.west+dx<=area.east && b.east+dx>=area.west &&
-            b.north>=area.south && b.south<=area.north) return true;
+
+struct Position { double lon,lat; };
+bool crossesBox(Position a,Position b,const Box& box) {
+    double lo=0,hi=1;
+    auto clip=[&](double start,double end,double minValue,double maxValue) {
+        if (start==end) return minValue<=start && start<=maxValue;
+        double left=(minValue-start)/(end-start),right=(maxValue-start)/(end-start);
+        if (left>right) std::swap(left,right);
+        lo=std::max(lo,left);
+        hi=std::min(hi,right);
+        return lo<=hi;
+    };
+    return clip(a.lon,b.lon,box.west,box.east) && clip(a.lat,b.lat,box.south,box.north);
+}
+
+constexpr double radians=std::numbers::pi/180.;
+constexpr double earthNm=6371008.8/1852.;
+double distanceNm(Position a,Position b) {
+    auto sq=[](double v){return v*v;};
+    double h=sq(std::sin((a.lat-b.lat)*radians/2))+
+        std::cos(a.lat*radians)*std::cos(b.lat*radians)*sq(std::sin((a.lon-b.lon)*radians/2));
+    return 2*earthNm*std::asin(std::sqrt(std::clamp(h,0.,1.)));
+}
+
+// GeoJSON segments interpolate linearly in longitude and latitude. The
+// equirectangular length bounds the spherical arc length from above, so
+// a midpoint can rule out the entire subsegment without missing a crossing.
+bool crossesRadius(Position a,Position b,Position centre,double radiusNm) {
+    if (a.lat==b.lat) {
+        const auto [west,east]=std::minmax(a.lon,b.lon);
+        for (int shift:{-360,0,360})
+            if (distanceNm(centre,{std::clamp(centre.lon+shift,west,east),a.lat})<=radiusNm+1./1852.)
+                return true;
+        return false;
+    }
+    Position mid{(a.lon+b.lon)/2,(a.lat+b.lat)/2};
+    double distance=distanceNm(mid,centre);
+    if (distance<=radiusNm) return true;
+    double halfLength=earthNm*radians*std::hypot(a.lon-mid.lon,a.lat-mid.lat);
+    if (distance>radiusNm+halfLength) return false;
+    if (halfLength<=1./1852.) return true; // include boundary contacts within one metre
+    return crossesRadius(a,mid,centre,radiusNm) || crossesRadius(mid,b,centre,radiusNm);
+}
+
+bool overlaps(const Selection& query,const Json& m) {
+    const auto& area=query.extent;
+    const Position centre{(area.west+area.east)/2,(area.south+area.north)/2};
+    const auto envelopes=bounds(m);
+    size_t index=0;
+    for (const auto& polygon:m.at("coverage").at("coordinates")) {
+        const auto& b=envelopes.at(index++);
+        if (b.north<area.south || b.south>area.north) continue;
+        for (int dx:{-360,0,360}) {
+            if (b.west+dx>area.east || b.east+dx<area.west) continue;
+            bool inside=false;
+            for (const auto& ring:polygon) {
+                auto point=[&](const Json& xy) {
+                    return Position{xy.at(0).get<double>()+dx,xy.at(1).get<double>()};
+                };
+                auto a=point(ring.at(0));
+                for (size_t i=1;i<ring.size();++i) {
+                    auto next=point(ring.at(i));
+                    if (crossesBox(a,next,area) &&
+                        (!query.radiusNm || crossesRadius(a,next,centre,query.radiusNm))) return true;
+                    if ((a.lat>centre.lat)!=(next.lat>centre.lat) &&
+                        centre.lon<a.lon+(next.lon-a.lon)*(centre.lat-a.lat)/(next.lat-a.lat))
+                        inside=!inside;
+                    a=next;
+                }
+            }
+            if (inside) return true;
+        }
+    }
     return false;
 }
 using Entries=std::map<std::string,Json>;
@@ -559,7 +666,7 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
     bool offline=false, json=false, dry=false, terrain=false, all=false, updates=false;
     std::string operation;
     std::set<std::string> ids,groups,regions;
-    std::vector<Box> areas;
+    std::vector<Selection> areas;
     std::map<std::string,fs::path> sources;
     Entries entries;
     auto select=[&](std::string op) {
@@ -660,7 +767,7 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
     for (auto& [id,m]:entries) {
         if (m.at("type")!="vector" && m.at("type")!="virtual") continue;
         if (groups.contains(field(m,"collection")) || regions.contains(field(m,"region")) ||
-            std::ranges::any_of(areas,[&](Box box){return overlaps(box,m);})) ids.insert(id);
+            std::ranges::any_of(areas,[&](const Selection& query){return overlaps(query,m);})) ids.insert(id);
     }
     if (terrain) for (const auto& id:std::set<std::string>(ids))
         if (entries.at(id).contains("terrain")) ids.insert(field(entries.at(id),"terrain"));

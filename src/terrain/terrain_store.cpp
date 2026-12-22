@@ -5,7 +5,8 @@
 #include "platform/files.hpp"
 #include "terrain/terrain_store.hpp"
 #include "charts/pack_roots.hpp"
-#include <fstream>
+#include "terrain/pack_index.hpp"
+#include <mutex>
 
 #include "terrain/terrain_trace.hpp"
 #include "util/zstd_codec.hpp"
@@ -978,7 +979,7 @@ std::vector<HeightTile> readPackagedTerrain(const std::filesystem::path& path, s
 std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
     struct Region {
         std::filesystem::path root;
-        std::map<std::tuple<int,int,int>, int> runs;
+        TerrainPackIndex runs;
     };
     struct Reader {
         std::filesystem::path root;
@@ -993,35 +994,34 @@ std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
                 " FROM terrain_tiles WHERE generation=?1 AND zoom=?2 AND x=?3 AND y=?4").c_str());
         }
     };
+    // A worker keeps its SQLite statements private. All workers share
+    // the immutable indexes until the registry publishes another generation.
+    using Regions = std::vector<Region>;
+    static std::mutex rebuild;
+    static std::size_t published{};
+    static std::shared_ptr<const Regions> shared;
     thread_local std::size_t snapshot{};
-    thread_local std::vector<Region> regions;
+    thread_local std::shared_ptr<const Regions> regions;
     thread_local std::array<std::unique_ptr<Reader>, 2> pool;
     const auto generation = packGeneration();
     if (generation != snapshot) {
-        auto roots = packRoots();
-        regions.clear();
-        pool = {};
-        for (const auto& root : roots) {
-            if (!root.parent_path().filename().string().ends_with("-3d")) continue;
-            std::ifstream index(root / terrainStoreCacheDirectory / "runs.txt");
-            Region region{root,{}};
-            int z, y, first, last;
-            while (index >> z >> y >> first >> last) {
-                if (!validTerrainTileId({z,first,y}) || !validTerrainTileId({z,last,y}) ||
-                    last < first || region.runs.size() >= 1000000)
-                    throw std::runtime_error("Invalid terrain pack index");
-                region.runs.emplace(std::tuple{z,y,first},last);
+        std::lock_guard lock(rebuild);
+        if (published != generation) {
+            auto next = std::make_shared<Regions>();
+            for (const auto& root : packRoots()) {
+                if (!root.parent_path().filename().string().ends_with("-3d")) continue;
+                next->push_back({root,TerrainPackIndex(root / terrainStoreCacheDirectory / "runs.txt")});
             }
-            regions.push_back(std::move(region));
+            shared = std::move(next);
+            published = generation;
         }
+        regions = shared;
+        pool = {};
         snapshot = generation;
     }
-    for (const auto& region : regions) {
-        auto run = region.runs.upper_bound(std::tuple{id.zoom,id.y,id.x});
-        if (run == region.runs.begin()) continue;
-        --run;
-        if (std::get<0>(run->first) != id.zoom || std::get<1>(run->first) != id.y || run->second < id.x)
-            continue;
+    if (!regions) return {};
+    for (const auto& region : *regions) {
+        if (!region.runs.contains(id.zoom,id.x,id.y)) continue;
         if (!pool.front() || pool.front()->root != region.root) {
             if (!pool.back() || pool.back()->root != region.root)
                 pool.back() = std::make_unique<Reader>(region.root);

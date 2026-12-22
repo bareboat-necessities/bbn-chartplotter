@@ -25,7 +25,7 @@ chartplotter --download-packs-radius -74.0445,40.6892,150 --dry-run
 chartplotter --download-packs-bbox 3,51,8,54 --dry-run
 ```
 
-The radius is in nautical miles. Geographic selection currently uses conservative bounding boxes, so check the selected IDs before downloading. Brazil and Peru fetch original charts directly from the providers and prepare them once. Direct acquisition needs network access. The November 2025 Brazil archive has 550 supported chart IDs covering 616 panel footprints. Six other sheets lack a supported horizontal datum and stay outside the geographic index. Installation and offline verification check every indexed Brazil and Peru ID. Additional live Peru sheets can supplement the 104 indexed charts. A missing size estimate for a virtual pack means the transfer size is unknown.
+The radius is in nautical miles. The CLI intersects the catalogue polygons with the requested box or spherical radius, including shared boundaries and excluding holes. A box with west greater than east crosses the date line. Radius checks include contacts within one metre. Brazil and Peru fetch original charts directly from the providers and prepare them once. Direct acquisition needs network access. The November 2025 Brazil archive has 550 supported chart IDs covering 616 panel footprints. Six other sheets lack a supported horizontal datum and stay outside the geographic index. Installation and offline verification check every indexed Brazil and Peru ID. Additional live Peru sheets can supplement the 104 indexed charts. A missing size estimate for a virtual pack means the transfer size is unknown.
 
 ## USB and offline use
 
@@ -63,6 +63,8 @@ chartplotter --remove-pack osea-japan
 ```
 
 An update activates only after verification. Rerun a failed operation to reuse downloaded bytes. Retired revisions stay on disk until pruning. Removal unregisters the selection and attempts to remove its retired files. Close active readers and retry pruning if a lease is busy. Other selections such as matching 3D terrain are independent.
+
+Terrain installation checks the SQLite format, generation key and tile coordinates against the regional index before activation. Terrain workers share one read-only copy of the row ranges and keep at most two private SQLite readers per worker.
 
 Four depth shades are the default. Explicit `--depth-shades 4` shares that mesh. A different safety profile or `--depth-shades 2` can create a local variant. A schema or portrayal mismatch needs a compatible release. Keep the four feature shards and their routing database intact. Never copy individual databases into a different writable cache.
 
