@@ -285,6 +285,7 @@ void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::
             }
             if (modeled) {
                 // The complete survey record belongs to the shared dataset header.
+                f.conversion = Conversion::modeledDepth;
                 f.sourceAttributes.emplace_back("osea:kind",std::string("modeled"));
             } else if (header.at("kind")=="interpolated" || header.at("kind")=="measured") {
                 f.sourceAttributes.emplace_back("osea:kind",header.at("kind").get<std::string>());
