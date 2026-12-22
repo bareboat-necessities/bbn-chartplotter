@@ -32,6 +32,14 @@ inline std::uint32_t oseaDepthFill(const PaletteColors& tokens, std::uint32_t fi
 
 // Short isolines from interpolated grids can be smaller than one display
 // pixel. Defer until about 2 mm across. Never cut an open path at a seam.
+// Require enough screen space for units and the model qualifier.
+// Quantize visibility like contour loops to avoid a batch per segment.
+constexpr float oseaContourLabelScale(double spanMetres) {
+    for (float scale : {700000.f, 350000.f, 180000.f, 90000.f, 45000.f, 22000.f, 11000.f, 5500.f})
+        if (spanMetres >= scale * .018) return scale;
+    return 0;
+}
+
 constexpr float oseaContourScale(double spanMetres) {
     // Use a few shared cutoffs so each loop does not create a render batch.
     for (float scale : {65000.f, 32000.f, 16000.f, 8000.f, 4000.f, 2500.f, 1000.f})

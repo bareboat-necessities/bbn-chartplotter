@@ -224,13 +224,21 @@ private:
 
 void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::Tile& tile, DatasetMetadata& metadata,
                const ChartRecordConsumer& consume, const std::optional<OseaWindow>& window,
-               std::stop_token stop) {
+               std::stop_token stop, const std::string& depthTile) {
     namespace h = osea::hydro;
     std::ifstream in(file, std::ios::binary);
     // Standalone tiles have no catalog to enforce the coarse-band policy.
-    const bool detail = (osea::detailViews & osea::bandBit(tile.band)) != 0;
+    const bool detail = depthTile.empty() && (osea::detailViews & osea::bandBit(tile.band)) != 0;
     h::check(in.good() && std::filesystem::file_size(file) <= ((detail ? 128u : 4u) << 20));
-    const auto& b = tile.bounds;
+    auto b = tile.bounds;
+    if (!depthTile.empty()) {
+        const auto parent = osea::tileIdentity(depthTile);
+        const auto& p = parent.bounds;
+        h::check(parent.band == oseaContextBand(tile.band) &&
+                 p[0] <= b[0] && p[1] <= b[1] && p[2] >= b[2] && p[3] >= b[3]);
+        metadata.sourceAttributes.emplace_back("osea:contextTile", depthTile);
+        b = p; // Validate against the original frame before local water clipping.
+    }
     auto intersects = [&](double x, double y) {
         return !window || (x >= window->bounds.minX && x <= window->bounds.maxX &&
                            y >= window->bounds.minY && y <= window->bounds.maxY);
@@ -363,6 +371,12 @@ void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::
                 if (lines.getNumGeometries()==1) geometry = lines.getGeometryRef(0);
             }
             if (block.source.at("kind")=="modeled") {
+                if (!depthTile.empty()) {
+                    OGREnvelope box;
+                    geometry->getEnvelope(&box);
+                    const auto& t = tile.bounds;
+                    if (box.MaxX < t[0] || box.MaxY < t[1] || box.MinX > t[2] || box.MinY > t[3]) continue;
+                }
                 if (!water.encodeWet(f,*geometry)) continue;
             } else encode(f,*geometry);
             if (!window || (f.bounds->minX <= window->bounds.maxX && f.bounds->maxX >= window->bounds.minX &&
@@ -540,7 +554,8 @@ std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::s
 }
 
 DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRecordConsumer& consume,
-                                std::stop_token stop, std::optional<OseaWindow> window) {
+                                std::stop_token stop, std::optional<OseaWindow> window,
+                                const std::string& depthTile) {
     FeatureVocabulary vocabulary;
     DatasetMetadata metadata;
     metadata.cell = path.stem().string();
@@ -589,7 +604,7 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
         emitFeature(row, classes, b, supplemented && row.classCode == osea::vocabulary::Class::KUnsurveyedArea
                     ? collect : consume, window);
     }, {}, stop);
-    if (supplemented) emitHydro(water,depth,tile,metadata,consume,window,stop);
+    if (supplemented) emitHydro(water,depth,tile,metadata,consume,window,stop,depthTile);
     return metadata;
 }
 

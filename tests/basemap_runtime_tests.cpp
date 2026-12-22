@@ -36,17 +36,22 @@ void checkScale() {
     using enum BasemapResolution;
     require(basemapResolutionForScale(0) == low && basemapResolutionForScale(-1, full) == low,
             "Invalid scale should select the lowest supported level");
-    require(basemapResolutionForScale(25'000'001) == low, "Wider scales should use Low");
-    require(basemapResolutionForScale(25'000'000) == medium, "Medium boundary should be inclusive");
-    require(basemapResolutionForScale(1'000'000) == high, "High boundary should be inclusive");
+    require(basemapResolutionForScale(50'000'001) == low, "Wider scales should use Low");
+    require(basemapResolutionForScale(50'000'000) == medium, "Medium boundary should be inclusive");
+    require(basemapResolutionForScale(2'000'000) == high, "High boundary should be inclusive");
     require(basemapResolutionForScale(300'000) == high, "High boundary should be inclusive");
-    require(basemapResolutionForScale(50'000) == full, "Full boundary should be inclusive");
-    require(basemapResolutionForScale(50'000, high) == high, "High should survive near-scale oscillation");
-    require(basemapResolutionForScale(42'400, high) == full, "Zooming in should promote after the band");
-    require(basemapResolutionForScale(57'499, full) == full, "Full should survive near-scale oscillation");
-    require(basemapResolutionForScale(57'501, full) == high, "Zooming out should demote after the band");
+    require(basemapResolutionForScale(100'000) == full, "Full boundary should be inclusive");
+    require(basemapResolutionForScale(100'000, high) == high, "High should survive near-scale oscillation");
+    require(basemapResolutionForScale(84'999, high) == full, "Zooming in should promote after the band");
+    require(basemapResolutionForScale(114'999, full) == full, "Full should survive near-scale oscillation");
+    require(basemapResolutionForScale(115'001, full) == high, "Zooming out should demote after the band");
     require(basemapResolutionForScale(8'000, low) == full, "A rapid zoom should cross multiple boundaries");
-    require(basemapResolutionForScale(30'000'000, full) == low, "A rapid zoom out should land at Low");
+    require(basemapResolutionForScale(60'000'000, full) == low, "A rapid zoom out should land at Low");
+    require(worldTerrainZoom(basemapResolutionForScale(80'000'000)) == 3 &&
+            worldTerrainZoom(basemapResolutionForScale(40'000'000)) == 5 &&
+            worldTerrainZoom(basemapResolutionForScale(1'500'000)) == 7 &&
+            worldTerrainZoom(basemapResolutionForScale(75'000)) == 9,
+            "Relief did not track shoreline detail");
     const View equator{{}, 1000.0};
     const View northern{mercator(0, 60.0), 1000.0};
     require(std::abs(displayedScale(northern) * 2 - displayedScale(equator)) < 1e-8,

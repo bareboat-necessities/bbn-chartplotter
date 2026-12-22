@@ -184,12 +184,12 @@ The following sizes are for the [2024.4 shapefiles](https://github.com/chartcata
 
 | Resolution | Initial scale denominator D | Archive bytes | Extracted source bytes |
 | --- | ---: | ---: | ---: |
-| Low | D > 25,000,000 | 4,533,544 | 19,055,695 |
-| Medium | 1,000,000 < D ≤ 25,000,000 | 13,364,844 | 43,919,994 |
-| High | 50,000 < D ≤ 1,000,000 | 137,179,220 | 356,166,261 |
-| Full | D ≤ 50,000 | 633,899,372 | 1,892,749,267 |
+| Low | D > 50,000,000 | 4,533,544 | 19,055,695 |
+| Medium | 2,000,000 < D ≤ 50,000,000 | 13,364,844 | 43,919,994 |
+| High | 100,000 < D ≤ 2,000,000 | 137,179,220 | 356,166,261 |
+| Full | D ≤ 100,000 | 633,899,372 | 1,892,749,267 |
 
-At 1:1,000,000 the viewer starts at High. During zoom it uses 15% hysteresis to avoid switching back and forth. Zooming in from Medium selects High at 1:850,000. Zooming out from High returns to Medium only when D exceeds 1,150,000. Use the same starting view and zoom direction for comparisons.
+At 1:2,000,000 the viewer starts at High. During zoom it uses 15% hysteresis to avoid switching back and forth. Zooming in from Medium selects High at 1:1,700,000. Zooming out from High returns to Medium only when D exceeds 2,300,000. Use the same starting view and zoom direction for comparisons.
 
 Low through High total about 155 MB compressed. Full adds about 634 MB compressed and 1.89 GB extracted. See the [archive extraction benchmark](basemap-visual-validation.md#archive-extraction-benchmark) for the test procedure.
 

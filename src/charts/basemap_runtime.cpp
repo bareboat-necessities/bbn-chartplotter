@@ -45,7 +45,7 @@ using namespace std::chrono_literals;
 constexpr std::array levels{BasemapResolution::low, BasemapResolution::medium,
                             BasemapResolution::high, BasemapResolution::full};
 constexpr std::array<std::string_view, levels.size()> levelNames{"low", "medium", "high", "full"};
-constexpr std::array scaleBoundaries{25'000'000.0, 1'000'000.0, 50'000.0};
+constexpr std::array scaleBoundaries{50'000'000.0, 2'000'000.0, 100'000.0};
 constexpr std::size_t maxVisiblePages = 768;
 constexpr std::size_t maxNearbyPages = 48;
 constexpr std::size_t minimumResidentPages = 160;

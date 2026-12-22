@@ -34,14 +34,22 @@ inline std::size_t oseaSliceReservation(std::uint32_t length, std::uint64_t dept
     return oseaDecoderReservation(wholeCellDecoderOverhead + 6ULL * length);
 }
 
+// Approach and Harbor share a physical grid. Limit overzoom to one
+// physical step, so General models never appear on harbor charts.
+constexpr unsigned oseaContextBand(unsigned band) {
+    return band == 4 || band == 5 ? 3 : band == 3 ? 2 : 0;
+}
+
 struct OseaWindow {
     FeatureBounds bounds;
     unsigned scale{};
 };
 DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRecordConsumer& consume,
-                                std::stop_token stop, std::optional<OseaWindow> window = {});
+                                std::stop_token stop, std::optional<OseaWindow> window = {},
+                                const std::string& depthTile = {});
 ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
                                   std::stop_token stop, std::optional<OseaWindow> window = {},
-                                  std::size_t* largestGeometry = nullptr, std::size_t recordBufferBytes = 0);
+                                  std::size_t* largestGeometry = nullptr, std::size_t recordBufferBytes = 0,
+                                  const std::string& depthTile = {});
 
 } // namespace chart

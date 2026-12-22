@@ -225,7 +225,7 @@ std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCom
     try {
         std::size_t largestGeometry{};
         auto records = spoolOseaDataset(tile, workspace, stop,
-            OseaWindow{{sw.longitude, sw.latitude, ne.longitude, ne.latitude}, queryScale}, &largestGeometry);
+            OseaWindow{{sw.longitude, sw.latitude, ne.longitude, ne.latitude}, queryScale}, &largestGeometry, 0, cell.osea->depthTile);
         const auto compile = [&] {
             compiler.compileToCache(tile, records, workspace, mesh, workspace / "areas.sqlite", false, stop, true);
         };

@@ -356,6 +356,10 @@ void selection(const fs::path& cache, const ProviderCell& cell) {
 
 void run(const fs::path& cache, const fs::path& portrayal) {
     constexpr std::size_t mib = 1024 * 1024;
+    static_assert(oseaContourLabelScale(70) == 0 && oseaContourLabelScale(500) == 22000 &&
+                  oseaContourLabelScale(2000) == 90000 && oseaContourLabelScale(20000) == 700000);
+    static_assert(oseaContextBand(5) == 3 && oseaContextBand(4) == 3 &&
+                  oseaContextBand(3) == 2 && !oseaContextBand(2));
     static_assert(oseaContourScale(.2) == 500 && oseaContourScale(5.) == 2500 && oseaContourScale(250.) == 65000);
     require(oseaTileEdge(8.,55.034) && oseaTileEdge(7.98,55.25) && !oseaTileEdge(7.98,55.034),
             "Contour filtering must preserve shared tile endpoints");
@@ -696,6 +700,12 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             layered.osea = slice;
             const auto hash = digest(digest(data) + digest(raw));
             require(layered.version() == "hydro6-" + hash, "Depth fingerprint changed");
+            require(oseaContextFromVersion(layered.version()).empty(), "Native depth inherited context");
+            slice->depthTile = "b3_0_500000000.osea";
+            const auto saved = layered.version();
+            slice->depthTile.clear();
+            require(oseaContextFromVersion(saved) == "b3_0_500000000.osea", "Lost offline model context");
+            rejects([&]{ oseaContextFromVersion(layered.version() + "@invalid"); });
             // Interleave a cache commit between extraction and publication,
             // then evict the cached depth while its staged copy is still in use.
             fs::remove(depth);
@@ -859,6 +869,21 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                     featureAttribute(modelMetadata.sourceAttributes,"osea:source[0].dataset"),"Missing modeled provenance");
             require(derived==2,"Missing modeled contours or depth areas");
             require(modelMetadata.depthDatum=="LAT","Lost verified model datum");
+            // A Coastal line continues past the detailed chart boundary.
+            modeled.shapes.push_back({{{"layer","DEPCNT"},{"VALDCO","50"}},
+                {{{2000000,501200000},{3000000,501200000}}},false});
+            stage();
+            for (const std::string parent : {"", "b3_12500000_500000000.osea", "b2_0_500000000.osea"})
+                rejects([&]{ readOseaRecords(output,[](const ChartFeature&){},{},{},parent); });
+            bool clipped = false;
+            const auto context = readOseaRecords(output,[&](const ChartFeature& f) {
+                if (f.sourceType != "osea:DepthContour") return;
+                require(f.bounds && f.bounds->maxX <= .25, "Context leaked beyond the chart");
+                if (f.bounds->minX == .2 && f.bounds->maxX == .25) clipped = true;
+            },{},{},"b3_0_500000000.osea");
+            require(clipped && context.depthDatum == "LAT" &&
+                    featureAttribute(context.sourceAttributes,"osea:contextTile"),"Missing clipped context or datum");
+            modeled.shapes.pop_back();
             for (const std::string datum : {"Unverified survey reference", "Kartverket native, unverified",
                                             "Local lake reference, unverified", "unknown", "MSL"}) {
                 modeled.source["datum"]=datum;

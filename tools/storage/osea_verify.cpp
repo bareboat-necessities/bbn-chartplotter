@@ -57,7 +57,7 @@ void verifyCell(const ProviderCell& cell, const fs::path& path) {
         if (EVP_DigestUpdate(hash.get(), bytes.data(), bytes.size()) != 1)
             throw std::runtime_error("Cannot hash chart model");
         ++count;
-    }, {});
+    }, {}, {}, cell.osea->depthTile);
     if (metadata.cell != cell.cell || metadata.usageBand != cell.usage ||
         metadata.compilationScale != cell.compilationScale || !count)
         throw std::runtime_error("Inconsistent chart metadata for " + cell.id());

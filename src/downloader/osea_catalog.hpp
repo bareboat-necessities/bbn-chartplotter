@@ -35,8 +35,12 @@ struct OseaSlice {
     std::filesystem::path depthPath{};
     bool localEvaluation{};
     std::string depthSource{}, depthDatum{};
+    // Only for a modeled companion borrowed from the enclosing chart.
+    std::string depthTile{}, depthBaseUrl{};
 };
 
+// Installed generations can be re-portrayed without the remote catalog.
+std::string oseaContextFromVersion(std::string_view version);
 std::vector<ProviderCell> readOseaCatalogue(const std::filesystem::path&, std::stop_token);
 // One small centre sheet while the first detailed pack is still in flight.
 std::string oseaPreview(const ProviderCatalogue&, const ChartViewport&, std::stop_token);
