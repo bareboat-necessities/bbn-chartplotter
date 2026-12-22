@@ -624,6 +624,10 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         const auto sylt = readOseaCatalogue(index,{});
 #ifdef OSEA_GERMAN_SOUNDINGS
         require(!sylt.back().osea->depthPath.empty(),"Enabled German sounding source lost");
+        fs::create_directories(sylt.back().osea->depthPath.parent_path());
+        std::ofstream(sylt.back().osea->depthPath, std::ios::binary) << raw;
+        require(sylt.back().version().starts_with("points6-"),"Cached point survey lost its exclusion marker");
+        fs::remove(sylt.back().osea->depthPath);
 #else
         require(sylt.back().osea->depthPath.empty() && sylt.back().osea->depthSha256.empty(),
                 "Disabled German sounding source still requested");
@@ -668,6 +672,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         }
         auto depth = path.parent_path() / (digest(raw)+".depth.pack");
         std::ofstream(depth, std::ios::binary) << raw;
+        require(views.back().version().starts_with("oh6-"),"Regular hydrography classified as point survey");
         extractOseaTile(path,views.back(),output,{});
         int groups = 0, areas = 0, contours = 0;
         readOseaRecords(output,[&](const ChartFeature& f) {
