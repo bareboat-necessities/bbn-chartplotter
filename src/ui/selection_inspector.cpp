@@ -95,7 +95,7 @@ std::string formatInspection(const InspectionResult& result, bool profile) {
         if (const auto* index = featureAttribute(feature.sourceAttributes,"osea:sourceIndex")) {
             const auto prefix = "osea:source[" + attributeText(*index) + "].";
             out << "Supplementary depth information\n";
-            for (const auto key : {"dataset","source","survey","edition","kind","units","datum","quality","restrictions","doi"}) {
+            for (const auto key : {"dataset","source","survey","edition","kind","units","datum","resolutionMetres","quality","restrictions","doi"}) {
                 if (const auto* v = featureAttribute(dataset.sourceAttributes,prefix+key))
                     out << "  " << key << " = " << known(attributeText(*v)) << '\n';
             }

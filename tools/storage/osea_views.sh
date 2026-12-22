@@ -2,6 +2,8 @@
 # Compare an identical, immutable geographic snapshot in two separate caches.
 set -euo pipefail
 region=$1
+cache_token=${NIED_CACHE_TOKEN:-}
+unset NIED_CACHE_TOKEN
 case "$region" in japan|australia|europe) ;; *) exit 2 ;; esac
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
@@ -23,21 +25,31 @@ render() {
     xvfb-run -a -s '-screen 0 1440x960x24 -noreset' python3 tools/storage/osea_views.py "$region" "$1" "$root/$1" evidence
 }
 render before
-if [[ $region != europe ]]; then
-    shopt -s nullglob
-    for file in "$root/after/$dir/packages/"*.depth.pack; do
-        ln "$file" "$root/after/$dir/"
-    done
-    # A released model catalog is already populated. Reattaching would find
-    # no eligible owners and fail the generator's nonempty-output check.
-    if ! jq -e 'any(.tiles[]; has("depth"))' "$root/after/$index" >/dev/null; then
-        python3 tiles/tools/bathymetry.py "$region" "$root/after/$index" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
+# Preserve the existing HE622 survey cells, then process uncovered cells.
+shopt -s nullglob
+for file in "$root/after/$dir/packages/"*.depth.pack; do
+    ln "$file" "$root/after/$dir/"
+done
+# A released model catalog is already populated. Reattaching would find
+# no eligible owners and fail the generator's nonempty-output check.
+if ! jq -e 'any(.hydrography[]?; .kind=="modeled")' "$root/after/$index" >/dev/null; then
+    if [[ $region == japan && -n $cache_token ]]; then
+        helper=tiles/tools/nied-cache.sh
+        echo "153ea61e73ae3349f7e767eefb684b442f291e39ffa99e3482ef15db076df4d0  $helper" | sha256sum -c --status
+        NIED_CACHE_TOKEN="$cache_token" bash "$helper" "$root/rasters" || echo 'Using upstream NIED sources'
     fi
-    python3 tiles/tools/check-depth.py "$region" "$root/after/$index" --files
-    for file in "$root/after/$dir/"*.depth.pack; do
-        target="$root/after/$dir/packages/${file##*/}"
-        if [[ ! $file -ef $target ]]; then mv "$file" "$target"; fi
-    done
+    python3 tiles/tools/bathymetry.py "$region" "$root/after/$index" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
 fi
+python3 tiles/tools/check-depth.py "$region" "$root/after/$index" --files
+for file in "$root/after/$dir/"*.depth.pack; do
+    target="$root/after/$dir/packages/${file##*/}"
+    if [[ ! $file -ef $target ]]; then mv "$file" "$target"; fi
+done
 chartplotter --cache-dir "$root/after" --offline "--download-osea-$region"
 render after
+if [[ $region == europe && ${OSEA_COMPARE_PREPARATION:-0} == 1 ]]; then
+    for phase in before after; do
+        bash tools/storage/regional-preparation.sh chartplotter osea-europe "" "$root/$phase"
+    done
+    cmp preparation-report/osea-europe-{before,after}/cold.cells
+fi

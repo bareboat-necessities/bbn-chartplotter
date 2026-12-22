@@ -373,7 +373,9 @@ void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::
     if (!commonDatum && skippedSurvey) return;
     h::check(commonDatum.has_value());
     metadata.sourceAttributes.emplace_back("osea:depth", std::string("Partial depths, evaluation only"));
-    if (!mixed && *commonDatum != "unknown") metadata.depthDatum = *commonDatum;
+    if (!mixed && *commonDatum != "unknown" && *commonDatum != "Unverified survey reference" &&
+        !commonDatum->ends_with(", unverified"))
+        metadata.depthDatum = *commonDatum;
     if (mixed) metadata.sourceAttributes.emplace_back("osea:mixedDatums",true);
 }
 

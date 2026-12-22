@@ -159,7 +159,7 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
         ? chart::color(28, 45, 56) : chart::color(246, 249, 252);
     auto result = renderer_.applyUiBatch({{{attributionId,
         chart::OverlayAnnotation{position, depth ?
-                                 "© OpenStreetMap · ODbL · OpenSeaMap · Supplementary depths · See source credits · Not for navigation" :
+                                 "© OpenStreetMap · ODbL · OpenSeaMap · Partially surveyed · Not for navigation · See source credits" :
                                  community && logical.x >= 520 ?
                                  "© OpenStreetMap contributors · ODbL · OpenSeaMap · Not for navigation · " + ui::tr("Depths unknown") :
                                  community ? "© OpenStreetMap · ODbL · Not for navigation" :

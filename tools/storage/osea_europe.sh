@@ -19,10 +19,17 @@ check_grid() (
     frozen_coverage > "$work/frozen.json"
     check_bands "$work/frozen.json" "$1"
     public_assets "$1"
+    if [[ $OSEA_MARKET == europe ]]; then
+        # The east Oslofjord b4 slice supplies both Approach and Harbor.
+        jq -e 'any(.hydrography[]?; .kind == "modeled") and
+               any(.tiles[]; .id == "b4_107500000_595000000.osea" and
+                   (.features | length == 2 and all(.[]; type == "number" and . > 0)))' "$1" >/dev/null
+    fi
     # Use the complete pack sizes even when a view needs only a slice.
     jq -e --argjson catalog "$(stat -c %s "$1")" '
         all(.assets[]; .bytes | type == "number" and . > 0 and . == floor) and
-        ($catalog + ([.assets[].bytes] | add) <= 900000000)
+        ($catalog + ([.assets[].bytes] | add) +
+         ([.tiles[].depth? | select(.)] | unique_by(.sha256) | map(.bytes) | add // 0) <= 900000000)
     ' "$1" >/dev/null
     jq -e '.progress.complete == true and .progress.pending == [] and
            (.bands|map(.band)) == [1,2,3,4,5] and
@@ -64,6 +71,7 @@ for country in europe australia japan; do
     export -f fetch hash_file
     export work
     xargs -n3 -P4 bash -euc 'fetch "$1" "$work/$2" "$3" 134217728' _ < "$work/packs"
+    python3 tiles/tools/check-depth.py "$country" "$index" --files
     jq -cS '[.bands,.sourceRegions,[.tiles[]|[.id,.display,.features]]]' "$index" | sha256sum > report/$country/coverage.sha256
     # Stream the complete geometry and attributes without storing a JSON dump.
     native/osea-inspect "$index" --verify --dump | sha256sum > report/$country/rows.sha256

@@ -828,6 +828,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             modeled.source["navigationSuitable"]=false;
             modeled.source["dataset"]="fixture";
             modeled.source["edition"]="2026";
+            modeled.source["resolutionMetres"]=50;
             modeled.source["processingSha256"]=digest("test");
             auto stage=[&] {
                 auto encoded=h::encode(modeled);
@@ -854,8 +855,20 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 ++derived;
             },{});
             require(featureAttribute(modelMetadata.sourceAttributes,"osea:source[0].edition") &&
+                    featureAttribute(modelMetadata.sourceAttributes,"osea:source[0].resolutionMetres") &&
                     featureAttribute(modelMetadata.sourceAttributes,"osea:source[0].dataset"),"Missing modeled provenance");
             require(derived==2,"Missing modeled contours or depth areas");
+            require(modelMetadata.depthDatum=="LAT","Lost verified model datum");
+            for (const std::string datum : {"Unverified survey reference", "Kartverket native, unverified",
+                                            "Local lake reference, unverified", "unknown", "MSL"}) {
+                modeled.source["datum"]=datum;
+                stage();
+                const auto metadata = readOseaRecords(output,[](const ChartFeature&){},{});
+                const auto* reference = featureAttribute(metadata.sourceAttributes,"osea:source[0].datum");
+                require(reference && std::get<std::string>(*reference)==datum,"Lost source datum provenance");
+                require(metadata.depthDatum==(datum=="MSL" ? "MSL" : ""),
+                        "Incorrect sounding datum for a modeled source");
+            }
 
             // Direct-file opens bypass Catalog::open. Even a well-formed charted
             // frame following a valid model must not inject coarse soundings.
