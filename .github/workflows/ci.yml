@@ -332,6 +332,9 @@ jobs:
           overwrite: true
 
   osea-views:
+    permissions:
+      contents: read
+      packages: read
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[osea-views]')
     needs: build-and-test
     runs-on: ubuntu-latest
@@ -376,6 +379,7 @@ jobs:
       - name: Capture paired offline Vulkan frames and time European preparation
         env:
           OSEA_COMPARE_PREPARATION: "1"
+          NIED_CACHE_TOKEN: ${{ matrix.region == 'japan' && github.token || '' }}
         run: bash tools/storage/osea_views.sh "${{ matrix.region }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && matrix.region == 'europe'
