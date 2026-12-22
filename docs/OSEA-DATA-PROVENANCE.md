@@ -4,7 +4,7 @@ Reviewed 2026-12-21. OSEA is an unofficial community geographic database with in
 
 ## Which data is used and why
 
-The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/414b445febb914e1e4f19b8208d13aecf7f68ba4/config/bathymetry.json) govern the corresponding attachments.
+The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/3317e1368cf923706519b737cd39361e2e817db9/config/bathymetry.json) govern the corresponding attachments.
 
 | Source | Data incorporated | Rights / basis for redistribution | Conditions and limitations |
 | --- | --- | --- | --- |
@@ -55,7 +55,7 @@ CC BY sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unle
 | 2003 Gulf of Lions shapes | No coordinate reference system declaration or verified vertical datum was established for the available shapes. |
 | Any other proprietary electronic chart, chart screenshot, web-map rendering, unknown-license data, or raw restricted survey | Access is not a license; conversion to polygons, lines, or a different format cannot cure a restriction. |
 
-See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/414b445febb914e1e4f19b8208d13aecf7f68ba4/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/414b445febb914e1e4f19b8208d13aecf7f68ba4/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
+See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/3317e1368cf923706519b737cd39361e2e817db9/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/3317e1368cf923706519b737cd39361e2e817db9/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
 
 ## Enforcement
 
@@ -106,3 +106,5 @@ SHOM coastal topo-bathymetric grids: individual French data.gouv.fr records unde
 Additional NIED WholeJapan native windows: Yonaguni, Okinoerabu, Tokara, Daito, Ogasawara, Iwo, northern Hokkaido, Minamitorishima; existing CC BY 4.0 attribution and native unverified datum retained.
 
 EMODnet HR composite products Kiel approach (BSH), Corinth Gulf (HCMR/HNODC), Venice Lagoon (Deltares): This data product was created by EMODnet (https://emodnet.ec.europa.eu/en/), and is owned by the EU and licensed under the Creative Commons Attribution 4.0 International (CC BY 4.0) license. Numeric NetCDF elevation only, SeaDataNet LAT; Venice is optical/model-derived. Contextual not-for-navigation display only. Exact package/member digests and product metadata links in registry.
+
+December 2026 additional sources: 27 masked IMAS Australian EEZ composite native windows (CC BY 4.0), 13 GMRT numeric survey-mask windows in Australia, Europe and Japan (CC BY 4.0), and two JNCC/Cefas Bassurelle survey-grid members (OGL v3). The IMAS and GMRT models preserve unspecified native vertical references; JNCC preserves the documented local Chart Datum. Only reviewed valid pixels and contextual depth areas/contours are allowed; no synthesized soundings, navigational safety use or separate provider. See the generator's source-specific registry and installed OSEA-NOTICES.md for attribution and exclusions.
