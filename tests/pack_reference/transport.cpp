@@ -85,6 +85,21 @@ int main() try {
     check(!catalogues && !bodies,"Offline command contacted the network");
     execute({"--download-packs-bbox","-74.2,40.6,-74,40.8","--dry-run"});
     check(catalogues==1 && !bodies,"Dry run downloaded chart files");
+    auto gulf=manifest;
+    gulf.update(json{{"id","noaa-gulf"},{"region","noaa-gulf"},{"terrain","noaa-gulf-3d"}});
+    for (auto& part:gulf["volumes"]) part["name"].get_ref<std::string&>().replace(0,9,"noaa-gulf");
+    auto gulfTerrain=gulf;
+    gulfTerrain.erase("terrain");
+    gulfTerrain.update(json{{"id","noaa-gulf-3d"},{"charts","noaa-gulf"},{"type","terrain"},{"terrain_schema",3}});
+    for (auto& part:gulfTerrain["volumes"]) part["name"].get_ref<std::string&>().replace(0,9,"noaa-gulf-3d");
+    extras=json::array({gulf,gulfTerrain});
+    auto selection=execute({"--download-pack-region","noaa-gulf","--with-3d","--dry-run"});
+    check(selection.find("noaa-gulf installed")!=std::string::npos &&
+          selection.find("noaa-gulf-3d installed")!=std::string::npos &&
+          selection.find("noaa-east installed")==std::string::npos && !bodies,"Incorrect Gulf region selection");
+    check(execute({"--download-pack","noaa-gulf"},false).find("USER AGREEMENT")!=std::string::npos &&
+          !bodies,"Gulf download bypassed NOAA acceptance");
+    extras.clear();
     const auto terms=execute({"--download-pack-region","noaa-east"},false);
     check(!bodies && terms.find("USER AGREEMENT")!=std::string::npos &&
           terms.find("charts.noaa.gov/ENCs/ENCs.shtml")!=std::string::npos,"Missing pre-download NOAA agreement");
@@ -110,7 +125,7 @@ int main() try {
     check(transferred==expected,"Resumed transfer copied bytes twice");
     execute({"--verify-packs","--offline"});
     execute({"--update-packs"});
-    check(catalogues==8 && transferred==expected,"Unchanged revision downloaded twice");
+    check(catalogues==10 && transferred==expected,"Unchanged revision downloaded twice");
     execute({"--remove-pack","noaa-east","--offline"});
     check(!fs::exists(root/"noaa-east/ci-1"),"Removal failed");
     auto originalCoverage=manifest.at("coverage");
