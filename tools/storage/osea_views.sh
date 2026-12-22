@@ -17,20 +17,27 @@ chartplotter --cache-dir "$root/after" "--download-osea-$region"
 mkdir -p "$root/before/$dir"
 cp -al "$root/after/$dir/packages" "$root/before/$dir/"
 cp -a "$root/after/portrayal" "$root/before/"
-if [[ $region == europe ]]; then
-    jq -cS 'del(.generation,.hydrography,.tiles[].depth)' "$root/after/$index" > "$root/body"
-    jq -cS --arg sha "$(sha256sum "$root/body"|cut -d' ' -f1)" '.generation=$sha' "$root/body" > "$root/before/$index"
-else
-    cp "$root/after/$index" "$root/before/$index"
-fi
+jq -cS 'del(.generation,.hydrography,.tiles[].depth)' "$root/after/$index" > "$root/body"
+jq -cS --arg sha "$(sha256sum "$root/body"|cut -d' ' -f1)" '.generation=$sha' "$root/body" > "$root/before/$index"
 render() {
     xvfb-run -a -s '-screen 0 1440x960x24 -noreset' python3 tools/storage/osea_views.py "$region" "$1" "$root/$1" evidence
 }
 render before
 if [[ $region != europe ]]; then
-    python3 tiles/tools/bathymetry.py "$region" "$root/after/$index" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
+    shopt -s nullglob
+    for file in "$root/after/$dir/packages/"*.depth.pack; do
+        ln "$file" "$root/after/$dir/"
+    done
+    # A released model catalog is already populated. Reattaching would find
+    # no eligible owners and fail the generator's nonempty-output check.
+    if ! jq -e 'any(.tiles[]; has("depth"))' "$root/after/$index" >/dev/null; then
+        python3 tiles/tools/bathymetry.py "$region" "$root/after/$index" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
+    fi
     python3 tiles/tools/check-depth.py "$region" "$root/after/$index" --files
-    mv "$root/after/$dir/"*.depth.pack "$root/after/$dir/packages/"
+    for file in "$root/after/$dir/"*.depth.pack; do
+        target="$root/after/$dir/packages/${file##*/}"
+        if [[ ! $file -ef $target ]]; then mv "$file" "$target"; fi
+    done
 fi
 chartplotter --cache-dir "$root/after" --offline "--download-osea-$region"
 render after

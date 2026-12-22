@@ -184,7 +184,8 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     unsigned depth = 0;
     if (community) for (const auto& entry : plan.charts) {
         if (!chart::isCommunityChart(entry.chart->id())) continue;
-        if (entry.chart->sourcePackageVersion.starts_with("oh6-")) depth = 1;
+        const auto& version = entry.chart->sourcePackageVersion;
+        if (version.starts_with("oh6-") || version.starts_with("points6-")) depth = 1;
     }
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
                       frame, community, depth);
