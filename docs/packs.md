@@ -26,6 +26,7 @@ On a 4 GB Raspberry Pi, start with the region you need. A fast USB SSD or NVMe d
 ```sh
 chartplotter --download-packs-osea-europe --with-3d --with-shapes --with-tides-currents
 chartplotter --download-pack noaa-east --with-3d --with-shapes --with-tides-currents
+chartplotter --download-pack latam-3d
 chartplotter --download-pack brazil-raster --download-pack peru-raster --with-3d --with-shapes --with-tides-currents
 chartplotter --download-packs-radius -74.0445,40.6892,150 --dry-run
 chartplotter --download-packs-bbox 3,51,8,54 --dry-run
@@ -96,3 +97,7 @@ bash tests/pack_reference/verify-device.sh /media/usb/universal-reference "$DIGE
 ```
 
 The script verifies all manifests, builds only the reader and records the device model, filesystem, elapsed time, peak RSS and block I/O. Timings cover the combined reference test. They cannot establish per-GiB rates on real chart collections.
+
+### Latin America and Caribbean terrain
+
+Use `--download-pack latam-3d` independently, or add `--with-3d` when selecting Brazil, Peru or both. Both virtual chart downloads share one terrain selection. Removing either raster collection leaves terrain installed. The relief uses separate elevation and bathymetry sources. Raster pixels supply no numeric soundings. Check the published catalogue for availability. Relief is for visual context only.

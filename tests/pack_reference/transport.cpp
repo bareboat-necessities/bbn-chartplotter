@@ -14,7 +14,7 @@ namespace fs=std::filesystem;
 using nlohmann::json;
 namespace {
 constexpr std::string_view origin="https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/";
-json manifest;
+json manifest, extras=json::array();
 int bodies{}, catalogues{}, resumes{};
 std::uint64_t transferred{};
 bool interrupted{}, corrupted{};
@@ -34,7 +34,9 @@ void fetchHttps(const std::string& url,const fs::path& path,std::uint64_t limit,
                 std::stop_token,long,const char*) {
     check(url==std::string(origin)+"catalog-v1/catalog.json","Unexpected catalogue origin");
     ++catalogues;
-    const auto data=json{{"version",1},{"packs",json::array({manifest})}}.dump();
+    auto rows=extras;
+    rows.push_back(manifest);
+    const auto data=json{{"version",1},{"packs",rows}}.dump();
     check(data.size()<limit,"Catalogue limit");
     std::ofstream(path)<<data;
 }
@@ -126,6 +128,23 @@ int main() try {
     auto summary=execute(plan);
     check(summary.find("Bytes: download 247737112, install 587202560, temporary 834939672")!=std::string::npos,
           "Virtual provider costs missing from space checks");
+    auto relief=json::parse(std::ifstream("reference/noaa-east.manifest.json"));
+    relief.erase("terrain");
+    relief.update(json{{"id","latam-3d"},{"region","latam"},{"provider","latam"},
+                       {"collection","latam"},{"type","terrain"},{"terrain_schema",3},
+                       {"coverage",json::parse(R"({"type":"MultiPolygon","coordinates":[[[[-73,-35],[-70,-35],[-70,-32],[-73,-32],[-73,-35]]]]})")}});
+    for (auto& part:relief["volumes"]) part["name"].get_ref<std::string&>().replace(0,9,"latam-3d");
+    manifest["terrain"]="latam-3d";
+    auto peru=manifest;
+    peru.update(json{{"id","peru-raster"},{"provider","peru"},{"operation","peru-raster"},
+                     {"indexed_ids",json::array({"peru:1","peru:10"})}});
+    extras=json::array({peru,relief});
+    const auto combined=execute({"--download-pack","brazil-raster","--download-pack","peru-raster","--with-3d","--dry-run"});
+    check(combined.find("latam-3d installed")!=std::string::npos &&
+          combined.find("latam-3d installed")==combined.rfind("latam-3d installed"),"Shared terrain duplicated or omitted");
+    check(execute({"--download-packs-bbox","-72,-34,-71,-33","--with-3d","--dry-run"}).find("latam-3d installed")!=std::string::npos,
+          "Chile terrain selection failed");
+    extras.clear();
     manifest["installed_bytes"]=700000000;
     check(execute(plan).find("install 700000000, temporary 947737112")!=std::string::npos,
           "Larger provider estimate ignored");

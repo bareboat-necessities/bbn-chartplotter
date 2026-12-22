@@ -122,7 +122,7 @@ void validate(const Json& m) {
     const bool raster=id=="peru-raster" || id=="brazil-raster";
     const auto parent=id.ends_with("-3d") ? id.substr(0,id.size()-3) : std::string{};
     require((charts.contains(id) && type=="vector") ||
-            ((charts.contains(parent) || parent=="peru" || parent=="brazil") && type=="terrain") ||
+            ((charts.contains(parent) || parent=="latam") && type=="terrain") ||
             (type=="virtual" && raster && field(m,"operation")==id) ||
             (id=="world-shapes" && type=="shapes") || (id=="tides-currents" && type=="hydro"),
             "Unsupported pack ID or type");
@@ -825,7 +825,7 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
                 m["installed_predictions_expired"]=expired;
             }
             if (operation=="check" && (old.empty() || (!expired && old==field(m,"revision")))) continue;
-            if (operation=="regions" && (m.at("type")!="vector" && m.at("type")!="virtual")) continue;
+            if (operation=="regions" && id!="latam-3d" && (m.at("type")!="vector" && m.at("type")!="virtual")) continue;
             if (operation=="info" && !ids.contains(id)) continue;
             if (!json) {
                 if (operation=="info") out << m.dump(2) << '\n';
@@ -842,6 +842,9 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
         return 0;
     }
     for (auto& [id,m]:entries) {
+        if (id=="latam-3d" && (regions.contains("latam") ||
+            (terrain && std::ranges::any_of(areas,[&](const Selection& query){return overlaps(query,m);}))))
+            ids.insert(id);
         if (m.at("type")!="vector" && m.at("type")!="virtual") continue;
         if (groups.contains(field(m,"collection")) || regions.contains(field(m,"region")) ||
             std::ranges::any_of(areas,[&](const Selection& query){return overlaps(query,m);})) ids.insert(id);
