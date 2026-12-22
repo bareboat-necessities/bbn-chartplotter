@@ -72,7 +72,7 @@ chartplotter --remove-pack osea-japan
 
 An update activates only after verification. Rerun a failed operation to reuse downloaded bytes. Retired revisions stay on disk until pruning. Removal unregisters the selection and attempts to remove its retired files. Close active readers and retry pruning if a lease is busy. Other selections such as matching 3D terrain are independent.
 
-Terrain installation checks the SQLite format, generation key and tile coordinates against the regional index before activation. Terrain workers share one read-only copy of the row ranges and keep at most two private SQLite readers per worker.
+Before activating a terrain revision, BBN checks its SQLite format, generation key, index digest, unique tile coordinates and tile count at every zoom. Each child tile must have a continuous chain of parents back to the world overview. A failed check leaves the previous revision active. Terrain workers share one read-only copy of the row ranges and keep at most two private SQLite readers per worker.
 
 Four depth shades are the default. Explicit `--depth-shades 4` shares that mesh. A different safety profile or `--depth-shades 2` can create a local variant. A schema or portrayal mismatch needs a compatible release. Keep the four feature shards and their routing database intact. Never copy individual databases into a different writable cache.
 

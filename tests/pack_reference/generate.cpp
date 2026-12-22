@@ -65,6 +65,12 @@ void metadata(const fs::path& catalog, const fs::path& cache, const fs::path& ta
         {"terrain_schema", 3}, {"feature_schema", 11}, {"inventory_schema", 5}, {"chart_count", meshes}, {"mesh_format", "enc-pages-16"},
         {"safety_profile", {{"shallow_contour", 5}, {"safety_depth", 30}, {"safety_contour", 30}, {"deep_contour", 30}}}
     });
+    if (id=="noaa-east-3d") {
+        meta["terrain_tiles"]=5;
+        meta["maximum_zoom"]=1;
+        meta["tiles_per_zoom"]={1,4};
+        meta["terrain_index_sha256"]=checksum(cache/"normalized-terrain-v3"/"runs.txt");
+    }
     std::ofstream output(target);
     output.exceptions(std::ios::badbit | std::ios::failbit);
     output << meta;

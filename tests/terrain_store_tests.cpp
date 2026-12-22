@@ -115,10 +115,12 @@ void packRelocation(const FixtureDirectory& fixture) {
     auto input = tile({5,2,3});
     {
         TerrainStore store(directory / "pack.sqlite3");
+        for (int z=0; z<5; ++z)
+            expect(store.write("bbn-pack-v1",tile({z,2>>(5-z),3>>(5-z)})), "Missing parent terrain");
         expect(store.write("bbn-pack-v1",input), "Terrain fixture could not be persisted");
     }
     mutate(directory / "pack.sqlite3","PRAGMA journal_mode=DELETE");
-    std::ofstream(directory / "runs.txt") << "5 3 2 2\n";
+    std::ofstream(directory / "runs.txt") << "0 0 0 0\n1 0 0 0\n2 0 0 0\n3 0 0 0\n4 1 1 1\n5 3 2 2\n";
     mutate(root / "registry.sqlite","CREATE TABLE active(id TEXT,revision TEXT);"
            "CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);"
            "CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);"
@@ -137,6 +139,8 @@ void packRelocation(const FixtureDirectory& fixture) {
     expect(std::async(std::launch::async,[&]{return installedTerrain(input.id)!=nullptr;}).get(),
            "Second terrain worker reread the run index");
     for (auto bad : {"", "0 0 0", "0 0 0 0\ntruncated", "2 0 1 2\n2 0 2 3", "2 1 0 0\n1 0 0 0",
+                     "0 0 0 0\n2 1 1 1", "0 0 0 0\n1 0 0 0\n2 0 0 2",
+                     "0 0 0 0\n1 0 0 0\n2 2 0 0", "0 0 0 0\n1 0 0 1\n1 0 1 1",
                      "2 0 0 4", "25 0 0 0"}) {
         std::ofstream(runs) << bad;
         setPackRoot(relocated);
@@ -145,9 +149,11 @@ void packRelocation(const FixtureDirectory& fixture) {
         catch (const std::runtime_error&) { rejected=true; }
         expect(rejected,"Malformed terrain run index was accepted");
     }
-    std::ofstream(runs) << "1 0 0 1\n5 3 2 2\n5 3 6 8\n";
+    std::ofstream(runs) << "0 0 0 0\n1 0 0 1\n2 0 0 1\n3 0 0 2\n4 1 1 4\n5 3 2 2\n5 3 6 8\n";
     TerrainPackIndex index(runs);
-    expect(index.size()==6 && index.contains(5,2,3) && index.contains(5,8,3) &&
+    std::ofstream(runs) << "0 0 0 0\n1 0 0 1\n2 0 0 0\n2 0 3 3\n3 0 6 7\n3 1 0 1\n";
+    expect(TerrainPackIndex(runs).size()==9,"Split parent ranges failed on the second child row");
+    expect(index.size()==16 && index.maximumZoom()==5 && index.contains(5,2,3) && index.contains(5,8,3) &&
            !index.contains(5,3,3) && !index.contains(5,6,4), "Terrain range lookup failed");
     setPackRoot({});
     expect(!installedTerrain(input.id), "Removed pack remained visible");
@@ -577,7 +583,10 @@ int main(int argc, char** argv) {
             fs::create_directories(directory);
             TerrainStore store(directory / "pack.sqlite3");
             expect(store.write("bbn-pack-v1",tile({0,0,0})), "Missing fixture terrain");
-            std::ofstream(directory / "runs.txt") << "0 0 0 0\n";
+            for (int y=0; y<2; ++y)
+                for (int x=0; x<2; ++x)
+                    expect(store.write("bbn-pack-v1",tile({1,x,y})), "Missing fixture child");
+            std::ofstream(directory / "runs.txt") << "0 0 0 0\n1 0 0 1\n1 1 0 1\n";
             return 0;
         }
         compactAttribution();

@@ -333,18 +333,29 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
         Statement app(db.get(),"PRAGMA application_id"), schema(db.get(),"PRAGMA user_version");
         require(app.row() && app.integer(0)==0x42424e54 && schema.row() && schema.integer(0)==3,
                 "Incompatible terrain database");
+        require(number(m,"maximum_zoom",24)==U64(runs.maximumZoom()), "Terrain depth differs from manifest");
+        Hash indexDigest;
+        blocks(folder/"runs.txt",stop,[&](const char* data,size_t length){indexDigest.add(data,length);});
+        require(indexDigest.finish()==field(m,"terrain_index_sha256"),"Wrong terrain coverage index");
+        std::vector<U64> levels(runs.maximumZoom()+1);
+        std::array<sqlite3_int64,3> previous{-1,-1,-1};
         Statement tiles(db.get(),"SELECT zoom,x,y,generation FROM terrain_tiles ORDER BY generation,zoom,x,y");
         U64 count=0;
         while (tiles.row()) {
             check(stop);
             auto z=tiles.integer(0), x=tiles.integer(1), y=tiles.integer(2);
+            const std::array<sqlite3_int64,3> key{z,x,y};
+            require(tiles.type(0)==SQLITE_INTEGER && tiles.type(1)==SQLITE_INTEGER &&
+                    tiles.type(2)==SQLITE_INTEGER && previous<key, "Invalid or duplicate terrain key");
+            previous=key;
             require(z>=0 && z<=24 && x>=0 && x<(1LL<<z) && y>=0 && y<(1LL<<z) &&
                     tiles.textView(3)=="bbn-pack-v1" && runs.contains(int(z),int(x),int(y)),
                     "Terrain tile outside its index");
+            ++levels.at(static_cast<size_t>(z));
             ++count;
         }
-        require(count==runs.size() && (!m.contains("terrain_tiles") ||
-                count==number(m,"terrain_tiles",1ULL<<40)), "Incomplete terrain index");
+        require(count==runs.size() && count==number(m,"terrain_tiles",1ULL<<40) &&
+                m.at("tiles_per_zoom")==Json(levels), "Incomplete terrain index");
     }
     if (m.at("type")=="hydro") require(fs::is_regular_file(root/"hydro/hydro.sqlite"),"Missing hydro database");
     if (m.at("type")=="shapes")

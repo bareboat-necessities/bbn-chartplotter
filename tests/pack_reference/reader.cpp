@@ -49,6 +49,14 @@ void inspectSupport(const fs::path& directory) {
     expect(samples.size()>=3+35*35*3 && samples[3+35*3]==0 && samples[4+35*3]==128 &&
            samples[5+36*3]==2 && samples[5+37*3]==3 && samples[5+38*3]==1, "Terrain halo or class mismatch");
 
+    sqlite::Statement children(heights.get(),
+        "SELECT x,y,samples FROM terrain_tiles WHERE generation='bbn-pack-v1' AND zoom=1 ORDER BY y,x");
+    for (int i=0; i<4; ++i) {
+        expect(children.row() && children.integer(0)==i%2 && children.integer(1)==i/2,
+               "Missing child terrain coordinate");
+        expect(decode(children,2).size()==samples.size(),"Child terrain layout differs from parent");
+    }
+    expect(!children.row(), "Duplicate terrain child");
     int level = 0;
     for (auto name : {"crude","low","medium","high","full"}) {
         const auto mesh = db(directory / "world-shapes/ci-1/basemap/prepared" / name / "mesh.sqlite");
