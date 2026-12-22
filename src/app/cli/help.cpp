@@ -66,7 +66,8 @@ Headless chart and cache commands
   --download-currents             Cache nearby NOAA tidal currents.
   --prepare-tides                 Prepare cached or online tide stations.
   --prepare-currents              Prepare cached or online current stations.
-  --hydro-provider ID             noaa, norway, canada (inventory), xtide (MLLW tides).
+  --hydro-provider ID             noaa, norway, canada (IWLS evaluation only), xtide (MLLW tides).
+                                  Canadian predictions are not for navigation.
   --hydro-tcd FILE                Local XTide harmonic database.
   --hydro-region W,S,E,N          Use the center of this bounding box.
   --hydro-days N                  Cache 1 to 28 days (default 3).

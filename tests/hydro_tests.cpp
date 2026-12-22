@@ -1,6 +1,7 @@
 #include "hydro/civil_time.hpp"
 #include "charts/pack_roots.hpp"
 #include "hydro/hydro.hpp"
+#include "hydro/iwls.hpp"
 #include "hydro/worker.hpp"
 #include "hydro/supplement.hpp"
 #include <atomic>
@@ -146,6 +147,26 @@ int main(int argc, char** argv) {
         while (worker.pending() && steady_clock::now() < deadline) std::this_thread::sleep_for(50ms);
         check(!worker.pending() && worker.read()->tides.stations.empty());
     }
+    const auto caSites = iwls::catalogue(nlohmann::json::parse(R"([{"id":"aaaaaaaaaaaaaaaaaaaaaaaa","code":"00490",
+        "officialName":"Test","latitude":45,"longitude":179.999,"timeSeries":[
+        {"code":"wlo"},{"code":"wlp","owner":"CHS-SHC","id":"bbbbbbbbbbbbbbbbbbbbbbbb"}]}])"));
+    const auto& site=caSites.at(0);
+    Series ca{site.station,Kind::prediction,{}};
+    auto first=floor<minutes>(now);
+    first-=first.time_since_epoch()%10min;
+    nlohmann::json rows=nlohmann::json::array();
+    for(int i=0;i<=4;++i)
+        rows.push_back({{"eventDate",std::format("{:%FT%T}Z",Time(first+i*5min))},{"value",1.25},
+                        {"timeSeriesId",site.series},{"qcFlagCode","2"},{"reviewed",false}});
+    iwls::append(ca,site.series,first,first+20min,rows);
+    check(ca.samples.size()==3);
+    rows[1]["qcFlagCode"]="bad";
+    bool refused=false;
+    try { Series bad{}; iwls::append(bad,site.series,first,first+20min,rows); }
+    catch (const std::runtime_error&) { refused=true; }
+    check(refused);
+    ingest(dir,Product::tide,{site.station});
+    save(dir,ca);
     const auto packs = dir / "packs";
     const auto root = packs / "tides-currents" / "20261221";
     std::filesystem::create_directories(root);
@@ -160,6 +181,11 @@ int main(int argc, char** argv) {
     }
     chart::setPackRoot(packs);
     check(StationIndex(dir).nearby(request).size()==1);
+    auto canadian=request;
+    canadian.provider=Provider::canada;
+    const auto caPack=prepare(dir,canadian);
+    check(caPack.downloaded==0 && caPack.stations.size()==1 &&
+          caPack.stations.front().at(now)->value==1.25);
     auto packed = prepare(dir,request);
     check(packed.stations.size()==1 && packed.stations.front().at(now)->value==1.5);
     check(!std::filesystem::exists(dir / "hydro"));

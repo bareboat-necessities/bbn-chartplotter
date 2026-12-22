@@ -109,6 +109,8 @@ std::vector<Sample> parsePredictions(std::string_view json, Product product) {
     if (product == Product::current && data.contains("error") &&
         data.at("error").value("message","") == "Currents predictions are not available from the requested station.")
         throw PredictionUnavailable("NOAA does not provide current predictions for this station");
+    if (data.contains("error"))
+        throw std::runtime_error("NOAA prediction response: "+data.at("error").dump().substr(0,300));
     const bool tide = product == Product::tide;
     const auto& rows = tide ? data.at("predictions") : data.at("current_predictions").at("cp");
     std::vector<Sample> samples;

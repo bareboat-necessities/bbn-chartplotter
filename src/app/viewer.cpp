@@ -981,7 +981,8 @@ struct ViewerState {
                 ui.water->request(toGeographic(camera.view.center),
                     !options.noTides && (broad || status.layers.tides || status.layers.geoPanel),
                     !options.noCurrents && (broad || status.layers.currents || status.layers.geoPanel),
-                    !interaction.navigating() && transferMayRun(Activity::visible, loader.activity()), boat);
+                    !interaction.navigating() && transferMayRun(Activity::visible, loader.activity()),
+                    ui.water->evaluationOnly() ? std::nullopt : boat);
             }
             updateNoaa(camera);
             if (options.autoInstallBasemap()) {
