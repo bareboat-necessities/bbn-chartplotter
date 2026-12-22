@@ -164,6 +164,29 @@ void forEachTile(const Path& runs, const auto& visit) {
     std::cout << count << " terrain tiles processed\n";
 }
 
+void terrainInputs(const Path& cache, const Path& windows, bool transfer) {
+    std::ifstream in(windows);
+    std::vector<Bounds> areas;
+    while (in && !(in >> std::ws).eof()) {
+        Bounds area;
+        if (!(in >> area.west >> area.south >> area.east >> area.north))
+            throw std::runtime_error("Invalid terrain window");
+        areas.push_back(area);
+    }
+    if (in.bad() || areas.empty()) throw std::runtime_error("Missing terrain windows");
+    auto plan = planPackRelief(areas);
+    std::cout << "windows=" << plan.windows << " requests=" << plan.requests << " unique=" << plan.unique;
+    for (const auto& info : reliefProviders()) {
+        const auto& tiles = plan.tiles.at(static_cast<std::size_t>(info.id));
+        if (!tiles.empty()) std::cout << ' ' << info.key << '=' << tiles.size();
+    }
+    std::cout << std::endl;
+    if (transfer) downloadPackRelief(std::move(plan),cache,[](auto done,auto total,std::string_view label) {
+        if (done==1 || done%256==0 || done==total)
+            std::clog << "Regional inputs " << done << '/' << total << ' ' << label << '\n';
+    });
+}
+
 void checkTerrain(const Path& registry, const Path& runs) {
     setPackRoot(registry);
     // Only the immutable installed reader is reachable here. No source grids,
@@ -226,11 +249,13 @@ int main(int argc, char** argv) try {
         hydrography(argv[1],std::stoul(argv[3]),false,argv[4]);
         return 0;
     }
-    if (argc != 4) throw std::invalid_argument("bbn-support-export CACHE hydro DAYS | CACHE hydro-snapshot DAYS DIRECTORY | CACHE hydro-pilot 90 | PACKS check-hydro-pilot EMPTY-CACHE | CACHE terrain RUNS | PACKS check-terrain RUNS");
+    if (argc != 4) throw std::invalid_argument("bbn-support-export CACHE hydro DAYS | CACHE hydro-snapshot DAYS DIRECTORY | CACHE hydro-pilot 90 | PACKS check-hydro-pilot EMPTY-CACHE | CACHE terrain-plan WINDOWS | CACHE terrain-inputs WINDOWS | CACHE terrain RUNS | PACKS check-terrain RUNS");
     const std::string action = argv[2];
     if (action == "hydro") hydrography(argv[1],std::stoul(argv[3]));
     else if (action == "hydro-pilot" && std::string_view(argv[3]) == "90") hydrography(argv[1],90,true);
     else if (action == "check-hydro-pilot") checkHydroPilot(argv[1],argv[3]);
+    else if (action == "terrain-inputs" || action == "terrain-plan")
+        terrainInputs(argv[1],argv[3],action == "terrain-inputs");
     else if (action == "terrain") terrain(argv[1],argv[3]);
     else if (action == "check-terrain") checkTerrain(argv[1],argv[3]);
     else throw std::invalid_argument("Unknown export type");
