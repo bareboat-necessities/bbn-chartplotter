@@ -111,7 +111,9 @@ std::string tile(const std::string& name = "B42", bool mixed = false,
     const auto bounds = [&] { for (auto n : {0, 500000000, 2500000, 502500000}) put(n); };
     put(6, 2);
     put(views, 2);
-    bounds();
+    if (views == osea::bandBit(3)) {
+        for (auto n : {0, 500000000, 12500000, 512500000}) put(n);
+    } else bounds();
     put(2);
     for (unsigned i = 0; i < 2; ++i) {
         const bool thematic = i == 1;
@@ -829,6 +831,25 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             require(featureAttribute(modelMetadata.sourceAttributes,"osea:source[0].edition") &&
                     featureAttribute(modelMetadata.sourceAttributes,"osea:source[0].dataset"),"Missing modeled provenance");
             require(derived==2,"Missing modeled contours or depth areas");
+
+            // Direct-file opens bypass Catalog::open. Even a well-formed charted
+            // frame following a valid model must not inject coarse soundings.
+            const auto coastal = cache / "b3_0_500000000.osea";
+            const auto sidecar = fs::path(coastal).replace_extension(".oh6");
+            std::ofstream(coastal, std::ios::binary) << tile("B42", false, osea::bandBit(3));
+            fs::copy_file(fs::path(output).replace_extension(".oh6"), sidecar);
+            int models = 0, soundings = 0;
+            auto inspect = [&](const ChartFeature& f) {
+                if (std::string_view(f.conversion) == Conversion::modeledDepth) ++models;
+                if (f.type == "Sounding") ++soundings;
+            };
+            readOseaRecords(coastal, inspect, {});
+            require(models == 2, "Standalone coastal model lost");
+            std::ofstream(sidecar, std::ios::binary | std::ios::app) << raw;
+            rejects([&]{ readOseaRecords(coastal, inspect, {}); });
+            require(!soundings, "Standalone coastal survey supplied navigation observations");
+            fs::remove(sidecar);
+            fs::remove(coastal);
         }
         // Read a previously extracted point-only sidecar even in the OFF build.
         b.shapes.clear();

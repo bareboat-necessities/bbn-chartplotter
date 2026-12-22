@@ -241,7 +241,11 @@ alone does not indicate the number of valid or physically allocated bytes.
 
 ## Depth supplements
 
-Each physical Approach/Harbor entry may reference a SHA-256 named depth pack.
+When opening a standalone `.osea` file, BBN treats a sibling `.oh6` file as part of the same input. Overview, General and Coastal accept only modeled contours and areas, with a 4 MiB companion limit. A malformed or incompatible companion fails preparation. To open geography alone, place the geographic file in a directory without that companion. For regional downloads, BBN also checks each modeled companion’s digest, source identity and attribution against the catalog.
+
+Prepared features use the current chart vocabulary. If reverting to an older build, use a fresh cache or restore its matching feature database, inventory and meshes together. Replacing the catalog alone leaves the newer prepared features installed.
+
+Each physical tile may reference a depth pack named by its SHA-256 digest. Approach and Harbor share one physical tile.
 The reader verifies its size and digest, retains the source as a companion to
 the geographic input and includes both files in the prepared generation fingerprint.
 The entry is optional. Previews can display geographic data before the refinement

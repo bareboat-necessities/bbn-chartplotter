@@ -227,7 +227,9 @@ void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::
                std::stop_token stop) {
     namespace h = osea::hydro;
     std::ifstream in(file, std::ios::binary);
-    h::check(in.good() && std::filesystem::file_size(file) <= (128u << 20));
+    // Standalone tiles have no catalog to enforce the coarse-band policy.
+    const bool detail = (osea::detailViews & osea::bandBit(tile.band)) != 0;
+    h::check(in.good() && std::filesystem::file_size(file) <= ((detail ? 128u : 4u) << 20));
     const auto& b = tile.bounds;
     auto intersects = [&](double x, double y) {
         return !window || (x >= window->bounds.minX && x <= window->bounds.maxX &&
@@ -244,6 +246,7 @@ void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::
         h::check(bool(in.read(reinterpret_cast<char*>(bytes.data()), bytes.size())));
         auto block = h::decode(bytes);
         const auto factor = h::validate(block.source);
+        h::check(detail || block.source.at("kind") == "modeled");
         if (block.source.at("kind")=="modeled") {
             h::check(block.points.empty() && block.source.at("navigationSuitable")==false &&
                      block.source.contains("dataset") && block.source.contains("processingSha256"));
