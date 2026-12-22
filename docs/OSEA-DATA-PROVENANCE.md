@@ -4,7 +4,7 @@ Reviewed 2026-12-21. OSEA is an unofficial community geographic database with in
 
 ## Which data is used and why
 
-The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/2836c2a4d29b3ff8065c332f1a3f9b15f2531464/config/bathymetry.json) govern the corresponding attachments.
+The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/64574f09d9262a511e602f73fa9932988272a556/config/bathymetry.json) govern the corresponding attachments.
 
 | Source | Data incorporated | Rights / basis for redistribution | Conditions and limitations |
 | --- | --- | --- | --- |
@@ -20,6 +20,7 @@ The list describes the reviewed source configuration, not a promise that every s
 | [BSH Baltic 10 m DTM](https://gdi.bsh.de/de/metadata/Digital-Terain-Model-of-the-Baltic-Sea-10-m.xml) | Masked modeled Baltic depth | CC BY 4.0, credit Quelle: Bundesamt für Seeschifffahrt und Hydrographie | No navigational use; unknown vertical reference; mixed 1981–2025 observations and historical charts. |
 | [NIED Whole Japan](https://kiyuu.bosai.go.jp/GtTM/) | Seven independently hashed native-node windows: Okinawa, northern Ryukyu, Yaeyama, Miyako, Amami, Nagasaki west and Koshikijima | CC BY 4.0, N. Chikasada (2020) | Mixed native models and GEBCO infill; unverified source reference and survey accuracy. |
 | [GA Sydney Harbour 2004 and 1997](https://doi.org/10.26186/151176) | Historical multibeam-derived 2 m and 16 m contextual models | CC BY 4.0, © Commonwealth of Australia (Geoscience Australia) 2026 | EGM2008 preserved; not for navigation or individual soundings. |
+| [NSW OEH multibeam surveys](https://portal.aodn.org.au/search?uuid=60160b01-8ffc-45ce-a6f4-ee70ce391ec6) | Selected 1–2 m Middle Harbour, North Head, Northern Beaches and Bouddi–Hawkesbury grids | CC BY 4.0, NSW Office of Environment and Heritage / HABMAP, Australian Ocean Data Network | AHD preserved; sparse model cells only, no interpolation or individual soundings; historical and not for navigation. |
 | [GA Carnarvon Shelf / Ningaloo 2008](https://doi.org/10.4225/25/53D9AEBBCE1D3) | Six historical 3 m multibeam-derived contextual models | CC BY 4.0, © Commonwealth of Australia (Geoscience Australia), Spinoccia and Huang; AIMS RV *Solander* | MSL tide correction and valid footprints preserved; no navigation or individual soundings. |
 | [Port Phillip drift algae](https://ecat.ga.gov.au/geonetwork/srv/api/records/812e35e0-850f-4f85-a5e1-9684c02aee2f), ties and Portsea Hole; Cockburn Sound and Rottnest | Historical survey DEMs in EGM2008, pinned separate raster members | CC BY 4.0, Deakin University, GA, CSIRO and partners; source links and credits in notices | Model display only, valid pixels, no individual soundings. |
 | [Northern GBR research tracks](https://ecat.ga.gov.au/geonetwork/srv/api/records/55963a34-01ba-48e7-a011-f601a1452305) | 64 m MSL model from separate research expedition | CC BY 4.0, JCU/SOI/GA | Does not include the protected GBR compilation. |
@@ -53,7 +54,7 @@ CC BY sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unle
 | 2003 Gulf of Lions shapes | No coordinate reference system declaration or verified vertical datum was established for the available shapes. |
 | Any other proprietary electronic chart, chart screenshot, web-map rendering, unknown-license data, or raw restricted survey | Access is not a license; conversion to polygons, lines, or a different format cannot cure a restriction. |
 
-See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/2836c2a4d29b3ff8065c332f1a3f9b15f2531464/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/2836c2a4d29b3ff8065c332f1a3f9b15f2531464/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
+See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/64574f09d9262a511e602f73fa9932988272a556/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/64574f09d9262a511e602f73fa9932988272a556/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
 
 ## Enforcement
 
@@ -94,3 +95,13 @@ little-endian Float32 elevations including NoData. Verify RD New, pixel
 alignment and size before hashing. An upstream change at the same URL
 requires a new review before a clean build can use it. A restored cache
 can reuse only the pinned edition. Never remove checksum checks to refresh.
+
+Additional HIPP public 30 m SDTP models: SI1004, SI1012, SI1035, SI1031, SI1030, SI1023 and SI1048. Commonwealth of Australia (Australian Hydrographic Office), Geoscience Australia / AusSeabed. CC BY 4.0. Exact source links and hashes are in the registry. Not for navigation; retain the separate MSL reference and original valid footprints. The original high-resolution inputs and duplicate LAT/CSAR members are not redistributed.
+
+Irish INFOMAR 10/25 m numerical windows: Contains Irish Public Sector Data (Geological Survey Ireland & Marine Institute) licensed under a Creative Commons Attribution 4.0 International (CC BY 4.0) licence. LAT reference, numeric samples from the official ImageServer, zero padding removed; not for navigation. Registry lists pinned sample hashes and exact exported lattices.
+
+SHOM coastal topo-bathymetric grids: individual French data.gouv.fr records under Licence Ouverte 2.0, credit Shom and the named dataset; MSL/NM BAG elevation only (not PBMA or uncertainty). Exact package/member digests and title per registry. Contextual display, not navigation.
+
+Additional NIED WholeJapan native windows: Yonaguni, Okinoerabu, Tokara, Daito, Ogasawara, Iwo, northern Hokkaido, Minamitorishima; existing CC BY 4.0 attribution and native unverified datum retained.
+
+EMODnet HR composite products Kiel approach (BSH), Corinth Gulf (HCMR/HNODC), Venice Lagoon (Deltares): This data product was created by EMODnet (https://emodnet.ec.europa.eu/en/), and is owned by the EU and licensed under the Creative Commons Attribution 4.0 International (CC BY 4.0) license. Numeric NetCDF elevation only, SeaDataNet LAT; Venice is optical/model-derived. Contextual not-for-navigation display only. Exact package/member digests and product metadata links in registry.
