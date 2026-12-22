@@ -85,6 +85,40 @@ int main() try {
     check(!catalogues && !bodies,"Offline command contacted the network");
     execute({"--download-packs-bbox","-74.2,40.6,-74,40.8","--dry-run"});
     check(catalogues==1 && !bodies,"Dry run downloaded chart files");
+    for (const std::string region:{"noaa-gulf","noaa-west","noaa-north","noaa-unlisted-bay"}) {
+        auto chart=manifest;
+        chart.update(json{{"id",region},{"region",region},{"terrain",region+"-3d"}});
+        for (auto& part:chart["volumes"]) part["name"].get_ref<std::string&>().replace(0,9,region);
+        auto terrain=chart;
+        terrain.erase("terrain");
+        terrain.update(json{{"id",region+"-3d"},{"charts",region},{"type","terrain"},{"terrain_schema",3}});
+        for (auto& part:terrain["volumes"]) part["name"].get_ref<std::string&>().replace(0,region.size(),region+"-3d");
+        extras=json::array({chart,terrain});
+        auto selection=execute({"--download-pack-region",region,"--with-3d","--dry-run"});
+        check(selection.find(region+" installed")!=std::string::npos &&
+              selection.find(region+"-3d installed")!=std::string::npos &&
+              selection.find("noaa-east installed")==std::string::npos && !bodies,"Incorrect NOAA region selection");
+        check(execute({"--download-pack",region},false).find("USER AGREEMENT")!=std::string::npos &&
+              !bodies,"Regional download bypassed NOAA acceptance");
+        extras.clear();
+    }
+    auto future=manifest;
+    future.update(json{{"id","osea-new-bay"},{"region","new-bay"},{"provider","osea"},
+                       {"collection","europe"},{"terrain","osea-new-bay-3d"}});
+    future["sources"].erase("noaa");
+    future["sources"]["europe"]="fixture";
+    for (auto& part:future["volumes"]) part["name"].get_ref<std::string&>().replace(0,9,"osea-new-bay");
+    extras=json::array({future});
+    check(execute({"--list-pack-regions"}).find("new-bay")!=std::string::npos &&
+          execute({"--download-packs-osea-europe","--dry-run"}).find("osea-new-bay installed")!=std::string::npos,
+          "New catalogue region missing");
+    extras[0]["terrain"]="noaa-east-3d";
+    execute({"--list-packs"},false);
+    extras[0]=future;
+    extras[0]["provider"]="unknown";
+    execute({"--list-packs"},false);
+    extras.clear();
+    const auto requestsBeforeTerms=catalogues;
     const auto terms=execute({"--download-pack-region","noaa-east"},false);
     check(!bodies && terms.find("USER AGREEMENT")!=std::string::npos &&
           terms.find("charts.noaa.gov/ENCs/ENCs.shtml")!=std::string::npos,"Missing pre-download NOAA agreement");
@@ -110,7 +144,7 @@ int main() try {
     check(transferred==expected,"Resumed transfer copied bytes twice");
     execute({"--verify-packs","--offline"});
     execute({"--update-packs"});
-    check(catalogues==8 && transferred==expected,"Unchanged revision downloaded twice");
+    check(catalogues==requestsBeforeTerms+7 && transferred==expected,"Unchanged revision downloaded twice");
     execute({"--remove-pack","noaa-east","--offline"});
     check(!fs::exists(root/"noaa-east/ci-1"),"Removal failed");
     auto originalCoverage=manifest.at("coverage");
