@@ -116,6 +116,10 @@ inline constexpr unsigned blockViews(unsigned views, unsigned scale) {
 Json bandTable();
 std::string packUrl(Bounds, const std::string &pack);
 Tile tileIdentity(const std::string &id);
+// Check one extracted modeled companion against its catalog's hydrography
+// table. Survey companions follow their separate source-specific rules.
+void verifyModeledDepth(const Tile &, const std::filesystem::path &,
+                        const Json &hydrography, std::stop_token = {});
 struct Catalog {
   Json metadata;
   std::vector<Tile> tiles;

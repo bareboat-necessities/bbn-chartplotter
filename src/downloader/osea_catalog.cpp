@@ -87,6 +87,16 @@ std::string ProviderCell::version() const {
     return (osea->depthSource == "PANGAEA.972152" ? "grid6-" : "hydro6-") + hexDigest(result);
 }
 
+static void checkDepthAttribution(const ProviderCell& cell, const fs::path& path, std::stop_token stop) {
+    const auto& slice = *cell.osea;
+    if (!slice.pack->hydrography) throw std::runtime_error("Missing OSEA depth registry");
+    auto tile = osea::tileIdentity(cell.cell + ".osea");
+    tile.depthSource = slice.depthSource;
+    tile.depthBytes = slice.depthBytes;
+    tile.depthSha256 = slice.depthSha256;
+    osea::verifyModeledDepth(tile, path, *slice.pack->hydrography, stop);
+}
+
 void cacheOseaDepth(const ProviderCell& cell, bool offline, std::stop_token stop) {
     const auto& slice = *cell.osea;
     const auto& path = slice.depthPath;
@@ -95,6 +105,7 @@ void cacheOseaDepth(const ProviderCell& cell, bool offline, std::stop_token stop
         if (fs::file_size(source) != slice.depthBytes) throw std::runtime_error("Incorrect OSEA depth size");
         std::ifstream stream(source, std::ios::binary);
         verifyBytes(stream, slice.depthBytes, slice.depthSha256, stop);
+        checkDepthAttribution(cell, source, stop);
     };
     if (offline || slice.localEvaluation) return validate(path);
     fs::create_directories(path.parent_path());
@@ -123,6 +134,8 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
     checkStop(stop);
     auto catalogue = osea::Catalog::open(path);
     const auto& assets = catalogue.metadata.at("assets");
+    const auto hydrography = std::make_shared<const osea::Json>(
+        catalogue.metadata.value("hydrography", osea::Json::object()));
     // A progressively published catalogue is usable, but a full-region
     // download must report that more packs are still pending.
     const auto progress = catalogue.metadata.find("progress");
@@ -139,7 +152,7 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
         if (!descriptor) {
             const auto& asset = assets.at(tile.file.filename().string());
             descriptor = std::make_shared<const OseaPack>(tile.file.stem().string(),
-                asset.at("url").get<std::string>(), asset.at("bytes").get<std::uint64_t>(), complete);
+                asset.at("url").get<std::string>(), asset.at("bytes").get<std::uint64_t>(), complete, hydrography);
         }
         ProviderCell cell;
         cell.provider = ChartProvider::openseamap;
@@ -335,7 +348,7 @@ bool fetchOseaRange(const fs::path& pack, const fs::path& incoming,
     return true;
 }
 
-void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::path& target, std::stop_token stop) {
+ProviderCell extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::path& target, std::stop_token stop) {
     if (!cell.osea) throw std::runtime_error("Missing OpenSeaMap tile descriptor");
     const auto& slice = *cell.osea;
     std::ifstream in(fs::exists(pack) ? pack : fs::path(pack.string() + ".ranges"), std::ios::binary);
@@ -359,9 +372,14 @@ void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::p
     // Never keep a companion from a previous use of this staging path.
     if (companion == target) throw std::runtime_error("Invalid OSEA staging path");
     fs::remove(companion);
-    if (!slice.depthSha256.empty()) {
+    if (slice.depthSha256.empty()) return cell;
+    auto staged = cell;
+    auto layers = std::make_shared<OseaSlice>(slice);
+    layers->depthPath.clear();
+    staged.osea = layers;
+    {
         const auto depth = pack.parent_path() / (slice.depthSha256 + ".depth.pack");
-        if (!fs::is_regular_file(depth)) return;
+        if (!fs::is_regular_file(depth)) return staged;
         if (fs::file_size(depth) != slice.depthBytes) throw std::runtime_error("Bad OSEA depth pack length");
         std::ifstream source(depth, std::ios::binary);
         std::error_code error;
@@ -369,8 +387,8 @@ void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::p
         else throw std::runtime_error("Unexpected OSEA depth symlink");
         try {
             if (!error) {
-                std::ifstream staged(companion, std::ios::binary);
-                verifyBytes(staged, slice.depthBytes, slice.depthSha256, stop);
+                std::ifstream linked(companion, std::ios::binary);
+                verifyBytes(linked, slice.depthBytes, slice.depthSha256, stop);
             } else {
                 // FAT and cross-volume staging cannot share inodes.
                 std::ofstream output(companion, std::ios::binary);
@@ -378,11 +396,14 @@ void extractOseaTile(const fs::path& pack, const ProviderCell& cell, const fs::p
                 output.close();
                 if (!output) throw std::runtime_error("Incomplete OSEA depth pack");
             }
+            checkDepthAttribution(cell, companion, stop);
         } catch (...) {
             fs::remove(companion, error);
             throw;
         }
     }
+    layers->depthPath = companion;
+    return staged;
 }
 
 } // namespace chart

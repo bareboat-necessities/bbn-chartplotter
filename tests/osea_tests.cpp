@@ -679,6 +679,25 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             layered.osea = slice;
             const auto hash = digest(digest(data) + digest(raw));
             require(layered.version() == "hydro6-" + hash, "Depth fingerprint changed");
+            // Interleave a cache commit between extraction and publication,
+            // then evict the cached depth while its staged copy is still in use.
+            fs::remove(depth);
+            const auto plain = extractOseaTile(path, layered, output, {});
+            std::ofstream(depth, std::ios::binary) << raw;
+            require(plain.version() == digest(data) && layered.version() == "hydro6-" + hash,
+                    "Late depth download relabeled a geography-only generation");
+            const auto supplemented = extractOseaTile(path, layered, output, {});
+            fs::remove(depth);
+            require(supplemented.version() == "hydro6-" + hash && layered.version() == digest(data),
+                    "Cache eviction relabeled an extracted depth generation");
+            std::ofstream(depth, std::ios::binary) << raw;
+            // This checksummed fixture contains charted observations. A
+            // modeled catalog reference must never promote those to soundings.
+            slice->depthSource = "ga-perth-2026";
+            rejects([&]{ cacheOseaDepth(layered, true, {}); });
+            rejects([&]{ extractOseaTile(path, layered, output, {}); });
+            require(!fs::exists(fs::path(output).replace_extension(".oh6")),
+                    "Rejected source left a staged companion");
             slice->depthSource = "PANGAEA.898407";
             require(layered.version() == "points6-" + hash, "Lost historical soundings marker");
             slice->depthSource = "PANGAEA.972152";
