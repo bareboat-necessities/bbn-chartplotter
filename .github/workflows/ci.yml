@@ -144,6 +144,15 @@ jobs:
           test -r /usr/share/bbn-chartplotter/gebco-2026-medium.nc
           test -r /usr/share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3
           test -r /usr/share/doc/bbn-chartplotter/GEBCO-NOTICE.md
+          for notice in OSEA-NOTICES.md OSEA-DATA-PROVENANCE.md; do
+            cmp "docs/$notice" "/usr/share/doc/bbn-chartplotter/$notice"
+          done
+
+      - name: Verify cold and cached geography acquire live OSEA depth online
+        if: >-
+          matrix.architecture == 'amd64' && github.event_name == 'pull_request' &&
+          contains(github.event.pull_request.body, '[osea-online-depth]')
+        run: bash tests/osea_online_depth.sh
 
       - name: Open packaged worldwide terrain with an empty offline cache
         env:
