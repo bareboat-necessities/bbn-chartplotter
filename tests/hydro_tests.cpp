@@ -45,6 +45,12 @@ int main(int argc, char** argv) {
         check(flow.at(start)->value==2 && flow.at(start+6h)->value==-2 &&
               flow.nextEvent(start) && flow.nextEvent(start)->type==EventType::slack);
         check(evaluateHarmonics(db.get(),3,site,start+days(730),1).samples.empty());
+        site.subordinate=true;
+        auto slack=[](const Event& e){return e.type==EventType::slack;};
+        check(std::ranges::any_of(evaluateHarmonics(db.get(),3,site,start,1).events,slack));
+        sqlite::execute(db.get(),"UPDATE harmonic_sites SET rise=NULL,fall=NULL WHERE id=3");
+        const auto missing=evaluateHarmonics(db.get(),3,site,start,1);
+        check(!missing.events.empty() && std::ranges::none_of(missing.events,slack));
     }
     auto stations = parseCatalogue(R"({"count":1,"stations":[{"id":"T","name":"Channel","lng":179.999,"lat":45,"type":"R"}]})",Product::tide);
     auto tide = parsePredictions(R"({"predictions":[{"t":"2026-03-08 06:50","v":"-1.0"},{"t":"2026-03-08 07:00","v":"2.0"}]})",Product::tide);

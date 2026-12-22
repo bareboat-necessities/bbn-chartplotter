@@ -87,7 +87,7 @@ inline Series evaluateHarmonics(sqlite3* db,std::int64_t id,Station station,Time
                 const auto type=flow?(high?EventType::flood:EventType::ebb):(high?EventType::high:EventType::low);
                 if (time>=first && time<=end) s.events.push_back({time,type,float(value)});
             }
-            if (flow && ((mid<0 && v>=0) || (mid>0 && v<=0))) {
+            if (flow && (!sub || !site.null(mid<0?11:12)) && ((mid<0 && v>=0) || (mid>0 && v<=0))) {
                 auto time=t-step+seconds(std::lround(300*mid/(mid-v)));
                 if (sub) time+=minutes(site.integer(mid<0?11:12));
                 if (time>=first && time<=end) s.events.push_back({time,EventType::slack,0});
