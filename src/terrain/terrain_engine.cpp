@@ -527,7 +527,8 @@ private:
             for (int quadrant = 0; quadrant < 4; ++quadrant) {
                 const auto id = child(next.id, quadrant);
                 // Known sources can normalize independently of their ancestors.
-                if (capped && !detailPaths_.contains(id) && !transitionPaths.contains(id) &&
+                if ((capped || (options_.beyondWorldTier && options_.beyondWorldTier(id))) &&
+                    !detailPaths_.contains(id) && !transitionPaths.contains(id) &&
                     (!options_.surfaceDetailZoom || id.zoom > options_.surfaceDetailZoom(id))) continue;
                 const auto childBounds = terrainTileBounds(id);
                 if (!intersectsView(childBounds, footprint)) continue;

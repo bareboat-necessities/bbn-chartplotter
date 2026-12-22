@@ -1,5 +1,7 @@
 #include "navigation/contexts.hpp"
 #include "charts/world_coastline.hpp"
+#include "charts/pack_inventory.hpp"
+#include "cache/cache_lock.hpp"
 
 namespace chart::navigation {
 using namespace std::chrono_literals;
@@ -76,6 +78,17 @@ void Contexts::setPosition(Slot& slot, std::optional<GeoPoint> p) {
 }
 
 void Contexts::run(std::stop_token stop) {
+    struct RegionReader {
+        std::filesystem::path root;
+        CacheLock lease;
+        FeatureStore store;
+        GeographicCache cache;
+        RegionReader(const std::filesystem::path& path, std::stop_token stop)
+            : root(path), lease(std::filesystem::path(path) += ".lease", stop, LOCK_SH),
+              store(path / "features.sqlite", FeatureStore::Mode::readOnly,
+                    {.pageCacheKiB = 512, .inventory = path / "chart-inventory.sqlite"}), cache(store) {}
+    };
+    std::list<std::shared_ptr<RegionReader>> readers;
     std::unique_ptr<FeatureStore> store;
     std::optional<GeographicCache> cache;
     std::unique_lock lock(mutex_);
@@ -126,9 +139,56 @@ void Contexts::run(std::stop_token stop) {
             cache.reset();
             store.reset();
         }
+        // Keep independent feature snapshots. Query only regions intersecting
+        // the position and retain at most two readers across cursor movement.
+        std::shared_ptr<RegionReader> hydroReader;
+        const auto roots = vectorPackRoots();
+        std::erase_if(readers, [&](const auto& reader) {
+            return std::ranges::find(roots, reader->root) == roots.end();
+        });
+        std::shared_ptr<Geography> merged;
+        for (const auto& root : roots) {
+            if (request.stop_requested()) break;
+            if (!packIntersects(root, p.longitude, p.latitude, p.longitude, p.latitude)) continue;
+            try {
+                constexpr auto delta = 0.00001;
+                if (packInventory(root)->candidates("installed", {p.longitude-delta, p.latitude-delta,
+                        p.longitude+delta, p.latitude+delta}, {}, InventoryCoverage::none).empty()) continue;
+                const auto it = std::ranges::find_if(readers, [&](const auto& r) { return r->root == root; });
+                if (it != readers.end()) readers.splice(readers.begin(), readers, it);
+                else {
+                    if (readers.size() >= 2) readers.pop_back();
+                    readers.push_front(std::make_shared<RegionReader>(root, request));
+                }
+                auto& reader = readers.front();
+                const auto result = reader->cache.depth(p, request);
+                if (!result->charts.empty()) {
+                    if (!hydroReader && (!details || details->charts.empty())) hydroReader = reader;
+                    if (!merged) merged = std::make_shared<Geography>(details && !details->charts.empty() ?
+                                                                    *details : *result);
+                    for (const auto& d : result->charts) {
+                        if (std::ranges::none_of(merged->charts, [&](const auto& present) {
+                            return present.chart.version == d.chart.version ||
+                                (!d.chart.metadata.cell.empty() && present.chart.metadata.cell == d.chart.metadata.cell);
+                        })) merged->charts.push_back(d);
+                    }
+                    merged->incomplete |= result->incomplete;
+                    if (result->coverage == NavigationCoverageStatus::covered) merged->coverage = result->coverage;
+                }
+                if (landDue && !request.stop_requested()) {
+                    auto other = reader->cache.shore(p,request);
+                    if (other->land && (!shore || !shore->land || other->land->metres < shore->land->metres))
+                        shore = std::move(other);
+                }
+            } catch (const std::exception&) {
+                // A retiring region must not suppress another installed chart.
+                if (merged) merged->incomplete = true;
+            }
+        }
+        if (merged) details = std::move(merged);
         try {
             if (scene && !water && !request.stop_requested())
-                water = std::make_shared<Water>(waterAt(store.get(),scene,p,
+                water = std::make_shared<Water>(waterAt(hydroReader ? &hydroReader->store : store.get(),scene,p,
                     std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()),request));
             if (landDue && (!shore || !shore->land) && (!details || details->charts.empty()) && !stop.stop_requested())
                 shore = std::make_shared<ShoreResult>(coarseShore(p,worldCoastline()));

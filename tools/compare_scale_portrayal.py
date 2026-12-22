@@ -228,7 +228,7 @@ def capture_opencpn(args, archives, area, target, launch_log, basemap_resolution
                 archive.extractall(charts / path.stem)
         shapes = config / "shapefiles"
         shapes.mkdir()
-        if args.basemap_cache and basemap_resolution in {"crude", "low", "medium", "high", "full"}:
+        if args.basemap_cache and basemap_resolution in {"low", "medium", "high", "full"}:
             sources, _ = shape_input(args.basemap_cache, basemap_resolution)
             for source in sources:
                 (shapes / source.name).symlink_to(source)

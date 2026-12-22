@@ -34,6 +34,8 @@ void require(bool condition, const char* message) {
 
 void checkScale() {
     using enum BasemapResolution;
+    require(basemapResolutionForScale(0) == low && basemapResolutionForScale(-1, full) == low,
+            "Invalid scale should select the lowest supported level");
     require(basemapResolutionForScale(25'000'001) == low, "Wider scales should use Low");
     require(basemapResolutionForScale(25'000'000) == medium, "Medium boundary should be inclusive");
     require(basemapResolutionForScale(1'000'000) == high, "High boundary should be inclusive");
@@ -43,7 +45,7 @@ void checkScale() {
     require(basemapResolutionForScale(42'400, high) == full, "Zooming in should promote after the band");
     require(basemapResolutionForScale(57'499, full) == full, "Full should survive near-scale oscillation");
     require(basemapResolutionForScale(57'501, full) == high, "Zooming out should demote after the band");
-    require(basemapResolutionForScale(8'000, crude) == full, "A rapid zoom should cross multiple boundaries");
+    require(basemapResolutionForScale(8'000, low) == full, "A rapid zoom should cross multiple boundaries");
     require(basemapResolutionForScale(30'000'000, full) == low, "A rapid zoom out should land at Low");
     const View equator{{}, 1000.0};
     const View northern{mercator(0, 60.0), 1000.0};
@@ -149,8 +151,8 @@ void checkPaging(const fs::path& cache) {
     });
     map.update(overview, viewport);
     require(signalled.wait_for(2s) == std::future_status::ready, "Asynchronous basemap discovery did not wake the UI");
-    waitFor(map, overview, "resolution crude");
-    require(map.usingOsm(), "Installed crude coverage was not used");
+    waitFor(map, overview, "resolution low");
+    require(map.usingOsm(), "Installed low coverage was not used");
     require(!map.confirmPresentation() && map.profileReport().find("request-to-present p95 ms") != std::string::npos,
             "Visible coverage acceptance did not record its request-to-present latency");
     const auto coarse = map.renderSet().pages.front().geometry;
@@ -192,7 +194,7 @@ void checkPaging(const fs::path& cache) {
     waitFor(map, local, "resolution full");
     const std::array<const Chart*, 1> presented{map.renderSet().pages.back().geometry.get()};
     require(map.degradeForGpu(presented), "GPU pressure did not select a prepared coarser level");
-    waitFor(map, local, "resolution crude");
+    waitFor(map, local, "resolution low");
     // Destroy the controller and worker pool while speculative work may be pending.
 }
 
@@ -257,7 +259,7 @@ int main() {
         createFixture(shapefile);
         const ResourceManager resources;
         const auto cache = fixture.path / "both";
-        static_cast<void>(prepareBasemap(cache, source(shapefile, BasemapResolution::crude, "first-crude"), 2, resources));
+        static_cast<void>(prepareBasemap(cache, source(shapefile, BasemapResolution::low, "first-low"), 2, resources));
         static_cast<void>(prepareBasemap(cache, source(shapefile, BasemapResolution::full, "first-full"), 2, resources));
         checkPaging(cache);
         checkResourcePressure(cache);

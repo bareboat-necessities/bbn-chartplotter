@@ -8,6 +8,7 @@
 #include "relief/terrain_constraints.hpp"
 #include "scheduler/scheduler.hpp"
 
+#include <array>
 #include <chrono>
 #include <compare>
 #include <cstdint>
@@ -71,6 +72,15 @@ void downloadReliefRasters(Bounds geographicArea, const std::filesystem::path& c
                            const ReliefDownloadProgress& progress = {}, std::stop_token stop = {},
                            const ReliefDownload& download = {}, const ReliefDownload& metadata = {},
                            ReliefProviderSelection providers = defaultReliefProviders());
+
+// Plan all pack windows together so overlapping boxes share each provider tile.
+struct PackReliefPlan {
+    std::size_t windows{}, requests{}, unique{};
+    std::array<std::vector<ReliefTile>, reliefProviderCount> tiles;
+};
+PackReliefPlan planPackRelief(std::span<const Bounds> areas);
+void downloadPackRelief(PackReliefPlan plan, const std::filesystem::path& cache,
+                        const ReliefDownloadProgress& progress);
 
 struct ReliefPreparationResult {
     std::size_t ready{}; // Successfully persisted or reopened regional heightfields.

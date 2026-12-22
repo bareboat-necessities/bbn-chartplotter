@@ -618,6 +618,15 @@ void testFlatOceanUsesCoarserCoverage() {
         .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 5,
     });
     const auto ready = [](const auto& frame) { return has(frame, root) && !frame.pending; };
+    TerrainEngine base(workers, {
+        .load = [&](TerrainTileId id, std::stop_token) { return load(id, 5000); },
+        .wake = [&] { wake.signal(); }, .resources = {}, .maxZoom = 5,
+        .beyondWorldTier = [](TerrainTileId id) { return id.zoom > 3; },
+    });
+    const auto limited = wake.until(base, view, ready);
+    expect(std::ranges::any_of(limited.tiles, [](const auto& value) { return value->id.zoom == 3; }) &&
+           std::ranges::none_of(limited.tiles, [](const auto& value) { return value->id.zoom > 3; }),
+           "Low world relief should retain parents and stop at zoom 3");
     const auto coarse = wake.until(flat, view, ready);
     const auto detailed = wake.until(rough, view, ready);
     expect(std::ranges::none_of(coarse.tiles, [](const auto& value) { return value->id.zoom == 5; }) &&

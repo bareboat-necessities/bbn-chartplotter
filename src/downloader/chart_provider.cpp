@@ -5,7 +5,7 @@
 #include "downloader/chart_provider.hpp"
 #include "downloader/provider_viewport.hpp"
 #include "cache/source_fingerprint.hpp"
-#include "charts/inventory_store.hpp"
+#include "charts/pack_inventory.hpp"
 #include "charts/osea_product.hpp"
 #include "core/navigation.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
@@ -446,30 +446,38 @@ static std::shared_ptr<ProviderCatalogue> openRemoteProviderCatalogue(const Prov
 static std::shared_ptr<ProviderCatalogue> openInstalledProviderCatalogue(ChartProvider provider, const fs::path& cache,
                                                                         std::stop_token stop) {
     auto result = std::make_shared<ProviderCatalogue>();
-    const auto database = cache / "chart-inventory.sqlite";
-    if (!fs::is_regular_file(database)) return result;
-    const InventoryStore inventory(database);
     const bool brazil = provider == ChartProvider::brasil;
-    for (auto& revision : inventory.candidates("installed", {-180, -90, 180, 90}, provider,
-                                                InventoryCoverage::bounds)) {
-        if (stop.stop_requested()) throw std::runtime_error("Provider inventory read canceled");
-        if (revision.status == InventoryStatus::withdrawn ||
-            revision.generationManifest.empty() || revision.generationManifest.is_absolute() ||
-            !fs::is_regular_file(cache / revision.generationManifest)) continue;
-        ProviderCell cell;
-        cell.provider = provider;
-        cell.cell = std::move(revision.cell.cell);
-        cell.packageId = brazil ? cell.cell : revision.cell.source.stem().string();
-        if (!safeIdentifier(cell.cell) || !safeIdentifier(cell.archiveId())) continue;
-        cell.edition = std::move(revision.cell.edition);
-        cell.update = std::move(revision.cell.update);
-        cell.issueDate = std::move(revision.issueDate);
-        cell.producer = std::move(revision.producer);
-        cell.packageVersion = std::move(revision.providerFingerprint);
-        cell.coverage = std::move(revision.cell.coverage);
-        cell.compilationScale = revision.cell.compilationScale;
-        auto id = cell.id();
-        result->emplace(std::move(id), std::move(cell));
+    std::vector<fs::path> roots{cache};
+    if (isRasterProvider(provider)) {
+        for (const auto& path : chartPackRoots()) {
+            if (path.parent_path().filename() == (brazil ? "brazil-raster" : "peru-raster")) roots.push_back(path);
+        }
+    }
+    for (const auto& directory : roots) {
+        const auto path = directory / "chart-inventory.sqlite";
+        if (!fs::is_regular_file(path)) continue;
+        const InventoryStore inventory(path, directory != cache);
+        for (auto& revision : inventory.candidates("installed", {-180, -90, 180, 90}, provider,
+                                                    InventoryCoverage::bounds)) {
+            if (stop.stop_requested()) throw std::runtime_error("Provider inventory read canceled");
+            if (revision.status == InventoryStatus::withdrawn ||
+                revision.generationManifest.empty() || revision.generationManifest.is_absolute() ||
+                !fs::is_regular_file(directory / revision.generationManifest)) continue;
+            ProviderCell cell;
+            cell.provider = provider;
+            cell.cell = std::move(revision.cell.cell);
+            cell.packageId = brazil ? cell.cell : revision.cell.source.stem().string();
+            if (!safeIdentifier(cell.cell) || !safeIdentifier(cell.archiveId())) continue;
+            cell.edition = std::move(revision.cell.edition);
+            cell.update = std::move(revision.cell.update);
+            cell.issueDate = std::move(revision.issueDate);
+            cell.producer = std::move(revision.producer);
+            cell.packageVersion = std::move(revision.providerFingerprint);
+            cell.coverage = std::move(revision.cell.coverage);
+            cell.compilationScale = revision.cell.compilationScale;
+            auto id = cell.id();
+            result->emplace(std::move(id), std::move(cell));
+        }
     }
     return result;
 }
@@ -566,6 +574,14 @@ fs::path oseaCataloguePath(const fs::path& cache, OseaRegion region) {
 
 std::shared_ptr<ProviderCatalogue> openOseaRegion(OseaRegion region, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
+    // Preserve the upstream grid, logical bands and display envelopes. A
+    // catalogue describes the region, availability comes from installed heads.
+    if (offline && !fs::is_regular_file(oseaCataloguePath(cache, region))) {
+        for (const auto& root : vectorPackRoots("osea-")) {
+            const auto path = oseaCataloguePath(root, region);
+            if (fs::is_regular_file(path)) return readCatalogue(oseaProvider(region), path, stop);
+        }
+    }
     return openRemoteProviderCatalogue(oseaProvider(region), cache, policy, offline, stop, resources, false);
 }
 

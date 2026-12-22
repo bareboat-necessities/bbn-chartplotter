@@ -3,6 +3,9 @@
 */
 
 #include "terrain/terrain_canvas.hpp"
+#include "charts/basemap_runtime.hpp"
+#include "charts/pack_roots.hpp"
+#include "terrain/terrain_store.hpp"
 
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
@@ -75,6 +78,10 @@ public:
 
     std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop) {
         const terrain_trace::Scope trace("canvas_tile_load", id);
+        if (auto prepared = installedTerrain(id)) {
+            // Keep chart overlays dynamic so newer ENC soundings can replace packed evidence.
+            return surface_.load()->apply(std::move(prepared), stop);
+        }
         if (id.zoom == 0 && world_.revision() == 0 && !packagedRoot_.load()) {
             try {
                 if (auto root = world_.loadPackagedRoot(stop)) {
@@ -154,6 +161,9 @@ public:
                 .surfaceDetailZoom = [this](TerrainTileId id) {
                     return surface_->detailZoom(id);
                 },
+                .beyondWorldTier = [this](TerrainTileId id) {
+                    return id.zoom > worldLimit_ && !installedRegionalTerrain(id);
+                },
             });
         }
     }
@@ -200,6 +210,22 @@ public:
                 }
             }
             if (active || approaching) {
+                const auto generation = packGeneration();
+                if (generation != packs_) {
+                    packs_ = generation;
+                    hasWorld_ = std::ranges::any_of(packRoots(), [](const auto& root) {
+                        return root.parent_path().filename()=="world-3d";
+                    });
+                    engine_->invalidate();
+                }
+                if (hasWorld_) {
+                    const auto pixel = drawable.x > 0 && drawable.y > 0 && size.x > 0 && size.y > 0
+                        ? view.metersPerPixel * std::min(size.x/drawable.x,size.y/drawable.y) : view.metersPerPixel;
+                    tier_ = basemapResolutionForScale(displayedScale(view,pixel),tier_);
+                    constexpr std::array limits{3,5,7,9};
+                    const auto level = std::max(BasemapResolution::low,*tier_);
+                    worldLimit_ = limits.at(static_cast<unsigned>(level)-static_cast<unsigned>(BasemapResolution::low));
+                } else worldLimit_ = maximumTerrainZoom;
                 refreshSources();
                 const auto viewport = viewportBounds(view, displayedSize(view, size), terrainLodGuardPixels);
                 auto domains = viewport.valid() ? source_->detailDomains(viewport) : std::vector<TerrainTileId>{};
@@ -310,6 +336,10 @@ private:
     Scheduler::JobId refreshJob_{};
     std::chrono::steady_clock::time_point nextRefresh_{};
     std::vector<TerrainTileId> detailDomains_;
+    std::size_t packs_{};
+    bool hasWorld_{};
+    std::optional<BasemapResolution> tier_;
+    int worldLimit_{maximumTerrainZoom};
     std::uint64_t worldRevision_{};
     std::size_t limited_{};
     bool regionalReady_{};

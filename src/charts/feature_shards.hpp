@@ -11,13 +11,9 @@
 #include <vector>
 
 namespace chart {
-#if defined(__aarch64__) || defined(_M_ARM64)
-inline constexpr unsigned nativeFeatureShards = 2;
-#elif defined(__x86_64__) || defined(_M_X64)
-inline constexpr unsigned nativeFeatureShards = 8;
-#else
-inline constexpr unsigned nativeFeatureShards = 1;
-#endif
+// Portable default for newly created chart caches. Existing feature stores
+// load the count from their routing database, including after relocation.
+inline constexpr unsigned nativeFeatureShards = 4;
 
 struct FeatureRegion {
     std::string key;

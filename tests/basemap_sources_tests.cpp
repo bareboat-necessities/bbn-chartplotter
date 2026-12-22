@@ -46,7 +46,7 @@ constexpr std::string_view root = "RncProductCatalogChartCatalogs";
 constexpr std::string_view endpoint = "https://github.com/chartcatalogs/shapefiles/releases/download/";
 constexpr std::string_view timestamp = "2024-04-20T00:00:00Z";
 constexpr std::string_view version = "fixture.1";
-constexpr std::string_view crudeStem = "basemap_crude_10x10";
+constexpr std::string_view lowStem = "basemap_low";
 constexpr std::size_t readAheadCapacity = 8;
 
 struct ReadAheadCancellation {
@@ -141,33 +141,33 @@ void checkDownloadCheckpointLimit(const Scratch& scratch) {
 
 void parseCatalogue(const Scratch& scratch) {
     const auto input = scratch.directory / "catalogue.xml";
-    const auto crude = catalogueEntry("basemap_c", packageUrl(version, "crude"), timestamp);
-    const auto older = catalogueEntry("basemap_c", packageUrl("fixture.0", "crude"), "2024-01-01T00:00:00Z");
+    const auto low = catalogueEntry("basemap_l", packageUrl(version, "low"), timestamp);
+    const auto older = catalogueEntry("basemap_l", packageUrl("fixture.0", "low"), "2024-01-01T00:00:00Z");
     const auto medium = catalogueEntry("basemap_i", packageUrl(version, "medium"), timestamp);
-    write(input, catalogue(medium + crude + older));
+    write(input, catalogue(medium + low + older));
     const auto entries = chart::readBasemapCatalogue(input);
-    require(entries.size() == 2 && entries[0].resolution == BasemapResolution::crude &&
+    require(entries.size() == 2 && entries[0].resolution == BasemapResolution::low &&
         entries[0].version == version && entries[1].resolution == BasemapResolution::medium,
         "Catalogue must select the newest release and interpret the medium catalogue ID");
     const auto badCatalogue = [&](std::string_view contents) {
         write(input, contents);
         return rejects([&] { (void)chart::readBasemapCatalogue(input); });
     };
-    require(badCatalogue(catalogue(crude + catalogueEntry("basemap_c", packageUrl("different", "crude"), timestamp))),
+    require(badCatalogue(catalogue(low + catalogueEntry("basemap_l", packageUrl("different", "low"), timestamp))),
         "Reject conflicting releases for the same timestamp");
-    const auto alternateOlder = catalogueEntry("basemap_c", packageUrl("older", "crude"), "2024-01-01T00:00:00Z");
-    for (const auto& charts : {older + alternateOlder + crude, crude + alternateOlder + older}) {
+    const auto alternateOlder = catalogueEntry("basemap_l", packageUrl("older", "low"), "2024-01-01T00:00:00Z");
+    for (const auto& charts : {older + alternateOlder + low, low + alternateOlder + older}) {
         write(input, catalogue(charts));
         const auto selected = chart::readBasemapCatalogue(input);
         require(selected.size() == 1 && selected[0].version == version,
             "Ignore superseded release conflicts consistently in either catalogue order");
     }
-    require(badCatalogue(catalogue(catalogueEntry("basemap_c", packageUrl("../old", "crude"), timestamp))),
+    require(badCatalogue(catalogue(catalogueEntry("basemap_l", packageUrl("../old", "low"), timestamp))),
         "Reject release paths with unchecked components");
-    require(badCatalogue(catalogue(catalogueEntry("basemap_c", packageUrl(version, "crude"), "2024-02-30T00:00:00Z"))),
+    require(badCatalogue(catalogue(catalogueEntry("basemap_l", packageUrl(version, "low"), "2024-02-30T00:00:00Z"))),
         "Reject impossible dates");
-    require(badCatalogue("<" + std::string(root) + ">" + crude), "Reject truncated XML");
-    require(badCatalogue("<!DOCTYPE test [<!ENTITY local SYSTEM 'file:///etc/passwd'>]>" + catalogue(crude)),
+    require(badCatalogue("<" + std::string(root) + ">" + low), "Reject truncated XML");
+    require(badCatalogue("<!DOCTYPE test [<!ENTITY local SYSTEM 'file:///etc/passwd'>]>" + catalogue(low)),
         "Reject catalogue entities");
 }
 
@@ -257,7 +257,7 @@ void backgroundInstall(const Scratch& scratch) {
     using namespace std::chrono_literals;
     using chart::Priority;
     const auto cache = scratch.directory / "online";
-    constexpr std::array ids{"basemap_c", "basemap_l", "basemap_i", "basemap_h", "basemap_f"};
+    constexpr std::array ids{"basemap_l", "basemap_i", "basemap_h", "basemap_f"};
     std::string entries;
     for (std::size_t i = 0; i < ids.size(); ++i) {
         const auto name = chart::basemapResolutionName(static_cast<BasemapResolution>(i));
@@ -298,7 +298,7 @@ void backgroundInstall(const Scratch& scratch) {
     release.set_value();
     occupied.get();
     require(chart::installedBasemapSources(cache).size() == 1 && !fs::exists(packagePath(cache, "low")) &&
-            fs::exists(packagePath(cache, "crude")),
+            fs::exists(packagePath(cache, "medium")),
             "A cancelled preparation should leave just its installed source ready to resume");
 
     // Hold Medium until the stationary viewer has presented Low. The normal
@@ -324,8 +324,8 @@ void backgroundInstall(const Scratch& scratch) {
         return page.geometry == previous && !page.target;
     }) && map.confirmPresentation(), "Upgrade discarded visible coverage before presentation");
     const chart::BasemapMeshStore store(cache);
-    require(!store.available(BasemapResolution::crude), "Background preparation should skip Crude");
-    for (std::size_t i = 1; i < ids.size(); ++i) {
+
+    for (std::size_t i = 0; i < ids.size(); ++i) {
         require(store.available(static_cast<BasemapResolution>(i)), "An intermediate mesh was skipped");
     }
 }
@@ -333,9 +333,9 @@ void backgroundInstall(const Scratch& scratch) {
 void localImport(const Scratch& scratch) {
     const auto cache = scratch.directory / "import-cache";
     const auto input = scratch.directory / "import-source";
-    (void)shapefile(input, crudeStem);
+    (void)shapefile(input, lowStem);
     const auto installed = chart::importBasemapSources(cache, input);
-    require(installed.size() == 1 && installed[0].resolution == BasemapResolution::crude &&
+    require(installed.size() == 1 && installed[0].resolution == BasemapResolution::low &&
         installed[0].sourceBytes > 0 && installed[0].archiveBytes == 0 && installed[0].fingerprint.size() == 64,
         "Import must publish a hashed local source");
     const auto again = chart::importBasemapSources(cache, input);
@@ -371,8 +371,8 @@ void localImport(const Scratch& scratch) {
     // Leave the manifest alone while an entry cannot be confirmed, such as a
     // source that cannot be read for now, so its registration survives.
     const auto levels = scratch.directory / "two-levels";
-    (void)shapefile(levels, crudeStem);
-    (void)shapefile(levels, "basemap_low", 10.0);
+    (void)shapefile(levels, lowStem);
+    (void)shapefile(levels, "basemap_medium", 10.0);
     const auto both = scratch.directory / "two-level-cache";
     const auto pair = chart::importBasemapSources(both, levels);
     require(pair.size() == 2, "Cannot import two basemap levels");
@@ -394,9 +394,9 @@ void localImport(const Scratch& scratch) {
         "A readable basemap source must be listed again, with its new times recorded");
 
     const auto invalid = scratch.directory / "bad-import";
-    (void)shapefile(invalid, crudeStem, 30.0);
-    const auto low = shapefile(invalid, "basemap_low");
-    auto missing = low;
+    (void)shapefile(invalid, lowStem, 30.0);
+    const auto medium = shapefile(invalid, "basemap_medium");
+    auto missing = medium;
     missing.replace_extension(".prj");
     fs::remove(missing);
     require(rejects([&] { (void)chart::importBasemapSources(cache, invalid); }),
@@ -411,16 +411,16 @@ void localImport(const Scratch& scratch) {
         fs::file_size(repaired[0].shapefile) > 16, "Reimporting original geometry must repair damaged source files");
 
     const auto replacement = scratch.directory / "null-replacement";
-    const auto replacementFile = shapefile(replacement, crudeStem, 45.0, ShapeRecords::nullOnly);
+    const auto replacementFile = shapefile(replacement, lowStem, 45.0, ShapeRecords::nullOnly);
     require(rejects([&] { (void)chart::importBasemapSources(cache, replacement); }),
         "Reject polygon shapefiles that contain only null geometry");
     require(chart::installedBasemapSources(cache)[0].fingerprint == repaired[0].fingerprint,
         "Rejecting a null shapefile must preserve the active import");
     for (const auto& part : fs::directory_iterator(replacementFile.parent_path())) fs::remove(part.path());
-    (void)shapefile(replacement, crudeStem, 45.0, ShapeRecords::nullThenPolygon);
+    (void)shapefile(replacement, lowStem, 45.0, ShapeRecords::nullThenPolygon);
     std::string replacementFingerprint;
     {
-        const chart::CacheLock reader(chart::basemapPreparationLockPath(cache, BasemapResolution::crude), {});
+        const chart::CacheLock reader(chart::basemapPreparationLockPath(cache, BasemapResolution::low), {});
         const auto replaced = chart::importBasemapSources(cache, replacement);
         require(replaced.size() == 1 && replaced[0].fingerprint != repaired[0].fingerprint,
             "An initial null record must not prevent importing real polygons");
@@ -438,7 +438,7 @@ void localImport(const Scratch& scratch) {
 
 void checkConcatenatedStreams(const Scratch& scratch) {
     const auto source = scratch.directory / "stream-source";
-    (void)shapefile(source, crudeStem, 0.0, ShapeRecords::polygons, 18000);
+    (void)shapefile(source, lowStem, 0.0, ShapeRecords::polygons, 18000);
     const auto tar = scratch.directory / "uncompressed.tar";
     createArchive(tar, source, false, false);
     std::ifstream input(tar, std::ios::binary);
@@ -463,16 +463,16 @@ void checkConcatenatedStreams(const Scratch& scratch) {
     }
     const auto tail = archive.size();
     append(std::string(4096, '\0'));
-    const auto entry = catalogueEntry("basemap_c", packageUrl(version, "crude"), timestamp);
+    const auto entry = catalogueEntry("basemap_l", packageUrl(version, "low"), timestamp);
     const auto run = [&](std::string_view name, unsigned jobs, unsigned mib, unsigned expected) {
         const auto cache = scratch.directory / name;
         write(cache / "basemap" / "catalogue.xml", catalogue(entry));
-        write(packagePath(cache, "crude"), archive);
+        write(packagePath(cache, "low"), archive);
         chart::ResourceBudgets budget;
         budget.temporaryBytes = mib << 20;
         const chart::ResourceManager resources(budget);
         std::optional<chart::BasemapArchiveProfile> profile;
-        const auto result = chart::installBasemapSources(cache, BasemapResolution::crude, true, false, {}, &resources,
+        const auto result = chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &resources,
             [&](const auto& update) {
                 if (update.archiveProfile) {
                     require(update.bytes == archive.size(), "Incorrect total for concatenated XZ input");
@@ -498,23 +498,23 @@ void checkConcatenatedStreams(const Scratch& scratch) {
 void recoverDownload(const Scratch& scratch) {
     const auto cache = scratch.directory / "recover-cache";
     const auto source = scratch.directory / "archive-source";
-    const auto low = scratch.directory / "archive-low";
-    (void)shapefile(source, crudeStem);
-    (void)shapefile(low, "basemap_low");
-    const auto crude = catalogueEntry("basemap_c", packageUrl(version, "crude"), timestamp);
-    const auto lowEntry = catalogueEntry("basemap_l", packageUrl(version, "low"), timestamp);
-    write(cache / "basemap" / "catalogue.xml", catalogue(crude + lowEntry));
+    const auto medium = scratch.directory / "archive-medium";
+    (void)shapefile(source, lowStem);
+    (void)shapefile(medium, "basemap_medium");
+    const auto low = catalogueEntry("basemap_l", packageUrl(version, "low"), timestamp);
+    const auto mediumEntry = catalogueEntry("basemap_i", packageUrl(version, "medium"), timestamp);
+    write(cache / "basemap" / "catalogue.xml", catalogue(low + mediumEntry));
     const auto interrupted = cache / "basemap" / "sources" / ".staging" / "interrupted.txt";
     write(interrupted, "unpublished");
-    const auto package = packagePath(cache, "crude");
+    const auto package = packagePath(cache, "low");
     createArchive(package, source);
     const auto archiveBytes = fs::file_size(package);
-    const auto incomplete = packagePath(cache, "low");
-    createArchive(incomplete, low, true);
+    const auto incomplete = packagePath(cache, "medium");
+    createArchive(incomplete, medium, true);
     std::vector<chart::BasemapSourceProgress> progress;
     const auto report = [&](const auto& update) { progress.push_back(update); };
     require(rejects([&] {
-        (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, nullptr, report);
+        (void)chart::installBasemapSources(cache, BasemapResolution::medium, true, false, {}, nullptr, report);
     }),
         "Reject a cached TAR with a traversal path while offline");
     require(!progress.empty() && std::ranges::none_of(progress, [](const auto& update) {
@@ -527,21 +527,21 @@ void recoverDownload(const Scratch& scratch) {
     require(installed.size() == 1 && installed[0].version == version &&
         installed[0].archiveBytes == archiveBytes && !fs::exists(package),
         "Recover a completed archive offline and keep it installed if a later level fails");
-    createArchive(incomplete, low);
+    createArchive(incomplete, medium);
     fs::resize_file(incomplete, fs::file_size(incomplete) - 10);
     require(rejects([&] {
-        (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, nullptr, {},
+        (void)chart::installBasemapSources(cache, BasemapResolution::medium, true, false, {}, nullptr, {},
                                            {.decodeJobs = 2});
     }),
         "Reject a truncated XZ even if the TAR members have already been decoded");
     require(chart::installedBasemapSources(cache).size() == 1,
         "Discarding a corrupt generation must preserve existing resolutions");
-    createArchive(incomplete, low);
-    write(cache / "basemap" / "catalogue.xml", catalogue(lowEntry));
+    createArchive(incomplete, medium);
+    write(cache / "basemap" / "catalogue.xml", catalogue(mediumEntry));
     auto budgets = chart::ResourceBudgets{};
     budgets.temporaryBytes = 70U << 20;
     const chart::ResourceManager limited(budgets);
-    require(rejects([&] { (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &limited); }) &&
+    require(rejects([&] { (void)chart::installBasemapSources(cache, BasemapResolution::medium, true, false, {}, &limited); }) &&
         fs::is_regular_file(incomplete), "Keep a completed archive when local extraction cannot reserve its memory");
     budgets.temporaryBytes = 71U << 20;
     const chart::ResourceManager adequate(budgets);
@@ -550,20 +550,20 @@ void recoverDownload(const Scratch& scratch) {
     using Phase = chart::BasemapSourcePhase;
     std::stop_source canceled;
     require(rejects([&] {
-        (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, canceled.get_token(), &readAhead,
+        (void)chart::installBasemapSources(cache, BasemapResolution::medium, true, false, canceled.get_token(), &readAhead,
             [&](const auto& update) { if (update.phase == Phase::extracting) canceled.request_stop(); }, {.decodeJobs = 2});
     }) && fs::is_regular_file(incomplete) && chart::installedBasemapSources(cache).size() == 1,
         "Canceling extraction keeps its complete archive and the previously installed resolution");
 
-    const auto largeLow = scratch.directory / "large-archive-low";
-    const auto largeShape = shapefile(largeLow, "basemap_low", 0.0, ShapeRecords::polygons, 16'000);
+    const auto largeMedium = scratch.directory / "large-archive-medium";
+    const auto largeShape = shapefile(largeMedium, "basemap_medium", 0.0, ShapeRecords::polygons, 16'000);
     require(fs::file_size(largeShape) > (2U << 20), "Cancellation fixture must exceed the decoded read-ahead window");
-    createArchive(incomplete, largeLow);
+    createArchive(incomplete, largeMedium);
     const auto completeSize = fs::file_size(incomplete);
     {
         ReadAheadCancellation fullWindow;
         require(rejects([&] {
-            (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, fullWindow.stop.get_token(),
+            (void)chart::installBasemapSources(cache, BasemapResolution::medium, true, false, fullWindow.stop.get_token(),
                                                &readAhead, {}, {.decodeJobs = 2});
         }) && fullWindow.stop.stop_requested() && fullWindow.expandedBlocks == readAheadCapacity,
             "Cancel extraction after the worker has filled the read-ahead window");
@@ -573,12 +573,12 @@ void recoverDownload(const Scratch& scratch) {
         "Full-window cancellation releases the worker and keeps the archive and installed source");
 
     progress.clear();
-    const auto completed = chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &adequate,
+    const auto completed = chart::installBasemapSources(cache, BasemapResolution::medium, true, false, {}, &adequate,
                                                        report, {.profile = true, .decodeJobs = 2});
-    require(completed.size() == 2 && completed[1].resolution == BasemapResolution::low && !fs::exists(incomplete),
+    require(completed.size() == 2 && completed[1].resolution == BasemapResolution::medium && !fs::exists(incomplete),
         "Complete the recovery when the catalogue only lists the level still missing");
     require(!progress.empty() && progress.front().phase == Phase::catalogue &&
-        progress.back().phase == Phase::installed && progress.back().resolution == BasemapResolution::low &&
+        progress.back().phase == Phase::installed && progress.back().resolution == BasemapResolution::medium &&
         std::ranges::count_if(progress, [](const auto& update) { return update.archiveProfile.has_value(); }) == 1 &&
         std::ranges::any_of(progress, [&](const auto& update) {
             return update.phase == Phase::extracting && update.bytes == completed[1].archiveBytes &&
@@ -588,14 +588,14 @@ void recoverDownload(const Scratch& scratch) {
         }) && std::ranges::none_of(progress, [](const auto& update) { return update.phase == Phase::downloading; }),
         "Offline archive recovery reports extraction and installation without transfer activity");
     progress.clear();
-    (void)chart::installBasemapSources(cache, BasemapResolution::low, true, false, {}, &adequate, report);
+    (void)chart::installBasemapSources(cache, BasemapResolution::medium, true, false, {}, &adequate, report);
     require(progress.empty(), "Warm installation does not reopen the catalogue or source archives");
     require(chart::basemapSourceStorage(cache).temporaryBytes == 0, "Completed installation must release staging space");
 
     const auto readAheadCache = scratch.directory / "read-ahead-cache";
-    write(readAheadCache / "basemap" / "catalogue.xml", catalogue(crude));
-    createArchive(packagePath(readAheadCache, "crude"), source);
-    const auto threaded = chart::installBasemapSources(readAheadCache, BasemapResolution::crude, true, false, {},
+    write(readAheadCache / "basemap" / "catalogue.xml", catalogue(low));
+    createArchive(packagePath(readAheadCache, "low"), source);
+    const auto threaded = chart::installBasemapSources(readAheadCache, BasemapResolution::low, true, false, {},
                                                       &readAhead, report, {.profile = true, .decodeJobs = 2});
     require(threaded.size() == 1 && threaded[0].fingerprint == installed[0].fingerprint &&
         std::ranges::any_of(progress, [](const auto& update) {

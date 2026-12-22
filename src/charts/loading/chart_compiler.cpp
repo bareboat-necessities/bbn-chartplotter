@@ -9,7 +9,7 @@ namespace chart {
 namespace chart_loading {
 
 std::optional<Chart> cachedChart(const fs::path& file, const ResourceManager* resources, std::stop_token stop,
-                                const ChartMeshRequest& request, ResourceReservation* preparation) {
+                                const ChartMeshRequest& request, ResourceReservation* preparation, bool touch) {
     if (!fs::exists(file)) {
         return std::nullopt;
     }
@@ -31,7 +31,7 @@ std::optional<Chart> cachedChart(const fs::path& file, const ResourceManager* re
                 return read(view.required);
             }
         }();
-        markCacheEntryUsed(file);
+        if (touch) markCacheEntryUsed(file);
         return chart;
     } catch (const ResourcePressure&) {
         checkStop(stop);
@@ -71,8 +71,9 @@ std::string portrayalKey(const NativePortrayalOptions& portrayal, std::string_vi
     key.imbue(std::locale::classic());
     key.precision(std::numeric_limits<double>::max_digits10);
     key << layoutDigest;
-    // Only catalogue meshes used baked-in widths. Basic safety variants
-    // must keep their original cache keys.
+    // Formerly an absent override meant two shades for ordinary charts.
+    // Separate the new defaults even when the catalogue itself is unchanged.
+    key << ":depth-shading-v2";
     if (!layoutDigest.empty()) key << ":bounded-pens-v2";
     const auto append = [&](const auto& value) {
         key << ':';
@@ -119,7 +120,7 @@ PortrayalSettings settingsFor(const NativePortrayalOptions& options, const fs::p
         std::min(settings.shallow_contour, settings.safety_contour));
     settings.deep_contour = options.deep_contour.value_or(
         std::max(settings.deep_contour, settings.safety_contour));
-    settings.two_shades = options.two_shades.value_or(!settings.chart_one);
+    settings.two_shades = options.two_shades.value_or(settings.two_shades);
     settings.shallow_pattern = options.shallow_pattern.value_or(false);
     settings.show_contour_labels = options.show_contour_labels.value_or(settings.chart_one);
     settings.simplified_symbols = simplifiedSymbols(options);
@@ -456,7 +457,7 @@ NativePortrayalOptions ChartCompiler::implicitSafetyDefaults(const PortrayalSett
 
 std::string ChartCompiler::meshConfiguration(const NativePortrayalOptions& portrayal, std::stop_token stop) const {
     const auto& catalogue = vectorPortrayal_->catalogue;
-    auto configuration = catalogue ? portrayalKey(portrayal, catalogue->layoutDigest(), stop) : "basic";
+    auto configuration = catalogue ? portrayalKey(portrayal, catalogue->layoutDigest(), stop) : "basic-depth-v2";
     if (!catalogue && portrayal != NativePortrayalOptions{}) {
         configuration += '-' + portrayalKey(portrayal, {}, stop);
     }

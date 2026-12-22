@@ -4,14 +4,14 @@ The **OSM basemap visual regression and profiling** workflow builds the same cod
 Debian Trixie on amd64 and arm64. Its `osm-basemap-visuals-<architecture>` artifacts
 contain PNGs, source and viewport metadata, preparation profiles, frame profiles, and
 Vulkan validation logs. The `basemap-visuals` pull request label runs a partial-install
-suite through medium resolution. `basemap-visuals-full` runs all five resolutions plus
+suite through medium resolution. `basemap-visuals-full` runs all four resolutions plus
 the official-chart coverage cases. The full suite transfers about 791 MB of compressed
 OSM source data per architecture for the April 2024 catalogue and needs free space
 for source copies, prepared generations, and all build products.
 
 | View | Requested BBN scale | Coverage or rendering exercised |
 | --- | ---: | --- |
-| Worldwide | 1:111,000,000 | Crude, Natural Earth, and an installation with only full prepared |
+| Worldwide | 1:111,000,000 | Low, Natural Earth, and an installation with only full prepared |
 | Open Atlantic | 1:6,000,000 | Low and uniform unknown-depth water |
 | North Sea | 1:7,200,000 | Low coastline |
 | Helsinki | 1:580,000 | Medium, day, dusk, and night |
@@ -50,7 +50,7 @@ xvfb-run -a -s '-screen 0 1400x1000x24 -noreset' \
     --capture-opencpn opencpn
 ```
 
-Use `--levels crude,low,medium` and omit `--install` to test an existing partial
+Use `--levels low,medium` and omit `--install` to test an existing partial
 cache. Use `--official` to allow the runner to fetch NOAA and inland ENCs, the
 Peru raster, and relief inputs for overlap scenes. The suite first verifies an
 online capture for each official source, then captures it again offline.
@@ -90,7 +90,7 @@ renderer metrics.
 
 ### Candidate measurements
 
-The initial amd64 software-Vulkan run with original OpenCPN crude, low and
+The measurements below predate removal of the former lowest level. The initial amd64 software-Vulkan run with original OpenCPN crude, low and
 medium data took **1.502 s** for cold preparation and **0.114 s** for median warm
 preparation. Every prepared mesh path, size and modification time was retained.
 At the Helsinki viewport the median change from enabling the basemap was

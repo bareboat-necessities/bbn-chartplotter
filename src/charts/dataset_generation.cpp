@@ -87,15 +87,22 @@ int openDatasetGenerationLease(const fs::path& bundle, bool create) {
 }
 
 DatasetGeneration::DatasetGeneration(const fs::path& cacheDirectory, DatasetVersionRef version,
-                                     fs::path featureDatabase, std::stop_token stop)
+                                     fs::path featureDatabase, std::stop_token stop, bool packed)
     : version_(std::move(version)), featureDatabase_(std::move(featureDatabase)),
       bundle_(cacheDirectory / generationDirectory / version_.fingerprint) {
     if (!datasetGenerationFingerprint(version_.fingerprint)) throw std::invalid_argument("Invalid generation digest");
     // Feature rows and inventory revisions name the same source. Use the
     // cache-relative spelling that the inventory stores.
     version_.source = datasetSourceRecord(cacheDirectory, version_.source);
-    fs::create_directories(bundle_.parent_path());
-    lease_ = openDatasetGenerationLease(bundle_, true);
+    if (packed) {
+        // Versions are retired as a unit. Never create files inside a pack.
+        auto lease = cacheDirectory;
+        lease += ".lease";
+        lease_ = openGenerationPath(lease, O_CREAT);
+    } else {
+        fs::create_directories(bundle_.parent_path());
+        lease_ = openDatasetGenerationLease(bundle_, true);
+    }
     if (lease_ < 0) throw std::system_error(errno, std::generic_category(), "Open chart generation lease");
     try {
         while (chart::platform::flock(lease_, LOCK_SH | LOCK_NB) != 0) {

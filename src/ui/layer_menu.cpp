@@ -25,9 +25,9 @@ namespace {
 struct Controls {
     explicit Controls(std::size_t layerCount)
         : showAll(layerCount), cancel(showAll + 1), apply(cancel + 1), focusCount(apply + 1),
-          previousPage(focusCount), nextPage(previousPage + 1), status(nextPage + 1) {}
+          previousPage(focusCount), nextPage(previousPage + 1), status(nextPage + 1), packs(status + 1) {}
 
-    std::size_t showAll, cancel, apply, focusCount, previousPage, nextPage, status;
+    std::size_t showAll, cancel, apply, focusCount, previousPage, nextPage, status, packs;
 };
 
 constexpr double tapSlop = 12;
@@ -97,6 +97,11 @@ struct Layout {
         return {{right - 2 * button - value, top, right - button - value, bottom},
                 {right - button, top, right, bottom},
                 {right - button - value, top, right - button, bottom}};
+    }
+
+    Bounds packs() const {
+        return {std::max(panel.west, panel.east - 86), panel.south + 2,
+                panel.east - 4, rowTop - 3};
     }
 
     Bounds panel, body, back, more, badge;
@@ -295,6 +300,8 @@ void LayerMenu::activate(Target target) {
         changeControls();
     } else if (control == actions.cancel) {
         close();
+    } else if (control == actions.packs) {
+        packRequest_ = true;
     } else if (control == actions.status) {
         model_.open();
         focus_ = page_ = 0;
@@ -310,6 +317,7 @@ std::optional<LayerMenu::Target> LayerMenu::hit(Point position) const {
     const Layout layout(size_, page_, count);
     const Controls actions(count);
     if (!open()) return statusVisible_ && contains(layout.badge, position) ? std::optional{Target{actions.status}} : std::nullopt;
+    if (contains(layout.packs(), position)) return Target{actions.packs};
     for (auto index = layout.first; index < std::min(layout.first + layout.rows, count); ++index) {
         const auto area = layout.row(index);
         if (!contains(area, position)) continue;
@@ -465,13 +473,14 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
         box(layout.panel, panel, 200);
         const auto headingX = layout.body.west + 4 * scaling;
         const auto headingWidth = layout.body.east - headingX - 4 * scaling;
-        label({headingX, layout.panel.south + 14 * scaling}, ui::tr("Layers"), headingWidth, 18, true);
+        label({headingX, layout.panel.south + 14 * scaling}, ui::tr("Layers"), headingWidth - 86, 18, true);
+        button(layout.packs(), "Packs", primary);
         const bool suppressesComposites = std::ranges::any_of(entries, [&](const LayerMenuEntry& entry) {
             return entry.suppressesCompositesWhenHidden && !model_.visible(&entry - entries.data());
         });
         const auto message = suppressesComposites ? ui::tr("Filtering disables composite chart images") :
             ui::tr("Changes take effect with Apply");
-        label({headingX, layout.panel.south + 34 * scaling}, message, headingWidth, 13, true);
+        label({headingX, layout.panel.south + 34 * scaling}, message, headingWidth - 86, 13, true);
         for (auto index = layout.first; index < std::min(layout.first + layout.rows, count); ++index) {
             const auto area = layout.row(index);
             const auto padding = 6 * scaling;

@@ -510,10 +510,7 @@ void downloadReliefRasters(Point center, double radiusNm, const fs::path& cache,
     downloadReliefRequests(requests, cache, offline, resources, progress, stop, download, metadata, providers);
 }
 
-void downloadReliefRasters(Bounds area, const fs::path& cache, bool offline, const ResourceManager* resources,
-                           const ReliefDownloadProgress& progress, std::stop_token stop,
-                           const ReliefDownload& download, const ReliefDownload& metadata,
-                           ReliefProviderSelection providers) {
+static ReliefRequests selectBox(Bounds area, ReliefProviderSelection providers) {
     if (!std::isfinite(area.west) || !std::isfinite(area.east) ||
         !std::isfinite(area.south) || !std::isfinite(area.north) ||
         std::abs(area.west) > 180 || std::abs(area.east) > 180 ||
@@ -529,7 +526,52 @@ void downloadReliefRasters(Bounds area, const fs::path& cache, bool offline, con
     if (extent.south >= extent.north || extent.west >= extent.east) {
         throw std::invalid_argument("Relief bounds outside the chart projection");
     }
-    const auto requests = reliefDownloadTiles(extent, area.center(), providers);
+    return reliefDownloadTiles(extent, area.center(), providers);
+}
+
+PackReliefPlan planPackRelief(std::span<const Bounds> areas) {
+    PackReliefPlan result;
+    const auto providers = defaultReliefProviders();
+    const auto collect = [&](const auto& self, Bounds box) -> void {
+        const auto selected = selectBox(box, providers);
+        ++result.windows;
+        for (std::size_t i=0; i<selected.tiles.size(); ++i) {
+            const auto& tiles = selected.tiles[i];
+            result.requests += tiles.size();
+            result.tiles[i].insert(result.tiles[i].end(), tiles.begin(), tiles.end());
+        }
+        // Retain uncapped parent requests as well as those from all four children.
+        if (!std::ranges::any_of(selected.capped, [](bool v){ return v; })) return;
+        const auto [w,s,e,n] = box;
+        if (std::max(e-w,n-s)<0.001) throw std::runtime_error("Relief provider request remains capped");
+        for (auto [a,b] : {std::pair{w,(w+e)/2},std::pair{(w+e)/2,e}})
+            for (auto [c,d] : {std::pair{s,(s+n)/2},std::pair{(s+n)/2,n}})
+                self(self, Bounds{a,c,b,d});
+    };
+    for (const auto& area : areas) {
+        if (area.east <= area.west) throw std::invalid_argument("Split pack windows at the antimeridian");
+        collect(collect, area);
+    }
+    for (auto& tiles : result.tiles) {
+        std::ranges::sort(tiles);
+        tiles.erase(std::unique(tiles.begin(),tiles.end()),tiles.end());
+        result.unique += tiles.size();
+    }
+    return result;
+}
+
+void downloadPackRelief(PackReliefPlan plan, const fs::path& cache, const ReliefDownloadProgress& progress) {
+    ResourceManager resources;
+    ReliefRequests batch;
+    batch.tiles = std::move(plan.tiles);
+    downloadReliefRequests(batch, cache, false, &resources, progress, {}, {}, {}, defaultReliefProviders());
+}
+
+void downloadReliefRasters(Bounds area, const fs::path& cache, bool offline, const ResourceManager* resources,
+                           const ReliefDownloadProgress& progress, std::stop_token stop,
+                           const ReliefDownload& download, const ReliefDownload& metadata,
+                           ReliefProviderSelection providers) {
+    const auto requests = selectBox(area, providers);
     downloadReliefRequests(requests, cache, offline, resources, progress, stop, download, metadata, providers);
 }
 

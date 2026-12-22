@@ -4,6 +4,7 @@
 
 #include "app/background_loader.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/pack_roots.hpp"
 #include "platform/files.hpp"
 #include <SDL.h>
 #include "cache/cache_lock.hpp"
@@ -111,7 +112,9 @@ std::string tile(const std::string& name = "B42", bool mixed = false,
     const auto bounds = [&] { for (auto n : {0, 500000000, 2500000, 502500000}) put(n); };
     put(6, 2);
     put(views, 2);
-    bounds();
+    if (views == osea::bandBit(3)) {
+        for (auto n : {0, 500000000, 12500000, 512500000}) put(n);
+    } else bounds();
     put(2);
     for (unsigned i = 0; i < 2; ++i) {
         const bool thematic = i == 1;
@@ -712,6 +715,72 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             rejects([&]{ extractOseaTile(path, layered, output, {}); });
             require(!fs::exists(fs::path(output).replace_extension(".oh6")),
                     "Rejected source left a staged companion");
+            // Attribution validation accounts for the whole pack and the
+            // largest decoded frame, and cannot quarantine a valid pack when
+            // preparation has temporarily consumed the available memory.
+            auto modeled = b;
+            modeled.points.clear();
+            modeled.source["dataset"] = "ga-perth-2026";
+            modeled.source["kind"] = "modeled";
+            auto frame = h::encode(modeled);
+            h::Bytes modeledPayload;
+            h::varint(modeledPayload, frame.size());
+            modeledPayload.insert(modeledPayload.end(), frame.begin(), frame.end());
+            const std::string modeledRaw(modeledPayload.begin(), modeledPayload.end());
+            auto modeledSlice = std::make_shared<OseaSlice>(*slice);
+            auto modeledPack = std::make_shared<OseaPack>(*slice->pack);
+            modeledPack->hydrography = std::make_shared<const Json>(Json{{"ga-perth-2026", modeled.source}});
+            modeledSlice->pack = modeledPack;
+            modeledSlice->depthPath = path.parent_path() / (digest(modeledRaw) + ".depth.pack");
+            modeledSlice->depthBytes = modeledRaw.size();
+            modeledSlice->depthSha256 = digest(modeledRaw);
+            modeledSlice->localEvaluation = false;
+            auto modeledCell = layered;
+            modeledCell.osea = modeledSlice;
+            const fs::path incoming = modeledSlice->depthPath.string() + ".incoming";
+            std::ofstream(incoming, std::ios::binary) << modeledRaw;
+            const auto required = modeledRaw.size() + hydroFrameBudget(frame.size(),
+                ZSTD_getFrameContentSize(frame.data(), frame.size()));
+            ResourceManager resources({.cpuBytes = 64*mib, .temporaryBytes = 16*mib});
+            {
+                auto busy = resources.tryReserve(ResourceKind::preparation, 13*mib);
+                require(bool(busy), "Could not simulate concurrent preparation");
+                bool denied = false;
+                try { cacheOseaDepth(modeledCell, false, {}, &resources); }
+                catch (const ResourcePressure&) { denied = true; }
+                require(denied && fs::is_regular_file(incoming) && !fs::exists(modeledSlice->depthPath),
+                        "Decoder contention discarded or published a completed transfer");
+            }
+            cacheOseaDepth(modeledCell, false, {}, &resources);
+            require(!fs::exists(incoming) && fs::is_regular_file(modeledSlice->depthPath),
+                    "Retry did not validate and install the completed transfer");
+            {
+                auto busy = resources.tryReserve(ResourceKind::preparation, 13*mib);
+                require(bool(busy), "Could not simulate concurrent preparation");
+                const auto geography = extractOseaTile(path, modeledCell, output, {}, &resources);
+                require(geography.version() == digest(data) &&
+                        !fs::exists(fs::path(output).replace_extension(".oh6")),
+                        "Decoder contention blocked or mislabeled the geographic tile");
+                bool denied = false;
+                try { cacheOseaDepth(modeledCell, false, {}, &resources); }
+                catch (const ResourcePressure&) { denied = true; }
+                require(denied && fs::is_regular_file(modeledSlice->depthPath) &&
+                        !fs::exists(modeledSlice->depthPath.string() + ".invalid"),
+                        "Memory contention quarantined a valid depth pack");
+            }
+            cacheOseaDepth(modeledCell, false, {}, &resources);
+            const auto memory = resources.snapshot();
+            const auto kind = static_cast<std::size_t>(ResourceKind::decompression);
+            require(memory.peakBytes[kind] >= required && memory.bytes[kind] == 0,
+                    "Depth attribution decoder was not admitted or leaked its charge");
+            const auto refined = extractOseaTile(path, modeledCell, output, {}, &resources);
+            require(refined.version() == modeledCell.version() && refined.version() != digest(data),
+                    "Refinement did not recover the cached depth after memory became available");
+            fs::remove(modeledSlice->depthPath);
+            std::ofstream(incoming, std::ios::binary) << std::string(modeledRaw.size(), 'x');
+            rejects([&]{ cacheOseaDepth(modeledCell, false, {}, &resources); });
+            require(!fs::exists(incoming) && !fs::exists(modeledSlice->depthPath),
+                    "An altered incoming companion survived validation");
             slice->depthSource = "PANGAEA.898407";
             require(layered.version() == "points6-" + hash, "Lost historical soundings marker");
             slice->depthSource = "PANGAEA.972152";
@@ -789,6 +858,36 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                     featureAttribute(modelMetadata.sourceAttributes,"osea:source[0].resolutionMetres") &&
                     featureAttribute(modelMetadata.sourceAttributes,"osea:source[0].dataset"),"Missing modeled provenance");
             require(derived==2,"Missing modeled contours or depth areas");
+            require(modelMetadata.depthDatum=="LAT","Lost verified model datum");
+            for (const std::string datum : {"Unverified survey reference", "Kartverket native, unverified",
+                                            "Local lake reference, unverified", "unknown", "MSL"}) {
+                modeled.source["datum"]=datum;
+                stage();
+                const auto metadata = readOseaRecords(output,[](const ChartFeature&){},{});
+                const auto* reference = featureAttribute(metadata.sourceAttributes,"osea:source[0].datum");
+                require(reference && std::get<std::string>(*reference)==datum,"Lost source datum provenance");
+                require(metadata.depthDatum==(datum=="MSL" ? "MSL" : ""),
+                        "Incorrect sounding datum for a modeled source");
+            }
+
+            // Direct-file opens bypass Catalog::open. Even a well-formed charted
+            // frame following a valid model must not inject coarse soundings.
+            const auto coastal = cache / "b3_0_500000000.osea";
+            const auto sidecar = fs::path(coastal).replace_extension(".oh6");
+            std::ofstream(coastal, std::ios::binary) << tile("B42", false, osea::bandBit(3));
+            fs::copy_file(fs::path(output).replace_extension(".oh6"), sidecar);
+            int models = 0, soundings = 0;
+            auto inspect = [&](const ChartFeature& f) {
+                if (std::string_view(f.conversion) == Conversion::modeledDepth) ++models;
+                if (f.type == "Sounding") ++soundings;
+            };
+            readOseaRecords(coastal, inspect, {});
+            require(models == 2, "Standalone coastal model lost");
+            std::ofstream(sidecar, std::ios::binary | std::ios::app) << raw;
+            rejects([&]{ readOseaRecords(coastal, inspect, {}); });
+            require(!soundings, "Standalone coastal survey supplied navigation observations");
+            fs::remove(sidecar);
+            fs::remove(coastal);
         }
         // Read a previously extracted point-only sidecar even in the OFF build.
         b.shapes.clear();
@@ -899,7 +998,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         // As in the Amsterdam snapshot, three jobs can run but only one
         // decoder fits. Exercise full cells with no viewport or warm-up.
         ChartSources sources;
-        sources.cacheDirectory = cache / "cold";
+        sources.cacheDirectory = cache / "packs/osea-europe-north/cold";
         sources.catalogue = portrayal;
         sources.enableNoaa = false;
         sources.offline = true;
@@ -925,6 +1024,36 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 stats.peakPending == 0 && stats.rejected == 0,
                 "Full-cell OSEA decoders competed for the same workspace");
 
+        // The light crosses the edge of the installed tile. Its base
+        // footprint cannot be found by a query west of longitude zero.
+        {
+            const auto root = cache / "packs";
+            const auto registry = (root / "registry.sqlite").u8string();
+            auto db = sqlite::open(reinterpret_cast<const char*>(registry.c_str()), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+            sqlite::execute(db.get(), R"(
+                CREATE TABLE active(id,revision);
+                CREATE TABLE footprints(id,n);
+                CREATE TABLE extent(n,w,e,s,north);
+                INSERT INTO active VALUES('osea-europe-north','cold');
+                INSERT INTO footprints VALUES('osea-europe-north',1);
+                INSERT INTO extent VALUES(1,0,1,50,51);
+            )");
+            const ChartViewport view{{-.08, 50.1, -.02, 50.2}, 6};
+            const auto empty = cache / "offline";
+            fs::create_directories(empty);
+            std::vector<ChartInventoryCell> reach;
+            appendViewportCells(reach, *catalogue, empty, view);
+            require(reach.size()==1 && reach.front().symbolReachOnly, "Expected a cross-edge symbol");
+            auto select = [&] {
+                return chartCellsForViewportAndNearby(view, reach, empty, false, false, true, {}, 0).visible;
+            };
+            require(select().empty(), "Uninstalled symbol marked available");
+            setPackRoot(root);
+            const auto visible = select();
+            setPackRoot({});
+            require(visible == std::vector{cell.id()} && select().empty(), "Offline pack lost a cross-edge light");
+        }
+
         // A distant stationary camera cannot select either band by prediction.
         for (bool partialOnly : {false, true}) {
             // Either a full pack or a verified slice must produce both meshes.
@@ -944,6 +1073,11 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             {
                 WorkerPool pool(3, sources.resources);
                 InventoryStore inventory(sources.cacheDirectory / "chart-inventory.sqlite");
+                // Hold most of the optional workspace briefly on the slice
+                // pass. The first denied decoder must still get another turn.
+                auto held = sources.resources->tryReserve(ResourceKind::preparation,
+                    partialOnly ? 95 * mib : 0, Priority::visibleChart);
+                require(held.has_value(), "Cannot reserve idle sweep test workspace");
                 BackgroundLoader loader(pool, sources, true, false, 16);
                 const auto ready = [&](const ProviderCell& item) {
                     const auto head = inventory.active("installed", item.id(), false);
@@ -953,7 +1087,16 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 };
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
                 while (!std::ranges::all_of(cells, ready)) {
-                    require(std::chrono::steady_clock::now() < deadline, "Idle sweep missed a downloaded OSEA band");
+                    const auto now = std::chrono::steady_clock::now();
+                    const auto usage = sources.resources->snapshot();
+                    if (held && (usage.rejected || now >= deadline - std::chrono::seconds(6))) held.reset();
+                    if (now >= deadline) {
+                        std::cerr << "Idle OSEA " << (partialOnly ? "slice" : "archive")
+                                  << " rejected=" << usage.rejected << " pending=" << usage.pending;
+                        for (const auto& item : cells) if (!ready(item)) std::cerr << " missing=" << item.id();
+                        std::cerr << '\n';
+                        throw std::runtime_error("Idle sweep missed a downloaded OSEA band");
+                    }
                     if (auto update = loader.take()) {
                         require(update->error.empty(), update->error.c_str());
                         require(update->charts.empty(), "Offscreen OSEA mesh reached the viewer");

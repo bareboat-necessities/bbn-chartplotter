@@ -37,6 +37,7 @@ struct DownloadSink {
     int error{};
     fs::path directory;
     std::error_code spaceError;
+    const HttpFetchOptions* options{};
 };
 
 std::size_t writeDownload(char* buffer, std::size_t size, std::size_t count, void* user) {
@@ -54,6 +55,15 @@ std::size_t writeDownload(char* buffer, std::size_t size, std::size_t count, voi
     const auto written = std::fwrite(buffer, 1, requested, sink.file);
     if (written != requested && std::ferror(sink.file)) sink.error = errno;
     sink.bytes += written;
+    if (written && sink.options->onWrite) {
+        try {
+            sink.options->onWrite(buffer, written);
+        } catch (...) {
+            // Exceptions must not escape the C callback.
+            sink.error = EIO;
+            return 0;
+        }
+    }
     return written;
 }
 
@@ -147,7 +157,7 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
         throw std::system_error(errno, std::generic_category(), "Open download file " + destination.string());
     }
     std::array<char, CURL_ERROR_SIZE> error{};
-    DownloadSink sink{.file = file.get(), .limit = limit - options.resumeFrom, .directory = {}, .spaceError = {}};
+    DownloadSink sink{.file = file.get(), .limit = limit - options.resumeFrom, .directory = {}, .spaceError = {}, .options = &options};
     if (options.checkPayloadSpace) {
         sink.directory = destination.parent_path();
         if (sink.directory.empty()) sink.directory = ".";

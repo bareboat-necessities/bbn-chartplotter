@@ -92,20 +92,20 @@ bool visible_on_dates(const OGRFeature& feature, const std::optional<PortrayalDa
                                          text_field(feature, "PERSTA"), text_field(feature, "PEREND")}, selection).visible;
 }
 
-Color depth_color(const OGRFeature& feature, double safety_contour) {
+Color depth_color(const OGRFeature& feature, const PortrayalSettings& settings, double safety_contour) {
     const auto minimum = number(feature, "DRVAL1");
     const auto maximum = number(feature, "DRVAL2");
     if (!minimum && !maximum) {
         return no_data;
     }
-    if (minimum.value_or(maximum.value_or(0)) >= safety_contour &&
-        (!maximum || *maximum > safety_contour)) {
-        return deep_water;
+    if ((minimum && *minimum < 0) || (maximum && *maximum <= 0)) return intertidal;
+    switch (depthShade(minimum.value_or(maximum.value_or(0)), maximum, settings, safety_contour)) {
+    case DepthShade::veryShallow: return shallow_water;
+    case DepthShade::mediumShallow: return rgba(130, 202, 255);
+    case DepthShade::mediumDeep: return rgba(167, 217, 251);
+    case DepthShade::deep: return deep_water;
     }
-    if ((minimum && *minimum < 0) || (maximum && *maximum <= 0)) {
-        return intertidal;
-    }
-    return shallow_water;
+    return no_data;
 }
 
 bool PlaceName::consider(XY position, double size) {
@@ -279,15 +279,15 @@ Style chart_one_style(const OGRFeature& feature, const Chart1Patterns* patterns)
 }
 
 Style style_for(std::string_view acronym, const OGRFeature& feature, const Chart1Patterns* patterns,
-                double safety_contour) {
+                const PortrayalSettings& settings, double safety_contour) {
     if (acronym == "NEWOBJ") {
         return chart_one_style(feature, patterns);
     }
     if (acronym == "DEPARE") {
-        return {depth_color(feature, safety_contour), 0, Pass::water};
+        return {depth_color(feature, settings, safety_contour), 0, Pass::water};
     }
     if (acronym == "DRGARE") {
-        return {depth_color(feature, safety_contour), contour, Pass::structures};
+        return {depth_color(feature, settings, safety_contour), contour, Pass::structures};
     }
     if (acronym == "DEPCNT") {
         return {0, contour, Pass::water};

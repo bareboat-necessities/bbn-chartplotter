@@ -34,16 +34,9 @@ done
 # no eligible owners and fail the generator's nonempty-output check.
 if ! jq -e 'any(.hydrography[]?; .kind=="modeled")' "$root/after/$index" >/dev/null; then
     if [[ $region == japan && -n $cache_token ]]; then
-        # Fetch only the shared, pinned helper when the reader checkout predates it.
         helper=tiles/tools/nied-cache.sh
-        if [[ ! -f $helper ]]; then
-            curl -fsSL --proto '=https' --max-time 30 \
-                https://raw.githubusercontent.com/bareboat-necessities/osm-chart-tiles/fac2a2266cdb37cd4f3fdae15015f82b5a7232da/tools/nied-cache.sh \
-                -o "$helper" || rm -f "$helper"
-        fi
-        if echo "153ea61e73ae3349f7e767eefb684b442f291e39ffa99e3482ef15db076df4d0  $helper" | sha256sum -c --status; then
-            NIED_CACHE_TOKEN="$cache_token" bash "$helper" "$root/rasters" || echo 'Using upstream NIED sources'
-        fi
+        echo "153ea61e73ae3349f7e767eefb684b442f291e39ffa99e3482ef15db076df4d0  $helper" | sha256sum -c --status
+        NIED_CACHE_TOKEN="$cache_token" bash "$helper" "$root/rasters" || echo 'Using upstream NIED sources'
     fi
     python3 tiles/tools/bathymetry.py "$region" "$root/after/$index" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
 fi

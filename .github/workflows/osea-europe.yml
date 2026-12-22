@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-24.04
     container: public.ecr.aws/docker/library/debian:trixie
     timeout-minutes: 300
+    env:
+      OSEA_LIVE_GRID_ROOT: tiles-live-grid
     defaults:
       run:
         shell: bash
@@ -40,7 +42,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: 744e79ba99827561508352362c9ff9897138f9db
+          ref: d77bc22fd3b9662972ec4c622cc434500bd39c91
           path: tiles
           persist-credentials: false
       - name: Match the upstream reader, vocabulary and license
@@ -55,8 +57,6 @@ jobs:
           persist-credentials: false
       - name: Check live European, Australian and Japanese coverage
         if: github.event_name == 'pull_request'
-        env:
-          OSEA_LIVE_GRID_ROOT: tiles-live-grid
         run: bash tools/storage/osea_europe.sh check-live
       - name: Verify all three live catalogs and all five bands with both readers
         if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.body, '[osea-full-verification]')

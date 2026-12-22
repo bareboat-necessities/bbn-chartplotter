@@ -75,6 +75,7 @@ private:
 class LayerMenu {
 public:
     [[nodiscard]] bool open() const { return model_.isOpen(); }
+    bool takePackRequest() { return std::exchange(packRequest_, false); }
     void setEntries(std::span<const LayerMenuEntry> entries);
     void setViewport(Point size, double bottomInset = 0);
     bool handle(const SDL_Event& event);
@@ -115,6 +116,7 @@ private:
     std::optional<Press> press_;
     std::vector<OverlayId> overlays_;
     bool hidden_{};
+    bool packRequest_{};
     bool statusVisible_{};
     bool redraw_{true};
     bool ready_{};

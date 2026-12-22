@@ -68,7 +68,7 @@
 
 namespace chart::app::cli {
 namespace {
-constexpr std::array basemapResolutions{chart::BasemapResolution::crude, chart::BasemapResolution::low,
+constexpr std::array basemapResolutions{chart::BasemapResolution::low,
     chart::BasemapResolution::medium, chart::BasemapResolution::high, chart::BasemapResolution::full};
 } // namespace
 

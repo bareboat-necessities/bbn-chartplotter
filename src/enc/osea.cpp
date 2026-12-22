@@ -227,7 +227,9 @@ void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::
                std::stop_token stop) {
     namespace h = osea::hydro;
     std::ifstream in(file, std::ios::binary);
-    h::check(in.good() && std::filesystem::file_size(file) <= (128u << 20));
+    // Standalone tiles have no catalog to enforce the coarse-band policy.
+    const bool detail = (osea::detailViews & osea::bandBit(tile.band)) != 0;
+    h::check(in.good() && std::filesystem::file_size(file) <= ((detail ? 128u : 4u) << 20));
     const auto& b = tile.bounds;
     auto intersects = [&](double x, double y) {
         return !window || (x >= window->bounds.minX && x <= window->bounds.maxX &&
@@ -244,6 +246,7 @@ void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::
         h::check(bool(in.read(reinterpret_cast<char*>(bytes.data()), bytes.size())));
         auto block = h::decode(bytes);
         const auto factor = h::validate(block.source);
+        h::check(detail || block.source.at("kind") == "modeled");
         if (block.source.at("kind")=="modeled") {
             h::check(block.points.empty() && block.source.at("navigationSuitable")==false &&
                      block.source.contains("dataset") && block.source.contains("processingSha256"));
@@ -370,7 +373,8 @@ void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::
     if (!commonDatum && skippedSurvey) return;
     h::check(commonDatum.has_value());
     metadata.sourceAttributes.emplace_back("osea:depth", std::string("Partial depths, evaluation only"));
-    if (!mixed && *commonDatum != "unknown" && !commonDatum->ends_with(", unverified"))
+    if (!mixed && *commonDatum != "unknown" && *commonDatum != "Unverified survey reference" &&
+        !commonDatum->ends_with(", unverified"))
         metadata.depthDatum = *commonDatum;
     if (mixed) metadata.sourceAttributes.emplace_back("osea:mixedDatums",true);
 }
@@ -498,13 +502,9 @@ std::size_t oseaDecoderReservation(std::size_t wholeCellEstimate) {
     return std::min(wholeCellEstimate, streaming);
 }
 
-std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::size_t estimate,
-                                       std::stop_token stop) {
+std::size_t oseaDepthReservation(const std::filesystem::path& depth, std::stop_token stop) {
     namespace h = osea::hydro;
-    auto peak = oseaDecoderReservation(estimate);
-    auto depth = tile;
-    depth.replace_extension(".oh6");
-    if (!std::filesystem::is_regular_file(depth)) return peak;
+    std::size_t peak{};
     const auto size = std::filesystem::file_size(depth);
     h::check(size > 0 && size <= (128u << 20));
     std::ifstream in(depth, std::ios::binary);
@@ -528,6 +528,15 @@ std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::s
     }
     h::check(in.eof() && !in.bad());
     return peak;
+}
+
+std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::size_t estimate,
+                                       std::stop_token stop) {
+    auto depth = tile;
+    depth.replace_extension(".oh6");
+    const auto geography = oseaDecoderReservation(estimate);
+    if (!std::filesystem::is_regular_file(depth)) return geography;
+    return std::max(geography, oseaDepthReservation(depth, stop));
 }
 
 DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRecordConsumer& consume,
