@@ -4,6 +4,7 @@
 
 #include "relief/loading/detail.hpp"
 #include "downloader/pack_retry.hpp"
+#include "relief/loading/pack_gebco.hpp"
 
 namespace chart {
 
@@ -110,7 +111,7 @@ Bounds geographicRequest(Bounds bounds) {
                        std::min(worldWidth * 0.5, bounds.north)});
 }
 
-std::string gebcoQuery(Bounds bounds, bool typeIdentifiers) {
+GebcoWindow gebcoWindow(Bounds bounds) {
     constexpr double samplesPerDegree = 240;
     const auto stride = std::max(1u, static_cast<unsigned>(std::ceil(
         std::max(bounds.east - bounds.west, bounds.north - bounds.south) * samplesPerDegree / 192)));
@@ -125,7 +126,11 @@ std::string gebcoQuery(Bounds bounds, bool typeIdentifiers) {
                          std::max(-90.0, align(bounds.south, -90, false)),
                          std::min(180.0, align(bounds.east, -180, true)),
                          std::min(90.0, align(bounds.north, -90, true))};
-    return typeIdentifiers ? gebcoTypeIdentifierSubsetUrl(aligned, stride) : gebcoSubsetUrl(aligned, stride);
+    return {aligned,stride};
+}
+
+std::string gebcoQuery(Bounds bounds, bool typeIdentifiers) {
+    return gebcoWindow(bounds).url(typeIdentifiers);
 }
 
 std::optional<GebcoTypeIdentifiers> fetchGebcoTypes(const fs::path& elevation, std::string_view heightIdentity,
@@ -186,7 +191,7 @@ RawRaster completeCachedGlo30(const fs::path& cache, Source source, ReliefTile t
 
 RawRaster fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const ReliefDownload& download,
                    RawGridChecks& checks, CopernicusRelief* copernicus, ReliefProviderSelection enabled,
-                   std::stop_token stop) {
+                   std::stop_token stop, const fs::path& crmDirectory) {
     const GdalCancellationScope cancellation(stop);
     if (auto existing = cachedRaw(cache, source, tile, checks, stop)) return existing;
     if (auto finer = completeCachedGlo30(cache, source, tile, checks, enabled, stop); finer) return finer;
@@ -252,7 +257,8 @@ RawRaster fetchRaw(const fs::path& cache, Source source, ReliefTile tile, const 
         }
         break;
     case Source::noaaCrm:
-        if (!downloadNoaaCrmRelief(geographicBounds, pending, stop)) {
+        if (!(crmDirectory.empty() ? downloadNoaaCrmRelief(geographicBounds, pending, stop)
+                                   : noaa_crm_detail::packCrop(geographicBounds, pending, stop, crmDirectory))) {
             return rememberNoCoverage(cache, source, tile, stop);
         }
         break;
@@ -403,8 +409,15 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
         RawGridChecks checks;
         const bool cop = source == Source::copernicus30 || source == Source::copernicus90;
         auto copernicus = cop ? std::make_unique<CopernicusRelief>() : nullptr;
+        std::optional<StagingDirectory> crm;
+        if (packExport && source == Source::noaaCrm && !offline) crm.emplace(cache);
+        std::optional<PackGebco> groups;
+        if (packExport && source == Source::gebco && !offline)
+            groups.emplace(cache,reliefTransport(download));
         for (const auto tile : tiles) {
             if (stop.stop_requested()) return;
+            auto grouped = groups ? groups->select(tile) : ReliefDownload{};
+            const auto& transport = grouped ? grouped : download;
             const auto name = std::string(sourceName(source)) + ' ' + reliefTileLabel(tile);
             std::string status;
             bool failure = false;
@@ -434,14 +447,16 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
                 if (!raster || (!offline && !hasMetadata)) {
                     const auto reserve = [&]() -> std::optional<ResourceReservation> {
                         if (!resources) return std::nullopt;
-                        auto buffer = resources->reserve(ResourceKind::download, transferMemory(source), stop, Priority::visibleRelief);
+                        const auto bytes = groups ? 8U << 20 : crm ? chartPackageDownloadMemoryBytes : transferMemory(source);
+                        auto buffer = resources->reserve(ResourceKind::download, bytes, stop, Priority::visibleRelief);
                         if (!buffer) throw std::runtime_error("relief download memory budget is unavailable");
                         return buffer;
                     };
                     if (!raster) {
                         const auto request = [&] {
                             const auto buffer = reserve();
-                            return fetchRaw(cache, source, tile, download, checks, copernicus.get(), providers, stop);
+                            return fetchRaw(cache, source, tile, transport, checks, copernicus.get(), providers, stop,
+                                            crm ? crm->path : fs::path{});
                         };
                         raster = packExport ? packRequest(request) : request();
                         if (stop.stop_requested()) return;
@@ -462,7 +477,7 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
                     // The optional source catalogue does not invalidate a usable elevation.
                     try {
                         const auto identity = relief_detail::rasterIdentity(raster.path, true, stop);
-                        status += fetchGebcoTypes(raster.path, identity, tile, download, checks, stop) ?
+                        status += fetchGebcoTypes(raster.path, identity, tile, transport, checks, stop) ?
                             "; source types stored" : "; source types unavailable";
                     } catch (const std::exception&) {
                         if (stop.stop_requested()) return;
@@ -572,6 +587,7 @@ void downloadPackRelief(PackReliefPlan plan, const fs::path& cache, const Relief
     ResourceManager resources;
     ReliefRequests batch;
     batch.tiles = std::move(plan.tiles);
+    std::ranges::stable_sort(batch.tiles[sourceIndex(Source::gebco)], {}, PackGebco::key);
     downloadReliefRequests(batch, cache, false, &resources, progress, {}, {}, {}, defaultReliefProviders(), true);
 }
 
