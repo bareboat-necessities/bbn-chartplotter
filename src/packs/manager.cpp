@@ -743,11 +743,6 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
         check(stop);
         fs::rename(stage,dest);
     }
-    if (m.at("type")=="vector" && ensurePortrayal) {
-        out << "Checking IHO S-101 symbol catalogue and palette atlases\n" << std::flush;
-        ensurePortrayal(source,offline,stop);
-        check(stop);
-    }
     registry.change(id,&m);
     if (source.empty()) for (auto& v:m.at("volumes")) fs::remove(parent/(field(v,"sha256")+".part"));
     out << "Activated " << id << ' ' << rev << '\n';
@@ -911,6 +906,12 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
                         "Unsupported IHO portrayal catalogue");
             validateNoaaAgreement(m);
             pending.push_back(id);
+            // An interrupted activation can leave a complete revision on
+            // disk. install() verifies it before changing the registry.
+            const auto parent=directory/id;
+            const auto revision=parent/field(m,"revision");
+            require(!fs::is_symlink(parent) && !fs::is_symlink(revision),"Unsafe destination");
+            if (fs::is_directory(revision)) continue;
             installed+=m.at("installed_size").get<U64>();
             if (m.at("type")=="virtual") {
                 // USB manifests still fetch from the provider. Reserve space
@@ -963,6 +964,16 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
         << temporary << ", available " << space << '\n';
     if (!dry) {
         require(installed+temporary+(16<<20)<space,"Not enough space for pack installation");
+        // Resolve symbols after consent, before writing any member of a
+        // mixed install. A missing USB catalogue must not strand a whole pack.
+        if (ensurePortrayal) {
+            for (const auto& id:pending) {
+                if (entries.at(id).at("type")!="vector") continue;
+                out << "Checking IHO S-101 symbol catalogue and palette atlases\n" << std::flush;
+                ensurePortrayal(sources[id],offline,stop);
+                check(stop);
+            }
+        }
         for (auto& id:pending) install(registry,entries.at(id),sources[id],offline,stop,out);
     }
     return 0;
