@@ -276,6 +276,32 @@ void writeGebcoFixture(const std::filesystem::path& path, const char* name, GDAL
     if (!output) throw std::runtime_error("Publishing a GEBCO source type fixture failed");
 }
 
+void testNativeGebco(const std::filesystem::path& cache) {
+    using namespace chart::relief_loader_detail;
+    fs::create_directories(cache);
+    const auto input = cache / "northwest.nc";
+    writeGebcoFixture(input, "elevation", GDT_Int16, {-180,1./240,0,90,0,-1./240}, 64,
+                      [](int x, int y) { return x + 64*y - 2048; });
+    std::unique_ptr<GDALDataset, decltype(&GDALClose)> grid(
+        static_cast<GDALDataset*>(GDALOpen(input.c_str(), GA_ReadOnly)), GDALClose);
+    for (unsigned stride : {1u,2u,3u,4u,7u}) {
+        const GebcoWindow tile{{-180+9.5/240,90-(8.5+5*stride)/240,
+                                -180+(9.5+6*stride)/240,90-8.5/240},stride};
+        const auto output = cache / "subset.nc";
+        if (!grid || !PackGebco::extract(*grid, tile, output))
+            throw std::runtime_error("Cannot crop native GEBCO fixture");
+        std::unique_ptr<GDALDataset, decltype(&GDALClose)> cropped(
+            static_cast<GDALDataset*>(GDALOpen(output.c_str(), GA_ReadOnly)), GDALClose);
+        std::array<int,42> samples{};
+        if (!cropped || cropped->GetRasterBand(1)->RasterIO(GF_Read,0,0,7,6,samples.data(),7,6,
+                                                            GDT_Int32,0,0) != CE_None)
+            throw std::runtime_error("Cannot read native GEBCO subset");
+        for (int i = 0; i < 42; ++i)
+            if (samples[i] != 9 + i%7*int(stride) + 64*(8 + i/7*int(stride)) - 2048)
+                throw std::runtime_error("Native GEBCO stride shifted a sample");
+    }
+}
+
 void testPackGebco(const std::filesystem::path& cache) {
     using namespace chart::relief_loader_detail;
     int transfers = 0;
@@ -296,7 +322,9 @@ void testPackGebco(const std::filesystem::path& cache) {
                 return types ? 11 : -1000 + int(std::lround((x+i*step+y-j*step)*240))%500;
             }, height);
     };
-    PackGebco group(cache, fetch);
+    fs::create_directories(cache / chart::worldReliefCacheDirectory);
+    std::ofstream(cache / chart::worldReliefCacheDirectory / "full.grid") << "unverified";
+    PackGebco group(cache, fetch, 10000);
     if (group.select({10,0,301}) || group.select({10,1023,301}))
         throw std::runtime_error("Wrapped GEBCO window crossed the date line");
     for (int z : {10,9,8}) {
@@ -730,6 +758,7 @@ int main(int argc, char** argv) {
         testAuxiliaryReliefTransport(cache / "raw-auxiliary");
         testGdalCancellationDiagnostics();
         testPackReliefPlanning();
+        testNativeGebco(cache / "native-gebco");
         testPackGebco(cache / "pack-gebco");
         testWorldwideReliefProviderSelection(cache / "raw-worldwide");
         testGebcoTypeIdentifiers(cache / "gebco-types");

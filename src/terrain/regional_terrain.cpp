@@ -25,6 +25,7 @@
 #include <exception>
 #include <iostream>
 #include <map>
+#include <list>
 #include <mutex>
 #include <numbers>
 #include <set>
@@ -309,6 +310,8 @@ public:
         landOnly_ = source.raster().landOnly;
     }
 
+    void traceTile(TerrainTileId id) { id_ = id; }
+
     Observation sample(Point position, GeoPoint geographic) {
         double x = position.x;
         double y = position.y;
@@ -441,6 +444,31 @@ private:
     int width_{}, height_{};
     double centerX_{}, geographicPeriod_{}, scale_{}, offset_{}, noData_{};
     bool webMercator_{}, hasNoData_{}, landOnly_{};
+};
+
+// Pack workers repeatedly sample the same parent crops and neighbor halos.
+// Each worker owns its GDAL handles and decoded blocks. A cache hit still
+// requires both identity checks made by the compositor.
+class PackReaders {
+    struct Entry {
+        RegionalReliefRaster source;
+        std::unique_ptr<RegionalReader> reader;
+    };
+    std::list<Entry> recent_;
+public:
+    RegionalReader& acquire(const RegionalReliefRaster& source, TerrainTileId id) {
+        const auto hit = std::ranges::find(recent_, source, &Entry::source);
+        if (hit == recent_.end()) {
+            if (recent_.size() == 2 * maxCandidates) recent_.pop_back();
+            recent_.push_front({source, std::make_unique<RegionalReader>(source, id)});
+        } else {
+            recent_.splice(recent_.begin(), recent_, hit);
+        }
+        auto& reader = *recent_.front().reader;
+        reader.traceTile(id);
+        return reader;
+    }
+    void clear() { recent_.clear(); }
 };
 
 } // namespace
@@ -893,9 +921,9 @@ float terrainGeometricError(const HeightTile& tile) {
     return error;
 }
 
-std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world, const RegionalReliefInputs& inputs,
+static std::shared_ptr<const HeightTile> composeWithReaders(const HeightTile& world, const RegionalReliefInputs& inputs,
                                                         std::stop_token stop, bool* complete,
-                                                        RegionalTerrainNames* vocabulary) {
+                                                        RegionalTerrainNames* vocabulary, PackReaders* readers) {
     if (complete) *complete = true;
     if (world.id.zoom < 1 || !validTerrainTileId(world.id) || stop.stop_requested()) return {};
     std::vector<Candidate> candidates;
@@ -914,7 +942,8 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
     for (auto& source : validatedCandidates(inputs, nullptr, stop)) {
         if (stop.stop_requested()) return {};
         try {
-            RegionalReader reader(source, world.id);
+            std::optional<RegionalReader> local;
+            auto& reader = readers ? readers->acquire(source, world.id) : local.emplace(source, world.id);
             const terrain_trace::Scope sampling("regional_elevation_normalization", world.id);
             Candidate candidate{.source = std::move(source), .grid = {}, .resolution = reader.resolution,
                                 .scaleClass = static_cast<int>(std::lround(100 * std::log2(reader.resolution)))};
@@ -950,8 +979,10 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
                 candidates.push_back(std::move(candidate));
             }
         } catch (const InvalidRegionalRaster&) {
+            if (readers) readers->clear();
             if (!invalid) invalid = std::current_exception();
         } catch (const std::runtime_error&) {
+            if (readers) readers->clear();
             if (!error) error = std::current_exception();
         }
     }
@@ -1155,6 +1186,18 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
     provenance.uncertaintyMetres = -1.0F;
     provenance.datumStatus = native ? TerrainDatumStatus::native : TerrainDatumStatus::approximate;
     return result;
+}
+
+std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world, const RegionalReliefInputs& inputs,
+                                                        std::stop_token stop, bool* complete,
+                                                        RegionalTerrainNames* vocabulary) {
+    return composeWithReaders(world, inputs, stop, complete, vocabulary, nullptr);
+}
+
+std::shared_ptr<const HeightTile> composePackTerrain(const HeightTile& world, const RegionalReliefInputs& inputs,
+                                                    bool& complete, RegionalTerrainNames& vocabulary) {
+    thread_local PackReaders readers;
+    return composeWithReaders(world, inputs, {}, &complete, &vocabulary, &readers);
 }
 
 } // namespace chart

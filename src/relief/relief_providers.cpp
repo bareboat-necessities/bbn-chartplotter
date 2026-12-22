@@ -302,10 +302,19 @@ bool CopernicusRelief::writeCrop(ReliefProvider provider, Bounds geographic,
     }
     if (granules.empty()) return false;
     using Dataset = std::unique_ptr<GDALDataset, DatasetCloser>;
-    std::vector<Dataset> datasets;
+    // Each pack provider has its own sequential worker. Keeping a few
+    // adjacent COGs open lets GDAL reuse decoded blocks and range reads.
+    std::vector<std::shared_ptr<GDALDataset>> datasets;
     for (const auto& [lon, lat] : granules) {
         if (stop.stop_requested()) return false;
         const auto name = granuleName(provider, lon, lat);
+        const auto hit = std::find_if(recent_.begin(), recent_.end(),
+            [&](const auto& entry) { return entry.first == name; });
+        if (hit != recent_.end()) {
+            datasets.push_back(hit->second);
+            std::rotate(hit, hit+1, recent_.end());
+            continue;
+        }
         const auto url = "/vsicurl/" + copernicusHost(provider) + name + '/' + name + ".tif";
         constexpr std::array drivers{"GTiff", static_cast<const char*>(nullptr)};
         Dataset input(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(url).c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
@@ -314,7 +323,11 @@ bool CopernicusRelief::writeCrop(ReliefProvider provider, Bounds geographic,
         if (!input || input->GetRasterCount() != 1 || !input->GetSpatialRef()) {
             throw std::runtime_error("Cannot open published Copernicus DEM tile " + name);
         }
-        datasets.push_back(std::move(input));
+        datasets.emplace_back(std::move(input));
+        if (keepOpen_) {
+            if (recent_.size() == 12) recent_.erase(recent_.begin());
+            recent_.emplace_back(name, datasets.back());
+        }
     }
     std::vector<GDALDatasetH> sources;
     for (const auto& input : datasets) sources.push_back(input.get());
@@ -350,7 +363,10 @@ bool CopernicusRelief::writeCrop(ReliefProvider provider, Bounds geographic,
     Dataset result(static_cast<GDALDataset*>(GDALWarp(chart::platform::narrow(destination).c_str(), nullptr,
         static_cast<int>(sources.size()), sources.data(), options.get(), &invalid)));
     if (stop.stop_requested()) return false;
-    if (!result || invalid) throw std::runtime_error("Cannot normalize Copernicus DEM crop");
+    if (!result || invalid || CPLGetLastErrorType() >= CE_Failure) {
+        recent_.clear();
+        throw std::runtime_error("Cannot normalize Copernicus DEM crop");
+    }
     result.reset();
     if (CPLGetLastErrorType() >= CE_Failure) throw std::runtime_error("Cannot store Copernicus DEM crop");
     return true;

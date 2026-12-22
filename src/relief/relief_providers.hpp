@@ -10,11 +10,16 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <utility>
+#include <vector>
 #include <optional>
 #include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
+
+class GDALDataset;
 
 namespace chart {
 
@@ -59,6 +64,7 @@ using ReliefFetch = std::function<void(std::string_view, const std::filesystem::
 // for the requested crop. A worker reuses its parsed coverage across requests.
 class CopernicusRelief {
 public:
+    explicit CopernicusRelief(bool keepOpen = false) : keepOpen_(keepOpen) {}
     bool writeCrop(ReliefProvider provider, Bounds geographic,
                    const std::filesystem::path& cache, const std::filesystem::path& destination,
                    const ReliefFetch& transport, std::stop_token stop);
@@ -73,6 +79,8 @@ private:
     Coverage& coverage(ReliefProvider provider);
 
     Coverage glo30_, glo90_;
+    bool keepOpen_;
+    std::vector<std::pair<std::string, std::shared_ptr<GDALDataset>>> recent_;
 };
 
 } // namespace chart
