@@ -7,7 +7,7 @@ constexpr uint64_t modeledDepthLimit = 4ull << 20;
 struct DepthRule {
   std::string_view id, datum;
   unsigned bands;
-  std::string_view region{}, sha{};
+  std::string_view region{}, sha{}, raster{};
 };
 const DepthRule& depthRule(std::string_view id) {
   static constexpr DepthRule rules[]{
@@ -19,8 +19,8 @@ const DepthRule& depthRule(std::string_view id) {
     {"nied-nankaiTrough-2020","GtTM native (unspecified)",4,"japan","ef67ea90fcf8baea2a098db81e37515f75fcaea9c054c65e2a89b723fd1b72e3"},
     {"nied-eastJapan-2020","GtTM native (unspecified)",4,"japan","c7fc32f52d002eac159be5495cd54c2d0d835916dd591612a7bbb0579a7c8b25"},
     {"nied-japanSea-2020","GtTM native (unspecified)",4,"japan","7b06e3523a7c620e3ff89de344c83f7b4ee92df28542e55dcbbebb4578cfa3b9"},
-    {"ga-perth-2026","MSL",12,"australia","a8d2b62d9d530042c00d7520e09e57defe6109d00300fa34cf6dbcc40843aeb9"},
-    {"ga-australia-2026","MSL",6,"australia","4f1409ce9edcd451a850611791c300eeb383d905ce48fa1823a9b8ca5e6ddec6"},
+    {"ga-perth-2026","MSL",12,"australia","a8d2b62d9d530042c00d7520e09e57defe6109d00300fa34cf6dbcc40843aeb9","a4e448f5305a770fb5cddf2538810f85ad7e80f9a5a1a3698d1e4887c4bed79f"},
+    {"ga-australia-2026","MSL",6,"australia","4f1409ce9edcd451a850611791c300eeb383d905ce48fa1823a9b8ca5e6ddec6","105e3fa5db779f3d37f37451305fc66ba2bcf491918f07f3875bd9efe304baea"},
     {"gebco-2026-japan","MSL",7,"japan","0806f3c91426fc9f8cf4ae73bd64511f02f4964c494aa3160a8101ff99e4cc8a"},
     {"gebco-2026-australia","MSL",7,"australia","145618156590f79021fb179084c5f03a958cf09ee3e5843dc30977ea87b8e7d2"},
     {"gebco-2026-europe","MSL",3,"europe","c3de9541b6bf50f63866636c6b7204557e5ce079cbef815b8f2b8593c0c2b3bf"},
@@ -37,6 +37,8 @@ const DepthRule& depthRule(std::string_view id) {
     {"es-socib-cala-millor","Geoid height, local reference",8,"europe","4bc276705f0adf57feeaa6490936b1cf7ec4c258ea27e69bb3ba0042b084763d"},
     {"es-socib-muro","Geoid height, local reference",8,"europe","9791cbcaefdcb150f38e36d6c545e0918eb8c869f4ece59b315f4eeecd288748"},
     {"es-socib-son-bou","Geoid height, local reference",8,"europe","2d70c09477d83eea5b18e5523a2d96badf9d212be094d238e16c0bf6b9797769"},
+    {"de-bsh-north-50m","DHHN2016 (EPSG:7837)",12,"europe","c3d95ffcb30d100e0ea74f50bf2f58b7336a17dd5f0790b6f6156011ff79544b","56709b04af21c03983d55786b7a153a4fbdd29203541053b0af8e299ab1c132e"},
+    {"de-bsh-baltic-50m","DHHN2016 (EPSG:7837)",12,"europe","c3d95ffcb30d100e0ea74f50bf2f58b7336a17dd5f0790b6f6156011ff79544b","13ae4ec0cc3907c86d44327c7cc68e6df5be81331bc7dc83065e1ca4752f188e"},
     {"emodnet-stockholm","LAT",12,"europe","614342a38976d9c5b558d5843fd9141d2c406947295d46f5c7b3c5b6e13f6b36"},
     {"emodnet-finland","LAT",12,"europe","c9f51e7ab4cc8e88b066dddbe8ddfa5fd028026f1e4ae39708dd86afff66410a"},
     {"emodnet-denmark","LAT",12,"europe","6106ffd15e88e6b318aee836dbc90b0902067f0b41dee85c3d5e6052d7173718"},
@@ -175,6 +177,7 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
           require(a.at("url").get<std::string>().find("/tiles-"+std::string(rule.region)+"-v6-")!=std::string::npos &&
                   meta.at("dataset")==id && meta.at("datum")==datum &&
                   meta.at("sha256")==std::string(rule.sha) && meta.at("navigationSuitable")==false &&
+                  (rule.raster.empty() || meta.at("rasterSha256")==std::string(rule.raster)) &&
                   meta.at("kind")=="modeled" && meta.at("units")=="m" &&
                   digest(meta.at("processingSha256").get<std::string>()),"invalid modeled depth metadata");
         } else require(origins.size()==1,"private sources cannot be mixed");

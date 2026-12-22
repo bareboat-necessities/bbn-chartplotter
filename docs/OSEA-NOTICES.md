@@ -52,3 +52,14 @@ sea approaches use LAT. OSEA clips and resamples the grids and converts
 elevations to supplementary depth contours and areas in the original datum.
 Survey dates vary. Coverage edges are not physical steps in the seabed.
 These are unofficial derivatives without endorsement by Rijkswaterstaat.
+
+## German North Sea and Baltic Sea
+
+Quelle: Bundesamt für Seeschifffahrt und Hydrographie
+
+[North Sea and Baltic 50 m digital terrain models](https://gdi.bsh.de/en/feed/Elevation-Bathymetry.xml),
+August 2026, under [Datenlizenz Deutschland – Namensnennung – Version 2.0](https://www.govdata.de/dl-de/by-2-0).
+OSEA reprojected and clipped the grids and converted elevations to depth
+contours and areas in metres relative to DHHN2016 (NHN). No chart datum
+conversion. Surveys and digitised chart sources span 1985–2026.
+Partially surveyed. For contextual display only. Not for navigation.

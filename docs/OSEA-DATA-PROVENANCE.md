@@ -4,7 +4,7 @@ Reviewed 2026-12-21. OSEA is an unofficial community geographic database with in
 
 ## Which data is used and why
 
-The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/0f1df9e6347389827ef683ffd1bb7194c5ace24d/config/bathymetry.json) govern the corresponding attachments.
+The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/f35bab0767700c5651f3a45c6d8b079e4a791325/config/bathymetry.json) govern the corresponding attachments.
 
 | Source | Data incorporated | Rights / basis for redistribution | Conditions and limitations |
 | --- | --- | --- | --- |
@@ -17,6 +17,7 @@ The list describes the reviewed source configuration, not a promise that every s
 | [PANGAEA HE622 Helgoland](https://doi.org/10.1594/PANGAEA.972152), [Sylt](https://doi.org/10.1594/PANGAEA.972153) | Historical survey-derived contours | CC BY 4.0 | Credit authors, transformations, original date and MSL reference. Historical data is not a current navigation chart. |
 | [Kartverket 50 m](https://kartkatalog.geonorge.no/metadata/uuid/8896c751-f3e0-4e4c-86e2-7579cea1f111) | Reviewed Norwegian coastal windows | CC BY 4.0 | Attribution, variable resolution and unverified vertical reference. |
 | [Syke inland depths](https://www.syke.fi/en/environmental-data/downloadable-spatial-datasets) | Selected Finnish lake contours | CC BY 4.0 | Historical contours, local lake reference, not coastal coverage. |
+| [BSH 50 m North Sea and Baltic](https://gdi.bsh.de/en/feed/Elevation-Bathymetry.xml) | Modeled contours and areas relative to DHHN2016 | [Datenlizenz Deutschland – Namensnennung – Version 2.0](https://www.govdata.de/dl-de/by-2-0), source links and modification notice in OSEA-NOTICES.md | Mixed vintages, no nautical chart datum or surveyed soundings. Excludes nautical WMS and ENC layers. |
 | [EMODnet European DTM 2024](https://doi.org/10.12770/cf51df64-56f9-4a99-b1aa-36b8d7b743a1) | Selected Baltic and Mediterranean composite LAT grid subsets, generalized to depth contours and areas | [Official product metadata](https://erddap.emodnet.eu/erddap/info/bathymetry_dtm_2024/index.html) expressly allows free use and redistribution; credit the consortium under its published terms | Separate dataset warning specifically excludes navigation/safety-at-sea use. OSEA uses these as non-navigational contextual visualization only; partial-survey pattern and explicit warning remain. Nominal grid spacing ~115 m, effective resolution is often worse. No inference of surveyed soundings. |
 | [RV Littorina L13-20](https://doi.org/10.1594/PANGAEA.938628) | Narrow Fehmarn Belt research strip | CC BY 4.0 | Unknown vertical reference. No soundings or safety assessment; do not extend past the raster footprint. |
 | [SOCIB coastal topobathymetries](https://doi.org/10.5281/zenodo.20379067) | Cala Millor, Muro and Son Bou 10 m grids, selected pinned 2024 survey times | CC BY 4.0 | Credit researchers and SOCIB, preserve geoid reference and QC status. Gridded values are interpolated, not charted soundings. |
@@ -34,7 +35,7 @@ CC BY sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unle
 | ICGC contours, 2003 Gulf of Lions shapes | Valid usable geometry, coordinate reference or documented vertical reference not yet established for these downloads. |
 | Any other proprietary electronic chart, chart screenshot, web-map rendering, unknown-license data, or raw restricted survey | Access is not a license; conversion to polygons, lines, or a different format cannot cure a restriction. |
 
-See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/0f1df9e6347389827ef683ffd1bb7194c5ace24d/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/0f1df9e6347389827ef683ffd1bb7194c5ace24d/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
+See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/f35bab0767700c5651f3a45c6d8b079e4a791325/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/f35bab0767700c5651f3a45c6d8b079e4a791325/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
 
 ## Enforcement
 

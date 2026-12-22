@@ -67,6 +67,11 @@ VIEWS = {
         "copenhagen": (12.42,55.57,12.88,55.79),
         "oresund": (12.46,55.84,12.92,56.06),
         "bornholm": (14.57,55.01,15.03,55.23),
+        "bsh-elbe": (8.42,53.80,8.80,53.97),
+        "bsh-jade": (8.04,53.58,8.25,53.68),
+        "bsh-kiel": (10.10,54.36,10.28,54.45),
+        "bsh-warnemuende": (12.01,54.155,12.22,54.25),
+        "bsh-ruegen": (13.54,54.44,13.78,54.55),
         "kiel": (9.96,54.32,10.42,54.54),
         "rugen": (13.24,54.36,13.70,54.58),
         "gdansk": (18.53,54.32,18.99,54.54),
@@ -165,7 +170,7 @@ def main():
                 raise ValueError(f"Mismatched extent for {image}")
             if image.stat().st_size<4096:
                 raise ValueError("Empty image")
-            if args.phase=="after" and (name.startswith("nl-") or name in {"saimaa-syke","gotland-basin","balearic-sea","adriatic","fehmarn-approach","fehmarn-harbor","stockholm-approach","stockholm-harbor","muro-approach","muro-harbor","cala-millor-approach","cala-millor-harbor","barcelona-approach","barcelona-harbor"}):
+            if args.phase=="after" and (name.startswith(("nl-","bsh-")) or name in {"saimaa-syke","gotland-basin","balearic-sea","adriatic","fehmarn-approach","fehmarn-harbor","stockholm-approach","stockholm-harbor","muro-approach","muro-harbor","cala-millor-approach","cala-millor-harbor","barcelona-approach","barcelona-harbor"}):
                 baseline=args.output/f"{name}-{mode}-before.png"
                 if chart_pixels(baseline) == chart_pixels(image):
                     raise ValueError(f"No visible regional bathymetry change in {image}")

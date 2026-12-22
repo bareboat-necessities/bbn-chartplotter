@@ -31,8 +31,8 @@ for file in "$root/after/$dir/packages/"*.depth.pack; do
     ln "$file" "$root/after/$dir/"
 done
 # A live catalog can have earlier models but lack a newly reviewed group.
-# Keep its verified tiles and fetch only the missing source groups. The
-# generator skips occupied cells. Reject any missing source after attachment.
+# Keep its verified tiles and fetch only the missing source groups. A masked
+# addition also rebuilds its overlapping co-owners. Never replace survey cells.
 missing_models() {
     jq -ce --arg region "$region" --slurpfile live "$root/after/$index" '
         ($live[0].hydrography // {}) as $used |
@@ -45,16 +45,12 @@ missing_models() {
 }
 groups=$(missing_models)
 if jq -e 'any(.[]; length>0)' <<< "$groups" >/dev/null; then
-    while read -r group; do
-        [[ $group =~ ^[A-Z0-9_]+$ ]]
-        export "OSEA_ENABLE_$group=OFF"
-    done < <(jq -r 'to_entries[] | select(.value==[]) | .key' <<< "$groups")
     if [[ $region == japan && -n $cache_token ]]; then
         helper=tiles/tools/nied-cache.sh
         echo "153ea61e73ae3349f7e767eefb684b442f291e39ffa99e3482ef15db076df4d0  $helper" | sha256sum -c --status
         NIED_CACHE_TOKEN="$cache_token" bash "$helper" "$root/rasters" || echo 'Using upstream NIED sources'
     fi
-    python3 tiles/tools/bathymetry.py "$region" "$root/after/$index" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
+    python3 tiles/tools/bathymetry.py "$region" --update-models "$root/after/$index" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
 fi
 missing_models | jq -e 'all(.[]; length==0)' >/dev/null
 python3 tiles/tools/check-depth.py "$region" "$root/after/$index" --files

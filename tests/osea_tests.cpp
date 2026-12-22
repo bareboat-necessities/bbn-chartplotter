@@ -477,11 +477,16 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             const std::string id = "ga-perth-2026";
             bounded["hydrography"][id] = {{"dataset",id},{"datum","MSL"},{"kind","modeled"},
                 {"units","m"},{"navigationSuitable",false},{"processingSha256",digest("fixture")},
+                {"rasterSha256","a4e448f5305a770fb5cddf2538810f85ad7e80f9a5a1a3698d1e4887c4bed79f"},
                 {"sha256","a8d2b62d9d530042c00d7520e09e57defe6109d00300fa34cf6dbcc40843aeb9"}};
             auto& ref = bounded["tiles"][0]["depth"];
             ref = {{"bytes",4u << 20},{"sha256",digest("depth")},{"source",id},{"datum","MSL"}};
             std::ofstream(au) << bounded;
             require(readOseaCatalogue(au, {}).size() == 2, "Valid modeled depth limit rejected");
+            auto wrongMember = bounded;
+            wrongMember["hydrography"][id]["rasterSha256"] = digest("wrong member");
+            std::ofstream(au) << wrongMember;
+            rejects([&] { readOseaCatalogue(au, {}); });
             ref["bytes"] = (4u << 20) + 1;
             std::ofstream(au) << bounded;
             rejects([&] { readOseaCatalogue(au, {}); });
