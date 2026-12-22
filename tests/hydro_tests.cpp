@@ -2,6 +2,7 @@
 #include "charts/pack_roots.hpp"
 #include "hydro/hydro.hpp"
 #include "hydro/worker.hpp"
+#include "hydro/supplement.hpp"
 #include <atomic>
 #include <iostream>
 #include <stdexcept>
@@ -24,6 +25,35 @@ int main(int argc, char** argv) {
     check(observation.quality=="p" && observation.recent(observation.utc+15min) && !observation.recent(observation.utc+31min));
     auto events = parseEvents(R"({"current_predictions":{"cp":[{"Time":"2026-01-01 00:00","Type":"slack","Velocity_Major":0},{"Time":"2026-01-01 01:50","Type":"ebb","Velocity_Major":-2}]}})",Product::current);
     check(events[0].type==EventType::slack && events[1].type==EventType::ebb && events[1].value < -1);
+    // A truncated full request must retry disjoint dates across New Year.
+    const auto today = sys_days{2026y/December/31};
+    Station malakal{"1841275","Malakal Harbor",{},Product::tide,0,std::nullopt};
+    malakal.subordinate = true;
+    int requests{};
+    auto recovered = forecastEvents(malakal,today,2,[&](const std::string& url) -> std::string {
+        check(url.find("station=1841275")!=std::string::npos && url.find("interval=hilo")!=std::string::npos);
+        switch (++requests) {
+        case 1:
+            check(url.find("begin_date=20261230&end_date=20270102")!=std::string::npos);
+            return R"({"predictions":[{"t":"2026-12-30 01:00","v":"1","type":"H"}]})";
+        case 2:
+            check(url.find("begin_date=20261230&end_date=20261231")!=std::string::npos);
+            return R"({"predictions":[{"t":"2026-12-30 01:00","v":"1","type":"H"},{"t":"2026-12-31 13:00","v":"0","type":"L"}]})";
+        default:
+            check(url.find("begin_date=20270101&end_date=20270102")!=std::string::npos);
+            return R"({"predictions":[{"t":"2027-01-01 01:00","v":"1","type":"H"},{"t":"2027-01-02 13:00","v":"0","type":"L"}]})";
+        }
+    });
+    check(requests==3 && recovered.size()==4 && recovered.back().utc==today+61h);
+    bool rejectedForecast{};
+    try {
+        (void)forecastEvents(malakal,today,90,[](const std::string&) {
+            return R"({"error":{"message":"unavailable station"}})";
+        });
+    } catch (const std::runtime_error& e) {
+        rejectedForecast = std::string_view(e.what()).find("unavailable station")!=std::string_view::npos;
+    }
+    check(rejectedForecast);
     Series subordinate{};
     subordinate.kind=Kind::events;
     subordinate.events=events;

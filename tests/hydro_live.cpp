@@ -1,7 +1,27 @@
 #include "hydro/hydro.hpp"
 #include <iostream>
-int main() {
+#include "hydro/supplement.hpp"
+#include <thread>
+int main(int argc, char** argv) {
     using namespace chart::hydro;
+    using namespace std::chrono;
+    if (argc==2 && std::string_view(argv[1])=="--subordinate-forecast") {
+        std::filesystem::create_directories("live-cache");
+        Station station{"1841275","Malakal Harbor",{},Product::tide,0,std::nullopt};
+        station.subordinate = true;
+        const auto now = floor<seconds>(system_clock::now());
+        try {
+            const auto events = forecastEvents(station,now,90,[](const std::string& url) {
+                std::this_thread::sleep_for(250ms);
+                return fetchProduct("live-cache",url,{});
+            });
+            std::cout << station.id << " events=" << events.size() << " last UTC=" << events.back().utc << '\n';
+            return 0;
+        } catch (const std::exception& e) {
+            std::cerr << station.id << ' ' << e.what() << '\n';
+            return 1;
+        }
+    }
     int status{};
     for (auto product : {Product::tide, Product::current}) {
         try {

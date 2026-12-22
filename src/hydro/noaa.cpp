@@ -64,6 +64,7 @@ std::vector<Station> parseCatalogue(std::string_view json, Product product) {
 std::vector<Event> parseEvents(std::string_view json, Product product) {
     const auto data = Json::parse(json);
     const bool tide = product == Product::tide;
+    if (data.contains("error")) throw std::runtime_error("NOAA event response: "+data.at("error").dump().substr(0,300));
     const auto& rows = tide ? data.at("predictions") : data.at("current_predictions").at("cp");
     std::vector<Event> events;
     for (const auto& row : rows) {
