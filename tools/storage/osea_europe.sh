@@ -11,7 +11,7 @@ trap 'rm -r "$work"' EXIT
 check_grid() (
     # Use the pinned, independent geographic inventory. The live catalog
     # cannot establish completeness by reporting its own row count.
-    cd "${OSEA_LIVE_GRID_ROOT:-tiles}"
+    cd tiles
     export OSEA_MARKET=${2:-europe}
     export OSEA_CONFIG=config
     if [[ $OSEA_MARKET != europe ]]; then OSEA_CONFIG=config/$OSEA_MARKET; fi
@@ -19,7 +19,7 @@ check_grid() (
     frozen_coverage > "$work/frozen.json"
     check_bands "$work/frozen.json" "$1"
     public_assets "$1"
-    if [[ $OSEA_MARKET == europe && -z ${OSEA_LIVE_GRID_ROOT:-} ]]; then
+    if [[ $OSEA_MARKET == europe ]]; then
         # The east Oslofjord b4 slice supplies both Approach and Harbor.
         jq -e 'any(.hydrography[]?; .kind == "modeled") and
                any(.tiles[]; .id == "b4_107500000_595000000.osea" and
