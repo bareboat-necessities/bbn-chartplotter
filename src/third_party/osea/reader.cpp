@@ -3,6 +3,7 @@
 
 namespace osea {
 namespace {
+constexpr uint64_t modeledDepthLimit = 4ull << 20;
 struct DepthRule {
   std::string_view id, datum;
   unsigned bands;
@@ -147,6 +148,9 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
       require(digest(t.depthSha256) &&
                   depth.at("bytes").is_number_unsigned(),
               "invalid depth reference");
+      t.depthBytes = depth.at("bytes").get<uint64_t>();
+      require(t.depthBytes > 0 && t.depthBytes <= (128ull << 20),
+              "invalid depth size");
       Json origins;
       if (depth.contains("sources")) {
         origins=depth.at("sources");
@@ -161,6 +165,7 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
         require((rule.bands & bandBit(t.band)) && !datum.empty() && datum.size()<=48 &&
                 (rule.datum.empty() || datum==rule.datum),"invalid depth source band or datum");
         if (!rule.region.empty()) {
+          require(t.depthBytes <= modeledDepthLimit, "modeled depth size limit");
           const auto &meta=j.at("hydrography").at(id);
           require(a.at("url").get<std::string>().find("/tiles-"+std::string(rule.region)+"-v6-")!=std::string::npos &&
                   meta.at("dataset")==id && meta.at("datum")==datum &&
@@ -173,9 +178,6 @@ Catalog Catalog::open(const std::filesystem::path &path, Limits limits) {
         if(t.depthDatum.empty()) t.depthDatum=datum;
         else if(t.depthDatum!=datum) t.depthDatum="mixed";
       }
-      t.depthBytes = depth.at("bytes").get<uint64_t>();
-      require(t.depthBytes > 0 && t.depthBytes <= (128ull << 20),
-              "invalid depth size");
     }
     const auto &counts = row.at("features");
     require(counts.is_array() && std::is_sorted(counts.begin(), counts.end()) &&
@@ -304,7 +306,7 @@ void verifyModeledDepth(const Tile &tile, const std::filesystem::path &path,
   Tile file;
   file.file = path;
   Limits limits;
-  limits.tileBytes = 4u << 20;
+  limits.tileBytes = modeledDepthLimit;
   Input input(file, limits);
   require(input.size == tile.depthBytes, "depth length mismatch");
   const auto data = input.get(0, input.size);

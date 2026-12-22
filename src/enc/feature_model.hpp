@@ -82,6 +82,7 @@ private:
 // Keep nonstandard explanations supplied by external records losslessly.
 class Conversion {
 public:
+    static constexpr std::string_view modeledDepth = "Supplementary modeled depth for inspection only";
     enum class Status : std::uint8_t { none = 0, crosswalk = 1, unmapped = 2, inlandId = 3, inlandMapped = 4, inlandLimited = 5, custom = 6 };
     static constexpr std::array<std::string_view, 6> descriptions{
         "", "S-65 Annex B feature crosswalk; source values retained",

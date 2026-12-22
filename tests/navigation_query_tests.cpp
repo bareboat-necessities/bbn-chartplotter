@@ -277,6 +277,17 @@ void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore
             std::ranges::find(same.roles, NavigationFeatureRole::shallowDepthArea) != same.roles.end(),
             "Repeated route legs consumed the distinct metadata piece budget");
 
+    // Keep the untagged observation guard above. Newly imported layers
+    // must also leave room for charted features in the spatial scan.
+    cell.features.back().conversion = Conversion::modeledDepth;
+    std::swap(cell.features[1], cell.features[2]);
+    writer.replace("repeat-route", "repeat-route.000", "rr-tagged", cell);
+    auto bounded = query;
+    bounded.limit = bounded.candidateLimit = 1;
+    const auto one = queryNavigation(store, bounded);
+    require(!one.next && one.matches.size() == 1 && !match(one, "repeat-depth").chartedValues.empty(),
+            "Modeled area consumed the only navigation slot");
+
     const auto local = [](std::string id, double west, double east) {
         auto featureRecord = feature(std::move(id), "SoundingDatum", "M_SDAT", rectangle(west, 40, east, 40.02));
         featureRecord.sourceAttributes = {{"VERDAT", std::int64_t{24}}};

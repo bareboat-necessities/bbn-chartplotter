@@ -465,6 +465,20 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         sample["tiles"][0]["id"] = "b4_1510000000_-340000000.osea";
         sample["tiles"][0]["display"] = {151, -34, 151.25, -33.75};
         sample["assets"][name]["url"] = base + "tiles-australia-v6-s45-e150/" + name;
+        {
+            auto bounded = sample;
+            const std::string id = "ga-perth-2026";
+            bounded["hydrography"][id] = {{"dataset",id},{"datum","MSL"},{"kind","modeled"},
+                {"units","m"},{"navigationSuitable",false},{"processingSha256",digest("fixture")},
+                {"sha256","a8d2b62d9d530042c00d7520e09e57defe6109d00300fa34cf6dbcc40843aeb9"}};
+            auto& ref = bounded["tiles"][0]["depth"];
+            ref = {{"bytes",4u << 20},{"sha256",digest("depth")},{"source",id},{"datum","MSL"}};
+            std::ofstream(au) << bounded;
+            require(readOseaCatalogue(au, {}).size() == 2, "Valid modeled depth limit rejected");
+            ref["bytes"] = (4u << 20) + 1;
+            std::ofstream(au) << bounded;
+            rejects([&] { readOseaCatalogue(au, {}); });
+        }
         std::ofstream(au) << sample;
         std::ofstream(jp) << sample;
         rejects([&] { (void)openOseaRegion(OseaRegion::japan, regional, {}, true, {}, nullptr); });
@@ -766,7 +780,8 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             auto modelMetadata = readOseaRecords(output,[&](const ChartFeature& f) {
                 if (f.sourceType!="osea:DepthContour" && f.sourceType!="osea:DepthArea") return;
                 const auto* index = featureAttribute(f.sourceAttributes,"osea:sourceIndex");
-                require(index && std::get<std::int64_t>(*index) == 0 &&
+                require(std::string_view(f.conversion) == Conversion::modeledDepth &&
+                        index && std::get<std::int64_t>(*index) == 0 &&
                         !featureAttribute(f.sourceAttributes,"osea:quality"),"Modeled header was not shared");
                 ++derived;
             },{});
