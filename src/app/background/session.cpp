@@ -75,10 +75,11 @@ void BackgroundLoader::Session::loadBatch(std::stop_token token, CellCancellatio
                     return;
                 }
             }
-            // Reuse verified packs and raster tiles without another transfer.
+            // Reuse verified geography and raster tiles. Online OSEA
+            // refinement may retry a missing depth companion.
             batch.meshRequest.rasterPass = RasterPass::display;
             batch.meshRequest.oseaPass = OseaPass::refine;
-            batch.offline = true;
+            batch.offline = batch.offline || std::ranges::none_of(refine, isCommunityChart);
             batch.refresh = batch.refreshCachedCells = false;
             batch.area.reset();
             batch.localInputs.clear();
