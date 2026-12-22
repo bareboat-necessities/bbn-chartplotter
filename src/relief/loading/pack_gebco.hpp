@@ -3,6 +3,11 @@
 
 #include "relief/loading/detail.hpp"
 #include <gdal_utils.h>
+#include <iomanip>
+#include <utility>
+#include <openssl/evp.h>
+#include "relief/world_relief.hpp"
+#include <cpl_string.h>
 
 namespace chart::relief_loader_detail {
 
@@ -66,9 +71,103 @@ class PackGebco {
         return reopened && aligned(*reopened, tile);
     }
 
+    Grid world_{nullptr, &GDALClose}, codes_{nullptr, &GDALClose};
+
+    fs::path native_;
+    bool bulkTypes_{};
+
+    static bool verified(const fs::path& path, std::uintmax_t bytes, std::string_view expected,
+                         std::stop_token stop) {
+        std::error_code ec;
+        if (!fs::is_regular_file(path, ec) || fs::file_size(path, ec) != bytes) return false;
+        std::ifstream file(path, std::ios::binary);
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+        if (!ctx || EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) != 1) return false;
+        std::vector<char> buffer(1 << 20);
+        while (bytes) {
+            if (stop.stop_requested()) return false;
+            const auto n = std::min<std::uintmax_t>(bytes, buffer.size());
+            if (!file.read(buffer.data(), n) || EVP_DigestUpdate(ctx.get(), buffer.data(), n) != 1) return false;
+            bytes -= n;
+        }
+        std::array<unsigned char,32> digest{};
+        if (EVP_DigestFinal_ex(ctx.get(), digest.data(), nullptr) != 1) return false;
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        for (auto b : digest) out << std::hex << std::setfill('0') << std::setw(2) << unsigned(b);
+        return out.str() == expected;
+    }
+
+    // Delay both full-file reads until a pack actually misses the raw cache.
+    // A custom world grid must never acquire GEBCO provenance.
+    void prepare(bool types, std::stop_token stop) {
+        if (!native_.empty()) {
+            auto path = std::exchange(native_, fs::path{});
+            if (verified(path, 7466018396ULL, "71ceeb56a4b917a3f2d9fe3c6da8e7c5c5e6d8185b373eca6bac9a4d61cb3223", stop))
+                world_ = open(path);
+            if (world_) std::clog << "Using local GEBCO 2026 elevations for pack crops\n";
+        }
+        if (!types || !world_ || !std::exchange(bulkTypes_, false) || stop.stop_requested()) return;
+        constexpr auto bytes = 3733523740ULL;
+        const auto file = scratch_.path / "global-tid.nc";
+        try {
+            if (fs::space(scratch_.path).available < bytes + (4ULL << 30)) return;
+            downloadChartPackage("https://dap.ceda.ac.uk/thredds/fileServer/bodc/gebco/global/gebco_2026/"
+                                 "type_identifier_grid/netcdf/gebco_2026_tid.nc", file, bytes,
+                [stop](const fs::path& path) {
+                    if (!verified(path, bytes, "1a7f083ca2e7520720247aa3c5afa37a6407cb011bacb8c4cfebc4abdd9af9a4", stop))
+                        throw std::runtime_error("Invalid GEBCO 2026 identifier grid");
+                }, stop, {}, 900);
+            if (!stop.stop_requested()) codes_ = open(file);
+            if (codes_) std::clog << "Using bulk GEBCO 2026 identifiers for pack crops\n";
+        } catch (const std::exception& e) {
+            discardChartDownload(file);
+            if (!stop.stop_requested()) std::clog << "Using GEBCO identifier subsets after " << e.what() << '\n';
+        }
+    }
+
+public:
+    static bool extract(GDALDataset& grid, const GebcoWindow& tile, const fs::path& target) {
+        const auto& b = tile.bounds;
+        const int stride = static_cast<int>(tile.stride);
+        const int width = 1 + std::lround((b.east - b.west)*240/stride);
+        const int height = 1 + std::lround((b.north - b.south)*240/stride);
+        // GDAL nearest reads floor((i + 0.5) * stride). Offset the
+        // source rectangle so every lookup lands on the NCSS sample.
+        const int x = std::lround((b.west+180)*240 - 0.5) - stride/2;
+        const int y = std::lround((90-b.north)*240 - 0.5) - stride/2;
+        if (x < 0 || y < 0 || x+width*stride > grid.GetRasterXSize() ||
+            y+height*stride > grid.GetRasterYSize()) return false;
+        const double half = stride / 480.0;
+        std::ostringstream command;
+        command.imbue(std::locale::classic());
+        command << std::setprecision(17)
+                << "-of netCDF -co FORMAT=NC -co WRITE_GDAL_TAGS=NO -r near -ovr NONE"
+                << " -srcwin " << x << ' ' << y << ' ' << width*stride << ' ' << height*stride
+                << " -outsize " << width << ' ' << height
+                << " -a_srs EPSG:4326 -a_ullr " << b.west-half << ' ' << b.north+half
+                << ' ' << b.east+half << ' ' << b.south-half;
+        CPLStringList args(CSLTokenizeString(command.str().c_str()));
+        std::unique_ptr<GDALTranslateOptions, decltype(&GDALTranslateOptionsFree)> opts(
+            GDALTranslateOptionsNew(args.List(), nullptr), &GDALTranslateOptionsFree);
+        if (!opts) return false;
+        auto output = GDALTranslate(platform::narrow(target).c_str(), &grid, opts.get(), nullptr);
+        if (!output || GDALClose(output) != CE_None) return false;
+        const auto reopened = open(target);
+        return reopened && aligned(*reopened, tile);
+    }
+
+private:
     void transfer(const GebcoWindow& tile, std::string_view url, const fs::path& target, std::stop_token stop) {
         const bool types = url == tile.url(true);
         if (!types && url != tile.url(false)) throw std::logic_error("Unexpected GEBCO request");
+        prepare(types, stop);
+        if (stop.stop_requested()) return;
+        auto& global = types ? codes_ : world_;
+        if (global) {
+            if (extract(*global, tile, target)) return;
+            fs::remove(target);
+        }
         auto& product = types ? identifiers_ : heights_;
         if (!product.fallback && !product.data) {
             const auto path = scratch_.path / (types ? "tid.nc" : "elevation.nc");
@@ -89,8 +188,10 @@ class PackGebco {
     }
 
 public:
-    PackGebco(const fs::path& cache, ReliefDownload network)
-        : scratch_(cache), network_(std::move(network)) {}
+    PackGebco(const fs::path& cache, ReliefDownload network, std::size_t requests = 0)
+        : scratch_(cache), network_(std::move(network)),
+          native_(requests ? cache / worldReliefCacheDirectory / "full.grid" : fs::path{}),
+          bulkTypes_(requests >= 8192) {}
 
     static int blockSide(int zoom) { return zoom == 10 ? 16 : 8; }
 

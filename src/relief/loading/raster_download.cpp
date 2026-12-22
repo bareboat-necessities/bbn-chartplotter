@@ -406,14 +406,15 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
     std::size_t failed{};
     std::string firstFailure;
     const auto fetch = [&](Source source, const std::vector<ReliefTile>& tiles) {
+        const auto started = std::chrono::steady_clock::now();
         RawGridChecks checks;
         const bool cop = source == Source::copernicus30 || source == Source::copernicus90;
-        auto copernicus = cop ? std::make_unique<CopernicusRelief>() : nullptr;
+        auto copernicus = cop ? std::make_unique<CopernicusRelief>(packExport) : nullptr;
         std::optional<StagingDirectory> crm;
         if (packExport && source == Source::noaaCrm && !offline) crm.emplace(cache);
         std::optional<PackGebco> groups;
         if (packExport && source == Source::gebco && !offline)
-            groups.emplace(cache,reliefTransport(download));
+            groups.emplace(cache, reliefTransport(download), tiles.size());
         for (const auto tile : tiles) {
             if (stop.stop_requested()) return;
             auto grouped = groups ? groups->select(tile) : ReliefDownload{};
@@ -498,6 +499,12 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
             ++completed;
             if (failure && failed++ == 0) firstFailure = name + status;
             if (progress) progress(completed, total, name + status);
+        }
+        if (packExport) {
+            const std::lock_guard lock(results);
+            std::clog << "Terrain provider " << sourceName(source) << " requests=" << tiles.size()
+                      << " seconds=" << std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()
+                      << '\n';
         }
     };
     // The viewer allows one transfer per relief provider at a time.
@@ -588,6 +595,14 @@ void downloadPackRelief(PackReliefPlan plan, const fs::path& cache, const Relief
     ReliefRequests batch;
     batch.tiles = std::move(plan.tiles);
     std::ranges::stable_sort(batch.tiles[sourceIndex(Source::gebco)], {}, PackGebco::key);
+    // Keep adjacent crops together instead of walking the full latitude
+    // range before returning to the next column of the same source COG.
+    for (auto source : {Source::copernicus30, Source::copernicus90}) {
+        std::ranges::stable_sort(batch.tiles[sourceIndex(source)], {}, [](ReliefTile t) {
+            const int side = 1 << std::clamp(t.zoom - 8, 0, 5);
+            return std::tuple(t.zoom, t.x / side, t.y / side);
+        });
+    }
     downloadReliefRequests(batch, cache, false, &resources, progress, {}, {}, {}, defaultReliefProviders(), true);
 }
 
