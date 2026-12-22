@@ -4,7 +4,7 @@ Reviewed 2026-12-21. OSEA is an unofficial community geographic database with in
 
 ## Which data is used and why
 
-The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/3f6d0508ee0d4f9ac085942e645f4be2e434800d/config/bathymetry.json) govern the corresponding attachments.
+The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/42edf60b412fed0dd3435d18108315f73aed90d2/config/bathymetry.json) govern the corresponding attachments.
 
 | Source | Data incorporated | Rights / basis for redistribution | Conditions and limitations |
 | --- | --- | --- | --- |
@@ -18,6 +18,8 @@ The list describes the reviewed source configuration, not a promise that every s
 | [Peterborough to Port Fairy](https://ecat.ga.gov.au/geonetwork/srv/api/records/03bd98e0-ea5f-4071-bb4a-d87ec9232d5e) | 2 m survey-derived MSL grid, clipped to reviewed record bounds and resampled | CC BY 4.0, Deakin University / GA / AusSeabed | Historical 2018 survey-derived model; non-navigation and no soundings. |
 | [BAW Trave](https://doi.org/10.48437/0bda38-efde51) | Derived 5 m raster samples from 1 m XYZ compilation | CC BY 4.0, Dr. Guntram Seiß, BAW | DHHN92 NHN, not a low-water datum; interpolated and historical inputs; contextual only. |
 | [BSH Baltic 10 m DTM](https://gdi.bsh.de/de/metadata/Digital-Terain-Model-of-the-Baltic-Sea-10-m.xml) | Masked modeled Baltic depth | CC BY 4.0, credit Quelle: Bundesamt für Seeschifffahrt und Hydrographie | No navigational use; unknown vertical reference; mixed 1981–2025 observations and historical charts. |
+| [NIED Whole Japan](https://kiyuu.bosai.go.jp/GtTM/) | Independently hashed native-node Okinawa window | CC BY 4.0, N. Chikasada (2020) | Mixed native models and GEBCO infill; unverified source reference and survey accuracy. |
+| [GA Sydney Harbour 2004 and 1997](https://doi.org/10.26186/151176) | Historical multibeam-derived 2 m and 16 m contextual models | CC BY 4.0, © Commonwealth of Australia (Geoscience Australia) 2026 | EGM2008 preserved; not for navigation or individual soundings. |
 | [Kartverket 50 m](https://kartkatalog.geonorge.no/metadata/uuid/8896c751-f3e0-4e4c-86e2-7579cea1f111) | Reviewed Norwegian coastal windows | CC BY 4.0 | Attribution, variable resolution and unverified vertical reference. |
 | [Syke inland depths](https://www.syke.fi/en/environmental-data/downloadable-spatial-datasets) | Selected Finnish lake contours | CC BY 4.0 | Historical contours, local lake reference, not coastal coverage. |
 | [BSH 50 m North Sea and Baltic](https://gdi.bsh.de/en/feed/Elevation-Bathymetry.xml) | Modeled contours and areas relative to DHHN2016 | [Datenlizenz Deutschland – Namensnennung – Version 2.0](https://www.govdata.de/dl-de/by-2-0), source links and modification notice in OSEA-NOTICES.md | Mixed vintages, no nautical chart datum or surveyed soundings. Excludes nautical WMS and ENC layers. |
@@ -38,7 +40,7 @@ CC BY sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unle
 | ICGC contours, 2003 Gulf of Lions shapes | Valid usable geometry, coordinate reference or documented vertical reference not yet established for these downloads. |
 | Any other proprietary electronic chart, chart screenshot, web-map rendering, unknown-license data, or raw restricted survey | Access is not a license; conversion to polygons, lines, or a different format cannot cure a restriction. |
 
-See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/3f6d0508ee0d4f9ac085942e645f4be2e434800d/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/3f6d0508ee0d4f9ac085942e645f4be2e434800d/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
+See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/42edf60b412fed0dd3435d18108315f73aed90d2/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/42edf60b412fed0dd3435d18108315f73aed90d2/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
 
 ## Enforcement
 
