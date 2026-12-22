@@ -156,6 +156,25 @@ int main(int argc, char** argv) {
             {"t":"2027-02-22 19:35","v":"0.32","type":"H"},
             {"t":"2027-02-22 19:35","v":"0.12","type":"L"}]})",Product::tide,true);
     });
+    auto currentPair=paired;
+    currentPair.product=Product::current;
+    currentPair.id="ACT1466";
+    currentPair.bin=1;
+    const auto currents=forecastEvents(currentPair,sys_days{2027y/January/17},1,[](const std::string&) {
+        return std::string(R"({"current_predictions":{"cp":[
+            {"Time":"2027-01-17 23:30","Type":"slack","Velocity_Major":0},
+            {"Time":"2027-01-17 23:30","Type":"ebb","Velocity_Major":-0.18},
+            {"Time":"2027-01-17 10:12","Type":"flood","Velocity_Major":0.12},
+            {"Time":"2027-01-18 06:31","Type":"slack","Velocity_Major":0}]}})");
+    });
+    check(currents.size()==4 && currents[0].type==EventType::flood &&
+          currents[1].utc==currents[2].utc && currents[1].type==EventType::slack &&
+          currents[2].type==EventType::ebb && currents[2].value<0);
+    mustReject([]{
+        (void)parseEvents(R"({"current_predictions":{"cp":[
+            {"Time":"2027-01-17 23:30","Type":"ebb","Velocity_Major":-0.18},
+            {"Time":"2027-01-17 23:30","Type":"flood","Velocity_Major":0.18}]}})",Product::current,true);
+    });
     Station eugene=malakal;
     eugene.id="8764311";
     eugene.subordinate=false;

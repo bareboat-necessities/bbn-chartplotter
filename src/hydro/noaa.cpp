@@ -94,15 +94,18 @@ std::vector<Event> parseEvents(std::string_view json, Product product, bool subo
     // Subordinate high and low water offsets can put NOAA's returned rows
     // out of UTC order (e.g. Christmas Bay, 8772132). Keep each time, level
     // and event type together. Never infer a replacement or remove a row.
-    if (tide) std::ranges::stable_sort(events,{},&Event::utc);
+    if (tide || subordinate) std::ranges::stable_sort(events,{},&Event::utc);
     for (std::size_t i=1;i<events.size();++i) {
         const auto& a=events[i-1];
         const auto& b=events[i];
         if (b.utc>a.utc) continue;
         // TEC4769 reports both low and high at 19:35 UTC on 2027-02-22.
-        // Preserve NOAA's order at minute precision, at most one of each.
-        if (tide && subordinate && a.utc==b.utc && a.type!=b.type &&
-            (i==1 || events[i-2].utc!=b.utc)) continue;
+        // ACT1466 bin 1 reports slack and ebb at 23:30 UTC on 2027-01-17.
+        // Keep provider order within the minute. For currents, one event
+        // must be slack and the other must be a flood or ebb maximum.
+        const bool pair=tide ? a.type!=b.type :
+            (a.type==EventType::slack)!=(b.type==EventType::slack);
+        if (subordinate && pair && a.utc==b.utc && (i==1 || events[i-2].utc!=b.utc)) continue;
         throw std::runtime_error("Invalid NOAA event sequence");
     }
     return events;

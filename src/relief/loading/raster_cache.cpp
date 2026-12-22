@@ -65,6 +65,11 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
         firstBand->GetRasterDataType() == GDT_Float32 && firstBand->GetOverviewCount() == 0 &&
         (firstBand->GetMaskFlags() == GMF_ALL_VALID || firstBand->GetMaskFlags() == GMF_NODATA) &&
         firstBand->GetScale() == 1 && firstBand->GetOffset() == 0;
+    // A one-degree Copernicus granule can intersect the padded request
+    // without covering any output sample (e.g. GLO-30 tile 11/927/845).
+    // Only our single-band Float32 warp has this explicit NaN NoData policy.
+    bool emptyCrop = (source == Source::copernicus30 || source == Source::copernicus90) &&
+                     !netcdf && bandCount == 1 && firstBand->GetRasterDataType() == GDT_Float32;
     bool positive = true, nonPositive = true;
     for (int i = 1; i <= bandCount; ++i) {
         auto* band = raster->GetRasterBand(i);
@@ -72,6 +77,7 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
         if (type == GDT_Unknown || GDALDataTypeIsComplex(type)) return {};
         int hasNoData = 0;
         const auto noData = band->GetNoDataValue(&hasNoData);
+        emptyCrop &= hasNoData && std::isnan(noData);
         const bool finiteFloatNoData = hasNoData && std::abs(noData) <= std::numeric_limits<float>::max();
         for (int y = 0; y < height; y += rowsPerRead) {
             if (stop.stop_requested()) return {};
@@ -91,6 +97,10 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
                 }
                 hasElevation |= dense;
             }
+            if (emptyCrop) {
+                emptyCrop = std::ranges::all_of(std::span(samples).first(width * rows),
+                                                [](double value) { return std::isnan(value); });
+            }
             if (i == 1 && !hasElevation) {
                 hasElevation = std::ranges::any_of(std::span(samples).first(width * rows), [&](double sample) {
                     return std::isfinite(sample) && (!hasNoData || sample != noData);
@@ -98,7 +108,7 @@ std::optional<GridMetadata> readableRawGrid(const fs::path& path, Source source,
             }
         }
     }
-    if (!hasElevation && source != Source::gmrt) return {};
+    if (!hasElevation && !emptyCrop && source != Source::gmrt) return {};
     // ERDDAP ETOPO 2022 raster metadata describes its EGM2008 heights.
     // Read this from the validated GDAL handle instead of reopening the file.
     bool etopo = false, egm2008 = false;
