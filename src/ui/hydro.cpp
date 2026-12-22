@@ -153,7 +153,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         add(OverlayScreenPath{{{12,112},{12+width,112},{12+width,bottom},{12,bottom}},true},{ink,dark,1},95);
         const bool canada = s.station.provider == hydro::Provider::canada;
         const bool norway = s.station.provider == hydro::Provider::norway;
-        label({23,131},(canada ? "CHS IWLS  " : norway ? "Kartverket  " : s.kind == hydro::Kind::harmonic ? "TCD  " : "NOAA  ") + s.station.name,width-60,96);
+        label({23,131},(canada ? "CHS IWLS  " : norway ? "Kartverket  " : s.station.provider == hydro::Provider::xtide ? "TCD  " : "NOAA  ") + s.station.name,width-60,96);
         label({width-20,131},"X",24,96);
         auto value = [tide](hydro::Sample v) { return tide ? double(v.value) : std::hypot(double(v.value),double(v.north))*3600/1852; };
         auto v = s.at(when);

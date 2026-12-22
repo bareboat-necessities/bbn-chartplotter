@@ -1,4 +1,5 @@
 #include "hydro/civil_time.hpp"
+#include "hydro/packed_harmonics.hpp"
 #include "hydro/norway.hpp"
 #include "hydro/supplement.hpp"
 #include "hydro/hydro.hpp"
@@ -132,6 +133,23 @@ std::vector<Candidate> candidates(sqlite3* db, const Request& r) {
     });
     return result;
 }
+
+bool hasModel(sqlite3* db,std::int64_t id) {
+    sqlite::Statement q(db,"SELECT 1 FROM harmonic_sites WHERE id=?");
+    q.bind(1,id);
+    return q.row();
+}
+
+std::vector<Candidate> installedCandidates(sqlite3* db,Request r) {
+    auto rows=candidates(db,r);
+    if (r.provider==Provider::noaa && harmonicPack(db)) {
+        r.provider=Provider::xtide;
+        for (auto& entry:candidates(db,r))
+            if (hasModel(db,entry.first)) rows.push_back(std::move(entry));
+        std::ranges::stable_sort(rows,{},[](const Candidate& c){return c.second.distance;});
+    }
+    return rows;
+}
 }
 
 struct StationIndex::Impl {
@@ -155,7 +173,7 @@ std::vector<Station> StationIndex::nearby(Request r) const {
         }
     }
     withInstalledHydro([&](sqlite3* db, const Path&) {
-        for (auto& [id, station] : candidates(db,r)) {
+        for (auto& [id, station] : installedCandidates(db,r)) {
             if (std::ranges::none_of(out,[&](const Station& local) {
                     return local.id == station.id && local.bin == station.bin;
                 })) out.push_back(std::move(station));
@@ -324,23 +342,45 @@ static Report prepareLocal(const Path& cache, Request request, std::stop_token s
 }
 
 Report prepare(const Path& cache, Request request, std::stop_token stop) {
-    auto report = prepareLocal(cache,request,stop);
+    if (request.days<1 || request.days>28 || request.limit>64 ||
+        !(request.radiusMetres>0 && request.radiusMetres<=100000 &&
+          std::abs(request.position.latitude)<=90 && std::abs(request.position.longitude)<=180))
+        throw std::invalid_argument("Invalid hydrographic region or window");
+    // Prefer a nearby installed model before attempting a provider download.
+    // Preserve the online fallback outside its coverage.
+    bool installed=false;
+    if (request.provider==Provider::noaa || request.provider==Provider::xtide) {
+        withInstalledHydro([&](sqlite3* db,const Path&) {
+            if (!harmonicPack(db)) return;
+            auto query=request;
+            query.provider=Provider::xtide;
+            installed=installed || std::ranges::any_of(candidates(db,query),
+                [&](const Candidate& c){ return hasModel(db,c.first); });
+        });
+    }
+    auto report = installed ? Report{} : prepareLocal(cache,request,stop);
+    const auto original=request;
     request.offline = true;
     const auto now = floor<seconds>(system_clock::now());
     withInstalledHydro([&](sqlite3* db, const Path& root) {
-        Statement count(db, "SELECT count(*) FROM stations WHERE product=?");
+        const bool models=harmonicPack(db);
+        sqlite::Statement count(db,"SELECT count(*) FROM stations WHERE product IN (?,?)");
         count.bind(1,productId(request.provider,request.product));
-        if (count.row()) report.catalogue = std::max(report.catalogue,unsigned(count.integer(0)));
+        count.bind(2,productId(models && request.provider==Provider::noaa ?
+                               Provider::xtide : request.provider,request.product));
+        if (count.row()) report.catalogue=std::max(report.catalogue,unsigned(count.integer(0)));
         unsigned accepted{};
-        for (auto& [id, station] : candidates(db, request)) {
+        for (auto& [id, station] : installedCandidates(db,request)) {
             if (stop.stop_requested() || accepted >= request.limit) break;
             if (std::ranges::any_of(report.stations,[&](const Series& local) {
                     return local.station.id == station.id;
                 })) continue;
             Series series{station,station.subordinate ? Kind::events :
                 request.provider == Provider::xtide ? Kind::harmonic : Kind::prediction,{}};
-            series.samples = load(db,root,id,now,request.provider);
-            if (request.provider == Provider::noaa)
+            const bool harmonic=models && station.provider==Provider::xtide && hasModel(db,id);
+            if (harmonic) series=evaluateHarmonics(db,id,station,now,request.days);
+            else series.samples = load(db,root,id,now,request.provider);
+            if (!harmonic && request.provider == Provider::noaa)
                 supplement(db,root / "hydro",id,series,request,now,stop);
             if (series.samples.empty() && !series.nextEvent(now)) continue;
             if (series.observed && !series.observed->recent(now)) series.observed.reset();
@@ -351,6 +391,8 @@ Report prepare(const Path& cache, Request request, std::stop_token stop) {
         std::ranges::stable_sort(report.stations,{},[](const Series& s) { return s.station.distance; });
         if (report.stations.size() > request.limit) report.stations.resize(request.limit);
     });
+    if (installed && report.stations.empty() && !stop.stop_requested())
+        return prepareLocal(cache,original,stop);
     return report;
 }
 }

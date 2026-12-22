@@ -1,3 +1,4 @@
+#include "hydro/packed_harmonics.hpp"
 #include "hydro/civil_time.hpp"
 #include "charts/pack_roots.hpp"
 #include "hydro/hydro.hpp"
@@ -15,6 +16,42 @@ int main(int argc, char** argv) {
     using namespace chart::hydro;
     using namespace std::chrono;
     auto check = [](bool ok) { if (!ok) throw std::runtime_error("Hydro fixture failed"); };
+    {
+        auto db=sqlite::open(":memory:",SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
+        sqlite::execute(db.get(),R"(
+            CREATE TABLE harmonic_sites(id,base,datum,mean,ebb,flood,lo_time,hi_time,lo_add,hi_add,lo_mul,hi_mul,rise,fall);
+            INSERT INTO harmonic_sites VALUES(1,1,'Mean Lower Low Water',1,270,90,0,0,0,0,1,1,0,0),
+                (2,1,'Mean Lower Low Water',1,270,90,-10,30,0,1,1,2,0,0),
+                (3,1,'Unknown',0,270,90,0,0,0,0,1,1,0,0);
+            CREATE TABLE terms(base,c,amp,phase);
+            INSERT INTO terms VALUES(1,0,2,0);
+            CREATE TABLE annual(year,c,speed,equilibrium,factor);
+            INSERT INTO annual VALUES(2026,0,30,0,1),(2027,0,30,0,1);
+        )");
+        const auto start=sys_days{2026y/December/31};
+        Station site{};
+        auto levels=evaluateHarmonics(db.get(),1,site,start,1);
+        check(levels.at(start)->value==3 && levels.at(start+6h)->value==-1 &&
+              levels.at(start+24h)->value==3);
+        for (auto day:{sys_days{2026y/January/1},sys_days{2027y/December/29}})
+            check(evaluateHarmonics(db.get(),1,site,day,1).samples.size()==577);
+        site.subordinate=true;
+        auto sub=evaluateHarmonics(db.get(),2,site,start,1);
+        check(sub.samples.empty() && sub.nextEvent(start) && sub.nextEvent(start)->utc==start+30min &&
+              sub.nextEvent(start)->value==7);
+        site.subordinate=false;
+        site.product=Product::current;
+        auto flow=evaluateHarmonics(db.get(),3,site,start,1);
+        check(flow.at(start)->value==2 && flow.at(start+6h)->value==-2 &&
+              flow.nextEvent(start) && flow.nextEvent(start)->type==EventType::slack);
+        check(evaluateHarmonics(db.get(),3,site,start+days(730),1).samples.empty());
+        site.subordinate=true;
+        auto slack=[](const Event& e){return e.type==EventType::slack;};
+        check(std::ranges::any_of(evaluateHarmonics(db.get(),3,site,start,1).events,slack));
+        sqlite::execute(db.get(),"UPDATE harmonic_sites SET rise=NULL,fall=NULL WHERE id=3");
+        const auto missing=evaluateHarmonics(db.get(),3,site,start,1);
+        check(!missing.events.empty() && std::ranges::none_of(missing.events,slack));
+    }
     auto stations = parseCatalogue(R"({"count":1,"stations":[{"id":"T","name":"Channel","lng":179.999,"lat":45,"type":"R"}]})",Product::tide);
     auto tide = parsePredictions(R"({"predictions":[{"t":"2026-03-08 06:50","v":"-1.0"},{"t":"2026-03-08 07:00","v":"2.0"}]})",Product::tide);
     auto current = parsePredictions(R"({"current_predictions":{"cp":[{"Time":"2026-01-01 00:00","Speed":1,"Direction":90},{"Time":"2026-01-01 00:10","Speed":1,"Direction":270}]}})",Product::current);
@@ -465,6 +502,11 @@ int main(int argc, char** argv) {
            "CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);"
            "CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);"
                                 "INSERT INTO active VALUES('tides-currents','20261221')");
+    }
+    {
+        const auto file=(root/"hydro/hydro.sqlite").u8string();
+        auto mixed=sqlite::open(reinterpret_cast<const char*>(file.c_str()),SQLITE_OPEN_READWRITE);
+        sqlite::execute(mixed.get(),"CREATE TABLE harmonic_sites(id INTEGER PRIMARY KEY)");
     }
     chart::setPackRoot(packs);
     check(StationIndex(dir).nearby(request).size()==1);
