@@ -168,13 +168,42 @@ int main() try {
            "Offline agreement or origin missing");
     expect(!fs::exists(initial/"noaa-east") && !fs::exists(initial/"noaa-east-3d") &&
            !fs::exists(initial/"world-shapes"),"Mixed install activated without assent");
-    run(initial, {"--offline", "--install-pack-dir", "reference", "--accept-noaa-enc"});
+    const std::vector<std::string> batch{"--offline","--install-pack-dir","reference","--accept-noaa-enc"};
+    bbn::packs::configure(initial,nullptr,[](const fs::path&,bool,std::stop_token) {
+        throw std::runtime_error("Missing USB symbol catalogue");
+    });
+    std::ostringstream missing;
+    expect(bbn::packs::run(batch,missing)!=0 && missing.str().find("Missing USB symbol catalogue")!=std::string::npos,
+           "Missing offline symbols did not stop installation");
+    expect(!fs::exists(initial/"noaa-east") && !fs::exists(initial/"noaa-east-3d") &&
+           !fs::exists(initial/"world-shapes"),"Wrote pack data before checking symbols");
+    run(initial, batch);
     expect(portrayalChecks == 1, "Missing or repeated portrayal check");
     inspect(initial);
     run(initial, {"--offline", "--verify-packs"});
     fs::rename(initial, moved);
     inspect(moved);
     run(moved, {"--offline", "--verify-packs"});
+
+    // Simulate the interval between renaming the extracted directory and
+    // activating the revision. No volume or extraction budget is needed.
+    const fs::path recovery = "recovery";
+    fs::create_directories(recovery);
+    fs::rename(moved/"noaa-east",recovery/"noaa-east");
+    bbn::packs::configure(recovery,nullptr);
+    std::ostringstream plan;
+    expect(bbn::packs::run({"--offline","--install-pack","reference/noaa-east.manifest.json","--dry-run"},plan)==0 &&
+           plan.str().find("download 0, install 0, temporary 0,")!=std::string::npos,
+           "Retry double-counted the extracted revision");
+    const auto shard=recovery/"noaa-east/ci-1/features.sqlite.part-0.sqlite";
+    const auto bytes=fs::file_size(shard);
+    std::ofstream(shard,std::ios::binary | std::ios::app) << "corrupt";
+    std::ostringstream bad;
+    expect(bbn::packs::run(batch,bad)!=0 && bad.str().find("Activated noaa-east ")==std::string::npos,
+           "Reused unverified data during recovery");
+    fs::resize_file(shard,bytes);
+    run(recovery,batch);
+    inspect(recovery);
     return 0;
 } catch (const std::exception& failure) {
     std::cerr << failure.what() << '\n';

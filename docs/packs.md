@@ -47,6 +47,8 @@ The Brazil pack installer streams the snapshot with a 16 MiB XZ decoder budget. 
 
 Keep the trusted release manifest and all numbered volumes together. A standalone volume alone is insufficient. Place the [official IHO catalogue](https://registry.iho.int/cmm/downLoad.do?idx=1138) beside the manifest as `Signed101_PC_2.1.0.zip` when the destination has no cached symbols and you have rights to use it. The expected SHA-256 is `33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c`. Online installation can acquire it directly. This is a shared symbol dependency. Creating the initial palette atlases is separate from feature ingestion and chart mesh preparation.
 
+If the symbol catalogue is missing, put the file beside the manifest and retry the same command. Chartplotter checks the symbols before extracting any pack in the batch. If a previous installation already finished extraction and stopped before activation, the retry verifies those files in place. Keep the original manifest and volumes until verification succeeds.
+
 ```sh
 chartplotter --offline --install-pack /media/usb/osea-japan.manifest.json
 chartplotter --offline --install-pack-dir /media/usb/bbn-packs
