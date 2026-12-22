@@ -119,10 +119,13 @@ void cacheOseaDepth(const ProviderCell& cell, bool offline, std::stop_token stop
     const auto& slice = *cell.osea;
     const auto& path = slice.depthPath;
     if (path.empty()) return;
-    const auto validate = [&](const fs::path& source) {
+    const auto verifyBody = [&](const fs::path& source) {
         if (fs::file_size(source) != slice.depthBytes) throw std::runtime_error("Incorrect OSEA depth size");
         std::ifstream stream(source, std::ios::binary);
         verifyBytes(stream, slice.depthBytes, slice.depthSha256, stop);
+    };
+    const auto validate = [&](const fs::path& source) {
+        verifyBody(source);
         checkDepthAttribution(cell, source, stop, resources, priority);
     };
     if (offline || slice.localEvaluation) return validate(path);
@@ -149,8 +152,20 @@ void cacheOseaDepth(const ProviderCell& cell, bool offline, std::stop_token stop
     const auto depthUrl = url.substr(0,url.rfind('/')+1) + path.filename().string();
     auto incoming = path;
     incoming += ".incoming";
-    const auto staged = downloadChartPackage(depthUrl,incoming,slice.depthBytes,validate,stop);
-    commitChartDownload(staged,path);
+    // A completed transfer is still private until its source metadata passes.
+    // Keep it across decoder contention, including after a resumed transfer.
+    const bool completed = fs::is_regular_file(fs::symlink_status(incoming));
+    if (!completed) downloadChartPackage(depthUrl, incoming, slice.depthBytes, verifyBody, stop);
+    try {
+        if (completed) verifyBody(incoming);
+        checkDepthAttribution(cell, incoming, stop, resources, priority);
+    } catch (const ResourcePressure&) {
+        throw;
+    } catch (...) {
+        discardChartDownload(incoming);
+        throw;
+    }
+    commitChartDownload(incoming, path);
 }
 
 std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_token stop) {
@@ -421,6 +436,12 @@ ProviderCell extractOseaTile(const fs::path& pack, const ProviderCell& cell, con
                 if (!output) throw std::runtime_error("Incomplete OSEA depth pack");
             }
             checkDepthAttribution(cell, companion, stop, resources, currentJobPriority());
+        } catch (const ResourcePressure&) {
+            // The staged geography keeps its own fingerprint. A later
+            // refinement can retry the immutable companion independently.
+            fs::remove(companion);
+            checkStop(stop);
+            return staged;
         } catch (...) {
             fs::remove(companion, error);
             throw;

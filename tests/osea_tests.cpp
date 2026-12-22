@@ -731,19 +731,36 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             auto modeledPack = std::make_shared<OseaPack>(*slice->pack);
             modeledPack->hydrography = std::make_shared<const Json>(Json{{"ga-perth-2026", modeled.source}});
             modeledSlice->pack = modeledPack;
-            modeledSlice->depthPath = cache / "validation.depth.pack";
+            modeledSlice->depthPath = path.parent_path() / (digest(modeledRaw) + ".depth.pack");
             modeledSlice->depthBytes = modeledRaw.size();
             modeledSlice->depthSha256 = digest(modeledRaw);
             modeledSlice->localEvaluation = false;
             auto modeledCell = layered;
             modeledCell.osea = modeledSlice;
-            std::ofstream(modeledSlice->depthPath, std::ios::binary) << modeledRaw;
+            const fs::path incoming = modeledSlice->depthPath.string() + ".incoming";
+            std::ofstream(incoming, std::ios::binary) << modeledRaw;
             const auto required = modeledRaw.size() + hydroFrameBudget(frame.size(),
                 ZSTD_getFrameContentSize(frame.data(), frame.size()));
             ResourceManager resources({.cpuBytes = 64*mib, .temporaryBytes = 16*mib});
             {
                 auto busy = resources.tryReserve(ResourceKind::preparation, 13*mib);
                 require(bool(busy), "Could not simulate concurrent preparation");
+                bool denied = false;
+                try { cacheOseaDepth(modeledCell, false, {}, &resources); }
+                catch (const ResourcePressure&) { denied = true; }
+                require(denied && fs::is_regular_file(incoming) && !fs::exists(modeledSlice->depthPath),
+                        "Decoder contention discarded or published a completed transfer");
+            }
+            cacheOseaDepth(modeledCell, false, {}, &resources);
+            require(!fs::exists(incoming) && fs::is_regular_file(modeledSlice->depthPath),
+                    "Retry did not validate and install the completed transfer");
+            {
+                auto busy = resources.tryReserve(ResourceKind::preparation, 13*mib);
+                require(bool(busy), "Could not simulate concurrent preparation");
+                const auto geography = extractOseaTile(path, modeledCell, output, {}, &resources);
+                require(geography.version() == digest(data) &&
+                        !fs::exists(fs::path(output).replace_extension(".oh6")),
+                        "Decoder contention blocked or mislabeled the geographic tile");
                 bool denied = false;
                 try { cacheOseaDepth(modeledCell, false, {}, &resources); }
                 catch (const ResourcePressure&) { denied = true; }
@@ -756,7 +773,14 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             const auto kind = static_cast<std::size_t>(ResourceKind::decompression);
             require(memory.peakBytes[kind] >= required && memory.bytes[kind] == 0,
                     "Depth attribution decoder was not admitted or leaked its charge");
+            const auto refined = extractOseaTile(path, modeledCell, output, {}, &resources);
+            require(refined.version() == modeledCell.version() && refined.version() != digest(data),
+                    "Refinement did not recover the cached depth after memory became available");
             fs::remove(modeledSlice->depthPath);
+            std::ofstream(incoming, std::ios::binary) << std::string(modeledRaw.size(), 'x');
+            rejects([&]{ cacheOseaDepth(modeledCell, false, {}, &resources); });
+            require(!fs::exists(incoming) && !fs::exists(modeledSlice->depthPath),
+                    "An altered incoming companion survived validation");
             slice->depthSource = "PANGAEA.898407";
             require(layered.version() == "points6-" + hash, "Lost historical soundings marker");
             slice->depthSource = "PANGAEA.972152";
