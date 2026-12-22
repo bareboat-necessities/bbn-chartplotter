@@ -1067,7 +1067,7 @@ BrazilRasterImportSummary importBrazilRasterCharts(std::span<const BrazilRasterS
 }
 
 BrazilRasterImportSummary importBrazilRasterSnapshot(const fs::path& cache, std::ostream& report,
-    const ResourceManager* resources, std::stop_token stop) {
+    const ResourceManager* resources, std::stop_token stop, BrazilSnapshotScope scope) {
     const auto archive = downloadBrazilRasterSnapshot(cache, stop, resources);
     constexpr std::string_view stagingPrefix = ".snapshot-staging-";
     const auto directory = archive.parent_path();
@@ -1082,7 +1082,18 @@ BrazilRasterImportSummary importBrazilRasterSnapshot(const fs::path& cache, std:
     const StagingDirectory temporary(directory, stagingPrefix);
     const auto charts = temporary.path / "charts";
     extractBrazilRasterSnapshot(archive, charts, stop, resources);
-    return importBrazilRasterSheets(discoverBrazilRasterSheets(charts, stop), cache, report, resources, stop, true);
+    auto sheets = discoverBrazilRasterSheets(charts, stop);
+    if (scope == BrazilSnapshotScope::indexed) {
+        // The digest-pinned archive also contains sheets without a supported
+        // horizontal datum. Use the same member index as on-demand loading.
+        std::erase_if(sheets, [&](const auto& sheet) {
+            checkStop(stop);
+            if (brazilRasterSnapshotSheetBytes(sheet.chartNumber)) return false;
+            report << "brasil:" << sheet.chartNumber << " | outside supported snapshot index\n";
+            return true;
+        });
+    }
+    return importBrazilRasterSheets(sheets, cache, report, resources, stop, true);
 }
 
 void installBrazilRasterSnapshotSheet(const fs::path& cache, std::string_view chartNumber,

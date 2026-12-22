@@ -5,6 +5,7 @@
 #include "charts/charts.hpp"
 #include "charts/inventory_store.hpp"
 #include "downloader/downloads.hpp"
+#include "downloader/brazil_raster_catalog.hpp"
 #include "downloader/peru_raster_catalog.hpp"
 #include "raster/brazil_chart_import.hpp"
 #include "raster/raster_generation.hpp"
@@ -68,9 +69,20 @@ void raster(const std::string& id, const std::filesystem::path& cache,
     chart::HttpFetchSession session;
     if (id == "brazil-raster") {
         out << "Brazil BSB/KAP snapshot " << chart::brazilRasterSnapshotDate << std::endl;
-        const auto result = chart::importBrazilRasterSnapshot(cache,out,nullptr,stop);
-        if (result.rejected || (!result.imported && !result.retained))
+        const auto result = chart::importBrazilRasterSnapshot(cache,out,nullptr,stop,
+            chart::BrazilSnapshotScope::indexed);
+        chart::ProviderCatalogue indexed;
+        chart::addBrazilRasterSnapshotCoverage(indexed);
+        if (result.rejected || indexed.empty() || result.imported + result.retained != indexed.size())
             throw std::runtime_error("Incomplete Brazil raster snapshot");
+        chart::InventoryStore inventory(cache / "chart-inventory.sqlite");
+        for (const auto& [identity, cell] : indexed) {
+            if (stop.stop_requested()) throw chart::DownloadCanceled();
+            const auto active = inventory.active("installed",identity,false);
+            if (!active || !chart::isImportedBrazilRaster(*active))
+                throw std::runtime_error("Missing indexed Brazil raster " + identity);
+        }
+        out << "Verified " << indexed.size() << " indexed Brazil charts\n";
     } else if (id == "peru-raster") {
         peru(cache,out,stop);
     } else {

@@ -25,7 +25,7 @@ chartplotter --download-packs-radius -74.0445,40.6892,150 --dry-run
 chartplotter --download-packs-bbox 3,51,8,54 --dry-run
 ```
 
-The radius is in nautical miles. Geographic selection currently uses conservative bounding boxes, so check the selected IDs before downloading. Brazil and Peru fetch original charts directly from the providers and prepare them once. Direct acquisition needs network access. A missing size estimate for a virtual pack means the transfer size is unknown.
+The radius is in nautical miles. Geographic selection currently uses conservative bounding boxes, so check the selected IDs before downloading. Brazil and Peru fetch original charts directly from the providers and prepare them once. Direct acquisition needs network access. The November 2025 Brazil archive has 550 supported chart IDs covering 616 panel footprints. Six other sheets lack a supported horizontal datum and stay outside the geographic index. Installation and offline verification check every indexed Brazil and Peru ID. Additional live Peru sheets can supplement the 104 indexed charts. A missing size estimate for a virtual pack means the transfer size is unknown.
 
 ## USB and offline use
 

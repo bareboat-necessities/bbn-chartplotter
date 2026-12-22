@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/bbn-charts-packs
-          ref: 4ae61b49dfeb7575bbdb92b625bf6f0c066598b1
+          ref: 6934e508abac9ae0c1806c9369c6c7a0a76e4f6a
           path: writer
           persist-credentials: false
       - name: Compile four synthetic packs once on Linux amd64

@@ -70,6 +70,20 @@ void safePath(std::string_view s) {
         s.remove_prefix(part.size()+1);
     }
 }
+std::set<std::string> rasterIdentities(const Json& m) {
+    const auto& ids = m.at("indexed_ids");
+    const auto count = number(m,"indexed_sheets",100000);
+    const std::string prefix = m.at("id")=="brazil-raster" ? "brasil:" : "peru:";
+    require(count && ids.is_array() && ids.size()==count &&
+            number(m,"indexed_footprints",2000000)>=count, "Invalid raster index size");
+    std::set<std::string> expected;
+    for (const auto& item : ids) {
+        const auto id = item.get<std::string>();
+        require(id.starts_with(prefix) && id.size()>prefix.size() && id.size()<=128 &&
+                expected.insert(id).second, "Invalid or duplicate raster identity");
+    }
+    return expected;
+}
 void validate(const Json& m) {
     const auto id = field(m,"id"), rev = field(m,"revision"), type = field(m,"type");
     static const std::set<std::string_view> charts{
@@ -122,6 +136,7 @@ void validate(const Json& m) {
     }
     require(bytes == number(m,"compressed_size",1ULL<<40), "Invalid compressed length");
     if (type=="virtual") {
+        (void)rasterIdentities(m);
         require((id=="peru-raster" || id=="brazil-raster") && !count && !size && !bytes, "Unknown acquisition");
     } else {
         require((type=="vector" || type=="terrain" || type=="hydro" || type=="shapes") &&
@@ -487,17 +502,21 @@ void verify(const Json& m,const fs::path& path,std::stop_token stop) {
         integrity(path/"chart-inventory.sqlite");
         auto db=openDb(path/"chart-inventory.sqlite",SQLITE_OPEN_READONLY);
         sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF");
-        Statement heads(db.get(),"SELECT r.generation_manifest FROM head h JOIN revision r ON h.active=r.id "
+        auto expected = rasterIdentities(m);
+        Statement heads(db.get(),"SELECT r.generation_manifest,h.identity FROM head h JOIN revision r ON h.active=r.id "
                                  "WHERE h.collection='installed'");
-        U64 count=0;
         while(heads.row()) {
             check(stop);
+            const auto identity = heads.text(1);
+            // The live Peru listings may add sheets beyond the indexed minimum.
+            if (!expected.erase(identity))
+                require(m.at("id")=="peru-raster" && identity.starts_with("peru:"),
+                        "Unexpected raster identity " + identity);
             auto manifest=heads.text(0);
             safePath(manifest);
             require(fs::is_regular_file(path/manifest),"Missing installed raster generation");
-            ++count;
         }
-        require(count>=number(m,"indexed_sheets",100000),"Incomplete raster coverage");
+        if (!expected.empty()) throw std::runtime_error("Missing raster chart " + *expected.begin());
     } else verifyTree(path,m,stop,true);
 }
 void install(Registry& registry,Json m,const fs::path& source,bool offline,std::stop_token stop,std::ostream& out) {

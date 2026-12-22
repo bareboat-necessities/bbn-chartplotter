@@ -92,6 +92,22 @@ int main() try {
     check(catalogues==3 && transferred==expected,"Unchanged revision downloaded twice");
     execute({"--remove-pack","noaa-east","--offline"});
     check(!fs::exists(root/"noaa-east/ci-1"),"Removal failed");
+    // A multi-panel sheet is one inventory identity. Never let a duplicate
+    // or a provider mismatch stand in for an expected chart.
+    manifest.update(json{{"id","brazil-raster"},{"provider","brazil"},{"type","virtual"},
+                         {"operation","brazil-raster"},{"file_count",0},{"installed_size",0},
+                         {"compressed_size",0},{"volumes",json::array()},{"indexed_sheets",2},
+                         {"indexed_footprints",3},{"indexed_ids",json::array({"brasil:1","brasil:10"})},
+                         {"download_bytes",247737112},{"installed_bytes",nullptr}});
+    const std::vector<std::string> plan{"--download-pack","brazil-raster","--dry-run"};
+    execute(plan);
+    manifest["indexed_sheets"]=3;
+    execute(plan,false);
+    manifest["indexed_sheets"]=2;
+    manifest["indexed_ids"][1]="brasil:1";
+    execute(plan,false);
+    manifest["indexed_ids"][1]="peru:10";
+    execute(plan,false);
     std::cout<<"Catalogue replay, range recovery, checksum retry, offline verification and removal passed\n";
 } catch(const std::exception& e) {
     std::cerr<<e.what()<<'\n';
