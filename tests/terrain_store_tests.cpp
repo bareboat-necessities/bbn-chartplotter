@@ -381,6 +381,29 @@ void boundedWal(const FixtureDirectory& fixture) {
     expect(writer.write("generation", value), "Cache did not recover after its pinned reader closed");
 }
 
+void inspectDuringSchemaWrite(const FixtureDirectory& fixture) {
+    const auto cache = fixture.file("cold-inspect");
+    const auto file = cache / terrainStoreCacheDirectory / normalizedTerrainDatabaseName;
+    fs::create_directories(file.parent_path());
+    mutate(file, "PRAGMA auto_vacuum = INCREMENTAL");
+    sqlite3* raw{};
+    expect(sqlite3_open(file.c_str(), &raw)==SQLITE_OK,"Open initializing store");
+    std::unique_ptr<sqlite3,decltype(&sqlite3_close)> writer(raw,sqlite3_close);
+    expect(sqlite3_exec(raw,"BEGIN EXCLUSIVE; CREATE TABLE partial(a INTEGER)",nullptr,nullptr,nullptr)==SQLITE_OK,
+           "Start uncommitted schema write");
+    expect(fs::exists(file.string()+"-journal"),"Fixture has no rollback journal");
+    std::promise<void> started;
+    auto status=std::async(std::launch::async,[&] {
+        started.set_value();
+        return normalizedTerrainStatus(cache,false);
+    });
+    started.get_future().wait();
+    const auto state=status.wait_for(std::chrono::milliseconds(25));
+    expect(sqlite3_exec(raw,"ROLLBACK",nullptr,nullptr,nullptr)==SQLITE_OK,"Rollback schema write");
+    expect(state==std::future_status::timeout && status.get().rows==0,
+           "Inspection bypassed the SQLite lock during schema publication");
+}
+
 void inspectStore(const FixtureDirectory& fixture) {
     const auto cache = fixture.file("inspection?#");
     const auto database = cache / terrainStoreCacheDirectory / normalizedTerrainDatabaseName;
@@ -566,6 +589,7 @@ int main(int argc, char** argv) {
         parallelBatches(fixture);
         recoverInterruptedPublication(fixture);
         boundedWal(fixture);
+        inspectDuringSchemaWrite(fixture);
         inspectStore(fixture);
         pruneStore(fixture);
         verifyErrorCertificates(fixture);

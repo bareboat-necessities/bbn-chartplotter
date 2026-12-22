@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
 #include "packs/manager.hpp"
+#include "packs/noaa_agreement.hpp"
 #include "charts/pack_roots.hpp"
 #include "terrain/pack_index.hpp"
 #include "cache/cache_lock.hpp"
@@ -718,6 +719,7 @@ fs::path utf8Path(const std::string& name) {
     return fs::path(std::u8string(reinterpret_cast<const char8_t*>(name.data()),name.size()));
 }
 int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_token stop) {
+    bool acceptedNoaa=false;
     bool offline=false, json=false, dry=false, terrain=false, all=false, updates=false;
     std::string operation;
     std::set<std::string> ids,groups,regions;
@@ -743,6 +745,7 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
         const auto& arg=args[i];
         auto next=[&](){require(++i<args.size(),"Missing argument for "+arg);return args[i];};
         if (arg=="--offline") offline=true;
+        else if (arg=="--accept-noaa-enc") acceptedNoaa=true;
         else if (arg=="--json") json=true;
         else if (arg=="--dry-run") dry=true;
         else if (arg=="--with-3d") terrain=true;
@@ -889,6 +892,19 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
         }
     }
     if (pending.empty()) return 0;
+    // Resolve selection first. Check the entire batch before downloading or
+    // activating any member, including terrain with overlapping ENC sources.
+    const bool noaa = std::ranges::any_of(pending,[&](const std::string& id) {
+        const auto& item=entries.at(id);
+        return (id.starts_with("noaa-") && item.at("type")=="vector") || item.at("sources").contains("noaa");
+    });
+    if (noaa && !dry) {
+        out << noaaAgreement;
+        if (!acceptedNoaa) {
+            out << "Review the NOAA ENC agreement and rerun with --accept-noaa-enc to agree.\n";
+            return agreementRequired;
+        }
+    }
     auto space=fs::space(directory).available;
     out << "Bytes: download " << downloadBytes << ", install " << installed << ", temporary "
         << temporary << ", available " << space << '\n';

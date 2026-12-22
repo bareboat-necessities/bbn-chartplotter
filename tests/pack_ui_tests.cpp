@@ -1,5 +1,6 @@
 // Exercise the SDL panel and worker without a Vulkan device or network.
 #include "packs/manager.hpp"
+#include "packs/noaa_agreement.hpp"
 #include "portrayal/palette.hpp"
 #include "render/renderer.hpp"
 #include "ui/pack_manager.hpp"
@@ -40,6 +41,8 @@ int bbn::packs::run(const std::vector<std::string>& args, std::ostream& out, con
             return 1;
         }
     } else if (args == std::vector<std::string>{"--install-pack", "東京.bbnpak"}) ++installs;
+    else if (args == std::vector<std::string>{"--install-pack","east.bbnpak"}) return agreementRequired;
+    else if (args == std::vector<std::string>{"--install-pack","east.bbnpak","--accept-noaa-enc"}) ++installs;
     else throw std::runtime_error("Unexpected pack operation");
     return 0;
 }
@@ -106,6 +109,24 @@ void exercise() {
     tap("Install");
     pump();
     expect(installs == 1 && offlineRequests == 1 && onlineRequests == 2, "USB install requested a network refresh");
+    auto dropEast = [&] {
+        e.drop.file = SDL_strdup("east.bbnpak");
+        expect(panel.handle(e,size),"Drop unhandled");
+        draw();
+        tap("Install");
+        pump();
+        expect(!buttons.contains("I agree") && buttons.contains("Decline"),"Premature agreement");
+    };
+    dropEast();
+    tap("Decline");
+    expect(installs==1,"Decline activated NOAA");
+    dropEast();
+    tap("Next");
+    tap("Previous");
+    for (int i=0; buttons.contains("Next") && i<100; ++i) tap("Next");
+    tap("I agree");
+    pump();
+    expect(installs==2 && offlineRequests==2,"Consent lost the selected USB pack");
     tap("Close");
     expect(!panel.open() && buttons.empty(), "Pack overlays leaked");
 }

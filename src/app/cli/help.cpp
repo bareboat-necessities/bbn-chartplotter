@@ -18,6 +18,7 @@ Prepared packs
   --list-installed-packs | --pack-status
   --download-pack ID               Repeat for multiple packs.
   --download-pack-region REGION    Example: japan
+  --accept-noaa-enc               Accept the displayed NOAA ENC agreement for this operation.
   --download-packs-noaa-usa | --download-packs-osea-europe
   --download-packs-osea-japan | --download-packs-osea-australia
   --download-packs-radius LON,LAT,NM | --download-packs-bbox W,S,E,N

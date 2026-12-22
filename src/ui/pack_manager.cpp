@@ -1,6 +1,7 @@
 #include "ui/pack_manager.hpp"
 
 #include "packs/manager.hpp"
+#include "packs/noaa_agreement.hpp"
 #include "portrayal/palette.hpp"
 #include "render/renderer.hpp"
 
@@ -135,7 +136,7 @@ struct Catalogue {
 struct Result {
     std::optional<Catalogue> catalogue;
     std::string message;
-    bool retry{};
+    bool retry{}, agreement{};
 };
 
 enum class Filter { all, installed, viewport, center, boat };
@@ -147,6 +148,8 @@ struct PackManager::Panel {
     ~Panel() { cancel = true; }
 
     bool offline{}, visible{}, dirty{}, busy{}, confirm{}, retry{};
+    bool agreement{};
+    std::vector<std::size_t> offsets{0};
     Filter filter{};
     ChartPalette palette{};
     Point size{};
@@ -184,6 +187,7 @@ struct PackManager::Panel {
         if (busy) return;
         status = args.empty() ? "Reading pack catalogue…" : "Working…";
         previous = args;
+        agreement = false;
         retry = cancel = false;
         confirm = false;
         busy = dirty = true;
@@ -210,7 +214,10 @@ struct PackManager::Panel {
             try {
                 if (!args.empty()) {
                     if (offline) args.emplace_back("--offline");
-                    if (bbn::packs::run(args, log, &cancel) != 0) {
+                    const int code = bbn::packs::run(args, log, &cancel);
+                    if (code == bbn::packs::agreementRequired) {
+                        result.agreement = true;
+                    } else if (code != 0) {
                         result.retry = true;
                         log.flush();
                         result.message = lines.latest.empty() ? "Operation failed" : lines.latest;
@@ -219,7 +226,7 @@ struct PackManager::Panel {
                             "Done. Reopen the viewer to refresh chart coverage.";
                     }
                 }
-                if (!cancel && !result.retry) {
+                if (!cancel && !result.retry && !result.agreement) {
                     auto read = [&](bool localOnly) {
                         Arguments query{localOnly ? "--list-installed-packs" : "--list-packs", "--json"};
                         if (localOnly) query.emplace_back("--offline");
@@ -270,13 +277,19 @@ struct PackManager::Panel {
         if (completed->catalogue) catalogue = std::move(*completed->catalogue);
         status = completed->message;
         retry = completed->retry;
+        agreement = completed->agreement && !cancel;
+        offsets.assign(1,0);
         completed.reset();
         busy = false;
     }
 
     bool back() {
         confirm = false;
-        if (!local.empty()) local.clear();
+        if (agreement) {
+            agreement = false;
+            previous.clear();
+            status = "NOAA agreement declined. Installation cancelled.";
+        } else if (!local.empty()) local.clear();
         else if (!selected.empty()) selected.clear();
         else visible = false;
         dirty = true;
@@ -310,6 +323,7 @@ bool PackManager::handle(const SDL_Event& event, Point size) {
     }
     if (event.type == SDL_DROPFILE && event.drop.file) {
         std::unique_ptr<char, decltype(&SDL_free)> file(event.drop.file, SDL_free);
+        if (panel_->busy || panel_->agreement) return true;
         panel_->visible = true;
         panel_->local = file.get();
         panel_->dirty = true;
@@ -406,7 +420,37 @@ void PackManager::Panel::paint(Renderer& renderer) {
         label(b, title, primary ? accent : ink, font);
         controls.push_back({b, title, std::move(act)});
     };
-    if (visible && w >= 160 && h >= 120) {
+    if (visible && w >= 160 && h >= 120 && agreement) {
+        box({l,t,l+w,t+h},base,accent,250);
+        // Track offsets, so a resize never advances past unread text.
+        const auto bodyFont = std::min(font,14.);
+        const auto lineHeight = bodyFont * 1.45;
+        const auto columns = static_cast<std::size_t>((w-28)/bodyFont);
+        const auto text = bbn::packs::noaaAgreement;
+        auto pos = offsets.back();
+        label(area(0),"NOAA ENC agreement",accent,font);
+        for (double y=unit; pos<text.size() && y+lineHeight<=h-unit; y+=lineHeight) {
+            auto end = std::min(pos+columns,text.size());
+            const auto newline = text.find('\n',pos);
+            if (newline<=end) end = newline;
+            else if (end<text.size()) {
+                const auto space = text.rfind(' ',end);
+                if (space!=text.npos && space>pos) end = space;
+            }
+            label({l+8,t+y,l+w-8,t+y+lineHeight},std::string(text.substr(pos,end-pos)),ink,bodyFont);
+            pos = end;
+            if (pos<text.size() && (text[pos]==' ' || text[pos]=='\n')) ++pos;
+        }
+        button(area(h-unit,0,3),"Decline",[this]{back();});
+        if (offsets.size()>1) button(area(h-unit,1,3),"Previous",[this]{offsets.pop_back();});
+        if (pos<text.size())
+            button(area(h-unit,2,3),"Next",[this,pos]{offsets.push_back(pos);},true);
+        else button(area(h-unit,2,3),"I agree",[this]{
+            auto args=previous;
+            args.emplace_back("--accept-noaa-enc");
+            launch(std::move(args));
+        },true);
+    } else if (visible && w >= 160 && h >= 120) {
         box({l,t,l+w,t+h},base,accent,250);
         button(area(0,0,4), selected.empty() && local.empty() ? "Close" : "Back", [this]{ back(); });
         label({l+w/4,t,l+3*w/4,t+unit}, offline ? "Offline packs" : "Chart packs", ink, font+2);

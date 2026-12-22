@@ -144,7 +144,7 @@ int main() try {
     };
     const fs::path initial = "installed";
     const fs::path moved = u8"移動 charts";
-    run(initial, {"--offline", "--install-pack-dir", "reference"});
+    run(initial, {"--offline", "--install-pack-dir", "reference", "--accept-noaa-enc"});
     inspect(initial);
     run(initial, {"--offline", "--verify-packs"});
     fs::rename(initial, moved);

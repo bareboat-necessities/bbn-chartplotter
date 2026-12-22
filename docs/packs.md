@@ -4,6 +4,12 @@ Use **Ctrl+K**, **Layers → Packs**, or the expanded status bar. The panel show
 
 This feature is under validation. The [pack repository](https://github.com/bareboat-necessities/bbn-charts-packs) lists planned coverage. Only published revisions appear in online discovery. Before first publication the catalogue request can return 404. Ordinary chart downloads and local preparation remain available.
 
+## NOAA agreement
+
+For a new NOAA vector installation or a pack that lists NOAA ENC input, Chartplotter displays the [NOAA ENC User Agreement](https://charts.noaa.gov/ENCs/Agreement.shtml) and identifies [NOAA's original download site](https://charts.noaa.gov/ENCs/ENCs.shtml). The agreement is bundled for offline USB use. Read all pages and choose **I agree** to proceed or **Decline** to cancel the whole batch. The CLI prints the terms and returns status 3 before transferring any volumes. If you agree, repeat that command with `--accept-noaa-enc`. Acceptance covers that operation only. Planning, verification and removal do not require acceptance. NOAA tide and current products have separate terms.
+
+BBN's regional selections and derived display are unofficial. They do not meet federal chart carriage requirements. Source surveys can be decades old. Check editions and corrections directly with NOAA. Never rely on this display for navigation or safety at sea.
+
 ## Planning a trip
 
 ```sh

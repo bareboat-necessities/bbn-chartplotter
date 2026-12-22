@@ -7,6 +7,7 @@
 #include "charts/pack_roots.hpp"
 #include "terrain/pack_index.hpp"
 #include <mutex>
+#include <shared_mutex>
 
 #include "terrain/terrain_trace.hpp"
 #include "util/zstd_codec.hpp"
@@ -206,7 +207,12 @@ bool usesWal(sqlite3* db) {
     return mode && std::string_view(mode) == "wal";
 }
 
+// Writers may initialize concurrently. An inspector must not choose an
+// immutable snapshot between file creation and WAL initialization.
+std::shared_mutex schemaPublication;
+
 bool configureStore(sqlite3* db, std::uint64_t maximumBytes) {
+    const std::shared_lock opening(schemaPublication);
     using namespace std::chrono_literals;
     auto delay = 2ms;
     const auto deadline = std::chrono::steady_clock::now() + 1s;
@@ -1042,25 +1048,30 @@ std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
 TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDirectory, bool verify) {
     if (cacheDirectory.empty()) return {};
     const auto path = cacheDirectory / terrainStoreCacheDirectory / normalizedTerrainDatabaseName;
+    std::unique_lock inspecting(schemaPublication);
     const auto databaseBytes = storedBytes(path);
-    if (!databaseBytes) return {};
-    const auto walBytes = storedBytes(path.string() + "-wal").value_or(0);
-    const bool liveWal = walBytes != 0;
-    if (liveWal && !storedBytes(path.string() + "-shm").value_or(0)) {
+    if (!databaseBytes || !*databaseBytes) return {};
+    const auto wal = storedBytes(path.string() + "-wal");
+    const auto walBytes = wal.value_or(0);
+    const auto shared = storedBytes(path.string() + "-shm");
+    if (walBytes && !shared.value_or(0) && storedBytes(path.string() + "-wal").value_or(0)) {
         throw std::runtime_error("Normalized terrain WAL requires SQLite recovery before inspection");
     }
 
-    // Opening a checkpointed WAL database normally creates SQLite sidecars,
-    // even with SQLITE_OPEN_READONLY. Immutable mode reads the existing main
-    // file directly. Active WAL databases need the normal reader's snapshot.
-    const auto filename = liveWal ? path.string() : immutableSqliteUri(path);
-    const auto db = openDatabase(chart::platform::narrow(filename).c_str(), SQLITE_OPEN_READONLY | (liveWal ? 0 : SQLITE_OPEN_URI));
+    // The first schema commit uses a rollback journal, before WAL mode
+    // starts. Even an empty WAL can belong to a live writer. Let SQLite
+    // obtain its read lock in both cases. Preserve sidecar-free idle reads.
+    const bool active = wal || shared || storedBytes(path.string() + "-journal");
+    const auto filename = active ? path.string() : immutableSqliteUri(path);
+    const auto db = openDatabase(chart::platform::narrow(filename).c_str(), SQLITE_OPEN_READONLY | (active ? 0 : SQLITE_OPEN_URI));
     execute(db.get(), "PRAGMA query_only = ON; BEGIN");
     TerrainStoreStatus status{.bytes = *databaseBytes + walBytes};
     // Opening a new store creates its file before the schema transaction
     // commits. Treat that exact empty snapshot as not yet populated. Do not
     // hide incompatible or unrelated databases.
-    if (integerQuery(db.get(), "PRAGMA user_version") == 0 &&
+    const auto version = integerQuery(db.get(), "PRAGMA user_version");
+    if (active) inspecting.unlock(); // BEGIN has now acquired the SQLite snapshot.
+    if (version == 0 &&
         integerQuery(db.get(), "PRAGMA application_id") == 0 &&
         integerQuery(db.get(), "SELECT count(*) FROM sqlite_schema") == 0) {
         execute(db.get(), "COMMIT");

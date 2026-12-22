@@ -83,14 +83,17 @@ int main() try {
     check(!catalogues && !bodies,"Offline command contacted the network");
     execute({"--download-packs-bbox","-74.2,40.6,-74,40.8","--dry-run"});
     check(catalogues==1 && !bodies,"Dry run downloaded chart files");
-    execute({"--download-pack-region","noaa-east"});
+    const auto terms=execute({"--download-pack-region","noaa-east"},false);
+    check(!bodies && terms.find("USER AGREEMENT")!=std::string::npos &&
+          terms.find("charts.noaa.gov/ENCs/ENCs.shtml")!=std::string::npos,"Missing pre-download NOAA agreement");
+    execute({"--download-pack-region","noaa-east","--accept-noaa-enc"});
     check(resumes==1 && corrupted && bodies==int(manifest.at("volumes").size())+2,"Retry count mismatch");
     const auto expected=manifest.at("compressed_size").get<std::uint64_t>()+
                         manifest.at("volumes").at(1).at("size").get<std::uint64_t>();
     check(transferred==expected,"Resumed transfer copied bytes twice");
     execute({"--verify-packs","--offline"});
     execute({"--update-packs"});
-    check(catalogues==3 && transferred==expected,"Unchanged revision downloaded twice");
+    check(catalogues==4 && transferred==expected,"Unchanged revision downloaded twice");
     execute({"--remove-pack","noaa-east","--offline"});
     check(!fs::exists(root/"noaa-east/ci-1"),"Removal failed");
     auto originalCoverage=manifest.at("coverage");
