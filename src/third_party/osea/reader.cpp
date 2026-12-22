@@ -36,6 +36,7 @@ const DepthRule& depthRule(std::string_view id) {
     {"au-gulf-st-vincent-north-2020","MSL",12,"australia","7f26125b1613ee997a2e8a49d4719e7954c5b932334d65a148bba0256eee32eb","965276c73f1148b83fa43b5f57c3cdadcddfe4d29e5a4b50a8dbbf8ca147c4d4"},
     {"au-moreton-approaches-2023","MSL",12,"australia","abfe28b67b0b41c4c447d43a276e2a191940d878adef6add2ec7f2c8f55ba5a2","4ea894ef58255a80d4cd2146bde4a21ca8b97c3f1a010a6b274692d1402c23f9"},
     {"au-gbr-northern-depths-2020","MSL",15,"australia","99b2886ddacc92cd9581384b62690da103c76b3e8121196390a40fc3ca81b7ca","75414c6c0052f0a3f0610783d5dbb74768ba129d33054984ac0f6b079801750d"},
+    {"au-darwin-harbour-2010-2011","MSL",12,"australia","9955a3726befd7c49321625ecea3d1786065850c5157949393ac5670e2e7e614","42e0a8c7dcb000866414f1e6b879ab70c40f3cb11e26bd175050393d17452d93"},
     {"au-sydney-harbour-2004","EGM2008",12,"australia","1fae1314cfdecc1e32c5cb0e1c79346773b6b62f234f01166f4ba7af6e14760b","17baa4320bd960b220bbfb1884796fbfe2185446cfe0d1d6df193abbead9fca8"},
     {"au-sydney-harbour-1997","EGM2008",12,"australia","7208659232edf763c6cf5598ad8b1f1dcc809a60ff793c442be52ba802bcd6ab","1e26482962dd6accad7d496f3738c7fb5f68bd6afe56031b01d10899e99ed297"},
     {"au-peterborough-port-fairy-2018","MSL",12,"australia","4bcd6202414f446adc81c0e5483aba0d03385a0b760da83cba5578403af11015","9d979ec5b0a8c25a81611c782de02f5c5d36d374607d93451fccd0a35bcf651d"},
