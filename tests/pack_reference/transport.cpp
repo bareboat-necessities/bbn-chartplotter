@@ -90,6 +90,12 @@ int main() try {
           terms.find("charts.noaa.gov/ENCs/ENCs.shtml")!=std::string::npos,"Missing pre-download NOAA agreement");
     const auto sources=manifest.at("sources");
     manifest["sources"]["noaa"]["terms_sha256"]=std::string(64,'0');
+    check(execute({"--list-packs"}).find("noaa-east")!=std::string::npos && !bodies,
+          "New NOAA terms prevented metadata discovery");
+    extras.push_back(json::parse(std::ifstream("reference/world-shapes.manifest.json")));
+    execute({"--download-pack","world-shapes","--dry-run"});
+    check(!bodies,"Unrelated pack planning transferred chart content");
+    extras.clear();
     auto changed=execute({"--download-pack-region","noaa-east","--accept-noaa-enc"},false);
     check(!bodies && changed.find("Changed NOAA ENC agreement")!=std::string::npos,
           "Changed agreement accepted");
@@ -104,7 +110,7 @@ int main() try {
     check(transferred==expected,"Resumed transfer copied bytes twice");
     execute({"--verify-packs","--offline"});
     execute({"--update-packs"});
-    check(catalogues==6 && transferred==expected,"Unchanged revision downloaded twice");
+    check(catalogues==8 && transferred==expected,"Unchanged revision downloaded twice");
     execute({"--remove-pack","noaa-east","--offline"});
     check(!fs::exists(root/"noaa-east/ci-1"),"Removal failed");
     auto originalCoverage=manifest.at("coverage");
