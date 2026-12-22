@@ -74,7 +74,10 @@ VIEWS = {
         "stavanger": (5.46,58.90,5.92,59.12),
         "geirangerfjord": (6.83,62.01,7.29,62.23),
         "lofoten": (13.32,67.96,13.78,68.18),
-        "saimaa": (27.87,61.20,28.33,61.42),
+        # Detailed Saimaa coverage is around Savonlinna. Check its geography
+        # separately from the small SYKE contour footprint east of the town.
+        "saimaa": (28.80,61.83,28.95,61.895),
+        "saimaa-syke": (28.9957,61.9366,28.9997,61.9378),
         "barcelona": (1.97,41.24,2.43,41.46),
         "costa-brava": (2.93,41.79,3.39,42.01),
         "marseille": (5.05,43.14,5.51,43.36),
@@ -142,7 +145,7 @@ def main():
             print(image,flush=True)
             run=subprocess.run(cmd,timeout=150,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
             if run.returncode or "could not be prepared" in run.stdout or "Ready with " not in run.stdout:
-                raise RuntimeError(run.stdout[-4000:])
+                raise RuntimeError(f"{image} failed chart readiness (exit {run.returncode})\n{run.stdout[-4000:]}")
             extent=next(line for line in run.stdout.splitlines() if line.startswith("Snapshot EPSG:3857 extent "))
             reference=args.output/f"{name}-{mode}.extent"
             if args.phase=="before":
@@ -151,7 +154,7 @@ def main():
                 raise ValueError(f"Mismatched extent for {image}")
             if image.stat().st_size<4096:
                 raise ValueError("Empty image")
-            if args.phase=="after" and (name.startswith("nl-") or name in {"gotland-basin","balearic-sea","adriatic","fehmarn-approach","fehmarn-harbor","stockholm-approach","stockholm-harbor","muro-approach","muro-harbor","cala-millor-approach","cala-millor-harbor","barcelona-approach","barcelona-harbor"}):
+            if args.phase=="after" and (name.startswith("nl-") or name in {"saimaa-syke","gotland-basin","balearic-sea","adriatic","fehmarn-approach","fehmarn-harbor","stockholm-approach","stockholm-harbor","muro-approach","muro-harbor","cala-millor-approach","cala-millor-harbor","barcelona-approach","barcelona-harbor"}):
                 baseline=args.output/f"{name}-{mode}-before.png"
                 if filecmp.cmp(baseline,image,shallow=False):
                     raise ValueError(f"No visible regional bathymetry change in {image}")
