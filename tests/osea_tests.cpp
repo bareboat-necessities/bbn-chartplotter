@@ -672,7 +672,20 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         }
         auto depth = path.parent_path() / (digest(raw)+".depth.pack");
         std::ofstream(depth, std::ios::binary) << raw;
-        require(views.back().version().starts_with("oh6-"),"Regular hydrography classified as point survey");
+        {
+            auto layered = views.back();
+            auto slice = std::make_shared<OseaSlice>(*layered.osea);
+            slice->depthPath = depth;
+            layered.osea = slice;
+            const auto hash = digest(digest(data) + digest(raw));
+            require(layered.version() == "hydro6-" + hash, "Depth fingerprint changed");
+            slice->depthSource = "PANGAEA.898407";
+            require(layered.version() == "points6-" + hash, "Lost historical soundings marker");
+            slice->depthSource = "PANGAEA.972152";
+            require(layered.version() == "grid6-" + hash, "Survey fingerprint changed");
+            slice->depthSource = "PANGAEA.972153";
+            require(layered.version() == "syltgrid6-" + hash, "Sylt fingerprint changed");
+        }
         extractOseaTile(path,views.back(),output,{});
         int groups = 0, areas = 0, contours = 0;
         readOseaRecords(output,[&](const ChartFeature& f) {
