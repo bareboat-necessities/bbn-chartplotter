@@ -7,6 +7,7 @@
 #include <utility>
 #include <openssl/evp.h>
 #include "relief/world_relief.hpp"
+#include "cache/cache_lock.hpp"
 #include <cpl_string.h>
 
 namespace chart::relief_loader_detail {
@@ -103,6 +104,9 @@ class PackGebco {
     void prepare(bool types, std::stop_token stop) {
         if (!native_.empty()) {
             auto path = std::exchange(native_, fs::path{});
+            // Imports and world refreshes publish by rename under this lock.
+            // Keep the verified file in place until GDAL owns its open handle.
+            const CacheLock lock(path.string() + ".lock", stop, LOCK_SH);
             if (verified(path, 7466018396ULL, "71ceeb56a4b917a3f2d9fe3c6da8e7c5c5e6d8185b373eca6bac9a4d61cb3223", stop))
                 world_ = open(path);
             if (world_) std::clog << "Using local GEBCO 2026 elevations for pack crops\n";
