@@ -21,6 +21,7 @@ public:
     std::shared_ptr<const Scene> read() const;
     // True while the stations for the latest request are not yet complete.
     bool pending() const;
+    bool evaluationOnly() const { return provider_==Provider::canada; }
 private:
     void run(std::stop_token);
     bool publish(std::shared_ptr<const Scene>, std::uint64_t revision, bool complete);

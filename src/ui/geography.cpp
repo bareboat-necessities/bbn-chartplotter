@@ -40,7 +40,7 @@ void ViewerUi::drawGeography(const UiFrame& f) {
     const auto size = f.logical;
     const ChartCoordinates camera(f.view, size, size);
     const auto center = toGeographic(f.view.center);
-    if (water) contexts->stations(water->read());
+    if (water && !water->evaluationOnly()) contexts->stations(water->read());
     contexts->submit(Context::center, center);
     int x{}, y{};
     SDL_GetMouseState(&x, &y);

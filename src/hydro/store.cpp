@@ -27,7 +27,7 @@ constexpr int productId(Provider provider, Product product) {
 }
 std::string filename(Provider provider, std::uint64_t key) {
     return std::format("{}/{:016x}.bin", provider == Provider::xtide ? "xtide" :
-        provider == Provider::norway ? "norway" : "noaa",key);
+        provider == Provider::norway ? "norway" : provider == Provider::canada ? "canada" : "noaa",key);
 }
 sqlite::Connection openStore(const Path& cache) {
     auto dir = cache / "hydro";

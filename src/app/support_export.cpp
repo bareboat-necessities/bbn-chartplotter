@@ -4,6 +4,7 @@
 #include "charts/pack_roots.hpp"
 #include "downloader/http_fetch.hpp"
 #include "hydro/hydro.hpp"
+#include "hydro/iwls.hpp"
 #include "hydro/supplement.hpp"
 #include "relief/relief_loader.hpp"
 #include "sqlite/sqlite.hpp"
@@ -121,6 +122,36 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
                 throw std::runtime_error("Missing or truncated subordinate predictions for "+station.id);
         }
     }
+}
+
+// The pipeline has already checked the notice and pinned the station snapshot.
+// CHS predictions are a separate, explicitly selected evaluation product.
+void canadianPredictions(const Path& cache, unsigned window, const Path& snapshot) {
+    using namespace chart::hydro;
+    if (window<1 || window>90) throw std::runtime_error("Invalid IWLS window");
+    HttpFetchSession session;
+    std::ifstream input(snapshot/"iwls.json");
+    const auto sites=iwls::catalogue(nlohmann::json::parse(input));
+    std::vector<Station> stations;
+    for (const auto& site:sites) stations.push_back(site.station);
+    ingest(cache,Product::tide,stations);
+    const auto start=floor<days>(system_clock::now());
+    for (const auto& site:sites) {
+        Series series{site.station,Kind::prediction,{}};
+        for (unsigned offset=0;offset<window;offset+=30) {
+            const Time from=start+days(offset), to=start+days(std::min(window,offset+30));
+            const auto url=std::format("https://api-iwls.dfo-mpo.gc.ca/api/v1/stations/{}/data?"
+                "time-series-code=wlp&from={:%FT%T}Z&to={:%FT%T}Z&resolution=FIVE_MINUTES",site.key,from,to);
+            std::this_thread::sleep_for(250ms);
+            try {
+                iwls::append(series,site.series,from,to,nlohmann::json::parse(fetchProduct(cache/"hydro",url,{})));
+            } catch (const std::exception& e) {
+                throw std::runtime_error("IWLS "+site.station.id+" day "+std::to_string(offset)+": "+e.what());
+            }
+        }
+        save(cache,series);
+    }
+    std::cout<<"IWLS prediction stations "<<stations.size()<<'\n';
 }
 
 // Run in a new process after relocating the registry. Use the same station
@@ -256,6 +287,10 @@ void terrain(const Path& cache, const Path& runs) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc==5 && std::string_view(argv[2])=="iwls-snapshot") {
+        canadianPredictions(argv[1],std::stoul(argv[3]),argv[4]);
+        return 0;
+    }
     if (argc == 5 && std::string_view(argv[2]) == "hydro-snapshot") {
         if (!std::filesystem::is_directory(argv[4])) throw std::invalid_argument("Missing NOAA catalogues");
         hydrography(argv[1],std::stoul(argv[3]),false,argv[4]);
