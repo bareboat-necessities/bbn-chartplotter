@@ -383,7 +383,6 @@ int main(int argc, char** argv) {
             CREATE TABLE products(station,kind,path,PRIMARY KEY(station,kind));
             CREATE TABLE files(path PRIMARY KEY);
             CREATE TABLE supplemental(station,kind);
-            CREATE TABLE reference_event_denials(station INTEGER PRIMARY KEY,reason TEXT NOT NULL);
             INSERT INTO supplemental VALUES(1,3),(1,1);
             CREATE TABLE unavailable(station INTEGER PRIMARY KEY,reason TEXT);
             INSERT INTO products VALUES(1,0,'shared'),(2,0,'shared'),(1,1,'observation');
@@ -394,7 +393,7 @@ int main(int argc, char** argv) {
             check(query.row());
             return query.integer(0);
         };
-        markEventsUnavailable(db.get(),1,"no extrema");
+        replaceEventDenials(db.get(),{{1,"no extrema"}});
         check(count("SELECT count(*) FROM reference_event_denials WHERE station=1 AND reason='no extrema'")==1);
         check(count("SELECT count(*) FROM products WHERE station=1 AND kind=0")==1);
         check(count("SELECT count(*) FROM supplemental WHERE kind=3")==0);
@@ -402,9 +401,11 @@ int main(int argc, char** argv) {
         check(count("SELECT count(*) FROM unavailable")==0);
         sqlite::execute(db.get(),"INSERT INTO supplemental VALUES(1,3)");
         bool rolledBack=false;
-        try { markEventsUnavailable(db.get(),1,"duplicate"); } catch (const std::exception&) { rolledBack=true; }
+        try { replaceEventDenials(db.get(),{{1,"new"},{1,"duplicate"}}); } catch (const std::exception&) { rolledBack=true; }
         check(rolledBack && count("SELECT count(*) FROM supplemental WHERE kind=3")==1);
-        sqlite::execute(db.get(),"DELETE FROM reference_event_denials");
+        check(count("SELECT count(*) FROM reference_event_denials WHERE station=1 AND reason='no extrema'")==1);
+        replaceEventDenials(db.get(),{});
+        check(count("SELECT count(*) FROM reference_event_denials")==0);
         markUnavailable(db.get(),1,"denied");
         markUnavailable(db.get(),1,"denied");
         check(count("SELECT count(*) FROM products WHERE station=1 AND kind=0")==0);

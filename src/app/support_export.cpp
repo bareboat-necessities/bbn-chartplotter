@@ -44,6 +44,7 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
     std::filesystem::create_directories(dir);
     auto now = floor<seconds>(system_clock::now());
     const auto start = floor<days>(now);
+    EventDenials eventDenials;
     for (const auto product : {Product::tide, Product::current}) {
         // A release must prepare exactly the station inventories in its input digest.
         const auto catalogue = [&]() -> std::string {
@@ -68,12 +69,6 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
         auto db = sqlite::open(reinterpret_cast<const char*>(file.c_str()),SQLITE_OPEN_READWRITE);
         sqlite::Statement find(db.get(),"SELECT id FROM stations WHERE product=? AND external=? AND bin=?");
         sqlite::execute(db.get(),"CREATE TABLE IF NOT EXISTS unavailable(station INTEGER PRIMARY KEY,reason TEXT)");
-        if (product==Product::tide) {
-            // Rebuild the event-only evidence once per complete snapshot.
-            sqlite::execute(db.get(),"CREATE TABLE IF NOT EXISTS reference_event_denials("
-                                     "station INTEGER PRIMARY KEY,reason TEXT NOT NULL);"
-                                     "DELETE FROM reference_event_denials");
-        }
         for (const auto& station : rows) {
             find.bind(1,int(product)); find.bind(2,station.id); find.bind(3,station.bin);
             if (!find.row()) throw std::runtime_error("Missing station "+station.id);
@@ -143,7 +138,7 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
                 // Only a confirmed denial of the entire event window can
                 // leave a reference with samples alone. Keep those samples.
                 if (pilot) throw;
-                markEventsUnavailable(db.get(),key,error.what());
+                eventDenials.emplace_back(key,error.what());
                 std::cout << "Unavailable reference events " << station.id << " bin " << station.bin
                           << ": " << error.what() << '\n';
             }
@@ -153,6 +148,7 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
             if (station.subordinate && (!events.nextEvent(now) || events.events.back().utc < start+days(window)-days(1)))
                 throw std::runtime_error("Missing or truncated subordinate predictions for "+station.id);
         }
+        if (product==Product::current) replaceEventDenials(db.get(),eventDenials);
     }
 }
 

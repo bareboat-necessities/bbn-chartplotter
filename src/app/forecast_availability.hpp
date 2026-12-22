@@ -2,7 +2,10 @@
 #pragma once
 #include "sqlite/sqlite.hpp"
 #include <cstdint>
+#include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace chart::hydro {
 // Reference stations can have valid regular samples without extrema.
@@ -12,15 +15,23 @@ inline void clearForecastEvents(sqlite3* db, std::int64_t station) {
     events.run();
 }
 
-// This is an event-only denial, never an unavailable station. A failed
-// write must leave the previous event binding in place.
-inline void markEventsUnavailable(sqlite3* db, std::int64_t station, std::string_view reason) {
+// A station can retain its regular samples even if NOAA denies extrema.
+// Commit the complete set only after both station passes finish. Neither
+// network requests nor per-station availability transactions run inside it.
+using EventDenials = std::vector<std::pair<std::int64_t,std::string>>;
+inline void replaceEventDenials(sqlite3* db, const EventDenials& denials) {
     sqlite::Transaction tx(db);
-    clearForecastEvents(db,station);
+    sqlite::execute(db,"CREATE TABLE IF NOT EXISTS reference_event_denials("
+                       "station INTEGER PRIMARY KEY,reason TEXT NOT NULL);"
+                       "DELETE FROM reference_event_denials");
     sqlite::Statement record(db,"INSERT INTO reference_event_denials(station,reason) VALUES(?,?)");
-    record.bind(1,station);
-    record.bind(2,reason);
-    record.run();
+    for (const auto& [station,reason] : denials) {
+        clearForecastEvents(db,station);
+        record.bind(1,station);
+        record.bind(2,reason);
+        record.run();
+        record.reset();
+    }
     tx.commit();
 }
 
