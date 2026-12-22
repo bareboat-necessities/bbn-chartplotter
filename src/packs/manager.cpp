@@ -111,6 +111,10 @@ bool expiredForecast(const Json& m) {
     return now.time_since_epoch().count() >= m.at("expires").get<std::int64_t>();
 }
 
+bool needsNoaaAgreement(const Json& item) {
+    return (field(item,"id").starts_with("noaa-") && item.at("type")=="vector") ||
+        item.at("sources").contains("noaa");
+}
 void validate(const Json& m) {
     const auto id = field(m,"id"), rev = field(m,"revision"), type = field(m,"type");
     static const std::set<std::string_view> charts{
@@ -139,6 +143,13 @@ void validate(const Json& m) {
     require(generator.size()==40 && generator.find_first_not_of("0123456789abcdef")==generator.npos &&
             !m.at("sources").empty() && !m.at("attribution").empty(),
             "Missing pack provenance");
+    if (needsNoaaAgreement(m)) {
+        require(m.at("sources").contains("noaa"),"Missing NOAA ENC agreement metadata");
+        const auto& enc=m.at("sources").at("noaa");
+        require(enc.is_object() && enc.value("terms_url","")==noaaAgreementUrl &&
+                enc.value("terms_sha256","")==noaaAgreementSha256,
+                "Changed NOAA ENC agreement. Update BBN before accessing this pack.");
+    }
     if (type=="vector") {
         require(m.at("feature_schema")==11 && m.at("inventory_schema")==5 &&
                 m.at("mesh_format")=="enc-pages-16" &&
@@ -915,11 +926,12 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
     // Resolve selection first. Check the entire batch before downloading or
     // activating any member, including terrain with overlapping ENC sources.
     const bool noaa = std::ranges::any_of(pending,[&](const std::string& id) {
-        const auto& item=entries.at(id);
-        return (id.starts_with("noaa-") && item.at("type")=="vector") || item.at("sources").contains("noaa");
+        return needsNoaaAgreement(entries.at(id));
     });
     if (noaa && !dry) {
-        out << noaaAgreement;
+        out << noaaAgreement <<
+            "\nBBN prepares unofficial modified chart data. It does not satisfy official chart carriage requirements. "
+            "Use current official charts. Do not extract or use the NOAA contents without accepting the terms above.\n" << std::flush;
         if (!acceptedNoaa) {
             out << "Review the NOAA ENC agreement and rerun with --accept-noaa-enc to agree.\n";
             return agreementRequired;

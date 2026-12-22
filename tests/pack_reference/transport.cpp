@@ -88,6 +88,15 @@ int main() try {
     const auto terms=execute({"--download-pack-region","noaa-east"},false);
     check(!bodies && terms.find("USER AGREEMENT")!=std::string::npos &&
           terms.find("charts.noaa.gov/ENCs/ENCs.shtml")!=std::string::npos,"Missing pre-download NOAA agreement");
+    const auto sources=manifest.at("sources");
+    manifest["sources"]["noaa"]["terms_sha256"]=std::string(64,'0');
+    auto changed=execute({"--download-pack-region","noaa-east","--accept-noaa-enc"},false);
+    check(!bodies && changed.find("Changed NOAA ENC agreement")!=std::string::npos,
+          "Changed agreement accepted");
+    manifest["sources"].erase("noaa");
+    execute({"--download-pack-region","noaa-east","--accept-noaa-enc"},false);
+    check(!bodies,"Missing agreement accepted");
+    manifest["sources"]=sources;
     execute({"--download-pack-region","noaa-east","--accept-noaa-enc"});
     check(resumes==1 && corrupted && bodies==int(manifest.at("volumes").size())+2,"Retry count mismatch");
     const auto expected=manifest.at("compressed_size").get<std::uint64_t>()+
@@ -95,7 +104,7 @@ int main() try {
     check(transferred==expected,"Resumed transfer copied bytes twice");
     execute({"--verify-packs","--offline"});
     execute({"--update-packs"});
-    check(catalogues==4 && transferred==expected,"Unchanged revision downloaded twice");
+    check(catalogues==6 && transferred==expected,"Unchanged revision downloaded twice");
     execute({"--remove-pack","noaa-east","--offline"});
     check(!fs::exists(root/"noaa-east/ci-1"),"Removal failed");
     auto originalCoverage=manifest.at("coverage");
@@ -128,7 +137,9 @@ int main() try {
     auto summary=execute(plan);
     check(summary.find("Bytes: download 247737112, install 587202560, temporary 834939672")!=std::string::npos,
           "Virtual provider costs missing from space checks");
+    manifest["sources"].erase("noaa");
     auto relief=json::parse(std::ifstream("reference/noaa-east.manifest.json"));
+    relief["sources"].erase("noaa");
     relief.erase("terrain");
     relief.update(json{{"id","world-3d"},{"region","world-shapes"},{"provider","world"},
                        {"collection","world"},{"type","terrain"},{"terrain_schema",3},

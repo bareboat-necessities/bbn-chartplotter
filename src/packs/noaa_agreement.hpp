@@ -7,6 +7,11 @@ namespace bbn::packs {
 // 27b503af0727216809c8cc9cd73a8895073f43535f4e1bdba8b0b14c599f848f.
 // Whitespace normalized and registered marks displayed as (R) for portable text.
 inline constexpr int agreementRequired = 3;
+// SHA-256 of the normalized NOAA-ENC.txt distributed by the pack publisher.
+// The rendered text below is that exact notice, including the source links.
+inline constexpr std::string_view noaaAgreementSha256 =
+    "3b42f5da884a8b4bd4c93b2b22a9dd93a25c8eb1feadd3d0fcc1b9347ca677ca";
+inline constexpr std::string_view noaaAgreementUrl = "https://charts.noaa.gov/ENCs/Agreement.shtml";
 inline constexpr std::string_view noaaAgreement = R"NOAA(NOAA Electronic Navigational Charts
 Source https://charts.noaa.gov/ENCs/ENCs.shtml
 Terms https://charts.noaa.gov/ENCs/Agreement.shtml

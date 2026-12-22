@@ -1,4 +1,5 @@
 // Linux-only CI producer. The four consumers download one identical artifact.
+#include "../../src/packs/noaa_agreement.hpp"
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
 
@@ -65,6 +66,9 @@ void metadata(const fs::path& catalog, const fs::path& cache, const fs::path& ta
         {"terrain_schema", 3}, {"feature_schema", 11}, {"inventory_schema", 5}, {"chart_count", meshes}, {"mesh_format", "enc-pages-16"},
         {"safety_profile", {{"shallow_contour", 5}, {"safety_depth", 30}, {"safety_contour", 30}, {"deep_contour", 30}}}
     });
+    if (id=="noaa-east" || id=="noaa-east-3d")
+        meta["sources"]["noaa"]={{"terms_url",bbn::packs::noaaAgreementUrl},
+                                 {"terms_sha256",bbn::packs::noaaAgreementSha256}};
     if (id=="noaa-east-3d") {
         meta["terrain_tiles"]=5;
         meta["maximum_zoom"]=1;

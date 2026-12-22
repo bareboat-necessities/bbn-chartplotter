@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <zstd.h>
 
@@ -158,6 +159,15 @@ int main() try {
     };
     const fs::path initial = "installed";
     const fs::path moved = u8"移動 charts";
+    bbn::packs::configure(initial,nullptr);
+    std::ostringstream refusal;
+    expect(bbn::packs::run({"--offline","--install-pack-dir","reference"},refusal)==3,
+           "Local installation did not request NOAA assent");
+    expect(refusal.str().find("USER AGREEMENT")!=std::string::npos &&
+           refusal.str().find("charts.noaa.gov/ENCs/ENCs.shtml")!=std::string::npos,
+           "Offline agreement or origin missing");
+    expect(!fs::exists(initial/"noaa-east") && !fs::exists(initial/"noaa-east-3d") &&
+           !fs::exists(initial/"world-shapes"),"Mixed install activated without assent");
     run(initial, {"--offline", "--install-pack-dir", "reference", "--accept-noaa-enc"});
     expect(portrayalChecks == 1, "Missing or repeated portrayal check");
     inspect(initial);
