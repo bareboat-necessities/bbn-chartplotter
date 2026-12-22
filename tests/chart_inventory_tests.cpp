@@ -391,6 +391,19 @@ void testPackInventory(const std::filesystem::path& directory) {
     expect(noaaCellsForViewport(viewport, writable, false, true) == std::vector<std::string>{"US4GAPAA"},
            "Offline pack viewport should deduplicate shared sheets without a writable catalogue");
     expect(!fs::exists(writable / "chart-inventory.sqlite"), "Pack selection created a local inventory");
+    const auto saved = writable / "US4GAPAA.zip";
+    const auto now = refreshNow();
+    RefreshPolicy policy;
+    policy.maxAge = std::chrono::hours(2);
+    expect(reusePackedChart("US4GAPAA",{},saved,{},now), "Default pack reuse required an online check");
+    expect(!reusePackedChart("US4GAPAA",{},saved,policy,now), "Unverified pack bypassed scheduled refresh");
+    fs::create_directories(writable);
+    writeRefreshStatus(saved,{now,now,{}});
+    expect(reusePackedChart("US4GAPAA",{},saved,policy,now), "Fresh NOAA check was repeated");
+    expect(!reusePackedChart("US4GAPAA",{},saved,policy,now+policy.maxAge), "Expired NOAA check skipped");
+    writeRefreshStatus(saved,{now,{},"temporary failure"});
+    expect(reusePackedChart("US4GAPAA",{},saved,policy,now), "Pack fallback ignored retry cooldown");
+    expect(!reusePackedChart("US4GAPAA",{},saved,policy,now+policy.retryAfter), "Pack blocked retry");
     setPackRoot({});
     expect(!packedChart("US4GAPAA"), "Deactivated packs remained visible");
 }

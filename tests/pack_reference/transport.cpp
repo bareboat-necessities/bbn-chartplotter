@@ -152,6 +152,11 @@ int main() try {
     const std::vector<std::string> verify{"--offline","--verify-pack","brazil-raster"};
     execute(verify);
     const auto panel=root/"brazil-raster/ci-1/ten/source/panel.KaP";
+    const auto generation=panel.parent_path().parent_path()/"raster.manifest";
+    fs::resize_file(generation,0);
+    execute(verify,false);
+    std::ofstream(generation)<<"ten";
+    execute(verify);
     std::ofstream(panel)<<"modified";
     execute(verify,false);
     fs::remove(panel);

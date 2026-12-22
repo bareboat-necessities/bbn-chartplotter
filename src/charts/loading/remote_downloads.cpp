@@ -225,11 +225,12 @@ void RemoteDownloads::download(std::stop_token stop) {
             completed(index, std::move(result));
             continue;
         }
-        if (preparation_ && !refresh_ && packedChart(cell, provider ? provider->version() : std::string{})) {
+        const auto saved = remoteArchive(sources_, cell);
+        if (preparation_ && !refresh && reusePackedChart(cell, provider ? provider->version() : std::string{},
+                saved, sources_.refreshCachedCells ? policy_ : RefreshPolicy{}, refreshNow())) {
             completed(index, std::move(result));
             continue;
         }
-        const auto saved = remoteArchive(sources_, cell);
         const InventoryGenerationKey attempt{"installed", cell, {}};
         const auto observe = [&](InventoryObservation state) {
             if (inventory_) observeLifecycle(*inventory_, attempt, state);
