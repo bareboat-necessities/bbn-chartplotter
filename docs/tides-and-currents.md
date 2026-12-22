@@ -1,6 +1,14 @@
-# NOAA CO-OPS predictions
+# Tides and currents
 
-Use this command to prepare a three-day window around New York Harbor.
+## Offline harmonic data
+
+With the [tides-currents pack](packs.md#offline-tides-and-currents) installed, the default NOAA selection can use nearby harmonic stations without a network connection. Chartplotter calculates predictions on demand from the installed SQLite database. It needs no separate TCD file or libtcd installation for this path. Use Ctrl+T for tides and Ctrl+C for currents.
+
+Water levels require the Mean Lower Low Water datum. Reference current stations without both flow directions can supply events only. Subordinate stations use time and value corrections at individual extrema. A missing slack offset leaves that event unavailable. Check the station and depth bin before comparing locations. These predictions exclude weather effects and live observations. For evaluation only. Do not use for navigation.
+
+## NOAA CO-OPS predictions
+
+Without a usable installed model, this command requests a three-day window around New York Harbor.
 
 ```sh
 chartplotter --download-tides --download-currents --hydro-provider noaa --hydro-region=-74.1,40.5,-73.9,40.8 --hydro-days 3

@@ -86,15 +86,25 @@ Before activating a terrain revision, BBN checks its SQLite format, generation k
 
 Four depth shades are the default. Explicit `--depth-shades 4` shares that mesh. A different safety profile or `--depth-shades 2` can create a local variant. A schema or portrayal mismatch needs a compatible release. Keep the four feature shards and their routing database intact. Never copy individual databases into a different writable cache.
 
-Use approved charts for navigation. Check data dates and local notices. OSEA coverage and modeled contours can be incomplete. EMODnet terrain is for visualization only. Do not use it for navigation or safety at sea. Refresh forecasts before expiry.
+Use approved charts for navigation. Check data dates and local notices. OSEA coverage and modeled contours can be incomplete. EMODnet terrain is for visualization only. Do not use it for navigation or safety at sea.
 
 ## Verifying the same files on each platform
 
-The [reference workflow](../.github/workflows/universal-pack.yml) generates four synthetic packs once on Linux amd64 and publishes a single temporary test artifact. Each runner checks the same manifest list against the producer digest, checks every manifest and installs the verified volumes offline. The test executable has no chart compiler. It reads 127 vector meshes, tests geographic routing across four feature shards, checks terrain halo and surface classes, decodes all four basemap detail levels and checks a 90-day synthetic forecast with two current depth bins through the station index. It repeats these checks after relocation. The support checks exercise file layouts and indexing. They do not run a Vulkan display or compare real-world terrain quality.
+The [reference workflow](../.github/workflows/universal-pack.yml) generates four synthetic packs once on Linux amd64 and publishes a single temporary test artifact. Each runner checks the same manifest list against the producer digest, checks every manifest and installs the verified volumes offline. The test executable has no chart compiler. It reads 127 vector meshes, tests geographic routing across four feature shards, checks terrain halo and surface classes, decodes all four basemap detail levels and checks a 90-day synthetic forecast with two current depth bins through the station index. It repeats these checks after relocation. Each reader also calculates levels, currents and subordinate events from synthetic harmonic data across a UTC year boundary. The support checks exercise file layouts and indexing. They do not run a Vulkan display or compare real-world terrain quality.
 
-### Forecast freshness
+### Offline tides and currents
 
-Use `chartplotter --offline --list-installed-packs` to check the installed forecast and `chartplotter --pack-info tides-currents` to inspect the offered revision. Forecast validity uses UTC Unix seconds. The manager warns when predictions expire and refuses to activate an expired download or USB copy. Use `chartplotter --update-pack tides-currents` when a fresh revision is available. Individual station coverage can end earlier. An offline forecast cannot provide a live observation.
+Use a Chartplotter build with [harmonic pack support](https://github.com/bareboat-necessities/bbn-chartplotter/pull/240). Install the station data once, then query a location offline. This example uses Honolulu.
+
+```sh
+chartplotter --download-pack tides-currents
+chartplotter --offline --prepare-tides --hydro-region=-157.90,21.28,-157.83,21.34
+chartplotter --offline
+```
+
+The pack uses the free NOAA-derived XTide database. Chartplotter evaluates the harmonic terms for the requested dates. There is no 90-day forecast to renew. Check for new data with `--check-pack-updates` and install a new edition with `--update-pack tides-currents`.
+
+Subordinate stations supply corrected events only. A missing prediction does not mean slack water. The pack excludes Canadian IWLS predictions and live observations. See [tides and currents](tides-and-currents.md) for controls and limitations. Use these data only for evaluation. Do not use them for navigation.
 
 ### Raspberry Pi verification
 

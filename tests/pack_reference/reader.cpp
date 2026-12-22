@@ -1,6 +1,7 @@
 // The reference pack is transferred as an artifact. This binary deliberately
 // has no feature writer, mesh compiler, or downloader for source charts.
 #include "charts/cache.hpp"
+#include "hydro/packed_harmonics.hpp"
 #include "charts/pack_roots.hpp"
 #include "packs/manager.hpp"
 #include "platform/files.hpp"
@@ -42,6 +43,45 @@ std::vector<unsigned char> decode(const sqlite::Statement& row, int column) {
     return result;
 }
 
+void inspectHarmonics(sqlite3* hydro) {
+    using namespace chart::hydro;
+    using namespace std::chrono;
+    const auto start=sys_days{2026y/December/31};
+    sqlite::Statement rows(hydro,"SELECT id,product,subordinate FROM bounds JOIN stations USING(id) "
+        "WHERE x0<=10000000 AND x1>=10000000 AND y0<=20000000 AND y1>=20000000 ORDER BY id");
+    for (int id=101;id<=104;++id) {
+        expect(rows.row() && rows.integer(0)==id,"Missing indexed harmonic site");
+        Station station{};
+        station.product=rows.integer(1)==4 ? Product::tide : Product::current;
+        station.subordinate=rows.integer(2)!=0;
+        const auto series=evaluateHarmonics(hydro,id,station,start,1);
+        const auto& samples=series.samples;
+        if (id==101 || id==103) {
+            expect(samples.size()==577 && samples.front().utc==start && samples[288].utc==start+24h,
+                   "Incorrect harmonic time range");
+            const float offset=id==101 ? 1.f : 0.f;
+            expect(samples.front().value==offset+2 && samples[72].value==offset-2 &&
+                   samples[288].value==offset+1,"Wrong harmonic phase, direction or annual factor");
+        } else if (id==102) {
+            const auto high=std::ranges::find_if(series.events,[&](const Event& e) {
+                return e.type==EventType::high && e.utc==start+30min;
+            });
+            expect(samples.empty() && high!=series.events.end() && high->value==7,
+                   "Wrong subordinate time or level correction");
+        } else {
+            const auto slack=[&](auto when) {
+                return std::ranges::any_of(series.events,[&](const Event& e) {
+                    return e.type==EventType::slack && e.utc==when;
+                });
+            };
+            expect(samples.empty() && slack(start+3h) && !slack(start+9h),
+                   "Missing slack correction treated as zero");
+        }
+    }
+    expect(!rows.row(),"Unexpected harmonic site");
+    std::cout<<"Verified installed harmonic levels, currents and subordinate corrections\n";
+}
+
 void inspectSupport(const fs::path& directory) {
     const auto heights = db(directory / "noaa-east-3d/ci-1/normalized-terrain-v3/pack.sqlite3");
     sqlite::Statement terrain(heights.get(), "SELECT samples FROM terrain_tiles WHERE generation='bbn-pack-v1'"
@@ -75,6 +115,7 @@ void inspectSupport(const fs::path& directory) {
 
     const auto folder=directory/"tides-currents/ci-1/hydro";
     const auto hydro=db(folder/"hydro.sqlite");
+    inspectHarmonics(hydro.get());
     sqlite::Statement prediction(hydro.get(),"SELECT path,start,end,product,external,bin,depth FROM stations s"
         " JOIN bounds b USING(id) JOIN products p ON s.id=p.station JOIN files USING(path)"
         " WHERE b.x0>1799900000 AND b.x1<=1800000000 AND b.y0<=450000000 AND b.y1>=450000000"

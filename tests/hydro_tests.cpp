@@ -309,6 +309,29 @@ int main(int argc, char** argv) {
         check(bins.size()==2);
         ingest(argv[2],Product::current,bins);
         for (const auto& bin : bins) forecast(bin);
+        // Ship the same synthetic harmonic models to every native consumer.
+        // The original sampled predictions remain in this mixed database.
+        const auto path=(std::filesystem::path(argv[2])/"hydro"/"hydro.sqlite").string();
+        auto db=sqlite::open(path.c_str(),SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(),R"(
+            INSERT INTO stations(id,product,external,bin,name,lon,lat,subordinate,reference) VALUES
+                (101,4,'HT',0,'Port',10000000,20000000,0,''),
+                (102,4,'HS',0,'Pier',10000000,20000000,1,'HT'),
+                (103,5,'HC',1,'Stream',10000000,20000000,0,''),
+                (104,5,'HX',1,'Inlet',10000000,20000000,1,'HC');
+            INSERT INTO bounds SELECT id,lon,lon,lat,lat FROM stations WHERE id BETWEEN 101 AND 104;
+            CREATE TABLE harmonic_sites(id INTEGER PRIMARY KEY,base,datum,mean,ebb,flood,lo_time,hi_time,lo_add,hi_add,lo_mul,hi_mul,rise,fall);
+            INSERT INTO harmonic_sites VALUES
+                (101,101,'Mean Lower Low Water',1,0,0,0,0,0,0,1,1,NULL,NULL),
+                (102,101,'Mean Lower Low Water',1,0,0,-10,30,0,1,1,2,NULL,NULL),
+                (103,103,'Unknown',0,270,90,0,0,0,0,1,1,NULL,NULL),
+                (104,103,'Unknown',0,270,90,0,0,0,0,1,1,NULL,0);
+            CREATE TABLE terms(base,c,amp,phase);
+            INSERT INTO terms VALUES(101,0,2,0),(103,0,2,0);
+            CREATE TABLE annual(year,c,speed,equilibrium,factor);
+            INSERT INTO annual VALUES(2026,0,30,0,1),(2027,0,30,0,0.5);
+            PRAGMA wal_checkpoint(TRUNCATE);
+        )");
         return 0;
     }
     check(data.at(tide[0].utc + 5min)->value == .5 && !data.at(tide[1].utc+1s));
