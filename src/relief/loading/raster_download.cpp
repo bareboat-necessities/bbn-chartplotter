@@ -3,6 +3,7 @@
 */
 
 #include "relief/loading/detail.hpp"
+#include "downloader/pack_retry.hpp"
 
 namespace chart {
 
@@ -375,7 +376,7 @@ std::optional<ReliefRaster> describeReliefRaster(Source source, RawRaster raw, R
 void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cache, bool offline,
                             const ResourceManager* resources, const ReliefDownloadProgress& progress,
                             std::stop_token stop, const ReliefDownload& download, const ReliefDownload& metadata,
-                            ReliefProviderSelection providers) {
+                            ReliefProviderSelection providers, bool packExport) {
     if (stop.stop_requested()) throw std::runtime_error("Relief download canceled");
     std::size_t total{};
     std::string capped;
@@ -437,7 +438,10 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
                         if (!buffer) throw std::runtime_error("relief download memory budget is unavailable");
                     }
                     if (!raster) {
-                        raster = fetchRaw(cache, source, tile, download, checks, copernicus.get(), providers, stop);
+                        const auto request = [&] {
+                            return fetchRaw(cache, source, tile, download, checks, copernicus.get(), providers, stop);
+                        };
+                        raster = packExport ? packRequest(request) : request();
                         if (stop.stop_requested()) return;
                         if (raster.substitutedGlo30) rasterSource = Source::copernicus30;
                         status = raster.substitutedGlo30 ? " covered by cached Copernicus GLO-30" :
@@ -564,7 +568,7 @@ void downloadPackRelief(PackReliefPlan plan, const fs::path& cache, const Relief
     ResourceManager resources;
     ReliefRequests batch;
     batch.tiles = std::move(plan.tiles);
-    downloadReliefRequests(batch, cache, false, &resources, progress, {}, {}, {}, defaultReliefProviders());
+    downloadReliefRequests(batch, cache, false, &resources, progress, {}, {}, {}, defaultReliefProviders(), true);
 }
 
 void downloadReliefRasters(Bounds area, const fs::path& cache, bool offline, const ResourceManager* resources,

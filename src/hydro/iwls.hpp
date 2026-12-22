@@ -8,6 +8,7 @@ namespace chart::hydro::iwls {
 struct Site {
     Station station;
     std::string key, series;
+    bool inactive{};
 };
 
 inline std::vector<Site> catalogue(const nlohmann::json& rows) {
@@ -21,6 +22,7 @@ inline std::vector<Site> catalogue(const nlohmann::json& rows) {
         for (const auto& ts:row.at("timeSeries")) {
             if (ts.at("code")!="wlp" || ts.at("owner")!="CHS-SHC") continue;
             Site site{{},row.at("id"),ts.at("id")};
+            site.inactive=row.contains("operating") && row.at("operating")==false;
             auto& s=site.station;
             s.id=row.at("code");
             s.name=row.at("officialName");
@@ -61,5 +63,38 @@ inline void append(Series& series, const std::string& id, Time from, Time to, co
         }
         from+=minutes(5);
     }
+}
+
+// Empty arrays are inconclusive on their own. Require two disjoint
+// confirmations of each empty interval and an explicitly inactive station.
+// A partial series must never be mistaken for an unavailable forecast.
+template<class Fetch>
+Series forecast(const Site& site, Time start, unsigned window, Fetch fetch) {
+    using namespace std::chrono;
+    if (!window || window>90 || start!=floor<days>(start))
+        throw std::runtime_error("Invalid IWLS prediction window");
+    Series series{site.station,Kind::prediction,{}};
+    bool empty=false;
+    for (unsigned offset=0;offset<window;offset+=30) {
+        const Time from=start+days(offset), to=start+days(std::min(window,offset+30));
+        try {
+            const auto rows=fetch(from,to);
+            if (rows.is_array() && rows.empty() && site.inactive && series.samples.empty()) {
+                const auto middle=from+(to-from)/2;
+                for (Time begin:{from,middle}) {
+                    const auto check=fetch(begin,begin==from?middle:to);
+                    if (!check.is_array() || !check.empty())
+                        throw std::runtime_error("Unconfirmed empty IWLS interval");
+                }
+                empty=true;
+                continue;
+            }
+            if (empty) throw std::runtime_error("Partial IWLS forecast");
+            append(series,site.series,from,to,rows);
+        } catch (const std::exception& e) {
+            throw std::runtime_error("IWLS "+site.station.id+" day "+std::to_string(offset)+": "+e.what());
+        }
+    }
+    return series;
 }
 }

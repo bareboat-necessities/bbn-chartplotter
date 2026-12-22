@@ -2,6 +2,7 @@
 #include "charts/pack_roots.hpp"
 #include "hydro/hydro.hpp"
 #include "hydro/iwls.hpp"
+#include "downloader/pack_retry.hpp"
 #include "app/forecast_samples.hpp"
 #include "hydro/worker.hpp"
 #include "hydro/supplement.hpp"
@@ -230,6 +231,49 @@ int main(int argc, char** argv) {
                         {"timeSeriesId",site.series},{"qcFlagCode","2"},{"reviewed",false}});
     iwls::append(ca,site.series,first,first+20min,rows);
     check(ca.samples.size()==3);
+    {
+        unsigned attempts{};
+        std::vector<seconds> delays;
+        auto wait=[&](seconds delay){ delays.push_back(delay); };
+        check(chart::packRequest([&]{
+            if (++attempts<3) throw chart::RetryableDownloadError("429");
+            return 7;
+        },wait)==7 && delays==std::vector<seconds>{60s,180s});
+        attempts=0;
+        try {
+            chart::packRequest([&]{ ++attempts; throw chart::RetryableDownloadError("503"); },wait);
+        } catch (const chart::RetryableDownloadError&) {}
+        check(attempts==3);
+        attempts=0;
+        try { chart::packRequest([&]{ ++attempts; throw std::runtime_error("corrupt tile"); },wait); }
+        catch (const std::runtime_error&) {}
+        check(attempts==1);
+    }
+    {
+        auto inactive=site;
+        inactive.inactive=true;
+        unsigned calls{};
+        const auto day=floor<days>(first);
+        const auto empty=[&](Time,Time){ ++calls; return nlohmann::json::array(); };
+        check(iwls::forecast(inactive,day,90,empty).samples.empty() && calls==9);
+        auto rejectsForecast=[&](auto station,auto fetch) {
+            try { (void)iwls::forecast(station,day,90,fetch); }
+            catch (const std::runtime_error&) { return true; }
+            return false;
+        };
+        check(rejectsForecast(site,empty));
+        check(rejectsForecast(inactive,[](Time,Time){return nlohmann::json(nullptr);}));
+        check(rejectsForecast(inactive,[&](Time a,Time b){
+            return b-a<days(30)?rows:empty(a,b);
+        }));
+        check(rejectsForecast(inactive,[&](Time a,Time b){
+            return a>=day+days(30)?rows:empty(a,b);
+        }));
+        check(rejectsForecast(inactive,[&](Time a,Time b){
+            if (b-a<days(30)) throw std::runtime_error("timeout");
+            return empty(a,b);
+        }));
+    }
     rows[1]["qcFlagCode"]="bad";
     bool refused=false;
     try { Series bad{}; iwls::append(bad,site.series,first,first+20min,rows); }
