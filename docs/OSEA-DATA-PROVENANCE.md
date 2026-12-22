@@ -4,7 +4,7 @@ Reviewed 2026-12-21. OSEA is an unofficial community geographic database with in
 
 ## Which data is used and why
 
-The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/00b1319b87f487189716d2a351f03e73017dd0cf/config/bathymetry.json) govern the corresponding attachments.
+The list describes the reviewed source configuration, not a promise that every source covers every cell or that every proposed source is already published. The exact edition and digest in each release catalog and the [source registry](https://github.com/bareboat-necessities/osm-chart-tiles/blob/2836c2a4d29b3ff8065c332f1a3f9b15f2531464/config/bathymetry.json) govern the corresponding attachments.
 
 | Source | Data incorporated | Rights / basis for redistribution | Conditions and limitations |
 | --- | --- | --- | --- |
@@ -20,6 +20,7 @@ The list describes the reviewed source configuration, not a promise that every s
 | [BSH Baltic 10 m DTM](https://gdi.bsh.de/de/metadata/Digital-Terain-Model-of-the-Baltic-Sea-10-m.xml) | Masked modeled Baltic depth | CC BY 4.0, credit Quelle: Bundesamt für Seeschifffahrt und Hydrographie | No navigational use; unknown vertical reference; mixed 1981–2025 observations and historical charts. |
 | [NIED Whole Japan](https://kiyuu.bosai.go.jp/GtTM/) | Seven independently hashed native-node windows: Okinawa, northern Ryukyu, Yaeyama, Miyako, Amami, Nagasaki west and Koshikijima | CC BY 4.0, N. Chikasada (2020) | Mixed native models and GEBCO infill; unverified source reference and survey accuracy. |
 | [GA Sydney Harbour 2004 and 1997](https://doi.org/10.26186/151176) | Historical multibeam-derived 2 m and 16 m contextual models | CC BY 4.0, © Commonwealth of Australia (Geoscience Australia) 2026 | EGM2008 preserved; not for navigation or individual soundings. |
+| [GA Carnarvon Shelf / Ningaloo 2008](https://doi.org/10.4225/25/53D9AEBBCE1D3) | Six historical 3 m multibeam-derived contextual models | CC BY 4.0, © Commonwealth of Australia (Geoscience Australia), Spinoccia and Huang; AIMS RV *Solander* | MSL tide correction and valid footprints preserved; no navigation or individual soundings. |
 | [Port Phillip drift algae](https://ecat.ga.gov.au/geonetwork/srv/api/records/812e35e0-850f-4f85-a5e1-9684c02aee2f), ties and Portsea Hole; Cockburn Sound and Rottnest | Historical survey DEMs in EGM2008, pinned separate raster members | CC BY 4.0, Deakin University, GA, CSIRO and partners; source links and credits in notices | Model display only, valid pixels, no individual soundings. |
 | [Northern GBR research tracks](https://ecat.ga.gov.au/geonetwork/srv/api/records/55963a34-01ba-48e7-a011-f601a1452305) | 64 m MSL model from separate research expedition | CC BY 4.0, JCU/SOI/GA | Does not include the protected GBR compilation. |
 | [Moreton approaches](https://ecat.ga.gov.au/geonetwork/srv/api/records/517bebf4-b382-4b89-bb18-ae19ff78c1d3) and [Gulf St Vincent North](https://ecat.ga.gov.au/geonetwork/srv/api/records/ccff6791-6278-46d1-960d-71651381febc) | Public 30 m MSL SDTP GeoTIFF members only | Explicit CC BY 4.0, Commonwealth of Australia (AHO), Fugro and GA | Separately restricted full-resolution originals and CSAR excluded; contextual only. |
@@ -44,11 +45,15 @@ CC BY sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unle
 | [Baltic Sea Bathymetry Database](https://www.bshc.pro/data/) | Additional restrictions explicitly exclude electronic chart display and route planning; a disclaimer cannot remove those restrictions. |
 | German BSH nautical products | Explicit navigation prohibition or separate chart-product terms; excluded pending product-specific clearance. |
 | EMODnet high-resolution inventory | Individual licenses, third-party contributions, datum and coverage need separate review; no approval inferred from the composite DTM. |
-| RWS exchange sets, Traficom, Danish DDM50, Spanish MBAR24 and other unresolved national models | Missing source-specific clearance for the intended derivative and distribution or unresolved limitations. |
-| ICGC contours, 2003 Gulf of Lions shapes | Valid usable geometry, coordinate reference or documented vertical reference not yet established for these downloads. |
+| RWS exchange sets | Standalone approved RWS grids are included, but the separate mixed-source Inland ENC exchange sets remain excluded. |
+| Traficom coastal bathymetry | The official limited hydrographic-data license requires a permit and excludes commercial use and navigation. No broader redistribution right was inferred. |
+| Danish DDM50 v2 | Official terms permit copying, publishing and derivatives with attribution and a navigation prohibition, and the current model documents 50 m, EPSG:3034 and DKMSL(2022). The December 2026 Download API requires an account API key and temporary job URLs, so no reproducible public source digest can yet be pinned. |
+| Spanish MBAR24 | The official license is CC BY-NC 4.0 and download requires registration and purpose acceptance. Its noncommercial restriction is incompatible with the unrestricted OSEA distribution boundary. |
+| ICGC Catalonia topobathymetry | Official CC BY 4.0 metadata documents a 1 m COG, ETRS89 and EGM08D595. The public COG endpoint returned 503 during the review, so no source bytes or digest were admitted. Retry the official endpoint; do not substitute rendered WMS pixels. |
+| 2003 Gulf of Lions shapes | No coordinate reference system declaration or verified vertical datum was established for the available shapes. |
 | Any other proprietary electronic chart, chart screenshot, web-map rendering, unknown-license data, or raw restricted survey | Access is not a license; conversion to polygons, lines, or a different format cannot cure a restriction. |
 
-See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/00b1319b87f487189716d2a351f03e73017dd0cf/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/00b1319b87f487189716d2a351f03e73017dd0cf/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
+See [detailed source decisions](https://github.com/bareboat-necessities/osm-chart-tiles/blob/2836c2a4d29b3ff8065c332f1a3f9b15f2531464/docs/hydro-rights.md) and [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/2836c2a4d29b3ff8065c332f1a3f9b15f2531464/docs/europe-bathymetry.md). The list is not a legal opinion or a claim that source terms never change. Recheck upstream terms before adding or changing products. If the rights holder clarifies that the contextual display is not permitted, disable that source and regenerate the affected catalog.
 
 ## Enforcement
 
