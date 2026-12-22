@@ -484,7 +484,10 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
             const sqlite::Progress progress(db, 512, stop);
             const FeatureSearch query{{}, std::string(selectedType), extent};
             const auto classes = coverageOnly
-                ? " AND (f.source_type = ?8 OR f.type = ?9)" : "";
+                ? " AND (f.source_type = ?8 OR f.type = ?9)"
+                // Filter before LIMIT so inspection-only contours and areas
+                // cannot exhaust the navigation candidate or cursor budget.
+                : " AND NOT (f.conversion = ?8 AND f.source_type IN (?9, ?11))";
             // Parallel preparation assigns row IDs in completion order. Use the
             // cursor's row ID only to recover the last accepted key in this
             // snapshot. The dataset identity and ordinal uniquely order ties.
@@ -502,6 +505,10 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
             if (coverageOnly) {
                 keys.bindSymbol(8, "M_COVR");
                 keys.bindSymbol(9, "DataCoverage");
+            } else {
+                keys.bindSymbol(8, Conversion::modeledDepth);
+                keys.bindSymbol(9, "osea:DepthArea");
+                keys.bindSymbol(11, "osea:DepthContour");
             }
             constexpr auto maxRows = std::numeric_limits<sqlite3_int64>::max();
             keys.bind(10, static_cast<sqlite3_int64>(std::min<std::uint64_t>(candidateLimit, maxRows - 1) + 1));
