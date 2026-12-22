@@ -4,6 +4,7 @@
 
 #include "app/background_loader.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/pack_roots.hpp"
 #include "platform/files.hpp"
 #include <SDL.h>
 #include "cache/cache_lock.hpp"
@@ -811,7 +812,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         // As in the Amsterdam snapshot, three jobs can run but only one
         // decoder fits. Exercise full cells with no viewport or warm-up.
         ChartSources sources;
-        sources.cacheDirectory = cache / "cold";
+        sources.cacheDirectory = cache / "packs/osea-europe-north/cold";
         sources.catalogue = portrayal;
         sources.enableNoaa = false;
         sources.offline = true;
@@ -836,6 +837,36 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         require(loaded == cells.size() && stats.peakTemporaryBytes >= 4 * mib &&
                 stats.peakPending == 0 && stats.rejected == 0,
                 "Full-cell OSEA decoders competed for the same workspace");
+
+        // The light crosses the edge of the installed tile. Its base
+        // footprint cannot be found by a query west of longitude zero.
+        {
+            const auto root = cache / "packs";
+            const auto registry = (root / "registry.sqlite").u8string();
+            auto db = sqlite::open(reinterpret_cast<const char*>(registry.c_str()), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+            sqlite::execute(db.get(), R"(
+                CREATE TABLE active(id,revision);
+                CREATE TABLE footprints(id,n);
+                CREATE TABLE extent(n,w,e,s,north);
+                INSERT INTO active VALUES('osea-europe-north','cold');
+                INSERT INTO footprints VALUES('osea-europe-north',1);
+                INSERT INTO extent VALUES(1,0,1,50,51);
+            )");
+            const ChartViewport view{{-.08, 50.1, -.02, 50.2}, 6};
+            const auto empty = cache / "offline";
+            fs::create_directories(empty);
+            std::vector<ChartInventoryCell> reach;
+            appendViewportCells(reach, *catalogue, empty, view);
+            require(reach.size()==1 && reach.front().symbolReachOnly, "Expected a cross-edge symbol");
+            auto select = [&] {
+                return chartCellsForViewportAndNearby(view, reach, empty, false, false, true, {}, 0).visible;
+            };
+            require(select().empty(), "Uninstalled symbol marked available");
+            setPackRoot(root);
+            const auto visible = select();
+            setPackRoot({});
+            require(visible == std::vector{cell.id()} && select().empty(), "Offline pack lost a cross-edge light");
+        }
 
         // A distant stationary camera cannot select either band by prediction.
         for (bool partialOnly : {false, true}) {

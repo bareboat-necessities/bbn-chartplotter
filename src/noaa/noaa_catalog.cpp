@@ -669,8 +669,13 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
             !cell.symbolReachOnly && (sameVersion || (offline && hasManifest)) ? active : nullptr;
         const auto band = cell.provider == ChartProvider::noaa && id.size() > 2 &&
             id[2] >= '1' && id[2] <= '6' ? static_cast<unsigned>(id[2] - '0') : localBand(prepared ? prepared->cell : cell);
-        add(id, band, localCell || !offline || hasManifest || cell.cachedParts ||
-            fs::is_regular_file(cell.source), prepared ? prepared->cell.coverage : cell.coverage,
+        // An OSEA label or light can reach the viewport even when the
+        // tile's footprint misses the spatial query. Check that exact
+        // installed head, preserving the catalogue's display envelope.
+        const bool available = localCell || !offline || hasManifest || cell.cachedParts ||
+            fs::is_regular_file(cell.source) ||
+            (cell.symbolReachOnly && cell.provider == ChartProvider::openseamap && packedChart(id).has_value());
+        add(id, band, available, prepared ? prepared->cell.coverage : cell.coverage,
             prepared ? prepared->polygons : noPolygons, cell.symbolReachOnly,
             prepared ? prepared->cell.compilationScale : cell.compilationScale,
             localCell ? std::string_view(cell.cell) : std::string_view{}, cell.pianoOnly);
