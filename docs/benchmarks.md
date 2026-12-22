@@ -180,19 +180,18 @@ chartplotter --cache-dir "$cache" --basemap-status
 
 The first line creates an empty cache. Repeat only the two `chartplotter` commands to measure reuse. Capture the edition, download times, number of decoders, extraction time, preparation time and final storage. To isolate concurrency, vary `--download-jobs` and `--prepare-jobs` separately. The installer follows the [upstream catalogue](https://raw.githubusercontent.com/chartcatalogs/catalogs/master/OSMSHP_Catalog.xml).
 
-The following sizes are for the [2024.4 shapefiles](https://github.com/chartcatalogs/shapefiles/releases/tag/2024.4). They exclude prepared databases, temporary files and any edition retained during an update. Display thresholds follow the [OpenCPN scale table](https://opencpn-manuals.github.io/main/api-docs/shapefile__basemap_8cpp_source.html#l00193).
+The following sizes are for the [2024.4 shapefiles](https://github.com/chartcatalogs/shapefiles/releases/tag/2024.4). They exclude prepared databases, temporary files and any edition retained during an update. Display thresholds follow [BBN's scale selector](../src/charts/basemap_runtime.cpp).
 
 | Resolution | Initial scale denominator D | Archive bytes | Extracted source bytes |
 | --- | ---: | ---: | ---: |
-| Crude | D > 15,000,000 | 1,832,160 | 6,173,810 |
-| Low | 1,000,000 < D ≤ 15,000,000 | 4,533,544 | 19,055,695 |
-| Medium | 300,000 < D ≤ 1,000,000 | 13,364,844 | 43,919,994 |
-| High | 10,000 < D ≤ 300,000 | 137,179,220 | 356,166,261 |
-| Full | D ≤ 10,000 | 633,899,372 | 1,892,749,267 |
+| Low | D > 25,000,000 | 4,533,544 | 19,055,695 |
+| Medium | 1,000,000 < D ≤ 25,000,000 | 13,364,844 | 43,919,994 |
+| High | 50,000 < D ≤ 1,000,000 | 137,179,220 | 356,166,261 |
+| Full | D ≤ 50,000 | 633,899,372 | 1,892,749,267 |
 
-At 1:1,000,000 the viewer starts at Medium. During zoom it uses 15% hysteresis to avoid switching back and forth. Zooming in from Low selects Medium at 1:850,000. Zooming out from Medium returns to Low only when D exceeds 1,150,000. Use the same starting view and zoom direction for comparisons.
+At 1:1,000,000 the viewer starts at High. During zoom it uses 15% hysteresis to avoid switching back and forth. Zooming in from Medium selects High at 1:850,000. Zooming out from High returns to Medium only when D exceeds 1,150,000. Use the same starting view and zoom direction for comparisons.
 
-Crude through High total about 157 MB compressed. Full adds about 634 MB compressed and 1.89 GB extracted. See the [archive extraction benchmark](basemap-visual-validation.md#archive-extraction-benchmark) for the test procedure.
+Low through High total about 155 MB compressed. Full adds about 634 MB compressed and 1.89 GB extracted. See the [archive extraction benchmark](basemap-visual-validation.md#archive-extraction-benchmark) for the test procedure.
 
 ## Measurements and reproduction
 
