@@ -127,6 +127,29 @@ void testScaleVisibilityPolicy() {
     expect(detailed.fallbackMpp == 5 && inland.fallbackMpp == 8 && inland.compilationMpp > detailed.compilationMpp,
            "Inland lateral navigation marks used the marine harbour fallback");
 
+    for (const auto* area : {"FAIRWY", "ACHARE", "PRCARE"}) {
+        const chart::EncPoint named{.x = 1, .y = 2, .acronym = area};
+        const auto routing = chart::classifyPointVisibility(named, 12'000, 5, false);
+        expect(routing.category == VisibilityClass::routing, "A routeing area lost its visibility class");
+        for (const auto* mark : {"BOYLAT", "BCNLAT", "BOYCAR", "BOYSAW", "BOYSPP", "NOTMRK"}) {
+            const chart::EncPoint aid{.x = 1, .y = 2, .acronym = mark};
+            const auto visibility = chart::classifyPointVisibility(aid, 12'000, 5, false);
+            for (const double groundMpp : {0.5, 3.64, 20.0, 499.0, 500.0}) {
+                // Local marks are never eligible on regional views.
+                if (groundMpp >= 500 && visibility.category == VisibilityClass::localMark) continue;
+                expect(chart::visibilityPriority(visibility, groundMpp) > chart::visibilityPriority(routing, groundMpp),
+                       "A routeing area or its name outranked a charted aid");
+            }
+        }
+        for (const double groundMpp : {3.64, 1'000.0}) {
+            expect(chart::visibilityPriority(routing, groundMpp) >
+                       chart::visibilityPriority({.category = VisibilityClass::geographic}, groundMpp) &&
+                   chart::visibilityPriority(routing, groundMpp) >
+                       chart::visibilityPriority({.category = VisibilityClass::sounding}, groundMpp),
+                   "Routeing lost its precedence over place names or soundings");
+        }
+    }
+
     const auto mode = [](DeclutterMode value) { return VisibilitySettings{.mode = value}; };
     expect(chart::visibilityDecision(detailed, 4.6, mode(DeclutterMode::standard)) == VisibilityRejection::compilationScale &&
            chart::visibilityDecision(detailed, 4.6, mode(DeclutterMode::full)) == VisibilityRejection::none,

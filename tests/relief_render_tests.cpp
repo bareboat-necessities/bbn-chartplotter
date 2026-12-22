@@ -1252,6 +1252,56 @@ void testScaleDependentPortrayal(chart::Renderer& renderer,
     renderer.removeChart(*fixture);
 }
 
+void testAidsOverRoutingNames(chart::Renderer& renderer,
+                              const std::shared_ptr<const chart::DatasetGeneration>& generation) {
+    using namespace chart;
+    constexpr auto lateralInk = color(38, 171, 64);
+    constexpr auto fixedNameInk = color(203, 87, 41);
+    constexpr auto specialInk = color(222, 201, 37);
+    constexpr auto movableNameInk = color(91, 48, 187);
+    constexpr auto secondLateralInk = color(24, 119, 149);
+    constexpr auto areaSymbolInk = color(198, 63, 171);
+    constexpr View close{{}, 4};
+    const auto fixture = std::make_shared<Chart>();
+    fixture->name = "ROUTING-NAMES";
+    fixture->bounds = {-1250, -720, 1250, 720};
+    fixture->generation = generation;
+    auto& marks = fixture->tiles.emplace_back();
+    marks.order = 12;
+    marks.layer = ChartLayer::symbols;
+    std::uint32_t record = 0;
+    const auto add = [&](Point anchor, std::uint32_t ink, LayoutKind kind, VisibilityClass category, float limit,
+                         bool movable = false) {
+        const auto first = static_cast<std::uint32_t>(marks.vertices.size());
+        addMarker(marks, anchor, ink);
+        marks.markFeature(++record, first);
+        // The area names have no parent because their areas draw no symbol.
+        marks.markLayout({record, first, 6, 0, kind, movable,
+                          {.feature = record, .fallbackMpp = limit, .category = category}});
+    };
+    // Each pair overlaps by nine pixels. Names come first in chart order.
+    add({-700, 0}, fixedNameInk, LayoutKind::name, VisibilityClass::routing, 60);
+    add({-640, 0}, lateralInk, LayoutKind::aid, VisibilityClass::channelAid, 20);
+    add({0, 0}, movableNameInk, LayoutKind::name, VisibilityClass::routing, 60, true);
+    add({60, 0}, specialInk, LayoutKind::symbol, VisibilityClass::localMark, 10);
+    add({700, 0}, areaSymbolInk, LayoutKind::symbol, VisibilityClass::routing, 60);
+    add({760, 0}, secondLateralInk, LayoutKind::aid, VisibilityClass::channelAid, 20);
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{fixture.get()});
+    for (const auto mode : {DeclutterMode::standard, DeclutterMode::full}) {
+        renderer.setChartDisplay({.visibility = {.mode = mode}});
+        const auto image = snapshot(renderer, close);
+        expect(hasColor(image, lateralInk) && !hasColor(image, fixedNameInk),
+               "A fairway name must not hide a lateral buoy");
+        expect(hasColor(image, specialInk) && hasColor(image, movableNameInk),
+               "A movable area name must make room for a special-purpose buoy");
+        expect(hasColor(image, secondLateralInk) && !hasColor(image, areaSymbolInk),
+               "An anchorage symbol must not hide a lateral buoy");
+    }
+    renderer.setChartDisplay({});
+    renderer.removeChart(*fixture);
+}
+
 void testCrowdedHazards(chart::Renderer& renderer,
                         const std::shared_ptr<const chart::DatasetGeneration>& generation) {
     using namespace chart;
@@ -1696,6 +1746,7 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     expect(first.chartFeatures.front().generation->version().source == "synthetic",
            "A pick should pin its generation after chart removal");
     testScaleDependentPortrayal(renderer, generation);
+    testAidsOverRoutingNames(renderer, generation);
     testCrowdedHazards(renderer, generation);
     testHarbourDetailMarks(renderer, generation);
     testOffscreenSectorCoverage(renderer, generation, false);

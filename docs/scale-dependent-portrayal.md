@@ -111,7 +111,9 @@ shoreline-construction and pile point symbols take up less screen space, and
 optional wreck and obstruction symbols leave wider gaps. Shoreline curves and fills use their
 existing portrayal. Optional features compete by
 navigational and geographic significance, with stable identities resolving
-ties. Body symbols retain their charted positions, and eligible captions can
+ties. Charted aids and notice marks outrank the names and symbols of fairways,
+anchorages and other routeing areas.
+Body symbols retain their charted positions, and eligible captions can
 try nearby positions. Linked symbols and geometry use the primary feature's
 visibility, with supplementary information able to appear at closer scales. A
 sector can extend into the viewport when its controlling light is outside the
