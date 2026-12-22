@@ -184,7 +184,7 @@ unsigned inspectionMask(std::string_view name) {
 
 chart::BasemapResolution basemapInstallLevel(std::string_view value) {
     if (const auto level = chart::parseBasemapResolution(value)) return *level;
-    throw std::invalid_argument("--install-basemap requires crude, low, medium, high, full or all");
+    throw std::invalid_argument("--install-basemap requires low, medium, high, full or all");
 }
 
 Options parse(int argc, char** argv) {
@@ -438,6 +438,9 @@ Options parse(int argc, char** argv) {
             options.prepareOnly = true;
         } else if (argument == "--prepare-cached") {
             options.prepareCached = true;
+        } else if (argument == "--prepare-cell-list") {
+            options.prepareCellList = next();
+            if (options.prepareCellList.empty()) throw std::invalid_argument("Empty cell list path");
         } else if (argument == "--install-basemap") {
             if (options.basemapInstall) throw std::invalid_argument("--install-basemap takes one resolution");
             options.basemapInstall = basemapInstallLevel(next());
@@ -673,6 +676,9 @@ Options parse(int argc, char** argv) {
         options.overlayDemo || options.portrayal == Portrayal::noaa || !options.reliefEnabled || options.tilt ||
         options.rotation || options.explicitSize || options.frames || !options.snapshot.empty())) {
         throw std::invalid_argument("--prepare-cached-relief is a headless offline command for cached relief without chart or view selections");
+    }
+    if (!options.prepareCellList.empty() && !options.prepareCached) {
+        throw std::invalid_argument("--prepare-cell-list requires --prepare-cached");
     }
     if (options.prepareCached && (hasSources(options.sources) || options.view || options.prepareOnly ||
         options.portrayal == Portrayal::noaa || options.sources.refresh || options.prepareCatalogue ||

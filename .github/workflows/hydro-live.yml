@@ -1,5 +1,11 @@
 name: NOAA hydrographic integration
 on:
+  pull_request:
+    paths:
+      - .github/workflows/hydro-live.yml
+      - src/hydro/noaa.cpp
+      - src/hydro/supplement.*
+      - tests/hydro_live.cpp
   workflow_dispatch:
   push:
     branches: [nav/subordinate]
@@ -17,6 +23,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y libxml2-dev libsqlite3-dev libproj-dev libcurl4-openssl-dev nlohmann-json3-dev
           g++-14 -std=c++20 -O2 -Isrc tests/hydro_live.cpp src/hydro/{norway,noaa,store,supplement}.cpp src/core/geodesics.cpp src/cache/cache_file.cpp src/platform/files.cpp src/downloader/http_fetch.cpp $(pkg-config --cflags --libs libxml-2.0) -lsqlite3 -lcurl -lproj -o live
-          /usr/bin/time -v ./live
+          /usr/bin/time -v ./live --subordinate-forecast
+      - if: github.event_name != 'pull_request'
+        run: /usr/bin/time -v ./live
       - if: always()
         run: du -ab live-cache | tail -20

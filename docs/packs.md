@@ -1,0 +1,113 @@
+# Installing prepared charts
+
+Use **Ctrl+K**, **Layers → Packs**, or the expanded status bar. The panel shows installed revisions, matching terrain, space and update information. Use **View**, **Center** or **Boat** to narrow the choices. Boat selection requires a current position from the host. Tap a pack for the footprint preview. During a download, **Pause** keeps partial volumes and **Resume** retries the operation. Reopen the viewer if the chart list has not refreshed.
+
+This feature is under validation. The [pack repository](https://github.com/bareboat-necessities/bbn-charts-packs) lists planned coverage. Only published revisions appear in online discovery. Before first publication the catalogue request can return 404. Ordinary chart downloads and local preparation remain available.
+
+## NOAA agreement
+
+For a new NOAA vector installation or a pack that lists NOAA ENC input, Chartplotter displays the [NOAA ENC User Agreement](https://charts.noaa.gov/ENCs/Agreement.shtml) and identifies [NOAA's original download site](https://charts.noaa.gov/ENCs/ENCs.shtml). The agreement is bundled for offline USB use. Read all pages and choose **I agree** to proceed or **Decline** to cancel the whole batch. The CLI prints the terms and returns status 3 before transferring any volumes. If you agree, repeat that command with `--accept-noaa-enc`. Acceptance covers that operation only. BBN checks the manifest's NOAA agreement URL and SHA-256 against the bundled display text before transferring or extracting any volume. An unknown edition of the terms requires an updated reader. The same gate covers NOAA-derived terrain and mixed installation batches. Public release assets are transport containers. Read and accept NOAA's agreement before extracting or otherwise using the NOAA data, including outside BBN. Keep the source and licence notices with every copy. Planning, verification and removal do not require acceptance. NOAA tide and current products have separate terms.
+
+BBN's regional selections and derived display are unofficial. They do not meet federal chart carriage requirements. Source surveys can be decades old. Check editions and corrections directly with NOAA. Never rely on this display for navigation or safety at sea.
+
+## Planning a trip
+
+```sh
+chartplotter --list-packs
+chartplotter --list-pack-regions
+chartplotter --pack-info osea-japan
+chartplotter --download-pack-region japan --with-3d --with-shapes --with-tides-currents --dry-run
+chartplotter --download-pack-region japan --with-3d --with-shapes --with-tides-currents
+chartplotter --offline
+```
+
+On a 4 GB Raspberry Pi, start with the region you need. A fast USB SSD or NVMe drive gives room for both the current version and its replacement. Downloads and extraction are sequential. Check the dry run before using a microSD card. Allow additional room for filesystem overhead, provider downloads and alternative portrayals. Real Raspberry Pi timing measurements are pending.
+
+```sh
+chartplotter --download-packs-osea-europe --with-3d --with-shapes --with-tides-currents
+chartplotter --download-pack noaa-east --with-3d --with-shapes --with-tides-currents
+chartplotter --download-pack world-3d
+chartplotter --download-pack world-shapes --with-3d
+chartplotter --download-pack brazil-raster --download-pack peru-raster --with-3d --with-shapes --with-tides-currents
+chartplotter --download-packs-radius -74.0445,40.6892,150 --dry-run
+chartplotter --download-packs-bbox 3,51,8,54 --dry-run
+```
+
+The radius is in nautical miles. The CLI intersects the catalogue polygons with the requested box or spherical radius, including shared boundaries and excluding holes. A box with west greater than east crosses the date line. Radius checks include contacts within one metre. Brazil and Peru fetch original charts directly from the providers and prepare them once. Direct acquisition needs network access. The November 2025 Brazil archive has 550 supported chart IDs covering 616 panel footprints. Six other sheets lack a supported horizontal datum and stay outside the geographic index. Installation and offline verification check every indexed Brazil and Peru ID. Additional live Peru sheets can supplement the 104 indexed charts. A missing size estimate for a virtual pack means the transfer size is unknown. The dry run budgets at least 560 MiB for Brazil and 336 MiB for Peru. Brazil also reserves room for the original snapshot and a staging copy on filesystems without hard links. These estimates allow for the pilot inventories and may change as providers update their charts.
+
+The Brazil pack installer streams the snapshot with a 16 MiB XZ decoder budget. It keeps the downloaded snapshot during an interrupted import and removes its private copy after reopening all indexed charts. Ordinary Brazil provider downloads stay in the writable cache. At activation BBN records a local SHA-256 digest of the raster generation manifests and chart members. Offline verification reads those files again and detects missing or altered panels. This local check detects changes since installation. It cannot establish the accuracy or currency of the provider’s charts.
+
+## USB and offline use
+
+Keep the trusted release manifest and all numbered volumes together. A standalone volume alone is insufficient. Place the [official IHO catalogue](https://registry.iho.int/cmm/downLoad.do?idx=1138) beside the manifest as `Signed101_PC_2.1.0.zip` when the destination has no cached symbols and you have rights to use it. The expected SHA-256 is `33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c`. Online installation can acquire it directly. This is a shared symbol dependency. Creating the initial palette atlases is separate from feature ingestion and chart mesh preparation.
+
+```sh
+chartplotter --offline --install-pack /media/usb/osea-japan.manifest.json
+chartplotter --offline --install-pack-dir /media/usb/bbn-packs
+chartplotter --offline --verify-packs
+chartplotter --offline
+```
+
+By default BBN stores revisions inside the cache under `packs`. Use the same custom root for installation and viewing. Move the whole directory including `registry.sqlite` with the viewer closed. Keep the ordinary cache for symbols, local updates and non-default styles.
+
+```powershell
+chartplotter.exe --packs-dir E:\BBN\Packs --install-pack-dir F:\BBN\USB
+chartplotter.exe --packs-dir E:\BBN\Packs --offline
+```
+
+```sh
+chartplotter --packs-dir /mnt/nvme/bbn-packs --download-pack osea-japan
+chartplotter --packs-dir /mnt/nvme/bbn-packs --offline
+```
+
+## Maintenance
+
+```sh
+chartplotter --pack-status
+chartplotter --check-pack-updates
+chartplotter --update-pack osea-japan
+chartplotter --verify-pack osea-japan
+chartplotter --update-packs
+chartplotter --prune-packs
+chartplotter --remove-pack osea-japan
+```
+
+An update activates only after verification. Rerun a failed operation to reuse downloaded bytes. Retired revisions stay on disk until pruning. Removal unregisters the selection and attempts to remove its retired files. Close active readers and retry pruning if a lease is busy. Other selections such as matching 3D terrain are independent.
+
+Before activating a terrain revision, BBN checks its SQLite format, generation key, index digest, unique tile coordinates and tile count at every zoom. Each child tile must have a continuous chain of parents back to the world overview. A failed check leaves the previous revision active. Terrain workers share one read-only copy of the row ranges and keep at most two private SQLite readers per worker.
+
+Four depth shades are the default. Explicit `--depth-shades 4` shares that mesh. A different safety profile or `--depth-shades 2` can create a local variant. A schema or portrayal mismatch needs a compatible release. Keep the four feature shards and their routing database intact. Never copy individual databases into a different writable cache.
+
+Use approved charts for navigation. Check data dates and local notices. OSEA coverage and modeled contours can be incomplete. EMODnet terrain is for visualization only. Do not use it for navigation or safety at sea. Refresh forecasts before expiry.
+
+## Verifying the same files on each platform
+
+The [reference workflow](../.github/workflows/universal-pack.yml) generates four synthetic packs once on Linux amd64 and publishes a single temporary test artifact. Each runner checks the same manifest list against the producer digest, checks every manifest and installs the verified volumes offline. The test executable has no chart compiler. It reads 127 vector meshes, tests geographic routing across four feature shards, checks terrain halo and surface classes, decodes all four basemap detail levels and checks a 90-day synthetic forecast with two current depth bins through the station index. It repeats these checks after relocation. The support checks exercise file layouts and indexing. They do not run a Vulkan display or compare real-world terrain quality.
+
+### Forecast freshness
+
+Use `chartplotter --offline --list-installed-packs` to check the installed forecast and `chartplotter --pack-info tides-currents` to inspect the offered revision. Forecast validity uses UTC Unix seconds. The manager warns when predictions expire and refuses to activate an expired download or USB copy. Use `chartplotter --update-pack tides-currents` when a fresh revision is available. Individual station coverage can end earlier. An offline forecast cannot provide a live observation.
+
+### Raspberry Pi verification
+
+Use a native 64-bit Debian Trixie system. Extract the single `universal-reference` artifact from a successful producer job. Copy the digest printed by `sha256sum manifests.sha256` in that job. The last argument selects an existing directory on microSD or NVMe.
+
+```sh
+sudo apt install build-essential cmake libcurl4-openssl-dev libssl-dev libsqlite3-dev libzstd-dev nlohmann-json3-dev time
+bash tests/pack_reference/verify-device.sh /media/usb/universal-reference "$DIGEST" /mnt/nvme
+```
+
+The script verifies all manifests, builds only the reader and records the device model, filesystem, elapsed time, peak RSS and block I/O. Timings cover the combined reference test. They cannot establish per-GiB rates on real chart collections.
+
+### Worldwide relief
+
+`world-3d` is a standalone global elevation and bathymetry base. It also appears alongside `world-shapes` in the pack manager. Install either one independently or use the combined download. The two raster providers do not have dedicated terrain downloads.
+
+| Detail | Target display scale denominator | Maximum base zoom |
+| --- | --- | ---: |
+| Low | Above 25,000,000 | 3 |
+| Medium | Above 1,000,000 through 25,000,000 | 5 |
+| High | Above 50,000 through 1,000,000 | 7 |
+| Full | Up to 50,000 | 9 |
+
+Both layers use the same 15% margin when changing detail. One continuous CDLOD pyramid includes all parents. Actual visible resolution varies with slope, perspective and available data. Regional terrain takes priority where installed. Local overlays can add finer detail. Full denotes the finest global base tier. It does not promise survey-grade depth or native resolution at every location. Use approved charts for navigation.

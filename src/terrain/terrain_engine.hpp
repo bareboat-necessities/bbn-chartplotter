@@ -43,6 +43,8 @@ struct TerrainEngineOptions {
     std::function<void(const HeightTile&, const TerrainSurfaceApproximation&)> recordErrorCertificate{};
     // Local material boundaries can be finer than the elevation source.
     std::function<int(TerrainTileId)> surfaceDetailZoom{};
+    // A prepared world tier can limit refinement outside higher detail sources.
+    std::function<bool(TerrainTileId)> beyondWorldTier{};
 };
 
 struct TerrainFrame {

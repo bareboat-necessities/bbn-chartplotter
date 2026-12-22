@@ -95,7 +95,7 @@ class InventoryStore {
 public:
     // Schema 5 names files inside the cache relative to it.
     static constexpr int schemaVersion = 5;
-    explicit InventoryStore(const std::filesystem::path& database);
+    explicit InventoryStore(const std::filesystem::path& database, bool readOnly = false);
     ~InventoryStore();
 
     [[nodiscard]] std::optional<InventoryRevision> active(std::string_view collection, std::string_view identity,

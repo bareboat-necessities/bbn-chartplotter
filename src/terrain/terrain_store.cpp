@@ -4,6 +4,10 @@
 
 #include "platform/files.hpp"
 #include "terrain/terrain_store.hpp"
+#include "charts/pack_roots.hpp"
+#include "terrain/pack_index.hpp"
+#include <mutex>
+#include <shared_mutex>
 
 #include "terrain/terrain_trace.hpp"
 #include "util/zstd_codec.hpp"
@@ -174,7 +178,7 @@ std::string immutableSqliteUri(const std::filesystem::path& path) {
     constexpr char hexadecimal[] = "0123456789ABCDEF";
     std::string uri = "file:";
     const auto absolute = std::filesystem::absolute(path);
-    for (const unsigned char ch : absolute.generic_string()) {
+    for (const unsigned char ch : absolute.generic_u8string()) {
         if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
             ch == '/' || ch == '-' || ch == '_' || ch == '.' || ch == '~') {
             uri.push_back(static_cast<char>(ch));
@@ -203,7 +207,12 @@ bool usesWal(sqlite3* db) {
     return mode && std::string_view(mode) == "wal";
 }
 
+// Writers may initialize concurrently. An inspector must not choose an
+// immutable snapshot between file creation and WAL initialization.
+std::shared_mutex schemaPublication;
+
 bool configureStore(sqlite3* db, std::uint64_t maximumBytes) {
+    const std::shared_lock opening(schemaPublication);
     using namespace std::chrono_literals;
     auto delay = 2ms;
     const auto deadline = std::chrono::steady_clock::now() + 1s;
@@ -971,28 +980,116 @@ std::vector<HeightTile> readPackagedTerrain(const std::filesystem::path& path, s
     return tiles;
 }
 
+// A small per-worker pool keeps the serial SQLite handles private. An index
+// of contiguous runs rules out other regions before opening their databases.
+static std::shared_ptr<const HeightTile> lookupTerrain(TerrainTileId id, bool* regional) {
+    struct Region {
+        std::filesystem::path root;
+        TerrainPackIndex runs;
+        bool world;
+    };
+    struct Reader {
+        std::filesystem::path root;
+        Database db;
+        Statement query{nullptr, sqlite3_finalize};
+        explicit Reader(const std::filesystem::path& path)
+            : root(path), db(openDatabase(immutableSqliteUri(root / terrainStoreCacheDirectory / "pack.sqlite3").c_str(),
+                                           SQLITE_OPEN_READONLY | SQLITE_OPEN_URI)) {
+            validateSchema(db.get());
+            execute(db.get(), "PRAGMA cache_size=-256");
+            query = prepare(db.get(), (std::string("SELECT ") + tileFields +
+                " FROM terrain_tiles WHERE generation=?1 AND zoom=?2 AND x=?3 AND y=?4").c_str());
+        }
+    };
+    // A worker keeps its SQLite statements private. All workers share
+    // the immutable indexes until the registry publishes another generation.
+    using Regions = std::vector<Region>;
+    static std::mutex rebuild;
+    static std::size_t published{};
+    static std::shared_ptr<const Regions> shared;
+    thread_local std::size_t snapshot{};
+    thread_local std::shared_ptr<const Regions> regions;
+    thread_local std::array<std::unique_ptr<Reader>, 2> pool;
+    const auto generation = packGeneration();
+    if (generation != snapshot) {
+        std::lock_guard lock(rebuild);
+        if (published != generation) {
+            auto next = std::make_shared<Regions>();
+            for (const auto& root : packRoots()) {
+                if (!root.parent_path().filename().string().ends_with("-3d")) continue;
+                next->push_back({root,TerrainPackIndex(root / terrainStoreCacheDirectory / "runs.txt"),
+                                 root.parent_path().filename()=="world-3d"});
+            }
+            // Preserve revision order within each group. The global base always comes last.
+            std::stable_partition(next->begin(), next->end(), [](const Region& r) { return !r.world; });
+            shared = std::move(next);
+            published = generation;
+        }
+        regions = shared;
+        pool = {};
+        snapshot = generation;
+    }
+    if (!regions) return {};
+    for (const auto& region : *regions) {
+        if (!region.runs.contains(id.zoom,id.x,id.y)) continue;
+        if (regional) {
+            *regional = !region.world;
+            return {};
+        }
+        if (!pool.front() || pool.front()->root != region.root) {
+            if (!pool.back() || pool.back()->root != region.root)
+                pool.back() = std::make_unique<Reader>(region.root);
+            pool.front().swap(pool.back());
+        }
+        auto* query = pool.front()->query.get();
+        const StatementUse use(query);
+        bindKey(use,id,"bbn-pack-v1");
+        auto tile = std::make_shared<HeightTile>();
+        tile->id = id;
+        if (use.step() != SQLITE_ROW || !unpackTile(query,*tile))
+            throw std::runtime_error("Damaged terrain pack tile");
+        return tile;
+    }
+    return {};
+}
+
+bool installedRegionalTerrain(TerrainTileId id) {
+    bool regional{};
+    lookupTerrain(id, &regional);
+    return regional;
+}
+
+std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
+    return lookupTerrain(id, nullptr);
+}
+
 TerrainStoreStatus normalizedTerrainStatus(const std::filesystem::path& cacheDirectory, bool verify) {
     if (cacheDirectory.empty()) return {};
     const auto path = cacheDirectory / terrainStoreCacheDirectory / normalizedTerrainDatabaseName;
+    std::unique_lock inspecting(schemaPublication);
     const auto databaseBytes = storedBytes(path);
-    if (!databaseBytes) return {};
-    const auto walBytes = storedBytes(path.string() + "-wal").value_or(0);
-    const bool liveWal = walBytes != 0;
-    if (liveWal && !storedBytes(path.string() + "-shm").value_or(0)) {
+    if (!databaseBytes || !*databaseBytes) return {};
+    const auto wal = storedBytes(path.string() + "-wal");
+    const auto walBytes = wal.value_or(0);
+    const auto shared = storedBytes(path.string() + "-shm");
+    if (walBytes && !shared.value_or(0) && storedBytes(path.string() + "-wal").value_or(0)) {
         throw std::runtime_error("Normalized terrain WAL requires SQLite recovery before inspection");
     }
 
-    // Opening a checkpointed WAL database normally creates SQLite sidecars,
-    // even with SQLITE_OPEN_READONLY. Immutable mode reads the existing main
-    // file directly. Active WAL databases need the normal reader's snapshot.
-    const auto filename = liveWal ? path.string() : immutableSqliteUri(path);
-    const auto db = openDatabase(chart::platform::narrow(filename).c_str(), SQLITE_OPEN_READONLY | (liveWal ? 0 : SQLITE_OPEN_URI));
+    // The first schema commit uses a rollback journal, before WAL mode
+    // starts. Even an empty WAL can belong to a live writer. Let SQLite
+    // obtain its read lock in both cases. Preserve sidecar-free idle reads.
+    const bool active = wal || shared || storedBytes(path.string() + "-journal");
+    const auto filename = active ? path.string() : immutableSqliteUri(path);
+    const auto db = openDatabase(chart::platform::narrow(filename).c_str(), SQLITE_OPEN_READONLY | (active ? 0 : SQLITE_OPEN_URI));
     execute(db.get(), "PRAGMA query_only = ON; BEGIN");
     TerrainStoreStatus status{.bytes = *databaseBytes + walBytes};
     // Opening a new store creates its file before the schema transaction
     // commits. Treat that exact empty snapshot as not yet populated. Do not
     // hide incompatible or unrelated databases.
-    if (integerQuery(db.get(), "PRAGMA user_version") == 0 &&
+    const auto version = integerQuery(db.get(), "PRAGMA user_version");
+    if (active) inspecting.unlock(); // BEGIN has now acquired the SQLite snapshot.
+    if (version == 0 &&
         integerQuery(db.get(), "PRAGMA application_id") == 0 &&
         integerQuery(db.get(), "SELECT count(*) FROM sqlite_schema") == 0) {
         execute(db.get(), "COMMIT");

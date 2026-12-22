@@ -1,28 +1,104 @@
 #include "hydro/civil_time.hpp"
+#include "charts/pack_roots.hpp"
 #include "hydro/hydro.hpp"
 #include "hydro/worker.hpp"
+#include "hydro/supplement.hpp"
 #include <atomic>
 #include <iostream>
 #include <stdexcept>
 
-int main() {
+int main(int argc, char** argv) {
     using namespace chart::hydro;
     using namespace std::chrono;
     auto check = [](bool ok) { if (!ok) throw std::runtime_error("Hydro fixture failed"); };
     auto stations = parseCatalogue(R"({"count":1,"stations":[{"id":"T","name":"Channel","lng":179.999,"lat":45,"type":"R"}]})",Product::tide);
     auto tide = parsePredictions(R"({"predictions":[{"t":"2026-03-08 06:50","v":"-1.0"},{"t":"2026-03-08 07:00","v":"2.0"}]})",Product::tide);
     auto current = parsePredictions(R"({"current_predictions":{"cp":[{"Time":"2026-01-01 00:00","Speed":1,"Direction":90},{"Time":"2026-01-01 00:10","Speed":1,"Direction":270}]}})",Product::current);
+    bool unavailable = false;
+    try {
+        (void)parsePredictions(R"({"error":{"message":"Currents predictions are not available from the requested station."}})",
+                               Product::current);
+    } catch (const PredictionUnavailable&) { unavailable = true; }
+    check(unavailable);
     check(current[0].value>.51 && current[1].value<-.51);
     auto observation = parseObservation(R"({"metadata":{"id":"T"},"data":[{"t":"2026-03-08 06:50","v":"2.1","q":"p","f":"1,0,0,0"}]})","T");
     check(observation.quality=="p" && observation.recent(observation.utc+15min) && !observation.recent(observation.utc+31min));
     auto events = parseEvents(R"({"current_predictions":{"cp":[{"Time":"2026-01-01 00:00","Type":"slack","Velocity_Major":0},{"Time":"2026-01-01 01:50","Type":"ebb","Velocity_Major":-2}]}})",Product::current);
     check(events[0].type==EventType::slack && events[1].type==EventType::ebb && events[1].value < -1);
+    // A truncated full request must retry disjoint dates across New Year.
+    const auto today = sys_days{2026y/December/31};
+    Station malakal{"1841275","Malakal Harbor",{},Product::tide,0,std::nullopt};
+    malakal.subordinate = true;
+    int requests{};
+    auto recovered = forecastEvents(malakal,today,2,[&](const std::string& url) -> std::string {
+        check(url.find("station=1841275")!=std::string::npos && url.find("interval=hilo")!=std::string::npos);
+        switch (++requests) {
+        case 1:
+            check(url.find("begin_date=20261230&end_date=20270102")!=std::string::npos);
+            return R"({"predictions":[{"t":"2026-12-30 01:00","v":"1","type":"H"}]})";
+        case 2:
+            check(url.find("begin_date=20261230&end_date=20261231")!=std::string::npos);
+            return R"({"predictions":[{"t":"2026-12-30 01:00","v":"1","type":"H"},{"t":"2026-12-31 13:00","v":"0","type":"L"}]})";
+        default:
+            check(url.find("begin_date=20270101&end_date=20270102")!=std::string::npos);
+            return R"({"predictions":[{"t":"2027-01-01 01:00","v":"1","type":"H"},{"t":"2027-01-02 13:00","v":"0","type":"L"}]})";
+        }
+    });
+    check(requests==3 && recovered.size()==4 && recovered.back().utc==today+61h);
+    bool rejectedForecast{};
+    try {
+        (void)forecastEvents(malakal,today,90,[](const std::string&) {
+            return R"({"error":{"message":"unavailable station"}})";
+        });
+    } catch (const std::runtime_error& e) {
+        rejectedForecast = std::string_view(e.what()).find("unavailable station")!=std::string_view::npos;
+    }
+    check(rejectedForecast);
+    const std::string noProduct = R"({"error":{"message":"No Predictions data was found. Please make sure the Datum input is valid."}})";
+    requests=0;
+    bool confirmedMissing{};
+    try {
+        (void)forecastEvents(malakal,today,90,[&](const std::string&) { ++requests; return noProduct; });
+    } catch (const PredictionUnavailable&) { confirmedMissing=true; }
+    check(confirmedMissing && requests==6);
+    requests=0;
+    bool rejectedPartial{};
+    try {
+        (void)forecastEvents(malakal,today,2,[&](const std::string&) -> std::string {
+            if (++requests<3) return noProduct;
+            return R"({"predictions":[{"t":"2027-01-01 01:00","v":"1","type":"H"},{"t":"2027-01-02 13:00","v":"0","type":"L"}]})";
+        });
+    } catch (const PredictionUnavailable&) { throw; }
+      catch (const std::runtime_error&) { rejectedPartial=true; }
+    check(rejectedPartial);
     Series subordinate{};
     subordinate.kind=Kind::events;
     subordinate.events=events;
     check(!subordinate.at(events.front().utc) && subordinate.nextEvent(events.front().utc)==&subordinate.events[1]);
     check(!subordinate.nextEvent(events.back().utc));
     Series data{stations.front(),Kind::prediction,tide};
+    if (argc == 3 && std::string_view(argv[1]) == "--pack-reference") {
+        ingest(argv[2],Product::tide,stations);
+        // Fixed UTC epoch and exactly representable floats for all four readers.
+        auto forecast = [&](const Station& station) {
+            Series series{station,Kind::prediction,{}};
+            for (int i=0; i<=90*24*6; ++i) {
+                const auto t = sys_seconds{seconds{1767225600}} + minutes{10*i};
+                const float signal = float(i%144-72)/64.f;
+                if (station.product==Product::tide) series.samples.push_back({t,signal,0.f});
+                else series.samples.push_back({t,signal*station.bin,-signal/float(station.bin)});
+            }
+            save(argv[2],series);
+        };
+        forecast(stations.front());
+        auto bins = parseCatalogue(R"({"count":2,"units":"feet","stations":[
+            {"id":"C","name":"Channel","lng":179.999,"lat":45,"type":"R","currbin":1,"depth":10},
+            {"id":"C","name":"Channel","lng":179.999,"lat":45,"type":"R","currbin":2,"depth":20}]})",Product::current);
+        check(bins.size()==2);
+        ingest(argv[2],Product::current,bins);
+        for (const auto& bin : bins) forecast(bin);
+        return 0;
+    }
     check(data.at(tide[0].utc + 5min)->value == .5 && !data.at(tide[1].utc+1s));
     prepareCivilTime(data,"America/New_York");
     if (!data.offsets.empty()) {
@@ -70,6 +146,29 @@ int main() {
         while (worker.pending() && steady_clock::now() < deadline) std::this_thread::sleep_for(50ms);
         check(!worker.pending() && worker.read()->tides.stations.empty());
     }
+    const auto packs = dir / "packs";
+    const auto root = packs / "tides-currents" / "20261221";
+    std::filesystem::create_directories(root);
+    std::filesystem::rename(dir / "hydro", root / "hydro");
+    {
+        const auto name = (packs / "registry.sqlite").u8string();
+        auto db = sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
+        sqlite::execute(db.get(),"CREATE TABLE active(id TEXT,revision TEXT);"
+           "CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);"
+           "CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);"
+                                "INSERT INTO active VALUES('tides-currents','20261221')");
+    }
+    chart::setPackRoot(packs);
+    check(StationIndex(dir).nearby(request).size()==1);
+    auto packed = prepare(dir,request);
+    check(packed.stations.size()==1 && packed.stations.front().at(now)->value==1.5);
+    check(!std::filesystem::exists(dir / "hydro"));
+    ingest(dir,Product::tide,stations);
+    data.samples = {{now-5min,2},{now+5min,4}};
+    save(dir,data);
+    auto merged = prepare(dir,request);
+    check(merged.stations.size()==1 && merged.stations.front().at(now)->value==3);
+    chart::setPackRoot({});
     std::filesystem::remove_all(dir / "hydro/noaa");
     check(prepare(dir,request).stations.empty());
     std::filesystem::remove_all(dir);

@@ -8,6 +8,7 @@
 #include "downloader/downloads.hpp"
 #include "noaa/noaa_cell.hpp"
 
+#include <algorithm>
 #include <map>
 #include <stdexcept>
 
@@ -79,6 +80,25 @@ void cacheNoaaCollection(const fs::path& directory, const std::vector<std::strin
                 }
             }, true);
     }
+    // Keep the originating agreement independently of the split cell ZIPs.
+    // Ordinary provider downloads can still operate if an older exchange set
+    // omitted it. The prepared-pack generator checks the actual notice digest.
+    const fs::path agreement = "ENC_ROOT/USERAGREEMENT.TXT";
+    const auto terms = directory / "USERAGREEMENT.TXT";
+    if (std::ranges::any_of(manifest.files,[&](const auto& entry) { return entry.path==agreement; })) {
+        visitChartArchiveFiles(bundle,manifest,{agreement},[&](const auto& entry,const auto& read) {
+            if (!entry.size || entry.size > 128*1024)
+                throw std::runtime_error("Invalid NOAA exchange-set agreement size");
+            std::vector<std::uint8_t> bytes(entry.size);
+            std::size_t offset = 0;
+            while (offset < bytes.size()) {
+                const auto n = read(reinterpret_cast<char*>(bytes.data()+offset),bytes.size()-offset);
+                if (!n) throw std::runtime_error("Truncated NOAA exchange-set agreement");
+                offset += n;
+            }
+            publishFile(terms,{bytes});
+        },stop,resources);
+    } else fs::remove(terms);
     // NOAA groups each base, its numbered updates and supporting files under
     // ENC_ROOT/<cell>/. Copy their compressed data without recompressing it.
     try {

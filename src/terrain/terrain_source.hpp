@@ -42,6 +42,9 @@ public:
     [[nodiscard]] std::shared_ptr<const HeightTile> loadPackagedRoot(std::stop_token stop = {});
     [[nodiscard]] std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop = {},
                                                          bool prepared = false);
+    // The exporter streams directly to the final pack DB. Avoid a second
+    // copy and repeated eviction from the ordinary writable world cache.
+    [[nodiscard]] std::shared_ptr<const HeightTile> loadForExport(TerrainTileId id);
     // The frame thread only acquires an immutable snapshot. SQLite publication
     // is handled by refresh or headless preparation.
     [[nodiscard]] std::shared_ptr<const TerrainErrorCertificates> errorCertificates() const;

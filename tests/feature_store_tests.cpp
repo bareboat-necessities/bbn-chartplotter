@@ -42,6 +42,8 @@ void require(bool condition, std::string_view message) {
     if (!condition) throw std::runtime_error(std::string(message));
 }
 
+static_assert(chart::nativeFeatureShards == 4);
+
 void testVocabularyOwnership() {
     using namespace chart;
     static_assert(sizeof(FeatureAttribute) == 48);
@@ -3056,7 +3058,16 @@ void testArchiveReconciliation(const std::filesystem::path& root) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    // Produce the synthetic cross-platform fixture once with the real S-57
+    // loader and compiler. Consumers have no compiler linked into them.
+    if (argc == 3 && std::string_view(argv[1]) == "--pack-reference") {
+        const auto cache = std::filesystem::absolute(argv[2]);
+        require(std::filesystem::create_directory(cache), "Expected a fresh cache directory");
+        testNoaaInitialImport(cache);
+        return 0;
+    }
+    if (argc != 1) return 2;
     auto directory = (std::filesystem::temp_directory_path() / "chart-features-XXXXXX").string();
     if (!mkdtemp(directory.data())) return 1;
     int code = 0;

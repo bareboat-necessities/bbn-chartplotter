@@ -12,6 +12,22 @@ Usage
   chartplotter [options] [INPUT.000 | INPUT.zip | DIRECTORY]...
   chartplotter HEADLESS-COMMAND [options]
 
+Prepared packs
+  --packs-dir DIR                  Use this registry for commands and viewing.
+  --list-packs | --list-pack-regions | --pack-info ID
+  --list-installed-packs | --pack-status
+  --download-pack ID               Repeat for multiple packs, e.g. world-3d.
+  --download-pack-region REGION    Example: japan
+  --accept-noaa-enc               Accept the displayed NOAA ENC agreement for this operation.
+  --download-packs-noaa-usa | --download-packs-osea-europe
+  --download-packs-osea-japan | --download-packs-osea-australia
+  --download-packs-radius LON,LAT,NM | --download-packs-bbox W,S,E,N
+  --with-3d --with-shapes --with-tides-currents --dry-run
+  --install-pack MANIFEST          Keep all volumes beside the manifest.
+  --install-pack-dir DIR           Install all manifests from DIR.
+  --check-pack-updates | --update-packs | --update-pack ID
+  --verify-packs | --verify-pack ID | --remove-pack ID | --prune-packs
+
 Examples
   chartplotter --cell US5NYCBG
   chartplotter --offline --view=-74.1,40.5,-73.9,40.8
@@ -62,6 +78,8 @@ Headless chart and cache commands
                                   For KAP use --view and --size to cache the
                                   original and filtered tiles at that scale.
   --prepare-cached                Build or verify cached ENC and basemap meshes.
+  --prepare-cell-list FILE        Restrict --prepare-cached to the listed ENC IDs,
+                                  one per line, e.g. US5BOSCD or openseamap:b1_0_0.
                                   Use the same portrayal options as the viewer.
   --prepare-catalogue             Compile IHO rules and build palette atlases.
   --prune-cache                   Prune cache data unused across 30 active days.
@@ -72,7 +90,7 @@ Headless chart and cache commands
 
 Basemap
   --install-basemap LEVEL         Download and prepare OSM levels through LEVEL.
-                                  Choose crude, low, medium, high, full or all.
+                                  Choose low, medium, high, full or all.
   --import-basemap DIR            Import and prepare local OpenCPN shapefiles.
   --wrap-basemap-antimeridian     Unwrap rings across 180° on basemap import.
   --prepare-basemap               Prepare installed shapefiles offline.
@@ -138,7 +156,7 @@ Portrayal and inspection
   --safety-contour M              Set the safety contour threshold.
   --shallow-contour M             Set the shallow water shade boundary.
   --deep-contour M                Set the deep water shade boundary.
-  --depth-shades 2|4              Choose two or four water depth shades.
+  --depth-shades 2|4              Choose two or four water depth shades (default 4).
   --shallow-pattern on|off        Toggle the shallow-water pattern.
   --contour-labels on|off         Toggle depth contour labels.
   --symbols traditional|simplified
@@ -184,7 +202,7 @@ Performance and memory
   --present fifo|mailbox          Choose Vulkan presentation (default fifo).
   --gpu-cache-mib MIB             GPU geometry cache target (default 128).
   --chart-cache-mib MIB           Decoded chart budget (default automatic).
-  --feature-writers N             Limit concurrent feature writes per store (1-8, default per shard).
+  --feature-writers N             Limit feature writes (1-8, one per shard by default, four new shards).
   --prepare-memory-mib MIB        Limit preparation memory (default automatic).
   --managed-cpu-mib MIB           Total managed CPU memory (default automatic).
   --gpu-memory-mib MIB            Limit managed GPU memory (default automatic).

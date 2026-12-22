@@ -9,8 +9,8 @@ namespace chart {
 namespace basic_enc_detail {
 
 MeshBuilder::MeshBuilder(Chart chart, Point reference, std::stop_token stop, const std::filesystem::path& workspace,
-            double safetyDepth, double safetyContour, bool inland, const TileSink& sink )
-    : chart_(std::move(chart)), stop_(stop), safetyDepth_(safetyDepth), safetyContour_(safetyContour),
+            const PortrayalSettings& settings, double safetyContour, bool inland, const TileSink& sink )
+    : chart_(std::move(chart)), stop_(stop), settings_(settings), safetyContour_(safetyContour),
       inland_(inland), longitude_(reference.x),
       projectedPixel_(metresPerDisplayPixel / std::cos(std::clamp(reference.y, -maximumLatitude, maximumLatitude) *
                                       (std::numbers::pi / 180.0))),
@@ -30,7 +30,7 @@ void MeshBuilder::recordReliefAid(std::string_view name, const OGRFeature& featu
 }
 
 void MeshBuilder::recordAidSupportBody(std::string_view name, const OGRFeature& feature, std::uint64_t id) {
-    if (!id || styleFor(name, feature, safetyContour_).mark == Mark::none) return;
+    if (!id || styleFor(name, feature, settings_, safetyContour_).mark == Mark::none) return;
     const auto point = associationAnchor(feature.GetGeometryRef());
     if (!point) return;
     if (const auto anchor = project(point->x, point->y)) {
@@ -48,7 +48,7 @@ void MeshBuilder::read(std::string_view name, const OGRFeature& feature, std::ui
         gatherCoverage(*geometry, number(feature, "CATCOV").value_or(1));
         return;
     }
-    const Style style = name == "SOUNDG" ? Style{} : styleFor(name, feature, safetyContour_);
+    const Style style = name == "SOUNDG" ? Style{} : styleFor(name, feature, settings_, safetyContour_);
     featureIdentity_ = featureLongName(feature);
     if (!featureIdentity_) featureIdentity_ = sourceRecord ? sourceRecord : ++anonymousFeature_;
     if (style.mark != Mark::none) markVisibility_ = pointVisibility(name, feature, featureIdentity_);
@@ -119,7 +119,7 @@ std::optional<Point> MeshBuilder::project(double longitude, double latitude) con
 
 double MeshBuilder::geometryLimit(std::string_view name, const OGRFeature& feature, const Style& style) const {
     const auto contour = name == "DEPCNT" ? number(feature, "VALDCO") : std::nullopt;
-    if (number(feature, "GRUP") == 1 || contour == safetyContour_ || contour == shallowContour) {
+    if (number(feature, "GRUP") == 1 || contour == safetyContour_ || contour == settings_.shallow_contour) {
         return 0;
     }
     if (style.details) return limit(feature, 2);
