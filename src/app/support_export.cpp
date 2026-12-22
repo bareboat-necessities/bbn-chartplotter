@@ -93,26 +93,25 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
                                 return retrieve(dir,product,&station,begin,span,{});
                             });
                     } catch (const PredictionUnavailable& error) {
-                        if (offset) throw;
-                        if (product==Product::tide) {
-                            // Reference sites have two products. Never discard
-                            // usable high/low events when only samples are missing.
-                            try {
-                                (void)forecastEvents(station,now,window,[&](const std::string& url) {
-                                    std::this_thread::sleep_for(250ms);
-                                    return fetchProduct(dir,url,{});
-                                });
-                            } catch (const PredictionUnavailable&) {
+                        if (!series.samples.empty()) throw;
+                        // A current range can span several 27-day calls. Require
+                        // all of them to be denied before probing extrema.
+                        unavailable=true;
+                        if (offset+step<window) continue;
+                        try {
+                            (void)forecastEvents(station,now,window,[&](const std::string& url) {
+                                std::this_thread::sleep_for(250ms);
+                                return fetchProduct(dir,url,{});
+                            });
+                        } catch (const PredictionUnavailable&) {
+                            if (product==Product::tide)
                                 markUnavailable(PredictionUnavailable("NOAA returned no MLLW samples or events for this window"));
-                                unavailable=true;
-                                break;
-                            }
-                            throw std::runtime_error("NOAA events available without regular samples for "+station.id);
+                            else markUnavailable(error);
+                            break;
                         }
-                        markUnavailable(error);
-                        unavailable = true;
-                        break;
+                        throw std::runtime_error("NOAA events available without regular samples for "+station.id);
                     }
+                    if (unavailable) throw std::runtime_error("Partial NOAA sample coverage for "+station.id);
                     for (const auto& sample : segment) {
                         if (!series.samples.empty() && sample.utc <= series.samples.back().utc) continue;
                         if (!series.samples.empty() && sample.utc-series.samples.back().utc > minutes(10))

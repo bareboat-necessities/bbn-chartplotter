@@ -175,6 +175,28 @@ int main(int argc, char** argv) {
             {"Time":"2027-01-17 23:30","Type":"ebb","Velocity_Major":-0.18},
             {"Time":"2027-01-17 23:30","Type":"flood","Velocity_Major":0.18}]}})",Product::current,true);
     });
+    const std::string weak=R"({"current_predictions":{"units":"feet, knots","cp":"Currents are weak and variable"}})";
+    auto bos=currentPair;
+    bos.id="BOS1104";
+    bos.subordinate=false;
+    requests=0;
+    confirmedMissing=false;
+    try {
+        (void)forecastSamples(bos,sys_days{2026y/December/22},27,[&](sys_days,unsigned) {
+            ++requests;
+            return weak;
+        });
+    } catch (const PredictionUnavailable&) { confirmedMissing=true; }
+    check(confirmedMissing && requests==6);
+    requests=0;
+    confirmedMissing=false;
+    try {
+        (void)forecastEvents(bos,today,90,[&](const std::string&) { ++requests; return weak; });
+    } catch (const PredictionUnavailable&) { confirmedMissing=true; }
+    check(confirmedMissing && requests==6);
+    mustReject([]{
+        (void)parsePredictions(R"({"current_predictions":{"units":"feet, knots","cp":"temporary"}})",Product::current);
+    });
     Station eugene=malakal;
     eugene.id="8764311";
     eugene.subordinate=false;

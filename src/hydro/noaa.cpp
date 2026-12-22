@@ -62,6 +62,18 @@ std::vector<Station> parseCatalogue(std::string_view json, Product product) {
     return stations;
 }
 
+// For weak currents NOAA supplies a sentence instead of a numeric array.
+// Other strings, mixed payloads and malformed responses are not denials.
+static const Json& currentRows(const Json& data) {
+    const auto& currents=data.at("current_predictions");
+    const auto& rows=currents.at("cp");
+    if (data.size()==1 && currents.size()==2 && currents.value("units","")=="feet, knots" &&
+        rows=="Currents are weak and variable")
+        throw PredictionUnavailable("NOAA reports weak and variable currents for this bin");
+    if (!rows.is_array()) throw std::runtime_error("Invalid NOAA current prediction array");
+    return rows;
+}
+
 std::vector<Event> parseEvents(std::string_view json, Product product, bool subordinate) {
     const auto data = Json::parse(json);
     const bool tide = product == Product::tide;
@@ -73,7 +85,7 @@ std::vector<Event> parseEvents(std::string_view json, Product product, bool subo
             throw PredictionUnavailable("NOAA does not provide current predictions for this station");
         throw std::runtime_error("NOAA event response: "+data.at("error").dump().substr(0,300));
     }
-    const auto& rows = tide ? data.at("predictions") : data.at("current_predictions").at("cp");
+    const auto& rows = tide ? data.at("predictions") : currentRows(data);
     std::vector<Event> events;
     for (const auto& row : rows) {
         const auto utc = timestamp(row.at(tide ? "t" : "Time").get<std::string>());
@@ -133,7 +145,7 @@ std::vector<Sample> parsePredictions(std::string_view json, Product product) {
     if (data.contains("error"))
         throw std::runtime_error("NOAA prediction response: "+data.at("error").dump().substr(0,300));
     const bool tide = product == Product::tide;
-    const auto& rows = tide ? data.at("predictions") : data.at("current_predictions").at("cp");
+    const auto& rows = tide ? data.at("predictions") : currentRows(data);
     std::vector<Sample> samples;
     for (const auto& r : rows) {
         const auto utc = timestamp(r.at(tide ? "t" : "Time").get<std::string>());
