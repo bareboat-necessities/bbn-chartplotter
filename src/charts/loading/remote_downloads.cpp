@@ -278,7 +278,7 @@ void RemoteDownloads::download(std::stop_token stop) {
                     !preparation_ || sources_.meshRequest.oseaPass != OseaPass::refine) return;
                 try {
                     const OriginTransfer origin(provider->downloadUrl(), chartProvider(provider->provider).perOrigin, cellToken);
-                    cacheOseaDepth(*provider,false,cellToken);
+                    cacheOseaDepth(*provider, false, cellToken, resources_.get(), priority_);
                 } catch (const std::exception& error) {
                     checkStop(cellToken);
                     std::osyncstream(std::clog) << "Optional OSEA depth unavailable for " << cell << ": " << error.what() << '\n';

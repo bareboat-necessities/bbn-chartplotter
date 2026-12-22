@@ -257,7 +257,7 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
             ProviderCell stagedCell;
             {
                 prep::Timer timer(prep::extract);
-                stagedCell = extractOseaTile(saved, cell, tile, stop);
+                stagedCell = extractOseaTile(saved, cell, tile, stop, sources.resources.get());
             }
             packageLock.reset();
             if (!warmOnly && (pass == OseaPass::preview || current)) {

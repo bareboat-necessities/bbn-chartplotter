@@ -189,12 +189,13 @@ static void selectSupplement(OseaSupplements& selected, const ProviderCell& cell
         selected.try_emplace(cell.osea->depthSha256, &cell);
 }
 
-static std::size_t cacheSupplements(const OseaSupplements& selected, bool offline, std::stop_token stop) {
+static std::size_t cacheSupplements(const OseaSupplements& selected, bool offline, std::stop_token stop,
+                                    const ResourceManager* resources) {
     std::size_t failures = 0;
     for (const auto& [digest, cell] : selected) {
         if (stop.stop_requested()) break;
         try {
-            cacheOseaDepth(*cell, offline, stop);
+            cacheOseaDepth(*cell, offline, stop, resources);
         } catch (const std::exception& error) {
             if (stop.stop_requested()) break;
             ++failures;
@@ -257,7 +258,7 @@ void downloadProviderCharts(const ChartSources& input, ChartProvider provider,
             }, stop, sources.resources.get());
     } else {
         failed = cacheChartPackages(sources, cells, true, onProgress, stop);
-        failed += chart_loading::cacheSupplements(supplements, sources.offline, stop);
+        failed += chart_loading::cacheSupplements(supplements, sources.offline, stop, sources.resources.get());
     }
     if (stop.stop_requested()) return;
     if (failed) throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(cells.size() + supplements.size()) +
@@ -370,7 +371,7 @@ void downloadChartsForRadius(const ChartSources& input, Point longitudeLatitude,
     std::erase_if(cells, [&](const auto& id) { return !packages.insert(remoteChartArchive(sources, id)).second; });
     if (cells.empty()) progress(0, 0, "No chart packages selected within the radius");
     else failures += cacheChartPackages(sources, cells, false, onProgress, stop);
-    failures += chart_loading::cacheSupplements(supplements, sources.offline, stop);
+    failures += chart_loading::cacheSupplements(supplements, sources.offline, stop, sources.resources.get());
     if (failures && !stop.stop_requested()) {
         throw std::runtime_error("Some chart catalogues or packages could not be cached");
     }

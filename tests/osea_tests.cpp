@@ -712,6 +712,48 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             rejects([&]{ extractOseaTile(path, layered, output, {}); });
             require(!fs::exists(fs::path(output).replace_extension(".oh6")),
                     "Rejected source left a staged companion");
+            // Attribution validation accounts for the whole pack and the
+            // largest decoded frame, and cannot quarantine a valid pack when
+            // preparation has temporarily consumed the available memory.
+            auto modeled = b;
+            modeled.points.clear();
+            modeled.source["dataset"] = "ga-perth-2026";
+            modeled.source["kind"] = "modeled";
+            auto frame = h::encode(modeled);
+            h::Bytes modeledPayload;
+            h::varint(modeledPayload, frame.size());
+            modeledPayload.insert(modeledPayload.end(), frame.begin(), frame.end());
+            const std::string modeledRaw(modeledPayload.begin(), modeledPayload.end());
+            auto modeledSlice = std::make_shared<OseaSlice>(*slice);
+            auto modeledPack = std::make_shared<OseaPack>(*slice->pack);
+            modeledPack->hydrography = std::make_shared<const Json>(Json{{"ga-perth-2026", modeled.source}});
+            modeledSlice->pack = modeledPack;
+            modeledSlice->depthPath = cache / "validation.depth.pack";
+            modeledSlice->depthBytes = modeledRaw.size();
+            modeledSlice->depthSha256 = digest(modeledRaw);
+            modeledSlice->localEvaluation = false;
+            auto modeledCell = layered;
+            modeledCell.osea = modeledSlice;
+            std::ofstream(modeledSlice->depthPath, std::ios::binary) << modeledRaw;
+            const auto required = modeledRaw.size() + hydroFrameBudget(frame.size(),
+                ZSTD_getFrameContentSize(frame.data(), frame.size()));
+            ResourceManager resources({.cpuBytes = 64*mib, .temporaryBytes = 16*mib});
+            {
+                auto busy = resources.tryReserve(ResourceKind::preparation, 13*mib);
+                require(bool(busy), "Could not simulate concurrent preparation");
+                bool denied = false;
+                try { cacheOseaDepth(modeledCell, false, {}, &resources); }
+                catch (const ResourcePressure&) { denied = true; }
+                require(denied && fs::is_regular_file(modeledSlice->depthPath) &&
+                        !fs::exists(modeledSlice->depthPath.string() + ".invalid"),
+                        "Memory contention quarantined a valid depth pack");
+            }
+            cacheOseaDepth(modeledCell, false, {}, &resources);
+            const auto memory = resources.snapshot();
+            const auto kind = static_cast<std::size_t>(ResourceKind::decompression);
+            require(memory.peakBytes[kind] >= required && memory.bytes[kind] == 0,
+                    "Depth attribution decoder was not admitted or leaked its charge");
+            fs::remove(modeledSlice->depthPath);
             slice->depthSource = "PANGAEA.898407";
             require(layered.version() == "points6-" + hash, "Lost historical soundings marker");
             slice->depthSource = "PANGAEA.972152";

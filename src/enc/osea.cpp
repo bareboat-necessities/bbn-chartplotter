@@ -497,13 +497,9 @@ std::size_t oseaDecoderReservation(std::size_t wholeCellEstimate) {
     return std::min(wholeCellEstimate, streaming);
 }
 
-std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::size_t estimate,
-                                       std::stop_token stop) {
+std::size_t oseaDepthReservation(const std::filesystem::path& depth, std::stop_token stop) {
     namespace h = osea::hydro;
-    auto peak = oseaDecoderReservation(estimate);
-    auto depth = tile;
-    depth.replace_extension(".oh6");
-    if (!std::filesystem::is_regular_file(depth)) return peak;
+    std::size_t peak{};
     const auto size = std::filesystem::file_size(depth);
     h::check(size > 0 && size <= (128u << 20));
     std::ifstream in(depth, std::ios::binary);
@@ -527,6 +523,15 @@ std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::s
     }
     h::check(in.eof() && !in.bad());
     return peak;
+}
+
+std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::size_t estimate,
+                                       std::stop_token stop) {
+    auto depth = tile;
+    depth.replace_extension(".oh6");
+    const auto geography = oseaDecoderReservation(estimate);
+    if (!std::filesystem::is_regular_file(depth)) return geography;
+    return std::max(geography, oseaDepthReservation(depth, stop));
 }
 
 DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRecordConsumer& consume,
