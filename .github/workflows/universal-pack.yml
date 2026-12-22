@@ -11,6 +11,7 @@ on:
       - tests/terrain_store_tests.cpp
       - src/packs/**
       - src/app/support_export.cpp
+      - src/hydro/**
       - src/enc/osea.*
       - src/downloader/osea_catalog.*
       - src/third_party/osea/**
@@ -64,14 +65,15 @@ jobs:
           echo "Reference pack writer $(git -c safe.directory='*' -C writer rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
           cmake -S writer -B writer-build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build writer-build -j "$(nproc)" --target bbn-pack
-          c++ -std=c++20 -O2 tests/pack_reference/generate.cpp -lcrypto -o build/reference
+          c++ -std=c++20 -O2 -Isrc/third_party tests/pack_reference/generate.cpp src/third_party/osea/reader.cpp -lcrypto -lzstd -o build/reference
           for id in noaa-east noaa-east-3d tides-currents world-shapes; do
             build/reference metadata writer/regions/catalog.json "$id" metadata.json "$id"
             writer-build/bbn-pack package --root "$id" --metadata metadata.json --output reference --level 6 --volume-size 8192
             build/reference verify reference "$id"
           done
+          build/reference depth reference/osea
           cd reference
-          sha256sum *.manifest.json > manifests.sha256
+          sha256sum *.manifest.json osea/catalog.json osea/*.depth.pack > manifests.sha256
           sha256sum manifests.sha256
           echo "digest=$(sha256sum manifests.sha256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

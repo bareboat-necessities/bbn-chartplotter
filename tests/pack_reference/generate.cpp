@@ -1,6 +1,8 @@
 // Linux-only CI producer. The four consumers download one identical artifact.
 #include "../../src/packs/noaa_agreement.hpp"
 #include <nlohmann/json.hpp>
+#include <osea/hydro.hpp>
+#include <osea/reader.hpp>
 #include <openssl/evp.h>
 
 #include <algorithm>
@@ -40,6 +42,56 @@ std::string checksum(const fs::path& file) {
     std::ostringstream hex;
     for (auto byte : digest) hex << std::hex << std::setw(2) << std::setfill('0') << unsigned(byte);
     return hex.str();
+}
+
+// An isolated OSEA attachment, outside the four installable test packs.
+// Exercise every Dutch registry identity with synthetic contours only.
+void dutchDepth(const fs::path& dir) {
+    namespace h = osea::hydro;
+    struct Rule { const char *dataset, *datum, *digest; };
+    constexpr Rule sources[]{
+        {"nl-rws-nn-waddenzee-nap","NAP","f3ec518de5bf403856900be0f36815c0b1d7f3490e2a1719ac465b97942c87bb"},
+        {"nl-rws-wnn-n-nap","NAP","8c382bbcd00c92524ccf672921b0f25828388b8e81815fb3bece14d0789bf527"},
+        {"nl-rws-zd-zeetoegangsgeul-ijmuiden-lat","LAT","6a176dcbafbbed7da1b96373be41a5d564c2bb72b94df75ae88c6d1662cfc8f7"},
+        {"nl-rws-zd-zeetoegangsgeul-rotterdam-lat","LAT","df220cb5cc3ef6a60346739d30bd45c15a39851cfe79447f5d351acb17185e1d"},
+        {"nl-rws-zd-zuid-nap","NAP","893222dd5051262c1fb34fb8817e6d38dc052f122b39bc19c5e0c009440c4089"},
+    };
+    fs::create_directories(dir);
+    const auto tile = osea::tileIdentity("b4_40000000_520000000.osea");
+    Json registry, origins;
+    h::Bytes payload;
+    for (const auto& rule : sources) {
+        auto& meta = registry[rule.dataset];
+        meta = {{"dataset",rule.dataset}, {"datum",rule.datum}, {"sha256",rule.digest},
+                {"processingSha256",std::string(64,'a')}, {"kind","modeled"}, {"units","m"},
+                {"source","Synthetic CI"}, {"survey","None"}, {"quality","Synthetic"}, {"factor",1},
+                {"navigationSuitable",false}, {"restrictions","Test only"}};
+        h::Shape line;
+        line.attributes = {{"layer","DEPCNT"},{"VALDCO",10}};
+        line.paths = {{{40000001,520000001},{40000002,520000002}}};
+        const auto bytes = h::encode({meta, {}, {line}});
+        h::varint(payload,bytes.size());
+        payload.insert(payload.end(),bytes.begin(),bytes.end());
+        origins[rule.dataset] = rule.datum;
+    }
+    const auto temp = dir / "test.bin";
+    std::ofstream output(temp,std::ios::binary);
+    output.exceptions(std::ios::failbit | std::ios::badbit);
+    output.write(reinterpret_cast<const char*>(payload.data()),payload.size());
+    output.close();
+    const auto hash = checksum(temp);
+    fs::rename(temp,dir/(hash+".depth.pack"));
+    const std::string placeholder(64,'0');
+    const auto name = placeholder+".pack";
+    const Json asset = {{"band",4},{"bytes",64},{"sha256",placeholder},{"url",osea::packUrl(tile.bounds,name)}};
+    const Json depth = {{"bytes",payload.size()},{"sha256",hash},{"sources",origins}};
+    const Json row = {{"id",tile.id},{"pack",name},{"length",64},{"offset",0},{"display",tile.bounds},
+                      {"sha256",placeholder},{"features",{0,0}},{"depth",depth}};
+    const Json catalog = {{"format",6},{"schema",6},{"coveragePolicy",3},{"bands",osea::bandTable()},
+                          {"assets",{{name,asset}}},{"tiles",Json::array({row})},{"hydrography",registry}};
+    output.open(dir/"catalog.json");
+    output << catalog;
+    output.close();
 }
 
 void metadata(const fs::path& catalog, const fs::path& cache, const fs::path& target, const std::string& id) {
@@ -114,7 +166,8 @@ void verify(const fs::path& target, const std::string& id) {
 int main(int argc, char** argv) try {
     if (argc == 6 && std::string_view(argv[1]) == "metadata") metadata(argv[2], argv[3], argv[4], argv[5]);
     else if (argc == 4 && std::string_view(argv[1]) == "verify") verify(argv[2], argv[3]);
-    else throw std::runtime_error("Expected metadata CATALOG CACHE OUTPUT ID or verify DIRECTORY ID");
+    else if (argc == 3 && std::string_view(argv[1]) == "depth") dutchDepth(argv[2]);
+    else throw std::runtime_error("Expected metadata CATALOG CACHE OUTPUT ID, verify DIRECTORY ID or depth DIRECTORY");
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

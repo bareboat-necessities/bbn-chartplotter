@@ -44,6 +44,7 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
     std::filesystem::create_directories(dir);
     auto now = floor<seconds>(system_clock::now());
     const auto start = floor<days>(now);
+    EventDenials eventDenials;
     for (const auto product : {Product::tide, Product::current}) {
         // A release must prepare exactly the station inventories in its input digest.
         const auto catalogue = [&]() -> std::string {
@@ -130,9 +131,16 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
             try {
                 supplement(db.get(),dir,key,events,Request{product,station.position,window},now,{},false);
             } catch (const PredictionUnavailable& error) {
-                if (!station.subordinate) throw;
-                markUnavailable(error);
-                continue;
+                if (station.subordinate) {
+                    markUnavailable(error);
+                    continue;
+                }
+                // Only a confirmed denial of the entire event window can
+                // leave a reference with samples alone. Keep those samples.
+                if (pilot) throw;
+                eventDenials.emplace_back(key,error.what());
+                std::cout << "Unavailable reference events " << station.id << " bin " << station.bin
+                          << ": " << error.what() << '\n';
             }
             sqlite::Statement clear(db.get(),"DELETE FROM unavailable WHERE station=?");
             clear.bind(1,key);
@@ -140,6 +148,7 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
             if (station.subordinate && (!events.nextEvent(now) || events.events.back().utc < start+days(window)-days(1)))
                 throw std::runtime_error("Missing or truncated subordinate predictions for "+station.id);
         }
+        if (product==Product::current) replaceEventDenials(db.get(),eventDenials);
     }
 }
 

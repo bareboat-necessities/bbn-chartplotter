@@ -176,9 +176,21 @@ int main(int argc, char** argv) {
             {"Time":"2027-01-17 23:30","Type":"flood","Velocity_Major":0.18}]}})",Product::current,true);
     });
     const std::string weak=R"({"current_predictions":{"units":"feet, knots","cp":"Currents are weak and variable"}})";
+    // Mixed errors and data cannot prove that a product is unavailable.
+    const auto mixedError = R"({"error":{"message":"Currents predictions are not available from the requested station."},"current_predictions":{"cp":[]}})";
+    mustReject([&]{ (void)parseEvents(mixedError,Product::current); });
+    mustReject([&]{ (void)parsePredictions(mixedError,Product::current); });
     auto bos=currentPair;
     bos.id="BOS1104";
     bos.subordinate=false;
+    requests=0;
+    mustReject([&] {
+        forecastEvents(bos,today,90,[&](const std::string&) -> std::string {
+            ++requests;
+            throw std::runtime_error("HTTP 403");
+        });
+    });
+    check(requests==2);
     requests=0;
     confirmedMissing=false;
     try {
@@ -381,6 +393,19 @@ int main(int argc, char** argv) {
             check(query.row());
             return query.integer(0);
         };
+        replaceEventDenials(db.get(),{{1,"no extrema"}});
+        check(count("SELECT count(*) FROM reference_event_denials WHERE station=1 AND reason='no extrema'")==1);
+        check(count("SELECT count(*) FROM products WHERE station=1 AND kind=0")==1);
+        check(count("SELECT count(*) FROM supplemental WHERE kind=3")==0);
+        check(count("SELECT count(*) FROM supplemental WHERE kind=1")==1);
+        check(count("SELECT count(*) FROM unavailable")==0);
+        sqlite::execute(db.get(),"INSERT INTO supplemental VALUES(1,3)");
+        bool rolledBack=false;
+        try { replaceEventDenials(db.get(),{{1,"new"},{1,"duplicate"}}); } catch (const std::exception&) { rolledBack=true; }
+        check(rolledBack && count("SELECT count(*) FROM supplemental WHERE kind=3")==1);
+        check(count("SELECT count(*) FROM reference_event_denials WHERE station=1 AND reason='no extrema'")==1);
+        replaceEventDenials(db.get(),{});
+        check(count("SELECT count(*) FROM reference_event_denials")==0);
         markUnavailable(db.get(),1,"denied");
         markUnavailable(db.get(),1,"denied");
         check(count("SELECT count(*) FROM products WHERE station=1 AND kind=0")==0);
