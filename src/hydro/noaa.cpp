@@ -2,6 +2,7 @@
 #include "cache/cache_file.hpp"
 #include "downloader/http_fetch.hpp"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <charconv>
 #include <format>
 #include <numbers>
@@ -85,11 +86,17 @@ std::vector<Event> parseEvents(std::string_view json, Product product) {
         else if (!tide && tag == "ebb") type = EventType::ebb;
         else throw std::runtime_error("Unknown NOAA event");
         const auto value = number(row.at(tide ? "v" : "Velocity_Major")) * (tide ? 1. : 1852./3600.);
-        if (std::abs(value)>50 || (!events.empty() && utc<=events.back().utc))
+        if (std::abs(value)>50)
             throw std::runtime_error("Invalid NOAA event sequence");
         events.push_back({utc,type,float(value)});
     }
     if (events.empty()) throw std::runtime_error("No events");
+    // Subordinate high and low water offsets can put NOAA's returned rows
+    // out of UTC order (e.g. Christmas Bay, 8772132). Keep each time, level
+    // and event type together. Never infer a replacement or remove a row.
+    if (tide) std::ranges::sort(events,{},&Event::utc);
+    for (std::size_t i=1;i<events.size();++i)
+        if (events[i].utc<=events[i-1].utc) throw std::runtime_error("Invalid NOAA event sequence");
     return events;
 }
 

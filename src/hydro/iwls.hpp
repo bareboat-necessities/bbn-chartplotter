@@ -39,29 +39,33 @@ inline std::vector<Site> catalogue(const nlohmann::json& rows) {
     return out;
 }
 
-// IWLS returns both endpoints. Keep a ten-minute grid using actual predictions,
-// with no interpolation across holes and no substitution of observations.
+// IWLS returns both endpoints. Some sites (04550) return native 15-minute
+// predictions even when five minutes are requested. Keep those rows intact.
 inline void append(Series& series, const std::string& id, Time from, Time to, const nlohmann::json& rows) {
     using namespace std::chrono;
-    if (!rows.is_array() || to<=from || (to-from)%minutes(10)!=seconds(0) ||
-        rows.size()!=std::size_t((to-from)/minutes(5)+1))
-        throw std::runtime_error("Incomplete IWLS prediction window");
+    if (!rows.is_array() || to<=from || (to-from)%minutes(10)!=seconds(0))
+        throw std::runtime_error("Invalid IWLS prediction window");
+    const auto inputStep=rows.size()==std::size_t((to-from)/minutes(5)+1) ? minutes(5) : minutes(15);
+    const auto outputStep=std::max(inputStep,minutes(10));
+    if ((to-from)%inputStep!=seconds(0) || rows.size()!=std::size_t((to-from)/inputStep+1) ||
+        (series.samples.size()>=2 && series.samples[1].utc-series.samples[0].utc!=outputStep))
+        throw std::runtime_error("Incomplete IWLS prediction window or changed cadence");
     for (const auto& row:rows) {
         if (row.at("timeSeriesId")!=id || row.at("eventDate")!=std::format("{:%FT%T}Z",from) ||
             row.at("qcFlagCode")!="2" || row.at("reviewed")!=false || !row.at("value").is_number())
             throw std::runtime_error("Changed IWLS prediction identity, quality or time");
         const float value=row.at("value");
         if (!std::isfinite(value) || std::abs(value)>50) throw std::runtime_error("Invalid IWLS level");
-        if (from.time_since_epoch()%minutes(10)==seconds(0)) {
+        if (from.time_since_epoch()%outputStep==seconds(0)) {
             if (!series.samples.empty() && series.samples.back().utc==from) {
                 if (value!=series.samples.back().value) throw std::runtime_error("IWLS boundary revision changed");
             } else {
-                if (!series.samples.empty() && series.samples.back().utc+minutes(10)!=from)
+                if (!series.samples.empty() && series.samples.back().utc+outputStep!=from)
                     throw std::runtime_error("IWLS prediction gap");
                 series.samples.push_back({from,value,0});
             }
         }
-        from+=minutes(5);
+        from+=inputStep;
     }
 }
 

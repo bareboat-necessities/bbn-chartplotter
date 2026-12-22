@@ -122,6 +122,17 @@ int main(int argc, char** argv) {
         });
     });
     check(requests==4);
+    const auto christmas=parseEvents(R"({"predictions":[
+        {"t":"2027-01-15 22:40","v":"0.09","type":"H"},
+        {"t":"2027-01-15 22:10","v":"0.035","type":"L"}]})",Product::tide);
+    check(christmas.size()==2 && christmas[1].utc-christmas[0].utc==30min &&
+          christmas[0].type==EventType::low && christmas[0].value==0.035f &&
+          christmas[1].type==EventType::high && christmas[1].value==0.09f);
+    mustReject([]{
+        (void)parseEvents(R"({"predictions":[
+            {"t":"2027-01-15 22:40","v":"0.09","type":"H"},
+            {"t":"2027-01-15 22:40","v":"0.035","type":"L"}]})",Product::tide);
+    });
     Station eugene=malakal;
     eugene.id="8764311";
     eugene.subordinate=false;
@@ -322,6 +333,30 @@ int main(int argc, char** argv) {
         markUnavailable(db.get(),2,"denied");
         check(count("SELECT count(*) FROM files WHERE path='shared'")==0);
         check(count("SELECT count(*) FROM products WHERE kind=1")==1);
+    }
+    {
+        auto quarter=nlohmann::json::array();
+        auto start=floor<days>(first);
+        for (int i=0;i<3;++i) {
+            auto row=rows[0];
+            row["eventDate"]=std::format("{:%FT%T}Z",Time(start+i*15min));
+            row["value"]=i;
+            quarter.push_back(row);
+        }
+        Series native{site.station,Kind::prediction,{}};
+        iwls::append(native,site.series,start,start+30min,quarter);
+        check(native.samples.size()==3 && native.samples[1].utc==start+15min &&
+              native.at(start+20min).has_value());
+        native.station.provider=Provider::noaa;
+        check(!native.at(start+20min));
+        native.station.provider=Provider::canada;
+        native.samples.erase(native.samples.begin()+1);
+        check(!native.at(start+20min));
+        bool refusedGap=false;
+        quarter.erase(1);
+        try { Series bad{}; iwls::append(bad,site.series,start,start+30min,quarter); }
+        catch (const std::runtime_error&) { refusedGap=true; }
+        check(refusedGap);
     }
     rows[1]["qcFlagCode"]="bad";
     bool refused=false;
