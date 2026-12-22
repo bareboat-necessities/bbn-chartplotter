@@ -78,3 +78,14 @@ RUN
 check_depth "$root/upgrade"
 render "$root/upgrade" upgraded --offline
 ! cmp -s "$root/plain.png" "$root/upgraded.png"
+
+# The Tokyo Bay entrance has native Coastal models but no detailed companion.
+cell=openseamap:b5_1397500000_350000000
+view=(--chart-provider openseamap --no-relief --no-basemap-auto-download
+      --view=139.69,35.16,139.84,35.23 --size 1280x800 --prepare-jobs 2)
+mkdir "$root/japan"
+cp -a "$root/cold/portrayal" "$root/japan/"
+render "$root/japan" context
+check_depth "$root/japan"
+render "$root/japan" reopened --offline
+cmp "$root/context.png" "$root/reopened.png"

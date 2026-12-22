@@ -15,6 +15,8 @@
 #include "downloader/downloads.hpp"
 #include <cmath>
 #include <numbers>
+#include <map>
+#include <tuple>
 #include <fstream>
 #include <utility>
 
@@ -93,7 +95,7 @@ static void checkDepthAttribution(const ProviderCell& cell, const fs::path& path
                                   const ResourceManager* resources, Priority priority) {
     const auto& slice = *cell.osea;
     if (!slice.pack->hydrography) throw std::runtime_error("Missing OSEA depth registry");
-    auto tile = osea::tileIdentity(cell.cell + ".osea");
+    auto tile = osea::tileIdentity(slice.depthTile.empty() ? cell.cell + ".osea" : slice.depthTile);
     tile.depthSource = slice.depthSource;
     tile.depthBytes = slice.depthBytes;
     tile.depthSha256 = slice.depthSha256;
@@ -148,7 +150,7 @@ void cacheOseaDepth(const ProviderCell& cell, bool offline, std::stop_token stop
             fs::rename(path, bad);
         }
     }
-    const auto& url = cell.downloadUrl();
+    const auto& url = slice.depthBaseUrl.empty() ? cell.downloadUrl() : slice.depthBaseUrl;
     const auto depthUrl = url.substr(0,url.rfind('/')+1) + path.filename().string();
     auto incoming = path;
     incoming += ".incoming";
@@ -184,6 +186,18 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
     // and only split the filename for the first slice of each pack.
     std::unordered_map<std::basic_string_view<fs::path::value_type>, std::shared_ptr<const OseaPack>> packs;
     packs.reserve(assets.size());
+    // Index only native General and Coastal models. Never cascade a fallback
+    // or borrow observations, even when a local survey is disabled.
+    const auto key = [](unsigned band, const osea::Bounds& b) {
+        const auto step = osea::bands.at(band - 1).step;
+        return std::tuple{band, std::floor(b[0] / step), std::floor(b[1] / step)};
+    };
+    std::map<std::tuple<unsigned,double,double>, const osea::Tile*> models;
+    if (!catalogue.metadata.value("localEvaluation", false)) {
+        for (const auto& tile : catalogue.tiles)
+            if ((tile.band == 2 || tile.band == 3) && !tile.depthSha256.empty())
+                models.emplace(key(tile.band, tile.bounds), &tile);
+    }
     for (auto& tile : catalogue.tiles) {
         checkStop(stop);
         auto& descriptor = packs[tile.file.native()];
@@ -203,6 +217,11 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
         // The public reader bounds both fields within a 128 MiB pack.
         if (!std::in_range<std::uint32_t>(tile.offset) || !std::in_range<std::uint32_t>(tile.length))
             throw std::runtime_error("OpenSeaMap slice exceeds pack limits");
+        const osea::Tile* context = nullptr;
+        if (tile.depthSha256.empty() && tile.band >= 3) {
+            const auto it = models.find(key(oseaContextBand(tile.band), tile.bounds));
+            if (it != models.end()) context = it->second;
+        }
 #ifndef OSEA_GERMAN_SOUNDINGS
         // Drop only the point-survey reference, before cache lookup or scheduling.
         if (tile.depthSource=="PANGAEA.898407") {
@@ -212,11 +231,17 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
             tile.depthDatum.clear();
         }
 #endif
-        cell.osea = std::make_shared<OseaSlice>(static_cast<std::uint32_t>(tile.offset),
+        const auto& depth = context ? *context : tile;
+        auto slice = std::make_shared<OseaSlice>(static_cast<std::uint32_t>(tile.offset),
             static_cast<std::uint32_t>(tile.length), tile.featureCount.value(), binaryDigest(tile.sha256),
-            descriptor, bounds(tile.display), tile.viewMask, tile.depthSha256, tile.depthBytes,
-            tile.depthSha256.empty() ? fs::path{} : path.parent_path() / "packages" / (tile.depthSha256+".depth.pack"),
-            catalogue.metadata.value("localEvaluation",false),tile.depthSource,tile.depthDatum);
+            descriptor, bounds(tile.display), tile.viewMask, depth.depthSha256, depth.depthBytes,
+            depth.depthSha256.empty() ? fs::path{} : path.parent_path() / "packages" / (depth.depthSha256+".depth.pack"),
+            catalogue.metadata.value("localEvaluation",false),depth.depthSource,depth.depthDatum);
+        if (context) {
+            slice->depthTile = context->id;
+            slice->depthBaseUrl = assets.at(context->file.filename().string()).at("url").get<std::string>();
+        }
+        cell.osea = std::move(slice);
         cells.push_back(std::move(cell));
     }
     return cells;

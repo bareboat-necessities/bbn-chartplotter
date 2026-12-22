@@ -35,6 +35,8 @@ struct OseaSlice {
     std::filesystem::path depthPath{};
     bool localEvaluation{};
     std::string depthSource{}, depthDatum{};
+    // Only for a modeled companion borrowed from the enclosing chart.
+    std::string depthTile{}, depthBaseUrl{};
 };
 
 std::vector<ProviderCell> readOseaCatalogue(const std::filesystem::path&, std::stop_token);

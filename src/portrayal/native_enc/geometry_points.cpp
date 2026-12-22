@@ -73,12 +73,22 @@ void GeometryReader::read_geometry(const OGRGeometry& geometry, std::string_view
                 }
                 // Explicit units and reference prevent an interpolated isoline
                 // label from looking like a single observed sounding.
-                if (const auto* value = featureAttribute(tags, "VALDCO"); value && span >= (modeled ? 6000. : 600.)) {
+                const auto labelScale = modeled ? oseaContourLabelScale(span) : (span >= 600. ? 18000.f : 0.f);
+                if (const auto* value = featureAttribute(tags, "VALDCO"); value && labelScale > 0) {
                     const auto label = attributeText(*value) + (modeled ?
                         (attributeText(*datum) == "MSL" ? " m MSL (model)" : " m (model)") : " m MSL");
                     const PositionedText text{.label = label, .offset_y = -3., .font_size = 9};
-                    add_chart_instruction(project(curve, last / 2), feature, catalogue_text_instruction(text),
-                        true, stricter_scale_limit(style.max_scale, modeled ? 700000 : 18000), label, acronym);
+                    // Distance along the line also works for two-vertex
+                    // segments and unevenly sampled stretches of coastline.
+                    const auto length = curve.get_Length();
+                    const int anchors = modeled ? std::clamp(int(span / 5000.), 1, 6) : 1;
+                    for (int i = 0; i < anchors; ++i) {
+                        OGRPoint anchor;
+                        curve.Value(length * ((i + .5) / anchors), &anchor);
+                        add_chart_instruction(projection_(anchor.getX(), anchor.getY()), feature,
+                            catalogue_text_instruction(text), true,
+                            stricter_scale_limit(style.max_scale, labelScale), label, acronym);
+                    }
                 }
                 break;
             }
@@ -359,7 +369,8 @@ void GeometryReader::add_chart_instruction(XY position, const OGRFeature& featur
             const float source = stricter_scale_limit(feature_scale_limit(feature), max_scale);
             if (source > 0) {
                 geometry_bounds_.include(position);
-                waterwayNames_.add(place_name, std::move(point), source);
+                // Adjacent isolines compete for space even at different depths.
+                waterwayNames_.add(place_class == "DEPCNT" ? "osea:DEPCNT" : place_name, std::move(point), source);
                 return;
             }
         }

@@ -975,9 +975,12 @@ ChartDataset readChartDataset(const std::filesystem::path& path, std::stop_token
 
 ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
                                   std::stop_token stop, std::optional<OseaWindow> window,
-                                  std::size_t* largestGeometry, std::size_t recordBufferBytes) {
+                                  std::size_t* largestGeometry, std::size_t recordBufferBytes,
+                                  const std::string& depthTile) {
     auto spool = std::make_shared<NormalizedSpool>(workspace, recordBufferBytes);
-    auto metadata = spool->write([&](const auto& append) { return readOseaRecords(path, append, stop, window); });
+    auto metadata = spool->write([&](const auto& append) {
+        return readOseaRecords(path, append, stop, window, depthTile);
+    });
     if (largestGeometry) *largestGeometry = spool->largestGeometry();
     return spoolSource(std::move(metadata), std::move(spool), stop);
 }
