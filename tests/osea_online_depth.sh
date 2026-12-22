@@ -31,7 +31,7 @@ check_depth() {
         printf '%s  %s\n' "${name%.depth.pack}" "$pack" | sha256sum -c -
     done
     chart-query "$cache/chart-inventory.sqlite" inventory installed "$cell" > "$root/depth.jsonl"
-    grep -Eq '"providerFingerprint":"hydro6-[a-f0-9]{64}"' "$root/depth.jsonl"
+    grep -Eq '"providerFingerprint":"hydro6-[a-f0-9]{64}'"${2:-}"'"' "$root/depth.jsonl"
 }
 
 # A cold viewport must acquire the supplements automatically.
@@ -86,6 +86,6 @@ view=(--chart-provider openseamap --no-relief --no-basemap-auto-download
 mkdir "$root/japan"
 cp -a "$root/cold/portrayal" "$root/japan/"
 render "$root/japan" context
-check_depth "$root/japan"
+check_depth "$root/japan" '@b3_1387500000_350000000[.]osea'
 render "$root/japan" reopened --offline
 cmp "$root/context.png" "$root/reopened.png"

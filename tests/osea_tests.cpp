@@ -700,6 +700,12 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             layered.osea = slice;
             const auto hash = digest(digest(data) + digest(raw));
             require(layered.version() == "hydro6-" + hash, "Depth fingerprint changed");
+            require(oseaContextFromVersion(layered.version()).empty(), "Native depth inherited context");
+            slice->depthTile = "b3_0_500000000.osea";
+            const auto saved = layered.version();
+            slice->depthTile.clear();
+            require(oseaContextFromVersion(saved) == "b3_0_500000000.osea", "Lost offline model context");
+            rejects([&]{ oseaContextFromVersion(layered.version() + "@invalid"); });
             // Interleave a cache commit between extraction and publication,
             // then evict the cached depth while its staged copy is still in use.
             fs::remove(depth);

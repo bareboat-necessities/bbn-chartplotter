@@ -78,6 +78,14 @@ void verifyBytes(std::istream& input, std::uint64_t length, std::string_view exp
 const std::string& ProviderCell::archiveId() const { return osea ? osea->pack->id : packageId; }
 const std::string& ProviderCell::downloadUrl() const { return osea ? osea->pack->url : packageUrl; }
 std::uint64_t ProviderCell::downloadBytes() const { return osea ? osea->pack->bytes : packageBytes; }
+std::string oseaContextFromVersion(std::string_view version) {
+    constexpr std::string_view prefix = "hydro6-";
+    constexpr auto end = prefix.size() + 64;
+    if (!version.starts_with(prefix) || version.size() <= end) return {};
+    if (version[end] != '@') throw std::runtime_error("Invalid OSEA depth context");
+    return osea::tileIdentity(std::string(version.substr(end + 1))).id;
+}
+
 std::string ProviderCell::version() const {
     if (!osea) return packageVersion;
     if (osea->depthPath.empty() || !fs::is_regular_file(osea->depthPath)) return hexDigest(osea->digest);
@@ -85,6 +93,9 @@ std::string ProviderCell::version() const {
     std::array<unsigned char, 32> result;
     if (!EVP_Digest(key.data(), key.size(), result.data(), nullptr, EVP_sha256(), nullptr))
         throw std::runtime_error("Cannot fingerprint OSEA layers");
+    // The immutable frame uses the enclosing tile's coordinates. Preserve
+    // this identity with the staged revision even after catalog eviction.
+    if (!osea->depthTile.empty()) return "hydro6-" + hexDigest(result) + "@" + osea->depthTile;
     // Persist the same identities used by the cache and the historical soundings opt-out.
     if (osea->depthSource == "PANGAEA.898407") return "points6-" + hexDigest(result);
     if (osea->depthSource == "PANGAEA.972153") return "syltgrid6-" + hexDigest(result);

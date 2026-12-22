@@ -134,7 +134,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 if (!recordBuffer.bytes()) recordBuffer = compiler.bulkScratch(4ULL << 20);
                 prep::Timer decodeTimer(prep::decode);
                 dataset = spoolOseaDataset(base, workspace->path(), stop, {}, nullptr, recordBuffer.bytes(),
-                    advertised && advertised->osea ? advertised->osea->depthTile : std::string{});
+                    advertised && advertised->osea ? advertised->osea->depthTile :
+                    installed && installed->cell.fingerprint == key ?
+                        oseaContextFromVersion(installed->providerFingerprint) : std::string{});
                 // The queued writer owns a compact copy, so portrayal
                 // never shares the spool cursor with a second worker.
                 overlapIndex = needsIndex && !generation->featureDatabase().empty() && compiler.workers().size() > 1;
