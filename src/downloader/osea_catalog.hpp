@@ -5,6 +5,7 @@
 
 #include "downloader/chart_provider.hpp"
 #include "downloader/http_fetch.hpp"
+#include <nlohmann/json.hpp>
 
 namespace chart {
 
@@ -18,6 +19,7 @@ struct OseaPack {
     std::string id, url;
     std::uint64_t bytes;
     bool releaseComplete{true};
+    std::shared_ptr<const nlohmann::json> hydrography{};
 };
 
 struct OseaSlice {
@@ -53,7 +55,9 @@ using OseaTransfer = std::function<void(const std::string&, const std::filesyste
 bool fetchOseaRange(const std::filesystem::path&, const std::filesystem::path&, const ProviderCell&,
                     std::vector<const ProviderCell*>, std::stop_token, const OseaTransfer& transfer = {});
 void validateOseaPack(const std::filesystem::path&, const ProviderCell&, std::stop_token);
-void extractOseaTile(const std::filesystem::path& pack, const ProviderCell& cell,
-                     const std::filesystem::path& target, std::stop_token);
+// Use the returned descriptor while preparing this tile. Its version follows
+// the verified staging directory, independent of subsequent cache downloads.
+ProviderCell extractOseaTile(const std::filesystem::path& pack, const ProviderCell& cell,
+                             const std::filesystem::path& target, std::stop_token);
 
 } // namespace chart
