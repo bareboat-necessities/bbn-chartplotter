@@ -241,7 +241,11 @@ alone does not indicate the number of valid or physically allocated bytes.
 
 ## Depth supplements
 
-Each physical Approach/Harbor entry may reference a SHA-256 named depth pack.
+When opening a standalone `.osea` file, BBN treats a sibling `.oh6` file as part of the same input. Overview, General and Coastal accept only modeled contours and areas, with a 4 MiB companion limit. A malformed or incompatible companion fails preparation. To open geography alone, place the geographic file in a directory without that companion. For regional downloads, BBN also checks each modeled companion’s digest, source identity and attribution against the catalog.
+
+Prepared features use the current chart vocabulary. If reverting to an older build, use a fresh cache or restore its matching feature database, inventory and meshes together. Replacing the catalog alone leaves the newer prepared features installed.
+
+Each physical tile may reference a depth pack named by its SHA-256 digest. Approach and Harbor share one physical tile.
 The reader verifies its size and digest, retains the source as a companion to
 the geographic input and includes both files in the prepared generation fingerprint.
 The entry is optional. Previews can display geographic data before the refinement
@@ -582,7 +586,7 @@ bytes available on disk and excludes those transfer effects.
 
 ### European depth evaluation
 
-The same OSEA reader accepts selected Norwegian grid derivatives, Finnish inland contours, EMODnet contextual grid derivatives, and the reviewed Fehmarn and SOCIB surveys. All are non-navigational supplements; partial-survey portrayal remains. Inspect a modeled feature for its dataset, edition, quality and nominal resolution in metres where available. The source record retains unverified vertical references. Never infer safe water from these contours. The [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/6a33b084a4e0269b0b31e78a8e1ae51591268d41/docs/europe-bathymetry.md) distinguishes regional models from individual surveys and local evaluations.
+The same OSEA reader accepts selected Norwegian grid derivatives, Finnish inland contours, EMODnet contextual grid derivatives, and the reviewed Fehmarn and SOCIB surveys. All are non-navigational supplements; partial-survey portrayal remains. Inspect a modeled feature for its dataset, edition, quality and nominal resolution in metres where available. The source record retains unverified vertical references. Never infer safe water from these contours. The [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/59fb50ea8a3fd518caeb84c67eabb2881a543ff8/docs/europe-bathymetry.md) distinguishes regional models from individual surveys and local evaluations.
 
 Run `bash tools/storage/osea_views.sh europe` in the rendering workflow environment for paired offline captures. It requires a complete released v6 geography catalog. The before cache omits depth references. The after cache keeps existing survey supplements and uses the pinned generator for uncovered cells. Compare all views, including the night, rotated and tilted examples, against land and survey boundaries before release.
 

@@ -64,6 +64,7 @@
 #include <string_view>
 #include <syncstream>
 #include <utility>
+#include <unordered_set>
 #include <vector>
 
 namespace chart::app::cli {
@@ -127,9 +128,24 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
         std::uintmax_t bytes;
         const chart::OseaSlice* slice{};
     };
+    // An immutable OSEA package can span several geographical regions.
+    // Select logical chart identities without editing its verified catalogue.
+    std::unordered_set<std::string> requested;
+    if (!options.prepareCellList.empty()) {
+        std::ifstream input(options.prepareCellList);
+        if (!input) throw std::runtime_error("Cannot open --prepare-cell-list");
+        std::string id;
+        while (std::getline(input, id)) {
+            if (id.ends_with('\r')) id.pop_back();
+            if (!cached.archives.contains(id)) throw std::runtime_error("Missing cached ENC cell: " + id);
+            if (!requested.insert(id).second) throw std::runtime_error("Duplicate ENC cell: " + id);
+        }
+        if (requested.empty() || !input.eof()) throw std::runtime_error("Invalid or empty --prepare-cell-list");
+    }
     std::vector<Archive> archiveSizes;
     archiveSizes.reserve(cached.archives.size());
     for (const auto& [id, archive] : cached.archives) {
+        if (!requested.empty() && !requested.contains(id)) continue;
         std::error_code error;
         // OSEA slices have known sizes and offsets within immutable packs.
         if (sources.providerCatalogue) {

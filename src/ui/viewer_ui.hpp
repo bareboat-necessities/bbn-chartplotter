@@ -11,6 +11,7 @@
 #include "hydro/worker.hpp"
 #include "navigation/indicators.hpp"
 #include "ui/chart_piano.hpp"
+#include "ui/pack_manager.hpp"
 #include "ui/selection_inspector.hpp"
 #include "ui/status_bar.hpp"
 #include "ui/touch_crosshair.hpp"
@@ -44,7 +45,7 @@ public:
     [[nodiscard]] ChartPiano& piano() { return piano_; }
     [[nodiscard]] bool wantsStatus() const { return statusBar_.enabled() || traceStatus_; }
     [[nodiscard]] double statusHeight() const { return statusBar_.height(); }
-    [[nodiscard]] bool menuOpen() const { return layerMenu_.open(); }
+    [[nodiscard]] bool menuOpen() const { return layerMenu_.open() || packs_.open(); }
     [[nodiscard]] bool waiting() const { return crosshair_.waiting(); }
     [[nodiscard]] std::string_view inspection() const {
         // The center cursor already has its own two-line inspection toolbar.
@@ -108,6 +109,7 @@ private:
     const LayerMenuOptions options_;
     TouchCrosshair crosshair_;
     LayerMenu layerMenu_;
+    PackManager packs_;
     ChartPiano piano_;
     StatusBar statusBar_;
     bool traceStatus_{};

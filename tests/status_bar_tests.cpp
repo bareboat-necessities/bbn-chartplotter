@@ -111,6 +111,15 @@ void statusBar() {
     layout();
     expect(bar.handle(key(SDLK_ESCAPE)) && !bar.expanded(), "Escape left the status panel open");
     render();
+    tap();
+    expect(contains(render(), "Packs"), "Expanded status lacks the touch pack entry");
+    auto packs = finger(SDL_FINGERDOWN, .98);
+    packs.tfinger.x = .9f;
+    expect(bar.handle(packs), "Pack control failed to capture initial touch");
+    packs.type = SDL_FINGERUP;
+    expect(bar.handle(packs) && bar.takePackRequest() && !bar.takePackRequest() && !bar.expanded(),
+           "Pack button failed to issue exactly one request");
+    render();
     expect(bar.handle(key(SDLK_s, KMOD_CTRL)) && !bar.enabled(), "Ctrl+S did not hide the bar");
     const auto hidden = render();
     expect(!bar.height() && hidden.upsert.empty() && !hidden.remove.empty() &&

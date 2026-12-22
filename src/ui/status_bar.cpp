@@ -263,7 +263,16 @@ bool StatusBar::handle(const SDL_Event& event) {
         }
         if (std::hypot(input.start.x - press_->start.x, input.start.y - press_->start.y) > 10) press_->cancelled = true;
         if (up) {
-            if (!press_->cancelled && !input.cancelled && over(input.start.y) && ready_) advance();
+            if (!press_->cancelled && !input.cancelled && over(input.start.y) && ready_) {
+                const auto packs = [&](Point p) {
+                    return expanded() && size_.x >= 300 && p.y >= size_.y - rowHeight &&
+                           p.x >= size_.x - 120 && p.x < size_.x - 36;
+                };
+                if (packs(input.start) && packs(press_->start)) {
+                    page_ = 0;
+                    redraw_ = packRequest_ = true;
+                } else advance();
+            }
             press_.reset();
         }
         return true;
@@ -315,7 +324,12 @@ std::optional<OverlayBatch> StatusBar::draw(Point size, ChartPalette palette, St
         }
         const auto footer = pages_ == 1 ? ui::tr("Status") : std::format("{} {}/{}  ·  {}", ui::tr("Status"), page_, pages_,
             page_ < pages_ ? ui::tr("More") : ui::tr("Close"));
-        drawing.label(inset, mid, width - 26, footer, ink.accent);
+        const bool packs = size.x >= 300;
+        drawing.label(inset, mid, width - (packs ? 114 : 26), footer, ink.accent);
+        if (packs) {
+            drawing.box(size.x - 120, mid - 16, 84, 32, ink.edge, 111);
+            drawing.label(size.x - 99, mid, 60, "Packs", ink.text);
+        }
     } else {
         pages_ = 1;
         height_ = rowHeight;

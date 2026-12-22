@@ -53,6 +53,8 @@ struct HttpFetchOptions {
     // Check the remaining transfer limit against available disk space just
     // before the first body write. A bodyless 304 needs no download space.
     bool checkPayloadSpace{};
+    // Optional streaming digest input. Only newly written response bytes are reported.
+    std::function<void(const char*, std::size_t)> onWrite{};
 };
 
 struct HttpFetchResult {

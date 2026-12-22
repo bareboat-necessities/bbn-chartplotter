@@ -464,11 +464,11 @@ std::filesystem::path canonicalDirectory(const std::filesystem::path& directory)
 } // namespace
 
 struct InventoryStore::Impl {
-    explicit Impl(const std::filesystem::path& path)
+    explicit Impl(const std::filesystem::path& path, bool readOnly)
         : cacheDirectory(path.parent_path()), named(absoluteDirectory(path.parent_path())),
           root(canonicalDirectory(path.parent_path())) {
-        if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path());
-        database = sqlite::open(chart::platform::narrow(path).c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "Open chart inventory");
+        if (!readOnly && !path.parent_path().empty()) std::filesystem::create_directories(path.parent_path());
+        database = sqlite::open(chart::platform::utf8(path).c_str(), readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, "Open chart inventory");
         auto* handle = database.get();
         sqlite3_busy_timeout(handle, 5000);
         const auto current = [&] {
@@ -485,6 +485,11 @@ struct InventoryStore::Impl {
                                      ". Use a fresh cache directory and prepare current chart sources.");
         };
         const bool ready = current();
+        if (readOnly) {
+            if (!ready) throw std::runtime_error("Empty chart pack inventory");
+            execute(handle, "PRAGMA query_only=ON; PRAGMA cache_size=-256");
+            return;
+        }
         execute(handle, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-2048");
         if (ready) return;
         Transaction schema(handle);
@@ -556,7 +561,8 @@ struct InventoryStore::Impl {
     bool relaxed{};
 };
 
-InventoryStore::InventoryStore(const std::filesystem::path& database) : impl_(std::make_unique<Impl>(database)) {}
+InventoryStore::InventoryStore(const std::filesystem::path& database, bool readOnly)
+    : impl_(std::make_unique<Impl>(database, readOnly)) {}
 InventoryStore::~InventoryStore() = default;
 
 std::optional<InventoryRevision> InventoryStore::active(std::string_view collection, std::string_view identity,

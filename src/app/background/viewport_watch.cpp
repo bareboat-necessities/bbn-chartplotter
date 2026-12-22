@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/pack_roots.hpp"
 #include "app/background/detail.hpp"
 
 namespace chart {
@@ -75,8 +76,8 @@ void BackgroundLoader::watch(std::stop_token done, const ChartSources& sources, 
             const auto cells = withRemoteInventory(sources, local, next.viewport, providers);
             // The watcher only reads existing metadata. The new visible batch owns cold catalogue discovery.
             std::error_code ignored;
-            const bool cachedNoaa = providers.contains(ChartProvider::noaa) && std::filesystem::is_regular_file(
-                sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
+            const bool cachedNoaa = providers.contains(ChartProvider::noaa) && ((sources.offline && hasNoaaPacks()) || std::filesystem::is_regular_file(
+                sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored));
             selection = chartCellsForViewportAndNearby(next.viewport, cells, sources.cacheDirectory, cachedNoaa,
                                                        false, sources.offline, done, 0, {}, unavailable);
         } catch (const std::exception&) {

@@ -3,6 +3,8 @@
 */
 
 #include "app/cli/commands.hpp"
+#include "packs/manager.hpp"
+#include "packs/raster.hpp"
 #include "hydro/hydro.hpp"
 #include "ui/language.hpp"
 #include "app/background_loader.hpp"
@@ -71,6 +73,20 @@ using namespace chart::app::cli;
 using chart::Navigation;
 using chart::Point;
 
+namespace {
+void configurePacks(const std::filesystem::path& root, const std::filesystem::path& cache) {
+    bbn::packs::configure(root,bbn::packs::raster,
+        [cache](const std::filesystem::path& media, bool offline, std::stop_token stop) {
+            // The verified IHO bundle is acquired directly or supplied by the
+            // user beside the USB manifest. All palettes share the same meshes.
+            std::filesystem::path catalogue;
+            if (!media.empty() && std::filesystem::is_regular_file(media / "Signed101_PC_2.1.0.zip"))
+                catalogue = media / "Signed101_PC_2.1.0.zip";
+            chart::prepareCatalogue(cache,catalogue,offline,stop);
+        });
+}
+}
+
 int main(int argc, char** argv) {
     try {
         chart::platform::initializeRuntime();
@@ -78,7 +94,39 @@ int main(int argc, char** argv) {
         SDL_SetMainReady();
 #endif
         chart::ui::selectLanguage();
+        std::filesystem::path packDirectory;
+        bool managePacks=false;
+        int kept=1;
+        for (int i=1;i<argc;++i) {
+            std::string_view arg(argv[i]);
+            if (arg=="--packs-dir") {
+                if (++i>=argc) throw std::invalid_argument("--packs-dir requires a directory");
+                packDirectory=std::filesystem::path(reinterpret_cast<const char8_t*>(argv[i]));
+                continue;
+            }
+            if (arg.starts_with("--") && arg.find("pack")!=arg.npos &&
+                (arg.starts_with("--pack-") || arg.ends_with("-pack") || arg.ends_with("-packs") ||
+                 arg.find("-pack-")!=arg.npos || arg.find("-packs-")!=arg.npos)) managePacks=true;
+            argv[kept++]=argv[i];
+        }
+        argc=kept;
+        argv[argc]=nullptr;
+        if (managePacks) {
+            auto cache = chart::defaultCacheDirectory();
+            std::vector<std::string> commands;
+            for (int i=1;i<argc;++i) {
+                if (std::string_view(argv[i])=="--cache-dir") {
+                    if (++i>=argc) throw std::invalid_argument("--cache-dir requires a directory");
+                    cache=std::filesystem::path(reinterpret_cast<const char8_t*>(argv[i]));
+                } else commands.emplace_back(argv[i]);
+            }
+            if (packDirectory.empty()) packDirectory=cache/"packs";
+            configurePacks(packDirectory,cache);
+            return bbn::packs::run(commands,std::cout);
+        }
         auto options = parse(argc, argv);
+        if (packDirectory.empty()) packDirectory=options.sources.cacheDirectory/"packs";
+        configurePacks(packDirectory,options.sources.cacheDirectory);
         if (options.help) {
             std::cout << usage;
             return 0;

@@ -12,7 +12,7 @@
 #include "charts/cached_preparation.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/dataset_generation.hpp"
-#include "charts/inventory_store.hpp"
+#include "charts/pack_inventory.hpp"
 #include "core/coordinates.hpp"
 #include "core/raster.hpp"
 #include "downloader/downloads.hpp"
@@ -271,7 +271,7 @@ private:
 };
 
 std::optional<Chart> cachedChart(const fs::path& file, const ResourceManager* resources, std::stop_token stop,
-                                const ChartMeshRequest& request, ResourceReservation* preparation);
+                                const ChartMeshRequest& request, ResourceReservation* preparation, bool touch = true);
 
 std::vector<fs::path> localCellUpdates(const fs::path& base);
 
@@ -328,6 +328,7 @@ public:
 
     std::uint64_t portrayalRevision() const { return portrayalRevision_; }
     std::string configurationFor(const fs::path& base, std::stop_token stop) const;
+    std::string defaultConfiguration(std::stop_token stop) const { return meshConfiguration({}, stop); }
 
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
     const fs::path& featureDatabase() const { return vector_->featureDatabase; }
@@ -516,6 +517,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                       const ProviderCell* advertised = nullptr,
                                       const std::function<void(std::size_t)>& decoderFinished = {},
                                       InitialCell* initial = nullptr);
+
+std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart& packed,
+                               std::stop_token stop, ChartMeshRequest request, bool warmOnly);
 
 std::optional<Chart> loadPublished(const ChartCompiler& compiler, const InventoryRevision& revision,
                                    std::stop_token stop, const ChartMeshRequest& request, bool warmOnly = false);

@@ -62,6 +62,7 @@ struct Options {
     chart::ReliefStyle reliefStyle;
     bool prepareOnly{};
     bool prepareCached{};
+    std::filesystem::path prepareCellList;
     bool prepareCachedRelief{};
     bool prepareBasemap{};
     bool basemapStatus{};

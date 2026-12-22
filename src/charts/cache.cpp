@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstddef>
 #include <fstream>
 #include <iomanip>
 #include <locale>
@@ -296,6 +297,18 @@ struct PageEntry {
     FileHeader frame;
 };
 static_assert(sizeof(PageEntry) == 112);
+// ENCPAG15 uses these types as little-endian disk records. Assert field
+// boundaries as well as sizes so padding changes cannot silently shift data.
+static_assert(sizeof(float) == 4 && sizeof(double) == 8);
+static_assert(alignof(ChartHeader) == 8 && offsetof(ChartHeader, rejected) == 48 &&
+              offsetof(ChartHeader, safetyDepth) == 56 && offsetof(ChartHeader, safetyFlags) == 80);
+static_assert(alignof(TileHeader) == 8 && offsetof(TileHeader, bounds) == 16 &&
+              offsetof(TileHeader, vertexCount) == 48 && offsetof(TileHeader, layer) == 80 &&
+              offsetof(TileHeader, soundingUnit) == 81 && offsetof(TileHeader, maxStandardMpp) == 84 &&
+              offsetof(TileHeader, quadCount) == 92 && offsetof(PageEntry, frame) == 96);
+static_assert(alignof(Vertex) == 4 && offsetof(Vertex, rgba) == 16 && offsetof(Vertex, offsetScale) == 28);
+static_assert(offsetof(FeatureRange, soundingDepth) == 12 && offsetof(VisibilityHeader, sourceScale) == 16 &&
+              offsetof(ControllerHeader, flags) == 16 && offsetof(LayoutRangeHeader, reserved) == 20);
 
 // Untextured vertices: only position and colour are stored.
 bool plainSolid(const Vertex& vertex) {

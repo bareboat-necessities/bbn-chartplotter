@@ -22,7 +22,13 @@ if [[ "$mode" == headless ]]; then
     unset DISPLAY WAYLAND_DISPLAY
 fi
 
-"$plotter" --basemap-status --cache-dir "$cache" | grep -F 'crude | source missing | prepared missing'
+status=$("$plotter" --basemap-status --cache-dir "$cache")
+grep -F 'low | source missing | prepared missing' <<<"$status"
+[[ $(grep -c ' | source missing | prepared missing' <<<"$status") == 4 ]]
+if "$plotter" --install-basemap crude --offline --cache-dir "$cache" >"$work/unsupported.log" 2>&1; then
+    exit 1
+fi
+grep -F 'requires low, medium, high, full or all' "$work/unsupported.log"
 "$plotter" --offline --prepare-basemap --cache-dir "$cache" | grep -F 'No basemap sources installed'
 install_result=0
 "$plotter" --install-basemap all --offline --cache-dir "$cache" >"$work/missing.log" 2>&1 || install_result=$?
@@ -43,19 +49,19 @@ if grep -Eiq 'cannot find proj\.db|unable to open database file' "$work/cold.log
     cat "$work/cold.log" >&2
     exit 1
 fi
-grep -F 'crude | preparing meshes' "$work/cold.log"
-grep -F 'crude | syncing and publishing mesh database' "$work/cold.log"
-grep -F 'resolution crude | built' "$work/cold.log"
-"$plotter" --basemap-status --cache-dir "$cache" | grep -F 'crude | source local-'
-"$plotter" --install-basemap crude --offline --cache-dir "$cache" --prepare-jobs 2 >"$work/warm.log" 2>&1
-grep -F 'resolution crude | reused' "$work/warm.log"
+grep -F 'low | preparing meshes' "$work/cold.log"
+grep -F 'low | syncing and publishing mesh database' "$work/cold.log"
+grep -F 'resolution low | built' "$work/cold.log"
+"$plotter" --basemap-status --cache-dir "$cache" | grep -F 'low | source local-'
+"$plotter" --install-basemap low --offline --cache-dir "$cache" --prepare-jobs 2 >"$work/warm.log" 2>&1
+grep -F 'resolution low | reused' "$work/warm.log"
 if grep -E 'downloading archive|extracting archive|preparing meshes' "$work/warm.log"; then
     echo "Reinstalling a prepared in-date basemap started expensive work" >&2
     exit 1
 fi
-"$plotter" --offline --prepare-cached --cache-dir "$cache" --prepare-jobs 2     | grep -F 'resolution crude | reused'
+"$plotter" --offline --prepare-cached --cache-dir "$cache" --prepare-jobs 2     | grep -F 'resolution low | reused'
 "$plotter" --prune-cache --cache-dir "$cache"
-"$plotter" --offline --prepare-basemap --cache-dir "$cache" | grep -F 'resolution crude | reused'
+"$plotter" --offline --prepare-basemap --cache-dir "$cache" | grep -F 'resolution low | reused'
 
 if [[ "$mode" == visual ]]; then
     view=(--offline --basemap-only --no-relief --cache-dir "$cache"
@@ -64,7 +70,7 @@ if [[ "$mode" == visual ]]; then
     "$plotter" "${view[@]}" --no-basemap --snapshot "$work/natural-earth.png" 2>&1         | tee "$work/natural-earth.log"
     test -s "$work/osm.png"
     test -s "$work/natural-earth.png"
-    grep -E 'Basemap runtime \| resolution crude .*compressed frames read [1-9]' "$work/osm.log"
+    grep -E 'Basemap runtime \| resolution low .*compressed frames read [1-9]' "$work/osm.log"
     grep -F 'Basemap runtime | resolution natural-earth' "$work/natural-earth.log"
     comparison=0
     cmp -s "$work/osm.png" "$work/natural-earth.png" || comparison=$?
@@ -79,8 +85,8 @@ if [[ "$mode" == visual ]]; then
     # Simulate a restart after source installation but before preparation.
     # The network proxy stays blocked. F9 reports the actual presented pages
     # without moving the camera or triggering a reload.
-    for level in low medium high full; do
-        for file in "$work"/shapefiles/basemap_crude_10x10.*; do
+    for level in medium high full; do
+        for file in "$work"/shapefiles/basemap_low.*; do
             cp "$file" "$work/shapefiles/basemap_$level.${file##*.}"
         done
     done

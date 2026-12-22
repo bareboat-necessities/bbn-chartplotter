@@ -99,6 +99,7 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2], "w") a
     for name in source.namelist():
         if name.startswith("ENC_ROOT/US5BOSCD/") and not name.endswith("/"):
             national.writestr(name, source.read(name))
+    national.writestr("ENC_ROOT/USERAGREEMENT.TXT", b"fixture agreement")
     national.writestr("ENC_ROOT/US1OLD01/US1OLD01.000", b"withdrawn")
     national.writestr("ENC_ROOT/US5BOSCD/EXTRA.TXT", b"supporting text")
     national.writestr("ENC_ROOT/US5BOSCD/US5BOSCD.999", b"update")
@@ -108,6 +109,7 @@ printf 'truncated' > "$usa/noaa/US5BOSCD.zip"
 headless "$plotter" --cache-dir "$usa" --download-noaa-usa --catalogue-max-age 0 > "$work/usa.log" 2>&1
 grep -Fq 'NOAA USA [1/1] US5BOSCD: downloaded' "$work/usa.log"
 test ! -e "$usa/noaa/All_ENCs.incoming"
+test "$(cat "$usa/noaa/USERAGREEMENT.TXT")" = "fixture agreement"
 test ! -e "$usa/noaa/US1OLD01.zip"
 python3 - "$usa/noaa/US5BOSCD.zip" <<'PYTHON'
 import sys, zipfile

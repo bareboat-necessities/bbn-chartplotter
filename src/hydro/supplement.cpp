@@ -11,6 +11,15 @@ using namespace std::chrono;
 using namespace std::chrono_literals;
 
 namespace {
+std::string eventUrl(const Station& station, sys_days first, sys_days last) {
+    auto url = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?"
+        "application=BBN_Chartplotter&time_zone=gmt&format=json&station="+station.id+
+        std::format("&begin_date={:%Y%m%d}&end_date={:%Y%m%d}",first,last);
+    url += station.product==Product::tide ? "&product=predictions&interval=hilo&datum=MLLW&units=metric" :
+        std::format("&product=currents_predictions&interval=max_slack&units=english&bin={}",station.bin);
+    return url;
+}
+
 auto pathFor(const std::filesystem::path& dir, std::int64_t id, Kind kind) {
     return dir / "noaa" / std::format("{}-{}.bin",id,int(kind));
 }
@@ -38,7 +47,8 @@ void decode(serde::View bytes, Series& s, Kind kind) {
     }
 }
 
-serde::Buffer encode(std::string_view json,const Station& station, Kind kind) {
+serde::Buffer encode(std::string_view json,const Station& station, Kind kind,
+                     const std::vector<Event>* forecast = nullptr) {
     serde::Writer w(1<<18);
     if (kind == Kind::observation) {
         auto v = parseObservation(json,station.id);
@@ -47,7 +57,8 @@ serde::Buffer encode(std::string_view json,const Station& station, Kind kind) {
         w.text(v.quality);
         w.text(v.flags);
     } else {
-        auto events = parseEvents(json,station.product);
+        const auto parsed = forecast ? std::vector<Event>{} : parseEvents(json,station.product);
+        const auto& events = forecast ? *forecast : parsed;
         w.count(events.size());
         for (const auto& e : events) {
             w.integer(e.utc.time_since_epoch().count());
@@ -59,11 +70,63 @@ serde::Buffer encode(std::string_view json,const Station& station, Kind kind) {
 }
 }
 
+// A failed long response must never become a partial offline forecast. Retry
+// with disjoint inclusive UTC date ranges, checking each before saving anything.
+std::vector<Event> forecastEvents(const Station& station, Time now, unsigned window, const EventFetch& fetch) {
+    if (!window || window>90) throw std::invalid_argument("Invalid NOAA event window");
+    const auto today = floor<days>(now);
+    const auto end = today+days(window);
+    auto request = [&](sys_days first, sys_days last) {
+        auto events = parseEvents(fetch(eventUrl(station,first,last)),station.product);
+        if (events.front().utc<first || events.front().utc>=first+days(2) ||
+            events.back().utc<last-days(1) || events.back().utc>=last+days(1))
+            throw std::runtime_error("Incomplete NOAA event dates");
+        return events;
+    };
+    auto validate = [&](const std::vector<Event>& events) {
+        if (events.empty() || events.back().utc<=now || events.back().utc<end-days(1))
+            throw std::runtime_error("Missing future NOAA events");
+        for (std::size_t i=1; i<events.size(); ++i)
+            if (events[i].utc<=events[i-1].utc || events[i].utc-events[i-1].utc>days(2))
+                throw std::runtime_error("Discontinuous NOAA event sequence");
+    };
+    try {
+        auto events = request(today-days(1),end);
+        validate(events);
+        return events;
+    } catch (const std::exception& original) {
+        // Only a consistent provider denial for the whole range and every
+        // segment is an unavailable product. Mixed answers are incomplete.
+        const bool denied = dynamic_cast<const PredictionUnavailable*>(&original)!=nullptr;
+        std::vector<Event> events;
+        bool missingSegment = false;
+        for (auto first=today-days(1); first<=end;) {
+            const auto yearEnd = sys_days(year_month_day(first).year()/December/31);
+            const auto last = std::min({end,yearEnd,first+days(26)});
+            try {
+                auto part = request(first,last);
+                events.insert(events.end(),part.begin(),part.end());
+            } catch (const PredictionUnavailable& error) {
+                missingSegment = true;
+                if (!denied) throw std::runtime_error("Missing NOAA event segment: "+std::string(error.what()));
+            } catch (const std::exception& error) {
+                throw std::runtime_error(std::format("Full request: {}. Retry {:%F} through {:%F}: {}",
+                                                      original.what(),first,last,error.what()));
+            }
+            first=last+days(1);
+        }
+        if (denied && events.empty()) throw;
+        if (missingSegment) throw std::runtime_error("Partial NOAA event coverage");
+        validate(events);
+        return events;
+    }
+}
+
 void supplement(sqlite3* db,const std::filesystem::path& dir,std::int64_t id,Series& s,
-                Request request,Time now,std::stop_token stop) {
+                Request request,Time now,std::stop_token stop,bool observations) {
     const bool tide = s.station.product == Product::tide;
     for (auto kind : {Kind::observation,Kind::events}) {
-        if (kind==Kind::observation && (!tide || s.station.subordinate)) continue;
+        if (kind==Kind::observation && (!observations || !tide || s.station.subordinate)) continue;
         auto path = pathFor(dir,id,kind);
         sqlite::Statement q(db,"SELECT checked,checksum FROM supplemental WHERE station=? AND kind=?");
         q.bind(1,id);
@@ -85,25 +148,35 @@ void supplement(sqlite3* db,const std::filesystem::path& dir,std::int64_t id,Ser
             }
         }
         if (request.offline || stop.stop_requested()) continue;
-        std::string url = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?"
-            "application=BBN_Chartplotter&time_zone=gmt&format=json&station="+s.station.id;
-        if (kind == Kind::observation) url += "&product=water_level&date=latest&datum=MLLW&units=metric";
-        else {
-            const auto first = floor<days>(now);
-            url += std::format("&begin_date={:%Y%m%d}&end_date={:%Y%m%d}",first-days(1),first+days(request.days));
-            url += tide ? "&product=predictions&interval=hilo&datum=MLLW&units=metric" :
-                std::format("&product=currents_predictions&interval=max_slack&units=english&bin={}",s.station.bin);
-        }
         try {
-            std::this_thread::sleep_for(250ms);
-            auto bytes = encode(fetchProduct(dir,url,stop),s.station,kind);
+            const auto fetch = [&](const std::string& target) {
+                if (stop.stop_requested()) throw std::runtime_error("NOAA request stopped");
+                std::this_thread::sleep_for(250ms);
+                return fetchProduct(dir,target,stop);
+            };
+            auto bytes = [&] {
+                if (!observations && s.station.subordinate && kind==Kind::events) {
+                    auto forecast = forecastEvents(s.station,now,request.days,fetch);
+                    return encode({},s.station,kind,&forecast);
+                }
+                const auto day = floor<days>(now);
+                const auto url = kind==Kind::events ? eventUrl(s.station,day-days(1),day+days(request.days)) :
+                    "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?"
+                    "application=BBN_Chartplotter&time_zone=gmt&format=json&station="+s.station.id+
+                    "&product=water_level&date=latest&datum=MLLW&units=metric";
+                return encode(fetch(url),s.station,kind);
+            }();
             publishFile(path,{bytes},true);
             sqlite::Statement put(db,"INSERT OR REPLACE INTO supplemental VALUES(?,?,?,?)");
             put.bind(1,id); put.bind(2,int(kind)); put.bind(3,now.time_since_epoch().count());
             put.bind(4,std::bit_cast<std::int64_t>(hash(bytes)));
             put.run();
             decode(bytes,s,kind);
-        } catch (const std::exception&) {
+        } catch (const PredictionUnavailable&) {
+            if (!observations && s.station.subordinate) throw;
+        } catch (const std::exception& e) {
+            if (!observations && s.station.subordinate)
+                throw std::runtime_error("NOAA events for "+s.station.id+" bin "+std::to_string(s.station.bin)+": "+e.what());
             // A station without observations must still expose valid predictions.
         }
     }

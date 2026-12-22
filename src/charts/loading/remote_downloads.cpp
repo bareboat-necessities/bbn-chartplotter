@@ -117,6 +117,7 @@ RemoteDownloads::RemoteDownloads(const ChartSources& sources, const std::vector<
             checkStop(stop);
             const auto& id = cells_[index];
             const auto* provider = remoteProviderCell(sources_, id);
+            if (packedChart(id, provider ? provider->version() : std::string{})) return true;
             std::error_code error;
             if (provider && provider->osea && !provider->osea->depthPath.empty() &&
                 sources.meshRequest.oseaPass == OseaPass::refine &&
@@ -225,6 +226,11 @@ void RemoteDownloads::download(std::stop_token stop) {
             continue;
         }
         const auto saved = remoteArchive(sources_, cell);
+        if (preparation_ && !refresh && reusePackedChart(cell, provider ? provider->version() : std::string{},
+                saved, sources_.refreshCachedCells ? policy_ : RefreshPolicy{}, refreshNow())) {
+            completed(index, std::move(result));
+            continue;
+        }
         const InventoryGenerationKey attempt{"installed", cell, {}};
         const auto observe = [&](InventoryObservation state) {
             if (inventory_) observeLifecycle(*inventory_, attempt, state);
@@ -278,7 +284,7 @@ void RemoteDownloads::download(std::stop_token stop) {
                     !preparation_ || sources_.meshRequest.oseaPass != OseaPass::refine) return;
                 try {
                     const OriginTransfer origin(provider->downloadUrl(), chartProvider(provider->provider).perOrigin, cellToken);
-                    cacheOseaDepth(*provider,false,cellToken);
+                    cacheOseaDepth(*provider, false, cellToken, resources_.get(), priority_);
                 } catch (const std::exception& error) {
                     checkStop(cellToken);
                     std::osyncstream(std::clog) << "Optional OSEA depth unavailable for " << cell << ": " << error.what() << '\n';

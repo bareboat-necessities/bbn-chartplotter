@@ -103,7 +103,7 @@ double MeshBuilder::drawDepthLabel(Pass pass, double cutoff, Point point, double
 
 void MeshBuilder::drawSounding(Tile& tile, const Sounding& sounding) const {
     constexpr double baseline = -4.5;
-    const auto color = sounding.depth && *sounding.depth > safetyDepth_ ? shore : ink;
+    const auto color = sounding.depth && *sounding.depth > settings_.safety_depth ? shore : ink;
     double width{};
     if (sounding.depth) {
         width = depthText(tile, sounding.point, *sounding.depth, baseline, color);

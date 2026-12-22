@@ -77,7 +77,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
         }
         if (source->error) {
             const auto installed = compiler.inventory().active("installed", cell, /*includeCoverage=*/false);
-            if (!installed || installed->generationManifest.empty()) {
+            if ((!installed || installed->generationManifest.empty()) && !packedChart(cell)) {
                 batch.complete(index, {.error = std::move(source->error), .downloadFailed = true});
                 return true;
             }
@@ -95,7 +95,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
             const auto* descriptor = remoteProviderCell(sources, cell);
             if (warmOnly && !fs::is_regular_file(saved) &&
                 !(descriptor && descriptor->osea && cachedOseaSlice(saved, *descriptor, stop)) &&
-                !compiler.inventory().active("installed", cell, /*includeCoverage=*/false)) {
+                !compiler.inventory().active("installed", cell, /*includeCoverage=*/false) && !packedChart(cell)) {
                 return PreparationResult{};
             }
             // Stop with the batch or when the view no longer shows this cell.
@@ -105,6 +105,26 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
             if (cancellation) cellStop.emplace(cancellation->token(cell), [&] { either.request_stop(); });
             const auto token = either.get_token();
             try {
+                if ((!download.checked && !download.staged && !download.downloadedAlias) || download.error) {
+                    // Online acquisition still owns newer advertised versions.
+                    // A locally activated generation takes precedence on ties.
+                    const auto version = descriptor && descriptor->osea && !sources.offline && !download.error
+                        ? descriptor->version() : std::string{};
+                    if (auto packed = packedChart(cell, version)) {
+                        const auto local = compiler.inventory().active("installed", cell, false);
+                        const bool newer = local && !local->generationManifest.empty() &&
+                            (descriptor ? (local->providerFingerprint == descriptor->version() ||
+                                           packed->revision.providerFingerprint != descriptor->version())
+                                        : std::pair{updateNumber(local->cell.edition), updateNumber(local->cell.update)} >=
+                                          std::pair{updateNumber(packed->revision.cell.edition),
+                                                    updateNumber(packed->revision.cell.update)});
+                        if (!newer) {
+                            auto page = loadPacked(compiler, *packed, token, sources.meshRequest, warmOnly);
+                            return PreparationResult{.chart = std::move(page), .warmed = warmOnly,
+                                .refreshFailure = download.error ? "Using a prepared pack after a download failure" : ""};
+                        }
+                    }
+                }
                 if (download.error) {
                     // Take the same cross-process cell lock used for publication
                     // before resolving the head and opening its generation lease.
@@ -236,7 +256,10 @@ std::optional<Chart> ChartLoader::readPreparedPage(const ChartSources& sources, 
     return impl_->pool.submit(Priority::nearbyChart, [&]() -> std::optional<Chart> {
         if (stop.stop_requested()) return {};
         const auto head = compiler.inventory().active("installed", id, false);
-        if (!head || head->generationManifest.empty()) return {};
+        if (!head || head->generationManifest.empty()) {
+            if (auto packed = packedChart(id)) return loadPacked(compiler, *packed, stop, request, false);
+            return {};
+        }
         if (head->cell.provider == ChartProvider::openseamap) {
             const auto* cell = remoteProviderCell(sources, id);
             if (!cell || head->providerFingerprint != cell->version()) return {};
@@ -274,7 +297,7 @@ void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std:
     if (cells.empty() || stop.stop_requested()) return;
     if (!impl_->compiler && sources.offline && std::ranges::none_of(cells, [&](const auto& cell) {
         const auto* provider = remoteProviderCell(sources, cell);
-        if (provider && provider->installedOnly()) return true;
+        if ((provider && provider->installedOnly()) || packedChart(cell)) return true;
         const auto pack = remoteArchive(sources, cell);
         return fs::is_regular_file(pack) || (provider && provider->osea && cachedOseaSlice(pack, *provider, stop));
     })) return;
@@ -347,7 +370,7 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
     }
     const auto noaaIndex = sources.cacheDirectory / "noaa" / "catalog-v1.txt";
     const bool useInstalledNoaa = sources.optionalAreaCoverage && sources.area && sources.enableNoaa &&
-                                  !fs::exists(noaaIndex);
+                                  !fs::exists(noaaIndex) && !hasNoaaPacks();
     if (useInstalledNoaa) {
         // Without an offline catalogue, installed generations still have indexed coverage.
         const auto inventoryPath = sources.cacheDirectory / "chart-inventory.sqlite";

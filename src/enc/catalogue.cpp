@@ -599,10 +599,11 @@ std::shared_ptr<const SymbolAtlas> loadSymbolAtlas(const std::filesystem::path& 
 int prepareCatalogue(const std::filesystem::path& cacheDirectory, const std::filesystem::path& catalogue,
                      bool offline, std::stop_token stop) {
     const auto directory = cacheDirectory / "portrayal";
-    const auto first = openAtlas(directory, catalogue, offline, ChartPalette::day, stop);
+    // Release the full day pixel buffer before opening the remaining palettes.
+    const bool builtDay = !openAtlas(directory, catalogue, offline, ChartPalette::day, stop).cache_hit;
     checkStop(stop);
     // The archive is local now, so the remaining palettes never download.
-    return !first.cache_hit + prepare_portrayal_catalogue(directory, catalogue, true);
+    return builtDay + prepare_portrayal_catalogue(directory, catalogue, true);
 }
 
 CatalogueCompiler::CatalogueCompiler(const std::filesystem::path& cacheDirectory,

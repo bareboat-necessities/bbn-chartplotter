@@ -136,7 +136,7 @@ Portrayal
   --safety-contour M     Safety contour in metres
   --shallow-contour M    Shallow contour in metres for four-shade display
   --deep-contour M       Deep contour in metres for four-shade display
-  --depth-shades 2|4     Number of water depth shades
+  --depth-shades 2|4     Number of water depth shades (default 4)
   --shallow-pattern on|off
                         Show the S-101 pattern in shoal areas
   --contour-labels on|off
@@ -207,7 +207,7 @@ PortrayalSettings portrayal_settings(const PortrayalOverrides& overrides, bool c
     settings.safety_contour = overrides.safety_contour.value_or(chart_one ? 10.0 : settings.safety_contour);
     settings.shallow_contour = overrides.shallow_contour.value_or(std::min(settings.shallow_contour, settings.safety_contour));
     settings.deep_contour = overrides.deep_contour.value_or(std::max(settings.deep_contour, settings.safety_contour));
-    settings.two_shades = overrides.two_shades.value_or(!chart_one);
+    settings.two_shades = overrides.two_shades.value_or(settings.two_shades);
     settings.shallow_pattern = overrides.shallow_pattern.value_or(false);
     settings.show_contour_labels = overrides.show_contour_labels.value_or(chart_one);
     settings.simplified_symbols = overrides.simplified_symbols.value_or(!chart_one);

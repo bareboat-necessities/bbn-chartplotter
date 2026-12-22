@@ -1,0 +1,58 @@
+name: Compare feature shards and depth shades
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/portable-cache-defaults.yml
+      - tools/storage/compare-defaults.sh
+      - src/charts/feature_shards.hpp
+      - src/portrayal/portrayal_settings.hpp
+permissions:
+  contents: read
+concurrency:
+  group: cache-defaults-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie' || 'public.ecr.aws/docker/library/debian:trixie' }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get -o Acquire::Retries=3 update -qq
+          apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential ca-certificates cmake fonts-dejavu-core fonts-noto-cjk git glslang-tools ninja-build pkg-config time python3 \
+            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev liblua5.4-dev \
+            libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev \
+            libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev zlib1g-dev \
+            mesa-vulkan-drivers xvfb xauth
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Build plotter and index benchmark
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 4 --target chartplotter feature-writers
+      - name: Compare Japan indexing and Boston water shading
+        run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          export SDL_VIDEODRIVER=x11
+          export VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
+          test -r "$VK_DRIVER_FILES"
+          xvfb-run -a -s '-screen 0 1280x800x24 -noreset' bash tools/storage/compare-defaults.sh build report
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cache-defaults-${{ runner.arch }}
+          path: report/
+          retention-days: 14

@@ -210,6 +210,7 @@ target_include_directories(chart-cache INTERFACE src)
 target_link_libraries(chart-cache PRIVATE OpenSSL::Crypto Threads::Threads)
 
 add_library(chart-data STATIC
+    src/packs/manager.cpp src/packs/raster.cpp
     src/hydro/norway.cpp src/hydro/canada.cpp src/hydro/harmonics.cpp
     src/hydro/noaa.cpp src/hydro/supplement.cpp src/hydro/store.cpp src/hydro/worker.cpp
     ${PORTRAYAL_SOURCES}
@@ -327,6 +328,8 @@ target_include_directories(chart-language PUBLIC src)
 add_library(chart-ui STATIC
     src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
     src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
+target_sources(chart-ui PRIVATE src/ui/pack_manager.cpp)
+target_include_directories(chart-ui PRIVATE "${NLOHMANN_INCLUDE_DIR}")
 target_link_libraries(chart-ui PUBLIC chart-renderer chart-language)
 if(TARGET chart-feature-store)
     # SelectionInspector's public header depends on the same feature configuration in every consumer.
@@ -456,6 +459,13 @@ target_link_libraries(platform-tests PRIVATE chart-cache)
 
 if(BUILD_TESTING)
     set_property(TARGET platform-tests PROPERTY EXCLUDE_FROM_ALL FALSE)
+    # Drive the touch panel without a live network, window or Vulkan device.
+    add_executable(pack-ui-tests tests/pack_ui_tests.cpp src/ui/pack_manager.cpp
+                   src/core/coordinates.cpp src/core/navigation.cpp)
+    target_include_directories(pack-ui-tests PRIVATE src "${NLOHMANN_INCLUDE_DIR}")
+    target_link_libraries(pack-ui-tests PRIVATE Threads::Threads deps::sdl)
+    add_test(NAME pack-ui-tests COMMAND pack-ui-tests)
+    set_tests_properties(pack-ui-tests PROPERTIES TIMEOUT 15)
     add_executable(indicator-tests tests/indicator_tests.cpp)
     target_include_directories(indicator-tests PRIVATE src)
     add_test(NAME indicator-tests COMMAND indicator-tests)
@@ -477,7 +487,7 @@ if(BUILD_TESTING)
     target_link_libraries(norway-tests PRIVATE chart-data)
     add_test(NAME norway-tests COMMAND norway-tests)
     add_executable(hydro-tests tests/hydro_tests.cpp)
-    target_link_libraries(hydro-tests PRIVATE chart-data)
+    target_link_libraries(hydro-tests PRIVATE chart-data chart-sqlite)
     add_test(NAME hydro-tests COMMAND hydro-tests)
     add_executable(navigation-benchmark EXCLUDE_FROM_ALL tests/navigation_benchmark.cpp)
     target_link_libraries(navigation-benchmark PRIVATE chart-data)
@@ -729,3 +739,7 @@ target_link_libraries(chart-memory-benchmark PRIVATE chart-data)
 
 add_executable(osea-product-check EXCLUDE_FROM_ALL tools/storage/osea_verify.cpp)
 target_link_libraries(osea-product-check PRIVATE chart-data OpenSSL::Crypto)
+
+# Build only on the Linux generation runner. Installed clients use chart-data.
+add_executable(bbn-support-export EXCLUDE_FROM_ALL src/app/support_export.cpp)
+target_link_libraries(bbn-support-export PRIVATE chart-data chart-sqlite)

@@ -108,6 +108,7 @@ struct LayerMenuOptions {
     bool basemapOnly{};
     bool localInputs{};
     bool reliefEnabled{true};
+    bool offline{};
 };
 
 // Applied settings. LayerMenuModel owns the draft until the user presses Apply.

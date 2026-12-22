@@ -54,7 +54,7 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
         std::isfinite(safetyContour) ? std::optional{safetyContour} : std::nullopt};
     if (!std::isfinite(safetyContour)) safetyContour = settings.safety_contour;
     MeshBuilder builder(std::move(chart), referenceCoordinates(*dataset, stop), stop,
-                        std::filesystem::temp_directory_path(), settings.safety_depth, safetyContour, inland);
+                        std::filesystem::temp_directory_path(), settings, safetyContour, inland);
     for (const auto name : aidAssociationSources) {
         auto* layer = dataset->GetLayerByName(name.data());
         if (!layer) continue;
@@ -180,7 +180,7 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
         std::isfinite(safetyContour) ? std::optional{safetyContour} : std::nullopt};
     if (!std::isfinite(safetyContour)) safetyContour = settings.safety_contour;
     MeshBuilder builder(std::move(chart), coverage ? *coverage : *fallback, stop, workspace,
-                        settings.safety_depth, safetyContour, inland, sink);
+                        settings, safetyContour, inland, sink);
     records.replaySourceTypes(aidAssociationSources, ChartRecordLinks::required, [&](const ChartFeature& feature, std::size_t) {
         const auto owner = longNameIdentity(feature.sourceId);
         const bool topmark = feature.sourceType == "TOPMAR";

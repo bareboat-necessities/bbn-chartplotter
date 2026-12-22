@@ -5,6 +5,8 @@
 #include "charts/feature_store/impl.hpp"
 #include "charts/feature_store/transactions.hpp"
 #include "cache/preparation_profile.hpp"
+#include "charts/pack_roots.hpp"
+#include "cache/cache_paths.hpp"
 #include "platform/files.hpp"
 #include <cerrno>
 #include <system_error>
@@ -33,7 +35,15 @@ ActiveRead::ActiveRead(sqlite3* db, bool attached, std::stop_token stop) : db_(d
         }
         return;
     }
-    const auto lock = std::string(sqlite3_db_filename(db_, "generation_inventory")) + ".read.lock";
+    auto lock = pathFromPortableText(sqlite3_db_filename(db_, "generation_inventory"));
+    // Pack inventories never change. Their lease belongs beside the
+    // revision, keeping the installed files byte-for-byte untouched.
+    if (std::ranges::count(vectorPackRoots(), lock.parent_path())) {
+        lock = lock.parent_path();
+        lock += ".lease";
+    } else {
+        lock += ".read.lock";
+    }
     const auto lease = chart::platform::open(lock, O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (lease < 0) throw std::system_error(errno, std::generic_category(), "Open inventory snapshot lock");
     try {

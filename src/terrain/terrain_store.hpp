@@ -19,6 +19,10 @@ namespace chart {
 inline constexpr std::string_view terrainStoreCacheDirectory = "normalized-terrain-v3";
 inline constexpr std::string_view normalizedTerrainDatabaseName = "world.sqlite3";
 
+// Query the shared index without opening a SQLite connection.
+[[nodiscard]] bool installedRegionalTerrain(TerrainTileId id);
+[[nodiscard]] std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id);
+
 struct TerrainStoreStatus {
     std::uint64_t rows{};
     std::uint64_t invalid{};

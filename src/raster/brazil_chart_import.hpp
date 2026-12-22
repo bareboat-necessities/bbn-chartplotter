@@ -27,8 +27,11 @@ struct BrazilRasterImportSummary {
     const std::filesystem::path& cache, std::ostream& report, const ResourceManager* resources = nullptr,
     std::stop_token stop = {});
 
+enum class BrazilSnapshotScope { all, indexed };
+
 [[nodiscard]] BrazilRasterImportSummary importBrazilRasterSnapshot(const std::filesystem::path& cache,
-    std::ostream& report, const ResourceManager* resources = nullptr, std::stop_token stop = {});
+    std::ostream& report, const ResourceManager* resources = nullptr, std::stop_token stop = {},
+    BrazilSnapshotScope scope = BrazilSnapshotScope::all);
 
 // Install one missing sheet from the fixed snapshot through the normal raster inventory.
 void installBrazilRasterSnapshotSheet(const std::filesystem::path& cache, std::string_view chartNumber,
