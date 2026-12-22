@@ -5,6 +5,7 @@
 #include "downloader/http_fetch.hpp"
 #include "hydro/hydro.hpp"
 #include "hydro/iwls.hpp"
+#include "app/forecast_samples.hpp"
 #include "hydro/supplement.hpp"
 #include "relief/relief_loader.hpp"
 #include "sqlite/sqlite.hpp"
@@ -85,11 +86,13 @@ void hydrography(const Path& cache, unsigned window, bool pilot = false, const P
                 const auto step = product == Product::tide ? window : 27u;
                 bool unavailable = false;
                 for (unsigned offset=0; offset<window; offset+=step) {
-                    std::this_thread::sleep_for(250ms);
                     std::vector<Sample> segment;
                     try {
-                        segment = parsePredictions(retrieve(dir,product,&station,start+days(offset),
-                                                            std::min(step,window-offset),{}),product);
+                        segment = forecastSamples(station,start+days(offset),std::min(step,window-offset),
+                            [&](sys_days begin,unsigned span) {
+                                std::this_thread::sleep_for(250ms);
+                                return retrieve(dir,product,&station,begin,span,{});
+                            });
                     } catch (const PredictionUnavailable& error) {
                         if (offset) throw;
                         markUnavailable(error);

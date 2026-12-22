@@ -2,6 +2,7 @@
 #include "charts/pack_roots.hpp"
 #include "hydro/hydro.hpp"
 #include "hydro/iwls.hpp"
+#include "app/forecast_samples.hpp"
 #include "hydro/worker.hpp"
 #include "hydro/supplement.hpp"
 #include <atomic>
@@ -30,6 +31,29 @@ int main(int argc, char** argv) {
     const auto today = sys_days{2026y/December/31};
     Station malakal{"1841275","Malakal Harbor",{},Product::tide,0,std::nullopt};
     malakal.subordinate = true;
+    int sampleRequests{};
+    auto sampleDay=[](sys_days day) {
+        nlohmann::json result={{"predictions",nlohmann::json::array()}};
+        for (int m=0;m<1440;m+=10)
+            result["predictions"].push_back({{"t",std::format("{:%F %R}",Time(day+minutes(m)))},{"v",1}});
+        return result.dump();
+    };
+    auto recoveredSamples=forecastSamples(malakal,today,1,[&](sys_days day,unsigned span) {
+        if (++sampleRequests==1) return std::string("{}");
+        check(span==0);
+        return sampleDay(day);
+    });
+    check(sampleRequests==3 && recoveredSamples.size()==288 &&
+          recoveredSamples.back().utc==today+48h-10min);
+    bool gapRejected=false;
+    try {
+        (void)forecastSamples(malakal,today,1,[&](sys_days day,unsigned) {
+            return day==today ? sampleDay(day) : std::string("{}");
+        });
+    } catch(const std::runtime_error& e) {
+        gapRejected=std::string(e.what()).find(malakal.id)!=std::string::npos;
+    }
+    check(gapRejected);
     int requests{};
     auto recovered = forecastEvents(malakal,today,2,[&](const std::string& url) -> std::string {
         check(url.find("station=1841275")!=std::string::npos && url.find("interval=hilo")!=std::string::npos);
