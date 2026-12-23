@@ -64,7 +64,8 @@ jobs:
             cmake --build build --parallel 4 --target scheduler-tests feature-store-tests \
               feature-inspection-tests chart-inventory-tests enc-features-tests normalized-relief-tests \
               basemap-sources-tests basemap-mesh-tests basemap-runtime-tests world-relief-tests \
-              terrain-engine-tests terrain-store-tests terrain-source-tests regional-terrain-tests native-world-raster-tests
+              terrain-engine-tests terrain-store-tests terrain-source-tests regional-terrain-tests native-world-raster-tests \
+              pack-install-tests
           elif [[ "$BBN_SANITIZER" == none ]]; then
             cmake --build build --parallel 4 --target relief-render-tests chartplotter basemap-mesh-tests
           else
@@ -86,7 +87,7 @@ jobs:
         run: |
           # Keep ASLR enabled on the runner and use a compatible address layout only for these tests.
           setarch "$(uname -m)" -R ctest --test-dir build --output-on-failure \
-            -R '^(scheduler|feature-store|feature-inspection|chart-inventory|enc-features|normalized-relief|basemap-sources|basemap-mesh|basemap-runtime|world-relief|terrain-engine|terrain-store|terrain-source|regional-terrain|native-world-raster)-tests$' \
+            -R '^(scheduler|feature-store|feature-inspection|chart-inventory|enc-features|normalized-relief|basemap-sources|basemap-mesh|basemap-runtime|world-relief|terrain-engine|terrain-store|terrain-source|regional-terrain|native-world-raster|pack-install)-tests$' \
             --repeat until-fail:5 --timeout 120
 
       - name: Validate Vulkan chart, relief, raster and overlay fixtures

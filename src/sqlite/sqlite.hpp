@@ -32,9 +32,10 @@ inline void check(sqlite3* db, int result, std::string_view operation) {
     if (result != SQLITE_OK) throw Error(db, result, operation);
 }
 
-inline Connection open(const char* filename, int flags, std::string_view operation = "Open SQLite database") {
+inline Connection open(const char* filename, int flags, std::string_view operation = "Open SQLite database",
+                       const char* vfs = nullptr) {
     sqlite3* raw{};
-    const int status = sqlite3_open_v2(filename, &raw, flags, nullptr);
+    const int status = sqlite3_open_v2(filename, &raw, flags, vfs);
     Connection owner(raw, sqlite3_close);
     check(raw, status, operation);
     return owner;

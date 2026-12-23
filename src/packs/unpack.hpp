@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Mikhail Grushinskiy
+#pragma once
+
+#include "platform/files.hpp"
+
+#include <openssl/evp.h>
+
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <exception>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace bbn::packs {
+
+// Incremental SHA-256.
+class Hash {
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context_;
+
+public:
+    Hash();
+    void add(const void* data, std::size_t size);
+    std::string finish();
+};
+
+// Throws unless the name is relative, portable and outside the verification index.
+void safePath(std::string_view name);
+
+// Releases the page cache behind a volume that is read or written once. The
+// cache then holds the extracted files until they are verified. Dropping a
+// page also writes it if necessary. A download therefore keeps a longer tail:
+// the card never sees a small volume that is deleted soon after.
+class VolumeCache {
+    const std::filesystem::path path_;
+    const std::uint64_t tail_;
+    int file_{-1};
+    std::uint64_t position_{}, dropped_{};
+
+public:
+    static constexpr std::uint64_t source = 16 << 20, download = 256 << 20;
+    VolumeCache(std::filesystem::path file, std::uint64_t tail) : path_(std::move(file)), tail_(tail) {}
+    ~VolumeCache();
+    VolumeCache(const VolumeCache&) = delete;
+    VolumeCache& operator=(const VolumeCache&) = delete;
+    void advance(std::size_t size);
+};
+
+// Extracts the Zstandard frame of a pack into a staging directory. Decoding,
+// hashing and file output have one thread each. A slow card therefore holds
+// up neither the checksums nor the transfer until the bounded queues fill.
+class Unpacker {
+public:
+    Unpacker(std::filesystem::path root, std::uint64_t bytes, std::uint64_t files, std::stop_token stop);
+    ~Unpacker();
+    Unpacker(const Unpacker&) = delete;
+    Unpacker& operator=(const Unpacker&) = delete;
+
+    // Compressed bytes in stream order. Returns false after a failure or a
+    // stop request. check() and finish() report the reason.
+    bool add(const char* data, std::size_t size);
+    void check();
+    // Waits for the last file and returns the SHA-256 of the decoded stream.
+    std::string finish();
+
+private:
+    struct Block {
+        std::unique_ptr<char[]> data;
+        std::size_t size{};
+    };
+    using Shared = std::shared_ptr<const Block>;
+    static std::shared_ptr<Block> allocate(std::size_t capacity);
+
+    // Blocks move through one producer and one consumer.
+    class Queue {
+        std::mutex mutex_;
+        std::condition_variable_any changed_;
+        std::deque<Shared> blocks_;
+        const std::size_t limit_;
+        bool closed_{};
+
+    public:
+        explicit Queue(std::size_t limit) : limit_(limit) {}
+        bool push(Shared block, std::stop_token stop);
+        // Empty after close() or a stop request.
+        Shared pop(std::stop_token stop);
+        void close();
+    };
+
+    template<class Stage> void start(Stage stage);
+    void decode();
+    void hash();
+    void write();
+
+    const std::filesystem::path root_;
+    const std::uint64_t bytes_, files_;
+    std::stop_token canceled_;
+    std::stop_source halt_;
+    std::stop_callback<std::function<void()>> relay_;
+    std::mutex failureMutex_;
+    std::exception_ptr failure_;
+    std::shared_ptr<Block> incoming_;
+    Queue compressed_, hashing_, writing_;
+    std::string digest_;
+    std::vector<std::jthread> stages_;
+};
+
+} // namespace bbn::packs
