@@ -875,10 +875,12 @@ RasterInstallResult installRasterGeneration(const ProviderCell& cell, const fs::
 
         if (imported) inventory.recordState(state, {ActivationState::staged});
         if (needsCopy) {
-            for (const auto& member : members) {
-                checkStop(stop);
-                syncGenerationArtifact(source / member, cache);
-            }
+            checkStop(stop);
+            // One batch syncs the directories shared by the members only once.
+            std::vector<fs::path> staged;
+            staged.reserve(members.size());
+            for (const auto& member : members) staged.push_back(source / member);
+            syncGenerationArtifacts(staged, cache);
             fs::rename(source, target);
             syncGenerationArtifact(target / sheet.panels.front().member, cache);
         }
