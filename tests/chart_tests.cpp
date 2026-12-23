@@ -2156,8 +2156,8 @@ void testCatalogueDepthAnnotations() {
     const auto shoal = danger("OBSTRN", {{"VALSOU", "2"}});
     const auto deep = danger("OBSTRN", {{"VALSOU", "4.5"}});
     const auto clearWreck = danger("WRECKS", {{"CATWRK", "1"}});
-    expect(awash && unknown && drying && shoal && deep && clearWreck && *awash < *unknown && *unknown < *drying &&
-               *drying < *shoal && *shoal < *deep && *deep < *clearWreck && !danger("BOYLAT", {{"VALSOU", "2"}}),
+    expect(awash && unknown && drying && shoal && deep && clearWreck && *drying < *awash && *awash < *unknown &&
+               *unknown < *shoal && *shoal < *deep && *deep < *clearWreck && !danger("BOYLAT", {{"VALSOU", "2"}}),
            "Hazards must rank exposed marks, then unknown depths, then shallower depths first");
     constexpr std::array expected{0.1F, 0.3F, 0.5F, 0.7F};
     std::array<bool, expected.size()> emitted{};

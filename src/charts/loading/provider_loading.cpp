@@ -55,7 +55,10 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
         // Alternate safety settings reuse the immutable pack records and
         // publish a private mesh in the ordinary cache only.
 #ifdef BBN_HAS_FEATURE_DATABASE
-        const auto variant = compiler.cacheDirectory() / "pack-portrayal" / cell.fingerprint / order.filename();
+        // Name the directory after this reader's mesh version, because the pack may use an older one.
+        const auto packOrder = order.filename().string();
+        const auto variant = compiler.cacheDirectory() / "pack-portrayal" / cell.fingerprint /
+            (preparedOrderPrefix(CHART_CACHE_VERSION) + packOrder.substr(packOrder.find('-') + 1));
         const auto mesh = variant / (digest + ".mesh");
         const CacheLock lock(variant / (digest + ".lock"), stop);
         page = compiler.read(mesh, stop, request);

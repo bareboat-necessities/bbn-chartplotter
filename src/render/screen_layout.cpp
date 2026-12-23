@@ -80,8 +80,10 @@ std::optional<Point> ScreenLayout::place(Bounds pixels, bool movable, bool manda
     const double fullRow = height + 1.0;
     const std::array offsets{0., row, -row, 2 * row, -2 * row, fullRow, -fullRow, 2 * fullRow, -2 * fullRow};
     const bool tall = fullRow > 2 * compactRow && height <= screen_.north - screen_.south;
-    // Neighboring hazards can be far apart on the ground. Compare the symbols
-    // without their padding, against the smaller of the two.
+    // Neighboring hazards can be far apart on the ground, so slight contact is
+    // fine. Compare the width and height that both symbols share, without their
+    // padding, with those of the smaller one. Comparing areas instead leaves
+    // stacks of symbols that are hard to tell apart.
     constexpr double coveredShare = 0.25;
     const auto covers = [&](const Bounds& a, const Bounds& b) {
         const auto axis = [&](double low, double high, double otherLow, double otherHigh) {

@@ -76,6 +76,16 @@ int main() {
         std::cerr << "Only a fixed mark or a hazard at least as shallow may hide a hazard it really covers\n";
         return 1;
     }
+    layout.reset(screen);
+    // Slight contact at a corner keeps both hazards. Deeper contact, or a required mark inside, hides one.
+    if (!layout.place({-60, -9, -36, 9}, false, false, 1, true, danger, 1) ||
+        !layout.place({-41, 5, -17, 23}, false, false, 2, true, danger, 1) ||
+        layout.place({-44, 3, -20, 21}, false, false, 3, true, danger, 1) ||
+        !layout.place({10, -4, 17, 3}, false, true, 4, true) ||
+        layout.place({0, -12, 31, 13}, false, false, 5, true, danger, 5)) {
+        std::cerr << "Hazards must share a quarter of the smaller width and height before one yields\n";
+        return 1;
+    }
     const std::array topLabel{Bounds{-12, 49, 12, 79}};
     layout.reset(screen, topLabel);
     const auto topPlaced = layout.place(topLabel.front(), true);
