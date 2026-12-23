@@ -105,6 +105,8 @@ public:
         return true;
     }
 
+    bool separable() const override { return !polynomial_ && !inverse_[2] && !inverse_[4]; }
+
 private:
     struct DestroyPolynomial {
         void operator()(void* transformer) const { GDALDestroyGCPTransformer(transformer); }

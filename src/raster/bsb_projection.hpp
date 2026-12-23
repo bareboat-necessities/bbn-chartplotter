@@ -31,6 +31,10 @@ public:
     // one world and increases, except where the row wraps.
     virtual bool scanline(std::span<double> x, std::span<double> y, std::span<int> valid) const = 0;
 
+    // Whether a column depends only on easting and a row only on northing.
+    // GDAL's approximation of scanlines then has nothing to gain either.
+    [[nodiscard]] virtual bool separable() const { return false; }
+
     // A conservative lower bound for useful sampling, or zero if unknown.
     [[nodiscard]] double minimumMetresPerPixel() const { return minimum_; }
 

@@ -18,6 +18,7 @@
 #include <array>
 #include <charconv>
 #include <cctype>
+#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <ranges>
@@ -66,23 +67,22 @@ struct Sampling {
     [[nodiscard]] unsigned count() const { return horizontal * vertical; }
 };
 
-struct PixelSum {
-    std::array<unsigned, 3> color{};
-    unsigned alpha{};
+// Up to 16 taps per pixel. Every color is either opaque or transparent, so
+// add all channels and the number of opaque taps in one 64-bit word.
+using PixelSum = std::uint64_t;
 
-    void add(const std::array<std::uint8_t, 4>& sample) {
-        for (std::size_t i = 0; i < color.size(); ++i) color[i] += sample[i] * sample[3];
-        alpha += sample[3];
-    }
+PixelSum packed(const bsb::Pixel& color) {
+    return color[3] ? color[0] | PixelSum{color[1]} << 16 | PixelSum{color[2]} << 32 | PixelSum{1} << 48 : 0;
+}
 
-    void write(std::uint8_t* rgba, unsigned count) const {
-        if (!alpha) return;
-        for (std::size_t i = 0; i < color.size(); ++i) {
-            rgba[i] = static_cast<std::uint8_t>((color[i] + alpha / 2) / alpha);
-        }
-        rgba[3] = static_cast<std::uint8_t>((alpha + count / 2) / count);
+void writeAverage(PixelSum sum, std::uint8_t* rgba, unsigned taps) {
+    const auto count = static_cast<unsigned>(sum >> 48);
+    if (!count) return;
+    for (int i = 0; i < 3; ++i) {
+        rgba[i] = static_cast<std::uint8_t>((((sum >> (16 * i)) & 0xffff) + count / 2) / count);
     }
-};
+    rgba[3] = static_cast<std::uint8_t>((255 * count + taps / 2) / taps);
+}
 
 class ThreadGdalOption {
 public:
@@ -621,7 +621,7 @@ std::optional<BsbWindow> BsbChart::renderWindow(Bounds bounds, std::uint32_t wid
     // Thinner strips keep the sample list bounded as filtering adds taps.
     const auto workBytes = stripSamples * sizeof(Sample) + (taps > 1 ? stripPixels * sizeof(PixelSum) : 0) +
         m.rows * sizeof(SampleRow) + maxTouchedRows * sizeof(std::uint32_t) + m.columns + impl_->cutline.size() * sizeof(double) +
-        samplesPerRow * (sizeof(double) * 5 + sizeof(int));
+        samplesPerRow * (sizeof(double) * 5 + sizeof(int) + 2 * sizeof(std::uint32_t));
     const auto workMemory = reserve(impl_->manager(), ResourceKind::preparation, workBytes);
     BsbWindow result{std::move(memory), {bounds, width, height, std::vector<std::uint8_t>(pixelCount * 4)}};
 
@@ -642,14 +642,45 @@ std::optional<BsbWindow> BsbChart::renderWindow(Bounds bounds, std::uint32_t wid
         projectedX[i] = std::remainder(easting, worldWidth);
         longitude[i] = centre + std::remainder(easting / metersPerDegree - centre, 360.0);
     }
+    std::array<PixelSum, 256> colors;
+    std::ranges::transform(impl_->palette, colors.begin(), packed);
     // GDAL checks a scanline's interpolation error in source pixels and
     // subdivides when needed. Keep unfiltered samples exact at native scale.
     const auto& projection = *impl_->projection;
-    const ApproxTransformer approximate(taps > 1 ?
+    const ApproxTransformer approximate(taps > 1 && !projection.separable() ?
         GDALCreateApproxTransformer(bsb::Projection::transform, impl_->projection.get(), 0.075) : nullptr,
         GDALDestroyApproxTransformer);
 
     const bool continuous = std::ranges::is_sorted(projectedX) && std::ranges::is_sorted(longitude);
+    // Color one output row from a run of palette indices.
+    const auto fill = [&](std::uint8_t* pixels, PixelSum* sums, const std::uint8_t* indices,
+                          const std::uint32_t* source) {
+        const auto count = static_cast<std::size_t>(width);
+        if (taps == 1) {
+            for (std::size_t i = 0; i < count; ++i) {
+                std::memcpy(pixels + 4 * i, impl_->palette[indices[source[i]]].data(), 4);
+            }
+            return;
+        }
+        const auto step = sampling.horizontal;
+        for (std::size_t i = 0; i < count; ++i, source += step) {
+            auto sum = sums[i];
+            for (unsigned j = 0; j < step; ++j) sum += colors[indices[source[j]]];
+            sums[i] = sum;
+        }
+    };
+    // Every full row of an unrotated sheet samples the same columns.
+    std::vector<std::uint32_t> source(samplesPerRow), rowSource(samplesPerRow);
+    unsigned sourceBegin{}, sourceEnd{};
+    if (continuous && projection.separable()) {
+        std::ranges::copy(projectedX, x.begin());
+        std::ranges::fill(y, bounds.center().y);
+        if (projection.scanline(x, y, success) && x.front() >= 0 && x.back() >= x.front() && x.back() < m.columns) {
+            sourceBegin = static_cast<unsigned>(x.front());
+            sourceEnd = static_cast<unsigned>(x.back()) + 1;
+            for (std::size_t i = 0; i < samplesPerRow; ++i) source[i] = static_cast<unsigned>(x[i]) - sourceBegin;
+        }
+    }
     for (std::uint32_t firstRow = 0; firstRow < height; firstRow += rowsPerStrip) {
         std::ranges::fill(sums, PixelSum{});
         auto* pixels = result.raster.rgba.data() + static_cast<std::size_t>(firstRow) * width * 4;
@@ -680,6 +711,17 @@ std::optional<BsbWindow> BsbChart::renderWindow(Bounds bounds, std::uint32_t wid
                     // antimeridian. The cutline itself is tested exactly.
                     while (last < samplesPerRow && projectedX[last] >= projectedX[last - 1] && inside(last)) ++last;
                     const auto count = last - first;
+                    if (full && sourceEnd) {
+                        auto column = projectedX[0], row = northing;
+                        if (!projection.scanline({&column, 1}, {&row, 1}, {success.data(), 1})) break;
+                        if (row >= 0 && row < m.rows) {
+                            const auto out = std::size_t(outputRow - firstRow) * width;
+                            const auto indices = impl_->scanlines.read(static_cast<int>(row), sourceBegin, sourceEnd,
+                                                                       scanline);
+                            fill(pixels + 4 * out, sums.data() + out, indices.data(), source.data());
+                        }
+                        break;
+                    }
                     std::copy_n(projectedX.data() + first, count, x.data());
                     std::fill_n(y.data(), count, northing);
                     bool transformed;
@@ -704,15 +746,9 @@ std::optional<BsbWindow> BsbChart::renderWindow(Bounds bounds, std::uint32_t wid
                             const auto left = static_cast<unsigned>(x[0]);
                             const auto right = static_cast<unsigned>(x[count - 1]) + 1;
                             const auto indices = impl_->scanlines.read(row, left, right, scanline);
-                            const auto out = (outputRow - firstRow) * width;
-                            std::size_t i{};
-                            for (unsigned column = 0; column < width; ++column) {
-                                for (unsigned j = 0; j < sampling.horizontal; ++j) {
-                                    const auto& color = impl_->palette[indices[static_cast<unsigned>(x[i++]) - left]];
-                                    if (taps == 1) std::ranges::copy(color, pixels + (out + column) * 4);
-                                    else sums[out + column].add(color);
-                                }
-                            }
+                            const auto out = std::size_t(outputRow - firstRow) * width;
+                            for (std::size_t i = 0; i < count; ++i) rowSource[i] = static_cast<unsigned>(x[i]) - left;
+                            fill(pixels + 4 * out, sums.data() + out, indices.data(), rowSource.data());
                             break;
                         }
                     }
@@ -751,14 +787,14 @@ std::optional<BsbWindow> BsbChart::renderWindow(Bounds bounds, std::uint32_t wid
                 const auto& sample = samples[link - 1];
                 const auto& color = impl_->palette[indices[sample.column - bucket.begin]];
                 if (taps == 1) std::ranges::copy(color, pixels + sample.destination * 4);
-                else sums[sample.destination].add(color);
+                else sums[sample.destination] += packed(color);
                 link = sample.next;
             }
         }
         // Missing taps contribute transparent coverage. Average in
         // premultiplied alpha, then restore the renderer's straight RGBA.
         for (std::size_t i = 0; i < sums.size() && i < static_cast<std::size_t>(end - firstRow) * width; ++i) {
-            sums[i].write(pixels + i * 4, taps);
+            writeAverage(sums[i], pixels + i * 4, taps);
         }
     }
     if (stop.stop_requested()) return std::nullopt;
