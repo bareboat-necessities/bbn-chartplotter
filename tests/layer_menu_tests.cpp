@@ -431,7 +431,8 @@ void testViewerUiMeasure() {
     expect(!tool.open(), "M did not close the tool");
 
     // The button keeps clear of its neighbours in every window.
-    for (const Point size : {Point{320, 480}, Point{360, 640}, Point{480, 272}, Point{640, 480}, Point{800, 480},
+    for (const Point size : {Point{320, 480}, Point{360, 640}, Point{480, 272}, Point{500, 200}, Point{500, 272},
+                             Point{530, 240}, Point{640, 480}, Point{800, 480},
                              Point{1024, 600}, Point{1280, 800}, Point{1920, 1080}}) {
         frame.logical = size;
         ui.draw(frame, plan);
@@ -444,6 +445,29 @@ void testViewerUiMeasure() {
                                   Bounds{10, 6, 10 + std::min(size.x - 20, 270.), 36},               // Scale.
                                   Bounds{0, size.y - ui.statusHeight() - ui.piano().height(), size.x, size.y}})
             expect(!button.intersects(other), "The ruler button covers another control");
+    }
+
+    // GPS details stay readable beside the button where they do not fit below it.
+    ui.piano().setStack({}, {}, interaction.view().center);
+    ui.vessel.state.position = navigation::Position{40, -70};
+    for (const Point size : {Point{800, 240}, Point{800, 480}}) {
+        frame.logical = size;
+        ++ui.vessel.generation;
+        const auto elements = [&] {
+            for (int attempt = 0; attempt < 20; ++attempt) {
+                frame.view = interaction.view();
+                ui.draw(frame, plan);
+                if (renderer.draw(interaction.view()) && !ui.presented()) return renderer.visibilityReport().uiElements;
+                SDL_Delay(10);
+            }
+            throw std::runtime_error("GPS details did not settle");
+        };
+        const auto hidden = elements();
+        const auto gps = Point{NavigationLayout(size.x, true, true).left + 43, 40};
+        tap(gps);
+        // Two rows, each a box and its text.
+        expect(elements() == hidden + 4, "The GPS details are hidden");
+        tap(gps);
     }
 }
 

@@ -100,7 +100,7 @@ private:
     double lookAheadSeconds_{30};
     navigation::Clock::time_point lastTick_{};
     navigation::Clock::time_point lastInfo_{};
-    std::optional<std::tuple<Point, View, ChartPalette, std::uint64_t, unsigned>> vesselLayout_;
+    std::optional<std::tuple<Point, View, ChartPalette, std::uint64_t, unsigned, Bounds, double>> vesselLayout_;
     void indicators(const UiFrame&, const ActivePlan&);
     navigation::ZoomLevel zoom_{};
     std::string reference_;

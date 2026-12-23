@@ -202,25 +202,34 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
     std::vector<Bounds> panels;
     if (layers_.geoPanel && size.x >= 360) panels.push_back({8, 40, 290, std::min(500., next.bottom)});
     if (selectedStation && !layers_.geoPanel) panels.push_back({12, 112, 12 + std::min(460., size.x - 24), 370});
+    std::vector<Bounds> badges;
+    if (layers_.display.showsNautical()) {
+        if (layers_.showUnits) badges.push_back({box.right - 190, box.unitsTop(), box.right, box.unitsTop() + 36});
+        if (layers_.showZoom) badges.push_back({10, 6, 280, 36});
+    }
     const auto fits = [&](const Bounds& area) {
+        const auto covers = [&](const Bounds& other) { return other.intersects(area); };
         return area.west >= 4 && area.north + 4 <= next.bottom &&
-            std::ranges::none_of(panels, [&](const Bounds& panel) { return panel.intersects(area); });
+            std::ranges::none_of(panels, covers) && std::ranges::none_of(badges, covers);
     };
     constexpr auto side = MeasureTool::buttonSize;
     const Bounds below{box.right - side, box.rulerTop(), box.right, box.rulerTop() + side};
     const Bounds beside{box.left - 8 - side, box.top, box.left - 8, box.top + side};
-    if (fits(below)) next.button = below;
-    else if (fits(beside)) next.button = beside;
-    next.obstacles = std::move(panels);
-    if (box.left < box.right) next.obstacles.push_back({box.left, box.top, box.right, box.top + 70});
-    if (layers_.display.showsNautical()) {
-        if (layers_.showUnits) next.obstacles.push_back({box.right - 190, box.unitsTop(), box.right, box.unitsTop() + 36});
-        if (layers_.showZoom) next.obstacles.push_back({10, 6, 280, 36});
+    // The scale badge can reach the place beside the compass.
+    const Bounds lower{beside.west, 40, beside.east, 40 + side};
+    for (const auto& place : {below, beside, lower}) {
+        if (!fits(place)) continue;
+        next.button = place;
+        break;
     }
+    next.obstacles = std::move(panels);
+    next.obstacles.insert(next.obstacles.end(), badges.begin(), badges.end());
+    if (box.left < box.right) next.obstacles.push_back({box.left, box.top, box.right, box.top + 70});
     const auto paint = [&] {
         auto batch = measure_.draw();
         if (!batch) return true;
-        renderer_.applyOverlayBatch(std::move(batch->chart));
+        const auto chart = renderer_.applyOverlayBatch(std::move(batch->chart));
+        if (!chart.rejected.empty()) renderer_.applyOverlayBatch(measure_.reject(chart.rejected));
         return renderer_.applyUiBatch(std::move(batch->ui)).rejected.empty();
     };
     measure_.layout(next);
