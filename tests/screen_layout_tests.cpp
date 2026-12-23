@@ -38,6 +38,24 @@ int main() {
         std::cerr << "Height-based fallback should clear a tall obstacle when compact offsets fail\n";
         return 1;
     }
+    // The aid is one pixel clear of the hazard, inside the usual label gap.
+    layout.reset(screen, overlays);
+    const Bounds hazard{-30, -8, -14, 8};
+    const Bounds buoy{-13, -8, 11, 8};
+    const Bounds hazardDepth{-26, -5, -10, 5};
+    if (!layout.place(hazard, false, false, 1, true) || layout.place(buoy, false, false, 2, true) ||
+        !layout.place(buoy, false, false, 2, true, LayoutRole::navigationAid) ||
+        layout.place(hazardDepth, false, false, 1) ||
+        !layout.place(hazardDepth, false, false, 1, false, LayoutRole::hazardDepth)) {
+        std::cerr << "An aid and a neighboring hazard's depth should both remain visible\n";
+        return 1;
+    }
+    if (layout.place(buoy, false, false, 3, true, LayoutRole::navigationAid) || layout.place(buoy, false, false, 4) ||
+        !layout.place(buoy, false, true, 3, true, LayoutRole::navigationAid) ||
+        layout.place(hazardDepth, false, false, 5, false, LayoutRole::hazardDepth)) {
+        std::cerr << "Optional aids should yield to other aids, and labels and other depths should still compete\n";
+        return 1;
+    }
     const std::array topLabel{Bounds{-12, 49, 12, 79}};
     layout.reset(screen, topLabel);
     const auto topPlaced = layout.place(topLabel.front(), true);

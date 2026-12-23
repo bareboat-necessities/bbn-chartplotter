@@ -668,8 +668,12 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             placementBounds = {placementBounds.west - gap, placementBounds.south - gap,
                                placementBounds.east + gap, placementBounds.north + gap};
         }
-        entry.position = screenLayout_.place(placementBounds, entry.movable, entry.visibility.mandatory,
-                                             entry.association, isPointSymbol(entry.kind));
+        const bool aid = isPointSymbol(entry.kind) && isNavigationAid(entry.visibility.category);
+        const auto role = aid ? LayoutRole::navigationAid :
+            entry.hazardDepth ? LayoutRole::hazardDepth : LayoutRole::annotation;
+        const bool required = entry.visibility.mandatory || (aid && showsEveryAid(groundMpp, settings.mode));
+        entry.position = screenLayout_.place(placementBounds, entry.movable, required, entry.association,
+                                             isPointSymbol(entry.kind), role);
         if (!entry.position) {
             ++visibilityReport_.collidingAnnotations;
             inspect(VisibilityCause::collision);

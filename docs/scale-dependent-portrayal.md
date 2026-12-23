@@ -112,7 +112,10 @@ optional wreck and obstruction symbols leave wider gaps. Shoreline curves and fi
 existing portrayal. Optional features compete by
 navigational and geographic significance, with stable identities resolving
 ties. Charted aids and notice marks outrank the names and symbols of fairways,
-anchorages and other routeing areas.
+anchorages and other routeing areas. Up to 5 ground m/px, and at any scale in
+Full mode, collisions never hide an eligible landfall light, offshore aid or
+channel aid. On wider views these aids yield only to one another. A hazard
+beside an aid keeps its symbol and depth.
 Body symbols retain their charted positions, and eligible captions can
 try nearby positions. Linked symbols and geometry use the primary feature's
 visibility, with supplementary information able to appear at closer scales. A
