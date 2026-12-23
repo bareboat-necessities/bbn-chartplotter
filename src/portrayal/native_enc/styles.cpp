@@ -436,6 +436,25 @@ Chart1Stroke simple_stroke(std::string_view token) {
     return stroke;
 }
 
+// The catalogue draws every maritime limit as the same grey dash. OSM adds
+// state and municipal limits, so set the national zones apart from them.
+// Land borders are AdministrationArea too and keep the catalogue line.
+std::optional<Chart1Stroke> osea_limit_stroke(std::string_view acronym, const std::vector<FeatureAttribute>& source) {
+    if (acronym == "TESARE" || acronym == "CONZNE" || acronym == "EXEZNE" || acronym == "COSARE") {
+        Chart1Stroke stroke{.color = "CHGRD", .width = acronym == "TESARE" ? 0.48 : 0.32};
+        stroke.interval = 7.2;
+        stroke.dashes = {{0, 4.2}, {5.4, 0.6}};
+        return stroke;
+    }
+    if (acronym == "STSLNE") return simple_stroke("dash,0.20,CHGRF");
+    if (acronym == "ADMARE") {
+        const auto* boundary = featureAttribute(source, "boundary");
+        if (featureAttribute(source, "maritime") || (boundary && attributeText(*boundary) == "maritime"))
+            return simple_stroke("dot,0.20,CHGRF");
+    }
+    return std::nullopt;
+}
+
 Style expand_catalogue_commands(const Chart1Patterns& patterns, std::span<const std::string> commands,
                                 Pass pass, bool shallow_pattern, bool contour_label,
                                 SoundingUnit depth_unit) {

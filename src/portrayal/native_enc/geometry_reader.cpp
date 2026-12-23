@@ -219,6 +219,10 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
         style.pass = Pass::boundaries;
         style.dashed = acronym == "ISTZNE";
         style.width_mm = 0.24;
+    } else if (const auto limit = community_ && primitive == 2 ? osea_limit_stroke(acronym, object.sourceAttributes) : std::nullopt) {
+        style.edge = 0;
+        style.pass = Pass::boundaries;
+        style.catalogue_strokes.push_back(*limit);
     } else if (community_ && acronym == "DEPCNT" &&
                (featureAttribute(object.sourceAttributes, "osea:kind") ||
                 number(feature, "VALDCO") == safety_contour_)) {
