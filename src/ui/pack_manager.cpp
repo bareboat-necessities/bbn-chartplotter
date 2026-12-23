@@ -202,7 +202,10 @@ struct PackManager::Panel {
             Progress lines;
             lines.publish = [this, last = Uint32{}](std::string text) mutable {
                 const auto now = SDL_GetTicks();
-                if (now - last < 200) return;
+                // Long steps print nothing more. Their name must not get lost
+                // behind the last byte count.
+                const bool step = text.starts_with("Checking ") || text.starts_with("Saving ");
+                if (!step && now - last < 200) return;
                 last = now;
                 {
                     std::lock_guard lock(mutex);

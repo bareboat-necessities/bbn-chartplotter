@@ -18,6 +18,7 @@ namespace {
 using namespace chart;
 std::map<std::string, Point> buttons;
 std::atomic_int downloads{}, installs{}, onlineRequests{}, offlineRequests{};
+std::atomic_bool checked{};
 
 void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -40,8 +41,11 @@ int bbn::packs::run(const std::vector<std::string>& args, std::ostream& out, con
             while (!cancel->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return 1;
         }
-    } else if (args == std::vector<std::string>{"--install-pack", "東京.bbnpak"}) ++installs;
-    else if (args == std::vector<std::string>{"--install-pack","east.bbnpak"}) return agreementRequired;
+    } else if (args == std::vector<std::string>{"--install-pack", "東京.bbnpak"}) {
+        out << "1/2 bytes\n2/2 bytes\nChecking osea-japan\n" << std::flush;
+        while (!checked && !cancel->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ++installs;
+    } else if (args == std::vector<std::string>{"--install-pack","east.bbnpak"}) return agreementRequired;
     else if (args == std::vector<std::string>{"--install-pack","east.bbnpak","--accept-noaa-enc"}) ++installs;
     else throw std::runtime_error("Unexpected pack operation");
     return 0;
@@ -107,7 +111,10 @@ void exercise() {
     draw();
     expect(installs == 0, "File installed without confirmation");
     tap("Install");
-    pump();
+    // A long step stays visible although it follows the last byte count at once.
+    while (!buttons.contains("Checking osea-japan")) pump();
+    checked = true;
+    while (!buttons.contains("Done. Reopen the viewer to refresh chart coverage.")) pump();
     expect(installs == 1 && offlineRequests == 1 && onlineRequests == 2, "USB install requested a network refresh");
     auto dropEast = [&] {
         e.drop.file = SDL_strdup("east.bbnpak");
