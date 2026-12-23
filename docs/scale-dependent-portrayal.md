@@ -145,7 +145,7 @@ length on the map.
 Where lights crowd each other, as on the Overview and General charts of Europe,
 their rings and sectors become smaller. Beyond 12.5 ground m/px the radius of a
 ring is at most 30 percent of the distance to the nearest other light with a
-ring or sectors. The smallest radius falls gradually from the full size to 16
+ring or sectors. Records within 25 m of each other count as one light. The smallest radius falls gradually from the full size to 16
 logical pixels at 100 m/px. An isolated light keeps its full ring, and approach
 and harbour views keep every sector at the catalogue size. Lights just outside
 the view count too, so panning does not change the size of a ring. The line

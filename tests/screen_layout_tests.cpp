@@ -157,7 +157,7 @@ int main() {
     }
     // Wide views shrink rings only where lights crowd each other. Two records
     // of one light do not, and sizes follow the zoom without a jump.
-    const std::array crowded{Point{0, 0}, Point{1, 0}, Point{1'000, 0}, Point{1'000, 100}, Point{0, 5'000}, Point{20, 5'000}};
+    const std::array crowded{Point{0, 0}, Point{0.1, 0}, Point{1'000, 0}, Point{1'000, 100}, Point{0, 5'000}, Point{20, 5'000}};
     const auto harbour = lightFigureScales(crowded, crowded.size(), 10);
     const auto wide = lightFigureScales(crowded, crowded.size(), 200);
     const auto close20 = lightFigureScales(crowded, crowded.size(), 20);
@@ -168,14 +168,16 @@ int main() {
         std::cerr << "Crowded lights must get smaller rings on wide views, and isolated ones keep theirs\n";
         return 1;
     }
-    for (double metres = 5; metres < 400; metres *= 1.02) {
-        const auto at = [&](double groundMpp) {
-            const std::array pair{Point{0, 0}, Point{4'000 / groundMpp, 0}};
-            return pixels(lightFigureScales(pair, 1, groundMpp).front());
-        };
-        if (std::abs(at(metres) - at(metres * 1.02)) > 3) {
-            std::cerr << "Zooming must not make the ring of a light jump in size\n";
-            return 1;
+    for (const double spacing : {10., 30., 200., 4'000.}) {
+        for (double metres = 5; metres < 400; metres *= 1.02) {
+            const auto at = [&](double groundMpp) {
+                const std::array pair{Point{0, 0}, Point{spacing / groundMpp, 0}};
+                return pixels(lightFigureScales(pair, 1, groundMpp).front());
+            };
+            if (std::abs(at(metres) - at(metres * 1.02)) > 3) {
+                std::cerr << "Zooming must not make the ring of a light jump in size\n";
+                return 1;
+            }
         }
     }
     // The GPU copy of a stroke segment describes its middle, direction and width.

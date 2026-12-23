@@ -232,8 +232,9 @@ std::vector<float> lightFigureScales(std::span<const Point> lights, std::size_t 
     // smallest size falls from there to a coastal view of 100 m per pixel.
     constexpr double fullSizeMpp = 12.5, crowdedMpp = 100, smallestPixels = 16;
     constexpr double radiusPerSpacing = 0.3;
-    // Separate records of one light can lie slightly apart.
-    constexpr double sameLightPixels = 2;
+    // Separate records of one light can lie slightly apart. A ground distance
+    // keeps two lights apart, or together, at every zoom.
+    constexpr double sameLightMetres = 25;
     static_assert(lightCrowdingPixels * radiusPerSpacing >= lightRingPixels);
     std::vector<float> scales(count, 1);
     if (!(groundMpp > fullSizeMpp)) return scales;
@@ -251,7 +252,7 @@ std::vector<float> lightFigureScales(std::span<const Point> lights, std::size_t 
         const auto consider = [&](Point other) {
             if (std::abs(other.x - light.x) >= nearest) return false;
             const auto distance = std::hypot(other.x - light.x, other.y - light.y);
-            if (distance > sameLightPixels) nearest = std::min(nearest, distance);
+            if (distance * groundMpp > sameLightMetres) nearest = std::min(nearest, distance);
             return true;
         };
         for (auto i = place; i > 0 && consider(lights[order[i - 1]]);) --i;

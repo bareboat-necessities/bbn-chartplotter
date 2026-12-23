@@ -200,12 +200,19 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             const auto alreadyPicked = [&](const ChartFeaturePick& hit) {
                 return hit.generation == chart.generation && hit.ordinal == ordinal && hit.sounding == sounding;
             };
-            if (std::ranges::any_of(result.chartFeatures, alreadyPicked) ||
-                std::ranges::any_of(figures, alreadyPicked)) continue;
-            if (result.chartFeatures.size() + figures.size() == limit) {
+            if (std::ranges::any_of(result.chartFeatures, alreadyPicked)) continue;
+            // A symbol replaces its own ring, and at the limit any other one.
+            if (const auto ring = std::ranges::find_if(figures, alreadyPicked); ring != figures.end()) {
+                if (!mark) continue;
+                figures.erase(ring);
+            } else if (result.chartFeatures.size() + figures.size() == limit) {
                 result.truncated = true;
-                finish();
-                return result;
+                if (figures.empty() || (!mark && !figure)) {
+                    finish();
+                    return result;
+                }
+                if (figure) continue;
+                figures.pop_back();
             }
             if (!mark && !figure) finish();
             auto& hits = figure ? figures : result.chartFeatures;

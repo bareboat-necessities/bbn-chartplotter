@@ -1871,6 +1871,10 @@ void testLightRings(chart::Renderer& renderer, const std::shared_ptr<const chart
     renderer.addChart(shared);
     renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
     const auto crowded = radius(snapshot(renderer, wide));
+    // Here both the small ring and the symbol of its light are in reach.
+    const auto light = renderer.pick({width / 2. + 14, height / 2.}, 20).chartFeatures;
+    expect(light.size() == 1 && light[0].ordinal == 40 && std::abs(light[0].position.longitude) < 1e-9,
+           "Picking a light must report its symbol rather than its ring");
     expect(std::abs(alone - 98) <= 2 && std::abs(crowded - 18) <= 2,
            "A ring must shrink beside another light on a wide view, and only there");
     // The neighbour still counts just outside the view.
@@ -1880,6 +1884,33 @@ void testLightRings(chart::Renderer& renderer, const std::shared_ptr<const chart
     expect(onRing(edge, 40, height / 2 - 18) && outside == 0, "A light beyond the edge must keep the ring of its neighbour small");
     expect(std::abs(radius(snapshot(renderer, {{}, 5})) - 98) <= 2, "Close views must keep the catalogue size of a ring");
     renderer.removeChart(fixture);
+
+    // More rings cross one buoy than a pick can return.
+    const auto cluster = std::make_shared<Chart>(testChart());
+    cluster->name = "RING-CLUSTER";
+    cluster->generation = generation;
+    auto& rings = cluster->tiles.emplace_back();
+    rings.order = 11;
+    auto& symbols = cluster->tiles.emplace_back();
+    symbols.order = 12;
+    addMarker(symbols, {}, buoyInk);
+    symbols.markFeature(7, 0);
+    symbols.markLayout({7, 0, 6, 0, LayoutKind::symbol, false, {.feature = 7, .category = VisibilityClass::localMark}});
+    for (std::uint32_t i = 0; i < 80; ++i) {
+        const auto angle = 2 * std::numbers::pi * i / 80;
+        const Point anchor{490 * std::cos(angle), 490 * std::sin(angle)};
+        addRing(rings, anchor, 98, ringInk, 100 + i);
+        addLight(symbols, anchor, lightInk, 100 + i);
+    }
+    renderer.setChartDisplay({.visibility = {.mode = DeclutterMode::full}});
+    renderer.addChart(cluster);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{cluster.get()});
+    snapshot(renderer, {{}, 5});
+    const auto crossed = renderer.pick({width / 2., height / 2.});
+    expect(crossed.truncated && crossed.chartFeatures.size() == 64 && crossed.chartFeatures[0].ordinal == 6,
+           "Rings must not crowd the symbol beneath them out of a pick");
+    renderer.setChartDisplay({});
+    renderer.removeChart(*cluster);
 }
 
 void testAidPastFinerChartScale(chart::Renderer& renderer,
