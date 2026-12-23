@@ -128,8 +128,8 @@ visibility, with supplementary information able to appear at closer scales. A
 sector can extend into the viewport when its controlling light is outside the
 symbol search area. Prepared controller metadata supplies its anchor and scale
 rules. A linked supporting mark still needs a resolved eligible association.
-Accepted rays and sectors paint in chart order, so higher chart coverage masks
-their crossings. Drawing priority controls the paint order of accepted
+Accepted rays with a length on the map paint in chart order, so higher chart
+coverage masks their crossings. Drawing priority controls the paint order of accepted
 symbols. [S-100 Part 9a drawing instructions](https://iho.int/uploads/user/pubs/standards/s-100/S-100_5.2.0_Final_Clean.pdf) · [S-98 Appendix E](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf)
 
 The rings of major lights, sector arcs and short sector legs have the size the
@@ -141,6 +141,20 @@ shown. NOAA's ENC display service also draws rings at a fixed screen size and
 shrinks them, with every symbol, when a cell is shown beyond its scale.
 Directional light lines and sector legs with an encoded length keep their
 length on the map.
+
+Where lights crowd each other, as on the Overview and General charts of Europe,
+their rings and sectors become smaller. Beyond 12.5 ground m/px the radius of a
+ring is at most 30 percent of the distance to the nearest other light with a
+ring or sectors. Records within 25 m of each other count as one light. The smallest radius falls gradually from the full size to 16
+logical pixels at 100 m/px. An isolated light keeps its full ring, and approach
+and harbour views keep every sector at the catalogue size. Lights just outside
+the view count too, so panning does not change the size of a ring. The line
+itself never becomes thinner than 60 percent.
+
+Rings and sectors paint above every other chart symbol, with smooth edges on
+every GPU. Where a ring crosses a symbol, inspecting that point selects the
+symbol first. Over terrain they belong to the **Buoys and lighthouses** layer
+and appear with their light.
 
 A finer chart normally hides every mark of the coarser charts below it. Major
 lights and offshore aids are the exception once the finer chart is shown beyond

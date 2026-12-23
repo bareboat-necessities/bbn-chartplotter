@@ -396,6 +396,7 @@ struct ScreenAnnotation {
     bool carriesAid{}; // A structure with a light or other aid attached.
     bool carriesHazard{}; // Its rank is the most dangerous one attached.
     bool standsIn{}; // Shown over a finer chart whose own copy is past its scale limit.
+    bool figure{}; // The ring, sector arcs or short sector legs around a light.
 };
 
 struct AnnotationDraw {
@@ -803,6 +804,8 @@ private:
     // limit for a major aid, they leave the place of that aid to this chart.
     [[nodiscard]] HigherCoverage higherCoverage(std::size_t chartIndex, Point anchor, const VisibilityMetadata& feature,
                                                 View view) const;
+    // Shrink the rings and sectors of lights that crowd each other on wide views.
+    void sizeLightFigures(const ViewFootprint& footprint, Bounds screen);
     [[nodiscard]] bool aidPastScale(const ChartTiles& chart, Point anchor, View view) const;
     void inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause,
                            double scaleLimit = 0);

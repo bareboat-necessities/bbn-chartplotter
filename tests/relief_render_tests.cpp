@@ -1774,6 +1774,145 @@ void testOffscreenSectorCoverage(chart::Renderer& renderer,
     }
 }
 
+// Prepared strokes of a light: pairs of near and far corners along the pen.
+void addRing(chart::Tile& tile, chart::Point anchor, double radius, std::uint32_t ink, std::uint64_t light) {
+    using namespace chart;
+    tile.layer = ChartLayer::symbols;
+    tile.bounds.include(anchor);
+    const auto first = static_cast<std::uint32_t>(tile.vertices.size());
+    constexpr int segments = 120;
+    const auto corner = [&](int segment, double distance) {
+        const auto angle = 2 * std::numbers::pi * segment / segments;
+        return Vertex{static_cast<float>(anchor.x), static_cast<float>(anchor.y),
+                      static_cast<float>(distance * std::sin(angle)), static_cast<float>(distance * std::cos(angle)),
+                      ink, -1, 0.45F, -1000};
+    };
+    for (int i = 0; i < segments; ++i) {
+        const auto a = corner(i, radius - 1.5), b = corner(i, radius + 1.5);
+        const auto c = corner(i + 1, radius - 1.5), d = corner(i + 1, radius + 1.5);
+        for (const auto& vertex : {a, b, c, b, d, c}) tile.vertices.push_back(vertex);
+    }
+    const VisibilityMetadata visibility{.feature = light, .category = VisibilityClass::landfall};
+    const VisibilityController controller{anchor, visibility, {}};
+    tile.markFeature(static_cast<std::uint32_t>(light), first);
+    tile.markLayout({0, first, segments * 6, 0, LayoutKind::geometry, false,
+                     {.feature = light, .parent = light, .category = VisibilityClass::landfall, .dependentGeometry = true}},
+                    &controller);
+}
+
+void addLight(chart::Tile& tile, chart::Point anchor, std::uint32_t ink, std::uint64_t light) {
+    using namespace chart;
+    const auto first = static_cast<std::uint32_t>(tile.vertices.size());
+    tile.layer = ChartLayer::symbols;
+    addMarker(tile, anchor, ink, ReliefKind::lighthouse);
+    tile.markFeature(static_cast<std::uint32_t>(light), first);
+    tile.markLayout({static_cast<std::uint32_t>(light), first, 6, 0, LayoutKind::aid, false,
+                     {.feature = light, .category = VisibilityClass::landfall}});
+}
+
+void testLightRings(chart::Renderer& renderer, const std::shared_ptr<const chart::DatasetGeneration>& generation) {
+    using namespace chart;
+    constexpr auto ringInk = color(255, 217, 27), lightInk = color(212, 73, 117), buoyInk = color(46, 173, 88);
+    const auto shared = std::make_shared<Chart>(testChart());
+    auto& fixture = *shared;
+    fixture.name = "LIGHT-RINGS";
+    fixture.generation = generation;
+    auto& ring = fixture.tiles.emplace_back();
+    ring.order = 11;
+    addRing(ring, {}, 98, ringInk, 41);
+    auto& marks = fixture.tiles.emplace_back();
+    marks.order = 12;
+    addLight(marks, {}, lightInk, 41);
+    // At 5 m per pixel this buoy lies on the eastern edge of the ring.
+    const auto first = static_cast<std::uint32_t>(marks.vertices.size());
+    addMarker(marks, {490, 0}, buoyInk);
+    marks.markFeature(7, first);
+    marks.markLayout({7, first, 6, 0, LayoutKind::symbol, false, {.feature = 7, .category = VisibilityClass::localMark}});
+    renderer.addChart(shared);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
+
+    const auto image = snapshot(renderer, {{}, 5});
+    expect(hasColor(image, buoyInk) && pixel(image, width / 2 + 98, height / 2) == ringInk,
+           "No other symbol may cover the ring of a light");
+    const auto hits = renderer.pick({width / 2. + 98, height / 2.}).chartFeatures;
+    expect(hits.size() == 2 && hits[0].ordinal == 6 && hits[1].ordinal == 40,
+           "A symbol under a ring must stay the first hit, before the light of the ring");
+    // Shades between the ring and the water smooth both of its edges.
+    std::set<std::uint32_t> shades;
+    for (int y = height / 2 - 102; y < height / 2 - 40; ++y) {
+        for (int x = width / 2 - 90; x < width / 2 - 20; ++x) shades.insert(pixel(image, x, y));
+    }
+    expect(shades.size() > 20, "The edges of a light ring must be smooth without multisampling");
+
+    // A thin smooth line may not fill any pixel completely.
+    const auto onRing = [&](const Raster& frame, int x, int y) {
+        const auto ink = pixel(frame, x, y);
+        int difference = 0;
+        for (const unsigned shift : {0U, 8U, 16U}) {
+            difference += std::abs(static_cast<int>((ink >> shift) & 255U) - static_cast<int>((ringInk >> shift) & 255U));
+        }
+        return difference < 150;
+    };
+    const auto radius = [&](const Raster& frame) {
+        int last = 0;
+        for (int y = 14; y < height / 2; ++y) {
+            if (onRing(frame, width / 2, height / 2 - y)) last = y;
+        }
+        return last;
+    };
+    const View wide{{}, 100};
+    const auto alone = radius(snapshot(renderer, wide));
+    renderer.removeChart(fixture);
+    // A second light 60 pixels away on the wide view.
+    auto& other = fixture.tiles.emplace_back();
+    other.order = 13;
+    addRing(other, {-6'000, 0}, 98, ringInk, 42);
+    addLight(other, {-6'000, 0}, lightInk, 42);
+    renderer.addChart(shared);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
+    const auto crowded = radius(snapshot(renderer, wide));
+    // Here both the small ring and the symbol of its light are in reach.
+    const auto light = renderer.pick({width / 2. + 14, height / 2.}, 20).chartFeatures;
+    expect(light.size() == 1 && light[0].ordinal == 40 && std::abs(light[0].position.longitude) < 1e-9,
+           "Picking a light must report its symbol rather than its ring");
+    expect(std::abs(alone - 98) <= 2 && std::abs(crowded - 18) <= 2,
+           "A ring must shrink beside another light on a wide view, and only there");
+    // The neighbour still counts just outside the view.
+    const auto edge = snapshot(renderer, {{(width / 2 - 40) * 100., 0}, 100});
+    int outside = 0;
+    for (int y = 25; y < height / 2; ++y) outside += onRing(edge, 40, height / 2 - y);
+    expect(onRing(edge, 40, height / 2 - 18) && outside == 0, "A light beyond the edge must keep the ring of its neighbour small");
+    expect(std::abs(radius(snapshot(renderer, {{}, 5})) - 98) <= 2, "Close views must keep the catalogue size of a ring");
+    renderer.removeChart(fixture);
+
+    // More rings cross one buoy than a pick can return.
+    const auto cluster = std::make_shared<Chart>(testChart());
+    cluster->name = "RING-CLUSTER";
+    cluster->generation = generation;
+    auto& rings = cluster->tiles.emplace_back();
+    rings.order = 11;
+    auto& symbols = cluster->tiles.emplace_back();
+    symbols.order = 12;
+    addMarker(symbols, {}, buoyInk);
+    symbols.markFeature(7, 0);
+    symbols.markLayout({7, 0, 6, 0, LayoutKind::symbol, false, {.feature = 7, .category = VisibilityClass::localMark}});
+    for (std::uint32_t i = 0; i < 80; ++i) {
+        const auto angle = 2 * std::numbers::pi * i / 80;
+        const Point anchor{490 * std::cos(angle), 490 * std::sin(angle)};
+        addRing(rings, anchor, 98, ringInk, 100 + i);
+        addLight(symbols, anchor, lightInk, 100 + i);
+    }
+    renderer.setChartDisplay({.visibility = {.mode = DeclutterMode::full}});
+    renderer.addChart(cluster);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{cluster.get()});
+    snapshot(renderer, {{}, 5});
+    const auto crossed = renderer.pick({width / 2., height / 2.});
+    expect(crossed.truncated && crossed.chartFeatures.size() == 64 && crossed.chartFeatures[0].ordinal == 6,
+           "Rings must not crowd the symbol beneath them out of a pick");
+    renderer.setChartDisplay({});
+    renderer.removeChart(*cluster);
+}
+
 void testAidPastFinerChartScale(chart::Renderer& renderer,
                                 const std::shared_ptr<const chart::DatasetGeneration>& generation) {
     using namespace chart;
@@ -2036,6 +2175,7 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     testOffscreenSectorCoverage(renderer, generation, false);
     testOffscreenSectorCoverage(renderer, generation, true);
     testAidPastFinerChartScale(renderer, generation);
+    testLightRings(renderer, generation);
 }
 
 void testChartRasterPages(chart::Renderer& renderer) {
@@ -3066,6 +3206,11 @@ void testReliefAids(SDL_Window* window) {
     add({200, 0}, lighthouseColor, ReliefKind::lighthouse, LayoutKind::symbol, VisibilityClass::localMark);
     add({-200, 200}, labelColor, ReliefKind::geographicLabel, LayoutKind::name, VisibilityClass::geographic);
     fixture.tiles.push_back(std::move(symbols));
+    constexpr auto ringColor = color(255, 40, 220), offshoreColor = color(20, 90, 230);
+    auto& major = fixture.tiles.emplace_back();
+    major.order = 11;
+    addLight(major, {600, 300}, offshoreColor, 51);
+    addRing(major, {600, 300}, 60, ringColor, 51);
     renderer.addChart(fixture);
     renderer.setActiveCharts(std::array<const Chart*, 1>{&fixture});
     renderer.setTerrainTiles({uniformHeightTile(-100, TerrainSurface::water)});
@@ -3079,6 +3224,9 @@ void testReliefAids(SDL_Window* window) {
            "Relief must show buoys, lighthouses and geographic names together");
     expect(!hasColor(bare, firstBuoyColor) && !hasColor(bare, lighthouseColor) && hasColor(bare, labelColor),
            "Hiding aids over terrain must keep geographic names");
+    expect(hasColor(moored, offshoreColor) && hasColor(moored, ringColor) &&
+           !hasColor(bare, offshoreColor) && !hasColor(bare, ringColor),
+           "The ring of a light must belong to the buoys and lighthouses layer");
     const auto luminance = [](std::uint32_t rgb) {
         return (rgb & 255U) + ((rgb >> 8) & 255U) + ((rgb >> 16) & 255U);
     };
