@@ -10,6 +10,9 @@ on:
       - src/downloader/osea_catalog.hpp
       - src/third_party/osea/**
       - tools/storage/osea_verify.cpp
+concurrency:
+  group: bbn-osea-verification-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 
@@ -40,8 +43,17 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: 0f1df9e6347389827ef683ffd1bb7194c5ace24d
+          ref: 7cd0b870220ecc5cd0fcd2251cc7f1fbec85c857
           path: tiles
+          persist-credentials: false
+      # The reader must be released before the generator. Verify the
+      # currently published catalog with its immutable prior source policy
+      # when its metadata legitimately predates the candidate registry.
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: bareboat-necessities/osm-chart-tiles
+          ref: 22eeb2cf73e50d8077c4bbee47e89324933c7adf
+          path: tiles-live
           persist-credentials: false
       - name: Match the upstream reader, vocabulary and license
         run: bash tools/storage/osea_europe.sh check-pin

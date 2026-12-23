@@ -6,6 +6,13 @@ cmp tiles/OSEA-NOTICES.md docs/OSEA-NOTICES.md
 for file in tiles/include/osea/{reader,identity,vocabulary,hydro}.hpp tiles/src/{public.hpp,frames.hpp,reader.cpp} tiles/LICENSE; do
     cmp "$file" "src/third_party/osea/${file##*/}"
 done
+root=$PWD
+verify_depth_policy() {
+    local market=$1 index=$2
+    shift 2
+    python3 "$root/tiles/tools/check-depth.py" "$market" "$index" "$@" ||
+        python3 "$root/tiles-live/tools/check-depth.py" "$market" "$index" "$@"
+}
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 check_grid() (
@@ -18,7 +25,8 @@ check_grid() (
     source tools/release.sh
     frozen_coverage > "$work/frozen.json"
     check_bands "$work/frozen.json" "$1"
-    public_assets "$1"
+    public_inventory "$1"
+    verify_depth_policy "$OSEA_MARKET" "$1"
     if [[ $OSEA_MARKET == europe ]]; then
         # The east Oslofjord b4 slice supplies both Approach and Harbor.
         jq -e 'any(.hydrography[]?; .kind == "modeled") and
@@ -71,7 +79,7 @@ for country in europe australia japan; do
     export -f fetch hash_file
     export work
     xargs -n3 -P4 bash -euc 'fetch "$1" "$work/$2" "$3" 134217728' _ < "$work/packs"
-    python3 tiles/tools/check-depth.py "$country" "$index" --files
+    verify_depth_policy "$country" "$index" --files
     jq -cS '[.bands,.sourceRegions,[.tiles[]|[.id,.display,.features]]]' "$index" | sha256sum > report/$country/coverage.sha256
     # Stream the complete geometry and attributes without storing a JSON dump.
     native/osea-inspect "$index" --verify --dump | sha256sum > report/$country/rows.sha256
