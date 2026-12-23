@@ -6,11 +6,14 @@
 
 #include "enc/feature_model.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <filesystem>
 #include <span>
 #include <stop_token>
+#include <string>
+#include <string_view>
 
 namespace chart {
 
@@ -48,14 +51,25 @@ inline constexpr std::string_view preparedOrderDigits = "0123456789abcdef";
     return std::string(version) + '-';
 }
 
-// Published packs are immutable. Keep opening the previous generation, which
-// differs only in the size of light rings and sectors, until it is regenerated.
-inline constexpr std::array<std::string_view, 2> packMeshVersions{"enc-pages-17", "enc-pages-16"};
-
 [[nodiscard]] inline std::string preparedMeshOrder(std::string_view version, std::uint64_t order) {
     char encoded[16];
     const auto result = std::to_chars(encoded, encoded + sizeof(encoded), order, 16);
     return preparedOrderPrefix(version) + std::string(encoded, result.ptr);
+}
+
+// Installed packs may keep versions 16 and 17, which are stored in the same way.
+// Their light rings and sectors keep a fixed size on the map. The hazards of
+// version 16 also have no depth ranks, so overlapping ones keep their former order.
+inline constexpr std::array<std::string_view, 3> packMeshVersions{"enc-pages-18", "enc-pages-17", "enc-pages-16"};
+
+[[nodiscard]] inline bool supportedPackMesh(std::string_view version) {
+    return std::ranges::find(packMeshVersions, version) != packMeshVersions.end();
+}
+
+[[nodiscard]] inline bool supportedPackMeshOrder(std::string_view directory) {
+    return std::ranges::any_of(packMeshVersions, [&](std::string_view version) {
+        return directory.starts_with(preparedOrderPrefix(version));
+    });
 }
 
 [[nodiscard]] bool datasetGenerationFingerprint(std::string_view fingerprint);

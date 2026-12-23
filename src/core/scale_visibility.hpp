@@ -139,6 +139,10 @@ inline bool showsEveryAid(double groundMpp, DeclutterMode mode) {
     return mode == DeclutterMode::full || groundMpp <= everyAidGroundMpp;
 }
 
+// Depths of drawn hazards are placed after every mark and before ordinary
+// soundings and area names. The large names of regional views stay ahead.
+inline constexpr int hazardDepthPriority = 595;
+
 // Larger ranks win collision arbitration. Paint priorities stay with the
 // underlying portrayal instructions, including when labels are moved.
 inline int visibilityPriority(const VisibilityMetadata& feature, double groundMpp) {

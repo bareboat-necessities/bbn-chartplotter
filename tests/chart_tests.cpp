@@ -2160,6 +2160,22 @@ void testCatalogueDepthAnnotations() {
     const auto stats = chart::portray(scene, atlas, symbols, settings, false, true);
     expect(stats.rule_errors == 0 && stats.missing_symbols == 0 && symbols.size() == 4,
            "Catalogue wreck portrayal must emit its mark and three depth numerals in the original safety class");
+    expect(std::ranges::all_of(symbols, [](const auto& symbol) { return symbol.layout_rank == 6.0F; }),
+           "A hazard's mark and depth must carry its charted depth in metres");
+    const auto danger = [](const char* acronym, std::vector<std::pair<std::string, std::string>> attributes) {
+        chart::EncPoint point{0, 0, acronym};
+        for (auto& [name, value] : attributes) point.attributes.emplace_back(std::move(name), std::move(value));
+        return chart::classifyHazardRank(point);
+    };
+    const auto awash = danger("UWTROC", {{"WATLEV", "5"}});
+    const auto unknown = danger("OBSTRN", {{"WATLEV", "3"}});
+    const auto drying = danger("UWTROC", {{"WATLEV", "4"}, {"VALSOU", "-1.2"}});
+    const auto shoal = danger("OBSTRN", {{"VALSOU", "2"}});
+    const auto deep = danger("OBSTRN", {{"VALSOU", "4.5"}});
+    const auto clearWreck = danger("WRECKS", {{"CATWRK", "1"}});
+    expect(awash && unknown && drying && shoal && deep && clearWreck && *drying < *awash && *awash < *unknown &&
+               *unknown < *shoal && *shoal < *deep && *deep < *clearWreck && !danger("BOYLAT", {{"VALSOU", "2"}}),
+           "Hazards must rank exposed marks, then unknown depths, then shallower depths first");
     constexpr std::array expected{0.1F, 0.3F, 0.5F, 0.7F};
     std::array<bool, expected.size()> emitted{};
     for (const auto& symbol : symbols) {

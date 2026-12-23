@@ -68,7 +68,7 @@ double ScreenLayout::overlapFraction(Bounds pixels, std::uint64_t association) {
 }
 
 std::optional<Point> ScreenLayout::place(Bounds pixels, bool movable, bool mandatory, std::uint64_t association,
-                                         bool body, LayoutRole role) {
+                                         bool body, LayoutRole role, float rank) {
     if (!pixels.valid() || !pixels.intersects(screen_)) return std::nullopt;
     constexpr double gap = 1.5;
     const Bounds padded{pixels.west - gap, pixels.south - gap, pixels.east + gap, pixels.north + gap};
@@ -80,6 +80,18 @@ std::optional<Point> ScreenLayout::place(Bounds pixels, bool movable, bool manda
     const double fullRow = height + 1.0;
     const std::array offsets{0., row, -row, 2 * row, -2 * row, fullRow, -fullRow, 2 * fullRow, -2 * fullRow};
     const bool tall = fullRow > 2 * compactRow && height <= screen_.north - screen_.south;
+    // Neighboring hazards can be far apart on the ground, so slight contact is
+    // fine. Compare the width and height that both symbols share, without their
+    // padding, with those of the smaller one. Comparing areas instead leaves
+    // stacks of symbols that are hard to tell apart.
+    constexpr double coveredShare = 0.25;
+    const auto covers = [&](const Bounds& a, const Bounds& b) {
+        const auto axis = [&](double low, double high, double otherLow, double otherHigh) {
+            const double shared = std::min(high, otherHigh) - std::max(low, otherLow) - 2 * gap;
+            return shared > coveredShare * (std::min(high - low, otherHigh - otherLow) - 2 * gap);
+        };
+        return axis(a.west, a.east, b.west, b.east) && axis(a.south, a.north, b.south, b.north);
+    };
     for (const double dy : std::span{offsets}.first(tall ? offsets.size() : 5)) {
         if (dy != 0 && !movable) break;
         const Bounds box{padded.west, padded.south + dy, padded.east, padded.north + dy};
@@ -87,13 +99,15 @@ std::optional<Point> ScreenLayout::place(Bounds pixels, bool movable, bool manda
             continue;
         }
         const bool blocked = !mandatory && visitOverlaps(box, [&](const Occupied& other) {
-            const bool otherAid = other.role == LayoutRole::navigationAid;
-            if (role == LayoutRole::navigationAid && !otherAid) return false;
-            if (role == LayoutRole::hazardDepth && otherAid) return false;
+            using enum LayoutRole;
+            if (role == navigationAid && other.role != navigationAid) return false;
+            if (role == hazard && other.role == hazard && other.rank > rank) return false;
+            if (role == hazard && other.body && !covers(box, other.box)) return false;
+            if (role == hazardDepth && (other.role == navigationAid || other.role == hazard)) return false;
             return !other.body || association == 0 || other.association != association;
         });
         if (!blocked) {
-            insert({box, association, body, role});
+            insert({box, association, body, role, rank});
             return Point{0, dy};
         }
     }

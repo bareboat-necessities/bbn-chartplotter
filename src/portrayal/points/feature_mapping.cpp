@@ -265,6 +265,10 @@ const char* feature_code(const EncPoint& point, int primitive) {
 
 } // namespace point_detail
 
+std::optional<float> classifyHazardRank(const EncPoint& point) {
+    return point_detail::hazardRank(point);
+}
+
 VisibilityMetadata classifyPointVisibility(const EncPoint& point, float compilationScale, unsigned usageBand,
                                            bool inland) {
     return pointVisibility(point, compilationScale, usageBand, inland);

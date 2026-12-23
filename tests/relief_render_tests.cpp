@@ -1372,6 +1372,66 @@ void testAidsBesideHazards(chart::Renderer& renderer,
     renderer.removeChart(*fixture);
 }
 
+void testMostDangerousHazard(chart::Renderer& renderer,
+                             const std::shared_ptr<const chart::DatasetGeneration>& generation) {
+    using namespace chart;
+    constexpr auto deepInk = color(214, 61, 142);
+    constexpr auto shoalInk = color(37, 96, 208);
+    constexpr auto requiredInk = color(112, 87, 58);
+    constexpr auto besideRequiredInk = color(46, 173, 88);
+    constexpr auto loneInk = color(158, 52, 193);
+    constexpr auto loneDepthInk = color(28, 148, 171);
+    constexpr auto nameInk = color(209, 102, 33);
+    constexpr auto touchingInk = color(121, 199, 47);
+    constexpr auto touchedInk = color(67, 43, 139);
+    const auto fixture = std::make_shared<Chart>();
+    fixture->name = "MOST-DANGEROUS-HAZARD";
+    fixture->bounds = {-1250, -720, 1250, 720};
+    fixture->generation = generation;
+    const auto add = [](Tile& tile, Point anchor, std::uint32_t id, std::uint32_t ink, VisibilityClass category,
+                        float rank, LayoutKind kind = LayoutKind::symbol, float dx = 0, bool mandatory = false) {
+        const auto first = static_cast<std::uint32_t>(tile.vertices.size());
+        addMarker(tile, anchor, ink);
+        for (auto& vertex : std::span{tile.vertices.expanded()}.subspan(first)) vertex.offsetX += dx;
+        tile.markFeature(id, first);
+        tile.markLayout({id, first, 6, rank, kind, false,
+                         {.feature = id, .fallbackMpp = 100, .category = category, .mandatory = mandatory}});
+    };
+    constexpr Point lone{0, -400};
+    auto& marks = fixture->tiles.emplace_back();
+    marks.order = 12;
+    marks.layer = ChartLayer::symbols;
+    add(marks, {-600, 0}, 1, deepInk, VisibilityClass::hazard, 4.5F);
+    add(marks, {-580, 0}, 2, shoalInk, VisibilityClass::hazard, 2);
+    add(marks, {600, 0}, 3, requiredInk, VisibilityClass::hazard, 9, LayoutKind::symbol, 0, true);
+    add(marks, {640, 0}, 4, besideRequiredInk, VisibilityClass::hazard, 3);
+    // These symbols share four of their 24 pixels.
+    add(marks, {0, 300}, 7, touchedInk, VisibilityClass::hazard, 1);
+    add(marks, {80, 300}, 8, touchingInk, VisibilityClass::hazard, 5);
+    add(marks, lone, 5, loneInk, VisibilityClass::hazard, 1);
+    add(marks, lone, 6, nameInk, VisibilityClass::routing, 0, LayoutKind::name, 45);
+    auto& depths = fixture->tiles.emplace_back();
+    depths.order = 13;
+    depths.layer = ChartLayer::symbols;
+    depths.soundingUnit = SoundingUnit::metres;
+    add(depths, lone, 5, loneDepthInk, VisibilityClass::hazard, 1, LayoutKind::symbol, 25);
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{fixture.get()});
+    for (const auto mode : {DeclutterMode::standard, DeclutterMode::overview, DeclutterMode::full}) {
+        renderer.setChartDisplay({.visibility = {.mode = mode}});
+        const auto image = snapshot(renderer, {{}, 4});
+        expect(hasColor(image, shoalInk) && hasColor(image, deepInk) == (mode == DeclutterMode::full),
+               "The shallower of two overlapping hazards must stay, and Full mode must keep both");
+        expect(hasColor(image, requiredInk) && hasColor(image, besideRequiredInk),
+               "A deeper required hazard must not hide a shallower one");
+        expect(hasColor(image, touchedInk) && hasColor(image, touchingInk),
+               "Hazards that barely touch must both remain");
+        expect(hasColor(image, loneDepthInk) && !hasColor(image, nameInk), "An area name must not hide a hazard's depth");
+    }
+    renderer.setChartDisplay({});
+    renderer.removeChart(*fixture);
+}
+
 void testCrowdedHazards(chart::Renderer& renderer,
                         const std::shared_ptr<const chart::DatasetGeneration>& generation) {
     using namespace chart;
@@ -1818,6 +1878,7 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     testScaleDependentPortrayal(renderer, generation);
     testAidsOverRoutingNames(renderer, generation);
     testAidsBesideHazards(renderer, generation);
+    testMostDangerousHazard(renderer, generation);
     testCrowdedHazards(renderer, generation);
     testHarbourDetailMarks(renderer, generation);
     testOffscreenSectorCoverage(renderer, generation, false);

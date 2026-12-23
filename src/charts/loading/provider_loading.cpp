@@ -36,9 +36,7 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
     const auto family = manifest.mesh.parent_path();
     const auto order = family.parent_path();
     if (order.parent_path() != generation->bundle() / preparedMeshDirectory ||
-        std::ranges::none_of(packMeshVersions, [name = order.filename().string()](std::string_view version) {
-            return name.starts_with(preparedOrderPrefix(version));
-        }) ||
+        !supportedPackMeshOrder(order.filename().string()) ||
         family.filename() != (community ? oseaMeshFamily : std::string_view("m"))) {
         throw std::runtime_error("Incompatible pack mesh order: " + revision.identity);
     }
@@ -57,7 +55,10 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
         // Alternate safety settings reuse the immutable pack records and
         // publish a private mesh in the ordinary cache only.
 #ifdef BBN_HAS_FEATURE_DATABASE
-        const auto variant = compiler.cacheDirectory() / "pack-portrayal" / cell.fingerprint / order.filename();
+        // Name the directory after this reader's mesh version, because the pack may use an older one.
+        const auto packOrder = order.filename().string();
+        const auto variant = compiler.cacheDirectory() / "pack-portrayal" / cell.fingerprint /
+            (preparedOrderPrefix(CHART_CACHE_VERSION) + packOrder.substr(packOrder.find('-') + 1));
         const auto mesh = variant / (digest + ".mesh");
         const CacheLock lock(variant / (digest + ".lock"), stop);
         page = compiler.read(mesh, stop, request);
