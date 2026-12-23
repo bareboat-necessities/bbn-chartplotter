@@ -95,6 +95,52 @@ void Renderer::Impl::inspectAnnotation(const Chart& chart, LayoutKind kind, Boun
     }
 }
 
+void Renderer::Impl::sizeLightFigures(const ViewFootprint& footprint, Bounds screen) {
+    const auto view = footprint.view();
+    const auto basis = viewBasis(view);
+    const auto groundMpp = groundMetresPerPixel(view);
+    const auto pixel = [&](Point world) { return Point{world.x / view.metersPerPixel, world.y / view.metersPerPixel}; };
+    std::vector<std::size_t> figures;
+    std::vector<Point> lights;
+    for (std::size_t i = 0; i < screenAnnotations_.size(); ++i) {
+        const auto& entry = screenAnnotations_[i];
+        if (!entry.figure || !entry.position) continue;
+        figures.push_back(i);
+        lights.push_back(pixel(entry.anchor));
+    }
+    if (figures.empty()) return;
+
+    // Lights beyond the edge also crowd the rings on screen. Without them a
+    // ring would change its size while the chart is panned.
+    const ViewFootprint surroundings(view, {screen.east - screen.west, screen.north - screen.south}, lightCrowdingPixels);
+    forEachVisibleTile(active_, surroundings, [&](std::size_t chartIndex, const Tile& tile, double shift) {
+        if (tile.layer != ChartLayer::symbols || !display_.shows(tile.layer, tile.soundingUnit)) return;
+        for (const auto& range : tile.layoutRanges) {
+            if (range.kind != LayoutKind::geometry) continue;
+            const auto corner = tile.vertices[range.firstVertex];
+            if (!isDisplayFigure(corner)) continue;
+            const Point anchor{tile.origin.x + shift + corner.x, tile.origin.y + corner.y};
+            const auto position = annotationPixel({}, anchor, view, basis);
+            if (screen.contains({position.x, position.y, position.x, position.y}) ||
+                !surroundings.intersects({anchor.x, anchor.y, anchor.x, anchor.y}, 0)) continue;
+            const auto* controller = tile.geometryController(range);
+            const auto& light = controller ? controller->visibility : range.visibility;
+            if (evaluateVisibility(light, groundMpp, display_.visibility).rejected ||
+                higherCoverage(chartIndex, anchor, light, view) == HigherCoverage::covered) continue;
+            lights.push_back(pixel(anchor));
+        }
+    });
+    const auto scales = lightFigureScales(lights, figures.size(), groundMpp);
+    for (std::size_t i = 0; i < figures.size(); ++i) {
+        auto& entry = screenAnnotations_[figures[i]];
+        const auto& tile = *annotationDraws_[entry.firstDraw].draw.tile;
+        // The prepared figure already shrinks beyond its compilation scale.
+        const auto corner = tile.vertices[annotationDraws_[entry.firstDraw].draw.firstVertex];
+        const auto drawn = std::clamp(std::abs(corner.offsetScale) / view.metersPerPixel, double{corner.v}, 1.0);
+        entry.glyphScale = static_cast<float>(std::min(1.0, scales[i] / drawn));
+    }
+}
+
 void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, ViewBasis basis, Bounds screen,
                                              bool relief, bool world, bool showLabels) {
     const auto start = Clock::now();
@@ -166,7 +212,8 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
     };
     const auto addDraw = [&](std::size_t index, const VisibleTile& draw) {
         auto& candidate = candidates[index];
-        const bool geometry = !relief && candidate.kind == LayoutKind::geometry;
+        // Light figures belong to their aid and paint above the whole chart.
+        const bool geometry = !relief && candidate.kind == LayoutKind::geometry && !candidate.figure;
         chartGeometry |= geometry;
         const AnnotationDraw item{draw, index, sequence++, geometry ? visible_.size() : noAnnotation,
                                   candidate.firstDraw};
@@ -225,7 +272,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         reordered = true;
         return index;
     };
-    const auto collect = [&](const LayoutRange& range, const VisibleTile& draw, bool moored) {
+    const auto collect = [&](const LayoutRange& range, const VisibleTile& draw, bool moored, bool figure = false) {
         const auto chartIndex = *draw.chartIndex;
         const auto& chart = *active_[chartIndex]->chart;
         const auto& tile = *draw.tile;
@@ -334,10 +381,34 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                                      detail})) {
             candidates[*index].association = *index + 1;
             candidates[*index].moored = moored;
+            candidates[*index].figure = figure;
             candidates[*index].standsIn = coverage == HigherCoverage::aidPastScale;
             if (hazardDepth) hazardDepthGroups.emplace(depthKey, *index);
             else groups.emplace(group, *index);
             addDraw(*index, draw);
+        }
+    };
+
+    // A light's figure and its rays with a map length can share one range.
+    enum class Linework : std::uint8_t { all, figures };
+    const auto collectLinework = [&](const LayoutRange& range, const VisibleTile& draw, Linework linework) {
+        const auto& vertices = draw.tile->vertices;
+        const auto end = draw.firstVertex + draw.vertexCount;
+        for (auto first = draw.firstVertex; first < end;) {
+            const auto start = vertices[first];
+            const bool figure = isDisplayFigure(start);
+            auto last = first + 3;
+            for (; last < end; last += 3) {
+                const auto next = vertices[last];
+                if (isDisplayFigure(next) != figure || (figure && (next.x != start.x || next.y != start.y))) break;
+            }
+            if (figure || linework == Linework::all) {
+                auto part = draw;
+                part.firstVertex = first;
+                part.vertexCount = last - first;
+                collect(range, part, false, figure);
+            }
+            first = last;
         }
     };
 
@@ -403,7 +474,9 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             for (const auto& range : tile.layoutRanges) {
                 if (!world && range.firstVertex > first) visible_.push_back(makeDraw(first, range.firstVertex - first));
                 first = range.firstVertex + range.vertexCount;
-                collect(range, makeDraw(range.firstVertex, range.vertexCount), false);
+                const auto draw = makeDraw(range.firstVertex, range.vertexCount);
+                if (range.kind == LayoutKind::geometry) collectLinework(range, draw, Linework::all);
+                else collect(range, draw, false);
             }
             if (!world && first < tile.vertices.size()) {
                 visible_.push_back(makeDraw(first, static_cast<std::uint32_t>(tile.vertices.size()) - first));
@@ -453,6 +526,16 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                 }
                 return false;
             };
+            // Rings and sectors belong to the buoys and lighthouses layer.
+            // They follow their light, which must itself be shown there.
+            if (range.kind == LayoutKind::geometry && tile.layer == ChartLayer::symbols) {
+                const bool base = !seabedView && range.visibility.mandatory;
+                if (base || view.relief.showAids) {
+                    collectLinework(range, makeDraw(range.firstVertex, range.vertexCount),
+                                    base ? Linework::all : Linework::figures);
+                    continue;
+                }
+            }
             // Nautical 3D keeps the display base, including the safety contour,
             // above its opaque chart fills.
             if (!seabedView && (range.visibility.mandatory || tile.layer == ChartLayer::contours)) {
@@ -680,7 +763,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             if (owner && candidates[*owner].position) {
                 entry.association = *owner + 1;
                 entry.standsIn |= candidates[*owner].standsIn;
-            } else if (!entry.visibility.mandatory && (owner || !offscreenController(entry))) {
+            } else if ((entry.figure || !entry.visibility.mandatory) && (owner || !offscreenController(entry))) {
                 inspect(VisibilityCause::hiddenParent);
                 continue;
             }
@@ -737,6 +820,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             else ++visibilityReport_.compactedHazards;
         }
     }
+    sizeLightFigures(footprint, screen);
     if (reordered) std::ranges::sort(draws, {}, &AnnotationDraw::sequence);
     const auto accepted = [&](const AnnotationDraw& item) {
         if (item.annotation == noAnnotation) return false;
@@ -744,7 +828,8 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         return entry.position && entry.pixels.intersects(screen);
     };
     for (auto& item : draws) {
-        if (item.annotation == noAnnotation || !candidates[item.annotation].standsIn) continue;
+        if (item.annotation == noAnnotation ||
+            !(candidates[item.annotation].standsIn || candidates[item.annotation].figure)) continue;
         // The finer chart's fills would hide the ring and sectors of this light.
         item.draw.aboveCoverage = true;
         item.paintBefore = noAnnotation;
@@ -770,22 +855,29 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         }
     }
     std::set<std::pair<double, double>> mooredAnchors;
-    for (auto& item : draws) {
-        if (!accepted(item)) continue;
-        const auto& entry = candidates[item.annotation];
+    const auto paintAnnotation = [&](const AnnotationDraw& item, const ScreenAnnotation& entry) {
         if (item.paintBefore == noAnnotation) {
-            item.draw.layoutOffset = *entry.position;
-            item.draw.glyphScale = entry.glyphScale;
+            auto draw = item.draw;
+            draw.layoutOffset = *entry.position;
+            draw.glyphScale = entry.glyphScale;
             // A buoy body, its topmark and light share one anchor. Moor it once.
             if (entry.moored && mooredAnchors.emplace(entry.anchor.x, entry.anchor.y).second) {
                 reliefMoorings_.push_back({entry.anchor, *entry.position, visible_.size()});
             }
-            visible_.push_back(item.draw);
+            visible_.push_back(draw);
         }
         ++visibilityReport_.renderedAnnotations;
         visibilityReport_.mandatoryAnnotations += entry.visibility.mandatory;
         if (visibleHistory_.size() < maxOptionalAnnotations && entry.visibility.feature) {
             visibleHistory_.insert(entry.stable);
+        }
+    };
+    // No other symbol may cover the ring of a light.
+    for (const bool figures : {false, true}) {
+        for (const auto& item : draws) {
+            if (!accepted(item)) continue;
+            const auto& entry = candidates[item.annotation];
+            if (entry.figure == figures) paintAnnotation(item, entry);
         }
     }
     recentlyVisible_.swap(visibleHistory_);

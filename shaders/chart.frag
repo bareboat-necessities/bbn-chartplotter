@@ -7,6 +7,7 @@ layout(location = 0) in vec4 color;
 layout(location = 1) in vec2 texturePosition;
 layout(location = 2) flat in uint usesAtlas;
 layout(location = 3) in vec2 pagePosition;
+layout(location = 4) in vec2 penEdge;
 layout(location = 0) out vec4 outputColor;
 
 layout(set = 0, binding = 0) uniform sampler2D symbolAtlas;
@@ -61,12 +62,19 @@ vec4 sampleAtlas(vec2 position, vec2 dx, vec2 dy) {
 void main() {
     vec2 dx = dFdx(texturePosition);
     vec2 dy = dFdy(texturePosition);
+    float penPixel = length(vec2(dFdx(penEdge.x), dFdy(penEdge.x)));
     if (any(greaterThan(abs(pagePosition), vec2(1)))) discard;
     if (solidAreaFill && usesAtlas != 2u) {
         outputColor = color;
         return;
     }
     outputColor = color;
+    if (penEdge.y > 0.0) {
+        // The share of this pixel inside the pen, also for a hairline.
+        vec2 pen = penEdge / max(penPixel, 0.00001);
+        outputColor.a *= clamp(min(pen.y, pen.x + 0.5) - max(-pen.y, pen.x - 0.5), 0.0, 1.0);
+        return;
+    }
     if (usesAtlas == 1u) {
         vec4 sampleColor = sampleAtlas(texturePosition, dx, dy);
         outputColor *= vec4(srgbTarget ? toLinear(sampleColor.rgb) : sampleColor.rgb, sampleColor.a);

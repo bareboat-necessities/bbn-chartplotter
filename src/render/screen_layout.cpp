@@ -4,7 +4,10 @@
 
 #include "render/screen_layout.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <numeric>
 #include <tuple>
 
 namespace chart {
@@ -222,6 +225,41 @@ bool SoundingGrid::selected(Point projected, std::size_t candidate) const {
     const auto& shoals = isolated_[winner.isolated];
     if (shoals.first.candidate != winner.shoal.candidate) return shoals.first.candidate == candidate;
     return shoals.second && shoals.second->candidate == candidate;
+}
+
+std::vector<float> lightFigureScales(std::span<const Point> lights, std::size_t count, double groundMpp) {
+    // Approach and harbour views keep every sector at its catalogue size. The
+    // smallest size falls from there to a coastal view of 100 m per pixel.
+    constexpr double fullSizeMpp = 12.5, crowdedMpp = 100, smallestPixels = 16;
+    constexpr double radiusPerSpacing = 0.3;
+    // Separate records of one light can lie slightly apart.
+    constexpr double sameLightPixels = 2;
+    static_assert(lightCrowdingPixels * radiusPerSpacing >= lightRingPixels);
+    std::vector<float> scales(count, 1);
+    if (!(groundMpp > fullSizeMpp)) return scales;
+    const auto crowding = std::min(std::log2(groundMpp / fullSizeMpp) / std::log2(crowdedMpp / fullSizeMpp), 1.0);
+    const auto minimum = std::lerp(lightRingPixels, smallestPixels, crowding);
+
+    std::vector<std::size_t> order(lights.size());
+    std::iota(order.begin(), order.end(), std::size_t{});
+    std::ranges::sort(order, {}, [&](std::size_t i) { return lights[i].x; });
+    for (std::size_t place = 0; place < order.size(); ++place) {
+        if (order[place] >= count) continue;
+        const auto light = lights[order[place]];
+        auto nearest = lightCrowdingPixels;
+        // Returns whether lights further along the axis can still be nearer.
+        const auto consider = [&](Point other) {
+            if (std::abs(other.x - light.x) >= nearest) return false;
+            const auto distance = std::hypot(other.x - light.x, other.y - light.y);
+            if (distance > sameLightPixels) nearest = std::min(nearest, distance);
+            return true;
+        };
+        for (auto i = place; i > 0 && consider(lights[order[i - 1]]);) --i;
+        for (auto i = place + 1; i < order.size() && consider(lights[order[i]]);) ++i;
+        scales[order[place]] = static_cast<float>(
+            std::clamp(nearest * radiusPerSpacing, minimum, lightRingPixels) / lightRingPixels);
+    }
+    return scales;
 }
 
 } // namespace chart

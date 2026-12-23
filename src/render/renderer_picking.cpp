@@ -104,6 +104,13 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
     auto probeView = frame.camera;
     probeView.center = projected;
     std::vector<std::optional<bool>> pointVisible(frame.charts.size());
+    // Rings paint above every symbol, but they are thin and wide. A symbol
+    // they cross stays the first hit, ahead of the light the ring belongs to.
+    std::vector<ChartFeaturePick> figures;
+    const auto finish = [&] {
+        result.chartFeatures.insert(result.chartFeatures.end(), figures.begin(), figures.end());
+        figures.clear();
+    };
     const auto fillAt = [&](const VisibleTile& fill, Point point) {
         if (fill.tile->order != coverageTileOrder) return false;
         const auto& page = frame.charts[*fill.chartIndex]->meshPage;
@@ -157,6 +164,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             const auto end = std::min(range->firstVertex + range->vertexCount, drawEnd);
             double best = std::numeric_limits<double>::infinity();
             Point position = projected;
+            bool mark = false, figure = false;
             for (auto vertex = end; vertex > first && best > 0;) {
                 vertex -= 3;
                 const auto triangle = tile.vertices.triangle(vertex);
@@ -179,6 +187,8 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
                 }
                 best = distance;
                 position = anchored ? anchor(triangle[0]) : projected;
+                mark = anchored;
+                figure = isDisplayFigure(triangle[0]);
             }
             if (!std::isfinite(best)) continue;
             const auto ordinal = static_cast<std::size_t>(range->record - 1);
@@ -190,14 +200,19 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             const auto alreadyPicked = [&](const ChartFeaturePick& hit) {
                 return hit.generation == chart.generation && hit.ordinal == ordinal && hit.sounding == sounding;
             };
-            if (std::ranges::any_of(result.chartFeatures, alreadyPicked)) continue;
-            if (result.chartFeatures.size() == limit) {
+            if (std::ranges::any_of(result.chartFeatures, alreadyPicked) ||
+                std::ranges::any_of(figures, alreadyPicked)) continue;
+            if (result.chartFeatures.size() + figures.size() == limit) {
                 result.truncated = true;
+                finish();
                 return result;
             }
-            result.chartFeatures.push_back({chart.generation, ordinal, sounding, best, toGeographic(position)});
+            if (!mark && !figure) finish();
+            auto& hits = figure ? figures : result.chartFeatures;
+            hits.push_back({chart.generation, ordinal, sounding, best, toGeographic(position)});
         }
     }
+    finish();
     if (result.chartFeatures.empty() && !frame.chartRasters.empty() &&
         std::ranges::none_of(frame.tiles, [&](const VisibleTile& fill) { return fillAt(fill, projected); })) {
         for (const auto& draw : frame.chartRasters | std::views::reverse) {

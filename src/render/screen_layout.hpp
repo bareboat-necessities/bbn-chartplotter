@@ -47,6 +47,18 @@ inline Point annotationPixel(const Vertex& vertex, Point origin, const View& vie
             dot(world, basis.vertical) / view.metersPerPixel + offset.y};
 }
 
+// The catalogue draws the ring of a major light with a radius of 26 mm.
+inline constexpr double lightRingPixels = 98.0;
+// Lights further apart than this never affect each other's rings.
+inline constexpr double lightCrowdingPixels = 330.0;
+
+// Largest size, relative to the catalogue, of the ring and sectors of each
+// light. Positions are in logical pixels. On wider views a light close to
+// another gets a smaller ring, so that crowded coasts stay legible, while an
+// isolated light keeps its full ring. Sizes change continuously with the zoom.
+// Only the first count lights get a size. The others are their neighbours.
+[[nodiscard]] std::vector<float> lightFigureScales(std::span<const Point> lights, std::size_t count, double groundMpp);
+
 // Navigation aids yield only to other aids. A hazard yields to another symbol
 // only when it covers a real share of it, and never to a less dangerous hazard:
 // ranks compare them, and lower is more dangerous. A hazard's depth readout may

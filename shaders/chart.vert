@@ -24,6 +24,8 @@ layout(location = 0) out vec4 color;
 layout(location = 1) out vec2 texturePosition;
 layout(location = 2) flat out uint usesAtlas;
 layout(location = 3) out vec2 pagePosition;
+// Distance from the middle of a figure's pen and half its width, in pixels.
+layout(location = 4) out vec2 penEdge;
 
 layout(constant_id = 0) const bool srgbTarget = false;
 
@@ -86,11 +88,14 @@ void main() {
     vec2 uv = vec2((c & 1) == 0 ? uvBounds.x : uvBounds.z, c < 2 ? uvBounds.y : uvBounds.w);
 #endif
     float scale = 1.0;
-    // A light ring or sector around its light. See isDisplayFigure.
-    bool figure = uv.x < 0.0 && uv.y > 0.0 && offsetScale < 0.0;
+    // A light ring or sector around its light. See isDisplayFigure and figurePen.
+    bool drawnPen = uv.x < -1.5;
+    uint packedPen = drawnPen ? uint(-uv.x - 1.5) : 0u;
+    bool figure = drawnPen || (uv.x < 0.0 && uv.y > 0.0 && offsetScale < 0.0);
     if (offsetScale != 0.0) {
         float worldScale = abs(offsetScale) * transform.pixelsPerMeter;
-        scale = offsetScale < 0.0 ? clamp(worldScale, figure ? uv.y : 0.0, 1.0) : worldScale;
+        float minimum = drawnPen ? float(packedPen >> 12u) / 1023.0 : figure ? uv.y : 0.0;
+        scale = offsetScale < 0.0 ? clamp(worldScale, minimum, 1.0) : worldScale;
     }
     vec2 projected = position;
     vec2 offset = pixelOffset * (scale * transform.glyphScale);
@@ -111,6 +116,20 @@ void main() {
                 offset = cameraSpace(offset);
             }
         }
+    }
+    penEdge = vec2(0);
+    if (drawnPen) {
+        // A small ring keeps a legible line. The extra pixel on each side
+        // leaves room for the smoothed edge.
+        vec2 normal = vec2(cos(uv.y), sin(uv.y));
+        if (transform.oriented != 0u) {
+            normal = cameraSpace(normal);
+            normal.y /= dot(transform.cameraUp, transform.cameraUp);
+            normal = normalize(normal);
+        }
+        float halfWidth = float(packedPen & 2047u) / 64.0 * max(scale * transform.glyphScale, 0.6);
+        penEdge = vec2((packedPen & 2048u) != 0u ? halfWidth + 1.0 : -halfWidth - 1.0, halfWidth);
+        offset += normal * penEdge.x;
     }
 #ifndef FORMAT_UNIFORM
     vec4 display = (transform.flags & 2u) != 0u ? rgba : displayColor(rgba);

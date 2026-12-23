@@ -1,9 +1,12 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <variant>
@@ -32,6 +35,45 @@ static_assert(sizeof(Vertex) == 32);
 // to its offset scale, then shrinking to the minimum scale on wider views.
 constexpr bool isDisplayFigure(const Vertex& vertex) {
     return vertex.u < 0 && vertex.v > 0 && vertex.offsetScale < 0;
+}
+
+// The pen of a figure's stroke, for the GPU copy of its corners. The shader
+// keeps a legible width when a figure shrinks and smooths both edges, which a
+// plain triangle corner cannot describe. The offsets then follow the middle of
+// the pen, v is the direction across it in radians, and u packs three integers:
+// the half width in 1/64 pixel, the side of the corner and the minimum scale.
+// Every value stays below 2^23, so u is exact. Match chart.vert.
+constexpr float figurePenOffset = 2;
+constexpr float figurePenUnitsPerPixel = 64;
+constexpr std::uint32_t figurePenWidthMask = 2047;
+constexpr std::uint32_t figurePenOuterSide = 2048;
+constexpr float figurePenScaleUnits = 1023;
+
+// Corners of one stroke segment: inner, outer, next inner, outer, next outer, next inner.
+inline std::optional<std::array<Vertex, 6>> figurePen(const std::array<Vertex, 6>& quad) {
+    const auto same = [&](std::size_t i, std::size_t j) { return !std::memcmp(&quad[i], &quad[j], sizeof(Vertex)); };
+    if (!std::ranges::all_of(quad, isDisplayFigure) || !same(1, 3) || !same(2, 5)) return {};
+    auto result = quad;
+    const auto edge = [&](std::size_t inner, std::size_t outer) {
+        const auto &a = quad[inner], &b = quad[outer];
+        const auto x = b.offsetX - a.offsetX, y = b.offsetY - a.offsetY;
+        const auto width = std::round(std::hypot(x, y) / 2 * figurePenUnitsPerPixel);
+        if (!(width >= 1 && width <= figurePenWidthMask) || a.v > 1) return false;
+        const auto packed = static_cast<std::uint32_t>(width) |
+            static_cast<std::uint32_t>(std::round(a.v * figurePenScaleUnits)) << 12U;
+        for (const auto corner : {inner, outer}) {
+            auto& vertex = result[corner];
+            vertex.offsetX = a.offsetX + x / 2;
+            vertex.offsetY = a.offsetY + y / 2;
+            vertex.u = -figurePenOffset - static_cast<float>(packed | (corner == outer ? figurePenOuterSide : 0U));
+            vertex.v = std::atan2(y, x);
+        }
+        return true;
+    };
+    if (!edge(0, 1) || !edge(2, 4)) return {};
+    result[3] = result[1];
+    result[5] = result[2];
+    return result;
 }
 
 struct LocalPosition { float x, y; };
@@ -106,8 +148,13 @@ public:
     }
     bool empty() const { return !size(); }
 
+    std::size_t record(std::size_t i) const {
+        if (!indexCount()) return i;
+        return wide() ? std::get<1>(indices_)[i] : std::get<0>(indices_)[i];
+    }
+
     Vertex operator[](std::size_t i) const {
-        if (indexCount()) i = wide() ? std::get<1>(indices_)[i] : std::get<0>(indices_)[i];
+        i = record(i);
         switch (format()) {
         case VertexFormat::solid: {
             const auto& v = std::get<1>(storage_)[i];
@@ -148,8 +195,28 @@ public:
         auto* out = static_cast<std::byte*>(destination);
         const auto v = vertexBytes(), i = indexBytes();
         std::memcpy(out, v.data(), v.size());
+        uploadFigurePens(out);
         if (!i.empty()) std::memcpy(out + v.size(), i.data(), i.size());
         std::memset(out + v.size() + i.size(), 0, uploadBytes() - v.size() - i.size());
+    }
+
+    // Only the GPU copy describes pens, so prepared pages keep their format.
+    void uploadFigurePens(std::byte* out) const {
+        if (format() != VertexFormat::general || std::ranges::none_of(expanded(), isDisplayFigure)) return;
+        for (std::size_t first = 0; first + 6 <= size();) {
+            std::array<Vertex, 6> quad;
+            for (std::size_t i = 0; i < quad.size(); ++i) quad[i] = (*this)[first + i];
+            const auto pen = figurePen(quad);
+            if (!pen) {
+                first += 3;
+                continue;
+            }
+            // Neighbouring segments share indexed corners and agree on their pen.
+            for (std::size_t i = 0; i < pen->size(); ++i) {
+                std::memcpy(out + record(first + i) * sizeof(Vertex), &(*pen)[i], sizeof(Vertex));
+            }
+            first += 6;
+        }
     }
 
     // Accept only exact, complete sprite pairs. A clipped or otherwise

@@ -4,9 +4,13 @@
 
 #include "render/screen_layout.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstring>
 #include <iostream>
 #include <limits>
+#include <numbers>
 
 int main() {
     using namespace chart;
@@ -149,6 +153,43 @@ int main() {
     if (const auto turned = annotationPixel(ring, view.center, view, basis, ChartOffsets::upright);
         std::abs(turned.x) > 1e-4 || std::abs(std::abs(turned.y) - 50) > 1e-4) {
         std::cerr << "A light ring must turn and foreshorten with the chart\n";
+        return 1;
+    }
+    // Wide views shrink rings only where lights crowd each other. Two records
+    // of one light do not, and sizes follow the zoom without a jump.
+    const std::array crowded{Point{0, 0}, Point{1, 0}, Point{1'000, 0}, Point{1'000, 100}, Point{0, 5'000}, Point{20, 5'000}};
+    const auto harbour = lightFigureScales(crowded, crowded.size(), 10);
+    const auto wide = lightFigureScales(crowded, crowded.size(), 200);
+    const auto close20 = lightFigureScales(crowded, crowded.size(), 20);
+    const auto pixels = [](float scale) { return scale * lightRingPixels; };
+    if (std::ranges::any_of(harbour, [](float scale) { return scale != 1; }) || wide[0] != 1 || wide[1] != 1 ||
+        std::abs(pixels(wide[2]) - 30) > 0.01 || wide[3] != wide[2] || std::abs(pixels(wide[4]) - 16) > 0.01 ||
+        !(close20[4] > wide[4] && close20[4] < 1)) {
+        std::cerr << "Crowded lights must get smaller rings on wide views, and isolated ones keep theirs\n";
+        return 1;
+    }
+    for (double metres = 5; metres < 400; metres *= 1.02) {
+        const auto at = [&](double groundMpp) {
+            const std::array pair{Point{0, 0}, Point{4'000 / groundMpp, 0}};
+            return pixels(lightFigureScales(pair, 1, groundMpp).front());
+        };
+        if (std::abs(at(metres) - at(metres * 1.02)) > 3) {
+            std::cerr << "Zooming must not make the ring of a light jump in size\n";
+            return 1;
+        }
+    }
+    // The GPU copy of a stroke segment describes its middle, direction and width.
+    const auto inner = Vertex{0, 0, 40, 0, 7, -1, 0.45F, -5}, outer = Vertex{0, 0, 42, 0, 7, -1, 0.45F, -5};
+    const auto nextInner = Vertex{0, 0, 0, 40, 7, -1, 0.45F, -5}, nextOuter = Vertex{0, 0, 0, 42, 7, -1, 0.45F, -5};
+    const auto stroke = figurePen({inner, outer, nextInner, outer, nextOuter, nextInner});
+    const auto packed = [&](std::size_t i) { return static_cast<std::uint32_t>(-(*stroke)[i].u - figurePenOffset); };
+    if (!stroke || (*stroke)[0].offsetX != 41 || (*stroke)[1].offsetX != 41 || (*stroke)[4].offsetY != 41 ||
+        (*stroke)[1].v != 0 || std::abs((*stroke)[4].v - std::numbers::pi_v<float> / 2) > 1e-6F ||
+        (packed(0) & figurePenWidthMask) != 64 || (packed(0) & figurePenOuterSide) || !(packed(1) & figurePenOuterSide) ||
+        std::abs(static_cast<float>(packed(0) >> 12U) / figurePenScaleUnits - 0.45F) > 1e-3F ||
+        std::memcmp(&(*stroke)[1], &(*stroke)[3], sizeof(Vertex)) || std::memcmp(&(*stroke)[2], &(*stroke)[5], sizeof(Vertex)) ||
+        figurePen({inner, outer, nextInner, nextInner, outer, nextOuter}) || figurePen({glyph, glyph, glyph, glyph, glyph, glyph})) {
+        std::cerr << "A figure stroke must describe its pen, and other triangles must stay unchanged\n";
         return 1;
     }
     const Point origin{3986, 4988};
