@@ -17,6 +17,7 @@
 #include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "portrayal/osea_density.hpp"
+#include "enc/s57_crosswalk.hpp"
 #include "portrayal/osea_water.hpp"
 #include "portrayal/native_enc/scan.hpp"
 #include "portrayal/chart1_instructions.hpp"
@@ -1495,6 +1496,30 @@ void drainageBanks() {
             "Repeated waterway names lost spacing or visibility priority");
 }
 
+// National limits at sea differ from internal ones, and land borders keep
+// the catalogue line.
+void maritimeLimits() {
+    const std::vector<FeatureAttribute> land{{"boundary", std::string("administrative")}};
+    auto sea = land;
+    sea.push_back({"maritime", std::string("yes")});
+    const std::vector<FeatureAttribute> named{{"boundary", std::string("maritime")}};
+    const auto style = [](std::string_view type, const auto& source) {
+        return native_enc_detail::osea_limit_stroke(s101FeatureAcronym(type), source);
+    };
+    const auto territorial = style("TerritorialSeaArea", sea);
+    require(territorial && territorial->dashes.size() == 2, "Territorial sea is not a dash-dot line");
+    for (const auto* type : {"ContiguousZone", "ExclusiveEconomicZone", "ContinentalShelfArea"}) {
+        const auto zone = style(type, sea);
+        require(zone && zone->dashes.size() == 2 && zone->width < territorial->width, "Zone resembles a territorial sea");
+    }
+    for (const auto* type : {"StraightTerritorialSeaBaseline", "AdministrationArea"}) {
+        const auto limit = style(type, sea);
+        require(limit && limit->dashes.size() == 1 && limit->width < territorial->width, "Internal limit too prominent");
+    }
+    require(style("AdministrationArea", named).has_value(), "Missed boundary=maritime");
+    require(!style("AdministrationArea", land) && !style("RestrictedArea", sea), "Changed a line that is not a limit at sea");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1504,6 +1529,7 @@ int main(int argc, char** argv) {
     try {
         chart::platform::initializeRuntime();
         drainageBanks();
+        maritimeLimits();
         run(pattern, argc == 2 ? argv[1] : "");
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

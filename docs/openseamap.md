@@ -131,6 +131,19 @@ bottom materials can share an anchor without repeating the place name.
 An area designation alone supplies no anchoring prohibition. The presence
 of an elevation on land supplies no depth information about nearby water.
 
+## Limits at sea
+
+OSEA tiles built since December 2026 carry the limits OpenStreetMap maps with `maritime=yes`. The S-101 catalogue draws all of them as the same grey dash. For community tiles, BBN separates national limits from internal ones:
+
+| Limit | Line |
+| --- | --- |
+| Territorial sea, including the border between two countries | Heavy dash-dot |
+| Contiguous zone, exclusive economic zone, continental shelf | Thin dash-dot |
+| Territorial sea baseline | Thin grey dash |
+| State, provincial and municipal limits at sea | Fine grey dots |
+
+Territorial seas are visible from 1:4,999,999. Inspect a line for its OSM tags, which often name the neighbouring countries. The lines are community data without legal authority. They can be missing, outdated or disputed, and a gap does not mean that a limit ends there. Official charts keep the catalogue portrayal.
+
 ## Incompletely surveyed water
 
 BBN applies the S-101 `PRTSUR01` incompletely surveyed area pattern to every
