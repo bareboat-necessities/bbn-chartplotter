@@ -291,9 +291,9 @@ void testFilterKernel() {
             for (int x = -1; x <= size + 1; ++x) grid.push_back(project(x, y));
         }
         Raster output{{}, unsigned(size), unsigned(size), std::vector<std::uint8_t>(size * size * 4)};
-        bsb::Scanlines lines;
+        bsb::Scanlines lines(band);
         bsb::FilterBatch serial(nullptr);
-        require(bsb::filterStrip(band, palette, std::move(grid), ring, output, 0, size, mode, {}, {}, lines, serial),
+        require(bsb::filterStrip(lines, palette, std::move(grid), ring, output, 0, size, mode, {}, {}, serial),
                 "Synthetic footprint failed");
         return output;
     };
