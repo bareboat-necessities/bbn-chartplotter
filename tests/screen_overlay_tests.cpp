@@ -213,14 +213,15 @@ void roundedBoxes() {
         scene.project(coordinates, view, size, {}, 0);
         expect(scene.rebuiltMeshes() == before + 1, "Unchanged rounded box was rebuilt");
     }
-    auto open = box, skewed = box, triangle = box, negative = box, infinite = box;
+    auto open = box, skewed = box, triangle = box, negative = box, infinite = box, mark = box;
     open.closed = false;
     skewed.points[0].x += 5;
     triangle.points.pop_back();
     negative.cornerRadius = -1;
     infinite.cornerRadius = std::numeric_limits<double>::infinity();
+    mark.cornerMark = -1;
     OverlayId id = 10;
-    for (const auto& path : {open, skewed, triangle, negative, infinite}) {
+    for (const auto& path : {open, skewed, triangle, negative, infinite, mark}) {
         bool rejected{};
         try {
             scene.apply({{{id++, path, style, {}}}, {}});

@@ -32,8 +32,8 @@ std::string scaleText(const ChartStackEntry& key) {
     return key.band ? ui::tr("Band") + " " + std::to_string(key.band) : ui::tr("Scale unknown");
 }
 
-OverlayScreenPath box(Bounds b, double r = 0) {
-    return {{{b.west, b.south}, {b.east, b.south}, {b.east, b.north}, {b.west, b.north}}, true, r};
+OverlayScreenPath box(Bounds b, double r = 0, double mark = 0) {
+    return {{{b.west, b.south}, {b.east, b.south}, {b.east, b.north}, {b.west, b.north}}, true, r, mark};
 }
 
 } // namespace
@@ -366,12 +366,13 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
         buttons_.push_back({b, {Action::key, key.id}});
         const double cx = b.center().x;
         if (focused) anchor = cx;
-        add(box(b, quilt_->single ? 0 : 6), {border, fill, selected || focused ? 3. : 1.}, 96);
+        const double radius = quilt_->single ? 0 : 6;
+        add(box(b, radius), {border, fill, selected || focused ? 3. : 1.}, 96);
         text({cx, y + 15}, chartName(key), stride - 16, 14, foreground);
         text({cx, y + 34}, !key.available ? ui::tr("Unavailable") : hidden ? ui::tr("Hidden") : scaleText(key), stride - 16, 13, foreground);
         if (hidden) {
             const auto red = color(235, 79, 74);
-            add(OverlayScreenPath{{{b.east - 16, y}, {b.east, y}, {b.east, y + 16}}, true}, {red, red, 1}, 97);
+            add(box(b, radius, 16), {red, red, 0}, 97);
         }
         if (top) add(box({cx - 15, y + 43, cx + 15, y + 46}), {foreground, foreground, 1}, 97);
     }

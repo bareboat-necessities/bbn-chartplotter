@@ -99,6 +99,9 @@ struct OverlayScreenPath {
     // Rounds a closed, axis-aligned rectangle. Its border stays inside the
     // rectangle and its edges are antialiased without relying on multisampling.
     double cornerRadius{};
+    // Paints only the top right corner of that rectangle, cut diagonally this
+    // far along both sides. It follows the same rounding and antialiasing.
+    double cornerMark{};
     bool operator==(const OverlayScreenPath&) const = default;
 };
 struct OverlayImage {

@@ -419,7 +419,32 @@ void testRoundedBoxAntialiasing(chart::Renderer& renderer) {
         expect(blended.size() >= 6, "Rounded corners lost antialiasing with one Vulkan sample");
         expect(pixel(image, x0, y0) == pixel(before, x0, y0), "Rounded corner was painted square");
     }
-    renderer.applyUiBatch({{}, {803}});
+    // A mark over the box covers its top right corner and nothing outside it.
+    constexpr auto red = color(235, 79, 74);
+    auto marked = path;
+    marked.cornerMark = 16;
+    renderer.applyUiBatch({{{803, path, {rim, fill, 1}, {.pickable = false}}}, {}});
+    const auto plain = snapshot(renderer, view);
+    renderer.applyUiBatch({{{804, marked, {red, red, 0}, {.pickable = false, .zOrder = 1}}}, {}});
+    const auto image = snapshot(renderer, view);
+    std::set<std::uint32_t> diagonal;
+    for (int y = 170; y < 230; ++y) {
+        for (int x = 254; x < 386; ++x) {
+            const auto ink = pixel(image, x, y);
+            const auto depth = (379.5 - x) + (y - 175.5); // Pixel center from the square corner.
+            const bool inside = x < 380 && y >= 176;
+            if (!inside || depth > 17.5) {
+                expect(ink == pixel(plain, x, y), "Corner mark painted outside its triangle");
+            } else if (depth > 8 && depth < 14.5) {
+                expect(ink == red, "Corner mark is not solid");
+            } else if (depth >= 14.5 && ink != red && ink != pixel(plain, x, y)) {
+                diagonal.insert(ink);
+            }
+        }
+    }
+    expect(pixel(image, 379, 176) == pixel(before, 379, 176), "Corner mark squared off the rounded corner");
+    expect(!diagonal.empty(), "Corner mark has a jagged diagonal with one Vulkan sample");
+    renderer.applyUiBatch({{}, {803, 804}});
     expect(snapshot(renderer, view).rgba == before.rgba, "Removing the rounded box did not restore the chart");
 }
 

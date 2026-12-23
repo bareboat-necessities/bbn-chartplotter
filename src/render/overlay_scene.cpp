@@ -74,7 +74,7 @@ void appendShapes(const OGRGeometry& geometry, std::vector<GeographicShape>& sha
 
 bool roundedBox(const OverlayGeometry& geometry) {
     const auto* path = std::get_if<OverlayScreenPath>(&geometry);
-    return path && path->cornerRadius > 0;
+    return path && (path->cornerRadius > 0 || path->cornerMark > 0);
 }
 
 // Rasterized from the display density, so a DPI change needs a new mesh.
@@ -157,7 +157,7 @@ struct OverlayPaint {
 
     // Fade each edge over one physical pixel in the vertex colors. This keeps
     // corners smooth with a single Vulkan sample and needs no texture.
-    void roundedBox(Bounds area, double radius, Point pixelsPerLogical) {
+    void roundedBox(Bounds area, double radius, double mark, Point pixelsPerLogical) {
         // Work in physical pixels. Whole-pixel edges keep straight sides sharp.
         const Bounds box{std::round(area.west * pixelsPerLogical.x), std::round(area.south * pixelsPerLogical.y),
                          std::round(area.east * pixelsPerLogical.x), std::round(area.north * pixelsPerLogical.y)};
@@ -165,24 +165,32 @@ struct OverlayPaint {
         const auto limit = std::min(box.east - box.west, box.north - box.south) * .5;
         if (!(limit > 0)) return;
         radius = std::min(radius * scale, limit);
+        // Leave room for the arc and the faded edges on both sides of it.
+        if (mark > 0) mark = std::max(std::min(mark * scale, limit * 2), radius + 3);
         // Keep each chord within about 1/10 pixel of its arc.
         const auto steps = static_cast<int>(std::clamp(std::ceil(1.8 * std::sqrt(radius)), 2., 32.));
-        const auto count = static_cast<std::size_t>(4 * (steps + 1));
+        const auto count = static_cast<std::size_t>(mark > 0 ? steps + 3 : 4 * (steps + 1));
         const auto contour = [&](double inset) {
             inset = std::min(inset, limit);
             const auto center = std::max(radius, inset);
             const auto arc = std::max(0., radius - inset);
             std::vector<Point> points;
             points.reserve(count);
-            for (int corner = 0; corner < 4; ++corner) {
+            const auto add = [&](double x, double y) {
+                points.push_back({x / pixelsPerLogical.x, y / pixelsPerLogical.y});
+            };
+            // Where the inset diagonal meets the inset top and right sides.
+            const auto cut = mark - inset * (1 + std::numbers::sqrt2);
+            if (mark > 0) add(box.east - cut, box.south + inset);
+            for (int corner = mark > 0 ? 1 : 0; corner < (mark > 0 ? 2 : 4); ++corner) {
                 const Point middle{corner == 0 || corner == 3 ? box.west + center : box.east - center,
                                    corner < 2 ? box.south + center : box.north - center};
                 for (int step = 0; step <= steps; ++step) {
                     const auto angle = (corner + 2 + static_cast<double>(step) / steps) * std::numbers::pi / 2;
-                    points.push_back({(middle.x + arc * std::cos(angle)) / pixelsPerLogical.x,
-                                      (middle.y + arc * std::sin(angle)) / pixelsPerLogical.y});
+                    add(middle.x + arc * std::cos(angle), middle.y + arc * std::sin(angle));
                 }
             }
+            if (mark > 0) add(box.east - inset, box.south + cut);
             return points;
         };
         const auto band = [&](const std::vector<Point>& outer, std::uint32_t outerInk,
@@ -570,7 +578,9 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
             require(geometry.points.size() >= (geometry.closed ? 3 : 2));
             for (const auto point : geometry.points) require(finite(point));
             require(std::isfinite(geometry.cornerRadius) && geometry.cornerRadius >= 0);
-            if (geometry.cornerRadius > 0) {
+            require(std::isfinite(geometry.cornerMark) && geometry.cornerMark >= 0);
+            const bool rounded = roundedBox(item.geometry);
+            if (rounded) {
                 const auto& p = geometry.points;
                 require(geometry.closed && p.size() == 4);
                 require((p[0].y == p[1].y && p[1].x == p[2].x && p[2].y == p[3].y && p[3].x == p[0].x) ||
@@ -582,7 +592,7 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
             if (geometry.closed) {
                 Polygon polygon;
                 polygon.paths.push_back(geometry.points);
-                if (hasFill && !geometry.cornerRadius) polygon.triangles = triangulate(polygon.paths);
+                if (hasFill && !rounded) polygon.triangles = triangulate(polygon.paths);
                 addShape(std::move(polygon));
             } else addShape(geometry.points);
         } else if constexpr (std::is_same_v<T, OverlayRaster>) {
@@ -754,8 +764,10 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
         }
         if (mesh->screenRaster && mesh->screenRaster->image) paint.screenRaster(mesh->screenRaster->bounds);
         if (rounded) {
-            const auto radius = std::get<OverlayScreenPath>(item.geometry).cornerRadius;
-            for (const auto& shape : geometry.shapes) paint.roundedBox(shape.bounds, radius, pixelsPerLogical);
+            const auto& path = std::get<OverlayScreenPath>(item.geometry);
+            for (const auto& shape : geometry.shapes) {
+                paint.roundedBox(shape.bounds, path.cornerRadius, path.cornerMark, pixelsPerLogical);
+            }
         } else if (!screenStroke) for (const auto& shape : geometry.shapes) {
             const auto centre = shape.bounds.center();
             paint.worldShift = nearestWorldCopy(centre, view.center.x).x - centre.x;
