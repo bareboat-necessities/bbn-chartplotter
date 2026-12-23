@@ -1,6 +1,6 @@
 {
-  "revision": "4c3e460a88c2ea6be13d61eab47fbe5611c96491",
-  "plotter_sha256": "3bd859831a2a21a00bfe1338fa7fddeeff23ff08db966e0017a1e453cf5323f2",
+  "revision": "7a183367c93109a68afba583c3701a4bd4c61d12",
+  "plotter_sha256": "72c9e5883f192e057a29eb9e4a751c7a9becdf693662f67baad29deb72b26482",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-22T23:49:42.804758+00:00",
+      "retrieved_utc": "2026-12-23T01:16:18.762792+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "8d520ac2369ed457e0e9ff635415cfa4ab07ed99f20a36e6236f8652385a8949"
@@ -102,7 +102,7 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-22T23:49:47.910054+00:00",
+      "retrieved_utc": "2026-12-23T01:16:25.757684+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
         "sha256": "48e5e3a287d94d0bf262e51fc6dbb64406859e9b92fd11f9c20b735302360daa"
@@ -178,7 +178,7 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-22T23:50:05.420950+00:00",
+      "retrieved_utc": "2026-12-23T01:16:41.402587+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
         "sha256": "3028e9ba314861f400d55ecab7f5582af8ce6aca15f65a9a49b55c2d9e1596c9"
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-22T23:50:09.702704+00:00",
+      "retrieved_utc": "2026-12-23T01:16:46.264681+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "2f5147b9c42f40d0daeaa18282412727a5dd4be964a48ab7c74dd230eb0f129d"
