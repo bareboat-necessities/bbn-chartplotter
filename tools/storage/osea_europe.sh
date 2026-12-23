@@ -7,6 +7,7 @@ for file in tiles/include/osea/{reader,identity,vocabulary,hydro}.hpp tiles/src/
     cmp "$file" "src/third_party/osea/${file##*/}"
 done
 root=$PWD
+mode=$1
 verify_depth_policy() {
     local market=$1 index=$2
     shift 2
@@ -41,7 +42,11 @@ check_grid() (
         ($catalog + ([.assets[].bytes] | add) +
          ([.tiles[].depth? | select(.)] | unique_by(.sha256) | map(.bytes) | add // 0) <= $limit)
     ' "$1" >/dev/null
-    jq -e '.progress.complete == true and .progress.pending == [] and
+    # A regional rebuild publishes usable snapshots before it finishes. The
+    # checks above already require every frozen cell, so pull requests can
+    # accept one. Full verification still needs the finished catalog.
+    jq -e --arg mode "$mode" '.progress.complete == (.progress.pending == []) and
+           (.progress.complete or $mode == "check-live") and
            (.bands|map(.band)) == [1,2,3,4,5] and
            all(.tiles[]|select(.id|startswith("b4_")); (.features | length) == 2)' "$1" >/dev/null
 )
@@ -63,6 +68,8 @@ for country in europe australia japan; do
     check_grid "$index" "$country"
     if [[ $country == europe ]]; then python3 tools/storage/pack.py --check-catalog "$index"; fi
     echo "Verified $country catalog $(hash_file "$index")"
+    jq -r 'select(.progress.complete | not) |
+        "::notice::Rebuild in progress, \(.progress.pending | length) of \(.progress.expected) regions pending"' "$index"
 done
 if [[ $1 == check-live ]]; then exit 0; fi
 mkdir report
