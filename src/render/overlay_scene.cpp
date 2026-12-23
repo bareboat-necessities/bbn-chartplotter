@@ -72,6 +72,18 @@ void appendShapes(const OGRGeometry& geometry, std::vector<GeographicShape>& sha
     }
 }
 
+bool roundedBox(const OverlayGeometry& geometry) {
+    const auto* path = std::get_if<OverlayScreenPath>(&geometry);
+    return path && (path->cornerRadius > 0 || path->cornerMark > 0);
+}
+
+// Rasterized from the display density, so a DPI change needs a new mesh.
+bool dependsOnPixelScale(const DynamicOverlay& item) {
+    const auto* path = std::get_if<OverlayScreenPath>(&item.geometry);
+    return std::holds_alternative<OverlayAnnotation>(item.geometry) || roundedBox(item.geometry) ||
+        (path && (!(item.style.fill >> 24U) || needsShapeCoverage(*path)));
+}
+
 std::uint32_t tint(std::uint32_t rgba, double opacity) {
     return (rgba & 0x00ff'ffffU) | (static_cast<std::uint32_t>(std::lround((rgba >> 24U) * opacity)) << 24U);
 }
@@ -141,6 +153,77 @@ struct OverlayPaint {
         for (std::size_t i = 1; i < points.size(); ++i) segment(points[i - 1], points[i], ink, style.lineWidthPixels);
         if (closed && points.front() != points.back()) {
             segment(points.back(), points.front(), ink, style.lineWidthPixels);
+        }
+    }
+
+    // Fade each edge over one physical pixel in the vertex colors. This keeps
+    // corners smooth with a single Vulkan sample and needs no texture.
+    void roundedBox(Bounds area, double radius, double mark, Point pixelsPerLogical) {
+        // Work in physical pixels. Whole-pixel edges keep straight sides sharp.
+        const Bounds box{std::round(area.west * pixelsPerLogical.x), std::round(area.south * pixelsPerLogical.y),
+                         std::round(area.east * pixelsPerLogical.x), std::round(area.north * pixelsPerLogical.y)};
+        const auto scale = std::min(pixelsPerLogical.x, pixelsPerLogical.y);
+        const auto limit = std::min(box.east - box.west, box.north - box.south) * .5;
+        if (!(limit > 0)) return;
+        radius = std::min(radius * scale, limit);
+        // Leave room for the arc and the faded edges on both sides of it.
+        if (mark > 0) mark = std::max(std::min(mark * scale, limit * 2), radius + 3);
+        // Keep each chord within about 1/10 pixel of its arc.
+        const auto steps = static_cast<int>(std::clamp(std::ceil(1.8 * std::sqrt(radius)), 2., 32.));
+        const auto count = static_cast<std::size_t>(mark > 0 ? steps + 3 : 4 * (steps + 1));
+        const auto contour = [&](double inset) {
+            inset = std::min(inset, limit);
+            const auto center = std::max(radius, inset);
+            const auto arc = std::max(0., radius - inset);
+            std::vector<Point> points;
+            points.reserve(count);
+            const auto add = [&](double x, double y) {
+                points.push_back({x / pixelsPerLogical.x, y / pixelsPerLogical.y});
+            };
+            // Where the inset diagonal meets the inset top and right sides.
+            const auto cut = mark - inset * (1 + std::numbers::sqrt2);
+            if (mark > 0) add(box.east - cut, box.south + inset);
+            for (int corner = mark > 0 ? 1 : 0; corner < (mark > 0 ? 2 : 4); ++corner) {
+                const Point middle{corner == 0 || corner == 3 ? box.west + center : box.east - center,
+                                   corner < 2 ? box.south + center : box.north - center};
+                for (int step = 0; step <= steps; ++step) {
+                    const auto angle = (corner + 2 + static_cast<double>(step) / steps) * std::numbers::pi / 2;
+                    add(middle.x + arc * std::cos(angle), middle.y + arc * std::sin(angle));
+                }
+            }
+            if (mark > 0) add(box.east - inset, box.south + cut);
+            return points;
+        };
+        const auto band = [&](const std::vector<Point>& outer, std::uint32_t outerInk,
+                              const std::vector<Point>& inner, std::uint32_t innerInk) {
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto next = (i + 1) % count;
+                vertex(outer[i], outerInk);
+                vertex(outer[next], outerInk);
+                vertex(inner[i], innerInk);
+                vertex(inner[i], innerInk);
+                vertex(outer[next], outerInk);
+                vertex(inner[next], innerInk);
+            }
+        };
+        const auto clear = [](std::uint32_t ink) { return ink & 0x00ff'ffffU; };
+        const auto fill = tint(style.fill, style.opacity);
+        const auto ink = tint(style.stroke, style.opacity);
+        // A border in the fill color would blend translucent ink twice.
+        const bool border = ink >> 24U && style.lineWidthPixels > 0 && ink != fill;
+        const auto width = border ? std::max(1., std::round(style.lineWidthPixels * scale)) : 0.;
+        if (fill >> 24U) {
+            // An opaque border hides the edge of the fill beneath its middle.
+            const auto edge = width * .5;
+            const auto inside = contour(edge + .5);
+            band(contour(edge - .5), clear(fill), inside, fill);
+            for (std::size_t i = 2; i < count; ++i) triangle(inside[0], inside[i - 1], inside[i], fill);
+        }
+        if (border) {
+            const auto outer = contour(.5), inner = contour(width - .5);
+            band(contour(-.5), clear(ink), outer, ink);
+            if (width > 1) band(outer, ink, inner, ink);
+            band(inner, ink, contour(width + .5), clear(ink));
         }
     }
 
@@ -495,13 +578,22 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
         } else if constexpr (std::is_same_v<T, OverlayScreenPath>) {
             require(geometry.points.size() >= (geometry.closed ? 3 : 2));
             for (const auto point : geometry.points) require(finite(point));
+            require(std::isfinite(geometry.cornerRadius) && geometry.cornerRadius >= 0);
+            require(std::isfinite(geometry.cornerMark) && geometry.cornerMark >= 0);
+            const bool rounded = roundedBox(item.geometry);
+            if (rounded) {
+                const auto& p = geometry.points;
+                require(geometry.closed && p.size() == 4);
+                require((p[0].y == p[1].y && p[1].x == p[2].x && p[2].y == p[3].y && p[3].x == p[0].x) ||
+                        (p[0].x == p[1].x && p[1].y == p[2].y && p[2].x == p[3].x && p[3].y == p[0].y));
+            }
             if (!prepared->charge.tryGrow(geometry.points.size() * sizeof(Point), priority)) {
                 throw ResourcePressure("Screen overlay path");
             }
             if (geometry.closed) {
                 Polygon polygon;
                 polygon.paths.push_back(geometry.points);
-                if (hasFill) polygon.triangles = triangulate(polygon.paths);
+                if (hasFill && !rounded) polygon.triangles = triangulate(polygon.paths);
                 addShape(std::move(polygon));
             } else addShape(geometry.points);
         } else if constexpr (std::is_same_v<T, OverlayRaster>) {
@@ -646,8 +738,9 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
     const auto& geometry = *entry.geometry;
     const bool screenPath = std::holds_alternative<OverlayScreenPath>(item.geometry);
     const auto* annotation = std::get_if<OverlayAnnotation>(&item.geometry);
-    const bool screenStroke = screenPath && !(item.style.fill >> 24U);
-    bool screenShape = screenPath && !screenStroke &&
+    const bool rounded = roundedBox(item.geometry);
+    const bool screenStroke = screenPath && !rounded && !(item.style.fill >> 24U);
+    bool screenShape = screenPath && !rounded && !screenStroke &&
         needsShapeCoverage(std::get<OverlayScreenPath>(item.geometry));
     const auto anchor = geometry.bounds.valid() ? geometry.bounds.center() : view.center;
     const auto shift = nearestWorldCopy(anchor, view.center.x).x - anchor.x;
@@ -682,7 +775,12 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
         if (mesh->screenRaster && mesh->screenRaster->image) {
             paint.screenRaster(mesh->screenRaster->bounds, screenShape ? color(255, 255, 255) : item.style.stroke);
         }
-        if (!screenStroke && !screenShape) for (const auto& shape : geometry.shapes) {
+        if (rounded) {
+            const auto& path = std::get<OverlayScreenPath>(item.geometry);
+            for (const auto& shape : geometry.shapes) {
+                paint.roundedBox(shape.bounds, path.cornerRadius, path.cornerMark, pixelsPerLogical);
+            }
+        } else if (!screenStroke && !screenShape) for (const auto& shape : geometry.shapes) {
             const auto centre = shape.bounds.center();
             paint.worldShift = nearestWorldCopy(centre, view.center.x).x - centre.x;
             if (!screenPath && geometry.shapes.size() > 1 && item.policy.depth == OverlayDepth::seaLevel) {
@@ -792,11 +890,7 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         const auto& policy = item.policy;
         const bool geographic = !std::holds_alternative<OverlayAnnotation>(item.geometry) &&
                                 !std::holds_alternative<OverlayScreenPath>(item.geometry);
-        const auto* path = std::get_if<OverlayScreenPath>(&item.geometry);
-        if (dpiChanged && (std::holds_alternative<OverlayAnnotation>(item.geometry) ||
-            (path && (!(item.style.fill >> 24U) || needsShapeCoverage(*path))))) {
-            entry.meshDirty = true;
-        }
+        if (dpiChanged && dependsOnPixelScale(item)) entry.meshDirty = true;
         // A multipart highlight can use a different world copy for each
         // component. Only one shared translation is possible per draw.
         const bool canTranslate = geographic && policy.depth == OverlayDepth::seaLevel &&

@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <numbers>
 #include <set>
 #include <stdexcept>
@@ -188,6 +189,44 @@ void strokeCoverage() {
                "Stroke antialiasing spread across more than one physical pixel per edge");
         expect(nonzeroRows >= std::floor(2 * scale.y) && nonzeroRows <= std::ceil(2 * scale.y) + 1,
                "Stroke changed its logical thickness at another display density");
+    }
+}
+
+void roundedBoxes() {
+    const Point size{800, 600};
+    const View view{{0, 0}, 1, 0, 0};
+    const OverlayScreenPath box{{{100, 100}, {220, 100}, {220, 148}, {100, 148}}, true, 6};
+    const OverlayStyle style{color(255, 204, 86), color(20, 92, 67), 1};
+    OverlayScene scene;
+    expect(scene.apply({{{1, box, style, {.pickable = false}}}, {}}).rejected.empty(), "Rounded box was rejected");
+    for (const auto scale : {Point{1, 1}, Point{2, 2}, Point{1.25, 1.5}}) {
+        const auto before = scene.rebuiltMeshes();
+        const ChartCoordinates coordinates(view, size, {size.x * scale.x, size.y * scale.y});
+        scene.project(coordinates, view, size, {}, 0);
+        expect(scene.rebuiltMeshes() == before + 1, "Rounded box kept the edge width of another display density");
+        expect(scene.draws().size() == 1 && !scene.draws()[0].image, "Rounded box allocated a texture");
+        const auto& draw = scene.draws()[0];
+        // Half a pixel of fade and half a pixel of alignment to the pixel grid.
+        expect(std::abs(draw.bounds.west - 100) <= 1.01 / scale.x && std::abs(draw.bounds.east - 220) <= 1.01 / scale.x &&
+               std::abs(draw.bounds.south - 100) <= 1.01 / scale.y && std::abs(draw.bounds.north - 148) <= 1.01 / scale.y,
+               "Rounded box border left its rectangle");
+        scene.project(coordinates, view, size, {}, 0);
+        expect(scene.rebuiltMeshes() == before + 1, "Unchanged rounded box was rebuilt");
+    }
+    auto open = box, skewed = box, triangle = box, negative = box, infinite = box, mark = box;
+    open.closed = false;
+    skewed.points[0].x += 5;
+    triangle.points.pop_back();
+    negative.cornerRadius = -1;
+    infinite.cornerRadius = std::numeric_limits<double>::infinity();
+    mark.cornerMark = -1;
+    OverlayId id = 10;
+    for (const auto& path : {open, skewed, triangle, negative, infinite, mark}) {
+        bool rejected{};
+        try {
+            scene.apply({{{id++, path, style, {}}}, {}});
+        } catch (const std::invalid_argument&) { rejected = true; }
+        expect(rejected, "Invalid rounded box was accepted");
     }
 }
 
@@ -400,6 +439,7 @@ int main() {
         openBridgeIcons();
         inspectionLanguages();
         strokeCoverage();
+        roundedBoxes();
         shapeCoverage();
         rasterBudgets();
         sceneCaching();

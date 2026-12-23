@@ -383,6 +383,77 @@ void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
     expect(snapshot(renderer, view).rgba == before.rgba, "Removing UI masks did not restore the chart");
 }
 
+void testRoundedBoxAntialiasing(chart::Renderer& renderer) {
+    using namespace chart;
+    const View view{{0, 0}, 2};
+    const auto before = snapshot(renderer, view);
+    constexpr auto rim = color(255, 204, 86), fill = color(20, 92, 67);
+    const Bounds box{260, 176, 380, 224};
+    const OverlayScreenPath path{{{box.west, box.south}, {box.east, box.south},
+                                  {box.east, box.north}, {box.west, box.north}}, true, 6};
+    for (const int border : {1, 3}) {
+        renderer.applyUiBatch({{{803, path, {rim, fill, static_cast<double>(border)}, {.pickable = false}}}, {}});
+        const auto image = snapshot(renderer, view);
+        const int x0 = 260, x1 = 379, y0 = 176, y1 = 223;
+        for (int i = 0; i < 5; ++i) {
+            const auto expected = [&](int x, int y) {
+                return i == 0 ? pixel(before, x, y) : i <= border ? rim : fill;
+            };
+            // Straight sides stay sharp, with the border inside the box.
+            const std::array sides{std::pair{320, y0 + i - 1}, std::pair{320, y1 - i + 1},
+                                   std::pair{x0 + i - 1, 200}, std::pair{x1 - i + 1, 200}};
+            for (const auto& [x, y] : sides) {
+                expect(pixel(image, x, y) == expected(x, y), "Rounded box blurred or moved a straight side");
+            }
+        }
+        // This renderer has one Vulkan sample, so any blended color comes
+        // from the shape itself. All four corners must have the same coverage.
+        std::set<std::uint32_t> blended;
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                const auto ink = pixel(image, x0 + x, y0 + y);
+                if (ink != rim && ink != fill && ink != pixel(before, x0 + x, y0 + y)) blended.insert(ink);
+                for (const auto other : {pixel(image, x1 - x, y0 + y), pixel(image, x0 + x, y1 - y),
+                                         pixel(image, x1 - x, y1 - y)}) {
+                    for (int shift : {0, 8, 16}) {
+                        const int a = (ink >> shift) & 255U, b = (other >> shift) & 255U;
+                        expect(std::abs(a - b) <= 3, "Rounded corners are not symmetric");
+                    }
+                }
+            }
+        }
+        expect(blended.size() >= 6, "Rounded corners lost antialiasing with one Vulkan sample");
+        expect(pixel(image, x0, y0) == pixel(before, x0, y0), "Rounded corner was painted square");
+    }
+    // A mark over the box covers its top right corner and nothing outside it.
+    constexpr auto red = color(235, 79, 74);
+    auto marked = path;
+    marked.cornerMark = 16;
+    renderer.applyUiBatch({{{803, path, {rim, fill, 1}, {.pickable = false}}}, {}});
+    const auto plain = snapshot(renderer, view);
+    renderer.applyUiBatch({{{804, marked, {red, red, 0}, {.pickable = false, .zOrder = 1}}}, {}});
+    const auto image = snapshot(renderer, view);
+    std::set<std::uint32_t> diagonal;
+    for (int y = 170; y < 230; ++y) {
+        for (int x = 254; x < 386; ++x) {
+            const auto ink = pixel(image, x, y);
+            const auto depth = (379.5 - x) + (y - 175.5); // Pixel center from the square corner.
+            const bool inside = x < 380 && y >= 176;
+            if (!inside || depth > 17.5) {
+                expect(ink == pixel(plain, x, y), "Corner mark painted outside its triangle");
+            } else if (depth > 8 && depth < 14.5) {
+                expect(ink == red, "Corner mark is not solid");
+            } else if (depth >= 14.5 && ink != red && ink != pixel(plain, x, y)) {
+                diagonal.insert(ink);
+            }
+        }
+    }
+    expect(pixel(image, 379, 176) == pixel(before, 379, 176), "Corner mark squared off the rounded corner");
+    expect(!diagonal.empty(), "Corner mark has a jagged diagonal with one Vulkan sample");
+    renderer.applyUiBatch({{}, {803, 804}});
+    expect(snapshot(renderer, view).rgba == before.rgba, "Removing the rounded box did not restore the chart");
+}
+
 void testUiIsolation(chart::Renderer& renderer, const chart::ResourceManager& resources) {
     using namespace chart;
     const View view{{0, 0}, 2};
@@ -3854,6 +3925,7 @@ int main(int argc, char** argv) {
         testMultipartHighlightAtDateline(renderer);
         testCriticalRasterAdmission(renderer, *resources);
         testScreenOverlayAntialiasing(renderer);
+        testRoundedBoxAntialiasing(renderer);
         testUiIsolation(renderer, *resources);
         testOverlayReplacementUnderPressure(renderer, *resources);
         testPresentedOverlayAvailability(renderer, *resources);

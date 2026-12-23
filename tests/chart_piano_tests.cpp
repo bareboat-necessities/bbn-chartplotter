@@ -6,6 +6,7 @@
 #include "ui/language.hpp"
 #include "render/overlay_scene.hpp"
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -78,6 +79,7 @@ void controls() {
             Bounds box;
             for (auto point : path->points) box.include(point);
             if (box.center().x != p.x || !box.contains({p.x, p.y, p.x, p.y})) continue;
+            expect(path->cornerRadius > 0, "Chart key lost its smooth rounded corners");
             expect(box.east - box.west >= 44 && box.north - box.south >= 44, "Chart touch target too small");
             const auto fill = item.style.fill;
             return std::array{fill & 255U, (fill >> 8) & 255U, (fill >> 16) & 255U};
@@ -111,6 +113,10 @@ void controls() {
     tap(position(batch, "Hide"));
     batch = render();
     expect(piano.quilt()->hidden.contains("US5PORT1") && label(batch, "Hidden"), "Hidden key lost");
+    expect(std::ranges::count_if(batch.upsert, [](const DynamicOverlay& item) {
+        const auto* path = std::get_if<OverlayScreenPath>(&item.geometry);
+        return path && path->cornerMark > 0 && path->cornerRadius > 0;
+    }) == 1, "Hidden key lost its rounded corner mark");
     expect(!tap(port) && piano.quilt()->hidden.empty(), "Hidden key cannot be restored");
     batch = render();
     SDL_Event mouse{};
