@@ -125,6 +125,20 @@ inline VisibilityRejection visibilityDecision(const VisibilityMetadata& feature,
     return evaluateVisibility(feature, groundMpp, settings, previouslyVisible).reason();
 }
 
+// Lights, buoys and beacons that guide a vessel. Local marks stay optional.
+inline bool isNavigationAid(VisibilityClass category) {
+    return category == VisibilityClass::landfall || category == VisibilityClass::offshoreAid ||
+        category == VisibilityClass::channelAid;
+}
+
+// Up to this scale, and at any scale in Full mode, every eligible aid is drawn.
+// On wider views an aid yields only to another aid.
+inline constexpr double everyAidGroundMpp = 5.0;
+
+inline bool showsEveryAid(double groundMpp, DeclutterMode mode) {
+    return mode == DeclutterMode::full || groundMpp <= everyAidGroundMpp;
+}
+
 // Larger ranks win collision arbitration. Paint priorities stay with the
 // underlying portrayal instructions, including when labels are moved.
 inline int visibilityPriority(const VisibilityMetadata& feature, double groundMpp) {

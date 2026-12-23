@@ -46,6 +46,10 @@ inline Point annotationPixel(const Vertex& vertex, Point origin, const View& vie
             dot(world, basis.vertical) / view.metersPerPixel + offset.y};
 }
 
+// Navigation aids share space with everything except other aids. A hazard's
+// depth readout shares space with aids, so showing one never hides the other.
+enum class LayoutRole : std::uint8_t { annotation, navigationAid, hazardDepth };
+
 // All bounds and offsets are in logical pixels relative to the view center.
 class ScreenLayout {
 public:
@@ -61,7 +65,8 @@ public:
     // required portrayals bypass collisions. A nonzero association lets a
     // dependent mark overlap its own body while still avoiding sibling marks.
     [[nodiscard]] std::optional<Point> place(Bounds pixels, bool movable = false, bool mandatory = false,
-                                             std::uint64_t association = 0, bool body = false);
+                                             std::uint64_t association = 0, bool body = false,
+                                             LayoutRole role = LayoutRole::annotation);
 
 private:
     static constexpr std::size_t noEntry = std::numeric_limits<std::size_t>::max();
@@ -69,6 +74,7 @@ private:
         Bounds box;
         std::uint64_t association;
         bool body{};
+        LayoutRole role{};
     };
     struct BucketEntry {
         std::size_t occupied;

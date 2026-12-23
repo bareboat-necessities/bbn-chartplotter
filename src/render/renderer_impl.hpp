@@ -392,6 +392,7 @@ struct ScreenAnnotation {
     SymbolAtlas::PointDetail detail{};
     float glyphScale{1};
     bool moored{}; // A floating buoy over the seabed.
+    bool carriesAid{}; // A structure with a light or other aid attached.
 };
 
 struct AnnotationDraw {

@@ -68,7 +68,7 @@ double ScreenLayout::overlapFraction(Bounds pixels, std::uint64_t association) {
 }
 
 std::optional<Point> ScreenLayout::place(Bounds pixels, bool movable, bool mandatory, std::uint64_t association,
-                                         bool body) {
+                                         bool body, LayoutRole role) {
     if (!pixels.valid() || !pixels.intersects(screen_)) return std::nullopt;
     constexpr double gap = 1.5;
     const Bounds padded{pixels.west - gap, pixels.south - gap, pixels.east + gap, pixels.north + gap};
@@ -87,10 +87,13 @@ std::optional<Point> ScreenLayout::place(Bounds pixels, bool movable, bool manda
             continue;
         }
         const bool blocked = !mandatory && visitOverlaps(box, [&](const Occupied& other) {
+            const bool otherAid = other.role == LayoutRole::navigationAid;
+            if (role == LayoutRole::navigationAid && !otherAid) return false;
+            if (role == LayoutRole::hazardDepth && otherAid) return false;
             return !other.body || association == 0 || other.association != association;
         });
         if (!blocked) {
-            insert({box, association, body});
+            insert({box, association, body, role});
             return Point{0, dy};
         }
     }
