@@ -104,7 +104,8 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
         const auto* placeTag = primitive == 1 && acronym == "LNDRGN"
             ? featureAttribute(object.sourceAttributes, "place") : nullptr;
         const auto place = placeTag ? attributeText(*placeTag) : std::string{};
-        const bool localName = place == "locality" || place == "neighbourhood" || place == "quarter";
+        const bool cave = primitive == 1 && acronym == "LNDRGN" && osea_cave(text_field(feature, "CATLND"));
+        const bool localName = !cave && (place == "locality" || place == "neighbourhood" || place == "quarter");
         const bool labelOnly = localName || acronym == "IslandGroup" ||
             (acronym == "LAKARE" && primitive < 3 && object.sourceType != "osea:boundary") ||
             (acronym == "SEAARE" && primitive == 2) ||
@@ -126,7 +127,7 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
             }
             return;
         }
-        if (primitive == 1 && acronym == "LNDRGN" && osea_cave(text_field(feature, "CATLND"))) {
+        if (cave) {
             // The catalogue marks a cave like any other place and leaves an
             // unnamed one without a label. Say what the mark stands for.
             if (const auto position = communityAnchor()) {
@@ -358,7 +359,8 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
                 add_chart_instruction(*position, feature, catalogue_text_instruction(text),
                                       true, text.max_scale, name, acronym);
             }
-            catalogue_marks(*position, feature, style, acronym);
+            // Contours place their own depth captions along the line.
+            if (acronym != "DEPCNT") catalogue_marks(*position, feature, style, acronym);
             if (style.surface_symbol || underwater_hazard(acronym)) {
                 symbol(*position, acronym, feature, GeosGeometry(nullptr, GeosDeleter{geos_.context}));
             }

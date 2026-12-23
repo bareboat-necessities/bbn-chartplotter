@@ -5,8 +5,6 @@
 #include "portrayal/osea_water.hpp"
 #include "portrayal/native_enc/detail.hpp"
 
-#include <format>
-
 namespace chart {
 
 namespace native_enc_detail {
@@ -73,9 +71,13 @@ void GeometryReader::contour(const OGRLineString& curve, const OGRFeature& featu
     const auto length = curve.get_Length();
     const int anchors = std::clamp(int(span / 2500.), 1, 12);
     const bool selectable = patterns_ && patterns_->runtimeDepthUnits;
-    for (int i = 0; i < anchors; ++i) {
-        const bool full = i == anchors / 2 && anchors > 1 && !reference.empty();
-        const auto scale = oseaContourLabelScale(span, full ? .018 : .010);
+    const bool stated = anchors > 1 && !reference.empty();
+    // Bare depths wait for the zoom at which the reference fits, and the
+    // caption that carries it is placed first.
+    const auto scale = oseaContourLabelScale(span, stated ? .018 : .010);
+    for (int k = 0; k < anchors; ++k) {
+        const int i = (k + anchors / 2) % anchors;
+        const bool full = stated && k == 0;
         if (scale <= 0) continue;
         // Distance along the line also works for two-vertex segments and
         // unevenly sampled stretches of coastline.
@@ -382,11 +384,10 @@ void GeometryReader::add_chart_instruction(XY position, const OGRFeature& featur
             const float source = stricter_scale_limit(feature_scale_limit(feature), max_scale);
             if (source > 0) {
                 geometry_bounds_.include(position);
-                // Contours of one depth space their labels, separately in each
-                // unit. Layout resolves those of neighbouring depths.
-                const auto key = place_class != "DEPCNT" ? std::string(place_name) :
-                    std::format("osea:DEPCNT/{}/{}", number(feature, "VALDCO").value_or(0), static_cast<unsigned>(depth_unit));
-                waterwayNames_.add(key, std::move(point), source);
+                // Contour captions space out among equal ones, so depths, units
+                // and the reference never displace each other here. Layout
+                // resolves the rest.
+                waterwayNames_.add(place_name, std::move(point), source);
                 return;
             }
         }
