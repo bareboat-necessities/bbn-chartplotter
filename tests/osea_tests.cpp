@@ -1496,6 +1496,36 @@ void drainageBanks() {
             "Repeated waterway names lost spacing or visibility priority");
 }
 
+// Contour labels follow the selected unit and never overstate a depth.
+void contourLabels() {
+    using enum SoundingUnit;
+    require(oseaContourLabel(20, metres) == "20 m" && oseaContourLabel(20, feet) == "65 ft" &&
+            oseaContourLabel(20, fathoms) == "10.9 fm" && oseaContourLabel(18.288, fathoms) == "10 fm" &&
+            oseaContourLabel(3.048, feet) == "10 ft" && oseaContourLabel(2.5, metres) == "2.5 m",
+            "Contour label lost its unit or overstated the depth");
+    require(oseaContourLabel(0, feet) == "0 ft" && oseaContourLabel(-1, feet) == "-4 ft",
+            "Drying contour label is wrong");
+    require(oseaContourLabel(30, feet, " MSL (model)") == "98 ft MSL (model)", "Contour label lost its reference");
+}
+
+void caves() {
+    using namespace native_enc_detail;
+    require(osea_cave("18") && osea_cave("2,18") && !osea_cave("") && !osea_cave("1,8") && !osea_cave("118"),
+            "Cave category was misread");
+    require(osea_cave_label("") == "Cave" && osea_cave_label("Calypso Cave") == "Calypso Cave" &&
+            osea_cave_label("Grotta Azzurra") == "Grotta Azzurra (cave)", "Cave caption is wrong");
+    // S-57 calls a helipad a category of runway.
+    ChartFeature helipad;
+    helipad.type = "Helipad";
+    helipad.sourceType = "osea:Helipad";
+    helipad.sourceId = "n1/Helipad";
+    OGRPoint place(1, 2);
+    helipad.geometry.resize(place.WkbSize());
+    require(place.exportToWkb(wkbNDR, helipad.geometry.data()) == OGRERR_NONE, "Could not write a point");
+    const auto record = makePortrayalRecord(helipad, EncStandard::s101);
+    require(record && std::string_view(record->GetFieldAsString("CATRUN")) == "2", "Helipad became a runway");
+}
+
 // National limits at sea differ from internal ones, and land borders keep
 // the catalogue line.
 void maritimeLimits() {
@@ -1529,6 +1559,8 @@ int main(int argc, char** argv) {
     try {
         chart::platform::initializeRuntime();
         drainageBanks();
+        contourLabels();
+        caves();
         maritimeLimits();
         run(pattern, argc == 2 ? argv[1] : "");
     } catch (const std::exception& e) {

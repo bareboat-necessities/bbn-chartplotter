@@ -446,6 +446,8 @@ private:
     void read_geometry(const OGRGeometry& geometry, std::string_view acronym,
                        const OGRFeature& feature, const Style& style, bool collect_hazards = true);
 
+    void contour(const OGRLineString& curve, const OGRFeature& feature, const Style& style, double depth);
+
     void point(const OGRPoint& geometry, std::string_view acronym, const OGRFeature& feature);
 
     EncPoint feature_point(XY position, std::string_view acronym, const OGRFeature& feature) const;

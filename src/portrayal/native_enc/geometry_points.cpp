@@ -5,6 +5,8 @@
 #include "portrayal/osea_water.hpp"
 #include "portrayal/native_enc/detail.hpp"
 
+#include <format>
+
 namespace chart {
 
 namespace native_enc_detail {
@@ -43,6 +45,54 @@ std::vector<ChartVertex> GeometryReader::flatten(Batches& batches, std::vector<C
     return output;
 }
 
+// Community contours carry their own labels. Grids also state their reference.
+void GeometryReader::contour(const OGRLineString& curve, const OGRFeature& feature, const Style& style, double depth) {
+    const auto tag = [&](const char* key) {
+        const auto* value = featureAttribute(current_feature_->sourceAttributes, key);
+        return value ? attributeText(*value) : std::string{};
+    };
+    const auto kind = tag("osea:kind");
+    const bool modeled = kind == "modeled";
+    OGREnvelope box;
+    curve.getEnvelope(&box);
+    const auto a = projection_(box.MinX, box.MinY);
+    const auto b = projection_(box.MaxX, box.MaxY);
+    const double span = std::max(std::abs(a.x - b.x), std::abs(a.y - b.y));
+    const int last = curve.getNumPoints() - 1;
+    auto limited = style;
+    // OpenSeaMap contours are drawn whole. Only grids have tiny loops.
+    if (!kind.empty() && !oseaTileEdge(curve.getX(0), curve.getY(0)) &&
+        !oseaTileEdge(curve.getX(last), curve.getY(last)) && span < 130.) {
+        limited.max_scale = stricter_scale_limit(style.max_scale, oseaContourScale(span));
+    }
+    line(curve, limited);
+    // Every label names its unit, so an isoline is never read as a sounding.
+    // A long line also states its reference once. Shorter ones keep it in
+    // the feature inspector.
+    const std::string reference = std::string(tag("osea:datum") == "MSL" ? " MSL" : "") + (modeled ? " (model)" : "");
+    const auto length = curve.get_Length();
+    const int anchors = std::clamp(int(span / 2500.), 1, 12);
+    const bool selectable = patterns_ && patterns_->runtimeDepthUnits;
+    for (int i = 0; i < anchors; ++i) {
+        const bool full = i == anchors / 2 && anchors > 1 && !reference.empty();
+        const auto scale = oseaContourLabelScale(span, full ? .018 : .010);
+        if (scale <= 0) continue;
+        // Distance along the line also works for two-vertex segments and
+        // unevenly sampled stretches of coastline.
+        OGRPoint anchor;
+        curve.Value(length * ((i + .5) / anchors), &anchor);
+        const auto position = projection_(anchor.getX(), anchor.getY());
+        for (const auto unit : soundingUnits) {
+            if (!selectable && unit != SoundingUnit::metres) break;
+            const auto label = oseaContourLabel(depth, unit, full ? reference : std::string{});
+            const PositionedText text{.label = label, .offset_y = -2., .font_size = 9};
+            add_chart_instruction(position, feature, catalogue_text_instruction(text), true,
+                stricter_scale_limit(style.max_scale, scale), label, "DEPCNT",
+                selectable ? unit : SoundingUnit::any);
+        }
+    }
+}
+
 void GeometryReader::read_geometry(const OGRGeometry& geometry, std::string_view acronym,
                    const OGRFeature& feature, const Style& style, bool collect_hazards) {
     switch (wkbFlatten(geometry.getGeometryType())) {
@@ -51,45 +101,8 @@ void GeometryReader::read_geometry(const OGRGeometry& geometry, std::string_view
         break;
     case wkbLineString:
         if (community_ && acronym == "DEPCNT" && current_feature_ && geometry.toLineString()->getNumPoints() >= 2) {
-            const auto& tags = current_feature_->sourceAttributes;
-            const auto* kind = featureAttribute(tags, "osea:kind");
-            const auto* datum = featureAttribute(tags, "osea:datum");
-            const bool modeled = kind && attributeText(*kind) == "modeled";
-            if (kind && datum && (modeled || (attributeText(*kind) == "interpolated" && attributeText(*datum) == "MSL"))) {
-                const auto& curve = *geometry.toLineString();
-                OGREnvelope box;
-                curve.getEnvelope(&box);
-                const auto a = projection_(box.MinX, box.MinY);
-                const auto b = projection_(box.MaxX, box.MaxY);
-                const double span = std::max(std::abs(a.x - b.x), std::abs(a.y - b.y));
-                const int last = curve.getNumPoints() - 1;
-                if (!oseaTileEdge(curve.getX(0), curve.getY(0)) &&
-                    !oseaTileEdge(curve.getX(last), curve.getY(last)) && span < 130.) {
-                    auto limited = style;
-                    limited.max_scale = stricter_scale_limit(style.max_scale, oseaContourScale(span));
-                    line(curve, limited);
-                } else {
-                    line(curve, style);
-                }
-                // Explicit units and reference prevent an interpolated isoline
-                // label from looking like a single observed sounding.
-                const auto labelScale = modeled ? oseaContourLabelScale(span) : (span >= 600. ? 18000.f : 0.f);
-                if (const auto* value = featureAttribute(tags, "VALDCO"); value && labelScale > 0) {
-                    const auto label = attributeText(*value) + (modeled ?
-                        (attributeText(*datum) == "MSL" ? " m MSL (model)" : " m (model)") : " m MSL");
-                    const PositionedText text{.label = label, .offset_y = -3., .font_size = 9};
-                    // Distance along the line also works for two-vertex
-                    // segments and unevenly sampled stretches of coastline.
-                    const auto length = curve.get_Length();
-                    const int anchors = modeled ? std::clamp(int(span / 5000.), 1, 6) : 1;
-                    for (int i = 0; i < anchors; ++i) {
-                        OGRPoint anchor;
-                        curve.Value(length * ((i + .5) / anchors), &anchor);
-                        add_chart_instruction(projection_(anchor.getX(), anchor.getY()), feature,
-                            catalogue_text_instruction(text), true,
-                            stricter_scale_limit(style.max_scale, labelScale), label, acronym);
-                    }
-                }
+            if (const auto depth = number(feature, "VALDCO")) {
+                contour(*geometry.toLineString(), feature, style, *depth);
                 break;
             }
         }
@@ -369,8 +382,11 @@ void GeometryReader::add_chart_instruction(XY position, const OGRFeature& featur
             const float source = stricter_scale_limit(feature_scale_limit(feature), max_scale);
             if (source > 0) {
                 geometry_bounds_.include(position);
-                // Adjacent isolines compete for space even at different depths.
-                waterwayNames_.add(place_class == "DEPCNT" ? "osea:DEPCNT" : place_name, std::move(point), source);
+                // Contours of one depth space their labels, separately in each
+                // unit. Layout resolves those of neighbouring depths.
+                const auto key = place_class != "DEPCNT" ? std::string(place_name) :
+                    std::format("osea:DEPCNT/{}/{}", number(feature, "VALDCO").value_or(0), static_cast<unsigned>(depth_unit));
+                waterwayNames_.add(key, std::move(point), source);
                 return;
             }
         }

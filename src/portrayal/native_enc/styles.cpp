@@ -439,6 +439,17 @@ Chart1Stroke simple_stroke(std::string_view token) {
 // The catalogue draws every maritime limit as the same grey dash. OSM adds
 // state and municipal limits, so set the national zones apart from them.
 // Land borders are AdministrationArea too and keep the catalogue line.
+bool osea_cave(std::string_view categories) {
+    return (',' + std::string(categories) + ',').find(",18,") != std::string::npos;
+}
+
+std::string osea_cave_label(std::string_view name) {
+    if (name.empty()) return "Cave";
+    std::string lower(name);
+    std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return std::string(name) + (lower.find("cave") == std::string::npos ? " (cave)" : "");
+}
+
 std::optional<Chart1Stroke> osea_limit_stroke(std::string_view acronym, const std::vector<FeatureAttribute>& source) {
     if (acronym == "TESARE" || acronym == "CONZNE" || acronym == "EXEZNE" || acronym == "COSARE") {
         Chart1Stroke stroke{.color = "CHGRD", .width = acronym == "TESARE" ? 0.48 : 0.32};
