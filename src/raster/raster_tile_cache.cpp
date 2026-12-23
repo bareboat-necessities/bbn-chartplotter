@@ -60,7 +60,10 @@ constexpr std::size_t pendingLimit = 8U << 20;
 constexpr std::size_t pendingEntries = 16;
 constexpr unsigned maxTileEdge = 1024;
 constexpr std::size_t codecHeadroom = 2U << 20;
-constexpr auto quotaTrimInterval = std::chrono::milliseconds(250);
+// Checking the quota visits every file of the cache. Let a slow card spend
+// only a small part of its time on this while tiles are being saved.
+constexpr auto quotaTrimInterval = std::chrono::seconds(2);
+constexpr int quotaTrimSpacing = 20;
 
 constexpr std::array magic{'B', 'B', 'N', 'R', 'T', '0', '1', '\n'};
 constexpr std::string_view keyVersion = "raster-tile-v1\n";
@@ -127,9 +130,9 @@ bool matches(const ChartRasterTile& tile, Bounds interior, Bounds padded, unsign
 
 struct DiskEntry {
     fs::path path;
-    fs::file_time_type time;
     std::uintmax_t bytes{};
     bool unfinished{};
+    fs::file_time_type time{};
 };
 
 // Disposable cache operations skip a shard held by another process.
@@ -175,17 +178,22 @@ std::vector<DiskEntry> shardFiles(const fs::path& shard, std::stop_token stop = 
         if (!staged && (path.extension() != tileExtension || !datasetGenerationFingerprint(path.stem().string()))) {
             continue;
         }
+        // The listing usually has the file types already.
         std::error_code entryError;
-        if (!fs::is_regular_file(item->symlink_status(entryError))) continue;
+        if (item->is_symlink(entryError) || !item->is_regular_file(entryError)) continue;
         const auto bytes = item->file_size(entryError);
-        if (entryError) continue;
-        const auto time = item->last_write_time(entryError);
-        if (!entryError) entries.push_back({path, time, bytes, staged});
+        if (!entryError) entries.push_back({path, bytes, staged});
     }
     return entries;
 }
 
+// Only eviction needs the times, and each one is another lookup on disk.
 void oldestFirst(std::vector<DiskEntry>& entries) {
+    std::erase_if(entries, [](DiskEntry& entry) {
+        std::error_code error;
+        if (!entry.path.empty()) entry.time = fs::last_write_time(entry.path, error);
+        return entry.path.empty() || error;
+    });
     std::ranges::sort(entries, {}, [](const DiskEntry& entry) { return std::tie(entry.time, entry.path); });
 }
 
@@ -211,7 +219,7 @@ bool makeSpace(const fs::path& path, std::size_t bytes) {
     oldestFirst(entries);
     for (const auto& entry : entries) {
         std::error_code ignored;
-        if (!entry.path.empty() && entry.path != path && fs::remove(entry.path, ignored)) {
+        if (entry.path != path && fs::remove(entry.path, ignored)) {
             used -= entry.bytes;
             --count;
             if (fits()) return true;
@@ -415,7 +423,7 @@ struct RasterTileCache::Impl {
 
     void writerLoop(std::stop_token stop) {
         std::unique_lock lock(mutex);
-        Clock::time_point trimAt;
+        Clock::time_point trimAt, nextTrim;
         const auto work = [&] { return !pending.empty() || (quotaDirty && flushing); };
         while (!stop.stop_requested()) {
             if (quotaDirty) changed.wait_until(lock, stop, trimAt, work);
@@ -423,7 +431,10 @@ struct RasterTileCache::Impl {
             if (stop.stop_requested()) break;
             if (quotaDirty && (Clock::now() >= trimAt || (flushing && pending.empty()))) {
                 lock.unlock();
+                const auto start = Clock::now();
                 enforceQuota();
+                const auto end = Clock::now();
+                nextTrim = end + quotaTrimSpacing * (end - start);
                 lock.lock();
                 quotaDirty = false;
                 changed.notify_all();
@@ -447,7 +458,7 @@ struct RasterTileCache::Impl {
             if (!published && entry.pass == RasterPass::prepare) preparationFailed = true;
             if (published && resources && !quotaDirty) {
                 quotaDirty = true;
-                trimAt = Clock::now() + quotaTrimInterval;
+                trimAt = std::max<Clock::time_point>(Clock::now() + quotaTrimInterval, nextTrim);
             }
             changed.notify_all();
         }
