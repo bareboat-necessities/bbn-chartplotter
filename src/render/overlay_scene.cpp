@@ -792,8 +792,9 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         const auto& policy = item.policy;
         const bool geographic = !std::holds_alternative<OverlayAnnotation>(item.geometry) &&
                                 !std::holds_alternative<OverlayScreenPath>(item.geometry);
+        const auto* path = std::get_if<OverlayScreenPath>(&item.geometry);
         if (dpiChanged && (std::holds_alternative<OverlayAnnotation>(item.geometry) ||
-            std::holds_alternative<OverlayScreenPath>(item.geometry))) {
+            (path && (!(item.style.fill >> 24U) || needsShapeCoverage(*path))))) {
             entry.meshDirty = true;
         }
         // A multipart highlight can use a different world copy for each
