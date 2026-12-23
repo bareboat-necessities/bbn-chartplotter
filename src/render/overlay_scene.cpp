@@ -79,8 +79,9 @@ bool roundedBox(const OverlayGeometry& geometry) {
 
 // Rasterized from the display density, so a DPI change needs a new mesh.
 bool dependsOnPixelScale(const DynamicOverlay& item) {
+    const auto* path = std::get_if<OverlayScreenPath>(&item.geometry);
     return std::holds_alternative<OverlayAnnotation>(item.geometry) || roundedBox(item.geometry) ||
-        (std::holds_alternative<OverlayScreenPath>(item.geometry) && !(item.style.fill >> 24U));
+        (path && (!(item.style.fill >> 24U) || needsShapeCoverage(*path)));
 }
 
 std::uint32_t tint(std::uint32_t rgba, double opacity) {
@@ -312,8 +313,8 @@ struct OverlayPaint {
         }
     }
 
-    void screenRaster(Bounds area) {
-        const auto ink = tint(style.stroke, style.opacity);
+    void screenRaster(Bounds area, std::uint32_t rgba) {
+        const auto ink = tint(rgba, style.opacity);
         if (!(ink >> 24U)) return;
         const std::array<Point, 4> corners{{{area.west, area.south}, {area.east, area.south},
                                           {area.west, area.north}, {area.east, area.north}}};
@@ -739,6 +740,8 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
     const auto* annotation = std::get_if<OverlayAnnotation>(&item.geometry);
     const bool rounded = roundedBox(item.geometry);
     const bool screenStroke = screenPath && !rounded && !(item.style.fill >> 24U);
+    bool screenShape = screenPath && !rounded && !screenStroke &&
+        needsShapeCoverage(std::get<OverlayScreenPath>(item.geometry));
     const auto anchor = geometry.bounds.valid() ? geometry.bounds.center() : view.center;
     const auto shift = nearestWorldCopy(anchor, view.center.x).x - anchor.x;
     // The previous presentation may still own this mesh for picking.
@@ -761,14 +764,23 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
         } else if (screenStroke) {
             mesh->screenRaster = rasterizeScreenStroke(std::get<OverlayScreenPath>(item.geometry),
                 item.style.lineWidthPixels, pixelsPerLogical, resources_.get(), priority);
+        } else if (screenShape) {
+            try {
+                mesh->screenRaster = rasterizeScreenShape(std::get<OverlayScreenPath>(item.geometry),
+                    item.style, pixelsPerLogical, resources_.get(), priority);
+            } catch (const ResourcePressure&) {
+                screenShape = false; // Plain triangles need no image memory.
+            }
         }
-        if (mesh->screenRaster && mesh->screenRaster->image) paint.screenRaster(mesh->screenRaster->bounds);
+        if (mesh->screenRaster && mesh->screenRaster->image) {
+            paint.screenRaster(mesh->screenRaster->bounds, screenShape ? color(255, 255, 255) : item.style.stroke);
+        }
         if (rounded) {
             const auto& path = std::get<OverlayScreenPath>(item.geometry);
             for (const auto& shape : geometry.shapes) {
                 paint.roundedBox(shape.bounds, path.cornerRadius, path.cornerMark, pixelsPerLogical);
             }
-        } else if (!screenStroke) for (const auto& shape : geometry.shapes) {
+        } else if (!screenStroke && !screenShape) for (const auto& shape : geometry.shapes) {
             const auto centre = shape.bounds.center();
             paint.worldShift = nearestWorldCopy(centre, view.center.x).x - centre.x;
             if (!screenPath && geometry.shapes.size() > 1 && item.policy.depth == OverlayDepth::seaLevel) {

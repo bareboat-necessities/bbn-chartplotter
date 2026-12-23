@@ -115,7 +115,7 @@ void metadata(const fs::path& catalog, const fs::path& cache, const fs::path& ta
         {"revision", "ci-1"}, {"generator", environment("GITHUB_SHA")}, {"compatibility", "bbn-cache-1"},
         {"portrayal_catalogue", "33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c"},
         {"sources", {{"synthetic", id}}}, {"attribution", "Generated test cells only"},
-        {"terrain_schema", 3}, {"feature_schema", 11}, {"inventory_schema", 5}, {"chart_count", meshes}, {"mesh_format", "enc-pages-16"},
+        {"terrain_schema", 3}, {"feature_schema", 11}, {"inventory_schema", 5}, {"chart_count", meshes}, {"mesh_format", "enc-pages-17"},
         {"safety_profile", {{"shallow_contour", 5}, {"safety_depth", 30}, {"safety_contour", 30}, {"deep_contour", 30}}}
     });
     if (id=="noaa-east" || id=="noaa-east-3d")
