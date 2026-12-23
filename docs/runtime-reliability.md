@@ -61,10 +61,10 @@ cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
 cmake --build build-tsan --parallel 4 --target scheduler-tests \
   feature-store-tests feature-inspection-tests chart-inventory-tests \
   enc-features-tests normalized-relief-tests terrain-engine-tests terrain-source-tests \
-  terrain-store-tests regional-terrain-tests
+  terrain-store-tests regional-terrain-tests pack-install-tests
 TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:suppressions=$PWD/tests/tsan.supp" \
   setarch "$(uname -m)" -R ctest --test-dir build-tsan --output-on-failure \
-  -R '^(scheduler|feature-store|feature-inspection|chart-inventory|enc-features|normalized-relief|terrain-engine|terrain-source|terrain-store|regional-terrain)-tests$'
+  -R '^(scheduler|feature-store|feature-inspection|chart-inventory|enc-features|normalized-relief|terrain-engine|terrain-source|terrain-store|regional-terrain|pack-install)-tests$'
 ```
 
 The hosted runner uses `setarch` for the instrumented process address layout.
