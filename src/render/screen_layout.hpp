@@ -46,9 +46,9 @@ inline Point annotationPixel(const Vertex& vertex, Point origin, const View& vie
             dot(world, basis.vertical) / view.metersPerPixel + offset.y};
 }
 
-// Navigation aids share space with everything except other aids. A hazard's
-// depth readout shares space with aids, so showing one never hides the other.
-enum class LayoutRole : std::uint8_t { annotation, navigationAid, hazardDepth };
+// Navigation aids and hazards each yield only to their own kind. A hazard's
+// depth readout may cross either, so showing one never hides the other.
+enum class LayoutRole : std::uint8_t { annotation, navigationAid, hazard, hazardDepth };
 
 // All bounds and offsets are in logical pixels relative to the view center.
 class ScreenLayout {

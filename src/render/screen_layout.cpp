@@ -87,9 +87,9 @@ std::optional<Point> ScreenLayout::place(Bounds pixels, bool movable, bool manda
             continue;
         }
         const bool blocked = !mandatory && visitOverlaps(box, [&](const Occupied& other) {
-            const bool otherAid = other.role == LayoutRole::navigationAid;
-            if (role == LayoutRole::navigationAid && !otherAid) return false;
-            if (role == LayoutRole::hazardDepth && otherAid) return false;
+            using enum LayoutRole;
+            if ((role == navigationAid || role == hazard) && other.role != role) return false;
+            if (role == hazardDepth && (other.role == navigationAid || other.role == hazard)) return false;
             return !other.body || association == 0 || other.association != association;
         });
         if (!blocked) {

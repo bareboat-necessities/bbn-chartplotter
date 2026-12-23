@@ -56,6 +56,21 @@ int main() {
         std::cerr << "Optional aids should yield to other aids, and labels and other depths should still compete\n";
         return 1;
     }
+    layout.reset(screen, overlays);
+    const Bounds pile{-30, -8, -14, 8};
+    const Bounds rock{-20, -8, 4, 8};
+    const Bounds wreck{0, -8, 24, 8};
+    const Bounds rockDepth{-4, -5, 10, 5};
+    if (!layout.place(pile, false, false, 1, true) || layout.place(rock, false, false, 2, true) ||
+        !layout.place(rock, false, false, 2, true, LayoutRole::hazard) ||
+        layout.place(wreck, false, false, 3, true, LayoutRole::hazard) ||
+        !layout.place(wreck, false, true, 3, true, LayoutRole::hazard) ||
+        layout.place(rockDepth, false, false, 4) ||
+        !layout.place(rockDepth, false, false, 2, false, LayoutRole::hazardDepth) ||
+        layout.place(rockDepth, false, false, 3, false, LayoutRole::hazardDepth)) {
+        std::cerr << "Optional hazards should yield only to hazards, and their depths only to other text\n";
+        return 1;
+    }
     const std::array topLabel{Bounds{-12, 49, 12, 79}};
     layout.reset(screen, topLabel);
     const auto topPlaced = layout.place(topLabel.front(), true);

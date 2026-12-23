@@ -96,6 +96,14 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
     const auto hazardGeneralization = settings.mode == DeclutterMode::full ? 0.0 :
         std::clamp(std::log2(std::max(1.0, groundMpp / 2)) / 2, 0.0, 1.0);
 
+    const auto isHazard = [](const ScreenAnnotation& entry) {
+        return isPointSymbol(entry.kind) &&
+            (entry.carriesHazard || entry.visibility.category == VisibilityClass::hazard);
+    };
+    const bool everyHazard = showsEveryHazard(groundMpp, settings.mode);
+    const auto requiredAnnotation = [&](const ScreenAnnotation& entry) {
+        return entry.visibility.mandatory || (everyHazard && isHazard(entry));
+    };
     const auto priorityRank = [&](const ScreenAnnotation& entry) {
         return std::tuple{-entry.priority, entry.rank, active_.size() - entry.chartIndex,
                           entry.stable, entry.anchor.x, entry.anchor.y, entry.order};
@@ -287,7 +295,8 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         if (!bounds.intersects(screen) && !isPointSymbol(kind)) return;
         const auto rank = std::isfinite(range.rank) ? range.rank : std::numeric_limits<float>::max();
         if (const auto index = admit({chartIndex, draw.shift, group, stable, anchor, bounds, rank, kind,
-                                     range.movable, feature, visibilityPriority(feature, groundMpp), {}, 0,
+                                     range.movable, feature,
+                                     hazardDepth ? hazardDepthPriority : visibilityPriority(feature, groundMpp), {}, 0,
                                      false, noAnnotation, tile.geometryController(range), hazardDepth, compactable,
                                      detail})) {
             candidates[*index].association = *index + 1;
@@ -546,6 +555,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         body.priority = std::max(body.priority, entry.priority);
         body.visibility.mandatory |= entry.visibility.mandatory;
         body.carriesAid |= isNavigationAid(entry.visibility.category);
+        body.carriesHazard |= entry.visibility.category == VisibilityClass::hazard;
     }
 
     if (hazardGeneralization > 0) {
@@ -553,7 +563,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         std::size_t required = 0;
         for (std::size_t i = 0; i < candidates.size(); ++i) {
             const auto& entry = candidates[i];
-            const bool requiredMark = entry.visibility.mandatory &&
+            const bool requiredMark = requiredAnnotation(entry) &&
                 (entry.visibility.category == VisibilityClass::hazard || entry.detail != none);
             if (!(requiredMark || entry.detail == shoreline) || !entry.compactable || entry.obsolete ||
                 entry.association != i + 1 || !entry.pixels.intersects(screen)) continue;
@@ -565,13 +575,13 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             // any of them so both sides of an overlap get the same treatment.
             screenLayout_.reset(screen);
             for (const auto i : ordered) {
-                if (candidates[i].visibility.mandatory) screenLayout_.reserve(candidates[i].pixels, i + 1);
+                if (requiredAnnotation(candidates[i])) screenLayout_.reserve(candidates[i].pixels, i + 1);
             }
         }
         const double maximumReduction = settings.mode == DeclutterMode::overview ? 0.42 : 0.38;
         for (const auto i : ordered) {
             auto& entry = candidates[i];
-            const auto overlap = required > 1 && entry.visibility.mandatory
+            const auto overlap = required > 1 && requiredAnnotation(entry)
                 ? screenLayout_.overlapFraction(entry.pixels, i + 1) : 0.0;
             const auto reduction = std::max(entry.detail == shoreline ? 0.22 : 0.0,
                                             std::min(overlap, maximumReduction));
@@ -599,8 +609,10 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
     }
     std::ranges::sort(ordered, {}, [&](std::size_t index) {
         const auto& candidate = candidates[index];
-        const bool dependent = candidate.association != index + 1 || candidate.visibility.dependentGeometry ||
-            (!isPointSymbol(candidate.kind) && candidate.visibility.parent != 0);
+        // Hazard bodies outrank their depths, so each is placed before its readout.
+        const bool dependent = !candidate.hazardDepth &&
+            (candidate.association != index + 1 || candidate.visibility.dependentGeometry ||
+             (!isPointSymbol(candidate.kind) && candidate.visibility.parent != 0));
         return std::tuple{dependent, priorityRank(candidate)};
     });
 
@@ -671,9 +683,10 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         }
         const bool aid = isPointSymbol(entry.kind) &&
             (entry.carriesAid || isNavigationAid(entry.visibility.category));
-        const auto role = aid ? LayoutRole::navigationAid :
-            entry.hazardDepth ? LayoutRole::hazardDepth : LayoutRole::annotation;
-        const bool required = entry.visibility.mandatory || (aid && showsEveryAid(groundMpp, settings.mode));
+        // A depth without its own hazard body competes like any other text.
+        const auto role = isHazard(entry) ? LayoutRole::hazard : aid ? LayoutRole::navigationAid :
+            entry.hazardDepth && entry.association != i + 1 ? LayoutRole::hazardDepth : LayoutRole::annotation;
+        const bool required = requiredAnnotation(entry) || (aid && showsEveryAid(groundMpp, settings.mode));
         entry.position = screenLayout_.place(placementBounds, entry.movable, required, entry.association,
                                              isPointSymbol(entry.kind), role);
         if (!entry.position) {

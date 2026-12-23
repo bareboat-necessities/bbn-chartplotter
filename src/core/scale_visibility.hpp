@@ -139,6 +139,18 @@ inline bool showsEveryAid(double groundMpp, DeclutterMode mode) {
     return mode == DeclutterMode::full || groundMpp <= everyAidGroundMpp;
 }
 
+// Up to this scale, and at any scale in Full mode, every eligible hazard is
+// drawn. On wider views a hazard yields only to another hazard.
+inline constexpr double everyHazardGroundMpp = 25.0;
+
+inline bool showsEveryHazard(double groundMpp, DeclutterMode mode) {
+    return mode == DeclutterMode::full || groundMpp <= everyHazardGroundMpp;
+}
+
+// Depths of drawn hazards are placed after every mark and before any area
+// name or ordinary sounding.
+inline constexpr int hazardDepthPriority = 595;
+
 // Larger ranks win collision arbitration. Paint priorities stay with the
 // underlying portrayal instructions, including when labels are moved.
 inline int visibilityPriority(const VisibilityMetadata& feature, double groundMpp) {

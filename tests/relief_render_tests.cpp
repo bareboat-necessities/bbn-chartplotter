@@ -1372,6 +1372,83 @@ void testAidsBesideHazards(chart::Renderer& renderer,
     renderer.removeChart(*fixture);
 }
 
+void testEveryHazard(chart::Renderer& renderer,
+                     const std::shared_ptr<const chart::DatasetGeneration>& generation) {
+    using namespace chart;
+    constexpr auto firstInk = color(214, 61, 142);
+    constexpr auto secondInk = color(37, 96, 208);
+    constexpr auto depthInk = color(233, 171, 44);
+    constexpr auto pileInk = color(112, 87, 58);
+    constexpr auto besidePileInk = color(46, 173, 88);
+    constexpr auto loneInk = color(158, 52, 193);
+    constexpr auto loneDepthInk = color(28, 148, 171);
+    constexpr auto nameInk = color(209, 102, 33);
+    constexpr auto wideFirstInk = color(121, 199, 47);
+    constexpr auto wideSecondInk = color(67, 43, 139);
+    constexpr auto widePileInk = color(189, 146, 203);
+    constexpr auto wideBesidePileInk = color(241, 88, 97);
+    const auto fixture = std::make_shared<Chart>();
+    fixture->name = "EVERY-HAZARD";
+    fixture->bounds = {-8000, -5000, 8000, 5000};
+    fixture->generation = generation;
+    const auto add = [](Tile& tile, Point anchor, std::uint32_t id, std::uint32_t ink, VisibilityClass category,
+                        LayoutKind kind = LayoutKind::symbol, float dx = 0) {
+        const auto first = static_cast<std::uint32_t>(tile.vertices.size());
+        addMarker(tile, anchor, ink);
+        for (auto& vertex : std::span{tile.vertices.expanded()}.subspan(first)) vertex.offsetX += dx;
+        tile.markFeature(id, first);
+        tile.markLayout({id, first, 6, 0, kind, false,
+                         {.feature = id, .fallbackMpp = 100, .category = category,
+                          .mandatory = category == VisibilityClass::infrastructure}});
+    };
+    constexpr Point first{-600, 0};
+    constexpr Point lone{0, -400};
+    auto& marks = fixture->tiles.emplace_back();
+    marks.order = 12;
+    marks.layer = ChartLayer::symbols;
+    add(marks, first, 1, firstInk, VisibilityClass::hazard);
+    add(marks, {-540, 0}, 2, secondInk, VisibilityClass::hazard);
+    add(marks, {600, 0}, 3, pileInk, VisibilityClass::infrastructure);
+    add(marks, {660, 0}, 4, besidePileInk, VisibilityClass::hazard);
+    add(marks, lone, 5, loneInk, VisibilityClass::hazard);
+    add(marks, lone, 6, nameInk, VisibilityClass::routing, LayoutKind::name, 45);
+    // The same gaps at the wide scale, outside the close view.
+    add(marks, {-6000, 3000}, 7, wideFirstInk, VisibilityClass::hazard);
+    add(marks, {-5400, 3000}, 8, wideSecondInk, VisibilityClass::hazard);
+    add(marks, {5000, 3000}, 9, widePileInk, VisibilityClass::infrastructure);
+    add(marks, {5600, 3000}, 10, wideBesidePileInk, VisibilityClass::hazard);
+    auto& depths = fixture->tiles.emplace_back();
+    depths.order = 13;
+    depths.layer = ChartLayer::symbols;
+    depths.soundingUnit = SoundingUnit::metres;
+    add(depths, first, 1, depthInk, VisibilityClass::hazard, LayoutKind::symbol, 10);
+    add(depths, lone, 5, loneDepthInk, VisibilityClass::hazard, LayoutKind::symbol, 25);
+    renderer.addChart(fixture);
+    renderer.setActiveCharts(std::array<const Chart*, 1>{fixture.get()});
+    constexpr View close{{}, 4};
+    constexpr View wide{{}, 40};
+    for (const auto mode : {DeclutterMode::standard, DeclutterMode::overview, DeclutterMode::full}) {
+        renderer.setChartDisplay({.visibility = {.mode = mode}});
+        const auto image = snapshot(renderer, close);
+        expect(hasColor(image, firstInk) && hasColor(image, secondInk) && hasColor(image, besidePileInk) &&
+                   hasColor(image, pileInk),
+               "Neither another hazard nor a pile may hide a hazard");
+        expect((renderer.visibilityReport().compactedHazards >= 2) == (mode != DeclutterMode::full),
+               "Crowded optional hazards should shrink outside Full mode");
+        expect(hasColor(image, depthInk), "A neighboring hazard must not hide a depth");
+        expect(hasColor(image, loneDepthInk) && !hasColor(image, nameInk), "An area name must not hide a hazard's depth");
+        const auto regional = snapshot(renderer, wide);
+        expect(hasColor(regional, widePileInk) && hasColor(regional, wideBesidePileInk),
+               "Wide views must not hide hazards behind piles");
+        expect((hasColor(regional, wideFirstInk) && hasColor(regional, wideSecondInk)) == (mode == DeclutterMode::full),
+               "Wide views should thin overlapping hazards, and Full mode should keep them");
+        expect(hasColor(regional, wideFirstInk) || hasColor(regional, wideSecondInk),
+               "One of two overlapping hazards must always remain");
+    }
+    renderer.setChartDisplay({});
+    renderer.removeChart(*fixture);
+}
+
 void testCrowdedHazards(chart::Renderer& renderer,
                         const std::shared_ptr<const chart::DatasetGeneration>& generation) {
     using namespace chart;
@@ -1818,6 +1895,7 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     testScaleDependentPortrayal(renderer, generation);
     testAidsOverRoutingNames(renderer, generation);
     testAidsBesideHazards(renderer, generation);
+    testEveryHazard(renderer, generation);
     testCrowdedHazards(renderer, generation);
     testHarbourDetailMarks(renderer, generation);
     testOffscreenSectorCoverage(renderer, generation, false);
