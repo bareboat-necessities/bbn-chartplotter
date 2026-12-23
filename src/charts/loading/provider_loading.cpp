@@ -36,7 +36,7 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
     const auto family = manifest.mesh.parent_path();
     const auto order = family.parent_path();
     if (order.parent_path() != generation->bundle() / preparedMeshDirectory ||
-        !order.filename().string().starts_with(preparedOrderPrefix(CHART_CACHE_VERSION)) ||
+        !supportedPackMeshOrder(order.filename().string()) ||
         family.filename() != (community ? oseaMeshFamily : std::string_view("m"))) {
         throw std::runtime_error("Incompatible pack mesh order: " + revision.identity);
     }

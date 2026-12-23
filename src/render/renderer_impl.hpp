@@ -393,6 +393,7 @@ struct ScreenAnnotation {
     float glyphScale{1};
     bool moored{}; // A floating buoy over the seabed.
     bool carriesAid{}; // A structure with a light or other aid attached.
+    bool carriesHazard{}; // Its rank is the most dangerous one attached.
 };
 
 struct AnnotationDraw {

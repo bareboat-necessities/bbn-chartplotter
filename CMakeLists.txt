@@ -296,7 +296,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
 endif()
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
-set(CACHE_VERSION "enc-pages-16")
+set(CACHE_VERSION "enc-pages-17")
 target_compile_definitions(chart-data PRIVATE "CHART_CACHE_VERSION=\"${CACHE_VERSION}\"")
 
 # Embed the fixed OpenBridge subset. Runtime annotations cannot load arbitrary SVGs.

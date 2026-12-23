@@ -53,6 +53,15 @@ double nominalRange(const EncPoint& point) {
         number<double>(get(point, "PORTRAYAL_NOMINAL_RANGE")).value_or(0));
 }
 
+std::optional<float> hazardRank(const EncPoint& point) {
+    if (point.acronym != "WRECKS" && point.acronym != "UWTROC" && point.acronym != "OBSTRN") return std::nullopt;
+    if (const auto depth = number<float>(get(point, "VALSOU")); depth && std::isfinite(*depth)) return *depth;
+    if (hasCategory(point, "WATLEV", {1, 2, 4, 5})) return -1000.F; // Dries, awash, or always above water.
+    // The catalogue also assumes at least this clearance over such wrecks.
+    if (point.acronym == "WRECKS" && hasCategory(point, "CATWRK", {1})) return 20.1F;
+    return -500.F;
+}
+
 SemanticLimit classify(const EncPoint& point, unsigned usageBand, bool inland) {
     using enum VisibilityClass;
     const auto placeClass = get(point, "ENC_PLACE_CLASS");

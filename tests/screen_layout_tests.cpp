@@ -56,6 +56,26 @@ int main() {
         std::cerr << "Optional aids should yield to other aids, and labels and other depths should still compete\n";
         return 1;
     }
+    layout.reset(screen, overlays);
+    const Bounds pile{-60, -8, -44, 8};
+    const Bounds besidePile{-50, -8, -30, 8};
+    const Bounds deepRock{-20, -8, 4, 8};
+    const Bounds shoalRock{-4, -8, 20, 8};
+    const Bounds nearbyRock{16, -8, 40, 8};
+    const Bounds shoalDepth{-4, -5, 10, 5};
+    constexpr auto danger = LayoutRole::hazard;
+    constexpr auto readout = LayoutRole::hazardDepth;
+    if (!layout.place(pile, false, true, 1, true) || layout.place(besidePile, false, false, 2, true, danger, 2) ||
+        !layout.place(deepRock, false, true, 3, true, danger, 4.5F) ||
+        layout.place(shoalRock, false, false, 4, true, danger, 4.5F) ||
+        layout.place(shoalRock, false, false, 4, true, danger, 6) ||
+        !layout.place(shoalRock, false, false, 4, true, danger, 2) || layout.place(shoalDepth, false, false, 5) ||
+        !layout.place(shoalDepth, false, false, 4, false, readout) ||
+        layout.place(shoalDepth, false, false, 3, false, readout) ||
+        !layout.place(nearbyRock, false, false, 6, true, danger, 9) || layout.place(nearbyRock, false, false, 7)) {
+        std::cerr << "Only a fixed mark or a hazard at least as shallow may hide a hazard it really covers\n";
+        return 1;
+    }
     const std::array topLabel{Bounds{-12, 49, 12, 79}};
     layout.reset(screen, topLabel);
     const auto topPlaced = layout.place(topLabel.front(), true);

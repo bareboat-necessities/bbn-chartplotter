@@ -107,8 +107,13 @@ The existing 32-pixel layout buckets check projected bounds. Standard and
 Overview compact overlapping required hazard symbols as the view zooms out.
 Each symbol keeps its shape, charted position, and pick target. Full mode
 uses the original symbol sizes. As Standard and Overview zoom out, small
-shoreline-construction and pile point symbols take up less screen space, and
-optional wreck and obstruction symbols leave wider gaps. Shoreline curves and fills use their
+shoreline-construction and pile point symbols take up less screen space.
+When rocks, wrecks and obstructions collide outside Full mode, the most
+dangerous one stays: first those that dry or are awash, then those of unknown
+depth, then the shallowest. A hazard gives way only when a quarter of its symbol
+is covered, and only to a hazard at least as dangerous or to a required fixed
+mark such as a pile or islet. Full mode draws every eligible hazard.
+Shoreline curves and fills use their
 existing portrayal. Optional features compete by
 navigational and geographic significance, with stable identities resolving
 ties. Charted aids and notice marks outrank the names and symbols of fairways,
@@ -129,7 +134,8 @@ symbols. [S-100 Part 9a drawing instructions](https://iho.int/uploads/user/pubs/
 Soundings are spatially distributed using a geographically anchored selection
 grid. Standard and Overview increase the spacing as the view zooms out.
 Catalogue depth readouts on hazard symbols compete for space as complete
-labels in these modes, independently of their hazard markers. Each sounding
+labels in these modes, independently of their hazard markers. They can cross
+hazard and aid symbols and take precedence over area names and soundings. Each sounding
 cell contributes its least depth and can also contribute one
 distinct producer-identified shoal. If their labels collide, the shallower
 observation takes priority. For S-57, `EXPSOU=2` identifies a sounding shallower

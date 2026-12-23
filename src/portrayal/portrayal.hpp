@@ -19,6 +19,8 @@
 
 namespace chart {
 
+// Lower ranks are more dangerous. Empty for features other than hazards.
+[[nodiscard]] std::optional<float> classifyHazardRank(const EncPoint& point);
 [[nodiscard]] VisibilityMetadata classifyPointVisibility(const EncPoint& point, float compilationScale,
                                                           unsigned usageBand, bool inland);
 
