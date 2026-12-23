@@ -545,6 +545,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         if (body.detail == SymbolAtlas::PointDetail::none) body.detail = entry.detail;
         body.priority = std::max(body.priority, entry.priority);
         body.visibility.mandatory |= entry.visibility.mandatory;
+        body.carriesAid |= isNavigationAid(entry.visibility.category);
     }
 
     if (hazardGeneralization > 0) {
@@ -668,7 +669,8 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             placementBounds = {placementBounds.west - gap, placementBounds.south - gap,
                                placementBounds.east + gap, placementBounds.north + gap};
         }
-        const bool aid = isPointSymbol(entry.kind) && isNavigationAid(entry.visibility.category);
+        const bool aid = isPointSymbol(entry.kind) &&
+            (entry.carriesAid || isNavigationAid(entry.visibility.category));
         const auto role = aid ? LayoutRole::navigationAid :
             entry.hazardDepth ? LayoutRole::hazardDepth : LayoutRole::annotation;
         const bool required = entry.visibility.mandatory || (aid && showsEveryAid(groundMpp, settings.mode));

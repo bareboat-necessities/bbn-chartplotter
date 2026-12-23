@@ -1312,18 +1312,20 @@ void testAidsBesideHazards(chart::Renderer& renderer,
     constexpr auto nearBuoyInk = color(226, 206, 51);
     constexpr auto firstAidInk = color(119, 41, 184);
     constexpr auto secondAidInk = color(31, 157, 163);
+    constexpr auto structureInk = color(148, 122, 66);
+    constexpr auto lightInk = color(238, 118, 24);
     const auto fixture = std::make_shared<Chart>();
     fixture->name = "AIDS-BESIDE-HAZARDS";
     fixture->bounds = {-1250, -720, 1250, 720};
     fixture->generation = generation;
     const auto add = [](Tile& tile, Point anchor, std::uint32_t id, std::uint32_t ink, VisibilityClass category,
-                        float dx = 0) {
+                        float dx = 0, std::uint64_t parent = 0) {
         const auto first = static_cast<std::uint32_t>(tile.vertices.size());
         addMarker(tile, anchor, ink);
         for (auto& vertex : std::span{tile.vertices.expanded()}.subspan(first)) vertex.offsetX += dx;
         tile.markFeature(id, first);
         tile.markLayout({id, first, 6, 0, isNavigationAid(category) ? LayoutKind::aid : LayoutKind::symbol, false,
-                         {.feature = id, .fallbackMpp = 40, .category = category}});
+                         {.feature = id, .parent = parent, .fallbackMpp = 40, .category = category}});
     };
     constexpr Point hazard{-600, 0};
     auto& marks = fixture->tiles.emplace_back();
@@ -1336,6 +1338,10 @@ void testAidsBesideHazards(chart::Renderer& renderer,
     add(marks, {200, 0}, 4, nearBuoyInk, VisibilityClass::offshoreAid);
     add(marks, {700, 0}, 5, firstAidInk, VisibilityClass::channelAid);
     add(marks, {748, 0}, 6, secondAidInk, VisibilityClass::channelAid);
+    // A light on an ordinary structure, beside another obstruction.
+    add(marks, {0, 400}, 7, hazardInk, VisibilityClass::hazard);
+    add(marks, {60, 400}, 8, structureInk, VisibilityClass::localMark);
+    add(marks, {60, 400}, 9, lightInk, VisibilityClass::offshoreAid, 8, 8);
     auto& depths = fixture->tiles.emplace_back();
     depths.order = 13;
     depths.layer = ChartLayer::symbols;
@@ -1354,6 +1360,8 @@ void testAidsBesideHazards(chart::Renderer& renderer,
                "Showing a buoy must not hide the obstruction or its depth");
         expect(hasColor(image, firstAidInk) && hasColor(image, secondAidInk),
                "Harbour views must show every eligible aid");
+        expect(hasColor(image, structureInk) && hasColor(image, lightInk),
+               "A light must keep its supporting structure visible beside an obstruction");
         const auto regional = snapshot(renderer, wide);
         expect(hasColor(regional, buoyInk) && hasColor(regional, hazardInk),
                "Hazards must not hide aids on wider views");
