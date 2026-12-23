@@ -340,8 +340,11 @@ void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
         const auto angle = i * 2 * std::numbers::pi / 32;
         ring.points.push_back({320 + 13 * std::cos(angle), 200 + 13 * std::sin(angle)});
     }
+    auto disc = ring;
+    for (auto& point : disc.points) point.x += 100;
     const OverlayPolicy ui{.pickable = false, .zOrder = 200};
     renderer.applyUiBatch({{
+        {803, disc, {color(69, 211, 147), color(69, 211, 147), 2}, ui},
         {801, ring, {color(255, 255, 255), 0, 2}, ui},
         {802, OverlayAnnotation{{40, 85}, "NOAA ENC notes — 15 px", true, 260},
             {color(255, 255, 255), 0, 1, 15}, ui}
@@ -358,13 +361,16 @@ void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
     // grayscale coverage even when relief or --msaa 1 disables chart MSAA.
     expect(colors({303, 183, 337, 217}) > 16,
            "Screen reticle lost antialiasing with one Vulkan sample");
+    expect(colors({403, 183, 437, 217}) > 16,
+           "Filled screen disc lost antialiasing with one Vulkan sample");
+    expect(pixel(image, 420, 200) == color(69, 211, 147), "Filled screen disc changed color");
     expect(colors({39, 70, 300, 100}) > 16,
            "Screen text lost its full grayscale coverage in the Vulkan pass");
     expect(renderer.pickOverlays({320, 200}, 20).empty(), "UI masks became pickable chart objects");
     snapshot(renderer, view); // Warm the other frame's persistent vertex buffer.
     const auto warm = renderer.geometryActivity();
     const auto generation = renderer.visibilityReport().uiGeneration;
-    expect(generation && renderer.visibilityReport().uiElements == 2, "UI layer was not reported");
+    expect(generation && renderer.visibilityReport().uiElements == 3, "UI layer was not reported");
     const auto moved = snapshot(renderer, {{9000, 16000}, 10, 37, 76});
     expect(moved.rgba == image.rgba, "Camera orientation changed the fixed UI mask or its sampling");
     const auto stable = renderer.geometryActivity();
@@ -373,7 +379,7 @@ void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
            stable.overlayVertexUploadBytes == warm.overlayVertexUploadBytes &&
            stable.overlayImageUploadBytes == warm.overlayImageUploadBytes,
            "A camera move rerasterized or uploaded the fixed UI masks");
-    renderer.applyUiBatch({{}, {801, 802}});
+    renderer.applyUiBatch({{}, {801, 802, 803}});
     expect(snapshot(renderer, view).rgba == before.rgba, "Removing UI masks did not restore the chart");
 }
 

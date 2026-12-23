@@ -230,8 +230,8 @@ struct OverlayPaint {
         }
     }
 
-    void screenRaster(Bounds area) {
-        const auto ink = tint(style.stroke, style.opacity);
+    void screenRaster(Bounds area, std::uint32_t rgba) {
+        const auto ink = tint(rgba, style.opacity);
         if (!(ink >> 24U)) return;
         const std::array<Point, 4> corners{{{area.west, area.south}, {area.east, area.south},
                                           {area.west, area.north}, {area.east, area.north}}};
@@ -647,6 +647,8 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
     const bool screenPath = std::holds_alternative<OverlayScreenPath>(item.geometry);
     const auto* annotation = std::get_if<OverlayAnnotation>(&item.geometry);
     const bool screenStroke = screenPath && !(item.style.fill >> 24U);
+    bool screenShape = screenPath && !screenStroke &&
+        needsShapeCoverage(std::get<OverlayScreenPath>(item.geometry));
     const auto anchor = geometry.bounds.valid() ? geometry.bounds.center() : view.center;
     const auto shift = nearestWorldCopy(anchor, view.center.x).x - anchor.x;
     // The previous presentation may still own this mesh for picking.
@@ -669,9 +671,18 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
         } else if (screenStroke) {
             mesh->screenRaster = rasterizeScreenStroke(std::get<OverlayScreenPath>(item.geometry),
                 item.style.lineWidthPixels, pixelsPerLogical, resources_.get(), priority);
+        } else if (screenShape) {
+            try {
+                mesh->screenRaster = rasterizeScreenShape(std::get<OverlayScreenPath>(item.geometry),
+                    item.style, pixelsPerLogical, resources_.get(), priority);
+            } catch (const ResourcePressure&) {
+                screenShape = false; // Plain triangles need no image memory.
+            }
         }
-        if (mesh->screenRaster && mesh->screenRaster->image) paint.screenRaster(mesh->screenRaster->bounds);
-        if (!screenStroke) for (const auto& shape : geometry.shapes) {
+        if (mesh->screenRaster && mesh->screenRaster->image) {
+            paint.screenRaster(mesh->screenRaster->bounds, screenShape ? color(255, 255, 255) : item.style.stroke);
+        }
+        if (!screenStroke && !screenShape) for (const auto& shape : geometry.shapes) {
             const auto centre = shape.bounds.center();
             paint.worldShift = nearestWorldCopy(centre, view.center.x).x - centre.x;
             if (!screenPath && geometry.shapes.size() > 1 && item.policy.depth == OverlayDepth::seaLevel) {
@@ -781,8 +792,9 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         const auto& policy = item.policy;
         const bool geographic = !std::holds_alternative<OverlayAnnotation>(item.geometry) &&
                                 !std::holds_alternative<OverlayScreenPath>(item.geometry);
+        const auto* path = std::get_if<OverlayScreenPath>(&item.geometry);
         if (dpiChanged && (std::holds_alternative<OverlayAnnotation>(item.geometry) ||
-            (std::holds_alternative<OverlayScreenPath>(item.geometry) && !(item.style.fill >> 24U)))) {
+            (path && (!(item.style.fill >> 24U) || needsShapeCoverage(*path))))) {
             entry.meshDirty = true;
         }
         // A multipart highlight can use a different world copy for each
