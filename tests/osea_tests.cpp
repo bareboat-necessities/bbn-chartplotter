@@ -1521,7 +1521,8 @@ void caves() {
     helipad.sourceId = "n1/Helipad";
     OGRPoint place(1, 2);
     helipad.geometry.resize(place.WkbSize());
-    require(place.exportToWkb(wkbNDR, helipad.geometry.data()) == OGRERR_NONE, "Could not write a point");
+    require(static_cast<const OGRGeometry&>(place).exportToWkb(wkbNDR, helipad.geometry.data()) == OGRERR_NONE,
+            "Could not write a point");
     const auto record = makePortrayalRecord(helipad, EncStandard::s101);
     require(record && std::string_view(record->GetFieldAsString("CATRUN")) == "2", "Helipad became a runway");
 }
