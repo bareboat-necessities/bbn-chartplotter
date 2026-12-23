@@ -313,6 +313,7 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         const auto topmark_group = visibility_layout && topmark ? ++output.next_group : mark_group;
         const auto primary = output.visibility;
         const auto mark_kind = markKind(primary.category);
+        const auto hazard_rank = visibility_layout ? hazardRank(point) : std::nullopt;
         const bool depthVariants = runtimeLayers;
         auto unit = depthVariants ? SoundingUnit::metres : SoundingUnit::any;
         const auto alternateUnit = [&] { return unit != SoundingUnit::any && unit != SoundingUnit::metres; };
@@ -347,6 +348,9 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                 output.visibility = primary;
                 output.source_record = point.source_record;
                 if (drawn && depth) output.layers[options.priority].back().soundingUnit = unit;
+                if (drawn && hazard_rank && !attached) {
+                    output.layers[options.priority].back().layout_rank = *hazard_rank;
+                }
                 if (drawn && summit) {
                     // Prefer the higher peak when two compete for the same screen space.
                     output.layers[options.priority].back().layout_rank =

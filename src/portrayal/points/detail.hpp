@@ -343,6 +343,9 @@ float compilationLimit(float compilationScale, SemanticLimit limit, bool inland)
 // limits, without the additional local chart compilation cap.
 bool oseaPassageLight(const EncPoint& point, std::uint32_t sourceScale);
 
+// Lower values are more dangerous. Marks without a known depth come first,
+// so a charted depth can never hide a danger whose clearance is uncertain.
+std::optional<float> hazardRank(const EncPoint& point);
 VisibilityMetadata pointVisibility(const EncPoint& point, float compilationScale, unsigned usageBand, bool inland);
 
 bool displayBase(std::string_view group);

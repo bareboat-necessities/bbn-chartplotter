@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
 #include "packs/manager.hpp"
 #include "packs/noaa_agreement.hpp"
+#include "charts/dataset_generation.hpp"
 #include "charts/pack_roots.hpp"
 #include "terrain/pack_index.hpp"
 #include "cache/cache_lock.hpp"
@@ -161,7 +162,7 @@ void validate(const Json& m) {
             "Missing pack provenance");
     if (type=="vector") {
         require(m.at("feature_schema")==11 && m.at("inventory_schema")==5 &&
-                m.at("mesh_format")=="enc-pages-16" &&
+                chart::supportedPackMesh(field(m,"mesh_format")) &&
                 m.at("safety_profile")==Json{{"shallow_contour",5},{"safety_contour",30},
                                              {"safety_depth",30},{"deep_contour",30}},
                 "Unsupported vector schema or portrayal");
@@ -391,13 +392,15 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
         sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF; PRAGMA cache_size=-512");
         Statement heads(db.get(),"SELECT h.identity,r.source,r.generation_manifest,r.fingerprint "
             "FROM head h JOIN revision r ON h.active=r.id WHERE h.collection='installed'");
+        const auto meshOrder="/"+std::string(chart::preparedMeshDirectory)+"/"+
+            chart::preparedOrderPrefix(field(m,"mesh_format"));
         U64 count=0;
         while (heads.row()) {
             check(stop);
             const auto source=heads.text(1), manifest=heads.text(2), fingerprint=heads.text(3);
             safePath(source);
             safePath(manifest);
-            require(digestText(fingerprint) && manifest.starts_with("dataset-generations/"+fingerprint+"/p/16-") &&
+            require(digestText(fingerprint) && manifest.starts_with("dataset-generations/"+fingerprint+meshOrder) &&
                     fs::is_regular_file(root/source) && fs::is_regular_file(root/manifest) &&
                     fs::is_regular_file((root/manifest).replace_extension(".mesh")),"Incomplete chart "+heads.text(0));
             ++count;
