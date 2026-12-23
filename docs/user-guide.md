@@ -215,6 +215,26 @@ Tap or click a vector object to highlight it and see its attributes, edition and
 
 The details panel also displays supporting text from the selected ENC, including national-language notes. Use **Back** and **More** to read longer notes. Missing, ambiguous or truncated text is flagged. A sounding may have several matching source coordinates. In that case the viewer retains the plotted depth and reports the ambiguity.
 
+### Measure distance
+
+> The line ignores land, depth and hazards. It is not a safe route. Plan passages on the chart itself.
+
+Tap the ruler button near the right edge, press **M** or choose **Measure distance** in Layers. Two points appear in view. Drag the round grip beside each point to move it. The small ring marks the exact position, and the grip keeps your finger off it. Points stay fixed to the chart while you pan and zoom.
+
+The line follows the shortest path on the WGS84 ellipsoid, so it curves on wide charts. It crosses land and the 180° meridian without going around. The panel shows:
+
+- The distance in nautical miles, or in whole metres below 0.1 NM.
+- The true bearing at the start and on arrival.
+- **Constant heading**, the extra distance along a line of constant true bearing. It appears when that adds more than 1%.
+
+**Add** appends a point, up to 32. The panel then shows the total and the leg that ends at the point you touched last. **Undo** removes the last point and **Clear** starts again with two. **Close**, **M** or **Esc** hides the tool and keeps the points until you quit. They return when you reopen the tool with any of them in view. Snapshots and batch renders omit the measurement.
+
+![Two legs measured on the NOAA chart of the approach to New York Harbor](measure-distance/harbor.png)
+
+![New York to Lisbon, and California to Japan on world charts centered on Greenwich and on either side of the Pacific](measure-distance/passages.png)
+
+![Night palette, a tilted chart and a window 320 pixels wide](measure-distance/views.png)
+
 ## Search chart objects
 
 The default search index is `features.sqlite` in the cache. Use `--feature-db` to make a separate index. Search works independently of the viewer, even for objects hidden at the current scale.
