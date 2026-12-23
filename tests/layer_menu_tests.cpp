@@ -4,6 +4,7 @@
 
 #include "render/renderer.hpp"
 #include "ui/layer_menu.hpp"
+#include "ui/navigation_layout.hpp"
 #include "ui/viewer_layers.hpp"
 #include "ui/viewer_ui.hpp"
 
@@ -175,6 +176,25 @@ void testViewerLayers() {
     }), "Unavailable providers or terrain settings appeared in the basemap-only picker");
 }
 
+void testMeasureLayer() {
+    using namespace chart;
+    using namespace chart::app;
+    ViewerLayers layers;
+    LayerMenuModel menu;
+    menu.setEntries(layers.entries({}));
+    menu.open();
+    menu.showAll();
+    layers.apply(menu.apply(), View{});
+    expect(layers.tides && !layers.measure, "Show all opened the measuring tool");
+    menu.setEntries(layers.entries({}));
+    const auto entry = std::ranges::find(menu.entries(), "Measure distance", &LayerMenuEntry::label);
+    expect(entry != menu.entries().end() && !entry->notifyWhenHidden, "The measuring tool has no plain Layers entry");
+    menu.open();
+    menu.toggle(static_cast<std::size_t>(entry - menu.entries().begin()));
+    layers.apply(menu.apply(), View{});
+    expect(layers.measure, "The Layers entry does not open the measuring tool");
+}
+
 struct Video {
     Video() {
         if (SDL_Init(SDL_INIT_VIDEO) != 0) throw std::runtime_error(SDL_GetError());
@@ -304,6 +324,129 @@ void testViewerUiPresentation() {
     expect(!ui.statusHeight(), "Status appeared on a batch render");
 }
 
+void testViewerUiMeasure() {
+    using namespace chart;
+    using namespace chart::app;
+    using Measure = MeasureTool::Action;
+    const Video video;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("Measure test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         800, 480, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    Renderer renderer(window.get(), {.samples = 1});
+    SelectionInspector inspector(5, {});
+    ViewerLayers layers;
+    ViewerUi ui(renderer, inspector, false, layers, {.offline = true});
+    const Bounds bounds{-10000, -10000, 10000, 10000};
+    Interaction interaction(window.get(), bounds, true, false, {}, 0, 0, false, {});
+    UiFrame frame{.logical = windowSize(window.get()), .palette = ChartPalette::day};
+    frame.status.fields.push_back({StatusIcon::scale, "1:24000"});
+    Chart sounded{.name = "US5PORT1", .bounds = bounds};
+    ActivePlan plan;
+    plan.charts.push_back({&sounded});
+    ui.piano().setStack({{"US5PORT1", 10000, 5, bounds}}, plan, interaction.view().center);
+    const auto present = [&] {
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            SDL_PumpEvents();
+            frame.view = interaction.view();
+            ui.draw(frame, plan);
+            if (renderer.draw(interaction.view())) {
+                if (ui.presented()) continue;
+                return renderer.visibilityReport();
+            }
+            SDL_Delay(10);
+        }
+        throw std::runtime_error("Measuring controls did not settle");
+    };
+    // The controls of the viewer come first and the chart takes the rest.
+    const auto route = [&](const SDL_Event& event) {
+        return ui.handle(event, frame.logical, interaction) == ViewerUi::Action::none ?
+            interaction.handle(event) : Interaction::Action::none;
+    };
+    const auto touch = [&](Uint32 type, Point p, SDL_FingerID id = 1) {
+        SDL_Event event{};
+        event.type = type;
+        event.tfinger.touchId = 1;
+        event.tfinger.fingerId = id;
+        event.tfinger.x = static_cast<float>(p.x / frame.logical.x);
+        event.tfinger.y = static_cast<float>(p.y / frame.logical.y);
+        return route(event);
+    };
+    const auto tap = [&](Point p, SDL_FingerID id = 1) {
+        touch(SDL_FINGERDOWN, p, id);
+        return touch(SDL_FINGERUP, p, id);
+    };
+
+    const auto initial = present();
+    const auto& tool = ui.measure();
+    const auto ruler = tool.control(Measure::toggle).center();
+    touch(SDL_FINGERDOWN, ruler);
+    present();
+    touch(SDL_FINGERUP, ruler);
+    present();
+    expect(tool.open() && layers.measure && tool.grips().size() == 2 && tool.height() > 0,
+           "The ruler button did not open the tool and its Layers entry");
+    expect(tool.panel().north <= frame.logical.y - ui.statusHeight() - ui.piano().height(),
+           "The measuring panel covers the piano or status bar");
+
+    // Extra fingers reach neither the bottom bar, the ruler nor the chart.
+    const auto camera = interaction.view();
+    const auto grip = tool.grips()[0];
+    touch(SDL_FINGERDOWN, grip.center);
+    touch(SDL_FINGERMOTION, {grip.center.x + 20, grip.center.y + 10});
+    for (double x = 20; x < frame.logical.x; x += 40) tap({x, frame.logical.y - 18}, 2);
+    expect(touch(SDL_FINGERDOWN, tool.control(Measure::toggle).center(), 2) == Interaction::Action::none, "A finger escaped");
+    touch(SDL_FINGERMOTION, {30, 200}, 2);
+    expect(touch(SDL_FINGERUP, {30, 200}, 2) == Interaction::Action::none, "An extra finger inspected the chart");
+    present();
+    expect(!ui.menuOpen() && tool.open() && interaction.view() == camera && !interaction.navigating(),
+           "An extra finger changed the viewer during a grip drag");
+    route(key(SDLK_l, KMOD_SHIFT));
+    present();
+    expect(ui.menuOpen() && !tool.height() && tool.grips().empty(), "The tool stays visible under the Layers panel");
+    touch(SDL_FINGERUP, grip.center);
+    route(key(SDLK_ESCAPE));
+    present();
+    expect(!ui.menuOpen() && tool.open() && tool.height() > 0, "Escape in the Layers panel closed the tool");
+
+    touch(SDL_FINGERDOWN, {400, 20});
+    expect(touch(SDL_FINGERMOTION, {440, 40}) == Interaction::Action::navigate && interaction.view() != camera,
+           "The open tool blocks panning");
+    expect(touch(SDL_FINGERUP, {440, 40}) == Interaction::Action::none, "A pan ended in a pick");
+    expect(tap({440, 20}) == Interaction::Action::pick, "The open tool blocks inspection");
+
+    expect(route(key(SDLK_ESCAPE)) == Interaction::Action::none && !tool.open() && !layers.measure,
+           "Escape did not close only the tool");
+    expect(route(key(SDLK_ESCAPE)) == Interaction::Action::quit, "The next Escape does not quit");
+    expect(present().uiElements == initial.uiElements, "Closing left controls behind");
+
+    route(key(SDLK_m));
+    frame.batchMode = true;
+    const auto batch = present();
+    expect(tool.open() && !tool.height() && !tool.button().valid() && batch.uiElements < initial.uiElements,
+           "A batch render shows the tool");
+    frame.batchMode = false;
+    present();
+    route(key(SDLK_m));
+    expect(!tool.open(), "M did not close the tool");
+
+    // The button keeps clear of its neighbours in every window.
+    for (const Point size : {Point{320, 480}, Point{360, 640}, Point{480, 272}, Point{640, 480}, Point{800, 480},
+                             Point{1024, 600}, Point{1280, 800}, Point{1920, 1080}}) {
+        frame.logical = size;
+        ui.draw(frame, plan);
+        const auto button = tool.button();
+        const NavigationLayout box(size.x, true, true);
+        expect(button.valid() && button.east - button.west >= 48 && button.north - button.south >= 48 &&
+               button.west >= 0 && button.east <= size.x, "The ruler button is missing or too small");
+        for (const auto& other : {Bounds{box.left, box.top, box.right, box.top + 70},              // GPS and compass.
+                                  Bounds{box.right - 190, box.unitsTop(), box.right, box.unitsTop() + 36}, // Units.
+                                  Bounds{10, 6, 10 + std::min(size.x - 20, 270.), 36},               // Scale.
+                                  Bounds{0, size.y - ui.statusHeight() - ui.piano().height(), size.x, size.y}})
+            expect(!button.intersects(other), "The ruler button covers another control");
+    }
+}
+
 void testPagingThroughRuntimeLayers() {
     const Video video;
     constexpr int width = 320, height = 240;
@@ -391,7 +534,8 @@ int main(int argc, char** argv) {
             testPagingThroughRuntimeLayers();
             testNumericPointerAndKeyboard();
             testViewerUiPresentation();
-            std::cout << "Layer menu paging, numeric controls, Apply and viewer UI presentation passed\n";
+            testViewerUiMeasure();
+            std::cout << "Layer menu paging, numeric controls, Apply, viewer UI presentation and measuring passed\n";
             return 0;
         }
         expect(argc == 1, "Usage: layer-menu-tests [--visual]");
@@ -400,6 +544,7 @@ int main(int argc, char** argv) {
         testCancelAndShowAll();
         testNumericStaging();
         testViewerLayers();
+        testMeasureLayer();
         std::cout << "Layer menu registration, staged visibility and numeric controls passed\n";
         return 0;
     } catch (const std::exception& error) {

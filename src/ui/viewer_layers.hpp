@@ -121,6 +121,7 @@ struct ViewerLayers {
     bool tides{}, currents{};
     bool geoPanel{}, landLine{}, depths{};
     bool compass{true}, gps{true}, ownship{true}, follow{}, predictor{}, headingLine{}, accuracy{}, outline{}, lookAhead{};
+    bool measure{};
 
     [[nodiscard]] std::vector<LayerMenuEntry> entries(const LayerMenuOptions& options) const;
     void apply(std::span<const LayerVisibilityChange> changes, const View& view);

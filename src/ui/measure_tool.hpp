@@ -1,0 +1,177 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#pragma once
+
+#include "portrayal/palette.hpp"
+#include "render/overlays.hpp"
+
+#include <SDL.h>
+
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace chart {
+
+// Shortest WGS84 distance through points that stay fixed to the chart. Points
+// move by grips held away from the exact position. Coordinates are logical
+// pixels, and boxes run from north-west to south-east with south as the top.
+class MeasureTool {
+public:
+    static constexpr std::size_t maximumPoints = 32;
+    static constexpr double gripSize = 48;
+    static constexpr double stemLength = 54;
+    static constexpr double buttonSize = 48;
+
+    struct Frame {
+        Point size{};
+        View view{};
+        ChartPalette palette{ChartPalette::day};
+        // The chart ends here. Below are the piano, a toolbar or the status bar.
+        double bottom{};
+        // Ruler button, or an invalid box where it does not fit.
+        Bounds button{};
+        // Panels that new points and grips keep clear of when possible.
+        std::vector<Bounds> obstacles{};
+        // False hides every control, for menus, snapshots and batch renders.
+        bool allow{};
+
+        bool operator==(const Frame&) const = default;
+    };
+    struct Leg {
+        GeoPoint from, to;
+        Geodesic route;
+        double constantHeadingMetres;
+    };
+    struct Grip {
+        std::size_t point;
+        Point position; // Exact position on the chart.
+        Point center;
+        std::size_t direction;
+
+        bool operator==(const Grip&) const = default;
+    };
+
+    [[nodiscard]] bool open() const { return open_; }
+    // Closing keeps the points. Reopening shows them if any is still in view.
+    void setOpen(bool open);
+    [[nodiscard]] std::span<const GeoPoint> points() const { return points_; }
+    [[nodiscard]] std::size_t active() const { return active_; }
+    [[nodiscard]] std::span<const Leg> legs() const { return legs_; }
+    [[nodiscard]] double totalMetres() const;
+    // Text rows of the panel, largest first.
+    [[nodiscard]] std::span<const std::string> rows() const { return rows_; }
+
+    // Geometry of the last layout, for hit tests and neighbouring controls.
+    [[nodiscard]] double height() const { return panel_.valid() ? frame_.bottom - panel_.south : 0; }
+    [[nodiscard]] Bounds panel() const { return panel_; }
+    [[nodiscard]] Bounds button() const { return button_; }
+    [[nodiscard]] std::span<const Grip> grips() const { return grips_; }
+    enum class Action { none, grip, toggle, add, undo, clear, close };
+    [[nodiscard]] Bounds control(Action action) const;
+
+    // Once a frame. Applies the latest drag position and places new points.
+    void layout(Frame frame);
+    // The view converts a released grip. It may be newer than the last frame.
+    bool handle(const SDL_Event& event, const View& view);
+    // A press owns its pointer, and all others, until it is released.
+    [[nodiscard]] bool capturing() const { return press_.has_value(); }
+    void cancel() { press_.reset(); }
+
+    struct Drawing {
+        OverlayBatch ui;
+        OverlayBatch chart;
+    };
+    std::optional<Drawing> draw();
+    void presented(std::span<const OverlayId> unavailable);
+
+    // Nautical miles, or whole metres below a tenth of one.
+    [[nodiscard]] static std::string distanceText(double metres);
+    [[nodiscard]] static std::string bearingText(double degrees);
+    // A, B, ... Z, AA, AB and so on.
+    [[nodiscard]] static std::string pointName(std::size_t index);
+
+private:
+    struct Target {
+        Action action{};
+        std::size_t point{};
+        bool operator==(const Target&) const = default;
+    };
+    using Finger = std::pair<SDL_TouchID, SDL_FingerID>;
+    struct Pointer {
+        enum class Phase { down, move, up, wheel } phase;
+        Point position;
+        std::optional<Finger> finger;
+        Uint8 button{};
+        bool held{}; // The mouse button is still down.
+    };
+    struct Press {
+        Target target; // None once the press can no longer act.
+        std::optional<Finger> finger;
+        Uint8 button{};
+        Point start, position;
+        Point gripped; // Point position on screen when the press began.
+        bool moved{};
+    };
+    struct Control {
+        Bounds area;
+        Target target;
+    };
+    struct Painted {
+        Frame frame;
+        std::vector<GeoPoint> points;
+        std::size_t active{};
+        bool open{};
+        std::optional<Target> pressed;
+        bool operator==(const Painted&) const = default;
+    };
+
+    [[nodiscard]] std::optional<Pointer> pointer(const SDL_Event& event) const;
+    [[nodiscard]] Target hit(Point position) const;
+    void activate(Action action);
+    void drag(const View& view);
+    void neutralize();
+    void append(GeoPoint point);
+    [[nodiscard]] Bounds chartArea() const;
+    [[nodiscard]] std::size_t gripDirection(Point position, std::optional<std::size_t> current) const;
+    [[nodiscard]] bool gripFits(Point center, bool clear) const;
+    [[nodiscard]] std::optional<GeoPoint> freeSpot(Point target) const;
+    void placeGrips();
+    void placePanel(std::size_t rows);
+    void updateLegs();
+    void updateRows();
+    [[nodiscard]] OverlayBatch drawChart();
+    [[nodiscard]] OverlayBatch drawControls();
+
+    std::vector<GeoPoint> points_;
+    std::size_t active_{};
+    bool open_{}, visible_{}, arrange_{};
+    std::vector<Leg> legs_;
+    std::vector<std::string> rows_;
+
+    Frame frame_;
+    Bounds panel_, button_;
+    double rowsTop_{}, rowsWidth_{};
+    std::vector<Control> controls_;
+    std::vector<Grip> grips_;
+    std::optional<Press> press_;
+    bool ready_{};
+
+    std::optional<Painted> painted_;
+    std::vector<OverlayId> controlOverlays_;
+    // Chart geometry stays valid while the view is inside the refined area at a similar scale.
+    struct Path {
+        std::optional<std::pair<GeoPoint, GeoPoint>> ends; // Empty when it needs a new polyline.
+        bool shown{};
+    };
+    std::vector<Path> paths_;
+    Bounds refined_;
+    double refinedScale_{};
+    ChartPalette refinedPalette_{};
+};
+
+} // namespace chart

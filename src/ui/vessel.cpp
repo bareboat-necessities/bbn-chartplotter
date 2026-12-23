@@ -140,7 +140,7 @@ void ViewerUi::drawVessel(const UiFrame& f) {
     };
     const auto& s = vessel.state;
     if (visible && l.gps && inspectFix_ && !(l.geoPanel && size.x < 540)) {
-        double y = NavigationLayout(size.x, l.gps, l.compass).unitsTop() + 50;
+        double y = NavigationLayout(size.x, l.gps, l.compass).rulerTop() + MeasureTool::buttonSize + 16;
         auto line = [&](std::string value) {
             if (y < size.y - statusHeight() - piano_.height() - 16) text({size.x - 228, y}, value, 220);
             y += 19;
