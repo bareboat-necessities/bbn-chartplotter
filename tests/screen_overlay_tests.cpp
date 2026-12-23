@@ -191,6 +191,57 @@ void strokeCoverage() {
     }
 }
 
+void shapeCoverage() {
+    const OverlayScreenPath box{{{10, 10}, {40, 10}, {40, 30}, {10, 30}}, true};
+    expect(needsShapeCoverage(ring()) && !needsShapeCoverage(box), "Only slanted fills need a coverage image");
+    constexpr auto fill = color(10, 30, 48, 243);
+    constexpr auto rim = color(119, 154, 171);
+    const auto texel = [](const OverlayImage& image, int x, int y) {
+        const auto* p = image.rgba.data() + (static_cast<std::size_t>(y) * image.width + x) * 4;
+        return color(p[0], p[1], p[2], p[3]);
+    };
+    for (const auto scale : {Point{1, 1}, Point{2, 2}, Point{1.25, 1.5}}) {
+        for (const double width : {0., 2.}) {
+            const auto raster = rasterizeScreenShape(ring(), {rim, fill, width}, scale, nullptr, Priority::visibleChart);
+            const auto& image = *raster.image;
+            expect(close((raster.bounds.east - raster.bounds.west) * scale.x, image.width) &&
+                   close((raster.bounds.north - raster.bounds.south) * scale.y, image.height),
+                   "Filled shape is stretched instead of mapping one texel to one physical pixel");
+            const auto x = static_cast<int>((100 - raster.bounds.west) * scale.x);
+            const auto y = static_cast<int>((100 - raster.bounds.south) * scale.y);
+            expect(texel(image, x, y) == fill, "Filled shape changed its interior color or opacity");
+            std::set<std::uint8_t> levels;
+            bool outlined{};
+            for (int row = 0; row < static_cast<int>(image.height); ++row) {
+                for (int column = 0; column < static_cast<int>(image.width); ++column) {
+                    levels.insert(alpha(image, column, row));
+                    outlined |= texel(image, column, row) == rim;
+                }
+            }
+            expect(levels.size() > 16, "Filled disc has hard edges without coverage antialiasing");
+            expect(outlined == (width > 0), "Filled shape has the wrong outline");
+        }
+    }
+
+    auto large = ring();
+    for (auto& point : large.points) point = {point.x * 40, point.y * 40};
+    const OverlayPolicy policy{.pickable = false, .zOrder = 100};
+    const Point size{800, 600};
+    const View view{{0, 0}, 1, 0, 0};
+    OverlayScene scene;
+    scene.apply({{{1, ring(), {rim, fill, 2}, policy}, {2, box, {rim, fill, 2}, policy},
+                  {3, large, {rim, fill, 2}, policy}}, {}});
+    for (const double dpi : {1., 2.}) {
+        scene.project(ChartCoordinates(view, size, {size.x * dpi, size.y * dpi}), view, size, {}, 0);
+        for (const auto& draw : scene.draws()) {
+            expect(bool(draw.image) == (draw.id == 1), "Filled shape used the wrong drawing path");
+            if (draw.image) expect(draw.vertexCount == 6 && close(draw.image->width / dpi, 30, 1.1),
+                                   "Filled shape was not rasterized for the display density");
+        }
+    }
+    expect(scene.resourceLimited().empty(), "An oversized filled shape was not drawn as triangles");
+}
+
 void rasterBudgets() {
     ResourceManager resources({.cpuBytes = 4U << 20, .temporaryBytes = 1U << 20});
     {
@@ -349,6 +400,7 @@ int main() {
         openBridgeIcons();
         inspectionLanguages();
         strokeCoverage();
+        shapeCoverage();
         rasterBudgets();
         sceneCaching();
         coveragePicking();
