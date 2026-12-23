@@ -142,6 +142,15 @@ shrinks them, with every symbol, when a cell is shown beyond its scale.
 Directional light lines and sector legs with an encoded length keep their
 length on the map.
 
+A finer chart normally hides every mark of the coarser charts below it. Major
+lights and offshore aids are the exception once the finer chart is shown beyond
+their `SCAMIN`. If it has the same aid within two pixels and only that limit
+hides it, the coarser chart's own copy is drawn instead, under its own limits
+and above the finer chart. Boston Light, for example, ends at 1:119,999 on the
+approach chart and continues to 1:999,999 from the coastal chart. An aid that
+the finer chart does not have stays hidden, and community charts never stand in
+for official ones.
+
 Soundings are spatially distributed using a geographically anchored selection
 grid. Standard and Overview increase the spacing as the view zooms out.
 Catalogue depth readouts on hazard symbols compete for space as complete

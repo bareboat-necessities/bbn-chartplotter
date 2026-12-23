@@ -169,7 +169,9 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
                 const bool anchored = !isDisplayFigure(triangle[0]) &&
                     triangle[0].x == triangle[1].x && triangle[0].x == triangle[2].x &&
                     triangle[0].y == triangle[1].y && triangle[0].y == triangle[2].y;
-                if (anchored) {
+                if (draw.aboveCoverage) {
+                    // Painted over the finer charts, so it is picked there too.
+                } else if (anchored) {
                     if (covered(index, anchor(triangle[0]))) continue;
                 } else {
                     if (!pointVisible[index]) pointVisible[index] = !covered(index, projected);

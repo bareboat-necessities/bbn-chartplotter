@@ -42,7 +42,35 @@ Bounds annotationBounds(const VisibleTile& draw, View view, ViewBasis basis, boo
 
 } // namespace
 
-bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor) const {
+bool Renderer::Impl::aidPastScale(const ChartTiles& chart, Point anchor, View view) const {
+    const auto groundMpp = groundMetresPerPixel(view);
+    // Charts of different scales can place one aid slightly differently.
+    const auto tolerance = 2 * view.metersPerPixel;
+    bool found = false;
+    for (const auto* tile : chart.tiles) {
+        const auto& bounds = tile->bounds;
+        if (tile->layoutRanges.empty() || anchor.x < bounds.west - tolerance || anchor.x > bounds.east + tolerance ||
+            anchor.y < bounds.south - tolerance || anchor.y > bounds.north + tolerance) continue;
+        for (const auto& range : tile->layoutRanges) {
+            const auto& feature = range.visibility;
+            if (!isPointSymbol(range.kind) || !isMajorAid(feature.category)) continue;
+            const auto corner = tile->vertices[range.firstVertex];
+            if (std::hypot(tile->origin.x + corner.x - anchor.x, tile->origin.y + corner.y - anchor.y) > tolerance) continue;
+            // Only the producer's scale limit makes room for a coarser chart.
+            // An aid that is drawn, or hidden by a display setting, does not.
+            if (visibilityDecision(feature, groundMpp, display_.visibility) != VisibilityRejection::sourceScale) return false;
+            found = true;
+        }
+    }
+    return found;
+}
+
+Renderer::Impl::HigherCoverage Renderer::Impl::higherCoverage(std::size_t chartIndex, Point anchor,
+                                                             const VisibilityMetadata& feature, View view) const {
+    // Attached marks and captions follow the aid at the same place.
+    const bool aid = (isNavigationAid(feature.category) || feature.parent) &&
+        !isCommunityChart(active_[chartIndex]->chart->id());
+    auto result = HigherCoverage::none;
     for (auto i = active_.size(); i > chartIndex + 1; --i) {
         const auto& chart = *active_[i - 1]->chart;
         if (chart.rasterPage) continue;
@@ -50,9 +78,12 @@ bool Renderer::Impl::coveredByHigherChart(std::size_t chartIndex, Point anchor) 
         const Point local{anchor.x - shift, anchor.y};
         if (chart.bounds.west <= local.x && local.x <= chart.bounds.east &&
             chart.bounds.south <= local.y && local.y <= chart.bounds.north &&
-            coverageContains(chart, anchor)) return true;
+            coverageContains(chart, anchor)) {
+            if (!aid || !aidPastScale(*active_[i - 1], local, view)) return HigherCoverage::covered;
+            result = HigherCoverage::aidPastScale;
+        }
     }
-    return false;
+    return result;
 }
 
 void Renderer::Impl::inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause,
@@ -285,7 +316,9 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         }
         // Associated geometry inherits coverage at its controlling symbol. The first
         // point of a sector triangle is not necessarily the light's position.
-        if (!feature.dependentGeometry && coveredByHigherChart(chartIndex, anchor)) {
+        const auto coverage = feature.dependentGeometry ? HigherCoverage::none
+                                                        : higherCoverage(chartIndex, anchor, feature, view);
+        if (coverage == HigherCoverage::covered) {
             ++visibilityReport_.coveredAnnotations;
             if (probe) inspectAnnotation(chart, range.kind, annotationBounds(draw, view, basis, relief),
                                          VisibilityCause::coverage);
@@ -301,6 +334,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                                      detail})) {
             candidates[*index].association = *index + 1;
             candidates[*index].moored = moored;
+            candidates[*index].standsIn = coverage == HigherCoverage::aidPastScale;
             if (hazardDepth) hazardDepthGroups.emplace(depthKey, *index);
             else groups.emplace(group, *index);
             addDraw(*index, draw);
@@ -503,13 +537,15 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         }
         return {};
     };
-    const auto offscreenController = [&](const ScreenAnnotation& entry) {
+    const auto offscreenController = [&](ScreenAnnotation& entry) {
         const auto* controller = entry.controller;
         if (!controller || controller->visibility.feature != entry.visibility.parent) return false;
         const Point anchor{controller->anchor.x + entry.shift, controller->anchor.y};
         if (!std::isfinite(anchor.x) || !std::isfinite(anchor.y)) return false;
         if (footprint.intersects({anchor.x, anchor.y, anchor.x, anchor.y}, 0)) return false;
-        if (coveredByHigherChart(entry.chartIndex, anchor)) return false;
+        const auto coverage = higherCoverage(entry.chartIndex, anchor, controller->visibility, view);
+        if (coverage == HigherCoverage::covered) return false;
+        entry.standsIn = coverage == HigherCoverage::aidPastScale;
         const auto& chart = *active_[entry.chartIndex]->chart;
         const auto eligible = [&](const VisibilityMetadata& symbol) {
             if (world && groundMpp > 2'000 && !symbol.mandatory &&
@@ -643,6 +679,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             const auto owner = parent ? ownerOf(*parent) : std::nullopt;
             if (owner && candidates[*owner].position) {
                 entry.association = *owner + 1;
+                entry.standsIn |= candidates[*owner].standsIn;
             } else if (!entry.visibility.mandatory && (owner || !offscreenController(entry))) {
                 inspect(VisibilityCause::hiddenParent);
                 continue;
@@ -706,6 +743,12 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         const auto& entry = candidates[item.annotation];
         return entry.position && entry.pixels.intersects(screen);
     };
+    for (auto& item : draws) {
+        if (item.annotation == noAnnotation || !candidates[item.annotation].standsIn) continue;
+        // The finer chart's fills would hide the ring and sectors of this light.
+        item.draw.aboveCoverage = true;
+        item.paintBefore = noAnnotation;
+    }
     if (chartGeometry) {
         // Merge accepted world geometry back into the chart traversal. Higher
         // coverage fills still mask lower rays and sectors they cross.

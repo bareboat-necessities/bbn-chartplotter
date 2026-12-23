@@ -1697,6 +1697,81 @@ void testOffscreenSectorCoverage(chart::Renderer& renderer,
     }
 }
 
+void testAidPastFinerChartScale(chart::Renderer& renderer,
+                                const std::shared_ptr<const chart::DatasetGeneration>& generation) {
+    using namespace chart;
+    constexpr auto coastalInk = color(212, 73, 117);
+    constexpr auto ringInk = color(255, 217, 27);
+    constexpr auto harbourInk = color(46, 173, 88);
+    constexpr Bounds area{-16'000, -10'000, 16'000, 10'000};
+    const auto light = [](std::uint32_t denominator, VisibilityClass category = VisibilityClass::landfall) {
+        return VisibilityMetadata{.feature = 41, .sourceScale = denominator, .category = category,
+                                  .source = denominator ? ScaleSource::s57 : ScaleSource::none};
+    };
+    const auto addLight = [&](Chart& target, Point anchor, std::uint32_t ink, const VisibilityMetadata& visibility) {
+        auto& tile = target.tiles.emplace_back();
+        tile.order = 12;
+        tile.layer = ChartLayer::symbols;
+        addMarker(tile, anchor, ink);
+        tile.markFeature(41, 0);
+        tile.markLayout({41, 0, 6, 0, LayoutKind::aid, false, visibility});
+    };
+    const auto coastal = std::make_shared<Chart>();
+    coastal->name = "COASTAL-LIGHT";
+    coastal->bounds = area;
+    coastal->generation = generation;
+    addLight(*coastal, {}, coastalInk, light(1'000'000));
+    // Part of the light's ring, 60 pixels from it at any scale.
+    auto& ring = coastal->tiles.emplace_back();
+    ring.order = 11;
+    ring.layer = ChartLayer::symbols;
+    ring.bounds = {0, 0, 0, 0};
+    for (const auto point : triangles({52, -8, 68, 8})) {
+        ring.vertices.push_back({0, 0, static_cast<float>(point.x), static_cast<float>(point.y), ringInk, -1, 1, -1000});
+    }
+    ring.markFeature(42, 0);
+    const VisibilityController controller{{}, light(1'000'000), {}};
+    ring.markLayout({0, 0, 6, 0, LayoutKind::geometry, false,
+                    {.feature = 42, .parent = 41, .category = VisibilityClass::landfall, .dependentGeometry = true}},
+                    &controller);
+    renderer.addChart(coastal);
+
+    const Point onLight{width / 2., height / 2.}, onRing{width / 2. + 60, height / 2.};
+    const auto check = [&](std::string name, Point anchor, const VisibilityMetadata& visibility, double metresPerPixel,
+                           bool harbourLight, bool coastalLight, const char* message) {
+        const auto harbour = std::make_shared<Chart>();
+        harbour->name = std::move(name);
+        harbour->bounds = area;
+        harbour->generation = generation;
+        auto& coverage = harbour->tiles.emplace_back();
+        coverage.order = coverageTileOrder;
+        coverage.bounds = area;
+        coverage.layer = ChartLayer::coverage;
+        for (const auto point : triangles(area)) {
+            coverage.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, areaColor});
+        }
+        addLight(*harbour, anchor, harbourInk, visibility);
+        renderer.addChart(harbour);
+        renderer.setActiveCharts(std::array<const Chart*, 2>{coastal.get(), harbour.get()});
+        const auto image = snapshot(renderer, {{}, metresPerPixel});
+        expect(hasColor(image, areaColor) && hasColor(image, harbourInk) == harbourLight &&
+               hasColor(image, coastalInk) == coastalLight && hasColor(image, ringInk) == coastalLight, message);
+        const auto lightPick = renderer.pick(onLight).chartFeatures, ringPick = renderer.pick(onRing).chartFeatures;
+        expect(lightPick.size() == std::size_t{harbourLight || coastalLight} && ringPick.size() == std::size_t{coastalLight},
+               "A light must be pickable exactly where it is drawn");
+        renderer.removeChart(*harbour);
+    };
+    check("HARBOUR-IN-SCALE", {}, light(100'000), 20, true, false, "A finer chart must show its own copy of a light");
+    check("HARBOUR-PAST-SCALE", {30, 0}, light(100'000), 40, false, true,
+          "A light past the scale limit of a finer chart must come from the coarser chart, with its ring");
+    check("HARBOUR-UNLIMITED", {}, light(0), 40, true, false, "Two charts must not both draw a light");
+    check("HARBOUR-ELSEWHERE", {4'000, 0}, light(100'000), 40, false, false,
+          "A light the finer chart does not have must stay hidden");
+    check("HARBOUR-MINOR", {}, light(100'000, VisibilityClass::localMark), 40, false, false,
+          "A minor mark of the finer chart must not bring back a coarser light");
+    renderer.removeChart(*coastal);
+}
+
 void testAnnotationPriorityAtCapacity(chart::Renderer& renderer) {
     using namespace chart;
     constexpr std::uint32_t capacity = 65'536;
@@ -1883,6 +1958,7 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     testHarbourDetailMarks(renderer, generation);
     testOffscreenSectorCoverage(renderer, generation, false);
     testOffscreenSectorCoverage(renderer, generation, true);
+    testAidPastFinerChartScale(renderer, generation);
 }
 
 void testChartRasterPages(chart::Renderer& renderer) {
