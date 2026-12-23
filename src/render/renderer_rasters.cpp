@@ -4,6 +4,11 @@
 
 #include "render/renderer_impl.hpp"
 
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <cstring>
+
 namespace chart {
 namespace {
 
@@ -61,6 +66,21 @@ bool coveredByQuilt(Bounds tile, std::span<const ChartRasterDraw> upper) {
         if (!count) return true;
     }
     return false;
+}
+
+// This runs while recording a frame. Combine whole pixels, one row at a time.
+bool opaque(const Raster& raster) {
+    const auto pitch = std::size_t{raster.width} * 4;
+    for (std::size_t row = 0; row + pitch <= raster.rgba.size() && pitch; row += pitch) {
+        std::uint32_t all = 0xffffffff;
+        for (std::size_t i = 0; i < pitch; i += 4) {
+            std::uint32_t pixel;
+            std::memcpy(&pixel, raster.rgba.data() + row + i, sizeof(pixel));
+            all &= pixel;
+        }
+        if (std::bit_cast<std::array<std::uint8_t, 4>>(all)[3] != 255) return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -292,12 +312,7 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
                     texture->rasterFiltered = draw.tile->filtered;
                     // Count guards too. Even a transparent neighbour can
                     // affect sampling along an otherwise opaque edge.
-                    texture->rasterOpaque = true;
-                    for (std::size_t i = 3; i < raster.rgba.size(); i += 4) {
-                        if (raster.rgba[i] == 255) continue;
-                        texture->rasterOpaque = false;
-                        break;
-                    }
+                    texture->rasterOpaque = opaque(raster);
                 } else if (const auto owner = chartOwners_.find(draw.chart); owner != chartOwners_.end()) {
                     texture->rasterSource.emplace(owner->second);
                 }
