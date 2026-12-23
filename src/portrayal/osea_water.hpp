@@ -1,9 +1,13 @@
 #pragma once
 
 #include "core/chart.hpp"
+#include "core/chart_layers.hpp"
 #include "portrayal/palette.hpp"
 #include <array>
 #include <cmath>
+#include <format>
+#include <string>
+#include <string_view>
 
 namespace chart {
 // Keep these five reserved indices in sync with chart.vert. Only OSEA
@@ -34,10 +38,19 @@ inline std::uint32_t oseaDepthFill(const PaletteColors& tokens, std::uint32_t fi
 // pixel. Defer until about 2 mm across. Never cut an open path at a seam.
 // Require enough screen space for units and the model qualifier.
 // Quantize visibility like contour loops to avoid a batch per segment.
-constexpr float oseaContourLabelScale(double spanMetres) {
+constexpr float oseaContourLabelScale(double spanMetres, double labelMetres = .018) {
     for (float scale : {700000.f, 350000.f, 180000.f, 90000.f, 45000.f, 22000.f, 11000.f, 5500.f})
-        if (spanMetres >= scale * .018) return scale;
+        if (spanMetres >= scale * labelMetres) return scale;
     return 0;
+}
+
+// Source contours are always metres. Round toward the shallower value, one
+// decimal at most, so a converted label never overstates the depth.
+inline std::string oseaContourLabel(double metres, SoundingUnit unit, std::string_view reference = {}) {
+    const double scale = unit == SoundingUnit::feet ? 1 : 10;
+    const auto depth = std::floor(displaySoundingDepth(metres, unit) * scale + 1.e-6) / scale;
+    return std::format("{} {}{}", depth == 0 ? 0. : depth,
+                       unit == SoundingUnit::feet ? "ft" : unit == SoundingUnit::fathoms ? "fm" : "m", reference);
 }
 
 constexpr float oseaContourScale(double spanMetres) {

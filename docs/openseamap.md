@@ -144,6 +144,11 @@ OSEA tiles built since December 2026 carry the limits OpenStreetMap maps with `m
 
 Territorial seas are visible from 1:4,999,999. Inspect a line for its OSM tags, which often name the neighbouring countries. The lines are community data without legal authority. They can be missing, outdated or disputed, and a gap does not mean that a limit ends there. Official charts keep the catalogue portrayal.
 
+Military practice areas, dumping grounds and minefields have dashed magenta
+edges. Unexploded ordnance is a CautionArea with a dashed edge. Marsh, sand and
+reeds have a fine dashed edge, since OSM gives no surveyed limit. A cave has an
+arch mark and its name, or the word Cave when it has none.
+
 ## Incompletely surveyed water
 
 BBN applies the S-101 `PRTSUR01` incompletely surveyed area pattern to every
@@ -160,7 +165,10 @@ their own palette colors. Contour lines and sounding labels remain above
 the pattern. No extra water polygon or separate pattern mesh is required.
 Historical MSL contours use scale-dependent detail. Short paths become
 visible on zoom and paths touching a tile edge retain their original limit.
-Long contours carry spaced labels with explicit metres and MSL. Inspection
+Contours carry their depth in metres, feet or fathoms, whichever sounding unit
+is selected, and change with it at runtime (`U`). Tiles store metres. Feet are
+rounded down, so a label never overstates the depth. Labels repeat along long
+contours, and one on each names the reference, such as MSL or model. Inspection
 retains the original geometry at all scales. Land, the separate OSM basemap and official chart fills keep their
 own portrayal rules.
 

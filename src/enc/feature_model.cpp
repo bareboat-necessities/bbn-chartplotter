@@ -864,6 +864,7 @@ std::vector<FeatureAttribute> nativeLegacyFields(const ChartFeature& feature, in
         }
     }
     if (feature.type == "MooringBuoy") fields.push_back({"CATMOR", std::int64_t{7}});
+    if (feature.type == "Helipad") fields.push_back({"CATRUN", std::int64_t{2}});
     for (const auto& field : feature.attributes) {
         if (field.code == "scaleMinimum") continue;
         if (secondary && field.code.starts_with("featureName")) continue;
