@@ -78,6 +78,7 @@ void controls() {
             Bounds box;
             for (auto point : path->points) box.include(point);
             if (box.center().x != p.x || !box.contains({p.x, p.y, p.x, p.y})) continue;
+            expect(path->cornerRadius > 0, "Chart key lost its smooth rounded corners");
             expect(box.east - box.west >= 44 && box.north - box.south >= 44, "Chart touch target too small");
             const auto fill = item.style.fill;
             return std::array{fill & 255U, (fill >> 8) & 255U, (fill >> 16) & 255U};

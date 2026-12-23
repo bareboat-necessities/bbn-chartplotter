@@ -96,6 +96,9 @@ struct OverlayScreenPath {
     // SDL logical pixels. Closed paths are simple polygons; open paths are strokes.
     std::vector<Point> points;
     bool closed{};
+    // Rounds a closed, axis-aligned rectangle. Its border stays inside the
+    // rectangle and its edges are antialiased without relying on multisampling.
+    double cornerRadius{};
     bool operator==(const OverlayScreenPath&) const = default;
 };
 struct OverlayImage {
