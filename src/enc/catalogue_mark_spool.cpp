@@ -159,7 +159,7 @@ struct CatalogueMarkSpool::Impl {
                                 "CREATE INDEX attached ON supports(mark);"
                                 "CREATE TABLE soundings (ordinal INTEGER PRIMARY KEY, payload BLOB);"
                                 "CREATE TABLE triangles (source INTEGER, ordinal INTEGER, payload BLOB, visibility BLOB,"
-                                " controller BLOB,"
+                                " controller BLOB, anchor BLOB,"
                                 " PRIMARY KEY(source,ordinal)) WITHOUT ROWID;"
                                 "CREATE TABLE symbols (priority INTEGER, source INTEGER, ordinal INTEGER,"
                                 " relief INTEGER, payload BLOB, chart1Label INTEGER,"
@@ -174,7 +174,7 @@ struct CatalogueMarkSpool::Impl {
           ids(database.get(), "INSERT OR IGNORE INTO ids VALUES(?,?)"),
           refs(database.get(), "INSERT INTO refs VALUES(?,?,?)"),
           soundings(database.get(), "INSERT INTO soundings VALUES(?,?)"),
-          triangles(database.get(), "INSERT INTO triangles VALUES(?,?,?,?,?)"),
+          triangles(database.get(), "INSERT INTO triangles VALUES(?,?,?,?,?,?)"),
           symbols(database.get(), "INSERT INTO symbols VALUES(?,?,?,?,?,?)"),
           chart1Labels(database.get(), "INSERT INTO chart1Labels(movable,kind,rank,paper,source,payload) VALUES(?,?,?,?,?,?)") {}
 
@@ -394,12 +394,14 @@ void CatalogueMarkSpool::placeChartOneLabels(float scale, std::stop_token stop) 
 }
 
 void CatalogueMarkSpool::appendLightQuads(std::uint64_t source, std::span<const ChartVertex> vertices,
-                                          const VisibilityMetadata& visibility, const VisibilityController& controller) {
+                                          const VisibilityMetadata& visibility, const VisibilityController& controller,
+                                          const std::optional<Point>& displayAnchor) {
     if (vertices.size() % 6) throw std::runtime_error("Incomplete staged light stroke");
     const auto controllerBytes = controller.visibility.feature ? objectBytes(std::span(&controller, 1))
                                                                : std::span<const std::uint8_t>{};
+    const auto anchorBytes = displayAnchor ? objectBytes(std::span(&*displayAnchor, 1)) : std::span<const std::uint8_t>{};
     impl_->triangles.run(source, impl_->primitiveSequence++, objectBytes(vertices),
-                         objectBytes(std::span(&visibility, 1)), controllerBytes);
+                         objectBytes(std::span(&visibility, 1)), controllerBytes, anchorBytes);
 }
 
 void CatalogueMarkSpool::appendSymbol(const SymbolInstance& symbol, std::optional<ReliefKind> relief,
@@ -411,16 +413,19 @@ void CatalogueMarkSpool::appendSymbol(const SymbolInstance& symbol, std::optiona
 
 void CatalogueMarkSpool::replayLightQuads(
         const std::function<void(std::span<const ChartVertex, 6>, const VisibilityMetadata&,
-                                 const VisibilityController&)>& consume, std::stop_token stop) {
-    Statement triangles(impl_->database.get(), "SELECT payload,visibility,controller FROM triangles ORDER BY source,ordinal");
+                                 const VisibilityController&, const std::optional<Point>&)>& consume,
+        std::stop_token stop) {
+    Statement triangles(impl_->database.get(), "SELECT payload,visibility,controller,anchor FROM triangles ORDER BY source,ordinal");
     while (triangles.next()) {
         checkStop(stop);
         auto encoded = triangles.blob(0);
         auto metadata = triangles.blob(1);
         auto controller = triangles.blob(2);
+        auto center = triangles.blob(3);
         const auto visibility = take<VisibilityMetadata>(metadata);
         const auto anchor = controller.empty() ? VisibilityController{} : take<VisibilityController>(controller);
-        while (!encoded.empty()) consume(take<std::array<ChartVertex, 6>>(encoded), visibility, anchor);
+        const auto displayAnchor = center.empty() ? std::nullopt : std::optional(take<Point>(center));
+        while (!encoded.empty()) consume(take<std::array<ChartVertex, 6>>(encoded), visibility, anchor, displayAnchor);
     }
 }
 

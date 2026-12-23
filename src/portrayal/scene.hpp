@@ -118,6 +118,10 @@ struct PointTriangleRun {
     std::size_t first, count;
     VisibilityMetadata visibility;
     VisibilityController controller{};
+    // Set for figures the catalogue sizes in display millimetres, such as light
+    // rings, sector arcs and short sector legs. Their triangles surround this
+    // point at default_metres_per_mm. Other runs have true map positions.
+    std::optional<Point> displayAnchor{};
 };
 
 struct EncScene {

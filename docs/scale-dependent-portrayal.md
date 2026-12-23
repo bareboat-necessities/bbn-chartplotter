@@ -126,6 +126,16 @@ Accepted rays and sectors paint in chart order, so higher chart coverage masks
 their crossings. Drawing priority controls the paint order of accepted
 symbols. [S-100 Part 9a drawing instructions](https://iho.int/uploads/user/pubs/standards/s-100/S-100_5.2.0_Final_Clean.pdf) · [S-98 Appendix E](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf)
 
+The rings of major lights, sector arcs and short sector legs have the size the
+S-101 catalogue gives in display millimetres: 26 mm for the ring of a major
+light, about 98 logical pixels. They keep that size at every zoom level up to
+the chart's compilation scale. Wider views shrink them with the scale to at
+least 45 percent, so a ring stays recognizable for as long as its light is
+shown. NOAA's ENC display service also draws rings at a fixed screen size and
+shrinks them, with every symbol, when a cell is shown beyond its scale.
+Directional light lines and sector legs with an encoded length keep their
+length on the map.
+
 Soundings are spatially distributed using a geographically anchored selection
 grid. Standard and Overview increase the spacing as the view zooms out.
 Catalogue depth readouts on hazard symbols compete for space as complete

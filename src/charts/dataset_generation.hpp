@@ -6,6 +6,7 @@
 
 #include "enc/feature_model.hpp"
 
+#include <array>
 #include <charconv>
 #include <filesystem>
 #include <span>
@@ -46,6 +47,10 @@ inline constexpr std::string_view preparedOrderDigits = "0123456789abcdef";
     if (version.starts_with(prefix)) version.remove_prefix(prefix.size());
     return std::string(version) + '-';
 }
+
+// Published packs are immutable. Keep opening the previous generation, which
+// differs only in the size of light rings and sectors, until it is regenerated.
+inline constexpr std::array<std::string_view, 2> packMeshVersions{"enc-pages-17", "enc-pages-16"};
 
 [[nodiscard]] inline std::string preparedMeshOrder(std::string_view version, std::uint64_t order) {
     char encoded[16];

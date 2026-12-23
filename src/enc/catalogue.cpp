@@ -156,6 +156,12 @@ public:
         for (auto vertex : vertices) {
             const auto position = world(vertex.x, vertex.y);
             batch.bounds.include(position);
+            if (isDisplayFigure(vertex)) {
+                // The figure covers this area at its full size. A smaller one
+                // on a wider view stays within the symbol culling margin.
+                const auto extent = static_cast<double>(std::abs(vertex.offsetScale));
+                batch.bounds.include({position.x + vertex.offsetX * extent, position.y + vertex.offsetY * extent});
+            }
             vertex.x = static_cast<float>(position.x - batch.origin.x);
             vertex.y = static_cast<float>(position.y - batch.origin.y);
             batch.vertices.push_back(vertex);
@@ -215,8 +221,9 @@ public:
     }
 
     void light(std::span<const ChartVertex, 6> quad, const VisibilityMetadata& visibility,
-               const VisibilityController& controller) {
-        const auto vertices = lightStroke(quad, stretch_);
+               const VisibilityController& controller, const std::optional<Point>& displayAnchor) {
+        const auto fullSize = chart_.compilationScale / (1000.0 * portrayal_pixels_per_mm) * stretch_;
+        const auto vertices = displayAnchor ? lightFigure(quad, *displayAnchor, fullSize) : lightStroke(quad, stretch_);
         for (const auto first : {0, 3}) {
             geometry({vertices[first], vertices[first + 1], vertices[first + 2]},
                      quad[0].layer, quad[0].max_scale, false, quad[0].source_record, visibility, controller);
@@ -693,12 +700,14 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                 // source boundaries and cap each record even for unclassified fills.
                 std::size_t first{};
                 const auto stage = [&](std::size_t end, const VisibilityMetadata& visibility,
-                                       const VisibilityController& controller) {
+                                       const VisibilityController& controller,
+                                       const std::optional<Point>& displayAnchor) {
                     while (first < end) {
                         auto last = first + 1;
                         while (last < end && last - first < 256 && triangleSources[first] == triangleSources[last]) ++last;
                         marks.appendLightQuads(triangleSources[first],
-                            std::span(batch.triangles).subspan(first * 3, (last - first) * 3), visibility, controller);
+                            std::span(batch.triangles).subspan(first * 3, (last - first) * 3), visibility, controller,
+                            displayAnchor);
                         first = last;
                     }
                 };
@@ -711,10 +720,10 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                         run.count > triangleSources.size() - run.first) {
                         throw std::runtime_error("Invalid staged light geometry run");
                     }
-                    stage(run.first, {}, {});
-                    stage(run.first + run.count, run.visibility, run.controller);
+                    stage(run.first, {}, {}, {});
+                    stage(run.first + run.count, run.visibility, run.controller, run.displayAnchor);
                 }
-                stage(triangleSources.size(), {}, {});
+                stage(triangleSources.size(), {}, {}, {});
                 batch.triangles.clear();
                 batch.pointRuns.clear();
                 std::uint32_t maximumGroup = 0;
@@ -734,9 +743,9 @@ Chart CatalogueCompiler::compileStreamed(const std::filesystem::path& base, cons
                                });
             }, stop);
             if (settings.chart_one) marks.placeChartOneLabels(compilationScale, stop);
-            marks.replayLightQuads([&](auto quad, const auto& visibility, const auto& controller) {
+            marks.replayLightQuads([&](auto quad, const auto& visibility, const auto& controller, const auto& anchor) {
                 if (settings.chart_one) impl_->geometry(*tiles, quad, visibility, controller);
-                else tiles->light(quad, visibility, controller);
+                else tiles->light(quad, visibility, controller, anchor);
             }, stop);
         },
         .lines = [&](auto vertices) {

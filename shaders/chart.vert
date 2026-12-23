@@ -86,9 +86,11 @@ void main() {
     vec2 uv = vec2((c & 1) == 0 ? uvBounds.x : uvBounds.z, c < 2 ? uvBounds.y : uvBounds.w);
 #endif
     float scale = 1.0;
+    // A light ring or sector around its light. See isDisplayFigure.
+    bool figure = uv.x < 0.0 && uv.y > 0.0 && offsetScale < 0.0;
     if (offsetScale != 0.0) {
         float worldScale = abs(offsetScale) * transform.pixelsPerMeter;
-        scale = offsetScale < 0.0 ? min(worldScale, 1.0) : worldScale;
+        scale = offsetScale < 0.0 ? clamp(worldScale, figure ? uv.y : 0.0, 1.0) : worldScale;
     }
     vec2 projected = position;
     vec2 offset = pixelOffset * (scale * transform.glyphScale);
@@ -96,9 +98,9 @@ void main() {
         projected = cameraSpace(projected);
         // A bounded line decoration follows its path even when adjacent
         // point symbols and captions stay upright. See ChartOffsets.
-        bool pen = uv.x < 0.0 && offsetScale < 0.0;
+        bool pen = uv.x < 0.0 && offsetScale < 0.0 && !figure;
         bool line = (transform.flags & 4u) != 0u;
-        if (pen || line || ((transform.flags & 1u) == 0u && (uv.x < 0.0 || offsetScale > 0.0))) {
+        if (pen || figure || line || ((transform.flags & 1u) == 0u && (uv.x < 0.0 || offsetScale > 0.0))) {
             if (pen) {
                 // Transform the pen normal by the inverse transpose. A tilted
                 // map foreshortens the path, but the screen pen stays legible.

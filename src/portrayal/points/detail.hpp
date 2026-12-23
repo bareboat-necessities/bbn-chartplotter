@@ -452,6 +452,9 @@ private:
 
     void quad(PlanePoint a, PlanePoint b, PlanePoint c, PlanePoint d);
 
+    // Whether the catalogue gives the current figure in display millimetres.
+    [[nodiscard]] bool display_sized() const { return geometry_ == Geometry::arc || local_ray_; }
+
     bool arc();
 
     bool ray();
@@ -476,6 +479,7 @@ private:
     std::uint32_t color_{};
     bool dash_{};
     bool geographic_ray_{};
+    bool local_ray_{};
     std::optional<PlanePoint> geographic_ray_end_;
 };
 
