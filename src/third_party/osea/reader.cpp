@@ -203,7 +203,6 @@ const DepthRule& depthRule(std::string_view id) {
     {"gmrt-japan-kii","GMRT native vertical reference (unspecified)",12,"japan","fe542d75abf0ca337a8e164b2f92b6d470374312c03f8e959e20ec2ad12e3405"},
     {"gmrt-japan-okinawa-east","GMRT native vertical reference (unspecified)",12,"japan","6260621ac70d921f7c5c97e9b367e60a01af39071c1d2fd1cea5df1020ab2e45"},
     {"gmrt-japan-sagami","GMRT native vertical reference (unspecified)",12,"japan","c403be67f18450cb366b889bf80e50cce10eac075000e4bdda5b4d3a491b5fa8"},
-    {"gmrt-japan-tohoku","GMRT native vertical reference (unspecified)",12,"japan","0cccc23c7aabf5e2e8c045b6190169debe37699cb420a9df2be1d6c46745125b"},
     {"uk-jncc-bassurelle-a","Local Chart Datum (CD)",12,"europe","1c58dca44ae07a3f972ed9551a4e0a44467c34eae099446e2c72636f8449f854","55dc00b7f0fad717f9af7247959712bbd5cceffc41d2baac1c32bc89c5eb7410"},
     {"uk-jncc-bassurelle-b","Local Chart Datum (CD)",12,"europe","1c58dca44ae07a3f972ed9551a4e0a44467c34eae099446e2c72636f8449f854","bf2ec36025a056175bb934483db6cf9e30a3cc1a10be5c92216858377ba6f24e"},
     {"au-imas-broome-mesophotic","IMAS native composite vertical reference (unspecified)",12,"australia","9e779bbb0b2c67521d72b0292c99b71d8008b25c7c3da3a59f09997ba979fb39"},

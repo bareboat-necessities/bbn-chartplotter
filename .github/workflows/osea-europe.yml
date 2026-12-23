@@ -43,7 +43,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: 7cd0b870220ecc5cd0fcd2251cc7f1fbec85c857
+          ref: 05b6af4ff13a4ae9d7c5ab6c8c390b363e9ee727
           path: tiles
           persist-credentials: false
       # The reader must be released before the generator. Verify the

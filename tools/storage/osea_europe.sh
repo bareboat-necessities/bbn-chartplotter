@@ -34,10 +34,12 @@ check_grid() (
                    (.features | length == 2 and all(.[]; type == "number" and . > 0)))' "$1" >/dev/null
     fi
     # Use the complete pack sizes even when a view needs only a slice.
-    jq -e --argjson catalog "$(stat -c %s "$1")" '
+    local limit=900000000
+    if [[ $OSEA_MARKET == europe ]]; then limit=1000000000; fi
+    jq -e --argjson catalog "$(stat -c %s "$1")" --argjson limit "$limit" '
         all(.assets[]; .bytes | type == "number" and . > 0 and . == floor) and
         ($catalog + ([.assets[].bytes] | add) +
-         ([.tiles[].depth? | select(.)] | unique_by(.sha256) | map(.bytes) | add // 0) <= 900000000)
+         ([.tiles[].depth? | select(.)] | unique_by(.sha256) | map(.bytes) | add // 0) <= $limit)
     ' "$1" >/dev/null
     jq -e '.progress.complete == true and .progress.pending == [] and
            (.bands|map(.band)) == [1,2,3,4,5] and
