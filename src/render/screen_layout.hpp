@@ -23,14 +23,15 @@ inline Point annotationPixel(const Vertex& vertex, Point origin, const View& vie
                              ChartOffsets mode = ChartOffsets::standard, float glyphScale = 1) {
     const Point world{origin.x + vertex.x - view.center.x, origin.y + vertex.y - view.center.y};
     const double worldScale = std::abs(vertex.offsetScale) / view.metersPerPixel;
+    const bool figure = isDisplayFigure(vertex);
     const double scale = vertex.offsetScale == 0 ? 1 :
-        vertex.offsetScale < 0 ? std::min(1.0, worldScale) : worldScale;
+        vertex.offsetScale < 0 ? std::clamp(worldScale, figure ? double{vertex.v} : 0.0, 1.0) : worldScale;
     const double glyphOffsetScale = scale * glyphScale;
     Point offset{vertex.offsetX * glyphOffsetScale, vertex.offsetY * glyphOffsetScale};
     const auto dot = [](Point a, Point b) { return a.x * b.x + a.y * b.y; };
     // Match chart.vert in logical pixels, with positive Y up.
-    const bool pen = vertex.u < 0 && vertex.offsetScale < 0;
-    const bool rotateOffset = pen || mode == ChartOffsets::line ||
+    const bool pen = vertex.u < 0 && vertex.offsetScale < 0 && !figure;
+    const bool rotateOffset = pen || figure || mode == ChartOffsets::line ||
         (mode != ChartOffsets::upright && (vertex.u < 0 || vertex.offsetScale > 0));
     if (rotateOffset) {
         const auto projected = Point{dot(offset, basis.horizontal), dot(offset, basis.vertical)};

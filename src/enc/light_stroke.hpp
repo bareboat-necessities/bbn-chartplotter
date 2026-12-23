@@ -32,4 +32,24 @@ inline std::array<Vertex, 6> lightStroke(std::span<const ChartVertex, 6> quad, d
     return {a, b, c, b, d, c};
 }
 
+// The smallest size of a light figure, relative to its catalogue size.
+inline constexpr float minimumLightFigureScale = 0.45F;
+
+// Light rings, sector arcs and short sector legs have a size in display
+// millimetres. Keep them that size on screen around their light. Views wider
+// than the compilation scale shrink them gradually to a legible minimum, so
+// neighbouring lights stay distinct. The scale is in projected metres per pixel.
+inline std::array<Vertex, 6> lightFigure(std::span<const ChartVertex, 6> quad, Point center,
+                                         double fullSizeMetresPerPixel) {
+    constexpr auto pixelsPerMetre = portrayal_pixels_per_mm / default_metres_per_mm;
+    std::array<Vertex, 6> result;
+    for (std::size_t i = 0; i < quad.size(); ++i) {
+        result[i] = {static_cast<float>(center.x), static_cast<float>(center.y),
+                     static_cast<float>((quad[i].x - center.x) * pixelsPerMetre),
+                     static_cast<float>((quad[i].y - center.y) * pixelsPerMetre),
+                     quad[i].color, -1, minimumLightFigureScale, -static_cast<float>(fullSizeMetresPerPixel)};
+    }
+    return result;
+}
+
 } // namespace chart

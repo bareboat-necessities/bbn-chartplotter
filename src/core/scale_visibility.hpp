@@ -131,6 +131,11 @@ inline bool isNavigationAid(VisibilityClass category) {
         category == VisibilityClass::channelAid;
 }
 
+// The aids of a passage, which stay useful on views wider than a harbour chart.
+inline bool isMajorAid(VisibilityClass category) {
+    return category == VisibilityClass::landfall || category == VisibilityClass::offshoreAid;
+}
+
 // Up to this scale, and at any scale in Full mode, every eligible aid is drawn.
 // On wider views an aid yields only to another aid.
 inline constexpr double everyAidGroundMpp = 5.0;

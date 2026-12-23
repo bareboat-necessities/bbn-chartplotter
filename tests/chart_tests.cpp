@@ -1926,6 +1926,8 @@ void testCatalogueVisibilityMetadata(const fs::path& directory) {
             portrayal:AddInstructions('ViewingGroup:27070;ArcByRadius:0,0,26,10,20')
             portrayal:SimpleLineStyle('solid', 0.64, 'CHBLK')
             portrayal:AddInstructions('LineInstruction:_simple_')
+            portrayal:AddInstructions('AugmentedRay:GeographicCRS,10,LocalCRS,25;LineInstruction:_simple_')
+            portrayal:AddInstructions('AugmentedRay:GeographicCRS,30,GeographicCRS,1852;LineInstruction:_simple_')
         end
     )");
     catalogue->rules.emplace("LightAllAround", R"(
@@ -1983,12 +1985,25 @@ void testCatalogueVisibilityMetadata(const fs::path& directory) {
     chart::CatalogueMarkSpool spool(directory, {});
     for (const auto& run : scene.pointRuns) {
         spool.appendLightQuads(3, std::span(scene.triangles).subspan(3 * run.first, 3 * run.count),
-                               run.visibility, run.controller);
+                               run.visibility, run.controller, run.displayAnchor);
     }
     std::size_t replayed = 0;
-    spool.replayLightQuads([&](auto quad, const auto& visibility, const auto& controller) {
+    std::size_t figures = 0;
+    spool.replayLightQuads([&](auto quad, const auto& visibility, const auto& controller, const auto& anchor) {
         expect(visibility.parent == flare.visibility.feature && controller == scene.pointRuns.front().controller,
                "Light stroke staging lost the parent or its controlling mark");
+        replayed += quad.size();
+        if (anchor) {
+            // The arc radius is 26 mm and the local leg 25 mm, on any chart.
+            for (const auto& v : chart::lightFigure(quad, *anchor, 50)) {
+                const auto distance = std::hypot(v.offsetX, v.offsetY) / chart::portrayal_pixels_per_mm;
+                expect(chart::isDisplayFigure(v) && v.x == flare.x && v.y == flare.y && v.offsetScale == -50 &&
+                       v.v == chart::minimumLightFigureScale && v.rgba == quad[0].color && distance < 26.33,
+                       "A light ring or short sector leg lost its display size or its light");
+                figures += distance > 25.67;
+            }
+            return;
+        }
         const auto pen = chart::lightStroke(quad, 2.0);
         for (std::size_t i = 0; i < pen.size(); ++i) {
             const auto& v = pen[i];
@@ -1999,9 +2014,11 @@ void testCatalogueVisibilityMetadata(const fs::path& directory) {
                    std::abs(v.y - v.offsetY * v.offsetScale / 2 - quad[i].y) < 0.001,
                    "A sector moved at natural scale or lost its radial end normals");
         }
-        replayed += quad.size();
     }, {});
     expect(replayed == scene.triangles.size(), "Light staging split an arc segment");
+    // Seven arc segments. The ray to the nominal range keeps its map length.
+    expect(figures == 42 && !scene.pointRuns.back().displayAnchor && scene.pointRuns.front().displayAnchor,
+           "Light geometry confused display millimetres with map distances");
 
     chart::EncScene motifs;
     auto motif = chart::EncPoint{0, 0, "NEWOBJ", {}, chart::EncMotif{"TEST", 12, 45, {}}};

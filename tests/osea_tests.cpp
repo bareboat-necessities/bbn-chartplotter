@@ -561,10 +561,10 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const auto cells = readOseaCatalogue(index, {});
     require(cells.size() == 2 && cells.back().id() == "openseamap:b5_0_500000000", "Tile identity lost");
     const auto& cell = cells.back();
-    require(supportedPackMesh("enc-pages-17") && supportedPackMesh("enc-pages-16") &&
-            !supportedPackMesh("enc-pages-15") && supportedPackMeshOrder("17-0f") &&
+    require(supportedPackMesh("enc-pages-18") && supportedPackMesh("enc-pages-17") && supportedPackMesh("enc-pages-16") &&
+            !supportedPackMesh("enc-pages-15") && supportedPackMeshOrder("18-0f") && supportedPackMeshOrder("17-0f") &&
             supportedPackMeshOrder("16-0f") && !supportedPackMeshOrder("15-0f") && !supportedPackMeshOrder("160-0f"),
-            "Installed packs must open current meshes and the compatible previous version");
+            "Installed packs must open current meshes and the compatible previous versions");
     require(preparedMeshDirectory == "p" && preparedMeshOrder("enc-pages-15", 0xfedcba9876543210ULL) ==
             "15-fedcba9876543210", "Expected a compact mesh directory with the complete record order");
     {

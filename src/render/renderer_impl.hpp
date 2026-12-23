@@ -292,6 +292,7 @@ struct VisibleTile {
     Point layoutOffset{};
     std::optional<std::size_t> chartIndex{};
     float glyphScale{1};
+    bool aboveCoverage{}; // Stands in for the same aid on a finer chart above.
 };
 
 struct BasemapDrawGroup {
@@ -394,6 +395,7 @@ struct ScreenAnnotation {
     bool moored{}; // A floating buoy over the seabed.
     bool carriesAid{}; // A structure with a light or other aid attached.
     bool carriesHazard{}; // Its rank is the most dangerous one attached.
+    bool standsIn{}; // Shown over a finer chart whose own copy is past its scale limit.
 };
 
 struct AnnotationDraw {
@@ -796,7 +798,12 @@ private:
     void selectTiles(View view, int width, int height);
     void selectChartAnnotations(const ViewFootprint& footprint, ViewBasis basis, Bounds screen, bool relief,
                                 bool world, bool showLabels);
-    [[nodiscard]] bool coveredByHigherChart(std::size_t chartIndex, Point anchor) const;
+    enum class HigherCoverage : std::uint8_t { none, covered, aidPastScale };
+    // How the charts above this one treat a mark. Past their producer's scale
+    // limit for a major aid, they leave the place of that aid to this chart.
+    [[nodiscard]] HigherCoverage higherCoverage(std::size_t chartIndex, Point anchor, const VisibilityMetadata& feature,
+                                                View view) const;
+    [[nodiscard]] bool aidPastScale(const ChartTiles& chart, Point anchor, View view) const;
     void inspectAnnotation(const Chart& chart, LayoutKind kind, Bounds bounds, VisibilityCause cause,
                            double scaleLimit = 0);
     void prepareGeometry(Frame& frame, std::vector<RasterTextureKey>& inactiveRasters);

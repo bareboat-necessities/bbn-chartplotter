@@ -57,9 +57,10 @@ inline constexpr std::string_view preparedOrderDigits = "0123456789abcdef";
     return preparedOrderPrefix(version) + std::string(encoded, result.ptr);
 }
 
-// Installed packs may keep version 16. It is stored in the same way, but its
-// hazards have no depth ranks, so overlapping ones keep their former order.
-inline constexpr std::array<std::string_view, 2> packMeshVersions{"enc-pages-17", "enc-pages-16"};
+// Installed packs may keep versions 16 and 17, which are stored in the same way.
+// Their light rings and sectors keep a fixed size on the map. The hazards of
+// version 16 also have no depth ranks, so overlapping ones keep their former order.
+inline constexpr std::array<std::string_view, 3> packMeshVersions{"enc-pages-18", "enc-pages-17", "enc-pages-16"};
 
 [[nodiscard]] inline bool supportedPackMesh(std::string_view version) {
     return std::ranges::find(packMeshVersions, version) != packMeshVersions.end();

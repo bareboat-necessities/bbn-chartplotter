@@ -132,6 +132,25 @@ int main() {
         std::cerr << "A light sector pen must follow the chart even when the light symbol stays upright\n";
         return 1;
     }
+    // A light ring keeps its size up to 5 m per pixel, then shrinks to 40%.
+    const Vertex ring{0, 0, 100, 0, 0, -1, 0.4F, -5};
+    const auto radius = [&](double metresPerPixel, ViewBasis axes) {
+        const View wide{{4000, 5000}, metresPerPixel};
+        const auto p = annotationPixel(ring, {4000, 5000}, wide, axes, ChartOffsets::upright);
+        return std::hypot(p.x, p.y);
+    };
+    const auto north = viewBasis(View{{4000, 5000}, 2});
+    if (std::abs(radius(0.1, north) - 100) > 1e-4 || std::abs(radius(5, north) - 100) > 1e-4 ||
+        std::abs(radius(8, north) - 62.5) > 1e-4 || std::abs(radius(500, north) - 40) > 1e-4) {
+        std::cerr << "A light ring must keep its display size and stay visible on wide views\n";
+        return 1;
+    }
+    // Its sector bearings turn with the chart, even beside upright symbols.
+    if (const auto turned = annotationPixel(ring, view.center, view, basis, ChartOffsets::upright);
+        std::abs(turned.x) > 1e-4 || std::abs(std::abs(turned.y) - 50) > 1e-4) {
+        std::cerr << "A light ring must turn and foreshorten with the chart\n";
+        return 1;
+    }
     const Point origin{3986, 4988};
     const auto anchor = annotationPixel(Vertex{10, 20}, origin, view, basis);
     const auto scaled = annotationPixel(glyph, origin, view, basis, ChartOffsets::standard, 0.5F);

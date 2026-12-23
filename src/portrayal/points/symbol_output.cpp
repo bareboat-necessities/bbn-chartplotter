@@ -37,10 +37,12 @@ bool PointGeometry::instruction(std::string_view operation, std::string_view arg
         direction_ = number<double>(fields[3]).value_or(0);
         sweep_ = std::clamp(number<double>(fields[4]).value_or(0), -360.0, 360.0);
         geometry_ = Geometry::arc;
+        local_ray_ = false;
     } else if (operation == "AugmentedRay") {
         direction_ = number<double>(fields[1]).value_or(0);
         geographic_ray_ = fields[2] == "GeographicCRS";
-        const auto world_scale = fields[2] == "LocalCRS" ? scale_ : 1.0;
+        local_ray_ = fields[2] == "LocalCRS";
+        const auto world_scale = local_ray_ ? scale_ : 1.0;
         length_ = number<double>(fields[3]).value_or(0) * world_scale;
         geometry_ = Geometry::ray;
     } else if (operation == "SimpleLineStyle") {
@@ -86,9 +88,11 @@ void PointGeometry::quad(PlanePoint a, PlanePoint b, PlanePoint c, PlanePoint d)
     }
     if (runtime_) {
         const auto first = triangles_.size() / 3 - 2;
+        const auto anchor = display_sized() ? std::optional(Point{origin_.x, origin_.y}) : std::nullopt;
         if (metadata_.size() == firstRun_ || metadata_.back().visibility != visibility_ ||
+            metadata_.back().displayAnchor != anchor ||
             metadata_.back().first + metadata_.back().count != first) {
-            metadata_.push_back({first, 2, visibility_});
+            metadata_.push_back({first, 2, visibility_, {}, anchor});
         } else {
             metadata_.back().count += 2;
         }

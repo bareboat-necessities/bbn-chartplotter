@@ -20,12 +20,19 @@ struct Vertex {
     float offsetY{};
     std::uint32_t rgba{};
     float u{-1}; // -1 for a solid vertex, otherwise normalized atlas coordinates.
-    float v{};
+    float v{}; // On a solid vertex, the minimum scale of a display figure or zero.
     // Projected metres per reference pixel. Zero fixes the size in pixels;
     // a negative value limits the size to reference pixels when zooming in.
     float offsetScale{};
 };
 static_assert(sizeof(Vertex) == 32);
+
+// Solid linework around one map position, such as a light ring. Its offsets
+// lie in the chart plane and have a bounded size on screen: the full size up
+// to its offset scale, then shrinking to the minimum scale on wider views.
+constexpr bool isDisplayFigure(const Vertex& vertex) {
+    return vertex.u < 0 && vertex.v > 0 && vertex.offsetScale < 0;
+}
 
 struct LocalPosition { float x, y; };
 struct SolidVertex { float x, y; std::uint32_t rgba; };

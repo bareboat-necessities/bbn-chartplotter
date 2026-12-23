@@ -165,7 +165,7 @@ bool validVertices(const TileVertices& vertices) {
             !std::isfinite(vertex.offsetY) || !std::isfinite(vertex.offsetScale)) {
             return false;
         }
-        return (vertex.u == -1 && vertex.v == 0) ||
+        return (vertex.u == -1 && (vertex.v == 0 || (isDisplayFigure(vertex) && vertex.v <= 1))) ||
                (vertex.u >= 0 && vertex.u <= 1 && vertex.v >= 0 && vertex.v <= 1);
     };
     for (std::size_t index = 0; index < vertices.size(); index += 3) {
