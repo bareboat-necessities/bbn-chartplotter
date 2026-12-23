@@ -613,6 +613,18 @@ std::optional<MeasureTool::Drawing> MeasureTool::draw() {
     return Drawing{drawControls(), drawChart()};
 }
 
+OverlayBatch MeasureTool::reject(std::span<const OverlayId> lines) {
+    OverlayBatch batch;
+    for (std::size_t i = 0; i < paths_.size(); ++i) {
+        const auto casing = firstPath + 2 * i;
+        if (std::ranges::none_of(lines, [&](OverlayId id) { return id == casing || id == casing + 1; })) continue;
+        paths_[i] = {};
+        batch.remove.insert(batch.remove.end(), {casing, casing + 1});
+    }
+    if (!batch.remove.empty()) painted_.reset();
+    return batch;
+}
+
 void MeasureTool::presented(std::span<const OverlayId> unavailable) {
     // Do not act on a button that could not be drawn.
     ready_ = std::ranges::none_of(unavailable, [&](OverlayId id) {

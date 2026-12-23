@@ -87,6 +87,9 @@ public:
         OverlayBatch chart;
     };
     std::optional<Drawing> draw();
+    // The renderer had no room for these chart lines. The result removes what is
+    // left of their legs, which may show an earlier route. The next draw retries.
+    [[nodiscard]] OverlayBatch reject(std::span<const OverlayId> lines);
     void presented(std::span<const OverlayId> unavailable);
 
     // Nautical miles, or whole metres below a tenth of one.

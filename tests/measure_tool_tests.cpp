@@ -3,6 +3,7 @@
 */
 
 #include "render/overlay_scene.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "ui/language.hpp"
 #include "ui/measure_tool.hpp"
 #include "ui/navigation_layout.hpp"
@@ -671,6 +672,47 @@ void testAntimeridian() {
     }
 }
 
+void testRejectedLine() {
+    Bench bench({1280, 800});
+    bench.open();
+    const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 8 << 20, .temporaryBytes = 1 << 20});
+    OverlayScene scene(resources);
+    const auto attempt = [&] {
+        bench.tool.layout(bench.frame);
+        auto drawing = bench.tool.draw();
+        expect(drawing && drawing->chart.upsert.size() == 2, "The line was not sent again");
+        const auto rejected = scene.apply(std::move(drawing->chart)).rejected;
+        if (!rejected.empty()) {
+            const auto removed = bench.tool.reject(rejected);
+            expect(removed.upsert.empty() && removed.remove.size() == 2, "A rejected line left its old route");
+            scene.apply(removed);
+        }
+        bench.tool.presented({});
+        const auto view = bench.frame.view;
+        scene.project(ChartCoordinates(view, bench.frame.size, bench.frame.size), view, bench.frame.size, {}, 0);
+        scene.present();
+        return rejected.empty();
+    };
+    // A new palette redraws the line on the same points.
+    bench.frame.palette = ChartPalette::dusk;
+    expect(attempt() && scene.draws().size() == 2, "The line was not drawn");
+
+    // Leave no memory for another line, then move a point.
+    std::vector<ResourceReservation> held;
+    for (std::size_t bytes = 8 << 20; bytes >= 16; bytes /= 2)
+        while (auto charge = resources->tryReserve(ResourceKind::overlayGeometry, bytes, Priority::criticalOverlay))
+            held.push_back(std::move(*charge));
+    const auto center = bench.grip(0).center;
+    bench.touch(SDL_FINGERDOWN, center);
+    bench.touch(SDL_FINGERMOTION, {center.x + 40, center.y + 30});
+    bench.touch(SDL_FINGERUP, {center.x + 40, center.y + 30});
+    expect(!attempt() && scene.draws().empty(), "The old route stayed beside the new distance");
+    held.clear();
+    expect(attempt() && scene.draws().size() == 2, "The line did not return with free memory");
+    bench.tool.layout(bench.frame);
+    expect(!bench.tool.draw(), "An accepted line was drawn again");
+}
+
 } // namespace
 
 int main() {
@@ -684,6 +726,7 @@ int main() {
         testLegs();
         testText();
         testAntimeridian();
+        testRejectedLine();
         std::cout << "Measuring grips, panel, legs, navigation and antimeridian passed\n";
         return 0;
     } catch (const std::exception& error) {
