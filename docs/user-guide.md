@@ -227,7 +227,7 @@ The line follows the shortest path on the WGS84 ellipsoid, so it curves on wide 
 - The true bearing at the start and on arrival.
 - **Constant heading**, the extra distance along a line of constant true bearing. It appears when that adds more than 1%.
 
-**Add** appends a point, up to 32. The panel then shows the total and the leg that ends at the point you touched last. **Undo** removes the last point and **Clear** starts again with two. **Close**, **M** or **Esc** hides the tool and keeps the points until you quit. They return when you reopen the tool with any of them in view. Snapshots and batch renders omit the measurement.
+**Add** appends a point, up to 32. The panel then shows the total and the leg that ends at the point you touched last. **Undo** removes the last point and **Clear** starts again with two. **Close**, **M** or **Esc** hides the tool. Reopening it brings the points back if any of them is in view. Otherwise it discards them and places two new ones. Snapshots and batch renders omit the measurement.
 
 ![Two legs measured on the NOAA chart of the approach to New York Harbor](measure-distance/harbor.png)
 
