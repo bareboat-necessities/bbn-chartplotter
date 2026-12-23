@@ -51,7 +51,7 @@ jobs:
             build-essential clang-21 libclang-rt-21-dev cmake fonts-dejavu-core fonts-noto-cjk glslang-tools ninja-build pkg-config \
             libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev liblua5.4-dev libnetcdf-dev \
             libpng-dev libpango1.0-dev librsvg2-dev libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev \
-            nlohmann-json3-dev libzstd-dev mesa-vulkan-drivers vulkan-validationlayers xauth xvfb zlib1g-dev
+            nlohmann-json3-dev libzstd-dev mesa-vulkan-drivers vulkan-validationlayers xauth xdotool xvfb zlib1g-dev
 
       - name: Build instrumented fixtures
         id: instrumented-build
