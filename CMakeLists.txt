@@ -406,7 +406,7 @@ string(SHA256 SCENE_VERSION "${SCENE_INPUT_HASHES}")
 # These sources draw S-57 charts exactly as the previous ones did, so their
 # prepared scenes stay valid. Any later source change has its own fingerprint
 # and invalidates them.
-if(SCENE_VERSION STREQUAL "3a82c51c150bea665f17a9d441711bc32b8be82ff09fa53ded1aaf26218b3e0e")
+if(SCENE_VERSION STREQUAL "c006f6cc88ee5891969f1b5accb9f100aecba217a3bbb56c95a4a138a94e6500")
     set(SCENE_VERSION "8658e2c49eed445be90322def4dbc3be59fba21509980703864d727f4361bc01")
 endif()
 

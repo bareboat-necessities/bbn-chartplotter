@@ -117,7 +117,7 @@ public:
         std::vector<Association> information{};
         std::vector<Association> features{};
         std::vector<unsigned> masked{};
-        unsigned scaleMinimum{0xffffffff};
+        unsigned scaleMaximum{0}; // Unused in S-101, but some producers fill it.
         Change change{Change::insert};
         unsigned version{1};
     };
@@ -129,8 +129,8 @@ public:
         add(fields, "ATTR", encoded(input.attributes));
         for (const auto& link : input.information) add(fields, "INAS", encoded(link, informationRecord));
         if (input.spatial.second) {
-            add(fields, "SPAS", reference(input.spatial.first, input.spatial.second) + number(255, 1) + number(0, 4) +
-                                    number(input.scaleMinimum, 4) + number(1, 1));
+            add(fields, "SPAS", reference(input.spatial.first, input.spatial.second) + number(255, 1) +
+                                    number(0xffffffff, 4) + number(input.scaleMaximum, 4) + number(1, 1));
         }
         for (const auto& link : input.features) add(fields, "FASC", encoded(link, featureRecord));
         std::string masks;

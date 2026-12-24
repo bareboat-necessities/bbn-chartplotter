@@ -91,7 +91,8 @@ Dataset testChart(const ChartOptions& options = {}) {
                        {"buoyShape", "1"}, {"categoryOfLateralMark", "1"}, {"colour", "4"}, {"scaleMinimum", "45000"},
                        {"featureName", ""}, {"language", "deu", 5}, {"name", "Grüne Tonne", 5}, {"nameUsage", "2", 5},
                        {"featureName", "", 0, 2}, {"language", "eng", 9}, {"name", "Green buoy", 9}, {"nameUsage", "1", 9}},
-                   .spatial = {Dataset::pointRecord, 8}, .features = {{6, "TextAssociation", "theCartographicText"}}});
+                   .spatial = {Dataset::pointRecord, 8}, .features = {{6, "TextAssociation", "theCartographicText"}},
+                   .scaleMaximum = 0x7fffffff});
     chart.feature({.id = 6, .type = "TextPlacement", .attributes = {{"textOffsetBearing", "90"}, {"textOffsetDistance", "10"}, {"textType", "1"}},
                    .spatial = {Dataset::pointRecord, 9}});
     chart.feature({.id = 7, .type = "RestrictedArea", .attributes = {{"restriction", "7"}, {"restriction", "1", 0, 2}},
@@ -201,6 +202,8 @@ void testRecords(const fs::path& scratch) {
         {"LightSectored", "sectorCharacteristics.lightSector[2].directionalCharacter.orientation.orientationValue", "123"},
         {"RestrictedArea", "restriction", "7,1"},
         {"LateralBuoy", "featureName[2].name", "Green buoy"},
+        {"LateralBuoy", "scaleMinimum", "45000"},
+        {"LateralBuoy", "scaleMaximum", ""},
     };
     for (const auto& [type, attribute, expected] : cases) {
         const auto value = valueOf(featureOf(chart, type), attribute);

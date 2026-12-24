@@ -503,10 +503,11 @@ void readLayer(DatasetMetadata& metadata, OGRLayer& layer, std::stop_token stop,
             feature.sourceId = id.empty() ? std::to_string(row->GetFID()) : id;
             if (kind == RecordKind::spatial) feature.sourceId = std::string(name) + ':' + feature.sourceId;
             // GDAL already exposes feature-catalogue attribute names and numeric types.
+            // S-101 has no scale maximum: the field holds a filler value of the geometry link.
             constexpr std::string_view structural[]{
                 "recordId", "recordVersion", "featureIdentificationNumber", "featureIdentificationSubdivision",
                 "producingAgency", "geometryLayerName", "geometryRecordId", "geometryOrientation", "informationType",
-                "maskLayerName", "maskRecordId", "maskIndicator",
+                "maskLayerName", "maskRecordId", "maskIndicator", "scaleMaximum",
             };
             for (auto& field : feature.sourceAttributes) {
                 if (std::ranges::find(structural, std::string_view(field.code)) == std::end(structural) &&
