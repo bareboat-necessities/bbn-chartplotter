@@ -10,13 +10,19 @@
 #include "app/forecast_samples.hpp"
 #include "hydro/supplement.hpp"
 #include "relief/relief_loader.hpp"
+#include "relief/world_relief.hpp"
 #include "sqlite/sqlite.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/regional_terrain.hpp"
 #include "terrain/terrain_source.hpp"
 #include "terrain/terrain_store.hpp"
 
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <array>
 #include <deque>
@@ -24,6 +30,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <system_error>
 #include <thread>
 
 namespace chart::hydro {
@@ -231,7 +239,7 @@ void checkHydroPilot(const Path& packs, const Path& emptyCache) {
 }
 
 // Parse complete records only. Never treat a partial final row as a clean EOF.
-void forEachTile(const Path& runs, const auto& visit) {
+void forEachRun(const Path& runs, const auto& visit) {
     std::ifstream input(runs);
     if (!input) throw std::runtime_error("Cannot open terrain runs");
     std::uint64_t count{};
@@ -240,14 +248,67 @@ void forEachTile(const Path& runs, const auto& visit) {
         if (!(input >> z >> y >> first >> last) || !validTerrainTileId({z,first,y}) ||
             !validTerrainTileId({z,last,y}) || first > last)
             throw std::runtime_error("Invalid export tile span");
-        for (int x=first; x<=last; ++x) {
-            visit(TerrainTileId{z,x,y});
-            ++count;
-        }
+        visit(z,y,first,last);
+        count += static_cast<std::uint64_t>(last-first)+1;
     }
     if (!count || input.bad()) throw std::runtime_error("Cannot read terrain runs");
     std::cout << count << " terrain tiles processed\n";
 }
+
+// Child processes that write the GEBCO crops of a large plan.
+class GebcoExports {
+public:
+    GebcoExports() = default;
+    GebcoExports(const GebcoExports&) = delete;
+    GebcoExports& operator=(const GebcoExports&) = delete;
+    ~GebcoExports() {
+        for (const auto child : children_) ::kill(child, SIGTERM);
+        for (const auto child : children_) (void)status(child);
+    }
+
+    // Only safe while this process has a single thread.
+    void start(PackReliefPlan& plan, const Path& cache) {
+        for (auto& share : splitPackGebco(plan, std::clamp(std::thread::hardware_concurrency(), 1U, 4U))) {
+            std::cout.flush();
+            const auto child = ::fork();
+            if (child < 0) throw std::system_error(errno, std::generic_category(), "Start GEBCO export");
+            if (child == 0) ::_exit(run(std::move(share), cache));
+            children_.push_back(child);
+        }
+    }
+
+    void finish() {
+        bool failed{};
+        while (!children_.empty()) {
+            failed |= status(children_.back()) != 0;
+            children_.pop_back();
+        }
+        if (failed) throw std::runtime_error("GEBCO export process failed");
+    }
+
+private:
+    static int run(PackReliefPlan share, const Path& cache) {
+        try {
+            // It reads each part of the grids once.
+            ::setenv("GDAL_CACHEMAX", "256", 0);
+            downloadPackRelief(std::move(share), cache, {});
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << std::endl;
+            return 1;
+        }
+    }
+
+    static int status(pid_t child) {
+        int result{};
+        while (::waitpid(child, &result, 0) < 0) {
+            if (errno != EINTR) return -1;
+        }
+        return result;
+    }
+
+    std::vector<pid_t> children_;
+};
 
 void terrainInputs(const Path& cache, const Path& windows, bool transfer) {
     std::ifstream in(windows);
@@ -266,20 +327,27 @@ void terrainInputs(const Path& cache, const Path& windows, bool transfer) {
         if (!tiles.empty()) std::cout << ' ' << info.key << '=' << tiles.size();
     }
     std::cout << std::endl;
-    if (transfer) downloadPackRelief(std::move(plan),cache,[](auto done,auto total,std::string_view label) {
+    if (!transfer) return;
+    GebcoExports gebco;
+    gebco.start(plan, cache);
+    downloadPackRelief(std::move(plan),cache,[](auto done,auto total,std::string_view label) {
         if (done==1 || done%256==0 || done==total)
             std::clog << "Regional inputs " << done << '/' << total << ' ' << label << '\n';
     });
+    gebco.finish();
+    std::filesystem::remove(cache / worldReliefCacheDirectory / worldIdentifierGrid);
 }
 
 void checkTerrain(const Path& registry, const Path& runs) {
     setPackRoot(registry);
     // Only the immutable installed reader is reachable here. No source grids,
     // chart preparation or writable generated-data store are opened.
-    forEachTile(runs, [](TerrainTileId id) {
-        auto tile = installedTerrain(id);
-        if (!tile || tile->id != id || tile->contributions.empty())
-            throw std::runtime_error("Missing installed terrain tile or provenance");
+    forEachRun(runs, [](int zoom, int y, int first, int last) {
+        for (TerrainTileId id{zoom, first, y}; id.x <= last; ++id.x) {
+            const auto tile = installedTerrain(id);
+            if (!tile || tile->id != id || tile->contributions.empty())
+                throw std::runtime_error("Missing installed terrain tile or provenance");
+        }
     });
 }
 
@@ -288,43 +356,76 @@ void terrain(const Path& cache, const Path& runs) {
     (void)world.refresh();
     RegionalTerrainInventory regional(cache);
     (void)regional.refresh();
-    RegionalTerrainNames names;
+    PackTerrainComposer composer;
     TerrainStore output(cache / terrainStoreCacheDirectory / "pack.sqlite3", 1ULL << 40);
-    // Keep the compositor busy while the single writer compresses each
-    // preceding batch. Preserve input order independent of worker completion.
-    WorkerPool workers(std::min(8u,defaultWorkerCount()),{},WorkerPool::CountPolicy::headless);
-    using Tile = std::shared_ptr<const HeightTile>;
-    std::deque<std::future<Tile>> pending;
-    const auto compose = [&](TerrainTileId id) {
-        auto tile = world.loadForExport(id);
-        if (!tile) throw std::runtime_error("Missing world terrain");
-        auto sources = regional.sources(id);
+
+    // Tiles next to each other sample the same source crops, so a task takes a
+    // square block of them. The rows that a block spans form a band. Bands are
+    // written in turn, which keeps the order of the input whatever order the
+    // workers finish in.
+    struct Row { int zoom, y, first, last; };
+    struct Tile {
+        TerrainTileId id;
+        std::shared_ptr<const HeightTile> heights;
+        std::optional<TerrainSamples> samples;
+    };
+    struct Band {
+        std::vector<Tile> tiles;
+        std::vector<std::future<void>> blocks;
+    };
+    constexpr int blockSide = 16;
+    std::vector<Row> rows;
+    forEachRun(runs, [&](int zoom, int y, int first, int last) { rows.push_back({zoom, y, first, last}); });
+
+    const auto prepare = [&](Tile& tile) {
+        tile.heights = world.loadForExport(tile.id);
+        if (!tile.heights) throw std::runtime_error("Missing world terrain");
+        const auto sources = regional.sources(tile.id);
         if (!sources.rasters.empty()) {
             bool complete{};
-            auto composed = composePackTerrain(*tile,sources,complete,names);
+            auto composed = composer.compose(*tile.heights, sources, complete);
             if (!complete) throw std::runtime_error("Incomplete regional source coverage");
-            if (composed) tile = std::move(composed);
+            if (composed) tile.heights = std::move(composed);
         }
-        return tile;
+        tile.samples.emplace(*tile.heights);
     };
-    const auto flush = [&] {
-        std::array<Tile,16> batch;
+    std::deque<std::shared_ptr<Band>> bands;
+    // The main thread mostly waits for the workers. SQLite needs little of it.
+    WorkerPool workers(0, {}, WorkerPool::CountPolicy::headless);
+    std::size_t pending{};
+    const auto writeBand = [&] {
+        const auto band = std::move(bands.front());
+        bands.pop_front();
+        for (auto& block : band->blocks) block.get();
         std::vector<TerrainCacheEntry> entries;
-        entries.reserve(batch.size());
-        for (auto& tile : batch) {
-            if (pending.empty()) break;
-            tile = pending.front().get();
-            pending.pop_front();
-            entries.push_back({"bbn-pack-v1", *tile, {.prepared=true}});
+        entries.reserve(band->tiles.size());
+        for (const auto& tile : band->tiles) {
+            entries.push_back({"bbn-pack-v1", *tile.heights, {.prepared = true}, &*tile.samples});
         }
-        if (output.writeBatch(entries) != entries.size())
-            throw std::runtime_error("Terrain pack write failed");
+        if (output.writeBatch(entries) != entries.size()) throw std::runtime_error("Terrain pack write failed");
+        pending -= band->tiles.size();
     };
-    forEachTile(runs, [&](TerrainTileId id) {
-        pending.push_back(workers.submit(Priority::coarseTerrain, [compose,id] { return compose(id); }));
-        if (pending.size() >= 16+workers.size()*2) flush();
-    });
-    while (!pending.empty()) flush();
+    for (auto row = rows.begin(); row != rows.end();) {
+        auto band = std::make_shared<Band>();
+        std::map<int, std::vector<std::size_t>> blocks;
+        const auto start = *row;
+        for (; row != rows.end() && row->zoom == start.zoom && row->y / blockSide == start.y / blockSide; ++row) {
+            for (int x = row->first; x <= row->last; ++x) {
+                blocks[x / blockSide].push_back(band->tiles.size());
+                band->tiles.push_back({{row->zoom, x, row->y}, {}, {}});
+            }
+        }
+        pending += band->tiles.size();
+        for (auto& [column, indices] : blocks) {
+            band->blocks.push_back(workers.submit(Priority::coarseTerrain, [&prepare, band, indices = std::move(indices)] {
+                for (const auto index : indices) prepare(band->tiles[index]);
+            }));
+        }
+        bands.push_back(std::move(band));
+        // Queue enough blocks to keep every worker busy during a write.
+        while (bands.size() > 1 && pending > std::size_t{4} * blockSide * blockSide * workers.size()) writeBand();
+    }
+    while (!bands.empty()) writeBand();
 }
 } // namespace
 

@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -265,6 +266,9 @@ bool CopernicusRelief::loadCoverage(ReliefProvider provider, const fs::path& cac
         std::ifstream input(file);
         return input && parseInventory(input, index.cells, provider, stop);
     };
+    // The first of several pack workers downloads the inventory for all.
+    static std::mutex publishing;
+    const std::lock_guard lock(publishing);
     if (load(path)) return index.loaded = true;
     if (stop.stop_requested()) return false;
     // The raw crop is already in a unique staging directory. Keep the
@@ -290,6 +294,12 @@ bool CopernicusRelief::writeCrop(ReliefProvider provider, Bounds geographic,
     const ThreadConfig timeout("GDAL_HTTP_TIMEOUT", "12");
     const ThreadConfig connect("GDAL_HTTP_CONNECTTIMEOUT", "4");
     const ThreadConfig directory("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR");
+    // A pack needs every crop. The viewer asks again later instead.
+    std::optional<ThreadConfig> retries, delay;
+    if (keepOpen_) {
+        retries.emplace("GDAL_HTTP_MAX_RETRY", "4");
+        delay.emplace("GDAL_HTTP_RETRY_DELAY", "1");
+    }
     const auto& inventory = coverage(provider).cells;
     std::vector<std::pair<int, int>> granules;
     for (int lat = static_cast<int>(std::floor(geographic.south)); lat < std::ceil(geographic.north); ++lat) {
@@ -302,8 +312,8 @@ bool CopernicusRelief::writeCrop(ReliefProvider provider, Bounds geographic,
     }
     if (granules.empty()) return false;
     using Dataset = std::unique_ptr<GDALDataset, DatasetCloser>;
-    // Each pack provider has its own sequential worker. Keeping a few
-    // adjacent COGs open lets GDAL reuse decoded blocks and range reads.
+    // A pack worker writes neighboring crops in turn. Keeping a few adjacent
+    // COGs open lets GDAL reuse decoded blocks and range reads.
     std::vector<std::shared_ptr<GDALDataset>> datasets;
     for (const auto& [lon, lat] : granules) {
         if (stop.stop_requested()) return false;
@@ -325,7 +335,7 @@ bool CopernicusRelief::writeCrop(ReliefProvider provider, Bounds geographic,
         }
         datasets.emplace_back(std::move(input));
         if (keepOpen_) {
-            if (recent_.size() == 12) recent_.erase(recent_.begin());
+            if (recent_.size() == 16) recent_.erase(recent_.begin());
             recent_.emplace_back(name, datasets.back());
         }
     }

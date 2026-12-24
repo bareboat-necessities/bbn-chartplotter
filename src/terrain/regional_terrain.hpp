@@ -62,8 +62,21 @@ struct RegionalTerrainNames {
     const HeightTile& world, const RegionalReliefInputs& inputs, std::stop_token stop = {},
     bool* complete = nullptr, RegionalTerrainNames* vocabulary = nullptr);
 
-// Only for the dedicated export pool. Handles close when its threads exit.
-[[nodiscard]] std::shared_ptr<const HeightTile> composePackTerrain(const HeightTile& world, const RegionalReliefInputs& inputs,
-                                                    bool& complete, RegionalTerrainNames& vocabulary);
+// Composes the tiles of a pack like composeRegionalTerrain. Neighboring tiles
+// share decoded rasters, up to a limit on their memory, so give the workers of
+// one export the same composer and tiles that lie close together.
+class PackTerrainComposer {
+public:
+    explicit PackTerrainComposer(std::size_t maximumRasterBytes = std::size_t{512} << 20);
+    ~PackTerrainComposer();
+
+    // Safe to call from several threads.
+    [[nodiscard]] std::shared_ptr<const HeightTile> compose(const HeightTile& world, const RegionalReliefInputs& inputs,
+                                                           bool& complete);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 } // namespace chart

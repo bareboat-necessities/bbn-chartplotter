@@ -38,7 +38,8 @@ public:
         return std::isfinite(value) && (!noData || value != static_cast<float>(*noData)) &&
             value >= -12000 && value <= 10000;
     }
-    void verify(std::stop_token stop = {}) const;
+    // Reads every sample. More workers help only where canReadConcurrently().
+    void verify(std::stop_token stop = {}, unsigned workers = 1) const;
 
 private:
     bool positionalReads_{};

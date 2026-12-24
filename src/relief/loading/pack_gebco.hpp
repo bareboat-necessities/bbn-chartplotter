@@ -30,7 +30,11 @@ class PackGebco {
     struct Product {
         Grid data{nullptr, &GDALClose};
         bool fallback{};
+        // The part of the local global grid under the group.
+        Grid window{nullptr, &GDALClose};
+        bool direct{};
     };
+    struct Pixels { int x, y, width, height; };
     StagingDirectory scratch_;
     Product heights_, identifiers_;
     GebcoWindow group_{};
@@ -74,8 +78,7 @@ class PackGebco {
 
     Grid world_{nullptr, &GDALClose}, codes_{nullptr, &GDALClose};
 
-    fs::path native_;
-    bool bulkTypes_{};
+    fs::path native_, bulk_; // Verified on first use.
 
     static bool verified(const fs::path& path, std::uintmax_t bytes, std::string_view expected,
                          std::stop_token stop) {
@@ -111,17 +114,23 @@ class PackGebco {
                 world_ = open(path);
             if (world_) std::clog << "Using local GEBCO 2026 elevations for pack crops\n";
         }
-        if (!types || !world_ || !std::exchange(bulkTypes_, false) || stop.stop_requested()) return;
+        if (!types || !world_ || bulk_.empty() || stop.stop_requested()) return;
         constexpr auto bytes = 3733523740ULL;
-        const auto file = scratch_.path / "global-tid.nc";
+        const auto file = std::exchange(bulk_, fs::path{});
+        const auto intact = [stop](const fs::path& path) {
+            return verified(path, bytes, "1a7f083ca2e7520720247aa3c5afa37a6407cb011bacb8c4cfebc4abdd9af9a4", stop);
+        };
         try {
-            if (fs::space(scratch_.path).available < bytes + (4ULL << 30)) return;
-            downloadChartPackage("https://dap.ceda.ac.uk/thredds/fileServer/bodc/gebco/global/gebco_2026/"
-                                 "type_identifier_grid/netcdf/gebco_2026_tid.nc", file, bytes,
-                [stop](const fs::path& path) {
-                    if (!verified(path, bytes, "1a7f083ca2e7520720247aa3c5afa37a6407cb011bacb8c4cfebc4abdd9af9a4", stop))
-                        throw std::runtime_error("Invalid GEBCO 2026 identifier grid");
-                }, stop, {}, 900);
+            // The first of several export processes downloads it for all.
+            const CacheLock lock(file.string() + ".lock", stop);
+            if (!intact(file)) {
+                if (fs::space(scratch_.path).available < bytes + (4ULL << 30)) return;
+                downloadChartPackage("https://dap.ceda.ac.uk/thredds/fileServer/bodc/gebco/global/gebco_2026/"
+                                     "type_identifier_grid/netcdf/gebco_2026_tid.nc", file, bytes,
+                    [&](const fs::path& path) {
+                        if (!intact(path)) throw std::runtime_error("Invalid GEBCO 2026 identifier grid");
+                    }, stop, {}, 900);
+            }
             if (!stop.stop_requested()) codes_ = open(file);
             if (codes_) std::clog << "Using bulk GEBCO 2026 identifiers for pack crops\n";
         } catch (const std::exception& e) {
@@ -130,25 +139,54 @@ class PackGebco {
         }
     }
 
-public:
-    static bool extract(GDALDataset& grid, const GebcoWindow& tile, const fs::path& target) {
-        const auto& b = tile.bounds;
-        const int stride = static_cast<int>(tile.stride);
-        const int width = 1 + std::lround((b.east - b.west)*240/stride);
-        const int height = 1 + std::lround((b.north - b.south)*240/stride);
+    // Native pixels of the global grid that a window samples.
+    static Pixels nativePixels(const GebcoWindow& window) {
+        const auto& b = window.bounds;
+        const int stride = static_cast<int>(window.stride);
         // GDAL nearest reads floor((i + 0.5) * stride). Offset the
         // source rectangle so every lookup lands on the NCSS sample.
-        const int x = std::lround((b.west+180)*240 - 0.5) - stride/2;
-        const int y = std::lround((90-b.north)*240 - 0.5) - stride/2;
-        if (x < 0 || y < 0 || x+width*stride > grid.GetRasterXSize() ||
-            y+height*stride > grid.GetRasterYSize()) return false;
+        return {static_cast<int>(std::lround((b.west+180)*240 - 0.5)) - stride/2,
+                static_cast<int>(std::lround((90-b.north)*240 - 0.5)) - stride/2,
+                (1 + static_cast<int>(std::lround((b.east - b.west)*240/stride))) * stride,
+                (1 + static_cast<int>(std::lround((b.north - b.south)*240/stride))) * stride};
+    }
+
+    // Tiles are far narrower than the rows of the global grid. Reading them
+    // one by one makes the NetCDF library fetch most of its input many times.
+    GDALDataset& groupWindow(Product& product, GDALDataset& global) {
+        if (product.window) return *product.window;
+        const auto [x, y, width, height] = nativePixels(group_);
+        constexpr std::int64_t largest = 32 << 20;
+        if (!std::exchange(product.direct, true) && static_cast<std::int64_t>(width) * height <= largest &&
+            x >= 0 && y >= 0 && x + width <= global.GetRasterXSize() && y + height <= global.GetRasterYSize()) {
+            const auto left = std::to_string(x), top = std::to_string(y);
+            const auto columns = std::to_string(width), lines = std::to_string(height);
+            const char* args[]{"-of","MEM","-srcwin",left.c_str(),top.c_str(),columns.c_str(),lines.c_str(),nullptr};
+            const std::unique_ptr<GDALTranslateOptions, decltype(&GDALTranslateOptionsFree)> opts(
+                GDALTranslateOptionsNew(const_cast<char**>(args), nullptr), &GDALTranslateOptionsFree);
+            if (opts) product.window.reset(static_cast<GDALDataset*>(GDALTranslate("", &global, opts.get(), nullptr)));
+        }
+        return product.window ? *product.window : global;
+    }
+
+public:
+    // The grid may start at a later pixel than the global one.
+    static bool extract(GDALDataset& grid, const GebcoWindow& tile, const fs::path& target,
+                        int left = 0, int top = 0) {
+        const auto& b = tile.bounds;
+        const int stride = static_cast<int>(tile.stride);
+        auto [x, y, sourceWidth, sourceHeight] = nativePixels(tile);
+        x -= left;
+        y -= top;
+        if (x < 0 || y < 0 || x+sourceWidth > grid.GetRasterXSize() ||
+            y+sourceHeight > grid.GetRasterYSize()) return false;
         const double half = stride / 480.0;
         std::ostringstream command;
         command.imbue(std::locale::classic());
         command << std::setprecision(17)
                 << "-of netCDF -co FORMAT=NC -co WRITE_GDAL_TAGS=NO -r near -ovr NONE"
-                << " -srcwin " << x << ' ' << y << ' ' << width*stride << ' ' << height*stride
-                << " -outsize " << width << ' ' << height
+                << " -srcwin " << x << ' ' << y << ' ' << sourceWidth << ' ' << sourceHeight
+                << " -outsize " << sourceWidth/stride << ' ' << sourceHeight/stride
                 << " -a_srs EPSG:4326 -a_ullr " << b.west-half << ' ' << b.north+half
                 << ' ' << b.east+half << ' ' << b.south-half;
         CPLStringList args(CSLTokenizeString(command.str().c_str()));
@@ -168,11 +206,13 @@ private:
         prepare(types, stop);
         if (stop.stop_requested()) return;
         auto& global = types ? codes_ : world_;
+        auto& product = types ? identifiers_ : heights_;
         if (global) {
-            if (extract(*global, tile, target)) return;
+            auto& source = groupWindow(product, *global);
+            const auto origin = &source == global.get() ? Pixels{} : nativePixels(group_);
+            if (extract(source, tile, target, origin.x, origin.y)) return;
             fs::remove(target);
         }
-        auto& product = types ? identifiers_ : heights_;
         if (!product.fallback && !product.data) {
             const auto path = scratch_.path / (types ? "tid.nc" : "elevation.nc");
             fs::remove(path);
@@ -195,7 +235,10 @@ public:
     PackGebco(const fs::path& cache, ReliefDownload network, std::size_t requests = 0)
         : scratch_(cache), network_(std::move(network)),
           native_(requests ? cache / worldReliefCacheDirectory / "full.grid" : fs::path{}),
-          bulkTypes_(requests >= 8192) {}
+          bulk_(requests >= bulkRequests ? cache / worldReliefCacheDirectory / worldIdentifierGrid : fs::path{}) {}
+
+    // One download of the global identifiers beats this many small subsets.
+    static constexpr std::size_t bulkRequests = 8192;
 
     static int blockSide(int zoom) { return zoom == 10 ? 16 : 8; }
 

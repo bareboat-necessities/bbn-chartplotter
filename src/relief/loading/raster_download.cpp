@@ -379,6 +379,38 @@ std::optional<ReliefRaster> describeReliefRaster(Source source, RawRaster raw, R
                         preview, std::move(types)};
 }
 
+namespace {
+
+// Neighboring crops from the same few source tiles, for one worker. It writes
+// the finer crops first, since a complete one also answers the coarser request.
+struct CopernicusBlock {
+    std::vector<ReliefTile> glo30, glo90;
+};
+
+std::vector<CopernicusBlock> copernicusBlocks(const ReliefRequests& requests) {
+    std::map<std::tuple<int, int, int>, CopernicusBlock> blocks;
+    const auto collect = [&](Source source, std::vector<ReliefTile> CopernicusBlock::*list) {
+        for (const auto tile : requests.tiles[sourceIndex(source)]) {
+            // About 2.8 degrees wide at every zoom.
+            const auto side = 1 << std::clamp(tile.zoom - 7, 0, 5);
+            (blocks[{tile.zoom, tile.x / side, tile.y / side}].*list).push_back(tile);
+        }
+    };
+    collect(Source::copernicus30, &CopernicusBlock::glo30);
+    collect(Source::copernicus90, &CopernicusBlock::glo90);
+    std::vector<CopernicusBlock> result;
+    result.reserve(blocks.size());
+    for (auto& [key, block] : blocks) result.push_back(std::move(block));
+    return result;
+}
+
+// Each crop takes several round trips and little processor time.
+unsigned packCopernicusWorkers() {
+    return std::clamp(4 * std::thread::hardware_concurrency(), 8U, 32U);
+}
+
+} // namespace
+
 void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cache, bool offline,
                             const ResourceManager* resources, const ReliefDownloadProgress& progress,
                             std::stop_token stop, const ReliefDownload& download, const ReliefDownload& metadata,
@@ -405,14 +437,20 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
     std::size_t completed{};
     std::size_t failed{};
     std::string firstFailure;
-    const auto fetch = [&](Source source, const std::vector<ReliefTile>& tiles) {
-        const auto started = std::chrono::steady_clock::now();
+    const auto started = std::chrono::steady_clock::now();
+    std::array<std::size_t, reliefProviderCount> remaining{};
+    for (std::size_t i = 0; i < remaining.size(); ++i) remaining[i] = requests.tiles[i].size();
+    // What one transfer thread keeps between requests.
+    struct Transfer {
+        explicit Transfer(bool pack) : copernicus(pack) {}
         RawGridChecks checks;
-        const bool cop = source == Source::copernicus30 || source == Source::copernicus90;
-        auto copernicus = cop ? std::make_unique<CopernicusRelief>(packExport) : nullptr;
+        CopernicusRelief copernicus;
         std::optional<StagingDirectory> crm;
-        if (packExport && source == Source::noaaCrm && !offline) crm.emplace(cache);
         std::optional<PackGebco> groups;
+    };
+    const auto fetch = [&](Source source, std::span<const ReliefTile> tiles, Transfer& transfer) {
+        auto& [checks, copernicus, crm, groups] = transfer;
+        if (packExport && source == Source::noaaCrm && !offline) crm.emplace(cache);
         if (packExport && source == Source::gebco && !offline)
             groups.emplace(cache, reliefTransport(download), tiles.size());
         for (const auto tile : tiles) {
@@ -456,7 +494,7 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
                     if (!raster) {
                         const auto request = [&] {
                             const auto buffer = reserve();
-                            return fetchRaw(cache, source, tile, transport, checks, copernicus.get(), providers, stop,
+                            return fetchRaw(cache, source, tile, transport, checks, &copernicus, providers, stop,
                                             crm ? crm->path : fs::path{});
                         };
                         raster = packExport ? packRequest(request) : request();
@@ -499,20 +537,38 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
             ++completed;
             if (failure && failed++ == 0) firstFailure = name + status;
             if (progress) progress(completed, total, name + status);
-        }
-        if (packExport) {
-            const std::lock_guard lock(results);
-            std::clog << "Terrain provider " << sourceName(source) << " requests=" << tiles.size()
-                      << " seconds=" << std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()
-                      << '\n';
+            if (--remaining[sourceIndex(source)] == 0 && packExport) {
+                std::clog << "Terrain provider " << sourceName(source) << " requests="
+                          << requests.tiles[sourceIndex(source)].size() << " seconds="
+                          << std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count() << '\n';
+            }
         }
     };
-    // The viewer allows one transfer per relief provider at a time.
+    const auto isCopernicus = [](Source source) {
+        return source == Source::copernicus30 || source == Source::copernicus90;
+    };
+    const auto blocks = packExport ? copernicusBlocks(requests) : std::vector<CopernicusBlock>{};
+    std::atomic<std::size_t> nextBlock{};
+    const auto fetchBlocks = [&] {
+        const auto transfer = std::make_unique<Transfer>(true);
+        for (auto i = nextBlock++; i < blocks.size() && !stop.stop_requested(); i = nextBlock++) {
+            fetch(Source::copernicus30, blocks[i].glo30, *transfer);
+            fetch(Source::copernicus90, blocks[i].glo90, *transfer);
+        }
+    };
+    // The viewer allows one transfer per relief provider at a time. A pack
+    // reads far more crops from the public Copernicus store, mostly waiting
+    // for it, so more workers share those.
     std::vector<std::future<void>> downloads;
     for (std::size_t i = 0; i < sources.size(); ++i) {
-        if (!requests.tiles[i].empty()) {
-            downloads.push_back(std::async(std::launch::async, fetch, sources[i], std::cref(requests.tiles[i])));
-        }
+        if (requests.tiles[i].empty() || (packExport && isCopernicus(sources[i]))) continue;
+        downloads.push_back(std::async(std::launch::async, [&, i] {
+            const auto transfer = std::make_unique<Transfer>(packExport);
+            fetch(sources[i], requests.tiles[i], *transfer);
+        }));
+    }
+    for (std::size_t i = 0; i < std::min<std::size_t>(packCopernicusWorkers(), blocks.size()); ++i) {
+        downloads.push_back(std::async(std::launch::async, fetchBlocks));
     }
     for (auto& task : downloads) task.get();
     if (stop.stop_requested()) throw std::runtime_error("Relief download canceled");
@@ -590,19 +646,44 @@ PackReliefPlan planPackRelief(std::span<const Bounds> areas) {
     return result;
 }
 
+std::vector<PackReliefPlan> splitPackGebco(PackReliefPlan& plan, unsigned processes) {
+    auto& tiles = plan.tiles[sourceIndex(Source::gebco)];
+    // Every share stays large enough to use the global identifier grid.
+    const auto count = std::min<std::size_t>(processes, tiles.size() / (2 * PackGebco::bulkRequests));
+    if (count < 2) return {};
+    std::ranges::stable_sort(tiles, {}, PackGebco::key);
+    std::vector<PackReliefPlan> shares(count);
+    auto first = tiles.begin();
+    for (std::size_t i = 0; i < count; ++i) {
+        auto last = tiles.begin() + static_cast<std::ptrdiff_t>(tiles.size() * (i + 1) / count);
+        while (last != tiles.end() && PackGebco::key(*last) == PackGebco::key(*(last - 1))) ++last;
+        shares[i].tiles[sourceIndex(Source::gebco)].assign(first, last);
+        first = last;
+    }
+    tiles.clear();
+    return shares;
+}
+
+// Many workers read neighboring parts of the same remote rasters. The
+// environment can still override each of these.
+static void enlargeRasterCaches() {
+    constexpr std::array settings{
+        std::pair{"GDAL_CACHEMAX", "15%"},
+        std::pair{"CPL_VSIL_CURL_CHUNK_SIZE", "262144"},
+        std::pair{"CPL_VSIL_CURL_CACHE_SIZE", "268435456"},
+    };
+    for (const auto& [name, value] : settings) {
+        if (!CPLGetConfigOption(name, nullptr)) CPLSetConfigOption(name, value);
+    }
+}
+
 void downloadPackRelief(PackReliefPlan plan, const fs::path& cache, const ReliefDownloadProgress& progress) {
-    ResourceManager resources;
+    enlargeRasterCaches();
+    // Enough for every worker's crop. The viewer's limits protect its charts.
+    ResourceManager resources({.cpuBytes = std::size_t{2} << 30, .temporaryBytes = std::size_t{1} << 30});
     ReliefRequests batch;
     batch.tiles = std::move(plan.tiles);
     std::ranges::stable_sort(batch.tiles[sourceIndex(Source::gebco)], {}, PackGebco::key);
-    // Keep adjacent crops together instead of walking the full latitude
-    // range before returning to the next column of the same source COG.
-    for (auto source : {Source::copernicus30, Source::copernicus90}) {
-        std::ranges::stable_sort(batch.tiles[sourceIndex(source)], {}, [](ReliefTile t) {
-            const int side = 1 << std::clamp(t.zoom - 8, 0, 5);
-            return std::tuple(t.zoom, t.x / side, t.y / side);
-        });
-    }
     downloadReliefRequests(batch, cache, false, &resources, progress, {}, {}, {}, defaultReliefProviders(), true);
 }
 

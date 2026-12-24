@@ -23,6 +23,7 @@
 #include <charconv>
 #include <cmath>
 #include <exception>
+#include <future>
 #include <iostream>
 #include <map>
 #include <list>
@@ -33,6 +34,7 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace chart {
@@ -132,23 +134,34 @@ bool rasterOrder(const RegionalReliefRaster& a, const RegionalReliefRaster& b) {
     return a.raster().path < b.raster().path;
 }
 
+// The first eligible sources that `current` accepts, in path order.
 // Empty once `stop` is requested, since identities may then be incomplete.
-std::vector<RegionalReliefRaster> validatedCandidates(const RegionalReliefInputs& inputs, bool* replaced,
-                                                      std::stop_token stop) {
-    if (replaced) *replaced = false;
+template<class Current>
+std::vector<RegionalReliefRaster> selectCandidates(const RegionalReliefInputs& inputs, std::stop_token stop,
+                                                   const Current& current) {
     std::vector<RegionalReliefRaster> candidates;
     for (const auto& source : inputs.rasters) {
         if (stop.stop_requested()) return {};
         if (candidates.size() == maxCandidates) break;
         if (!eligible(source)) continue;
-        const auto identity = rawIdentity(source.raster(), stop);
+        const bool accepted = current(source);
         if (stop.stop_requested()) return {};
-        if (identity == source.raster().identity) candidates.push_back(source);
-        else if (replaced && !identity.empty()) *replaced = true;
+        if (accepted) candidates.push_back(source);
     }
     std::ranges::sort(candidates, rasterOrder);
     candidates.erase(std::unique(candidates.begin(), candidates.end(), samePath), candidates.end());
     return candidates;
+}
+
+std::vector<RegionalReliefRaster> validatedCandidates(const RegionalReliefInputs& inputs, bool* replaced,
+                                                      std::stop_token stop) {
+    if (replaced) *replaced = false;
+    return selectCandidates(inputs, stop, [&](const RegionalReliefRaster& source) {
+        const auto identity = rawIdentity(source.raster(), stop);
+        if (identity == source.raster().identity) return true;
+        if (replaced && !identity.empty() && !stop.stop_requested()) *replaced = true;
+        return false;
+    });
 }
 
 TerrainTileId sourceDomain(const ReliefRaster& raster, ReliefTile fallback) {
@@ -226,8 +239,25 @@ struct Observation {
     float weight{};
 };
 
+using ObservationGrid = std::array<Observation, HeightTile::side * HeightTile::side>;
+
+// The coordinates of a tile's columns and rows, including the halo.
+struct TileLattice {
+    std::array<Point, HeightTile::side> projected;
+    std::array<GeoPoint, HeightTile::side> geographic;
+
+    explicit TileLattice(TerrainTileId id) {
+        for (int index = 0; index < HeightTile::side; ++index) {
+            const int knot = index - HeightTile::halo;
+            projected[index] = terrainTileSample(id, knot, knot);
+            geographic[index] = toGeographic(projected[index]);
+        }
+    }
+};
+
 // Each normalization owns its reader. This small cache shares reads between
 // adjacent knots without retaining a raster-sized buffer on each worker.
+// A pack export decodes the raster instead and shares it between workers.
 class RegionalReader {
 public:
     RegionalReader(const RegionalReliefRaster& source, TerrainTileId id)
@@ -308,11 +338,86 @@ public:
         if ((maskFlags & (GMF_ALL_VALID | GMF_NODATA)) == 0) mask_ = elevation_->GetMaskBand();
         if (input_->GetRasterCount() == 2) alpha_ = input_->GetRasterBand(2);
         landOnly_ = source.raster().landOnly;
+        hasGaps_ = mask_ || alpha_ || hasNoData_ || landOnly_;
     }
 
-    void traceTile(TerrainTileId id) { id_ = id; }
+    // Read the whole raster and close its file. Any number of threads can
+    // then sample it, since sampling no longer changes the reader.
+    void decode() {
+        const terrain_trace::Scope decoding("regional_raster_decode", id_);
+        const auto count = static_cast<std::size_t>(width_) * height_;
+        std::vector<std::uint8_t> mask, alpha;
+        const auto read = [&](GDALRasterBand* band, auto& data, GDALDataType type) {
+            if (!band) return true;
+            data.resize(count);
+            return band->RasterIO(GF_Read, 0, 0, width_, height_, data.data(), width_, height_, type,
+                                  0, 0, nullptr) == CE_None;
+        };
+        if (!read(elevation_, decoded_, GDT_Float32) || !read(mask_, mask, GDT_Byte) || !read(alpha_, alpha, GDT_Byte)) {
+            throw std::runtime_error("Cannot read regional elevation raster");
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            decoded_[i] = elevation(decoded_[i], mask.empty() || mask[i] != 0, alpha.empty() || alpha[i] != 0);
+        }
+        if (hasGaps_) markGaps();
+        elevation_ = mask_ = alpha_ = nullptr;
+        input_.reset();
+    }
+
+    [[nodiscard]] std::size_t decodedBytes() const { return decoded_.size() * sizeof(float) + nearGap_.size(); }
 
     Observation sample(Point position, GeoPoint geographic) {
+        double col, row;
+        if (!locate(position, geographic, col, row)) return {};
+        return observe(col, row, [this](int x, int y) { return pixel(x, y); });
+    }
+
+    // The same samples as above, from a decoded raster.
+    [[nodiscard]] Observation decodedSample(Point position, GeoPoint geographic) const {
+        double col, row;
+        if (!locate(position, geographic, col, row)) return {};
+        return observe(col, row, [this](int x, int y) { return decoded_[index(x, y)]; });
+    }
+
+    // Sample every knot of a tile from a decoded raster. The usual crop is an
+    // unrotated grid in the lattice's own coordinates. Its columns then depend
+    // on x alone and its rows on y alone, so each is located once.
+    void sampleLattice(const TileLattice& lattice, ObservationGrid& grid) const {
+        if (toRaster_ || inverse_[2] != 0.0 || inverse_[4] != 0.0) {
+            for (int y = 0; y < HeightTile::side; ++y) {
+                for (int x = 0; x < HeightTile::side; ++x) {
+                    grid[y * HeightTile::side + x] = decodedSample(
+                        {lattice.projected[x].x, lattice.projected[y].y},
+                        {lattice.geographic[x].longitude, lattice.geographic[y].latitude});
+                }
+            }
+            return;
+        }
+        LatticeAxis columns, rows;
+        for (int i = 0; i < HeightTile::side; ++i) {
+            double col, row;
+            // The lattice is symmetric: knot i gives both column i and row i.
+            toPixels(lattice.projected[i], lattice.geographic[i], col, row);
+            columns.add(i, col, width_);
+            rows.add(i, row, height_);
+        }
+        for (int j = 0; j < rows.count; ++j) sampleRow(columns, rows, j, grid);
+    }
+
+    float resolution{};
+
+private:
+    // Fractional pixel coordinates. False if they lie outside the raster.
+    bool locate(Point position, GeoPoint geographic, double& col, double& row) const {
+        return toPixels(position, geographic, col, row) && inside(col, width_) && inside(row, height_);
+    }
+
+    static bool inside(double at, int size) {
+        constexpr double epsilon = 1e-7;
+        return at >= -epsilon && at <= size + epsilon;
+    }
+
+    bool toPixels(Point position, GeoPoint geographic, double& col, double& row) const {
         double x = position.x;
         double y = position.y;
         if (webMercator_) {
@@ -320,14 +425,18 @@ public:
         } else {
             x = geographic.longitude;
             y = geographic.latitude;
-            if (toRaster_ && !toRaster_->Transform(1, &x, &y)) return {};
+            if (toRaster_) {
+                const std::lock_guard lock(transforming_);
+                if (!toRaster_->Transform(1, &x, &y)) return false;
+            }
             if (geographicPeriod_ > 0.0) x = centerX_ + std::remainder(x - centerX_, geographicPeriod_);
         }
-        double col, row;
         GDALApplyGeoTransform(inverse_.data(), x, y, &col, &row);
-        constexpr double epsilon = 1e-7;
-        if (!(col >= -epsilon && row >= -epsilon && col <= width_ + epsilon && row <= height_ + epsilon)) return {};
+        return true;
+    }
 
+    template<class Pixel>
+    Observation observe(double col, double row, const Pixel& pixel) const {
         const int nearestX = std::clamp(static_cast<int>(std::floor(col)), 0, width_ - 1);
         const int nearestY = std::clamp(static_cast<int>(std::floor(row)), 0, height_ - 1);
         const auto nearest = pixel(nearestX, nearestY);
@@ -354,7 +463,7 @@ public:
         // Fade only at the boundary of source support, in source pixels.
         // This window is independent of the target tile and its LOD.
         double distance = std::min({col, row, width_ - col, height_ - row, 2.0});
-        if (mask_ || alpha_ || hasNoData_ || landOnly_) {
+        if (hasGaps_) {
             for (int j = std::max(0, nearestY - 2); j <= std::min(height_ - 1, nearestY + 2); ++j) {
                 for (int i = std::max(0, nearestX - 2); i <= std::min(width_ - 1, nearestX + 2); ++i) {
                     const auto toCell = std::max({0.0, i - col, col - i - 1.0, j - row, row - j - 1.0});
@@ -369,9 +478,123 @@ public:
         return {total > 0 ? result / total : nearest, smoothWeight(static_cast<float>(distance))};
     }
 
-    float resolution{};
+    // Where the lattice crosses one axis of the raster. Knots outside are left out.
+    struct LatticeAxis {
+        int count{};
+        std::array<int, HeightTile::side> knot, nearest, lower, upper;
+        std::array<float, HeightTile::side> fraction;
+        std::array<double, HeightTile::side> position, edge;
 
-private:
+        void add(int i, double at, int size) {
+            if (!inside(at, size)) return;
+            const auto below = static_cast<int>(std::floor(at - 0.5));
+            knot[count] = i;
+            nearest[count] = std::clamp(static_cast<int>(std::floor(at)), 0, size - 1);
+            lower[count] = std::clamp(below, 0, size - 1);
+            upper[count] = std::clamp(below + 1, 0, size - 1);
+            fraction[count] = static_cast<float>(at - 0.5 - below);
+            position[count] = at;
+            edge[count] = std::min(at, size - at);
+            ++count;
+        }
+    };
+
+    // One lattice row of observe(). Gathering the pixels first leaves loops
+    // over plain arrays, which the compiler turns into vector instructions.
+    void sampleRow(const LatticeAxis& columns, const LatticeAxis& rows, int j, ObservationGrid& grid) const {
+        using Line = std::array<float, HeightTile::side>;
+        const auto count = columns.count;
+        const auto gather = [&](const std::array<int, HeightTile::side>& at, int row, Line& line) {
+            const auto* pixels = decoded_.data() + index(0, row);
+            for (int i = 0; i < count; ++i) line[i] = pixels[at[i]];
+        };
+        Line nearest, northwest, northeast, southwest, southeast, sum, total;
+        gather(columns.nearest, rows.nearest[j], nearest);
+        gather(columns.lower, rows.lower[j], northwest);
+        gather(columns.upper, rows.lower[j], northeast);
+        gather(columns.lower, rows.upper[j], southwest);
+        gather(columns.upper, rows.upper[j], southeast);
+        const float down = rows.fraction[j];
+        const float up = 1.0F - down;
+        for (int i = 0; i < count; ++i) {
+            const float right = columns.fraction[i];
+            const float left = 1.0F - right;
+            const bool land = nearest[i] > 0;
+            // Renormalize the kernel within the nearest valid material.
+            // A missing height compares false on both sides.
+            const auto kernel = [land](float height, float weight) {
+                return (land ? height > 0 : height <= 0) ? weight : 0.0F;
+            };
+            const auto height = [](float value) { return value == value ? value : 0.0F; };
+            const float a = kernel(northwest[i], left * up);
+            const float b = kernel(northeast[i], right * up);
+            const float c = kernel(southwest[i], left * down);
+            const float d = kernel(southeast[i], right * down);
+            sum[i] = height(northwest[i]) * a + height(northeast[i]) * b +
+                     height(southwest[i]) * c + height(southeast[i]) * d;
+            total[i] = a + b + c + d;
+        }
+        for (int i = 0; i < count; ++i) {
+            if (!std::isfinite(nearest[i]) || (landOnly_ && !(nearest[i] > 0))) continue;
+            double distance = std::min({columns.edge[i], rows.edge[j], 2.0});
+            if (hasGaps_ && nearGap_[index(columns.nearest[i], rows.nearest[j])]) {
+                distance = gapDistance(columns.position[i], rows.position[j],
+                                       columns.nearest[i], rows.nearest[j], distance);
+            }
+            grid[rows.knot[j] * HeightTile::side + columns.knot[i]] = {
+                total[i] > 0 ? sum[i] / total[i] : nearest[i], smoothWeight(static_cast<float>(distance))};
+        }
+    }
+
+    double gapDistance(double col, double row, int nearestX, int nearestY, double distance) const {
+        for (int j = std::max(0, nearestY - 2); j <= std::min(height_ - 1, nearestY + 2); ++j) {
+            for (int i = std::max(0, nearestX - 2); i <= std::min(width_ - 1, nearestX + 2); ++i) {
+                const auto toCell = std::max({0.0, i - col, col - i - 1.0, j - row, row - j - 1.0});
+                if (toCell < distance && unsupported(decoded_[index(i, j)])) distance = toCell;
+            }
+        }
+        return distance;
+    }
+
+    [[nodiscard]] bool unsupported(float height) const {
+        const auto surface = material(height);
+        return surface == TerrainSurface::unknown || (landOnly_ && surface != TerrainSurface::land);
+    }
+
+    // Mark the pixels within two of one without support. Samples elsewhere
+    // need not search their surroundings.
+    void markGaps() {
+        std::vector<std::uint8_t> gaps(decoded_.size());
+        for (int y = 0; y < height_; ++y) {
+            for (int x = 0; x < width_; ++x) {
+                if (!unsupported(decoded_[index(x, y)])) continue;
+                const auto first = std::max(0, x - 2);
+                std::fill_n(gaps.begin() + static_cast<std::ptrdiff_t>(index(first, y)),
+                            std::min(width_ - 1, x + 2) - first + 1, std::uint8_t{1});
+            }
+        }
+        nearGap_.assign(gaps.size(), 0);
+        for (int y = 0; y < height_; ++y) {
+            auto* output = nearGap_.data() + index(0, y);
+            for (int j = std::max(0, y - 2); j <= std::min(height_ - 1, y + 2); ++j) {
+                const auto* line = gaps.data() + index(0, j);
+                for (int x = 0; x < width_; ++x) output[x] |= line[x];
+            }
+        }
+    }
+
+    [[nodiscard]] std::size_t index(int x, int y) const { return static_cast<std::size_t>(y) * width_ + x; }
+
+    // Metres, or not a number where the raster has no usable elevation.
+    [[nodiscard]] float elevation(float raw, bool masked, bool opaque) const {
+        const auto height = raw * scale_ + offset_;
+        if ((hasNoData_ && raw == static_cast<float>(noData_)) || !masked || !opaque ||
+            !std::isfinite(height) || std::abs(height) > 12'000) {
+            return std::numeric_limits<float>::quiet_NaN();
+        }
+        return static_cast<float>(height);
+    }
+
     static constexpr int blockSide = 32;
     struct Block {
         int x{-1}, y{-1}, width{};
@@ -424,17 +647,12 @@ private:
         lastBlock_ = static_cast<std::size_t>(block - blocks_.begin());
         block->lastUsed = ++use_;
         const auto i = static_cast<std::size_t>((y - by) * block->width + x - bx);
-        const auto raw = block->samples[i];
-        const auto height = raw * scale_ + offset_;
-        if ((hasNoData_ && raw == static_cast<float>(noData_)) || (mask_ && block->mask[i] == 0) ||
-            (alpha_ && block->alpha[i] == 0) || !std::isfinite(height) || std::abs(height) > 12'000) {
-            return std::numeric_limits<float>::quiet_NaN();
-        }
-        return static_cast<float>(height);
+        return elevation(block->samples[i], !mask_ || block->mask[i] != 0, !alpha_ || block->alpha[i] != 0);
     }
 
     Dataset input_;
     Transform toRaster_;
+    mutable std::mutex transforming_;
     TerrainTileId id_;
     GDALRasterBand* elevation_{}, *mask_{}, *alpha_{};
     std::array<double, 6> affine_{}, inverse_{};
@@ -443,38 +661,94 @@ private:
     std::uint64_t use_{};
     int width_{}, height_{};
     double centerX_{}, geographicPeriod_{}, scale_{}, offset_{}, noData_{};
-    bool webMercator_{}, hasNoData_{}, landOnly_{};
+    bool webMercator_{}, hasNoData_{}, landOnly_{}, hasGaps_{};
+    std::vector<float> decoded_;
+    std::vector<std::uint8_t> nearGap_;
 };
 
-// Pack workers repeatedly sample the same parent crops and neighbor halos.
-// Each worker owns its GDAL handles and decoded blocks. A cache hit still
-// requires both identity checks made by the compositor.
-class PackReaders {
+// Export workers revisit each crop from many neighboring tiles. Decode it
+// once and share the samples until newer crops need the memory.
+class PackRasters {
+public:
+    using Raster = std::shared_ptr<const RegionalReader>;
+
+    explicit PackRasters(std::size_t maximumBytes) : maximumBytes_(maximumBytes) {}
+
+    // Empty if the file is no longer the registered raster.
+    Raster acquire(const RegionalReliefRaster& source, TerrainTileId id) {
+        // Inventory queries share one record per raster. An entry keeps its
+        // record alive, so no other raster can take the same address.
+        const auto* key = &source.raster();
+        std::promise<Raster> decoding;
+        std::shared_future<Raster> result;
+        bool added{};
+        {
+            const std::lock_guard lock(mutex_);
+            auto found = entries_.find(key);
+            added = found == entries_.end();
+            if (added) {
+                recent_.push_front({source, decoding.get_future().share()});
+                found = entries_.emplace(key, recent_.begin()).first;
+            } else {
+                recent_.splice(recent_.begin(), recent_, found->second);
+            }
+            result = found->second->raster;
+        }
+        if (added) {
+            // Other workers that need this crop wait for the same read.
+            std::size_t bytes{};
+            try {
+                auto raster = load(source, id);
+                if (raster) bytes = raster->decodedBytes();
+                decoding.set_value(std::move(raster));
+            } catch (...) {
+                decoding.set_exception(std::current_exception());
+            }
+            retain(key, bytes);
+        }
+        return result.get();
+    }
+
+private:
     struct Entry {
         RegionalReliefRaster source;
-        std::unique_ptr<RegionalReader> reader;
+        std::shared_future<Raster> raster;
+        std::size_t bytes{};
+        bool loaded{};
     };
-    std::list<Entry> recent_;
-public:
-    PackReaders() {
-        // Closing a raster uses GDAL's PROJ context for this thread. Create the
-        // context first, so that it outlives these readers when the thread ends.
-        // Otherwise GDAL creates another one then and never frees it.
-        const OGRSpatialReference context;
+
+    static Raster load(const RegionalReliefRaster& source, TerrainTileId id) {
+        // Checking on both sides of the read ties the decoded samples to the
+        // registered content. Later changes to the file cannot reach them.
+        const auto registered = [&] { return rawIdentity(source.raster()) == source.raster().identity; };
+        if (!registered()) return {};
+        auto raster = std::make_shared<RegionalReader>(source, id);
+        raster->decode();
+        return registered() ? raster : nullptr;
     }
-    RegionalReader& acquire(const RegionalReliefRaster& source, TerrainTileId id) {
-        const auto hit = std::ranges::find(recent_, source, &Entry::source);
-        if (hit == recent_.end()) {
-            if (recent_.size() == 2 * maxCandidates) recent_.pop_back();
-            recent_.push_front({source, std::make_unique<RegionalReader>(source, id)});
-        } else {
-            recent_.splice(recent_.begin(), recent_, hit);
+
+    void retain(const ReliefRaster* key, std::size_t bytes) {
+        std::list<Entry> evicted;
+        const std::lock_guard lock(mutex_);
+        auto& entry = *entries_.at(key);
+        entry.bytes = bytes;
+        entry.loaded = true;
+        bytes_ += bytes;
+        for (auto oldest = recent_.end(); bytes_ > maximumBytes_ && oldest != recent_.begin();) {
+            const auto item = --oldest;
+            if (!item->loaded) continue;
+            ++oldest;
+            bytes_ -= item->bytes;
+            entries_.erase(&item->source.raster());
+            evicted.splice(evicted.end(), recent_, item);
         }
-        auto& reader = *recent_.front().reader;
-        reader.traceTile(id);
-        return reader;
     }
-    void clear() { recent_.clear(); }
+
+    const std::size_t maximumBytes_;
+    std::mutex mutex_;
+    std::list<Entry> recent_; // Latest use first.
+    std::unordered_map<const ReliefRaster*, std::list<Entry>::iterator> entries_;
+    std::size_t bytes_{};
 };
 
 } // namespace
@@ -882,10 +1156,9 @@ std::optional<std::string> regionalTerrainGeneration(const HeightTile& world, co
 
 namespace {
 
-using ObservationGrid = std::array<Observation, HeightTile::side * HeightTile::side>;
 struct Candidate {
     RegionalReliefRaster source;
-    ObservationGrid grid;
+    std::unique_ptr<ObservationGrid> grid; // Sorting candidates must not copy their samples.
     float resolution{-1};
     int scaleClass{};
     float subgridError{};
@@ -929,7 +1202,7 @@ float terrainGeometricError(const HeightTile& tile) {
 
 static std::shared_ptr<const HeightTile> composeWithReaders(const HeightTile& world, const RegionalReliefInputs& inputs,
                                                         std::stop_token stop, bool* complete,
-                                                        RegionalTerrainNames* vocabulary, PackReaders* readers) {
+                                                        RegionalTerrainNames* vocabulary, PackRasters* shared) {
     if (complete) *complete = true;
     if (world.id.zoom < 1 || !validTerrainTileId(world.id) || stop.stop_requested()) return {};
     std::vector<Candidate> candidates;
@@ -937,58 +1210,72 @@ static std::shared_ptr<const HeightTile> composeWithReaders(const HeightTile& wo
     const auto latitude = toGeographic(box.center()).latitude;
     const auto projectedSpacing = (box.east - box.west) / HeightTile::intervals;
     const auto groundSpacing = projectedSpacing * std::cos(latitude * std::numbers::pi / 180.0);
-    std::array<Point, HeightTile::side> projectedLattice;
-    std::array<GeoPoint, HeightTile::side> geographicLattice;
-    for (int index = 0; index < HeightTile::side; ++index) {
-        const int knot = index - HeightTile::halo;
-        projectedLattice[index] = terrainTileSample(world.id, knot, knot);
-        geographicLattice[index] = toGeographic(projectedLattice[index]);
-    }
+    const TileLattice lattice(world.id);
     std::exception_ptr error, invalid;
-    for (auto& source : validatedCandidates(inputs, nullptr, stop)) {
+    auto sources = !shared ? validatedCandidates(inputs, nullptr, stop) :
+        selectCandidates(inputs, stop, [&](const RegionalReliefRaster& source) {
+            try {
+                return shared->acquire(source, world.id) != nullptr;
+            } catch (const std::exception&) {
+                return true; // Reported below, where the source is sampled.
+            }
+        });
+    for (auto& source : sources) {
         if (stop.stop_requested()) return {};
         try {
             std::optional<RegionalReader> local;
-            auto& reader = readers ? readers->acquire(source, world.id) : local.emplace(source, world.id);
+            PackRasters::Raster decoded;
+            if (shared) {
+                decoded = shared->acquire(source, world.id);
+                if (!decoded) continue;
+            } else {
+                local.emplace(source, world.id);
+            }
+            const auto resolution = decoded ? decoded->resolution : local->resolution;
+            const auto sampleAt = [&](Point position, GeoPoint geographic) {
+                return decoded ? decoded->decodedSample(position, geographic) : local->sample(position, geographic);
+            };
             const terrain_trace::Scope sampling("regional_elevation_normalization", world.id);
-            Candidate candidate{.source = std::move(source), .grid = {}, .resolution = reader.resolution,
-                                .scaleClass = static_cast<int>(std::lround(100 * std::log2(reader.resolution)))};
-            for (int y = 0; y < HeightTile::side; ++y) {
+            Candidate candidate{.source = std::move(source), .grid = std::make_unique<ObservationGrid>(),
+                                .resolution = resolution,
+                                .scaleClass = static_cast<int>(std::lround(100 * std::log2(resolution)))};
+            auto& grid = *candidate.grid;
+            if (decoded) decoded->sampleLattice(lattice, grid);
+            for (int y = 0; !decoded && y < HeightTile::side; ++y) {
                 if (stop.stop_requested()) return {};
                 for (int x = 0; x < HeightTile::side; ++x) {
-                    candidate.grid[y * HeightTile::side + x] = reader.sample(
-                        {projectedLattice[x].x, projectedLattice[y].y},
-                        {geographicLattice[x].longitude, geographicLattice[y].latitude});
+                    grid[y * HeightTile::side + x] = local->sample(
+                        {lattice.projected[x].x, lattice.projected[y].y},
+                        {lattice.geographic[x].longitude, lattice.geographic[y].latitude});
                 }
             }
-            if (reader.resolution < groundSpacing) {
+            if (resolution < groundSpacing) {
                 // Probe the diagonal midpoint where native samples are
                 // finer than the rendered lattice. Spread the probes over
                 // the tile to bound the cost of estimating subgrid detail.
                 for (int y = 1; y < HeightTile::intervals; y += 4) {
                     if (stop.stop_requested()) return {};
                     for (int x = 1; x < HeightTile::intervals; x += 4) {
-                        const auto east = candidate.grid[HeightTile::sampleIndex(x + 1, y)];
-                        const auto south = candidate.grid[HeightTile::sampleIndex(x, y + 1)];
+                        const auto east = grid[HeightTile::sampleIndex(x + 1, y)];
+                        const auto south = grid[HeightTile::sampleIndex(x, y + 1)];
                         if (east.weight < 1 || south.weight < 1 || material(east.height) != material(south.height)) continue;
                         const auto corner = terrainTileSample(world.id, x, y);
                         const Point midpoint{corner.x + projectedSpacing * 0.5, corner.y - projectedSpacing * 0.5};
-                        const auto actual = reader.sample(midpoint, toGeographic(midpoint));
+                        const auto actual = sampleAt(midpoint, toGeographic(midpoint));
                         if (actual.weight < 1 || material(actual.height) != material(east.height)) continue;
                         candidate.subgridError = std::max(candidate.subgridError,
                             std::abs(actual.height - (east.height + south.height) * 0.5F));
                     }
                 }
             }
-            if (std::ranges::any_of(candidate.grid, [](const auto& sample) { return std::isfinite(sample.height); }) &&
-                rawIdentity(candidate.source.raster(), stop) == candidate.source.raster().identity) {
+            // A decoded raster has already passed its second identity check.
+            if (std::ranges::any_of(grid, [](const auto& sample) { return std::isfinite(sample.height); }) &&
+                (decoded || rawIdentity(candidate.source.raster(), stop) == candidate.source.raster().identity)) {
                 candidates.push_back(std::move(candidate));
             }
         } catch (const InvalidRegionalRaster&) {
-            if (readers) readers->clear();
             if (!invalid) invalid = std::current_exception();
         } catch (const std::runtime_error&) {
-            if (readers) readers->clear();
             if (!error) error = std::current_exception();
         }
     }
@@ -1029,7 +1316,7 @@ static std::shared_ptr<const HeightTile> composeWithReaders(const HeightTile& wo
             TerrainSurface chosen = TerrainSurface::unknown;
             std::uint32_t layerSources{};
             for (auto source = layer; source != last; ++source) {
-                const auto sample = source->grid[i];
+                const auto sample = (*source->grid)[i];
                 const auto sampleMaterial = material(sample.height);
                 if (sampleMaterial == TerrainSurface::unknown ||
                     (source->source.raster().landOnly && surface != TerrainSurface::land) ||
@@ -1050,7 +1337,7 @@ static std::shared_ptr<const HeightTile> composeWithReaders(const HeightTile& wo
             }
             if (!first || (weight <= 0 && std::isfinite(height))) continue;
             const auto index = static_cast<std::uint8_t>(first - candidates.data() + 1);
-            const auto observation = weight > 0 ? sum / weight : first->grid[i].height;
+            const auto observation = weight > 0 ? sum / weight : (*first->grid)[i].height;
             const auto alpha = std::clamp(weight, 0.0F, 1.0F);
             if (!std::isfinite(height)) {
                 height = observation;
@@ -1200,10 +1487,19 @@ std::shared_ptr<const HeightTile> composeRegionalTerrain(const HeightTile& world
     return composeWithReaders(world, inputs, stop, complete, vocabulary, nullptr);
 }
 
-std::shared_ptr<const HeightTile> composePackTerrain(const HeightTile& world, const RegionalReliefInputs& inputs,
-                                                    bool& complete, RegionalTerrainNames& vocabulary) {
-    thread_local PackReaders readers;
-    return composeWithReaders(world, inputs, {}, &complete, &vocabulary, &readers);
+struct PackTerrainComposer::Impl {
+    explicit Impl(std::size_t maximumRasterBytes) : rasters(maximumRasterBytes) {}
+    PackRasters rasters;
+    RegionalTerrainNames names;
+};
+
+PackTerrainComposer::PackTerrainComposer(std::size_t maximumRasterBytes)
+    : impl_(std::make_unique<Impl>(maximumRasterBytes)) {}
+PackTerrainComposer::~PackTerrainComposer() = default;
+
+std::shared_ptr<const HeightTile> PackTerrainComposer::compose(const HeightTile& world,
+                                                              const RegionalReliefInputs& inputs, bool& complete) {
+    return composeWithReaders(world, inputs, {}, &complete, &impl_->names, &impl_->rasters);
 }
 
 } // namespace chart
