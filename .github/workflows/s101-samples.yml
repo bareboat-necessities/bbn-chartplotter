@@ -29,7 +29,7 @@ jobs:
     name: Prepare the IHO samples
     runs-on: ubuntu-latest
     container: public.ecr.aws/docker/library/debian:trixie
-    timeout-minutes: 45 # Only a new GDAL takes more than a few minutes.
+    timeout-minutes: 45 # Only a new GDAL or an empty compiler cache takes more than a few minutes.
     defaults:
       run:
         shell: bash
@@ -40,7 +40,7 @@ jobs:
         run: |
           apt-get -o Acquire::Retries=3 update
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            build-essential ca-certificates cmake fonts-dejavu-core git glslang-tools ninja-build pkg-config python3 \
+            build-essential ca-certificates ccache cmake fonts-dejavu-core git glslang-tools ninja-build pkg-config python3 \
             libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgeos-dev libgeotiff-dev libhdf5-dev \
             libjson-c-dev liblua5.4-dev libopenjp2-7-dev libproj-dev libtiff-dev libnetcdf-dev libpng-dev libpango1.0-dev \
             libfribidi-dev librsvg2-dev libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev \
@@ -61,10 +61,20 @@ jobs:
             prepared
           key: s101-samples-${{ hashFiles('tools/s101_samples.py') }}
 
+      # Compiling takes far longer than the check. Pull requests start from the cache of the weekly run.
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ccache
+          key: s101-ccache-${{ github.run_id }}
+          restore-keys: s101-ccache-
+
       - name: Build the chartplotter
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBBN_GDAL_ROOT=/opt/bbn-gdal
+          export CCACHE_DIR="$PWD/ccache" CCACHE_MAXSIZE=300M
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBBN_GDAL_ROOT=/opt/bbn-gdal \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build build --parallel 4 --target chartplotter
+          ccache --show-stats
 
       - name: Download the charts and the portrayal catalogue
         run: |
