@@ -723,7 +723,8 @@ std::optional<BsbWindow> BsbChart::renderWindow(Bounds bounds, std::uint32_t wid
                             const auto out = std::size_t(outputRow - firstRow) * width;
                             const auto indices = impl_->scanlines.read(static_cast<int>(row), sourceBegin, sourceEnd,
                                                                        scanline);
-                            fill(pixels + 4 * out, sums.data() + out, indices.data(), source.data());
+                            fill(pixels + 4 * out, taps > 1 ? sums.data() + out : nullptr,
+                                 indices.data(), source.data());
                         }
                         break;
                     }
@@ -753,7 +754,8 @@ std::optional<BsbWindow> BsbChart::renderWindow(Bounds bounds, std::uint32_t wid
                             const auto indices = impl_->scanlines.read(row, left, right, scanline);
                             const auto out = std::size_t(outputRow - firstRow) * width;
                             for (std::size_t i = 0; i < count; ++i) rowSource[i] = static_cast<unsigned>(x[i]) - left;
-                            fill(pixels + 4 * out, sums.data() + out, indices.data(), rowSource.data());
+                            fill(pixels + 4 * out, taps > 1 ? sums.data() + out : nullptr,
+                                 indices.data(), rowSource.data());
                             break;
                         }
                     }
