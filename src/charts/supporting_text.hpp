@@ -33,6 +33,7 @@ struct SupportingTextOptions {
     std::size_t maxBytes{64 * 1024};
     std::size_t maxDocuments{8}; // Hard maximum 32 references.
     std::shared_ptr<ResourceManager> resources{};
+    std::string_view language{}; // Three letters. Picks one language of a native S-101 text.
 };
 
 struct SupportingTextResult {

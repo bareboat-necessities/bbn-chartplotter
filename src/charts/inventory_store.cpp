@@ -168,7 +168,7 @@ InventoryRevision readRevision(const Statement& row, const Statement* parts, con
     cell.usageBand = static_cast<std::uint32_t>(row.integer(10));
     if (const auto member = row.integer(11); member >= 0) cell.archiveIndex = static_cast<std::size_t>(member);
     result.producer = row.textView(12);
-    result.issueDate = row.text(13);
+    result.cell.issueDate = row.text(13);
     result.statusDetail = row.text(14);
     result.providerFingerprint = row.text(15);
     result.status = static_cast<InventoryStatus>(row.integer(16));
@@ -239,7 +239,7 @@ sqlite3_int64 RevisionWriter::insert(const InventoryRevision& revision, const Co
     row.bind(10, static_cast<sqlite3_int64>(cell.usageBand));
     row.bind(11, cell.archiveIndex ? static_cast<sqlite3_int64>(*cell.archiveIndex) : -1);
     row.bind(12, revision.producer);
-    row.bind(13, revision.issueDate);
+    row.bind(13, revision.cell.issueDate);
     row.bind(14, revision.statusDetail);
     row.bind(15, revision.providerFingerprint);
     row.bind(16, static_cast<sqlite3_int64>(revision.status));
@@ -331,6 +331,14 @@ void writeObservation(sqlite3* database, const InventoryGenerationKey& key, cons
     row.bind(11, static_cast<sqlite3_int64>(std::time(nullptr)));
     row.bind(12, transient(next.state) ? std::string_view(ownStamp()) : std::string_view{});
     row.row();
+}
+
+void retireInstalled(sqlite3* database, const InventoryGenerationKey& key, std::string_view reason) {
+    const Statement retire(database, "DELETE FROM head WHERE collection='installed' AND identity=?");
+    retire.bind(1, key.identity);
+    retire.row();
+    writeObservation(database, key, {ActivationState::retired, {}, std::string(reason)});
+    writeObservation(database, key, {SourceFreshness::superseded});
 }
 
 void applyObservation(sqlite3* database, const InventoryGenerationKey& key,
@@ -771,6 +779,24 @@ bool InventoryStore::activateGroup(std::span<const Activation> group, std::stop_
     return true;
 }
 
+bool InventoryStore::withdraw(std::string_view identity, std::string_view reason) {
+    const std::scoped_lock lock(impl_->mutex);
+    auto* database = impl_->durable();
+    Transaction update(database);
+    InventoryGenerationKey key{"installed", std::string(identity), {}};
+    {
+        const Statement head(database, "SELECT r.fingerprint FROM head h JOIN revision r ON r.id=h.active "
+                                       "WHERE h.collection='installed' AND h.identity=?");
+        head.bind(1, identity);
+        if (!head.row()) return false;
+        key.fingerprint = head.text(0);
+    }
+    retireInstalled(database, key, reason);
+    removeUnreferenced(database);
+    update.commit();
+    return true;
+}
+
 bool InventoryStore::reconcileLocalArchive(const std::filesystem::path& source, std::string_view fingerprint,
                                             const std::unordered_set<std::string_view>& members, std::stop_token stop) {
     if (members.empty() || fingerprint.empty()) throw std::invalid_argument("Missing validated ENC archive members");
@@ -798,11 +824,7 @@ bool InventoryStore::reconcileLocalArchive(const std::filesystem::path& source, 
     if (validated != members.size()) return false;
     for (const auto& key : removed) {
         checkStop(stop);
-        const Statement retire(database, "DELETE FROM head WHERE collection='installed' AND identity=?");
-        retire.bind(1, key.identity);
-        retire.row();
-        writeObservation(database, key, {ActivationState::retired, {}, "Removed from the validated replacement archive"});
-        writeObservation(database, key, {SourceFreshness::superseded});
+        retireInstalled(database, key, "Removed from the validated replacement archive");
     }
     // Also records that pre-generation rows from this archive no longer
     // constitute a fallback for members with no installed head.

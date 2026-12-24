@@ -562,6 +562,12 @@ std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::s
     return std::max(geography, oseaDepthReservation(depth, stop));
 }
 
+bool isOseaDataset(const DatasetMetadata& metadata) { return metadata.producer == osea::producerName; }
+
+bool isNativeS101(const DatasetMetadata& metadata) {
+    return metadata.standard == EncStandard::s101 && !isOseaDataset(metadata);
+}
+
 DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRecordConsumer& consume,
                                 std::stop_token stop, std::optional<OseaWindow> window,
                                 const std::string& depthTile) {

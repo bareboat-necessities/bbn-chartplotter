@@ -1068,6 +1068,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Térképjelek"sv, // hu
     },
     {
+        "Chart warning"sv, // en
+        "Aviso de carta"sv, // es
+        "Avertissement carte"sv, // fr
+        "Предупреждение карты"sv, // ru
+        "Kartenwarnung"sv, // de
+        "Aviso da carta"sv, // pt
+        "Avviso carta"sv, // it
+        "Kaartwaarschuwing"sv, // nl
+        "Kartvarsel"sv, // nb
+        "Sjökortsvarning"sv, // 
+        "Karttavaroitus"sv, // fi
+        "海図の警告"sv, // ja
+        "해도 경고"sv, // ko
+        "Ostrzeżenie mapy"sv, // pl
+        "Попередження карти"sv, // uk
+        "Harita uyarısı"sv, // tr
+        "تحذير الخريطة"sv, // ar
+        "Προειδοποίηση χάρτη"sv, // el
+        "海图警告"sv, // zh
+        "هشدار نقشه"sv, // fa
+        "Упозорење карте"sv, // sr
+        "Varování mapy"sv, // cs
+        "Avertisment hartă"sv, // ro
+        "Térképfigyelmeztetés"sv, // hu
+    },
+    {
         "Charts"sv, // en
         "Cartas"sv, // es
         "Cartes"sv, // fr
@@ -3614,6 +3640,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Reliéf nedostupný"sv, // cs
         "Relief indisponibil"sv, // ro
         "Domborzat nem érhető el"sv, // hu
+    },
+    {
+        "Replaced"sv, // en
+        "Sustituida"sv, // es
+        "Remplacée"sv, // fr
+        "Заменена"sv, // ru
+        "Ersetzt"sv, // de
+        "Substituída"sv, // pt
+        "Sostituita"sv, // it
+        "Vervangen"sv, // nl
+        "Erstattet"sv, // nb
+        "Ersatt"sv, // 
+        "Korvattu"sv, // fi
+        "置換済み"sv, // ja
+        "대체됨"sv, // ko
+        "Zastąpiona"sv, // pl
+        "Замінена"sv, // uk
+        "Değiştirildi"sv, // tr
+        "مستبدلة"sv, // ar
+        "Αντικαταστάθηκε"sv, // el
+        "已替换"sv, // zh
+        "جایگزین شده"sv, // fa
+        "Замењена"sv, // sr
+        "Nahrazena"sv, // cs
+        "Înlocuită"sv, // ro
+        "Lecserélve"sv, // hu
     },
     {
         "Requested"sv, // en

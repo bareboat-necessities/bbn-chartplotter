@@ -151,5 +151,7 @@ void initializeRuntime();
 void lowerThreadPriority();
 std::uint64_t physicalMemory();
 fs::path executablePath();
+// A data file installed beside the executable, else the first existing fallback.
+fs::path packagedFile(std::string_view name, std::initializer_list<fs::path> fallbacks);
 std::string processStamp(std::string_view pid);
 } // namespace chart::platform

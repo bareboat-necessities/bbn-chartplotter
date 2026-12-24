@@ -3,6 +3,7 @@
 */
 
 #include "charts/loading/detail.hpp"
+#include "enc/s101_text.hpp"
 
 namespace chart {
 
@@ -82,20 +83,20 @@ InventoryRevision preparedRevision(ChartProvider provider, std::string identity,
     revision.elevationDatum = metadata.elevationDatum;
     revision.soundingUnits = metadata.depthUnits;
     revision.elevationUnits = metadata.elevationUnits;
-    const auto* issue = featureAttribute(metadata.sourceAttributes, "DSID_ISDT");
-    if (issue) revision.issueDate = attributeText(*issue);
     if (const auto* update = featureAttribute(metadata.sourceAttributes, "DSID_UADT")) {
         revision.updateDate = attributeText(*update);
     }
     std::error_code error;
     const auto bytes = fs::file_size(source, error);
     if (!error) revision.sourceBytes = bytes;
+    revision.statusDetail = s101ChartWarning(metadata);
     cell.provider = provider;
     cell.source = source;
     cell.member = member;
     cell.cell = metadata.cell.empty() ? chart.name : metadata.cell;
     cell.edition = metadata.edition;
     cell.update = metadata.update;
+    cell.issueDate = datasetIssueDate(metadata);
     cell.fingerprint = key;
     cell.compilationScale = metadata.compilationScale ? metadata.compilationScale : chart.compilationScale;
     cell.usageBand = metadata.usageBand ? metadata.usageBand : chart.usageBand;
@@ -108,7 +109,13 @@ InventoryRevision preparedRevision(ChartProvider provider, std::string identity,
             if (revision.qualitySummary.size() < qualityLimit &&
                 (feature.sourceType == "M_QUAL" || feature.type == "QualityOfBathymetricData")) {
                 const auto* quality = featureAttribute(feature.sourceAttributes, "CATZOC");
-                if (!quality) quality = featureAttribute(feature.attributes, "categoryOfZoneOfConfidenceInData");
+                if (!quality) {
+                    // S-101 has it inside zoneOfConfidence, which can repeat.
+                    const auto found = std::ranges::find_if(feature.attributes, [](const FeatureAttribute& attribute) {
+                        return std::string_view(attribute.code).ends_with("categoryOfZoneOfConfidenceInData");
+                    });
+                    if (found != feature.attributes.end()) quality = &found->value();
+                }
                 if (quality) {
                     const auto item = feature.sourceId + '=' + attributeText(*quality);
                     const auto separator = revision.qualitySummary.empty() ? 0U : 1U;
@@ -286,27 +293,8 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
     return path;
 }
 
-std::optional<unsigned> updateNumber(std::string_view text) {
-    if (text.empty()) return {};
-    unsigned value{};
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) return {};
-    return value;
-}
-
 std::vector<unsigned> updateFiles(const fs::path& base) {
-    const std::unique_ptr<char*, decltype(&CSLDestroy)> names(VSIReadDir(chart::platform::narrow(base.parent_path()).c_str()), CSLDestroy);
-    if (!names) throw std::runtime_error("Cannot list the ENC update sequence for " + base.string());
-    std::vector<unsigned> updates;
-    for (auto cursor = names.get(); *cursor; ++cursor) {
-        const auto name = fs::path(*cursor);
-        const auto extension = name.extension().string();
-        if (name.stem() != base.stem() || extension.size() != 4) continue;
-        if (const auto number = updateNumber(std::string_view(extension).substr(1)); number && *number) {
-            updates.push_back(*number);
-        }
-    }
-    std::ranges::sort(updates);
+    auto updates = updateNumbers(base);
     for (std::size_t i = 1; i < updates.size(); ++i) {
         if (updates[i] != updates[i - 1] + 1) {
             throw std::runtime_error("Incomplete ENC update sequence for " + base.string());
@@ -354,7 +342,8 @@ ChartRecordSource readGenerationDataset(const fs::path& base, const std::vector<
     const auto reported = updateNumber(dataset.metadata.update);
     const bool inland24 = !s101 && inlandEncProfileVersion(dataset.metadata) == "2.4";
     if (errors.incomplete || (errors.missingAttributeField && !inland24) ||
-        (!updates.empty() && (!reported || *reported != updates.back()))) {
+        // The S-101 reader checks the sequence itself and reports what it left out.
+        (!s101 && !updates.empty() && (!reported || *reported != updates.back()))) {
         throw std::runtime_error("The ENC reader did not validate the complete update sequence for " + base.string());
     }
     if (errors.missingAttributeField) {
@@ -366,31 +355,13 @@ ChartRecordSource readGenerationDataset(const fs::path& base, const std::vector<
 
 fs::path reissuedDriverPath(const fs::path& base, const std::vector<unsigned>& updates,
                            const fs::path& directory, std::stop_token stop) {
-    using VsiFile = std::unique_ptr<VSILFILE, decltype(&VSIFCloseL)>;
     const auto target = directory / base.filename();
-    const auto copy = [&](const fs::path& source, const fs::path& destination) {
-        const VsiFile input(VSIFOpenL(chart::platform::narrow(source).c_str(), "rb"), VSIFCloseL);
-        std::ofstream output(destination, std::ios::binary);
-        if (!input || !output) throw std::runtime_error("Cannot open reissued ENC input " + source.string());
-        std::array<char, 64 * 1024> buffer{};
-        for (;;) {
-            checkStop(stop);
-            const auto count = VSIFReadL(buffer.data(), 1, buffer.size(), input.get());
-            output.write(buffer.data(), static_cast<std::streamsize>(count));
-            if (!output || (count < buffer.size() && !VSIFEofL(input.get()))) {
-                throw std::runtime_error("Cannot stage reissued ENC input " + source.string());
-            }
-            if (count < buffer.size()) break;
-        }
-        output.close();
-        if (!output) throw std::runtime_error("Cannot finish staging reissued ENC input " + source.string());
-    };
-    copy(base, target);
+    copyChartFile(base, target, stop);
     for (std::size_t i = 0; i < updates.size(); ++i) {
         auto source = base;
         auto destination = target;
-        copy(source.replace_extension(updateExtension(updates[i])),
-             destination.replace_extension(updateExtension(static_cast<unsigned>(i + 1))));
+        copyChartFile(source.replace_extension(updateExtension(updates[i])),
+                      destination.replace_extension(updateExtension(static_cast<unsigned>(i + 1))), stop);
     }
     return target;
 }

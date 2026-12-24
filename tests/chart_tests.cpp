@@ -20,6 +20,7 @@
 #include "noaa/noaa_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/chart1_patterns.hpp"
+#include "portrayal/point_fields.hpp"
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"
 #include "terrain/terrain_store.hpp"
@@ -65,6 +66,16 @@ bool close(double a, double b) {
     return std::abs(a - b) < 1e-7;
 }
 
+// The same mark from an S-101 chart, which names its attributes differently.
+chart::EncPoint nativeMark(chart::EncPoint point) {
+    for (auto& [name, value] : point.attributes) {
+        if (name == "SCAMIN") name = "scaleMinimum";
+        else if (const auto* attribute = chart::s57Attribute(name)) name = attribute->target;
+    }
+    point.native_s101 = true;
+    return point;
+}
+
 void testScaleVisibilityPolicy() {
     using chart::DeclutterMode;
     using chart::ScaleSource;
@@ -78,10 +89,9 @@ void testScaleVisibilityPolicy() {
     expect(landfall.category == VisibilityClass::landfall && landfall.fallbackMpp == 500 && landfall.feature != 0,
            "A major marine light lost its regional visibility");
     for (const auto scale : {5'000'000U, 10'000'000U}) {
-        auto passage = light;
-        passage.native_s101 = true;
+        auto passage = nativeMark(light);
         passage.attributes.front().second = scale == 5'000'000 ? "18" : "25";
-        passage.attributes.emplace_back("SCAMIN", std::to_string(scale));
+        add(passage, "SCAMIN", std::to_string(scale));
         const double edge = scale * chart::metresPerDisplayPixel;
         const auto official = chart::classifyPointVisibility(passage, 3'000'000, 1, false);
         expect(chart::visibilityDecision(official, edge, {}) == VisibilityRejection::compilationScale,
@@ -169,7 +179,7 @@ void testScaleVisibilityPolicy() {
 
     light.attributes.emplace_back("SCAMIN", "19999999");
     const auto s57 = chart::classifyPointVisibility(light, 100'000, 3, false);
-    light.native_s101 = true;
+    light = nativeMark(light);
     auto s101 = chart::classifyPointVisibility(light, 100'000, 3, false);
     const auto boundary = 19'999'999 * chart::metresPerDisplayPixel;
     expect(s57.source == ScaleSource::s57 && s101.source == ScaleSource::s101 && s101.sourceScale == 19'999'999 &&
@@ -2081,7 +2091,7 @@ void testCommunityCaptions() {
     scene.points.back().s101_type = "MooringArea";
     unsigned record{};
     for (auto& point : scene.points) {
-        point.native_s101 = true;
+        point = nativeMark(point);
         point.source_record = ++record;
         point.attributes.emplace_back("PORTRAYAL_OSEA", "1");
     }
@@ -2192,7 +2202,7 @@ void testCatalogueDepthAnnotations() {
     chart::S101GeometryPortrayal geometry(catalogue, settings);
     chart::EncPoint channel{0, 0, "DRGARE", {{"DRVAL1", "6"}}};
     channel.s101_type = "DredgedArea";
-    channel.native_s101 = true;
+    channel = nativeMark(channel);
     const chart::EncPoint contour{0, 0, "DEPCNT", {{"VALDCO", "6"}}};
     const std::array units{SoundingUnit::metres, SoundingUnit::feet, SoundingUnit::fathoms};
     const std::array labels{"6m (2026)", "19.7 ft (2026)", "3.3 fathoms (2026)"};

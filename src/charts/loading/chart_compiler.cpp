@@ -135,11 +135,6 @@ PortrayalSettings settingsFor(const NativePortrayalOptions& options, const fs::p
     return settings;
 }
 
-std::string updateExtension(unsigned number) {
-    auto text = std::to_string(number);
-    return "." + std::string(3 - text.size(), '0') + text;
-}
-
 std::size_t driverPreparationBytes(const fs::path& base, const std::vector<unsigned>& updates,
                                   std::stop_token stop) {
     constexpr std::uint64_t maximumSourceBytes = 512ULL << 20;
@@ -161,7 +156,7 @@ std::size_t driverPreparationBytes(const fs::path& base, const std::vector<unsig
 
 ChartCompiler::ChartCompiler(WorkerPool& workers, const ChartSources& sources, std::stop_token stop,
               std::shared_ptr<const VectorPortrayal> portrayal)
-    : workers_(workers), portrayal_(sources.portrayal), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))),
+    : workers_(workers), portrayal_(sources.portrayal), textLanguage_(sources.textLanguage), cacheDirectory_(fs::weakly_canonical(fs::absolute(sources.cacheDirectory))),
       resources_(sources.resources), inventory_(cacheDirectory_ / "chart-inventory.sqlite"),
       rasterCache_(cacheDirectory_, resources_.get(), &workers), vectorPortrayal_(std::move(portrayal)) {
     checkStop(stop);
@@ -301,10 +296,15 @@ void ChartCompiler::updateSafety(const ChartSources& sources, std::stop_token st
     portrayalRevision_ = sources.portrayalRevision;
 }
 
-std::string ChartCompiler::configurationFor(const fs::path& base, std::stop_token stop) const {
-    if (!portrayal_.safety_depth && !portrayal_.safety_contour && !portrayal_.two_shades) return configuration_;
-    const auto equivalent = implicitSafetyDefaults(settingsFor({}, base));
-    return equivalent == portrayal_ ? configuration_ : meshConfiguration(equivalent, stop);
+std::string ChartCompiler::configurationFor(const fs::path& base, bool s101, std::stop_token stop) const {
+    auto configuration = configuration_;
+    if (portrayal_.safety_depth || portrayal_.safety_contour || portrayal_.two_shades) {
+        const auto equivalent = implicitSafetyDefaults(settingsFor({}, base));
+        if (equivalent != portrayal_) configuration = meshConfiguration(equivalent, stop);
+    }
+    // S-101 charts were once drawn from S-57 names. The language affects their text only.
+    if (s101) configuration += ":native:text=" + textLanguage_;
+    return configuration;
 }
 
 ResourceReservation ChartCompiler::bulkScratch(std::size_t bytes) const {
@@ -388,7 +388,8 @@ Chart ChartCompiler::compileToCache(const fs::path& path, const ChartRecordSourc
     if (!catalogue && dataset.metadata.standard == EncStandard::s101) {
         throw std::runtime_error("S-101 charts require the IHO portrayal catalogue");
     }
-    const auto settings = settingsFor(portrayal_, path);
+    auto settings = settingsFor(portrayal_, path);
+    settings.language = textLanguage_;
     const auto compile = [&](const fs::path& staging, AreaGeometryCache* geometry) {
         ChartCacheWriter writer(mesh, stop, resources_.get());
         const auto emit = [&](const Tile& tile) { writer.append(tile); };

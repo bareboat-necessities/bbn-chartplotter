@@ -5,11 +5,12 @@
 #pragma once
 
 #include "portrayal/portrayal.hpp"
-#include "enc/s57_vocabulary.hpp"
+#include "portrayal/point_fields.hpp"
 #include "portrayal/chart1_instructions.hpp"
 #include "portrayal/feature_names.hpp"
 #include "portrayal/portrayal_bundle.hpp"
 #include "portrayal/portrayal_dates.hpp"
+#include "portrayal/points/rule_feature.hpp"
 
 #include <lua.hpp>
 #include <glib.h>
@@ -45,7 +46,11 @@ using s57::geometry_codes;
 
 
 
-std::string_view get(const EncPoint& point, std::string_view acronym);
+// Whether the mark comes from OpenSeaMap tiles instead of an official chart.
+bool community_mark(const EncPoint& point);
+
+// Whether the mark comes from a real S-101 chart.
+bool native_mark(const EncPoint& point);
 
 std::string_view trimmed(std::string_view value);
 
@@ -65,6 +70,17 @@ std::optional<T> number(std::string_view input) {
 }
 
 std::string_view unwrapped_list(std::string_view input);
+
+// Visits the integers of a comma-separated list and skips other items.
+void each_integer(std::string_view input, auto visit) {
+    input = unwrapped_list(input);
+    while (!input.empty()) {
+        const auto delimiter = input.find(',');
+        if (const auto parsed = number<int>(input.substr(0, delimiter))) visit(*parsed);
+        if (delimiter == input.npos) break;
+        input.remove_prefix(delimiter + 1);
+    }
+}
 
 std::vector<int> integer_list(std::string_view input);
 
@@ -116,26 +132,11 @@ std::string compile_rule(lua_State* state, std::string_view source, const std::s
 // otherwise the source. Modules compile only when a feature first needs them.
 int catalogue_searcher(lua_State* state);
 
-void push_scaled(lua_State* state, double value, int digits = 3);
-
-void set_number(lua_State* state, int feature, const char* name, int value);
-
-void set_list(lua_State* state, int feature, const char* name, const std::vector<int>& values);
+void push_scaled(lua_State* state, double value);
 
 void push_list_mask(lua_State* state, std::uint32_t mask);
 
 void scale_field(lua_State* state, int feature, const char* name, double value);
-
-void push_vertical_clearance(lua_State* state, const EncPoint& point, std::string_view source);
-
-void set_text(lua_State* state, int feature, const char* name, std::string_view value);
-
-std::string s100_date(std::string_view input);
-
-void push_seabed_characteristics(lua_State* state, const EncPoint& point, int feature);
-
-void push_feature(lua_State* state, const EncPoint& point, const char* rule, std::optional<int> topmark,
-                  int primitive);
 
 class Rules {
 public:
@@ -164,14 +165,8 @@ public:
         if (lua_getglobal(state, module) != LUA_TFUNCTION) {
             throw std::runtime_error("IHO rule does not implement the expected point entry");
         }
-        push_feature(state, point, module, topmark, primitive);
-        const auto sector_feature = lua_absindex(state, -1);
-        for (const auto* sector : additional_sectors) {
-            lua_getglobal(state, "ChartViewerAppendSector");
-            lua_pushvalue(state, sector_feature);
-            push_feature(state, *sector, module, std::nullopt, primitive);
-            call(state, 2, 0);
-        }
+        feature_.read(point, module, primitive, topmark, additional_sectors);
+        push_feature();
         if (colocated_light) {
             lua_pushstring(state, colocated_light);
             lua_setfield(state, -2, "_colocatedLight");
@@ -273,6 +268,8 @@ private:
 
     void load_module(const std::string& name);
 
+    void push_feature();
+
     std::shared_ptr<const PreparedCatalogue> catalogue_;
     LuaState state_;
     double safety_depth_{};
@@ -282,6 +279,8 @@ private:
     std::optional<PortrayalDateRange> date_range_;
     std::unordered_set<std::string> loaded_;
     int context_{LUA_NOREF};
+    int feature_metatable_{LUA_NOREF};
+    RuleFeature feature_;
     // References to set elements survive rehash. The rule state owns both caches.
     std::unordered_set<std::string> soundingGlyphs_;
     std::unordered_map<SoundingKey, SoundingSymbols, SoundingKeyHash> soundings_;
@@ -320,7 +319,7 @@ inline constexpr std::uint32_t catalogueScaleInfinity = 2'147'483'647;
 
 std::uint32_t visibilityDenominator(std::string_view value);
 
-bool hasCategory(const EncPoint& point, std::string_view attribute, std::initializer_list<int> codes);
+bool hasCategory(const EncPoint& point, Field attribute, std::initializer_list<int> codes);
 
 std::uint64_t stableIdentity(std::string_view name, std::string_view type, float x, float y, std::uint32_t record);
 
@@ -354,6 +353,13 @@ float drawingScale(const VisibilityMetadata& visibility);
 
 VisibilityMetadata annotationVisibility(VisibilityMetadata feature, bool lightDescription, bool name);
 
+// Where an S-101 producer placed the text of a feature.
+struct TextAnchor {
+    float x{};
+    float y{};
+    float rotation_degrees{};
+};
+
 struct Placement {
     int priority{12};
     float x{};
@@ -371,6 +377,7 @@ struct Placement {
     bool display_base{};
     bool ignores_source_scale{};
     bool enforceSourceScale{};
+    std::optional<TextAnchor> text_anchor{};
 };
 
 VisibilityMetadata instructionVisibility(VisibilityMetadata feature, const Placement& placement);
@@ -407,6 +414,12 @@ inline void instructions(std::string_view list, Placement& placement, float feat
                 placement.text_horizontal = argument == "Start" ? 3 : argument == "End" ? 2 : 1;
             } else if (verb == "TextAlignVertical") {
                 placement.text_vertical = argument == "Top" ? 3 : argument == "Bottom" ? 1 : 2;
+            } else if (verb == "TextPlacement" && comma != std::string_view::npos) {
+                auto rest = argument.substr(comma + 1);
+                const auto next = std::min(rest.find(','), rest.size());
+                placement.text_anchor = TextAnchor{number<float>(argument.substr(0, comma)).value_or(0),
+                    number<float>(rest.substr(0, next)).value_or(0),
+                    number<float>(rest.substr(std::min(next + 1, rest.size()))).value_or(0)};
             } else if (verb == "TextVerticalOffset") {
                 placement.text_vertical_offset = number<float>(argument).value_or(0);
             } else if (verb == "FontSize") {
@@ -674,8 +687,8 @@ private:
     std::unordered_set<const EncPoint*> attached_;
 };
 
-bool label(SymbolOutput& output, const EncPoint& point, const Chart1PointInstruction& command,
-           float max_scale);
+bool label(SymbolOutput& output, const EncPoint& point, const Chart1PointInstruction& command, float max_scale,
+           std::optional<TextAnchor> anchor = {});
 
 void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, float max_scale, bool chart1,
                     bool inland);

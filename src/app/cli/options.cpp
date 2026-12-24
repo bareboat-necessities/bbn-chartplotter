@@ -19,6 +19,7 @@
 #endif
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
+#include "enc/s101_text.hpp"
 #include "downloader/osea_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal_dates.hpp"
@@ -768,6 +769,7 @@ Options parse(int argc, char** argv) {
     }
     options.sources.allowBasicPortrayal = options.portrayal != Portrayal::native;
     options.sources.profilePreparation = options.rendering.profile;
+    options.sources.textLanguage = chart::s101Language(chart::ui::language());
     if (options.sources.cacheDirectory.empty()) {
         options.sources.cacheDirectory = chart::defaultCacheDirectory();
     }

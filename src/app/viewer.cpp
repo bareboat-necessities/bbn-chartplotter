@@ -413,7 +413,7 @@ struct ViewerState {
         if (!activation.following()) stackCenter = center;
         const auto previous = piano.quilt();
         auto stack = startup.batchMode ? std::vector<ChartStackEntry>{} :
-            activation.centerStack(center, status.layers.providers.charts);
+            activation.centerStack(center, status.layers.providers.charts, *piano.quilt());
         if (!rasterKeys) {
             std::erase_if(stack, [](const auto& key) { return rasterIdentity(key.id); });
             if (rasterIdentity(piano.quilt()->reference)) piano.releaseReference();

@@ -19,11 +19,14 @@
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/chart_projection.hpp"
 #include "portrayal/enc.hpp"
+#include "portrayal/native_enc/detail.hpp"
+#include "portrayal/point_fields.hpp"
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "cache/cache_lock.hpp"
+#include "iso8211_record.hpp"
 
 #include <algorithm>
 #include <array>
@@ -55,6 +58,9 @@
 #include <sqlite3.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+
+// Tests of S-101 charts, in s101_chart_tests.cpp.
+void testS101Charts(const std::filesystem::path& scratch);
 
 namespace {
 
@@ -177,10 +183,7 @@ void testInlandProfile(const std::filesystem::path& workspace) {
     };
     bool notice{}, chainage{}, riverName{};
     consumer.point = [&](chart::EncPoint point) {
-        const auto field = [&](std::string_view name) -> std::string_view {
-            const auto found = std::ranges::find(point.attributes, name, &std::pair<std::string, std::string>::first);
-            return found == point.attributes.end() ? std::string_view{} : found->second;
-        };
+        const auto field = [&](chart::Field name) { return chart::get(point, name); };
         if (point.acronym == "NOTMRK") notice = field("fnctnm") == "1" && field("SCAMIN") == "22000";
         if (point.acronym == "DISMAR") chainage = field("wtwdis") == "10.2" && field("SCAMIN") == "8000";
         if (point.acronym == "NEWOBJ" && field("ENC_PLACE_CLASS") == "WTWAXS") {
@@ -376,10 +379,7 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     std::vector<unsigned> crossingScales;
     std::set<std::string> coastalNames;
     consumer.point = [&](chart::EncPoint point) {
-        const auto field = [&](std::string_view name) -> std::string {
-            const auto i = std::ranges::find(point.attributes, name, &std::pair<std::string, std::string>::first);
-            return i == point.attributes.end() ? std::string{} : i->second;
-        };
+        const auto field = [&](chart::Field name) { return std::string(chart::get(point, name)); };
         if (point.acronym == "CRANES" && field("PRIM") == "1") ++cranes;
         if ((point.acronym == "BCNSPP" || point.acronym == "BOYSPP") && field("PRIM") == "1") ++pointEquipment;
         if (point.acronym == "BCNSPP") {
@@ -474,29 +474,6 @@ struct FixtureEvents {
     FixtureEvents() { require(SDL_InitSubSystem(SDL_INIT_EVENTS) == 0, "Cannot initialize ENC fixture events"); }
     ~FixtureEvents() { SDL_QuitSubSystem(SDL_INIT_EVENTS); }
 };
-
-std::string iso8211Record(char type, std::initializer_list<std::pair<std::string_view, std::string>> fields = {}) {
-    const auto decimal = [](std::size_t number) {
-        auto digits = std::to_string(number);
-        return std::string(5 - digits.size(), '0') + digits;
-    };
-    constexpr char fieldTerminator = '\x1e';
-    std::string directory, payload;
-    for (const auto& [tag, value] : fields) {
-        directory += tag;
-        directory += decimal(value.size() + 1);
-        directory += decimal(payload.size());
-        payload += value;
-        payload += fieldTerminator;
-    }
-    directory += fieldTerminator;
-    std::string leader(24, ' ');
-    leader.replace(0, 5, decimal(leader.size() + directory.size() + payload.size()));
-    leader[6] = type;
-    leader.replace(12, 5, decimal(leader.size() + directory.size()));
-    leader.replace(20, 4, "5504");
-    return leader + directory + payload;
-}
 
 void testS57SliceUpdates() {
     const ScratchDirectory scratch("s57-slice-updates");
@@ -2208,6 +2185,53 @@ void testCoverageSubdivision(const std::filesystem::path& scratch) {
             "Coverage subdivision must preserve the union of inclusions minus all exclusions");
 }
 
+// Large depth areas are scanned instead of prepared. Both ways must agree with GEOS.
+void testSurroundingDepth(const std::filesystem::path& scratch) {
+    using namespace chart::native_enc_detail;
+    const std::unique_ptr<std::remove_pointer_t<GEOSContextHandle_t>, decltype(&GEOS_finish_r)>
+        context(GEOS_init_r(), GEOS_finish_r);
+    // A square with a square hole, and a deeper triangle beside it. More points on the edges make them large.
+    const auto shapes = [](int pointsPerEdge) {
+        const auto ring = [&](std::initializer_list<std::pair<double, double>> corners) {
+            std::ostringstream text;
+            text << std::setprecision(17) << '(' << corners.begin()->first << ' ' << corners.begin()->second;
+            for (auto corner = corners.begin(); std::next(corner) != corners.end(); ++corner) {
+                for (int i = 1; i <= pointsPerEdge; ++i) {
+                    const auto part = static_cast<double>(i) / pointsPerEdge;
+                    text << ',' << std::lerp(corner->first, std::next(corner)->first, part) << ' '
+                         << std::lerp(corner->second, std::next(corner)->second, part);
+                }
+            }
+            text << ')';
+            return text.str();
+        };
+        return std::array{
+            "MULTIPOLYGON((" + ring({{0, 0}, {8, 0}, {8, 8}, {0, 8}, {0, 0}}) + ',' + ring({{2, 2}, {2, 4}, {4, 4}, {4, 2}, {2, 2}}) + "))",
+            "POLYGON(" + ring({{8, 0}, {16, 0}, {8, 8}, {8, 0}}) + ')'};
+    };
+    struct Case { double x, y; std::optional<double> depth; };
+    constexpr Case cases[]{
+        {1, 1, 5}, {3, 3, {}}, {3, 5, 5}, {5, 2, 5}, // Inside, in the hole, and level with its edges.
+        {0, 0, 5}, {3, 8, 5}, {0, 3, 5}, {2, 3, 5}, {3, 4, 5}, {4, 4, 5}, // On the edges and corners.
+        {-1, 0, {}}, {-1, 3, {}}, {-1, 4, {}}, {9, 8, {}}, {3, 9, {}}, // Outside.
+        {8, 3, 10}, {10, 3, 10}, {12, 4, 10}, {12, 4.5, {}}, {16, 0, 10}, {17, 0, {}}};
+    for (const int pointsPerEdge : {1, 1024}) {
+        DepthSpool spool(scratch / ("depths" + std::to_string(pointsPerEdge)), context.get(), {});
+        double depth = 0;
+        for (const auto& wkt : shapes(pointsPerEdge)) {
+            const GeosGeometry shape(GEOSGeomFromWKT_r(context.get(), wkt.c_str()), GeosDeleter{context.get()});
+            require(shape != nullptr, "Invalid depth area");
+            spool.add(shape.get(), depth += 5);
+        }
+        for (const auto& [x, y, expected] : cases) {
+            const GeosGeometry point(GEOSGeom_createPointFromXY_r(context.get(), x, y), GeosDeleter{context.get()});
+            const auto problem = "Wrong surrounding depth at " + std::to_string(x) + ", " + std::to_string(y) + " with " +
+                                 std::to_string(pointsPerEdge) + " points per edge";
+            require(spool.deepest(point.get()) == expected, problem.c_str());
+        }
+    }
+}
+
 void testChartOneLabelSpool(const std::filesystem::path& scratch) {
     const auto workspace = scratch / "chart-one-label-layout";
     std::filesystem::create_directory(workspace);
@@ -2400,6 +2424,7 @@ void testColdPreparation(int zonesPerSide, bool benchmark = false) {
     testBasicAidAssociations(scratch.path);
     testCoverageSubdivision(scratch.path);
     testChartOneLabelSpool(scratch.path);
+    testSurroundingDepth(scratch.path);
 }
 
 } // namespace
@@ -2412,8 +2437,12 @@ int main(int argc, char** argv) {
                 testGeometryScale(true);
                 return 0;
             }
+            if (argc == 2 && std::string_view(argv[1]) == "--s101") {
+                testS101Charts(ScratchDirectory("s101-charts").path);
+                return EXIT_SUCCESS;
+            }
             if (argc != 3 || std::string_view(argv[1]) != "--benchmark-cold-enc") {
-                throw std::invalid_argument("Usage: enc-features-tests [--benchmark-safety | --benchmark-cold-enc ZONES_PER_SIDE]");
+                throw std::invalid_argument("Usage: enc-features-tests [--s101 | --benchmark-safety | --benchmark-cold-enc ZONES_PER_SIDE]");
             }
             const auto zones = std::stoi(argv[2]);
             if (zones < 6 || zones > 24) throw std::invalid_argument("Use 6 through 24 zones per side");

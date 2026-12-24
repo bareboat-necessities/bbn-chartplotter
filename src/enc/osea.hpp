@@ -7,6 +7,10 @@
 
 namespace chart {
 
+bool isOseaDataset(const DatasetMetadata& metadata);
+// OSEA also uses S-101 names, but only a real S-101 chart follows its rules on text and language.
+bool isNativeS101(const DatasetMetadata& metadata);
+
 // A single OSM way can supply the footprint of a structure and the
 // equipment mounted on it. The catalogue portrays these at a point.
 inline constexpr bool oseaPointEquipment(std::string_view type) {

@@ -167,6 +167,76 @@ void DepthSpool::add(const GEOSGeometry* shape, double depth) {
     complete(extentSql);
 }
 
+namespace {
+
+// Whether a polygon in WKB of this host covers a point. Large areas are read in
+// place. To decode and analyse one for each rock took most of the time of a rocky chart.
+class PolygonScan {
+public:
+    PolygonScan(GEOSContextHandle_t context, std::span<const unsigned char> wkb, const GEOSGeometry* point)
+        : context_(context), wkb_(wkb) {
+        if (GEOSGeomGetX_r(context, point, &x_) != 1 || GEOSGeomGetY_r(context, point, &y_) != 1) throw std::runtime_error("Invalid ENC hazard");
+    }
+
+    bool covers() {
+        take<unsigned char>(); // Byte order.
+        const auto type = take<std::uint32_t>();
+        if (type == multiPolygon) {
+            for (auto count = take<std::uint32_t>(); count > 0; --count) if (covers()) return true;
+            return false;
+        }
+        if (type != polygon) throw std::runtime_error("Invalid ENC depth geometry");
+        bool inside = false, boundary = false, hole = false;
+        for (std::uint32_t ring{}, rings = take<std::uint32_t>(); ring < rings; ++ring) {
+            const auto side = locate();
+            boundary |= side == 0;
+            (ring == 0 ? inside : hole) |= side > 0;
+        }
+        return boundary || (inside && !hole);
+    }
+
+private:
+    static constexpr std::uint32_t polygon = 3, multiPolygon = 6;
+
+    template<class T>
+    T take() {
+        T value;
+        if (wkb_.size() - at_ < sizeof(T)) throw std::runtime_error("Invalid ENC depth geometry");
+        std::memcpy(&value, wkb_.data() + at_, sizeof(T));
+        at_ += sizeof(T);
+        return value;
+    }
+
+    // 1 inside the next ring, 0 on it and -1 outside. Counts the edges that a ray to the east crosses.
+    int locate() {
+        bool on = false, odd = false;
+        double x1{}, y1{};
+        for (std::uint32_t i{}, count = take<std::uint32_t>(); i < count; ++i) {
+            const auto x2 = take<double>(), y2 = take<double>();
+            if (x2 == x_ && y2 == y_) on = true;
+            if (i > 0 && (x1 >= x_ || x2 >= x_)) {
+                if (y1 == y_ && y2 == y_) {
+                    on |= std::min(x1, x2) <= x_ && x_ <= std::max(x1, x2);
+                } else if ((y1 > y_) != (y2 > y_)) {
+                    const auto side = GEOSOrientationIndex_r(context_, x1, y1, x2, y2, x_, y_);
+                    on |= side == 0;
+                    odd ^= (y2 < y1 ? -side : side) > 0;
+                }
+            }
+            x1 = x2;
+            y1 = y2;
+        }
+        return on ? 0 : odd ? 1 : -1;
+    }
+
+    GEOSContextHandle_t context_;
+    std::span<const unsigned char> wkb_;
+    std::size_t at_{};
+    double x_{}, y_{};
+};
+
+} // namespace
+
 std::optional<double> DepthSpool::deepest(const GEOSGeometry* hazard) {
     checkPortrayalStop(stop_);
     const auto extent = envelope(hazard);
@@ -192,15 +262,15 @@ std::optional<double> DepthSpool::deepest(const GEOSGeometry* hazard) {
             if (sqlite3_step(read) != SQLITE_ROW) fail();
             const auto* wkb = static_cast<const unsigned char*>(sqlite3_column_blob(read, 0));
             const auto length = sqlite3_column_bytes(read, 0);
-            GeosGeometry area(GEOSGeomFromWKB_buf_r(context_, wkb, length), GeosDeleter{context_});
+            const bool large = length > 32 * 1024;
+            GeosGeometry area(large && point ? nullptr : GEOSGeomFromWKB_buf_r(context_, wkb, length), GeosDeleter{context_});
+            if (large && point) crosses = PolygonScan(context_, {wkb, static_cast<std::size_t>(length)}, hazard).covers();
+            else if (!area) throw std::runtime_error("Cannot decode ENC depth geometry");
+            else if (large) crosses = GEOSRelatePattern_r(context_, area.get(), hazard, "T********") == 1;
             check(sqlite3_reset(read));
-            if (!area) throw std::runtime_error("Cannot decode ENC depth geometry");
-            if (length <= 32 * 1024) {
+            if (!large) {
                 entry.emplace(id, DepthArea(std::move(area), sqlite3_column_double(query, 1)));
                 crosses = entry->second.crosses(hazard, point);
-            } else {
-                crosses = (point ? GEOSCovers_r(context_, area.get(), hazard)
-                    : GEOSRelatePattern_r(context_, area.get(), hazard, "T********")) == 1;
             }
         }
         if (crosses) {
@@ -294,11 +364,22 @@ void SurroundingDepths::apply(std::vector<EncPoint>& points) {
     }
 }
 
+void SurroundingDepths::annotateSpilled(EncPoint& point, const GEOSGeometry* shape) {
+    if (!spool_ || stated(point)) return;
+    if (const auto depth = spool_->deepest(shape)) annotate(point, *depth);
+}
+
+// S-101 charts should state this depth themselves. Some do not.
+bool SurroundingDepths::stated(const EncPoint& point) {
+    return point.native_s101 && has(point, "SURROUNDING_DEPTH");
+}
+
 void SurroundingDepths::annotate(EncPoint& point, double minimum) {
+    if (stated(point)) return;
     std::array<char, 64> decimal;
     const auto result = std::to_chars(decimal.data(), decimal.data() + decimal.size(), minimum);
     if (result.ec == std::errc{}) {
-        point.attributes.emplace_back("SURROUNDING_DEPTH", std::string(decimal.data(), result.ptr));
+        add(point, "SURROUNDING_DEPTH", std::string(decimal.data(), result.ptr));
     }
 }
 

@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <optional>
+#include <string_view>
 
 namespace chart {
 
@@ -32,6 +33,8 @@ struct PortrayalSettings {
     bool paper_isogonics{};
     bool paper_annotations{};
     std::optional<PortrayalDateRange> date_range;
+    // The language of S-101 names, as s101Language() returns it.
+    std::string_view language{"eng"};
 };
 
 // Used when catalogue rules are unavailable. Keep the requested depth

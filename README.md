@@ -35,7 +35,7 @@ Press **Shift+L** to open **Layers**, select providers and choose **Apply**. On 
 
 ### NOAA ENC
 
-NOAA vector charts are on by default. Open New York Harbor by area, Boston by cell ID, or a local S-57 exchange set.
+NOAA vector charts are on by default. Open New York Harbor by area, Boston by cell ID, or a local S-57 exchange set. BBN also opens local [S-101 charts](docs/user-guide.md#s-101-charts).
 
 ```sh
 chartplotter --area=-74.04,40.68,-73.99,40.71

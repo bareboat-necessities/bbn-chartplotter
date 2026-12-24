@@ -108,6 +108,7 @@ add_custom_command(
     VERBATIM)
 
 set(NATIVE_ENC_SOURCES
+    src/portrayal/native_enc/associations.cpp
     src/portrayal/native_enc/depth_and_spool.cpp
     src/portrayal/native_enc/geometry_areas.cpp
     src/portrayal/native_enc/geometry_lines.cpp
@@ -124,6 +125,7 @@ set(POINT_PORTRAYAL_SOURCES
     src/portrayal/points/feature_mapping.cpp
     src/portrayal/points/label_layout.cpp
     src/portrayal/points/lua_rules.cpp
+    src/portrayal/points/rule_feature.cpp
     src/portrayal/points/symbol_output.cpp
     src/portrayal/points/visibility.cpp)
 
@@ -144,7 +146,7 @@ set(CHART_LOADING_SOURCES
     src/charts/loading/chart_loading.cpp
     src/charts/loading/generation_inputs.cpp
     src/charts/loading/generation_preparation.cpp
-    src/charts/loading/local_loading.cpp
+    src/charts/loading/exchange_sets.cpp src/charts/loading/local_loading.cpp
     src/charts/loading/provider_catalogues.cpp
     src/charts/loading/provider_loading.cpp
     src/charts/loading/remote_downloads.cpp)
@@ -162,7 +164,7 @@ set(RELIEF_LOADING_SOURCES
 set(PORTRAYAL_SOURCES
     ${NATIVE_ENC_SOURCES}
     ${POINT_PORTRAYAL_SOURCES}
-    src/enc/feature_model.cpp
+    src/enc/chart_row.cpp src/enc/feature_model.cpp src/enc/s101_reader.cpp src/enc/s101_updates.cpp
     src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_scene.cpp
     src/portrayal/area_geometry_cache.cpp src/portrayal/enc.cpp
     src/portrayal/feature_info.cpp src/portrayal/palette.cpp src/portrayal/point_portrayal.cpp
@@ -170,6 +172,8 @@ set(PORTRAYAL_SOURCES
 # Terrain sampling: elevation rasters and ENC soundings, contours and land areas.
 set(TERRAIN_GRID_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/gebco-2026-medium.nc")
 set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chartplotter")
+# The IHO feature catalogue names the types and attributes of S-101 charts.
+set(S101_CATALOGUE_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/s101/101_Feature_Catalogue_2.1.0.xml")
 set(TERRAIN_SOURCES
     src/terrain/chart_depth.cpp src/terrain/elevation_raster.cpp src/terrain/terrain.cpp
     src/terrain/terrain_canvas.cpp src/terrain/terrain_engine.cpp src/terrain/terrain_source.cpp
@@ -196,7 +200,8 @@ add_library(chart-geodesics STATIC src/core/geodesics.cpp)
 target_include_directories(chart-geodesics PUBLIC src)
 target_link_libraries(chart-geodesics PRIVATE deps::chart-data)
 
-add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp src/enc/storage_symbols.cpp src/enc/feature_model_codec.cpp)
+add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp src/enc/storage_symbols.cpp src/enc/feature_model_codec.cpp
+    src/enc/s101_text.cpp src/enc/s101_vocabulary.cpp)
 target_include_directories(chart-feature-attributes PUBLIC src)
 target_link_libraries(chart-feature-attributes PUBLIC chart-serde)
 
@@ -229,7 +234,7 @@ add_library(chart-data STATIC
     src/downloader/brazil_raster_catalog.cpp src/downloader/peru_raster_catalog.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
     src/enc/catalogue.cpp src/enc/catalogue_mark_spool.cpp src/enc/enc.cpp src/enc/enc_signals.cpp
-    src/enc/enc_text.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
+    src/enc/enc_text.cpp src/enc/iso8211.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/cached_coverage.cpp src/charts/inland_overview.cpp
     src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
@@ -256,7 +261,9 @@ target_include_directories(chart-data PUBLIC src PRIVATE src/third_party "${NLOH
 target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
 target_compile_definitions(chart-data PRIVATE
     "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-medium.nc\""
-    "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\"")
+    "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\""
+    "BBN_S101_CATALOGUE_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/101_Feature_Catalogue_2.1.0.xml\""
+    "BBN_BUILD_S101_CATALOGUE_PATH=\"${S101_CATALOGUE_ASSET}\"")
 target_link_libraries(chart-data PRIVATE chart-cache chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition deps::chart-data deps::catalogue deps::zstd OpenSSL::Crypto LibLZMA::LibLZMA chart-sqlite
     Threads::Threads)
 if(TERRAIN_HDF5_FOUND)
@@ -380,9 +387,11 @@ target_link_libraries(chart-pdf-export
 # Prepared PDF scenes are reused while the sources that build them are unchanged.
 set(SCENE_INPUTS
     ${NATIVE_ENC_SOURCES} src/portrayal/native_enc/detail.hpp
-    ${POINT_PORTRAYAL_SOURCES} src/portrayal/points/detail.hpp
-    src/enc/feature_model.cpp src/enc/feature_model.hpp src/enc/s57_crosswalk.hpp src/enc/s57_vocabulary.hpp
-    src/portrayal/scene.hpp src/portrayal/enc.cpp src/portrayal/feature_names.hpp
+    ${POINT_PORTRAYAL_SOURCES} src/portrayal/points/detail.hpp src/portrayal/points/rule_feature.hpp
+    src/enc/chart_row.cpp src/enc/chart_row.hpp src/enc/feature_model.cpp src/enc/feature_model.hpp
+    src/enc/s57_crosswalk.hpp src/enc/s57_vocabulary.hpp src/portrayal/point_fields.hpp
+    src/enc/iso8211.cpp src/enc/s101_reader.cpp src/enc/s101_reader.hpp src/enc/s101_updates.cpp src/enc/s101_vocabulary.cpp src/enc/s101_vocabulary.hpp
+    src/enc/s101_vocabulary.inc src/enc/s101_text.cpp src/enc/s101_text.hpp src/portrayal/scene.hpp src/portrayal/enc.cpp src/portrayal/feature_names.hpp
     src/portrayal/chart_projection.hpp src/portrayal/chart1_scene.cpp src/portrayal/safety_edges.cpp
     src/portrayal/safety_edges.hpp src/portrayal/point_portrayal.cpp src/portrayal/chart1_instructions.cpp
     src/portrayal/chart1_instructions.hpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_patterns.hpp
@@ -395,11 +404,11 @@ foreach(INPUT IN LISTS SCENE_INPUTS)
     string(APPEND SCENE_INPUT_HASHES "${INPUT_HASH}")
 endforeach()
 string(SHA256 SCENE_VERSION "${SCENE_INPUT_HASHES}")
-# This source-only split preserves the scene format and portrayal output.
-# Reuse the previous fingerprint for this exact input set. Any later source
-# change produces its own fingerprint and invalidates affected scene caches.
-if(SCENE_VERSION STREQUAL "23fe818c82a1bf44a54ef45a4ddd50613b617c25f7e05dd112a6b891aa24796d")
-    set(SCENE_VERSION "35c4e86053abc599f4f87729e79e9c67b06e50597170b47aff47995f20f167f3")
+# These sources draw S-57 charts exactly as the previous ones did, so their
+# prepared scenes stay valid. Any later source change has its own fingerprint
+# and invalidates them.
+if(SCENE_VERSION STREQUAL "325093bcc473c09b1e4b0311d6341ca17cd792656ba8e7b0b812311bf74d92d2")
+    set(SCENE_VERSION "5ba5f9b661611db7f00f2961a7b15fb92201fad80911c225980cbc0c2c5bb2e1")
 endif()
 
 add_executable(chart-pdf src/pdf/chart_pdf.cpp)
@@ -408,7 +417,9 @@ target_compile_definitions(chart-pdf PRIVATE "CHART_SCENE_VERSION=\"${SCENE_VERS
 
 install(TARGETS chartplotter chart-pdf RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES COPYING DESTINATION "${CMAKE_INSTALL_DOCDIR}")
-install(FILES "${TERRAIN_GRID_ASSET}" assets/gebco-2026-bootstrap.sqlite3 DESTINATION "${TERRAIN_DATA_DESTINATION}")
+install(FILES "${TERRAIN_GRID_ASSET}" assets/gebco-2026-bootstrap.sqlite3 "${S101_CATALOGUE_ASSET}"
+    DESTINATION "${TERRAIN_DATA_DESTINATION}")
+install(FILES assets/s101/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.s101-feature-catalogue)
 install(FILES "${OPENBRIDGE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.openbridge)
 install(FILES "${OPENBRIDGE_DIR}/OpenBridge-NOTICE.md" DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES assets/GEBCO-NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
@@ -418,6 +429,26 @@ endif()
 install(FILES src/third_party/osea/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.osea)
 install(FILES docs/OSEA-NOTICES.md docs/OSEA-DATA-PROVENANCE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)
+
+if(BBN_GDAL_ROOT)
+    install(FILES "${BBN_GDAL_ROOT}/share/gdal/s57attributes.csv" "${BBN_GDAL_ROOT}/share/gdal/s57objectclasses.csv"
+        DESTINATION "${TERRAIN_DATA_DESTINATION}/gdal")
+    install(FILES "${BBN_GDAL_ROOT}/share/gdal/LICENSE.TXT" DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.gdal)
+endif()
+if(BBN_GDAL_ROOT AND NOT WIN32) # tools/package_windows.py adds the DLL.
+    # Only the chartplotter's programs find this copy. It replaces the system GDAL in the process.
+    set(GDAL_LIBRARY_DESTINATION "${CMAKE_INSTALL_LIBDIR}/bbn-chartplotter")
+    file(GLOB GDAL_SONAME RELATIVE "${BBN_GDAL_ROOT}/lib" "${BBN_GDAL_ROOT}/lib/libgdal.so.[0-9][0-9]")
+    file(REAL_PATH "${BBN_GDAL_ROOT}/lib/${GDAL_SONAME}" GDAL_LIBRARY)
+    install(FILES "${GDAL_LIBRARY}" DESTINATION "${GDAL_LIBRARY_DESTINATION}" RENAME "${GDAL_SONAME}")
+    file(RELATIVE_PATH GDAL_RPATH "/${CMAKE_INSTALL_BINDIR}" "/${GDAL_LIBRARY_DESTINATION}")
+    foreach(program chartplotter chart-pdf chart-query)
+        if(TARGET ${program})
+            set_property(TARGET ${program} PROPERTY INSTALL_RPATH "$ORIGIN/${GDAL_RPATH}")
+        endif()
+    endforeach()
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS "${BBN_GDAL_ROOT}/lib")
+endif()
 
 if(WIN32)
     set(CPACK_GENERATOR ZIP)
@@ -443,8 +474,8 @@ if(BUILD_TESTING OR WIN32)
 endif()
 
 if(WIN32)
-    add_executable(windows-bundle-tests EXCLUDE_FROM_ALL tests/windows_bundle_tests.cpp)
-    target_link_libraries(windows-bundle-tests PRIVATE chart-data deps::chart-data)
+    add_executable(windows-bundle-tests EXCLUDE_FROM_ALL tests/windows_bundle_tests.cpp tests/s101_chart_tests.cpp)
+    target_link_libraries(windows-bundle-tests PRIVATE chart-data deps::chart-data deps::catalogue)
     if(TARGET chart-feature-store)
         target_link_libraries(windows-bundle-tests PRIVATE chart-feature-store)
         target_compile_definitions(windows-bundle-tests PRIVATE BBN_HAS_FEATURE_DATABASE)
@@ -518,6 +549,9 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain_memory_tests.py")
         add_test(NAME terrain-trace-analysis-tests
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain_trace_analysis_tests.py")
+        add_test(NAME s101-vocabulary-current
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/s101_vocabulary.py" --check
+                "${S101_CATALOGUE_ASSET}" "${CMAKE_CURRENT_SOURCE_DIR}/src/enc/s101_vocabulary.inc")
     endif()
     add_executable(terrain-store-tests tests/terrain_store_tests.cpp)
     target_link_libraries(terrain-store-tests PRIVATE chart-data SQLite::SQLite3)
@@ -616,9 +650,10 @@ if(BUILD_TESTING)
     add_executable(enc-signals-tests tests/enc_signals_tests.cpp)
     target_link_libraries(enc-signals-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME enc-signals-tests COMMAND enc-signals-tests)
-    add_executable(enc-features-tests tests/enc_features_tests.cpp ${LOADER_SOURCES})
-    target_link_libraries(enc-features-tests PRIVATE chart-data deps::chart-data deps::sdl)
+    add_executable(enc-features-tests tests/enc_features_tests.cpp tests/s101_chart_tests.cpp ${LOADER_SOURCES})
+    target_link_libraries(enc-features-tests PRIVATE chart-data deps::chart-data deps::catalogue deps::sdl)
     add_test(NAME enc-features-tests COMMAND enc-features-tests)
+    add_test(NAME s101-chart-tests COMMAND enc-features-tests --s101)
     add_executable(loader-selection-tests tests/loader_selection_tests.cpp src/app/loader_selection.cpp)
     target_link_libraries(loader-selection-tests PRIVATE chart-data)
     add_test(NAME loader-selection-tests COMMAND loader-selection-tests)

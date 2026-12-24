@@ -7,7 +7,9 @@
 #include "platform/files.hpp"
 #include "portrayal/native_enc/scan.hpp"
 #include "portrayal/osea_density.hpp"
+#include "portrayal/point_fields.hpp"
 #include "charts/chart_viewport.hpp"
+#include "enc/chart_row.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "enc/osea.hpp"
 #include "enc/s57_crosswalk.hpp"
@@ -102,19 +104,29 @@ private:
     const Projection& projection_;
 };
 
-std::optional<double> number(const OGRFeature& feature, const char* field);
+using MarkAttributes = decltype(EncPoint::attributes);
 
-float feature_scale_limit(const OGRFeature& feature);
+// Adds an S-101 attribute as the rules expect it. Repeated texts are numbered.
+void append_native(MarkAttributes& output, std::string_view prefix, const FeatureAttribute& field);
 
-bool empty_number(const OGRFeature& feature, int index);
+inline std::optional<double> number(const ChartRow& feature, Field field) { return feature.number(field); }
 
-std::string legacy_text(const OGRFeature& row, int index);
+inline std::string_view text_field(const ChartRow& feature, Field field) { return feature.text(field); }
 
-std::string_view text_field(const OGRFeature& feature, const char* name);
+// The producer's smallest display scale as a denominator, or zero.
+double minimum_scale(const ChartRow& feature);
 
-bool visible_on_dates(const OGRFeature& feature, const std::optional<PortrayalDateRange>& selection);
+float feature_scale_limit(const ChartRow& feature);
 
-Color depth_color(const OGRFeature& feature, const PortrayalSettings& settings, double safety_contour);
+// Record identity and spatial links, which no rule or inspector shows.
+bool record_field(std::string_view name);
+
+// The feature's name in the letters that the chart font draws.
+std::string feature_name(const ChartRow& feature, std::string_view language);
+
+bool visible_on_dates(const ChartRow& feature, const std::optional<PortrayalDateRange>& selection);
+
+Color depth_color(const ChartRow& feature, const PortrayalSettings& settings, double safety_contour);
 
 enum class Pass : std::size_t {
     water, land, structures, boundaries, hazards, count
@@ -141,6 +153,8 @@ struct PositionedText {
     bool magenta{};
     float max_scale{};
     SoundingUnit depth_unit{SoundingUnit::any};
+    std::optional<XY> anchor{}; // Of text that the producer placed away from its feature.
+    double rotation{};
 };
 
 struct PositionedFill {
@@ -170,9 +184,6 @@ bool geographic_name_class(std::string_view acronym);
 
 std::string catalogue_text_instruction(const PositionedText& text);
 
-using SourcePosition = std::pair<double, double>;
-using SourceSegment = std::array<SourcePosition, 2>;
-
 struct ApproximateBoundary {
     std::set<SourceSegment> segments;
     std::vector<Chart1Stroke> strokes;
@@ -192,6 +203,7 @@ struct Style {
     std::vector<PositionedSymbol> catalogue_symbols{};
     std::vector<PositionedText> catalogue_text{};
     const ApproximateBoundary* approximate_boundary{};
+    const std::set<SourceSegment>* masked{};
     PlaceName* place_name{};
     const OseaBankDensity* banks{};
     float max_scale{};
@@ -202,16 +214,16 @@ using CatalogueCommands = std::array<std::vector<std::string>, soundingUnits.siz
 
 Color chart_one_color(std::string_view token, const Chart1Patterns* patterns = nullptr);
 
-Style chart_one_style(const OGRFeature& feature, const Chart1Patterns* patterns);
+Style chart_one_style(const ChartRow& feature, const Chart1Patterns* patterns);
 
-Style style_for(std::string_view acronym, const OGRFeature& feature, const Chart1Patterns* patterns,
+Style style_for(std::string_view acronym, const ChartRow& feature, const Chart1Patterns* patterns,
                 const PortrayalSettings& settings, double safety_contour);
 
 std::optional<double> numeric_token(std::string_view value);
 
 std::string_view take_token(std::string_view& input, char delimiter);
 
-std::uint32_t list_flags(const OGRFeature& feature, const char* field);
+std::uint32_t list_flags(const ChartRow& feature, Field field);
 
 Chart1Stroke simple_stroke(std::string_view token);
 
@@ -241,19 +253,17 @@ using Feature = std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature
 
 using ApproximateEdges = std::unordered_map<int, std::vector<SourceSegment>>;
 
-SourceSegment segment_at(const OGRLineString& source, int end);
-
 ApproximateEdges index_approximate_edges(GDALDataset& dataset);
 
-// S-57 keeps QUAPOS on spatial records. Each sounding feature references one isolated node.
+// The standards keep positional quality on spatial records. Each point feature references one.
 using NodeQualities = std::unordered_map<int, std::uint8_t>;
 
 NodeQualities index_node_qualities(GDALDataset& dataset);
 
-std::uint8_t linked_node_quality(const OGRFeature& feature, const NodeQualities& qualities,
+std::uint8_t linked_node_quality(const ChartRow& feature, const NodeQualities& qualities,
                                  const EncTopology* topology);
 
-std::set<SourceSegment> linked_approximate_segments(const OGRFeature& feature, const ApproximateEdges& edges,
+std::set<SourceSegment> linked_approximate_segments(const ChartRow& feature, const ApproximateEdges& edges,
                                                    const EncTopology* topology);
 
 bool underwater_hazard(std::string_view acronym);
@@ -355,10 +365,7 @@ public:
         indexed_ = true;
     }
 
-    void annotateSpilled(EncPoint& point, const GEOSGeometry* shape) {
-        if (!spool_) return;
-        if (const auto depth = spool_->deepest(shape)) annotate(point, *depth);
-    }
+    void annotateSpilled(EncPoint& point, const GEOSGeometry* shape);
 
     void hazard(GeosGeometry shape, std::size_t symbol) {
         hazards_.push_back({std::move(shape), symbol});
@@ -367,6 +374,7 @@ public:
     void apply(std::vector<EncPoint>& points);
 
 private:
+    static bool stated(const EncPoint& point);
     static void annotate(EncPoint& point, double minimum);
 
     struct Hazard { GeosGeometry shape; std::size_t symbol; };
@@ -384,6 +392,27 @@ private:
     bool indexed_{};
 };
 
+// What an S-101 feature's associations add to its mark: the text that the
+// producer placed, the structure that carries it, and the information types
+// that the rules read. The mark then no longer needs the rest of the cell.
+class NativeAssociations {
+public:
+    NativeAssociations(const ChartRecordSource& records, const Projection& projection, std::string_view language,
+                       std::stop_token stop);
+
+    void attach(EncPoint& point, const ChartFeature& feature) const;
+
+private:
+    // Null when unknown or ambiguous.
+    [[nodiscard]] const std::string* structure(const std::string& equipment) const;
+
+    std::unordered_map<std::string, MarkAttributes> information_;
+    std::unordered_map<std::string, MarkAttributes> placements_;
+    std::unordered_map<std::string, std::vector<std::string>> texts_; // The placements of each feature.
+    std::unordered_map<std::string, std::string> structures_;         // By their equipment. Empty when ambiguous.
+    std::unordered_set<std::string> belowName_; // Equipment whose text follows the name of its structure.
+};
+
 class GeometryReader {
 public:
     explicit GeometryReader(Projection projection, EncCellLayout* layout,
@@ -395,20 +424,19 @@ public:
                             std::stop_token stop = {}, AreaGeometryCache* areaGeometry = nullptr,
                             EncOrigin origin = {});
 
-    void indexDepthAreas(const OGRFeature& feature);
+    void associate(const NativeAssociations* associations) { associations_ = associations; }
+
+    void indexDepthAreas(const ChartRow& feature);
 
     void completeDepthIndex() { surrounding_depths_.completeIndex(); }
 
     void read_buoyage_systems(OGRLayer& layer);
 
-    void read_buoyage_system(const OGRFeature& feature);
-
-    void read(std::string_view acronym, const OGRFeature& feature, const ChartFeature& object, EncStandard standard,
-              std::uint32_t source_record);
+    void read(std::string_view acronym, const ChartRow& feature, std::uint32_t source_record);
 
     void add_safety_boundary(const OGRLineString& source, bool dashed);
 
-    void inspect(std::string_view source_cell, std::string_view acronym, const OGRFeature& feature,
+    void inspect(std::string_view source_cell, std::string_view acronym, const ChartRow& feature,
                  bool include_extent = false);
 
     void include_coverage(const OGRGeometry& geometry, int category);
@@ -419,7 +447,7 @@ private:
     using Batches = std::array<VertexBatch, static_cast<std::size_t>(Pass::count)>;
 
     struct DeferredHazard {
-        Feature feature;
+        ChartRow feature;
         std::size_t first_point;
         std::size_t end_point;
         int primitive;
@@ -427,13 +455,17 @@ private:
 
     void addDepthArea(const OGRGeometry& geometry, double minimum);
 
-    ApproximateBoundary approximate_boundary(const OGRFeature& source, const EncPoint& source_attributes,
+    ApproximateBoundary approximate_boundary(const ChartRow& source, const EncPoint& source_attributes,
                                              int primitive, bool safety_line = false);
 
     void resolve_catalogue_style(const EncPoint& feature, int primitive, CatalogueCommands& commands,
                                  Style& style, bool safety_line = false);
 
     void paint_deferred_hazards();
+
+    // Draws the text that an S-101 producer placed, once for all parts of the
+    // geometry. Returns whether it includes the given name.
+    bool placed_text(Style& style, const ChartRow& feature, std::string_view acronym, std::string_view name = {});
 
     void record_coverage(const OGRPolygon& source, bool included);
 
@@ -444,30 +476,30 @@ private:
     }
 
     void read_geometry(const OGRGeometry& geometry, std::string_view acronym,
-                       const OGRFeature& feature, const Style& style, bool collect_hazards = true);
+                       const ChartRow& feature, const Style& style, bool collect_hazards = true);
 
-    void contour(const OGRLineString& curve, const OGRFeature& feature, const Style& style, double depth);
+    void contour(const OGRLineString& curve, const ChartRow& feature, const Style& style, double depth);
 
-    void point(const OGRPoint& geometry, std::string_view acronym, const OGRFeature& feature);
+    void point(const OGRPoint& geometry, std::string_view acronym, const ChartRow& feature);
 
-    EncPoint feature_point(XY position, std::string_view acronym, const OGRFeature& feature) const;
+    EncPoint feature_point(XY position, std::string_view acronym, const ChartRow& feature) const;
 
     std::optional<int> legacyBuoyageSystem(const OGRGeometry& geometry) const;
 
-    void symbol(XY position, std::string_view acronym, const OGRFeature& feature, GeosGeometry shape);
+    void symbol(XY position, std::string_view acronym, const ChartRow& feature, GeosGeometry shape);
 
     void emitPoint(EncPoint point) {
         if (consumer_ && !bufferPoints_) consumer_->point(std::move(point));
         else scene_.points.push_back(std::move(point));
     }
 
-    void add_chart_instruction(XY position, const OGRFeature& feature, std::string instruction,
+    void add_chart_instruction(XY position, const ChartRow& feature, std::string instruction,
                                bool catalogue_text = false, float max_scale = 0,
                                std::string_view place_name = {}, std::string_view place_class = {},
                                SoundingUnit depth_unit = SoundingUnit::any, bool display_base = false,
                                bool unbounded_base = false);
 
-    void catalogue_marks(XY center, const OGRFeature& feature, const Style& style, std::string_view acronym);
+    void catalogue_marks(XY center, const ChartRow& feature, const Style& style, std::string_view acronym);
 
     void line(const OGRLineString& source, const Style& style);
 
@@ -482,9 +514,9 @@ private:
                      Color override_color = 0);
 
     void hazard_line(const OGRLineString& source, std::string_view acronym,
-                     const OGRFeature& feature);
+                     const ChartRow& feature);
 
-    void polygon(const OGRPolygon& source, std::string_view acronym, const OGRFeature& feature,
+    void polygon(const OGRPolygon& source, std::string_view acronym, const ChartRow& feature,
                  const Style& style);
 
     std::optional<OGRPolygon> projectPolygon(const OGRPolygon& source) const;
@@ -494,7 +526,7 @@ private:
     bool add_projected_ring(OGRPolygon& polygon, const OGRLinearRing& source, bool match_vertices = false) const;
 
     const AreaGeometryCache::Digest& areaGeometryDigest() {
-        if (!areaDigest_) areaDigest_ = AreaGeometryCache::digest(current_feature_->geometry);
+        if (!areaDigest_) areaDigest_ = AreaGeometryCache::digest(current_geometry_);
         return *areaDigest_;
     }
 
@@ -503,7 +535,7 @@ private:
     }
 
     void fill_and_symbol(const OGRPolygon& polygon, std::string_view acronym,
-                         const OGRFeature& feature, const Style& style, const AreaGeometryCache::Digest* digest,
+                         const ChartRow& feature, const Style& style, const AreaGeometryCache::Digest* digest,
                          std::size_t component, bool replayed);
 
     // Try the exact directed-edge certificate before recursively clipping a
@@ -528,7 +560,7 @@ private:
     void patterned_fill(const OGRPolygon& polygon, const Chart1Fill& pattern, float max_scale);
 
     void place_symbol(GeosGeometry shape, const GeosGeometry& location,
-                      std::string_view acronym, const OGRFeature& feature);
+                      std::string_view acronym, const ChartRow& feature);
 
     void for_each_triangle(const GEOSGeometry* triangulation, const auto& emit) {
         const auto ctx = geos_.context;
@@ -564,11 +596,10 @@ private:
     }
 
     Projection projection_;
-    const ChartFeature* current_feature_{};
+    std::span<const std::uint8_t> current_geometry_;
     bool community_{};
     OseaWaterwayNames waterwayNames_;
     std::uint32_t source_record_{};
-    EncStandard current_standard_{EncStandard::s57};
     std::vector<std::pair<int, std::unique_ptr<OGRGeometry>>> buoyage_systems_;
     Geos geos_;
     SurroundingDepths surrounding_depths_;
@@ -592,6 +623,7 @@ private:
     const EncSceneConsumer* consumer_;
     std::size_t remainingBatchBytes_{};
     const EncTopology* topology_;
+    const NativeAssociations* associations_{};
     std::stop_token stop_;
     AreaGeometryCache* areaGeometry_{};
     EncOrigin origin_{};
@@ -618,7 +650,7 @@ public:
 
     static bool considers(std::string_view acronym);
 
-    void observe(std::string_view acronym, const OGRFeature& feature);
+    void observe(std::string_view acronym, const ChartRow& feature);
 
     void apply(std::span<EncPoint> points, std::string_view cell) const;
 

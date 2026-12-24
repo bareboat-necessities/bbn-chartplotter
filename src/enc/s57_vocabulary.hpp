@@ -122,4 +122,55 @@ inline constexpr Attribute attributes[]{
     {"SCAMIN", "scaleMinimum", ValueKind::integer},
 };
 
+using FieldAlias = std::pair<std::string_view, std::string_view>;
+
+// Attributes that S-101 moved into complex attributes or renamed.
+inline constexpr FieldAlias aliases[]{
+    {"OBJNAM", "featureName.name"}, {"NOBJNM", "featureName.name[1]"},
+    {"DATSTA", "fixedDateRange.dateStart"}, {"DATEND", "fixedDateRange.dateEnd"},
+    {"PERSTA", "periodicDateRange.dateStart"}, {"PEREND", "periodicDateRange.dateEnd"},
+    {"INFORM", "information.text"}, {"TXTDSC", "information.fileReference"},
+    {"NINFOM", "information.text[1]"}, {"NTXTDS", "information.fileReference[1]"},
+    {"HORCLR", "horizontalClearanceFixed.horizontalClearanceValue"},
+    {"VERCLR", "verticalClearanceFixed.verticalClearanceValue"},
+    {"VERCOP", "verticalClearanceOpen.verticalClearanceValue"},
+    {"VERCCL", "verticalClearanceClosed.verticalClearanceValue"},
+    {"VERCSA", "verticalClearanceSafe.verticalClearanceValue"},
+    {"VALACM", "valueOfAnnualChangeInMagneticVariation"},
+    {"SIGPER", "rhythmOfLight.signalPeriod"}, {"LITCHR", "rhythmOfLight.lightCharacteristic"},
+    {"SECTR1", "sectorLimit.sectorLimitOne"}, {"SECTR2", "sectorLimit.sectorLimitTwo"},
+    {"VERDAT", "verticalDatum"}, {"POSACC", "horizontalPositionUncertainty"},
+    {"VERACC", "verticalUncertainty"}, {"QUAPOS", "qualityOfHorizontalMeasurement"},
+    {"SCAMAX", "scaleMaximum"}, {"CSCALE", "maximumDisplayScale"}, {"CATCOV", "categoryOfCoverage"},
+};
+
 } // namespace chart::s57
+
+namespace chart {
+
+// One property under the names of both standards. S-57 and Inland ENC marks
+// carry the acronym, S-101 and OSEA marks the feature catalogue's path.
+struct Field {
+    std::string_view s57;
+    std::string_view s101;
+
+    constexpr Field(std::string_view acronym, std::string_view path) : s57(acronym), s101(path) {}
+    // Names without a counterpart, such as the marks' own properties, stay the same.
+    consteval Field(const char* acronym) : s57(acronym), s101(acronym) {
+        for (const auto& attribute : s57::attributes) {
+            if (attribute.source == s57) s101 = attribute.target;
+        }
+        for (const auto& [source, target] : s57::aliases) {
+            if (source == s57) s101 = target;
+        }
+    }
+
+    [[nodiscard]] constexpr std::string_view in(bool native) const { return native ? s101 : s57; }
+};
+
+// S-101 moves these into the complex attribute of a mark or spatial association.
+inline constexpr Field signalPeriod{"SIGPER", "signalPeriod"}; // Of a fog signal. Lights nest it.
+inline constexpr Field topmarkShape{"TOPSHP", "topmark.topmarkDaymarkShape"};
+inline constexpr Field spatialQuality{"QUAPOS", "_spatialQuality.qualityOfHorizontalMeasurement"};
+
+} // namespace chart

@@ -261,6 +261,9 @@ void testRoundTrip(const std::filesystem::path& path) {
     require(!reopened.dataset("charts", "missing.000"), "missing member returned a dataset");
     require(!reopened.dataset("charts", "retired.000"), "retired member retained an authoritative dataset");
     require(reopened.search({"Anchorage", {}, {}}).size() == 1, "search mixed information with chart features");
+    const auto described = reopened.search({"Unindexed", {}, {}});
+    require(described.size() == 1 && described.front().sourceId == "1" && described.front().name == "Indexed Anchorage",
+            "search by the text of an information record missed the feature that refers to it");
     const auto indexed = reopened.feature("charts", "test.000", "1");
     require(indexed && indexed->summary.name == "Indexed Anchorage",
             "information record with the same source ID replaced the indexed feature");
@@ -2804,16 +2807,22 @@ void testBackgroundPublication(const std::filesystem::path& root) {
     }
 
     // A new viewport cancels the batch without waiting for the disk. Finished
-    // cells are still published, and the rest can be prepared later.
+    // cells are still published, and the rest can be prepared later. A slow
+    // disk can report the first cell after all others are prepared, so one
+    // cell stays in use until the cancellation.
     const auto moved = sourcesFor(root / "moved");
     const InventoryStore after(moved.cacheDirectory / "chart-inventory.sqlite");
     std::set<std::string> kept;
     {
+        std::optional<CacheLock> held(std::in_place, moved.cacheDirectory / "noaa" / (cells[busy] + ".zip.lock"),
+                                      std::stop_token{});
         ChartLoader loader(pool);
         std::stop_source stop;
         loader.warmCached(moved, {}, cells, [&](const auto& id, auto error) {
             if (!error) kept.insert(id);
-            if (!kept.empty()) stop.request_stop();
+            if (kept.empty()) return;
+            stop.request_stop();
+            held.reset();
         }, stop.get_token());
     }
     std::size_t published = 0;

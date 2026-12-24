@@ -19,8 +19,29 @@ permissions:
   contents: read
 
 jobs:
+  # A new GDAL version takes minutes to build. Later runs find it in the cache.
+  gdal:
+    name: GDAL ${{ matrix.architecture }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie' || 'public.ecr.aws/docker/library/debian:trixie' }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-latest
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/gdal
+
   build-and-test:
     name: Trixie ${{ matrix.architecture }}
+    needs: gdal
     runs-on: ${{ matrix.runner }}
     container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie' || 'public.ecr.aws/docker/library/debian:trixie' }}
     timeout-minutes: 20
@@ -45,8 +66,8 @@ jobs:
           apt-get -o Acquire::Retries=3 update
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             build-essential ca-certificates cmake file fonts-dejavu-core fonts-noto-cjk git glslang-tools ninja-build pkg-config \
-            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev liblua5.4-dev \
-            libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev \
+            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgeos-dev libgeotiff-dev libhdf5-dev \
+            libjson-c-dev liblua5.4-dev libopenjp2-7-dev libproj-dev libtiff-dev libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev \
             libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev \
             mesa-vulkan-drivers spirv-tools vulkan-validationlayers xauth xdotool xvfb zlib1g-dev
 
@@ -54,9 +75,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: ./.github/actions/gdal
+
       - name: Build and run unit tests
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBBN_GDAL_ROOT=/opt/bbn-gdal
           cmake --build build --parallel 4
           ctest --test-dir build --output-on-failure
           shopt -s globstar nullglob
@@ -144,6 +167,14 @@ jobs:
           test -r /usr/share/bbn-chartplotter/gebco-2026-medium.nc
           test -r /usr/share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3
           test -r /usr/share/doc/bbn-chartplotter/GEBCO-NOTICE.md
+          test -r /usr/share/bbn-chartplotter/101_Feature_Catalogue_2.1.0.xml
+          test -r /usr/share/doc/bbn-chartplotter/COPYING.gdal
+          # One GDAL in the process: the package's own, with its S-101 driver.
+          if grep -Eq '^ii +libgdal' <<< "$(dpkg --list)"; then exit 1; fi
+          for program in chartplotter chart-pdf chart-query; do
+            test "$(ldd "/usr/bin/$program" | grep -Eo '/[^ ]*libgdal[^ ]*' | xargs -n 1 realpath | sort -u)" = \
+              "$(realpath /usr/lib/bbn-chartplotter/libgdal.so.40)"
+          done
           for notice in OSEA-NOTICES.md OSEA-DATA-PROVENANCE.md; do
             cmp "docs/$notice" "/usr/share/doc/bbn-chartplotter/$notice"
           done
@@ -236,6 +267,8 @@ jobs:
           grep -Fq '(0 atlas(es) built' "$work_dir/catalogue-again.log"
           # Exercise three cold OSEA cells against the same signed catalogue.
           build/osea-tests "$cache/portrayal/Signed101_PC_2.1.0.zip"
+          # The package must not need the GDAL that it was built with.
+          mv /opt/bbn-gdal /opt/bbn-gdal.build
           # The PDF generator reuses the portrayal atlases the chartplotter prepared.
           /usr/bin/chart-pdf --cell US5BOSCD --cache-dir "$cache" --pdf "$work_dir/US5BOSCD.pdf" 2>&1 | tee "$work_dir/pdf.log"
           grep -Fq 'Portrayal atlas cache hit' "$work_dir/pdf.log"
@@ -314,6 +347,7 @@ jobs:
             printf '%s\n' '--soundings off did not change the displayed chart.'
             exit 1
           fi
+          mv /opt/bbn-gdal.build /opt/bbn-gdal
           timeout 60s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
             build/relief-render-tests "$cache" 2>&1 | tee "$work_dir/vulkan-relief.log"
           if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work_dir/"*.log; then

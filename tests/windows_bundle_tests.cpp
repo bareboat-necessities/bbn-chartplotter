@@ -14,15 +14,25 @@
 #include "util/gdal_registration.hpp"
 
 #include <cpl_conv.h>
+#include <gdal.h>
 #include <array>
 #include <exception>
 #include <thread>
 #include <iostream>
 #include <stdexcept>
 
+// In s101_chart_tests.cpp.
+void testS101Charts(const std::filesystem::path& scratch);
+
 int main(int argc, char** argv) {
     try {
         chart::platform::initializeRuntime();
+        if (argc == 3 && std::string_view(argv[1]) == "--s101") {
+            chart::registerGdalDrivers();
+            if (!GDALGetDriverByName("S101")) throw std::runtime_error("The bundled GDAL has no S-101 driver");
+            testS101Charts(argv[2]);
+            return 0;
+        }
         if (argc == 3 && std::string_view(argv[1]) == "--download-noaa") {
             const auto directory = std::filesystem::path(argv[2]);
             if (std::filesystem::exists(directory)) throw std::runtime_error("Expected absent download directory");

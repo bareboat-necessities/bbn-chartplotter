@@ -14,8 +14,8 @@ namespace native_enc_detail {
 // shallowest observation per fixed ~20 m bin within each survey group.
 // Only the transient portrayal geometry changes. The source record and
 // spatial queries retain the original multipoint and its full Z values.
-static void selectSurveyLabels(OGRFeature& feature) {
-    const auto* geometry = feature.GetGeometryRef();
+static void selectSurveyLabels(ChartRow& feature) {
+    const auto* geometry = feature.geometry();
     if (!geometry || wkbFlatten(geometry->getGeometryType()) != wkbMultiPoint) return;
     std::map<std::pair<int,int>, const OGRPoint*> bins;
     for (const auto* point : *geometry->toMultiPoint()) {
@@ -24,12 +24,11 @@ static void selectSurveyLabels(OGRFeature& feature) {
         auto& best = bins[key];
         if (!best || point->getZ() < best->getZ()) best = point;
     }
-    OGRMultiPoint labels;
+    auto labels = std::make_shared<OGRMultiPoint>();
     for (const auto& entry : bins)
-        if (labels.addGeometry(entry.second) != OGRERR_NONE)
+        if (labels->addGeometry(entry.second) != OGRERR_NONE)
             throw std::runtime_error("Cannot prepare OSEA survey labels");
-    if (feature.SetGeometry(&labels) != OGRERR_NONE)
-        throw std::runtime_error("Cannot set OSEA survey labels");
+    feature.setGeometry(std::move(labels));
 }
 
 bool drawable_layer(std::string_view name) {
@@ -50,26 +49,20 @@ bool SectorLightRelationships::considers(std::string_view acronym) {
         acronym.starts_with("BCN") || std::ranges::find(structures, acronym) != structures.end();
 }
 
-void SectorLightRelationships::observe(std::string_view acronym, const OGRFeature& feature) {
+void SectorLightRelationships::observe(std::string_view acronym, const ChartRow& feature) {
     if (!considers(acronym)) return;
     const bool collection = acronym == "C_AGGR";
     const bool light = acronym == "LIGHTS";
     const std::string_view owner = text_field(feature, "LNAM");
     if (owner.empty()) return;
-    const auto referencesIndex = feature.GetFieldIndex("LNAM_REFS");
-    const auto rolesIndex = feature.GetFieldIndex("FFPT_RIND");
-    if (referencesIndex < 0 || rolesIndex < 0) return;
-    const auto* references = feature.GetFieldAsStringList(referencesIndex);
-    int count{};
-    const auto* roles = feature.GetFieldAsIntegerList(rolesIndex, &count);
-    if (count == 0 || CSLCount(references) != count) return;
+    const auto* linked = feature.value("LNAM_REFS");
+    const auto* references = linked ? std::get_if<std::vector<std::string>>(linked) : nullptr;
+    const auto roles = feature.integers("FFPT_RIND");
+    if (roles.empty() || !references || references->size() != roles.size()) return;
     const auto expected = collection ? 3 : 2;
-    if (!std::ranges::all_of(std::span(roles, static_cast<std::size_t>(count)),
-                             [expected](int role) { return role == expected; })) {
-        return;
-    }
-    for (int i = 0; i < count; ++i) {
-        if (*references[i] != '\0' && references[i] != owner) assign(collection, references[i], owner);
+    if (!std::ranges::all_of(roles, [expected](auto role) { return role == expected; })) return;
+    for (const auto& reference : *references) {
+        if (!reference.empty() && reference != owner) assign(collection, reference, owner);
     }
     if (light) assign(false, owner, owner);
 }
@@ -77,16 +70,11 @@ void SectorLightRelationships::observe(std::string_view acronym, const OGRFeatur
 void SectorLightRelationships::apply(std::span<EncPoint> points, std::string_view cell) const {
     for (auto& point : points) {
         if (!equipment(point.acronym)) continue;
-        const auto field = [&](std::string_view name) -> std::string_view {
-            const auto it = std::ranges::find(point.attributes, name,
-                                               &std::pair<std::string, std::string>::first);
-            return it == point.attributes.end() ? std::string_view{} : it->second;
-        };
-        const auto id = field("LNAM");
+        const auto id = get(point, "LNAM");
         const auto structure = owner(false, id);
         if (!structure || structure->empty()) continue;
         if (*structure != id) point.attributes.emplace_back("PORTRAYAL_ASSOCIATED_SUPPORT", *structure);
-        const auto node = field("PORTRAYAL_LIGHT_NODE");
+        const auto node = get(point, "PORTRAYAL_LIGHT_NODE");
         if (node.empty()) continue;
         const auto range = owner(true, id);
         if (range && range->empty()) continue;
@@ -143,7 +131,7 @@ std::pair<EncOrigin, std::optional<double>> scanEncRecords(const ChartRecordSour
         else if (const auto* integer = std::get_if<std::int64_t>(attribute)) depth = *integer;
         else return;
         if (depth >= requested && depth < best && (!settings.date_range ||
-            visible_on_dates(*makePortrayalRecord(object, source.metadata.standard), settings.date_range))) best = depth;
+            visible_on_dates(ChartRow(object, source.metadata.standard), settings.date_range))) best = depth;
     }, [&](std::string_view, std::string_view type) {
         // Once the origin is known, only contour records can affect this pass.
         return (!origin && !coverage) || (best != requested && type == "DepthContour");
@@ -196,8 +184,12 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     const auto approximate_edges = input && s57 && patterns && patterns->geometry_portrayal
         ? index_approximate_edges(*input) : ApproximateEdges{};
     const auto node_qualities = input && s57 && patterns ? index_node_qualities(*input) : NodeQualities{};
+    const auto native = isNativeS101(records.metadata);
+    const Projection projection(origin.longitude, origin.latitude);
     std::unique_ptr<EncTopology> topology;
-    if (output && s57) topology = std::make_unique<EncTopology>(records, workspace, safety_contour, stop);
+    if (native || (output && s57)) topology = std::make_unique<EncTopology>(records, workspace, safety_contour, stop);
+    std::optional<NativeAssociations> associations;
+    if (native) associations.emplace(records, projection, settings.language, stop);
     SectorLightRelationships light_relationships(topology.get());
     std::optional<EncSceneConsumer> stream;
     if (output) {
@@ -213,9 +205,10 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
             };
         }
     }
-    GeometryReader reader(Projection(origin.longitude, origin.latitude), layout, patterns, metres_per_mm, line_metres_per_mm,
+    GeometryReader reader(projection, layout, patterns, metres_per_mm, line_metres_per_mm,
                           settings, safety_contour, approximate_edges, node_qualities,
                           stream ? &*stream : nullptr, workspace, topology.get(), stop, areaGeometry, origin);
+    if (associations) reader.associate(&*associations);
     if (input && s57 && input->GetLayerByName("NEWOBJ")) {
         if (auto* systems = input->GetLayerByName("M_NSYS")) {
             reader.read_buoyage_systems(*systems);
@@ -231,10 +224,10 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
             const bool depths = acronym == "DEPARE" && !object.sourceType.starts_with("osea:");
             const bool lights = s57 && SectorLightRelationships::considers(acronym);
             if (!depths && !lights) return;
-            const auto feature = makePortrayalRecord(object, standard, input);
-            if (!visible_on_dates(*feature, settings.date_range)) return;
-            if (depths) reader.indexDepthAreas(*feature);
-            if (lights) light_relationships.observe(acronym, *feature);
+            const ChartRow feature(object, standard);
+            if (!visible_on_dates(feature, settings.date_range)) return;
+            if (depths) reader.indexDepthAreas(feature);
+            if (lights) light_relationships.observe(acronym, feature);
         }, [&](std::string_view source, std::string_view type) {
             // Inland features can depend on the numeric OBJL attribute.
             if (s57) return inland || source == "DEPARE" || type == "DepthArea" ||
@@ -261,41 +254,42 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
         }
         const auto sourceRecord = static_cast<std::uint32_t>(ordinal);
         if (object.sourceType == "osea:QualityOfSurvey") return; // Inspection and spatial metadata only.
+        if (native && object.type == "TextPlacement") return; // Drawn with the feature it belongs to.
         const auto acronym = portrayalAcronym(object, standard, inland24);
         if (acronym != "M_COVR" && acronym != "M_QUAL" && !drawable_layer(acronym) &&
             !(chart1Metadata && acronym == "M_NSYS")) {
             return;
         }
-        const auto feature = makePortrayalRecord(object, standard, input);
+        ChartRow feature(object, standard);
         if (acronym == "M_COVR") {
-            if (const auto* geometry = feature->GetGeometryRef()) {
-                const auto category = number(*feature, "CATCOV").value_or(1);
+            if (const auto* geometry = feature.geometry()) {
+                const auto category = number(feature, "CATCOV").value_or(1);
                 reader.include_coverage(*geometry, static_cast<int>(category));
             }
             return;
         }
-        if (!visible_on_dates(*feature, settings.date_range)) {
+        if (!visible_on_dates(feature, settings.date_range)) {
             ++rejected.date;
             return;
         }
-        if (!output && s57) light_relationships.observe(acronym, *feature);
-        const auto* geometry = feature->GetGeometryRef();
+        if (!output && s57) light_relationships.observe(acronym, feature);
+        const auto* geometry = feature.geometry();
         const bool paper_isogon = settings.paper_isogonics && acronym == "MAGVAR" &&
             geometry && geometry->getDimension() == 1 &&
-            std::abs(number(*feature, "VALMAG").value_or(181)) <= 180;
+            std::abs(number(feature, "VALMAG").value_or(181)) <= 180;
         if (feature_info || paper_isogon) {
-            reader.inspect(cell_id, acronym, *feature, paper_isogon);
+            reader.inspect(cell_id, acronym, feature, paper_isogon);
         }
         if (object.sourceType == "osea:Sounding") {
             const auto* dataset = featureAttribute(object.sourceAttributes,"osea:dataset");
-            if (dataset && attributeText(*dataset) == "PANGAEA.898407") selectSurveyLabels(*feature);
+            if (dataset && attributeText(*dataset) == "PANGAEA.898407") selectSurveyLabels(feature);
         }
         if (!paper_isogon) {
             if (acronym == "M_QUAL" && !data_quality) ++rejected.category;
-            else reader.read(acronym, *feature, object, standard, sourceRecord);
+            else reader.read(acronym, feature, sourceRecord);
         }
     }, select);
-    if (s57 && patterns) {
+    if ((s57 || native) && patterns) {
         const auto emit = [&](const OGRLineString& edge, bool dashed) {
             if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
             reader.add_safety_boundary(edge, dashed);

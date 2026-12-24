@@ -489,14 +489,12 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
         // selection ranks them together by coverage and screen position.
         std::ranges::stable_sort(cells, {}, [&](const auto& cell) { return cancellation->rank(cell); });
     }
-    std::set<fs::path> local;
-    for (const auto& input : sources.localInputs) {
-        attempt([&] {
-            const auto found = listLocalChartInputs(input, stop);
-            local.insert(found.begin(), found.end());
-        });
+    LocalCharts local;
+    if (!sources.localInputs.empty()) {
+        local = findLocalCharts(sources.localInputs, sources.cacheDirectory, stop);
+        for (const auto& error : local.errors) attempt([&] { throw std::runtime_error(error); });
     }
-    const std::size_t total = cells.size() + local.size() + sources.localCells.size();
+    const std::size_t total = cells.size() + local.sources.size() + sources.localCells.size();
     std::size_t completed = 0;
     const auto ensureCompiler = [&](Priority priority, bool needsVector) -> const ChartCompiler& {
         if (needsVector && (!impl_->compiler || !impl_->compiler->vectorReady())) {
@@ -541,7 +539,7 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
                 if (index + 1 < cells.size()) progress(completed, total, cells[index + 1]);
             }, cancellation);
     }
-    const std::vector<fs::path> paths(local.begin(), local.end());
+    const auto& paths = local.sources;
     for (std::size_t index = 0; index < paths.size() && !stop.stop_requested();) {
         const auto& compiler = ensureCompiler(Priority::visibleChart, true);
         const auto& path = paths[index];

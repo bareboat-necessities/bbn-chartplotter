@@ -13,6 +13,7 @@
 #include "enc/light_stroke.hpp"
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/enc.hpp"
+#include "portrayal/point_fields.hpp"
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"
 
@@ -423,7 +424,7 @@ void addFogLabels(EncScene& scene) {
         if (point.acronym != "FOGSIG") {
             continue;
         }
-        const auto description = encFogSignalCode(point.attributes);
+        const auto description = encFogSignalCode(point);
         if (description.empty()) {
             continue;
         }
@@ -443,10 +444,7 @@ void addFogLabels(EncScene& scene) {
         label.attributes.emplace_back("ENC_PLACE_CLASS", "FOGSIG");
         const auto parent = classifyPointVisibility(point, scene.compilation_scale, scene.usage_band, scene.inland);
         label.attributes.emplace_back("PORTRAYAL_PARENT_FEATURE", std::to_string(parent.feature));
-        if (auto limit = std::ranges::find(point.attributes, "SCAMIN", &std::pair<std::string, std::string>::first);
-            limit != point.attributes.end()) {
-            label.attributes.push_back(*limit);
-        }
+        if (const auto limit = find(point, "SCAMIN"); limit != point.attributes.end()) label.attributes.push_back(*limit);
         labels.push_back(std::move(label));
     }
     scene.points.insert(scene.points.end(), std::make_move_iterator(labels.begin()),
@@ -472,11 +470,7 @@ std::map<std::pair<float, float>, ReliefAnchor> reliefAnchors(const EncScene& sc
     std::map<std::pair<float, float>, ReliefAnchor> anchors;
     for (const auto& point : scene.points) {
         if (point.motif) continue;
-        const auto field = [&](std::string_view name) -> std::string_view {
-            const auto found = std::ranges::find(point.attributes, name,
-                                                 &std::pair<std::string, std::string>::first);
-            return found == point.attributes.end() ? std::string_view{} : std::string_view{found->second};
-        };
+        const auto field = [&](Field name) { return get(point, name); };
         const auto placeClass = field("ENC_PLACE_CLASS");
         const bool geographic = placeClass.empty()
             ? reliefGeographicClass(point.acronym) && (!field("OBJNAM").empty() || !field("NOBJNM").empty())
@@ -487,7 +481,7 @@ std::map<std::pair<float, float>, ReliefAnchor> reliefAnchors(const EncScene& sc
         // sources share an anchor, omit the label rather than show an aid code.
         anchor.otherText |= !geographic;
         const bool buoy = point.acronym.starts_with("BOY") || point.acronym == "LITFLT" ||
-                          point.acronym == "LITVES" || (point.acronym == "MORFAC" && field("CATMOR") == "7");
+                          point.acronym == "LITVES" || mooringBuoy(point);
         const bool beacon = point.acronym.starts_with("BCN");
         anchor.buoy |= buoy;
         anchor.beacon |= beacon;
