@@ -37,6 +37,8 @@ struct LayerMenuEntry {
     std::optional<LayerMenuNumber> number{};
     // An opt-in source that starts disabled is not a hidden-layer warning.
     bool notifyWhenHidden{true};
+    // Not chart content, so Show all leaves it alone.
+    bool tool{};
 
     bool operator==(const LayerMenuEntry&) const = default;
 };

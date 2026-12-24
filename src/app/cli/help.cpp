@@ -215,6 +215,8 @@ Viewer controls
   R resets orientation. Home restores the starting view. F11 toggles fullscreen.
   Click or tap to inspect. Tab cycles picks, A loads more, Delete clears.
   C toggles the center cursor. Enter inspects at the cursor.
+  M or the ruler button measures the shortest distance. Drag the round grips.
+  The line ignores land, depth and hazards. It is not a safe route.
   F7/F8 edit safety contour/depth. P cycles palettes, D decluttering, U units.
   Ctrl+S toggles the bottom status bar. Tap it or press F10 for details.
   Ctrl+B shows or hides the chart piano. Tap a key to choose a chart.
@@ -222,7 +224,7 @@ Viewer controls
   Shift+L opens the Layers panel. Toggle individual chart providers,
   NOAA online tiles, chart features, relief and basemap, then choose Apply.
   O toggles the original KAP image when raster filtering is enabled.
-  F9 reports chart visibility and cache usage. Esc closes the panel or viewer.
+  F9 reports chart visibility and cache usage. Esc closes the panel, ruler or viewer.
 
 Without inputs, the viewer reopens the last view or starts at US5NYCBG.
 OSM basemap and OpenSeaMap © OpenStreetMap contributors, ODbL.

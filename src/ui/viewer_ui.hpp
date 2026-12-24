@@ -11,6 +11,7 @@
 #include "hydro/worker.hpp"
 #include "navigation/indicators.hpp"
 #include "ui/chart_piano.hpp"
+#include "ui/measure_tool.hpp"
 #include "ui/pack_manager.hpp"
 #include "ui/selection_inspector.hpp"
 #include "ui/status_bar.hpp"
@@ -43,6 +44,7 @@ public:
 
     // The viewer supplies the active chart stack and consumes the resulting quilt.
     [[nodiscard]] ChartPiano& piano() { return piano_; }
+    [[nodiscard]] const MeasureTool& measure() const { return measure_; }
     [[nodiscard]] bool wantsStatus() const { return statusBar_.enabled() || traceStatus_; }
     [[nodiscard]] double statusHeight() const { return statusBar_.height(); }
     [[nodiscard]] bool menuOpen() const { return layerMenu_.open() || packs_.open(); }
@@ -87,6 +89,8 @@ public:
 
 private:
     Action applyLayers(Interaction& interaction);
+    bool measureInput(const SDL_Event& event, Interaction& interaction);
+    void drawMeasure(const UiFrame& frame);
     void resetInspection();
     bool vesselInput(const SDL_Event&, Point);
     void drawVessel(const UiFrame&);
@@ -96,7 +100,7 @@ private:
     double lookAheadSeconds_{30};
     navigation::Clock::time_point lastTick_{};
     navigation::Clock::time_point lastInfo_{};
-    std::optional<std::tuple<Point, View, ChartPalette, std::uint64_t, unsigned>> vesselLayout_;
+    std::optional<std::tuple<Point, View, ChartPalette, std::uint64_t, unsigned, Bounds, double>> vesselLayout_;
     void indicators(const UiFrame&, const ActivePlan&);
     navigation::ZoomLevel zoom_{};
     std::string reference_;
@@ -111,6 +115,7 @@ private:
     LayerMenu layerMenu_;
     PackManager packs_;
     ChartPiano piano_;
+    MeasureTool measure_;
     StatusBar statusBar_;
     bool traceStatus_{};
     std::string lastStatus_;

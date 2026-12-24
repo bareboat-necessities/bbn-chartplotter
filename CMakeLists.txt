@@ -326,7 +326,7 @@ add_library(chart-language STATIC src/ui/language.cpp)
 target_include_directories(chart-language PUBLIC src)
 
 add_library(chart-ui STATIC
-    src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
+    src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/measure_tool.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
     src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
 target_sources(chart-ui PRIVATE src/ui/pack_manager.cpp)
 target_include_directories(chart-ui PRIVATE "${NLOHMANN_INCLUDE_DIR}")
@@ -700,6 +700,11 @@ if(BUILD_TESTING)
     target_link_libraries(status-bar-tests PRIVATE chart-ui)
     add_test(NAME status-bar-tests COMMAND status-bar-tests)
     set_tests_properties(status-bar-tests PROPERTIES TIMEOUT 10)
+    add_executable(measure-tool-tests tests/measure_tool_tests.cpp)
+    target_link_libraries(measure-tool-tests PRIVATE chart-ui)
+    add_test(NAME measure-tool-tests COMMAND measure-tool-tests)
+    set_tests_properties(measure-tool-tests PROPERTIES TIMEOUT 20)
+
     add_executable(chart-piano-tests tests/chart_piano_tests.cpp)
     target_link_libraries(chart-piano-tests PRIVATE chart-ui)
     add_test(NAME chart-piano-tests COMMAND chart-piano-tests)

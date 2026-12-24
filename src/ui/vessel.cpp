@@ -121,7 +121,9 @@ void ViewerUi::drawVessel(const UiFrame& f) {
     const unsigned flags = unsigned(fix) | unsigned(orientation.mode) << 3 | orientation.unavailable << 5 |
         visible << 6 | l.gps << 7 | l.compass << 8 | l.ownship << 9 | inspectFix_ << 10 |
         l.accuracy << 11 | l.headingLine << 12 | l.predictor << 13 | l.outline << 14 | l.follow << 15 | l.geoPanel << 16;
-    auto layout = std::tuple{size, f.view, f.palette, vessel.generation, flags};
+    const auto ruler = measure_.button();
+    const auto bottom = size.y - statusHeight() - piano_.height() - measure_.height() - 16;
+    auto layout = std::tuple{size, f.view, f.palette, vessel.generation, flags, ruler, bottom};
     if (vesselLayout_ == layout) return;
     constexpr auto first = std::numeric_limits<OverlayId>::max() - 6000;
     OverlayBatch batch;
@@ -140,11 +142,8 @@ void ViewerUi::drawVessel(const UiFrame& f) {
     };
     const auto& s = vessel.state;
     if (visible && l.gps && inspectFix_ && !(l.geoPanel && size.x < 540)) {
-        double y = NavigationLayout(size.x, l.gps, l.compass).unitsTop() + 50;
-        auto line = [&](std::string value) {
-            if (y < size.y - statusHeight() - piano_.height() - 16) text({size.x - 228, y}, value, 220);
-            y += 19;
-        };
+        std::vector<std::string> lines;
+        auto line = [&](std::string value) { lines.push_back(std::move(value)); };
         if (auto p = s.position) {
             line(std::format("{:.5f}, {:.5f}", p->latitude, p->longitude));
             line(std::format("{} {:.1f} s", ui::tr("Age"), vessel.age(Clock::now())->count()));
@@ -154,6 +153,11 @@ void ViewerUi::drawVessel(const UiFrame& f) {
         if (s.speedMetresPerSecond) line(std::format("SOG {:.2f} m/s", *s.speedMetresPerSecond));
         if (s.courseTrue) line(std::format("COG {:.1f} T", *s.courseTrue));
         if (s.heading()) line(std::format("HDG {:.1f} T", *s.heading()));
+        auto place = NavigationLayout(size.x, l.gps, l.compass).details(ruler, bottom, lines.size());
+        for (auto& value : lines) {
+            if (place.y < bottom) text({place.x, place.y}, std::move(value), place.width);
+            place.y += NavigationLayout::Details::spacing;
+        }
     }
     if (visible && l.ownship && s.position && std::abs(s.position->latitude) <= 85.05112878) {
         const ChartCoordinates camera(f.view, size, size);
