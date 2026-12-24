@@ -126,6 +126,27 @@ inline const std::string& narrow(const fs::path& path) { return path.native(); }
 #endif
 inline const std::string narrow(const char* text) { return text; }
 std::FILE* openStream(const fs::path& path, const char* mode);
+// Hints for long sequential files. They return without waiting for the device
+// and have no effect outside Linux.
+void startWriteback(int fd, std::uint64_t offset, std::uint64_t size);
+void dropCache(int fd, std::uint64_t offset, std::uint64_t size);
+void readAhead(int fd, std::uint64_t offset, std::uint64_t size);
+// On Linux, sync() waits until all writes to the filesystem that holds this
+// directory are durable. One call replaces a flush per file. Construct it
+// before the first write: another process can otherwise be the only one that
+// learns of an earlier write error.
+class FilesystemSync {
+    int file_{-1};
+
+public:
+    explicit FilesystemSync(const fs::path& directory);
+    ~FilesystemSync();
+    FilesystemSync(const FilesystemSync&) = delete;
+    FilesystemSync& operator=(const FilesystemSync&) = delete;
+    void sync();
+};
+// Make created and renamed entries of one directory durable.
+void syncDirectory(const fs::path& directory);
 void initializeRuntime();
 void lowerThreadPriority();
 std::uint64_t physicalMemory();

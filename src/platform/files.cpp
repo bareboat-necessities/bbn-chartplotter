@@ -229,6 +229,12 @@ std::FILE* openStream(const fs::path& path, const char* mode) {
     const std::wstring wideMode(mode, mode + std::strlen(mode));
     return ::_wfopen(path.c_str(), wideMode.c_str());
 }
+void startWriteback(int, std::uint64_t, std::uint64_t) {}
+void dropCache(int, std::uint64_t, std::uint64_t) {}
+void readAhead(int, std::uint64_t, std::uint64_t) {}
+FilesystemSync::FilesystemSync(const fs::path&) {}
+FilesystemSync::~FilesystemSync() = default;
+void FilesystemSync::sync() {}
 void lowerThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
 void initializeRuntime() {
     // libcurl uses Schannel, which verifies servers against the Windows
@@ -274,6 +280,34 @@ std::string processStamp(std::string_view pid) {
 #else
 namespace chart::platform {
 std::FILE* openStream(const fs::path& path, const char* mode) { return std::fopen(path.c_str(), mode); }
+#ifdef __linux__
+void startWriteback(int fd, std::uint64_t offset, std::uint64_t size) {
+    (void)::sync_file_range(fd, static_cast<off64_t>(offset), static_cast<off64_t>(size), SYNC_FILE_RANGE_WRITE);
+}
+void dropCache(int fd, std::uint64_t offset, std::uint64_t size) {
+    (void)::posix_fadvise(fd, static_cast<off_t>(offset), static_cast<off_t>(size), POSIX_FADV_DONTNEED);
+}
+void readAhead(int fd, std::uint64_t offset, std::uint64_t size) {
+    (void)::posix_fadvise(fd, static_cast<off_t>(offset), static_cast<off_t>(size), POSIX_FADV_WILLNEED);
+}
+FilesystemSync::FilesystemSync(const fs::path& directory)
+    : file_(platform::open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) {
+    if (file_ < 0) throw std::system_error(errno, std::generic_category(), "Open " + directory.string());
+}
+FilesystemSync::~FilesystemSync() { platform::close(file_); }
+void FilesystemSync::sync() {
+    while (::syncfs(file_) != 0) {
+        if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "Save files");
+    }
+}
+#else
+void startWriteback(int, std::uint64_t, std::uint64_t) {}
+void dropCache(int, std::uint64_t, std::uint64_t) {}
+void readAhead(int, std::uint64_t, std::uint64_t) {}
+FilesystemSync::FilesystemSync(const fs::path&) {}
+FilesystemSync::~FilesystemSync() = default;
+void FilesystemSync::sync() {}
+#endif
 void initializeRuntime() {}
 void lowerThreadPriority() { (void)::nice(10); }
 std::uint64_t physicalMemory() {
@@ -307,3 +341,15 @@ std::string processStamp(std::string_view pid) {
 }
 } // namespace chart::platform
 #endif
+
+namespace chart::platform {
+void syncDirectory(const fs::path& directory) {
+    const int fd = platform::open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int error = fd < 0 ? errno : 0;
+    while (!error && platform::fsync(fd) != 0) {
+        if (errno != EINTR) error = errno;
+    }
+    if (fd >= 0) platform::close(fd);
+    if (error) throw std::system_error(error, std::generic_category(), "Sync " + directory.string());
+}
+} // namespace chart::platform

@@ -159,6 +159,21 @@ A local amd64 experiment used 1,633 Japan cells and 822,990 records from the sam
 | 4 | 20.19 | 16.67 | 17.64 | 17.64 | 25.0% |
 | 8 | 19.07 | 14.21 | 15.24 | 15.24 | 35.2% |
 
+## Pack installation on microSD
+
+| NOAA Pacific pack, modelled board and card | Before | After |
+| --- | ---: | ---: |
+| Charts, 533 MB in 9,347 files, downloaded at 10 MB/s | 71 s | 56 s |
+| Charts, installed from USB | 36 s | 35 s |
+| Terrain, 2.07 GB, installed from USB | 232 s | 110 s |
+
+Each value is one run and includes the time until all data is on the card. The model is an ext4 image that writes 20 MB/s, reads 39 MB/s and needs about 35 ms to sync a 4 KiB write. The process has 2.5 GB of page cache, about a third of each x86-64 core and no SHA-256 instructions. It is not a substitute for a run on a Raspberry Pi. The USB drive is not modelled, so its reads cost almost nothing.
+
+- **Extraction overlaps the download.** Volumes are not read back unless a checksum fails. Decoding, hashing and file output have one thread each, and at most about 20 MiB is queued between them.
+- **Writing starts at once.** The kernel leaves up to a tenth of the memory unwritten, and then stops the installer until it has caught up. The installer starts the writeback of files of 256 KiB or more itself. Smaller files stay with the kernel, which merges them into larger writes.
+- **The card holds the data before the pack activates.** One `syncfs` call replaces a sync per file. Before, `Activated` appeared up to 13 s before the last write reached the card. A chart pack installed from USB therefore reports its activation later, after 35 s instead of 23 s, although the card finishes at the same time.
+- **Verification reads ahead.** `PRAGMA quick_check` visits most pages of a database from the end to the start, which defeats the readahead of the kernel. If a terrain database no longer fits in the page cache, each 4 KiB page costs one random read. The installer requests the preceding 2 MiB instead. With 600 MB of cache, the check of the terrain database read 33 MB/s instead of 4 MB/s. Pages of the volumes are dropped from the cache early, so that a database is often still cached when its check starts.
+
 ## Dynamic overlays
 
 ```sh

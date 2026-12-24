@@ -154,8 +154,12 @@ void syncGenerationArtifact(const fs::path& artifact, const fs::path& cacheRoot)
     syncGenerationArtifacts(std::span(&artifact, 1), cacheRoot);
 }
 
-void syncGenerationArtifacts(std::span<const fs::path> artifacts, const fs::path& cacheRoot) {
+void syncGenerationArtifacts(std::span<const fs::path> artifacts, const fs::path& cacheRoot, std::stop_token stop) {
     if (artifacts.empty()) return;
+    // A slow card can take seconds per file.
+    const auto checkStop = [&] {
+        if (stop.stop_requested()) throw std::runtime_error("Chart generation sync canceled");
+    };
     std::set<fs::path, std::greater<>> directories;
     const auto root = cacheRoot.lexically_normal();
     for (const auto& artifact : artifacts) {
@@ -163,6 +167,7 @@ void syncGenerationArtifacts(std::span<const fs::path> artifacts, const fs::path
         if (relative.empty() || *relative.begin() == "..") {
             throw std::invalid_argument("Generation artifact outside chart cache");
         }
+        checkStop();
         syncPath(artifact, 0);
         for (auto parent = relative.parent_path(); !parent.empty(); parent = parent.parent_path()) {
             directories.insert(parent);
@@ -170,7 +175,10 @@ void syncGenerationArtifacts(std::span<const fs::path> artifacts, const fs::path
     }
     // A child path sorts after its parent. Flush children first and sync
     // every shared directory once after all contents are on disk.
-    for (const auto& directory : directories) syncPath(cacheRoot / directory, O_DIRECTORY);
+    for (const auto& directory : directories) {
+        checkStop();
+        syncPath(cacheRoot / directory, O_DIRECTORY);
+    }
     syncPath(cacheRoot, O_DIRECTORY);
 }
 

@@ -456,6 +456,12 @@ class PackReaders {
     };
     std::list<Entry> recent_;
 public:
+    PackReaders() {
+        // Closing a raster uses GDAL's PROJ context for this thread. Create the
+        // context first, so that it outlives these readers when the thread ends.
+        // Otherwise GDAL creates another one then and never frees it.
+        const OGRSpatialReference context;
+    }
     RegionalReader& acquire(const RegionalReliefRaster& source, TerrainTileId id) {
         const auto hit = std::ranges::find(recent_, source, &Entry::source);
         if (hit == recent_.end()) {

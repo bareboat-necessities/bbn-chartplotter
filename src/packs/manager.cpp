@@ -1,14 +1,14 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
 #include "packs/manager.hpp"
+#include "packs/integrity_vfs.hpp"
 #include "packs/noaa_agreement.hpp"
+#include "packs/unpack.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/pack_roots.hpp"
 #include "terrain/pack_index.hpp"
 #include "cache/cache_lock.hpp"
 #include "downloader/http_fetch.hpp"
 #include <nlohmann/json.hpp>
-#include <openssl/evp.h>
-#include <zstd.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -57,26 +57,6 @@ bool token(std::string_view s) {
 }
 bool digestText(std::string_view s) {
     return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == s.npos;
-}
-void safePath(std::string_view s) {
-    require(!s.empty() && s.size() <= 1024 && s.back() != '/', "Invalid path");
-    std::string first(s.substr(0,s.find('/')));
-    for (auto& c : first) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
-    require(first != ".bbn-index", "Reserved verification index");
-    while (!s.empty()) {
-        auto part = s.substr(0,s.find('/'));
-        require(!part.empty() && part.size() <= 200 && part.back() != '.' && part.back() != ' ' &&
-            part.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.@+ =,-") == part.npos,
-            "Unsafe pack filename");
-        std::string name(part.substr(0,part.find('.')));
-        while (name.ends_with(' ')) name.pop_back();
-        for (auto& c : name) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
-        require(name != "nul" && name != "prn" && name != "aux" && name != "con" &&
-            !(name.size()==4 && (name.starts_with("com") || name.starts_with("lpt")) &&
-              name[3]>='0' && name[3]<='9'), "Reserved filename");
-        if (s.size()==part.size()) break;
-        s.remove_prefix(part.size()+1);
-    }
 }
 std::set<std::string> rasterIdentities(const Json& m) {
     const auto& ids = m.at("indexed_ids");
@@ -199,18 +179,6 @@ void validate(const Json& m) {
                 count && size && bytes, "Empty or unsupported pack");
     }
 }
-struct Hash {
-    std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx{EVP_MD_CTX_new(),EVP_MD_CTX_free};
-    Hash() { require(ctx && EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"SHA-256 init"); }
-    void add(const void* data, size_t n) { require(EVP_DigestUpdate(ctx.get(),data,n)==1,"SHA-256 update"); }
-    std::string finish() {
-        unsigned char bytes[32];
-        require(EVP_DigestFinal_ex(ctx.get(),bytes,nullptr)==1,"SHA-256 finish");
-        std::ostringstream out;
-        for (auto b : bytes) out << std::hex << std::setw(2) << std::setfill('0') << unsigned(b);
-        return out.str();
-    }
-};
 template<class F> void blocks(const fs::path& path, std::stop_token stop, F consume) {
     std::vector<char> buffer(256*1024);
     std::ifstream file(path,std::ios::binary);
@@ -221,8 +189,8 @@ template<class F> void blocks(const fs::path& path, std::stop_token stop, F cons
     }
     require(file.eof() && !file.bad(),"Pack read failed");
 }
-sqlite::Connection openDb(const fs::path& path, int flags) {
-    return sqlite::open(reinterpret_cast<const char*>(path.u8string().c_str()),flags);
+sqlite::Connection openDb(const fs::path& path, int flags, const char* vfs=nullptr) {
+    return sqlite::open(reinterpret_cast<const char*>(path.u8string().c_str()),flags,"Open SQLite database",vfs);
 }
 void integrity(const fs::path& path) {
     if (path.extension()!=".sqlite" && path.extension()!=".sqlite3") return;
@@ -231,7 +199,7 @@ void integrity(const fs::path& path) {
     require(fs::file_size(path)>=512 && input.read(header,sizeof(header)) &&
             std::memcmp(header,"SQLite format 3",sizeof(header))==0,"Invalid SQLite header");
     input.close();
-    auto db = openDb(path,SQLITE_OPEN_READONLY);
+    auto db = openDb(path,SQLITE_OPEN_READONLY,integrityVfs());
     sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF; PRAGMA cache_size=-2048");
     const auto name=path.filename().string();
     if (name=="chart-inventory.sqlite" || name.starts_with("features.sqlite")) {
@@ -253,77 +221,6 @@ void integrity(const fs::path& path) {
     require(test.row() && test.textView(0)=="ok" && !test.row(),"Corrupt pack database");
 }
 
-// A volume boundary can bisect a frame, header, name or file. Keep at most
-// one record open. The index stores the original headers for readback.
-class Extract {
-    fs::path root;
-    std::ofstream index, file;
-    std::string pending;
-    size_t needed=8;
-    enum class Phase { magic, header, path, body } phase=Phase::magic;
-    U64 remaining{}, total, count;
-    Hash hash;
-    void complete() {
-        file.close();
-        phase=Phase::header;
-        needed=12;
-    }
-public:
-    Extract(fs::path to,const Json& m): root(std::move(to)), index(root/".bbn-index",std::ios::binary),
-        total(m.at("installed_size").get<U64>()),count(m.at("file_count").get<U64>()) {
-        index.exceptions(std::ios::failbit|std::ios::badbit);
-        file.exceptions(std::ios::failbit|std::ios::badbit);
-    }
-    void accept(const char* data,size_t length) {
-        hash.add(data,length);
-        std::string_view input(data,length);
-        while (!input.empty()) {
-            if (phase==Phase::body) {
-                auto n=std::min<U64>(remaining,input.size());
-                file.write(input.data(),n);
-                input.remove_prefix(n);
-                if (!(remaining-=n)) complete();
-                continue;
-            }
-            auto n=std::min(needed-pending.size(),input.size());
-            pending.append(input.substr(0,n));
-            input.remove_prefix(n);
-            if (pending.size()!=needed) continue;
-            if (phase==Phase::magic) {
-                require(pending==std::string("BBNPAK1\0",8),"Invalid BBN signature");
-                phase=Phase::header;
-                needed=12;
-            } else if (phase==Phase::header) {
-                require(count>0,"Too many files");
-                --count;
-                static_assert(std::endian::native==std::endian::little);
-                std::uint32_t bytes{};
-                std::memcpy(&bytes,pending.data(),4);
-                std::memcpy(&remaining,pending.data()+4,8);
-                require(bytes && bytes<=1024 && remaining<=total,"Invalid record size");
-                total-=remaining;
-                needed=bytes;
-                phase=Phase::path;
-                index << pending;
-            } else {
-                safePath(pending);
-                auto path=root/pending;
-                fs::create_directories(path.parent_path());
-                require(!fs::exists(path),"Duplicate entry");
-                index << pending;
-                file.open(path,std::ios::binary);
-                phase=Phase::body;
-                if (!remaining) complete();
-            }
-            pending.clear();
-        }
-    }
-    void finish(const Json& m) {
-        index.close();
-        require(!total && !count && pending.empty() && phase==Phase::header &&
-            m.at("content_sha256")==hash.finish(),"Incomplete or damaged pack");
-    }
-};
 void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool rehash) {
     const auto resolved=fs::canonical(root);
     Hash hash;
@@ -411,9 +308,17 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
             require(fs::is_regular_file(root/name),"Missing vector database");
     }
 }
+// Bytes go to the extractor as they arrive. A retry repeats the prefix that is
+// already on disk, but the extractor sees every byte once. Sets damaged if it
+// consumed bytes that were then discarded.
 void download(const std::string& url,const fs::path& dest,const Json& part,
-              std::stop_token stop,std::ostream& out) {
+              std::stop_token stop,std::ostream& out,Unpacker& files,bool& damaged) {
     auto size=part.at("size").get<U64>();
+    U64 extracted=0;
+    auto discard=[&] {
+        damaged|=extracted>0;
+        fs::remove(dest);
+    };
     for (int attempt=0;;++attempt) {
         check(stop);
         chart::HttpFetchOptions options;
@@ -422,7 +327,19 @@ void download(const std::string& url,const fs::path& dest,const Json& part,
         require(!fs::is_symlink(dest) && (!fs::exists(dest) ||
                 (fs::is_regular_file(dest) && fs::hard_link_count(dest)==1)), "Unsafe partial download");
         Hash digest;
-        options.onWrite=[&](const char* p,size_t n){ digest.add(p,n); };
+        VolumeCache cache(dest,VolumeCache::download);
+        U64 position=0;
+        options.onWrite=[&](const char* p,size_t n){
+            digest.add(p,n);
+            cache.advance(n);
+            const auto seen=size_t(std::min<U64>(n,extracted-std::min(extracted,position)));
+            position+=n;
+            if (damaged || seen==n) return;
+            extracted=position;
+            // Let a transfer finish if extraction fails. Its checksum decides
+            // whether the volume or the pack is at fault.
+            static_cast<void>(files.add(p+seen,n-seen));
+        };
         options.resumeFrom=fs::exists(dest)?fs::file_size(dest):0;
         chart::HttpFetchResult result;
         chart::DownloadProgress report=[&](U64 n,U64){out << n << "/" << size << " bytes\n" << std::flush;};
@@ -432,10 +349,10 @@ void download(const std::string& url,const fs::path& dest,const Json& part,
             if (options.resumeFrom && options.resumeFrom<=size) blocks(dest,stop,options.onWrite);
             if (options.resumeFrom<size) chart::fetchHttps(url,dest,size,stop,options,result);
             if (fs::file_size(dest)==size && digest.finish()==field(part,"sha256")) return;
-            fs::remove(dest);
+            discard();
             throw std::runtime_error("Volume checksum mismatch");
         } catch (...) {
-            if (result.rangeRefused) fs::remove(dest);
+            if (result.rangeRefused) discard();
             if (attempt>=3 || stop.stop_requested()) throw;
             std::this_thread::sleep_for(500ms*(1<<attempt));
         }
@@ -443,38 +360,49 @@ void download(const std::string& url,const fs::path& dest,const Json& part,
 }
 void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop_token stop,std::ostream& out) {
     const auto id=field(m,"id");
-    Extract sink(stage,m);
-    std::unique_ptr<ZSTD_DCtx,decltype(&ZSTD_freeDCtx)> decoder(ZSTD_createDCtx(),ZSTD_freeDCtx);
-    require(decoder && !ZSTD_isError(ZSTD_DCtx_setParameter(decoder.get(),ZSTD_d_windowLogMax,25)),
-            "Cannot create bounded Zstd decoder");
-    std::vector<char> buffer(256*1024);
-    size_t more=1;
-    for (const auto& part:m.at("volumes")) {
+    const auto bytes=m.at("installed_size").get<U64>(), count=m.at("file_count").get<U64>();
+    auto finish=[&](Unpacker& files) {
+        require(files.finish()==field(m,"content_sha256"),"Incomplete or damaged pack");
+    };
+    auto volume=[&](const Json& part) {
         auto name=field(part,"name");
-        out << name << '\n' << std::flush;
+        if (source.empty()) return stage.parent_path()/(field(part,"sha256")+".part");
         auto path=source/name;
-        if (source.empty()) {
-            path=stage.parent_path()/(field(part,"sha256")+".part");
-            download(std::string(base)+id+"-v1-"+field(m,"revision")+"/"+name,path,part,stop,out);
-        } else if (!fs::exists(path) && m.at("volumes").size()==1) path=source/(id+".bbnpak");
-        require(!fs::is_symlink(path) && fs::file_size(path)==part.at("size").get<U64>(),"Wrong volume size");
-        Hash hash;
-        blocks(path,stop,[&](const char* data,size_t n) {
-            hash.add(data,n);
-            ZSTD_inBuffer input{data,n,0};
-            while (input.pos<n) {
-                check(stop);
-                require(more!=0,"Trailing compressed bytes");
-                ZSTD_outBuffer output{buffer.data(),buffer.size(),0};
-                more=ZSTD_decompressStream(decoder.get(),&output,&input);
-                require(!ZSTD_isError(more),"Corrupt Zstd frame");
-                sink.accept(buffer.data(),output.pos);
-            }
-        });
-        require(hash.finish()==field(part,"sha256"),"Incorrect volume hash");
+        if (!fs::exists(path) && m.at("volumes").size()==1) path=source/(id+".bbnpak");
+        return path;
+    };
+    bool damaged=false;
+    if (source.empty()) {
+        Unpacker files(stage,bytes,count,stop);
+        for (const auto& part:m.at("volumes")) {
+            auto name=field(part,"name");
+            out << name << '\n' << std::flush;
+            download(std::string(base)+id+"-v1-"+field(m,"revision")+"/"+name,volume(part),part,stop,out,files,damaged);
+            if (!damaged) files.check();
+        }
+        if (!damaged) finish(files);
     }
-    require(!more,"Truncated compressed frame");
-    sink.finish(m);
+    if (!source.empty() || damaged) {
+        // Install from USB, or start over from the verified downloads.
+        fs::remove_all(stage);
+        fs::create_directories(stage);
+        Unpacker files(stage,bytes,count,stop);
+        for (const auto& part:m.at("volumes")) {
+            out << field(part,"name") << '\n' << std::flush;
+            const auto path=volume(part);
+            require(!fs::is_symlink(path) && fs::file_size(path)==part.at("size").get<U64>(),"Wrong volume size");
+            Hash hash;
+            VolumeCache cache(path,VolumeCache::source);
+            blocks(path,stop,[&](const char* data,size_t n) {
+                hash.add(data,n);
+                cache.advance(n);
+                if (!files.add(data,n)) files.check();
+            });
+            require(hash.finish()==field(part,"sha256"),"Incorrect volume hash");
+        }
+        finish(files);
+    }
+    out << "Checking " << id << '\n' << std::flush;
     verifyTree(stage,m,stop,false);
 }
 struct Box { double west=180,south=90,east=-180,north=-90; };
@@ -732,10 +660,14 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
         }
         m["disk_usage"]=size;
     };
+    auto removeVolumes=[&] {
+        if (source.empty()) for (auto& v:m.at("volumes")) fs::remove(parent/(field(v,"sha256")+".part"));
+    };
     if (fs::exists(dest)) {
         if (raster) recordRaster(dest);
         else verify(m,dest,stop);
     } else {
+        chart::platform::FilesystemSync storage(parent);
         if (!raster) fs::remove_all(stage);
         fs::create_directories(stage);
         if (raster) {
@@ -744,10 +676,19 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
             recordRaster(stage);
         } else unpack(m,stage,source,stop,out);
         check(stop);
+        // The registry commit is durable at once. After a power cut it must
+        // not refer to files that had only reached the page cache.
+        out << "Saving " << id << '\n' << std::flush;
+        removeVolumes(); // verified above, so the flush need not write them
+        storage.sync();
         fs::rename(stage,dest);
     }
+    // Also after a run that stopped behind the rename.
+    chart::platform::syncDirectory(parent);
+    // A pause while saving keeps the complete revision for the next run.
+    check(stop);
     registry.change(id,&m);
-    if (source.empty()) for (auto& v:m.at("volumes")) fs::remove(parent/(field(v,"sha256")+".part"));
+    removeVolumes();
     out << "Activated " << id << ' ' << rev << '\n';
 }
 fs::path utf8Path(const std::string& name) {

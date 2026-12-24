@@ -99,6 +99,7 @@ void syncGenerationDirectory(const std::filesystem::path& directory, const std::
 // Flush the artifact and its directories through the cache root before any
 // SQLite transaction can make a reference to it visible.
 void syncGenerationArtifact(const std::filesystem::path& artifact, const std::filesystem::path& cacheRoot);
-void syncGenerationArtifacts(std::span<const std::filesystem::path> artifacts, const std::filesystem::path& cacheRoot);
+void syncGenerationArtifacts(std::span<const std::filesystem::path> artifacts, const std::filesystem::path& cacheRoot,
+                             std::stop_token stop = {});
 
 } // namespace chart

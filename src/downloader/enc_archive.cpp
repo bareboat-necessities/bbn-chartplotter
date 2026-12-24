@@ -270,34 +270,32 @@ private:
     std::string previous_;
 };
 #else
+locale_t openUtf8Locale() {
+    for (const char* name : {"C.UTF-8", "C.utf8", "", "en_US.UTF-8"}) {
+        const auto candidate = newlocale(LC_CTYPE_MASK, name, nullptr);
+        if (!candidate) continue;
+        if (std::string_view(nl_langinfo_l(CODESET, candidate)) == "UTF-8") return candidate;
+        freelocale(candidate);
+    }
+    return {};
+}
+
 class ArchiveFilenameLocale {
 public:
     ArchiveFilenameLocale() {
         if (std::string_view(nl_langinfo(CODESET)) == "UTF-8") return;
-        for (const char* name : {"C.UTF-8", "C.utf8", "", "en_US.UTF-8"}) {
-            const auto candidate = newlocale(LC_CTYPE_MASK, name, nullptr);
-            if (!candidate) continue;
-            if (std::string_view(nl_langinfo_l(CODESET, candidate)) == "UTF-8") {
-                previous_ = uselocale(candidate);
-                if (previous_) {
-                    utf8_ = candidate;
-                    return;
-                }
-            }
-            freelocale(candidate);
-        }
+        // Threads share one locale for the life of the process. Opening it for
+        // each archive makes glibc load and unload its tables every time.
+        static const locale_t utf8 = openUtf8Locale();
+        if (utf8) previous_ = uselocale(utf8);
     }
     ~ArchiveFilenameLocale() {
-        if (utf8_) {
-            uselocale(previous_);
-            freelocale(utf8_);
-        }
+        if (previous_) uselocale(previous_);
     }
     ArchiveFilenameLocale(const ArchiveFilenameLocale&) = delete;
     ArchiveFilenameLocale& operator=(const ArchiveFilenameLocale&) = delete;
 
 private:
-    locale_t utf8_{};
     locale_t previous_{};
 };
 #endif

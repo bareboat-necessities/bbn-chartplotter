@@ -1,14 +1,16 @@
 cmake_minimum_required(VERSION 3.22)
 project(pack_reader LANGUAGES CXX)
 set(src "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
-add_library(pack-core STATIC ${src}/packs/manager.cpp ${src}/platform/files.cpp
+add_library(pack-core STATIC ${src}/packs/manager.cpp ${src}/packs/unpack.cpp ${src}/packs/integrity_vfs.cpp
+    ${src}/platform/files.cpp
     ${src}/charts/cache.cpp ${src}/cache/cache_file.cpp ${src}/noaa/noaa_cell.cpp)
 target_compile_features(pack-core PUBLIC cxx_std_20)
 find_package(OpenSSL REQUIRED)
+find_package(Threads REQUIRED)
 find_path(JSON_INCLUDE_DIR nlohmann/json.hpp REQUIRED)
 target_include_directories(pack-core PUBLIC ${src} "${JSON_INCLUDE_DIR}")
 find_package(zstd CONFIG REQUIRED)
-target_link_libraries(pack-core PUBLIC OpenSSL::Crypto zstd::libzstd_shared)
+target_link_libraries(pack-core PUBLIC OpenSSL::Crypto Threads::Threads zstd::libzstd_shared)
 add_executable(pack-reader reader.cpp ${src}/downloader/http_fetch.cpp ${src}/third_party/osea/reader.cpp)
 target_include_directories(pack-reader PRIVATE ${src}/third_party)
 add_executable(pack-transport transport.cpp)

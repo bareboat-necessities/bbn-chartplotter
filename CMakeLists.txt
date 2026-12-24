@@ -210,7 +210,7 @@ target_include_directories(chart-cache INTERFACE src)
 target_link_libraries(chart-cache PRIVATE OpenSSL::Crypto Threads::Threads)
 
 add_library(chart-data STATIC
-    src/packs/manager.cpp src/packs/raster.cpp
+    src/packs/manager.cpp src/packs/unpack.cpp src/packs/integrity_vfs.cpp src/packs/raster.cpp
     src/hydro/norway.cpp src/hydro/canada.cpp src/hydro/harmonics.cpp
     src/hydro/noaa.cpp src/hydro/supplement.cpp src/hydro/store.cpp src/hydro/worker.cpp
     ${PORTRAYAL_SOURCES}
@@ -467,6 +467,15 @@ if(BUILD_TESTING)
     target_link_libraries(pack-ui-tests PRIVATE Threads::Threads deps::sdl)
     add_test(NAME pack-ui-tests COMMAND pack-ui-tests)
     set_tests_properties(pack-ui-tests PROPERTIES TIMEOUT 15)
+    # The test supplies the transfers. It therefore links the installer
+    # sources without the libcurl client of chart-data.
+    add_executable(pack-install-tests tests/pack_install_tests.cpp src/packs/manager.cpp src/packs/unpack.cpp
+                   src/packs/integrity_vfs.cpp src/charts/cache.cpp src/noaa/noaa_cell.cpp)
+    target_include_directories(pack-install-tests PRIVATE src "${NLOHMANN_INCLUDE_DIR}")
+    target_link_libraries(pack-install-tests PRIVATE chart-cache OpenSSL::Crypto SQLite::SQLite3 Threads::Threads
+                          deps::zstd)
+    add_test(NAME pack-install-tests COMMAND pack-install-tests)
+    set_tests_properties(pack-install-tests PROPERTIES TIMEOUT 120)
     add_executable(indicator-tests tests/indicator_tests.cpp)
     target_include_directories(indicator-tests PRIVATE src)
     add_test(NAME indicator-tests COMMAND indicator-tests)
@@ -742,6 +751,24 @@ if(BUILD_TESTING)
     add_executable(world-coastline-tests tests/world_coastline_tests.cpp)
     target_link_libraries(world-coastline-tests PRIVATE chart-data)
     add_test(NAME world-coastline-tests COMMAND world-coastline-tests)
+
+    if(NOT BBN_SANITIZER STREQUAL "none")
+        get_property(SANITIZED_TESTS DIRECTORY PROPERTY TESTS)
+        foreach(TEST IN LISTS SANITIZED_TESTS)
+            # Instrumented code is several times slower. Scale the limits
+            # instead of removing them, so that a hang still fails.
+            get_test_property(${TEST} TIMEOUT TEST_LIMIT)
+            if(TEST_LIMIT)
+                math(EXPR TEST_LIMIT "4 * ${TEST_LIMIT}")
+                set_tests_properties(${TEST} PROPERTIES TIMEOUT ${TEST_LIMIT})
+            endif()
+            # Without TZ, glibc reloads the time zone in every mktime call.
+            # TSan cannot see the lock inside glibc and reports a race.
+            if(BBN_SANITIZER STREQUAL "thread")
+                set_property(TEST ${TEST} APPEND PROPERTY ENVIRONMENT TZ=UTC)
+            endif()
+        endforeach()
+    endif()
 endif()
 
 add_executable(raster-tile-benchmark EXCLUDE_FROM_ALL tools/benchmark_raster_tiles.cpp)
