@@ -5,10 +5,13 @@
 #include "scheduler/job_window.hpp"
 #include "charts/cached_preparation.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <exception>
 #include <iostream>
 #include <new>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -98,12 +101,35 @@ void testWorkerCannotMoveResult() {
     expect(seen == 2, "The window must finish every admitted index");
 }
 
+// A batch can leave workers free for a view that needs them.
+void testJobLimit() {
+    chart::WorkerPool workers(4, {}, chart::WorkerPool::CountPolicy::headless);
+    for (const auto [limit, allowed] : {std::pair{2, 2}, std::pair{9, 4}, std::pair{0, 4}}) {
+        std::atomic_int active{}, peak{};
+        std::size_t seen = 0;
+        chart::JobWindow<Result> window(workers, 0, limit);
+        window.run(40, {}, [&](std::size_t index) {
+            window.post(index, chart::Priority::visibleChart, [&] {
+                const int now = ++active;
+                for (int last = peak; last < now && !peak.compare_exchange_weak(last, now);) {}
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                --active;
+                return Result(1);
+            });
+            return true;
+        }, [&](std::size_t, Result) { return ++seen, true; });
+        expect(seen == 40 && peak <= allowed, "A batch ran more jobs than its limit");
+        expect(allowed == 2 || peak > 2, "A batch without a tighter limit did not use the workers");
+    }
+}
+
 } // namespace
 
 int main() {
     try {
         testCachedAdmission();
         testWorkerCannotMoveResult();
+        testJobLimit();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

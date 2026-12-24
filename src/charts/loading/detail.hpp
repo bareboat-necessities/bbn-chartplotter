@@ -129,6 +129,8 @@ struct PreparationResult {
     bool warmed{};
     bool downloadFailed{};
     std::string refreshFailure{};
+    // A BackgroundPublication reports this cell once it is active.
+    bool staged{};
 };
 
 using PreparationBatch = JobWindow<PreparationResult>;
@@ -418,8 +420,76 @@ struct ChartIndex {
     [[nodiscard]] bool write(const ChartRecordSource& dataset, std::stop_token stop,
                              const std::function<void()>& work = {}) const;
 
+    // Rows staged by an earlier attempt become durable with this publication.
+    void retain() const;
+
     std::optional<ChartRecordSource> read(std::stop_token stop) const;
 };
+
+class OvertakenPublications;
+
+#if defined(BBN_HAS_FEATURE_DATABASE) && defined(__linux__)
+#define BBN_BACKGROUND_PUBLICATION 1
+// Publishes the new cells of one background batch a few at a time. Workers
+// build each cell in a private directory and commit its rows without a WAL
+// sync. A separate thread flushes and activates finished cells together, as
+// flushes are slow on an SD card and a cell by itself needs more than twenty.
+// A new viewport does not wait for that thread.
+class BackgroundPublication {
+public:
+    using Finished = std::function<void(std::size_t, std::exception_ptr)>;
+
+    BackgroundPublication(const ChartCompiler& compiler, std::size_t cells);
+    // Waits until every added cell is published.
+    ~BackgroundPublication();
+    BackgroundPublication(const BackgroundPublication&) = delete;
+    BackgroundPublication& operator=(const BackgroundPublication&) = delete;
+
+    // For the worker that prepares this cell. Installed cells keep the
+    // individual path, which preserves their active generation.
+    InitialCell* stage(std::size_t index, const std::string& identity);
+    enum class Unstaged { failed, installed, busy };
+    // The preparation of a staged cell threw. `busy` cells belong to another
+    // lane or process. Never wait for one while other unpublished cells are
+    // locked.
+    Unstaged discard(std::size_t index, const std::string& identity, const std::exception& failure);
+    void add(std::size_t index);
+
+    // For the coordinator. Reports the cells published so far.
+    void deliver(const Finished& finished);
+    // No worker is left. Publishes the remaining cells and reports them. After
+    // a stop request it returns at once, and the thread does the rest.
+    void finish(const Finished& finished, std::stop_token stop);
+    [[nodiscard]] bool done();
+
+private:
+    void run();
+    void checkpoint() const;
+    void publish(std::span<const std::size_t> group);
+    void flush(std::span<const std::size_t> group);
+    [[nodiscard]] bool activate(std::span<const std::size_t> group) const;
+    void recordFailure(const InitialCell& cell, const std::exception_ptr& error) const;
+
+    const ChartCompiler& compiler_;
+    const TemporaryDirectory directory_;
+    std::vector<std::unique_ptr<InitialCell>> cells_;
+    std::mutex mutex_;
+    std::condition_variable_any changed_;
+    std::vector<std::size_t> ready_;
+    std::vector<std::pair<std::size_t, std::exception_ptr>> results_;
+    std::chrono::steady_clock::time_point oldest_;
+    bool closing_{}, published_{}, done_{};
+    std::thread thread_;
+};
+
+// Owns the publications that still have work to do after their batch.
+class OvertakenPublications {
+    std::vector<std::unique_ptr<BackgroundPublication>> publications_;
+
+public:
+    void keep(std::unique_ptr<BackgroundPublication> publication);
+};
+#endif
 
 std::string inventoryKey(const fs::path& path, const std::string& member);
 
@@ -577,6 +647,19 @@ struct ChartLoader::Impl {
     const Purpose purpose;
     std::optional<ChartCompiler> compiler;
     std::shared_ptr<const VectorPortrayal> sharedPortrayal;
+#ifdef BBN_BACKGROUND_PUBLICATION
+    // Uses the compiler until its destructor returns.
+    OvertakenPublications overtaken;
+#endif
+
+    // Null where background cells are published one by one.
+    OvertakenPublications* groupedPublication() {
+#ifdef BBN_BACKGROUND_PUBLICATION
+        return &overtaken;
+#else
+        return nullptr;
+#endif
+    }
 
     const ChartCompiler& prepareCompiler(const ChartSources& sources, std::stop_token stop,
                                          Priority priority, bool needsVector, bool parallelIndexReads = false) {

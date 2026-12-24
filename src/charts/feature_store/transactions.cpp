@@ -97,6 +97,34 @@ void FeatureStore::Impl::commitShared() {
     }
 }
 
+#ifdef __linux__
+static void syncWalFile(const std::filesystem::path& file) {
+    const auto fd = platform::open(file, O_RDONLY | O_CLOEXEC);
+    // SQLite removes a WAL only after syncing its pages to the database.
+    if (fd < 0 && errno == ENOENT) return;
+    if (fd < 0) throw std::system_error(errno, std::generic_category(), "Open chart feature WAL");
+    int error{};
+    while (platform::fsync(fd) != 0) {
+        if (errno == EINTR) continue;
+        error = errno;
+        break;
+    }
+    platform::close(fd);
+    if (error) throw std::system_error(error, std::generic_category(), "Sync chart feature WAL");
+}
+#endif
+
+// Requires mutex. The connection has the WAL open for any frame it wrote or read.
+void FeatureStore::Impl::syncWal() {
+    sqlite3_file* wal{};
+    if (sqlite3_file_control(database.get(), "main", SQLITE_FCNTL_JOURNAL_POINTER, &wal) == SQLITE_OK && wal &&
+        wal->pMethods) {
+        prep::Timer timer(prep::fileSync);
+        sqlite::check(database.get(), wal->pMethods->xSync(wal, SQLITE_SYNC_NORMAL), "Sync chart feature WAL");
+    }
+    unsynced = false;
+}
+
 void FeatureStore::Impl::settle() noexcept {
     const std::lock_guard lock(mutex);
     try {
@@ -179,13 +207,71 @@ void FeatureStore::deferCommitSync(bool deferred, int writers) {
     }
     impl_->deferred = deferred;
     execute(db, deferred ? "PRAGMA main.synchronous = NORMAL" : "PRAGMA main.synchronous = FULL");
-    if (deferred) return;
-    // Only this connection writes, so it opened the WAL for any frame.
-    sqlite3_file* wal{};
-    if (sqlite3_file_control(db, "main", SQLITE_FCNTL_JOURNAL_POINTER, &wal) != SQLITE_OK || !wal || !wal->pMethods)
-        return;
-    prep::Timer timer(prep::fileSync);
-    sqlite::check(db, wal->pMethods->xSync(wal, SQLITE_SYNC_NORMAL), "Sync chart feature WAL");
+    if (!deferred) impl_->syncWal();
+}
+
+void FeatureStore::relaxCommitSync(bool relaxed) {
+    for (auto& shard : shards_) shard->relaxCommitSync(relaxed);
+    const std::lock_guard lock(impl_->mutex);
+    if (impl_->relaxed == (relaxed ? 0 : 1)) {
+        auto* db = impl_->database.get();
+        execute(db, relaxed ? "PRAGMA main.synchronous = NORMAL" : "PRAGMA main.synchronous = FULL");
+        if (const auto pages = impl_->checkpointPages)
+            execute(db, ("PRAGMA wal_autocheckpoint = " + std::to_string(relaxed ? 4 * pages : pages)).c_str());
+    }
+    if (relaxed) ++impl_->relaxed;
+    else --impl_->relaxed;
+}
+
+void FeatureStore::checkpoint() {
+    for (auto& shard : shards_) shard->checkpoint();
+    std::string file;
+    {
+        const std::lock_guard lock(impl_->mutex);
+        auto* db = impl_->database.get();
+        int written{}, unused{};
+        if (!impl_->checkpointPages ||
+            sqlite3_db_status(db, SQLITE_DBSTATUS_CACHE_WRITE, &written, &unused, 0) != SQLITE_OK ||
+            written - impl_->checkpointed < static_cast<int>(impl_->checkpointPages)) return;
+        impl_->checkpointed = written;
+        file = sqlite3_db_filename(db, "main");
+    }
+    // Like an automatic checkpoint, this can fail without harm. The next one
+    // copies the same pages.
+    const auto side = sqlite::open(file.c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, "Open chart feature database " + file);
+    (void)scalar(side.get(), "PRAGMA schema_version"); // Opens the WAL.
+    (void)sqlite3_wal_checkpoint_v2(side.get(), "main", SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
+}
+
+void FeatureStore::syncCommits() {
+    for (auto& shard : shards_) shard->syncCommits();
+    std::unique_lock lock(impl_->mutex);
+    if (!impl_->unsynced) return;
+#ifdef __linux__
+    // Use another descriptor, so other cells can write rows during the flush.
+    // SQLite has no locks on the WAL file that closing it would release. A
+    // commit after this point sets the flag again.
+    const auto file = std::filesystem::path(sqlite3_filename_wal(sqlite3_db_filename(impl_->database.get(), "main")));
+    impl_->unsynced = false;
+    lock.unlock();
+    try {
+        prep::Timer timer(prep::fileSync);
+        syncWalFile(file);
+    } catch (...) {
+        lock.lock();
+        impl_->unsynced = true;
+        throw;
+    }
+#else
+    impl_->syncWal();
+#endif
+}
+
+void FeatureStore::retainVersion(const DatasetVersionRef& version) {
+    // The route may be as recent as the rows.
+    if (!shards_.empty()) route(version.source, version.member).retainVersion(version);
+    const std::lock_guard lock(impl_->mutex);
+    impl_->unsynced = true;
 }
 
 void FeatureStore::stageGroup(const std::function<void(const GroupWriter&)>& prepare, std::stop_token stop) {

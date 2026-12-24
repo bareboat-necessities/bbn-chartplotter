@@ -90,6 +90,9 @@ FeatureStore::Impl::Impl(const std::filesystem::path& path, Mode mode, const Opt
         // At the default 4 KiB page size allow up to 256 MiB between
         // checkpoints. Reuse the WAL, without expanding the pager cache.
         execute(handle, "PRAGMA wal_autocheckpoint = 65536");
+    } else if (mode == Mode::readWrite && options.checkpointPages) {
+        checkpointPages = options.checkpointPages;
+        execute(handle, ("PRAGMA wal_autocheckpoint = " + std::to_string(checkpointPages)).c_str());
     }
     execute(handle, "PRAGMA temp_store = FILE");
     if (exactVersionsOnly) return;

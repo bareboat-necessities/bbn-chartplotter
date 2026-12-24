@@ -37,7 +37,8 @@ void prepareLocalCells(WorkerPool& pool, const ChartCompiler& compiler,
 template <class EnsureCompiler, class Deliver>
 void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vector<std::string>& cells,
                  std::stop_token stop, bool warmOnly, Priority priority, EnsureCompiler ensureCompiler, Deliver deliver,
-                 CellCancellation* cancellation = nullptr) {
+                 CellCancellation* cancellation = nullptr,
+                 [[maybe_unused]] OvertakenPublications* overtaken = nullptr) {
     if (cells.empty() || stop.stop_requested()) return;
     const bool needsVector = std::ranges::any_of(cells, [&](const auto& id) {
         const auto* provider = remoteProviderCell(sources, id);
@@ -54,9 +55,27 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
     const auto budget = priority < Priority::visibleBasemap ? temporary : ResourceSnapshot::optionalCapacity(temporary);
     std::atomic_size_t decoding{};
     std::vector<std::size_t> charges(cells.size());
+#ifdef BBN_BACKGROUND_PUBLICATION
+    // Outlives the workers, which fill its cells.
+    std::unique_ptr<BackgroundPublication> publication;
+#endif
     PreparationBatch batch(pool, ahead);
     RemoteDownloads downloads(sources, cells, ahead, &batch, priority, stop, cancellation);
     const auto& compiler = ensureCompiler(priority, needsVector);
+#ifdef BBN_BACKGROUND_PUBLICATION
+    if (overtaken && needsVector && !sources.meshRequest.verifyFrames) {
+        publication = std::make_unique<BackgroundPublication>(compiler, cells.size());
+    }
+    const auto published = [&](std::size_t index, std::exception_ptr error) {
+        deliver(downloads.originalIndex(index), {.error = error, .warmed = !error});
+    };
+#endif
+    const auto reportRefresh = [&](const std::string& cell, const PreparationResult& result) {
+        if (!sources.refreshStatus || (result.refreshFailure.empty() && !result.error)) return;
+        auto status = readRefreshStatus(remoteChartArchive(sources, cell));
+        if (status.failure.empty()) status.failure = result.refreshFailure;
+        if (!status.failure.empty()) sources.refreshStatus(cell, std::move(status));
+    };
     batch.run(cells.size(), stop, [&](std::size_t index) {
         const auto* provider = remoteProviderCell(sources, downloads.cell(index));
         std::size_t bytes{};
@@ -104,6 +123,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
             std::optional<std::stop_callback<std::function<void()>>> cellStop;
             if (cancellation) cellStop.emplace(cancellation->token(cell), [&] { either.request_stop(); });
             const auto token = either.get_token();
+            InitialCell* initial = nullptr;
             try {
                 if ((!download.checked && !download.staged && !download.downloadedAlias) || download.error) {
                     // Online acquisition still owns newer advertised versions.
@@ -155,11 +175,17 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                     decoding -= std::exchange(charge, retained) - retained;
                     batch.wake();
                 };
+#ifdef BBN_BACKGROUND_PUBLICATION
+                // Cells of other providers can share an archive, and so a generation.
+                if (publication && !download.staged && (!provider || provider->osea)) {
+                    initial = publication->stage(index, cell);
+                }
+#endif
                 auto chart = provider
                     ? loadProviderCell(sources, compiler, *provider, token, warmOnly, download.refreshFailure,
-                                       false, decoderFinished)
+                                       false, decoderFinished, initial)
                     : loadNoaa(sources, compiler, cell, token, download.refreshFailure,
-                               download.staged.get(), warmOnly, download.downloadedAlias);
+                               download.staged.get(), warmOnly, download.downloadedAlias, initial);
                 if (download.checked && !token.stop_requested()) {
                     noteRefresh(saved, download.refreshFailure);
                     if (!download.refreshFailure.empty()) {
@@ -170,9 +196,23 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                                          {SourceFreshness::current});
                     }
                 }
+#ifdef BBN_BACKGROUND_PUBLICATION
+                if (initial && initial->generation) {
+                    publication->add(index);
+                    return PreparationResult{.refreshFailure = std::move(download.refreshFailure), .staged = true};
+                }
+#endif
                 return PreparationResult{.chart = std::move(chart), .warmed = warmOnly,
                                          .refreshFailure = std::move(download.refreshFailure)};
             } catch (const std::exception& failure) {
+#ifdef BBN_BACKGROUND_PUBLICATION
+                if (initial) {
+                    const auto unstaged = publication->discard(index, cell, failure);
+                    if (unstaged != BackgroundPublication::Unstaged::failed) {
+                        return PreparationResult{.warmed = unstaged == BackgroundPublication::Unstaged::installed};
+                    }
+                }
+#endif
                 if (download.checked) {
                     const bool cancelled = token.stop_requested();
                     const auto retry = cancelled ? 0 : (refreshNow() + sources.cellRefresh.retryAfter).time_since_epoch().count();
@@ -200,6 +240,14 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
     }, [&](std::size_t index, PreparationResult result) {
         decoding -= std::exchange(charges[index], 0);
         const auto& cell = downloads.cell(index);
+#ifdef BBN_BACKGROUND_PUBLICATION
+        if (publication) publication->deliver(published);
+        if (result.staged) {
+            reportRefresh(cell, result);
+            downloads.advance(index);
+            return true;
+        }
+#endif
         if (cancellation && cancellation->cancelled(cell)) {
             // The view moved away; its chart is no longer wanted.
             result = {};
@@ -209,19 +257,18 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
             downloads.replace(index);
             return false;
         }
-        if (sources.refreshStatus && (!result.refreshFailure.empty() || result.error)) {
-            const auto status = readRefreshStatus(remoteChartArchive(sources, cell));
-            if (!status.failure.empty()) sources.refreshStatus(cell, status);
-            else if (!result.refreshFailure.empty()) {
-                auto failure = status;
-                failure.failure = result.refreshFailure;
-                sources.refreshStatus(cell, std::move(failure));
-            }
-        }
+        reportRefresh(cell, result);
         deliver(downloads.originalIndex(index), std::move(result));
         downloads.advance(index);
         return true;
     });
+#ifdef BBN_BACKGROUND_PUBLICATION
+    if (publication) {
+        batch.wait();
+        publication->finish(published, stop);
+        overtaken->keep(std::move(publication));
+    }
+#endif
 }
 } // namespace chart_loading
 
@@ -316,7 +363,7 @@ void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std:
                 }
             }
             if (result.warmed) onWarmed(cells[index]);
-        }, cancellation);
+        }, cancellation, impl_->groupedPublication());
 }
 
 void ChartLoader::stream(const ChartSources& inputSources, const std::function<void(Chart)>& onChart,
