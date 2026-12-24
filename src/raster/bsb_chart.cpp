@@ -672,6 +672,7 @@ std::optional<BsbWindow> BsbChart::renderWindow(Bounds bounds, std::uint32_t wid
     // Every full row of an unrotated sheet samples the same columns.
     std::vector<std::uint32_t> source(samplesPerRow), rowSource(samplesPerRow);
     unsigned sourceBegin{}, sourceEnd{};
+    impl_->scanlines.limit(impl_->scanlines.rows());
     if (continuous && projection.separable()) {
         std::ranges::copy(projectedX, x.begin());
         std::ranges::fill(y, bounds.center().y);
@@ -679,6 +680,10 @@ std::optional<BsbWindow> BsbChart::renderWindow(Bounds bounds, std::uint32_t wid
             sourceBegin = static_cast<unsigned>(x.front());
             sourceEnd = static_cast<unsigned>(x.back()) + 1;
             for (std::size_t i = 0; i < samplesPerRow; ++i) source[i] = static_cast<unsigned>(x[i]) - sourceBegin;
+        }
+        auto column = projectedX[0], row = bounds.south;
+        if (projection.scanline({&column, 1}, {&row, 1}, {success.data(), 1}) && row < m.rows) {
+            impl_->scanlines.limit(static_cast<int>(std::max(row, 0.0)) + 1);
         }
     }
     for (std::uint32_t firstRow = 0; firstRow < height; firstRow += rowsPerStrip) {

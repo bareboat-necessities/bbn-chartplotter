@@ -51,6 +51,9 @@ inline constexpr auto packageReadyPoll = std::chrono::milliseconds(80);
 inline constexpr auto inventoryRetryDelay = std::chrono::milliseconds(250);
 inline constexpr auto quotaRetryDelay = std::chrono::milliseconds(250);
 inline constexpr auto quotaInterval = std::chrono::minutes(1);
+// The first check reads every directory of the cache. Do not let it compete
+// with the charts of the opening view for a slow card.
+inline constexpr auto firstQuotaDelay = std::chrono::seconds(15);
 inline constexpr auto cachedMeshRescanDelay = std::chrono::minutes(2);
 inline constexpr auto optionalPreparationSettle = std::chrono::seconds(1);
 // After cells fail, the same view is selected again without them at most this
@@ -125,7 +128,7 @@ struct BackgroundLoader::LoaderResidency {
     std::uint64_t memoryGeneration{};
     std::unordered_set<std::string> resourceLimited;
     std::unordered_set<std::string> supersededPages;
-    Clock::time_point nextTrim = Clock::time_point::min();
+    Clock::time_point nextTrim = Clock::now() + firstQuotaDelay;
     bool trimPending = false;
 
     LoaderResidency(BackgroundLoader& parent, ChartSources& inputs)

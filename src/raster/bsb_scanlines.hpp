@@ -6,6 +6,7 @@
 
 #include "scheduler/resource_manager.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -40,6 +41,9 @@ public:
     // Expand the zero-based palette indices of columns [begin, end).
     void decode(int row, int begin, int end, std::uint8_t* output);
 
+    // Do not read beyond this row until one is requested.
+    void limit(int end) { limit_ = std::clamp(end, 0, rows()); }
+
     [[nodiscard]] int columns() const { return columns_; }
     [[nodiscard]] int rows() const { return static_cast<int>(offsets_.size()) - 1; }
     [[nodiscard]] std::size_t residentBytes() const {
@@ -54,6 +58,7 @@ private:
     unsigned colorBits_{};
     // One entry per row and the end of the last one.
     std::vector<std::uint32_t> offsets_;
+    int limit_{};
     std::size_t capacity_{};
     std::unique_ptr<std::uint8_t[]> block_;
     std::uint32_t blockBegin_{}, blockEnd_{};
@@ -70,6 +75,8 @@ public:
 
     // Keep recent rows. Returns the size of the buffer.
     std::size_t enable(std::size_t budget, ResourceReservation& memory);
+    // The rows from here on are not needed yet.
+    void limit(int end) { if (file_) file_->limit(end); }
     // The scratch buffer holds a full row. The result is valid until the next read.
     std::span<const std::uint8_t> read(int row, int begin, int end, std::span<std::uint8_t> scratch);
 

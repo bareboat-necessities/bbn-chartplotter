@@ -83,6 +83,7 @@ std::unique_ptr<RowFile> RowFile::open(const std::filesystem::path& path, std::u
     }
     if (longest > maxRowBytes) return {};
     file->columns_ = static_cast<int>(columns);
+    file->limit_ = static_cast<int>(rows);
     file->colorBits_ = bits;
     file->capacity_ = std::max<std::size_t>(longest, std::min<std::uint64_t>(blockBytes, table - file->offsets_[0]));
     file->block_ = std::make_unique_for_overwrite<std::uint8_t[]>(file->capacity_);
@@ -96,7 +97,7 @@ RowFile::~RowFile() {
 void RowFile::decode(int row, int begin, int end, std::uint8_t* output) {
     const auto offset = offsets_[row], next = offsets_[row + 1];
     if (offset < blockBegin_ || next > blockEnd_) {
-        const auto bytes = std::min<std::size_t>(capacity_, offsets_.back() - offset);
+        const auto bytes = std::min<std::size_t>(capacity_, offsets_[std::max(row + 1, limit_)] - offset);
         blockBegin_ = blockEnd_ = 0;
         if (!readFully(descriptor_, block_.get(), bytes, offset)) throw IrregularRow();
         blockBegin_ = offset;

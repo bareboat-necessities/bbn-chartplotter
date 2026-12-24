@@ -9,6 +9,7 @@
 #include "raster/bsb_projection.hpp"
 #include "raster/bsb_scanlines.hpp"
 #include "raster/raster_tile_cache.hpp"
+#include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -403,7 +404,7 @@ void testFilterReference() {
     // An exact scale, or a sheet scanned or drawn at a slight angle.
     constexpr std::array scales{0.13, 1.0 / 3, 0.47, 0.62, 0.79, 1.0, 1.3, 1.9, 2.7, 4.3, 7.0};
     constexpr int size = 9;
-    std::size_t compared = 0;
+    std::size_t compared = 0, ties = 0;
     for (unsigned seed = 0; seed < 6; ++seed) {
         const auto sheet = drawing(seed, 96);
         const auto dataset = inMemory(sheet);
@@ -432,8 +433,10 @@ void testFilterReference() {
                     const auto expected = reference(sheet, grid, ring, mode, x, y);
                     for (int c = 0; c < 4; ++c) {
                         const int actual = output.rgba[4 * (y * size + x) + c];
-                        // A processor that fuses operations can round an exact tie the other way.
-                        if (std::abs(actual - expected[c]) <= 1) continue;
+                        // Another order of the sum can round an exact tie the other way.
+                        const int difference = std::abs(actual - expected[c]);
+                        ties += difference == 1;
+                        if (difference <= 1) continue;
                         std::ostringstream text;
                         text << "Filtered pixel " << x << ',' << y << " channel " << c << " is " << actual
                              << " instead of " << int(expected[c]) << " at scale " << scale << ", angle " << turn
@@ -446,6 +449,7 @@ void testFilterReference() {
         }
     }
     require(compared > 35'000, "The filter comparison skipped its footprints");
+    require(ties < compared / 500, "The filter rounds differently in " + std::to_string(ties) + " channels");
 }
 
 // ---------------------------------------------------------------------------
@@ -686,6 +690,35 @@ void testShardLimit() {
             !fs::exists(leftover), "A full shard did not replace its oldest tile");
 }
 
+// Between two walks of the cache the writer counts the bytes it adds. It must
+// still report them and trim as soon as the budget is spent.
+void testQuotaCount() {
+    const Scratch scratch;
+    constexpr unsigned edge = 34;
+    const Bounds interior{0, 0, 32, 32}, padded{-1, -1, 33, 33};
+    std::mt19937 random(3);
+    std::vector<std::uint8_t> noise(edge * edge * 4);
+    std::ranges::generate(noise, [&] { return static_cast<std::uint8_t>(random()); });
+    const auto usage = [&] {
+        std::uintmax_t bytes = 0;
+        for (const auto& entry : fs::recursive_directory_iterator(scratch.path)) {
+            if (entry.is_regular_file()) bytes += entry.file_size();
+        }
+        return bytes;
+    };
+    // Each incompressible tile takes about 4.8 kB.
+    const ResourceManager resources({.diskBytes = 12'000});
+    RasterTileCache cache(scratch.path, &resources);
+    for (int x = 0; x < 5; ++x) {
+        const RasterTileKey key{scratch.path / "generation" / std::string(64, 'a'), 3, x, 1};
+        cache.remember(key, std::make_shared<ChartRasterTile>(ChartRasterTile{
+            {padded, edge, edge, noise}, interior, {}, false}));
+        require(cache.flushWrites() && resources.snapshot().observedDiskBytes == usage(),
+                "The size of the cache was not updated");
+        require(usage() > (x ? 8'000U : 4'000U) && usage() <= 12'000, "The cache ignored its disk budget");
+    }
+}
+
 } // namespace
 
 int main() try {
@@ -694,6 +727,7 @@ int main() try {
     testIrregularSheets();
     testProjection();
     testShardLimit();
+    testQuotaCount();
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

@@ -1098,6 +1098,7 @@ bool filterStrip(Scanlines& lines, const Palette& palette, std::vector<Point> gr
 
     std::vector<std::uint8_t> indices(pixels + Patch::padding);
     std::vector<std::uint8_t> scanline(lines.columns());
+    lines.limit(y1);
     for (int y = y0; y < y1; ++y) {
         if (stop.stop_requested()) return false;
         const auto pixels = lines.read(y, x0, x1, scanline);

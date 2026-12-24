@@ -60,10 +60,12 @@ constexpr std::size_t pendingLimit = 8U << 20;
 constexpr std::size_t pendingEntries = 16;
 constexpr unsigned maxTileEdge = 1024;
 constexpr std::size_t codecHeadroom = 2U << 20;
-// Checking the quota visits every file of the cache. Let a slow card spend
-// only a small part of its time on this while tiles are being saved.
-constexpr auto quotaTrimInterval = std::chrono::seconds(2);
+// Checking the quota visits every file of the cache, which takes seconds on a
+// cold SD card. Start after the first view is up and let the card spend only a
+// small part of its time on this. In between, count the bytes written.
+constexpr auto quotaTrimInterval = std::chrono::seconds(15);
 constexpr int quotaTrimSpacing = 20;
+constexpr std::uintmax_t quotaRecountBytes = 32U << 20;
 
 constexpr std::array magic{'B', 'B', 'N', 'R', 'T', '0', '1', '\n'};
 constexpr std::string_view keyVersion = "raster-tile-v1\n";
@@ -382,8 +384,9 @@ struct RasterTileCache::Impl {
             std::make_shared<ResourceReservation>(std::move(*memory)), filtered});
     }
 
-    bool write(const Entry& entry, std::stop_token stop) {
-        if (stop.stop_requested()) return false;
+    // Returns the size of the stored tile, or zero.
+    std::size_t write(const Entry& entry, std::stop_token stop) {
+        if (stop.stop_requested()) return 0;
         const auto& tile = *entry.tile;
         const auto& raster = tile.raster;
         const auto bytes = raster.rgba.size();
@@ -391,29 +394,38 @@ struct RasterTileCache::Impl {
         auto temporary = resources
             ? resources->tryReserve(ResourceKind::decompression, bound + codecHeadroom, Priority::nearbyChart)
             : std::optional<ResourceReservation>(std::in_place);
-        if (!temporary) return false;
+        if (!temporary) return 0;
         const auto content = zstdCompress(raster.rgba, 1);
-        if (stop.stop_requested()) return false;
+        if (stop.stop_requested()) return 0;
         auto disk = resources
             ? resources->tryReserve(ResourceKind::disk, sizeof(TileHeader) + content.size(), Priority::nearbyChart)
             : std::optional<ResourceReservation>(std::in_place);
-        if (!disk) return false;
+        if (!disk) return 0;
         TileHeader header{magic, {}, pixelChecksum(raster.rgba), tile.bounds, raster.bounds, raster.width, raster.height};
         std::ranges::copy(entry.id, header.key.begin());
         const auto path = tilePath(directory, entry.id);
         fs::create_directories(directory);
-        if (!cacheDirectoryExists(directory)) return false;
+        if (!cacheDirectoryExists(directory)) return 0;
         fs::create_directory(path.parent_path());
-        if (!cacheDirectoryExists(path.parent_path())) return false;
+        if (!cacheDirectoryExists(path.parent_path())) return 0;
         const ShardLock lock(path.parent_path(), stop);
-        if (!lock || !makeSpace(path, sizeof(header) + content.size()) || stop.stop_requested()) return false;
+        if (!lock || !makeSpace(path, sizeof(header) + content.size()) || stop.stop_requested()) return 0;
         publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(&header), sizeof(header)), content});
-        return true;
+        return sizeof(header) + content.size();
     }
 
+    // Only the writer thread uses the two counters.
     void enforceQuota() {
         try {
-            const auto quota = trimChartCacheToBudget(directory.parent_path(), resources->snapshot().budget.diskBytes);
+            const auto limit = resources->snapshot().budget.diskBytes;
+            if (countedBytes && writtenBytes <= quotaRecountBytes && *countedBytes + writtenBytes <= limit) {
+                resources->observeDiskCache(*countedBytes + writtenBytes);
+                return;
+            }
+            countedBytes.reset();
+            const auto quota = trimChartCacheToBudget(directory.parent_path(), limit);
+            countedBytes = quota.retainedBytes;
+            writtenBytes = 0;
             resources->observeDiskCache(quota.retainedBytes);
             resources->recordEvictions(quota.removed.entries);
         } catch (const std::exception&) {
@@ -445,9 +457,10 @@ struct RasterTileCache::Impl {
             pending.pop_front();
             writingBytes = entry.tile->raster.rgba.size();
             lock.unlock();
-            bool published = false;
+            std::size_t published = 0;
             try {
                 published = write(entry, stop);
+                writtenBytes += published;
             } catch (const std::exception&) {
                 // Failed writes leave the computed tile available to callers.
             }
@@ -484,6 +497,9 @@ struct RasterTileCache::Impl {
     std::deque<Entry> pending;
     std::size_t residentBytes{}, pendingBytes{}, writingBytes{};
     bool quotaDirty{}, flushing{}, preparationFailed{};
+    // The size of the whole cache at the last check, and tiles stored since.
+    std::optional<std::uintmax_t> countedBytes;
+    std::uintmax_t writtenBytes{};
     std::jthread writer;
 };
 
