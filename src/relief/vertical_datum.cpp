@@ -6,6 +6,7 @@
 
 #include <array>
 #include <charconv>
+#include <optional>
 
 namespace chart {
 namespace {
@@ -17,6 +18,17 @@ constexpr std::array<const char*, 31> verdatNames{
     "LLWLT", "HHWLT", "NHHW", "HAT"};
 // VERDAT 24, "local datum", names no reproducible surface.
 constexpr long localDatum = 24;
+
+std::optional<long> datumCode(std::string_view text) {
+    long code{};
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), code);
+    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) return {};
+    return code;
+}
+
+const char* verdatName(long code) {
+    return code > 0 && code < static_cast<long>(verdatNames.size()) ? verdatNames[static_cast<std::size_t>(code)] : nullptr;
+}
 
 } // namespace
 
@@ -46,15 +58,17 @@ std::string VerticalDatum::name() const {
     if (id.starts_with("regional:")) return id.substr(9);
     if (id.starts_with("local:")) return id.substr(6);
     if (id.starts_with("S57:")) {
-        long code{};
-        const auto text = std::string_view(id).substr(4);
-        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), code);
-        if (parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() &&
-            code > 0 && code < static_cast<long>(verdatNames.size())) {
-            return verdatNames[static_cast<std::size_t>(code)];
-        }
+        const auto code = datumCode(std::string_view(id).substr(4));
+        if (const auto* text = code ? verdatName(*code) : nullptr) return text;
     }
     return known() ? id : "unknown datum";
+}
+
+std::string chartDatumName(std::string_view encoded) {
+    const auto code = datumCode(encoded);
+    if (!code) return std::string(encoded);
+    const auto* name = verdatName(*code);
+    return name ? name : "datum " + std::string(encoded);
 }
 
 } // namespace chart

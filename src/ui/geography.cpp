@@ -1,6 +1,7 @@
 #include "ui/language.hpp"
 #include "ui/viewer_ui.hpp"
 #include "hydro/prediction.hpp"
+#include "relief/vertical_datum.hpp"
 #include <format>
 
 namespace chart::app {
@@ -130,7 +131,7 @@ void ViewerUi::drawGeography(const UiFrame& f) {
                     const auto& sample = d.soundings.front();
                     const auto least = displayDepth(*d.nearbyMinimum, sample.units, unit);
                     line(std::format("Nearby {:.2f} {} {} ({} pt)", least.value, least.units,
-                        sample.datum, d.soundings.size()));
+                        chartDatumName(sample.datum), d.soundings.size()));
                 }
                 if (!layers_.depths) break;
                 for (const auto& s : d.soundings) {
