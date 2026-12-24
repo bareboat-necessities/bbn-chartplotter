@@ -1167,6 +1167,59 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             require(visible == std::vector{cell.id()} && select().empty(), "Offline pack lost a cross-edge light");
         }
 
+        // A broader chart that cannot be opened leaves a gap on the screen.
+        // It must not keep the previous safety contour on the other charts.
+        for (const bool damaged : {false, true}) {
+            auto gap = sources;
+            gap.cacheDirectory = cache / (damaged ? "safety-damaged" : "safety-missing");
+            gap.remoteCells.clear();
+            gap.prefetchNm = 0;
+            gap.resources = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 128 * mib});
+            const auto archive = providerPackagePath(gap.cacheDirectory, cell);
+            fs::create_directories(archive.parent_path());
+            if (damaged) std::ofstream(archive, std::ios::binary) << std::string(pack.size(), 'x');
+            auto coastal = catalog;
+            coastal["tiles"][0].update({{"id", "b3_0_500000000.osea"}, {"features", {6}},
+                {"bounds", {0, 50, 1.25, 51.25}}, {"display", {0, 50, 1.25, 51.25}}});
+            coastal["assets"][name]["band"] = 3;
+            std::ofstream(providerCataloguePath(gap.cacheDirectory, ChartProvider::openseamap)) << coastal;
+            const std::vector<std::string> broader{"openseamap:b3_0_500000000"};
+            const auto view = noaaViewport({mercator(.12, 50.12), 2}, {800, 600});
+            require(view.maxUsageBand > 3, "The safety fixture must zoom past the Coastal band");
+            require(SDL_InitSubSystem(SDL_INIT_EVENTS) == 0, "Cannot initialize loader events");
+            {
+                WorkerPool pool(2, gap.resources);
+                BackgroundLoader loader(pool, gap, true, false, 16, /*warmCachedMeshes=*/false);
+                const auto await = [&](const auto& predicate) {
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+                    while (std::chrono::steady_clock::now() < deadline) {
+                        if (auto update = loader.take(); update && predicate(*update)) return true;
+                        SDL_Event event{};
+                        SDL_WaitEventTimeout(&event, 20);
+                    }
+                    return false;
+                };
+                loader.requestViewport(view);
+                require(await([&](const LoadUpdate& update) {
+                    return update.desired && (damaged ? update.desired->charts : update.desired->unavailable) == broader;
+                }), "The broader chart was not selected for the gap");
+                SafetyConfiguration safety{1, gap.portrayal};
+                safety.portrayal.safety_contour = 8;
+                loader.requestSafety(safety, view);
+                SafetyPreparationStatus status;
+                const bool finished = await([&](const LoadUpdate& update) {
+                    if (!update.safety || update.safety->requested.revision != 1 ||
+                        update.safety->state == SafetyPreparationState::pending) return false;
+                    status = *update.safety;
+                    return true;
+                });
+                for (const auto& [id, reason] : status.unavailable) std::cerr << id << ": " << reason << '\n';
+                require(finished && status.state == SafetyPreparationState::active && status.effective.revision == 1,
+                        "A broader chart that cannot be opened blocked the safety profile");
+            }
+            SDL_QuitSubSystem(SDL_INIT_EVENTS);
+        }
+
         // A distant stationary camera cannot select either band by prediction.
         for (bool partialOnly : {false, true}) {
             // Either a full pack or a verified slice must produce both meshes.

@@ -34,6 +34,8 @@ void BackgroundLoader::Session::prepareSafety(std::unique_lock<std::mutex>& lock
         const auto raster = [&](const std::string& id) { return isRasterCell(sources, id); };
         std::erase_if(desired.charts, raster);
         std::erase_if(desired.unavailable, raster);
+        loader_detail::dropOptionalCoverage(desired, residency.residentCharts, sources.providerCatalogue.get(),
+                                            view.maxUsageBand);
         batch.require(desired);
         if (!desired.truncated && desired.unavailable.empty()) {
             auto pending = sources;

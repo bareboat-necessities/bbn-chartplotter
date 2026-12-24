@@ -95,7 +95,9 @@ void BackgroundLoader::Session::loadVisible(const ViewRequest& view, std::stop_t
             auto replacement = providers.select(view.viewport, false, token, motion, unavailable());
             // Reselection may overtake the UI's first frame of the
             // preview. Keep the fallback eligible for this same camera.
-            if (selection) replacement.preview = std::move(selection->preview);
+            // A preview that now fills a gap is retried like any other chart.
+            if (selection && std::ranges::find(replacement.visible, selection->preview) == replacement.visible.end())
+                replacement.preview = std::move(selection->preview);
             selection = std::move(replacement);
         } catch (const std::exception& failure) {
             if (!token.stop_requested()) error = failure.what();
