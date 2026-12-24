@@ -47,6 +47,11 @@ inline Point annotationPixel(const Vertex& vertex, Point origin, const View& vie
             dot(world, basis.vertical) / view.metersPerPixel + offset.y};
 }
 
+// Enlarged symbols reach further beyond the edge of the screen.
+[[nodiscard]] inline double symbolMargin(double symbolScale) {
+    return chartSymbolMarginPixels * std::max(1., symbolScale);
+}
+
 // The catalogue draws the ring of a major light with a radius of 26 mm.
 inline constexpr double lightRingPixels = 98.0;
 // Lights further apart than this never affect each other's rings.

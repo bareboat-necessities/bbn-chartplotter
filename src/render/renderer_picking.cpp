@@ -144,7 +144,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
         if (chart.meshPage && !chartPageIntersects(*chart.meshPage,
                 {projected.x, projected.y, projected.x, projected.y})) continue;
         const auto& tile = *draw.tile;
-        const ViewFootprint nearProbe(probeView, {0, 0}, tolerance + chartSymbolMarginPixels +
+        const ViewFootprint nearProbe(probeView, {0, 0}, tolerance + symbolMargin(frame.symbolScale) +
             std::max(std::abs(draw.layoutOffset.x), std::abs(draw.layoutOffset.y)));
         if (!nearProbe.intersects(tile.bounds, draw.shift)) continue;
         const auto origin = Point{tile.origin.x + draw.shift, tile.origin.y};

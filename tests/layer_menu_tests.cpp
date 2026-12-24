@@ -11,7 +11,11 @@
 #include <SDL.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -205,6 +209,76 @@ void testMeasureLayer() {
     menu.toggle(static_cast<std::size_t>(entry - menu.entries().begin()));
     layers.apply(menu.apply(), View{});
     expect(layers.measure, "The Layers entry does not open the measuring tool");
+}
+
+void testMagnification() {
+    using namespace chart;
+    using namespace chart::app;
+    const auto near = [](double a, double b) { return std::abs(a - b) < 1e-9; };
+    const Magnification doubled{2};
+    expect(doubled.symbolSize() == 2 && doubled.buttonSize() == 1.5, "Buttons should grow half as much as the rest");
+
+    const auto wide = fitMagnification(doubled, 1, {1280, 800});
+    expect(wide.window == 2 && wide.symbols == 1 && wide.buttons == .75, "A roomy window did not get its magnification");
+    const auto small = fitMagnification(doubled, 1, {800, 480});
+    expect(near(small.window, 1.5) && near(small.window * small.symbols, 2) && near(small.window * small.buttons, 1.5),
+           "A small window should cap the panels but neither the symbols nor the buttons");
+    const auto phone = fitMagnification({3}, 2.5, {720, 1440});
+    expect(phone.window == 2.5 && phone.symbols == 3, "Panels no longer fit on a phone");
+    const auto symbols = fitMagnification({1, 2.5}, 1, {1280, 800});
+    expect(symbols.window == 1 && symbols.symbols == 2.5 && symbols.buttons == 1, "Symbols alone changed other sizes");
+
+    double factor = 1;
+    for (int i = 0; i < 20; ++i) factor = stepMagnification(factor, true);
+    expect(factor == maximumMagnification, "Steps do not reach the largest magnification");
+    expect(stepMagnification(1.1, true) == 1.25 && stepMagnification(1.1, false) == 1, "Steps skip a neighbour");
+    for (int i = 0; i < 20; ++i) factor = stepMagnification(factor, false);
+    expect(factor == 1, "Steps do not return to normal");
+    expect(cycleMagnification(1) == 1.5 && cycleMagnification(2.5) == 3 && cycleMagnification(4) == 1,
+           "The menu tile does not go around");
+
+    const auto directory = std::filesystem::temp_directory_path() /
+        ("bbn-magnification-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    expect(!readMagnification(directory), "Read a magnification that was never saved");
+    for (const Magnification saved : {Magnification{1.75}, Magnification{1.5, 3., 1.25}, Magnification{}}) {
+        writeMagnification(directory, saved);
+        expect(readMagnification(directory) == saved, "The saved magnification changed");
+    }
+    for (const auto* damaged : {"", "MAGNIFICATION-1\n9 0 0\n", "MAGNIFICATION-1\nnan 0 0\n", "MAGNIFICATION-1\n2 0\n"}) {
+        for (const auto& entry : std::filesystem::directory_iterator(directory)) std::ofstream(entry.path()) << damaged;
+        expect(!readMagnification(directory), "Used a damaged magnification file");
+    }
+    std::filesystem::remove_all(directory);
+}
+
+void testMagnificationLayers() {
+    using namespace chart;
+    using namespace chart::app;
+    ViewerLayers layers;
+    LayerMenuModel menu;
+    const auto open = [&] { menu.setEntries(layers.entries({})); menu.open(); };
+    const auto row = [&](std::string_view label) {
+        const auto entries = menu.entries();
+        const auto it = std::ranges::find(entries, label, &LayerMenuEntry::label);
+        expect(it != entries.end(), "Missing size in Layers");
+        return static_cast<std::size_t>(it - entries.begin());
+    };
+    open();
+    for (int i = 0; i < 4; ++i) menu.adjust(row("Magnification"), 1);
+    layers.apply(menu.apply(), View{});
+    expect(layers.magnification == Magnification{2}, "Layers did not apply the magnification");
+    open();
+    expect(menu.number(row("Chart symbol size")) == 200 && menu.number(row("Button size")) == 150,
+           "Layers does not show the sizes that follow the magnification");
+    menu.adjust(row("Chart symbol size"), 1);
+    layers.apply(menu.apply(), View{});
+    expect(layers.magnification == Magnification{2, 2.25}, "Layers did not apply the symbol size alone");
+    open();
+    menu.adjust(row("Magnification"), 1);
+    menu.adjust(row("Button size"), -1);
+    layers.apply(menu.apply(), View{});
+    expect(layers.magnification == Magnification{2.25, {}, 1.25},
+           "A new magnification should reset sizes, except one changed with it");
 }
 
 struct Video {
@@ -653,9 +727,9 @@ void testViewerUiByTouch() {
         return Point{index % 2 ? 270. : 90., top + 60 * (index / 2) + 30};
     };
 #ifdef BBN_HAS_FEATURE_DATABASE
-    constexpr int tiles = 18;
+    constexpr int tiles = 19;
 #else
-    constexpr int tiles = 17;
+    constexpr int tiles = 18;
 #endif
     tap(menu);
     tap(tile(0, tiles));
@@ -670,6 +744,21 @@ void testViewerUiByTouch() {
     tap(menu);
     tap(tile(2, tiles));
     expect(ui.measure().open(), "Measuring could not be started by finger");
+    ui.handle(key(SDLK_ESCAPE), frame.logical, interaction);
+    present();
+    tap(menu);
+    tap(tile(3, tiles));
+    expect(layers.magnification == Magnification{1.5}, "The menu tile does not change the magnification");
+
+    ui.handle(key(SDLK_ESCAPE), frame.logical, interaction);
+    for (const auto symbol : {SDLK_EQUALS, SDLK_KP_PLUS}) ui.handle(key(symbol, KMOD_LCTRL), frame.logical, interaction);
+    expect(layers.magnification == Magnification{2}, "Ctrl and plus do not enlarge the viewer");
+    ui.handle(key(SDLK_MINUS, KMOD_RCTRL), frame.logical, interaction);
+    expect(layers.magnification == Magnification{1.75}, "Ctrl and minus do not reduce the viewer");
+    ui.handle(key(SDLK_MINUS), frame.logical, interaction);
+    expect(layers.magnification == Magnification{1.75}, "Zooming the chart out changed the magnification");
+    ui.handle(key(SDLK_0, KMOD_LCTRL), frame.logical, interaction);
+    expect(layers.magnification == Magnification{}, "Ctrl and zero do not reset the magnification");
 }
 
 } // namespace
@@ -693,6 +782,8 @@ int main(int argc, char** argv) {
         testNumericStaging();
         testViewerLayers();
         testMeasureLayer();
+        testMagnification();
+        testMagnificationLayers();
         std::cout << "Layer menu registration, staged visibility and numeric controls passed\n";
         return 0;
     } catch (const std::exception& error) {

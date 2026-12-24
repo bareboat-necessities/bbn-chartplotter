@@ -83,6 +83,8 @@ public:
     void setViewport(Point size, double bottomInset = 0);
     // Taller rows and buttons for fingers. The hint then omits the keyboard shortcut.
     void setTouch(bool touch);
+    // Height of those rows, relative to the size of their text.
+    void setButtonScale(double scale);
     bool handle(const SDL_Event& event);
     [[nodiscard]] std::vector<LayerVisibilityChange> takeChanges();
     void draw(Renderer& renderer, bool showStatus);
@@ -113,6 +115,7 @@ private:
     Point size_{1280, 800};
     double windowHeight_{800};
     bool touch_{};
+    double buttonScale_{1};
     LayerMenuModel model_;
     std::vector<LayerVisibilityChange> changes_;
     std::size_t focus_{};

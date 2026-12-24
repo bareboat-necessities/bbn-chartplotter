@@ -340,7 +340,7 @@ add_library(chart-ui-widgets STATIC
 target_link_libraries(chart-ui-widgets PUBLIC chart-renderer)
 
 add_library(chart-ui STATIC
-    src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/measure_tool.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
+    src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/measure_tool.cpp src/ui/layer_menu.cpp src/ui/magnification.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
     src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
 target_sources(chart-ui PRIVATE src/ui/pack_manager.cpp)
 target_include_directories(chart-ui PRIVATE "${NLOHMANN_INCLUDE_DIR}")

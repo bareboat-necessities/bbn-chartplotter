@@ -28,6 +28,9 @@ constexpr auto unitsId = nauticalLayerId - 1;
 constexpr auto zoomId = nauticalLayerId - 2;
 constexpr auto graticuleId = nauticalLayerId - 3;
 constexpr auto nightShadowId = nauticalLayerId - 4;
+constexpr auto buttonSizeId = nauticalLayerId - 5;
+constexpr auto symbolSizeId = nauticalLayerId - 6;
+constexpr auto magnificationId = nauticalLayerId - 7;
 
 struct TerrainSettingOption {
     float chart::ReliefStyle::*value;
@@ -91,6 +94,13 @@ std::vector<LayerMenuEntry> ViewerLayers::entries(const LayerMenuOptions& option
                                                 setting.step, setting.precision, std::string(setting.unit)}});
         }
     }
+    const auto size = [&](std::uint64_t id, const char* label, double value) {
+        entries.push_back({.id = id, .label = label, .number = chart::LayerMenuNumber{
+            float(value * 100), 100, float(maximumMagnification * 100), 25, 0, "%"}});
+    };
+    size(magnificationId, "Magnification", magnification.factor);
+    size(symbolSizeId, "Chart symbol size", magnification.symbolSize());
+    size(buttonSizeId, "Button size", magnification.buttonSize());
     entries.push_back({.id = graticuleId, .label = "Coordinate grid", .visible = graticule, .notifyWhenHidden = false});
     entries.push_back({.id = nightShadowId, .label = "Night shadow", .visible = nightShadow, .notifyWhenHidden = false});
     entries.push_back({.id = unitsId, .label = "Sounding units", .visible = showUnits, .notifyWhenHidden = false});
@@ -104,7 +114,13 @@ std::vector<LayerMenuEntry> ViewerLayers::entries(const LayerMenuOptions& option
 }
 
 void ViewerLayers::apply(std::span<const LayerVisibilityChange> changes, const View& view) {
+    // The other sizes follow a new magnification, unless they change with it.
+    const auto factor = std::ranges::find(changes, magnificationId, &LayerVisibilityChange::id);
+    if (factor != changes.end() && factor->number) magnification = {*factor->number / 100.};
     for (const auto& change : changes) {
+        if (change.id == magnificationId) continue;
+        if (change.number && change.id == symbolSizeId) { magnification.symbols = *change.number / 100.; continue; }
+        if (change.number && change.id == buttonSizeId) { magnification.buttons = *change.number / 100.; continue; }
         if (change.id >= vesselId && change.id < vesselId + std::size(switches)) {
             this->*switches[change.id - vesselId].field = change.visible;
             continue;

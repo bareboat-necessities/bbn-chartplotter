@@ -29,18 +29,37 @@ std::uint64_t visibilityKey(const Chart& chart, const LayoutRange& range) {
     return visibilityKey(chart, range.visibility.feature ? range.visibility.feature : range.group, range.kind);
 }
 
-Bounds annotationBounds(const VisibleTile& draw, View view, ViewBasis basis, bool uprightOffsets = true) {
+Bounds annotationBounds(const VisibleTile& draw, View view, ViewBasis basis, bool uprightOffsets = true,
+                        float glyphScale = 1) {
     const Point origin{draw.tile->origin.x + draw.shift, draw.tile->origin.y};
     const auto vertices = draw.tile->vertices.range(draw.firstVertex, draw.vertexCount);
     Bounds bounds;
     for (const auto& vertex : vertices) {
         bounds.include(annotationPixel(vertex, origin, view, basis,
-                                       chartOffsets(draw.tile->layer, uprightOffsets)));
+                                       chartOffsets(draw.tile->layer, uprightOffsets), glyphScale));
     }
     return bounds;
 }
 
+// Symbols and text sized in pixels around one point can change their size. Lines,
+// and symbols sized on the ground or spread along a line, have to keep it.
+bool resizable(const VisibleTile& draw, LayoutKind kind) {
+    if (kind == LayoutKind::none || kind == LayoutKind::geometry) return false;
+    const auto vertices = draw.tile->vertices.range(draw.firstVertex, draw.vertexCount);
+    const auto corner = draw.tile->vertices[draw.firstVertex];
+    return std::ranges::all_of(vertices, [&](const Vertex& vertex) {
+        return vertex.x == corner.x && vertex.y == corner.y && vertex.offsetScale <= 0;
+    });
+}
+
 } // namespace
+
+void Renderer::Impl::setSymbolScale(double scale) {
+    if (!std::isfinite(scale) || scale <= 0) throw std::invalid_argument("Invalid chart symbol scale");
+    if (symbolScale_ == static_cast<float>(scale)) return;
+    symbolScale_ = static_cast<float>(scale);
+    selectedView_.reset();
+}
 
 bool Renderer::Impl::aidPastScale(const ChartTiles& chart, Point anchor, View view) const {
     const auto groundMpp = groundMetresPerPixel(view);
@@ -347,7 +366,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         }
         if (grouped) {
             auto& candidate = candidates[*grouped];
-            candidate.pixels.merge(annotationBounds(draw, view, basis, relief));
+            candidate.pixels.merge(annotationBounds(draw, view, basis, relief, candidate.fullScale));
             candidate.compactable &= compactable && candidate.anchor == anchor;
             if (candidate.detail == none) candidate.detail = detail;
             if (!candidate.visibility.mandatory) {
@@ -371,14 +390,15 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
                                          VisibilityCause::coverage);
             return;
         }
-        const auto bounds = annotationBounds(draw, view, basis, relief);
+        const auto scale = symbolScale_ != 1 && resizable(draw, kind) ? symbolScale_ : 1.0F;
+        const auto bounds = annotationBounds(draw, view, basis, relief, scale);
         if (!bounds.intersects(screen) && !isPointSymbol(kind)) return;
         const auto rank = std::isfinite(range.rank) ? range.rank : std::numeric_limits<float>::max();
         if (const auto index = admit({chartIndex, draw.shift, group, stable, anchor, bounds, rank, kind,
                                      range.movable, feature,
                                      hazardDepth ? hazardDepthPriority : visibilityPriority(feature, groundMpp), {}, 0,
                                      false, noAnnotation, tile.geometryController(range), hazardDepth, compactable,
-                                     detail})) {
+                                     detail, scale, scale})) {
             candidates[*index].association = *index + 1;
             candidates[*index].moored = moored;
             candidates[*index].figure = figure;
@@ -712,8 +732,8 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             // A required marker anchored beyond the screen can still have a
             // visible edge. Leave that edge at its original size.
             if (!screen.contains({origin.x, origin.y, origin.x, origin.y})) continue;
-            entry.glyphScale = static_cast<float>(1 - hazardGeneralization * reduction);
-            const auto scale = entry.glyphScale;
+            const auto scale = static_cast<float>(1 - hazardGeneralization * reduction);
+            entry.glyphScale = entry.fullScale * scale;
             auto& box = entry.pixels;
             box = {std::lerp(origin.x, box.west, scale), std::lerp(origin.y, box.south, scale),
                    std::lerp(origin.x, box.east, scale), std::lerp(origin.y, box.north, scale)};
@@ -721,7 +741,8 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         ordered.clear();
     }
 
-    soundingGrid_.reset(view.metersPerPixel, soundingSpacingPixels(groundMpp, settings));
+    // Larger numerals need more room between them.
+    soundingGrid_.reset(view.metersPerPixel, soundingSpacingPixels(groundMpp, settings) * std::max(1.0F, symbolScale_));
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         const auto& entry = candidates[i];
         if (entry.kind == LayoutKind::sounding && !entry.visibility.mandatory && entry.pixels.intersects(screen)) {
@@ -815,7 +836,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         if (!entry.position) {
             ++visibilityReport_.collidingAnnotations;
             inspect(VisibilityCause::collision);
-        } else if (entry.glyphScale < 1) {
+        } else if (entry.glyphScale < entry.fullScale) {
             if (entry.detail == SymbolAtlas::PointDetail::shoreline) ++visibilityReport_.compactedShorelinePoints;
             else ++visibilityReport_.compactedHazards;
         }

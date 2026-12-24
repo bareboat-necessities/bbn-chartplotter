@@ -252,6 +252,8 @@ void Renderer::showOriginalRaster(bool original) { impl_->showOriginalRaster(ori
 
 void Renderer::setChartDisplay(ChartDisplay display) { impl_->setChartDisplay(display); }
 
+void Renderer::setSymbolScale(double scale) { impl_->setSymbolScale(scale); }
+
 void Renderer::setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles, std::optional<bool> hierarchyPending) {
     impl_->setTerrainTiles(std::move(tiles), hierarchyPending);
 }

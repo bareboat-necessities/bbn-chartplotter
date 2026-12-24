@@ -46,7 +46,7 @@ bool ViewerUi::geoInput(const SDL_Event& e, Point size) {
 
 Bounds ViewerUi::geographyPanel(Point size) const {
     if (!layers_.geoPanel || size.x < 300 || size.y < 240) return {};
-    return {8, 40, 290, std::min(500., chartBottom(size) - (underTouchButtons(size, 290) ? touchRowHeight : 8))};
+    return {8, 40, 290, std::min(500., chartBottom(size) - (underTouchButtons(size, 290) ? touchRowHeight(size) : 8))};
 }
 
 void ViewerUi::drawGeography(const UiFrame& f) {

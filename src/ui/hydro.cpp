@@ -65,7 +65,7 @@ Bounds ViewerUi::stationPanel(Point size) const {
     const NavigationLayout box(size.x, layers_.gps, layers_.compass);
     const bool indicators = box.left < box.right;
     auto width = std::min(460., size.x - 24);
-    const auto limit = chartBottom(size) - (underTouchButtons(size, 12 + width) ? touchRowHeight : 4);
+    const auto limit = chartBottom(size) - (underTouchButtons(size, 12 + width) ? touchRowHeight(size) : 4);
     auto below = 112.;
     if (layers_.showUnits && 12 + width > box.right - 190) below = box.unitsTop() + 40;
     else if (indicators && 12 + width > box.left) below = std::max(below, box.top + 78);

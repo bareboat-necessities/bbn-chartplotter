@@ -108,6 +108,8 @@ public:
     [[nodiscard]] std::optional<SDL_Event> takeInput() { return touch_.takeInput(); }
     [[nodiscard]] bool updateInspection();
     void invalidate(bool moved);
+    // Size of the buttons without small text, in logical pixels of the magnified window.
+    void setButtonScale(double scale) { buttonScale_ = scale; }
     void draw(UiFrame frame, const ActivePlan& plan);
     [[nodiscard]] bool presented();
     void reportVisibility(const VisibilityReport& report, Point center) const;
@@ -117,10 +119,14 @@ private:
     bool measureInput(const SDL_Event& event, Interaction& interaction);
     void drawMeasure(const UiFrame& frame);
     [[nodiscard]] bool touchActive() const;
+    bool magnify(const SDL_Event& event);
+    [[nodiscard]] double buttonSide(Point size) const {
+        return widgets::TouchControls::buttonSide(size, buttonScale_);
+    }
     // A panel that reaches this far east leaves a strip below it for a row of touch
     // buttons and the attribution.
     [[nodiscard]] bool underTouchButtons(Point size, double east) const;
-    static constexpr double touchRowHeight = 82;
+    [[nodiscard]] double touchRowHeight(Point size) const { return buttonSide(size) + 34; }
     // Top of the lower controls.
     [[nodiscard]] double chartBottom(Point size) const;
     [[nodiscard]] std::vector<widgets::TouchControls::Tile> touchMenu(const UiFrame& frame) const;
@@ -140,7 +146,7 @@ private:
     void indicators(const UiFrame&, const ActivePlan&);
     navigation::ZoomLevel zoom_{};
     std::string reference_;
-    std::optional<std::tuple<Point, ChartPalette, std::string, std::string, unsigned, double>> indicators_;
+    std::optional<std::tuple<Point, ChartPalette, std::string, std::string, unsigned, double, double>> indicators_;
     widgets::OverlayBlock indicatorOverlays_{std::numeric_limits<OverlayId>::max() - 5000};
     void updateAttribution(bool visible, const UiFrame& frame, bool community, unsigned depth);
 
@@ -156,6 +162,7 @@ private:
     widgets::TouchControls touch_;
     const TouchMode touchMode_;
     bool touchscreen_{};
+    double buttonScale_{1};
     StatusBar statusBar_;
     bool traceStatus_{};
     std::string lastStatus_;

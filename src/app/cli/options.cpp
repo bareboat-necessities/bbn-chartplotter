@@ -5,6 +5,7 @@
 #include "app/cli/commands.hpp"
 #include "hydro/hydro.hpp"
 #include "ui/language.hpp"
+#include "ui/magnification.hpp"
 #include "app/background_loader.hpp"
 #include "app/viewer.hpp"
 #include "charts/basemap_mesh.hpp"
@@ -545,6 +546,12 @@ Options parse(int argc, char** argv) {
             const auto scale = next();
             if (scale == "auto") options.uiScale.reset();
             else options.uiScale = terrainSetting(scale, argument, 0.5F, float(maximumWindowScale));
+        } else if (argument == "--magnify") {
+            options.magnify = terrainSetting(next(), argument, 1, float(maximumMagnification));
+        } else if (argument == "--symbol-scale") {
+            options.symbolScale = terrainSetting(next(), argument, 1, float(maximumMagnification));
+        } else if (argument == "--button-scale") {
+            options.buttonScale = terrainSetting(next(), argument, 1, float(maximumMagnification));
         } else if (argument == "--overlay-demo") {
             options.overlayDemo = true;
         } else if (argument == "--overlay-benchmark") {

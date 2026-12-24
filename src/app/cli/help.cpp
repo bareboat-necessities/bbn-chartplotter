@@ -195,6 +195,12 @@ Viewer and diagnostics
   --touch-controls auto|on|off    Show zoom, menu and keypad buttons (default auto).
                                   Auto needs a touchscreen or a phone-sized display.
   --ui-scale auto|FACTOR          Enlarge controls and symbols (0.5-4, default auto).
+  --magnify FACTOR                Enlarge text, panels and the chart for weak eyesight
+                                  or a distant screen (1-4). Buttons grow half as much.
+                                  The default is the last setting made in the viewer.
+  --symbol-scale FACTOR           Enlarge chart symbols, soundings and names (1-4,
+                                  default from --magnify).
+  --button-scale FACTOR           Enlarge buttons (1-4, default from --magnify).
   --touch-crosshair               Start with the center cursor.
   --pick-tolerance PX             Pick radius (0-32 logical pixels, default 5).
   --overlay-demo                  Show simulated traffic, route and range rings.
@@ -227,6 +233,7 @@ Viewer controls
   M or the ruler button measures the shortest distance. Drag the round grips.
   The line ignores land, depth and hazards. It is not a safe route.
   F7/F8 edit safety contour/depth. P cycles palettes, D decluttering, U units.
+  Ctrl++ and Ctrl+- change the magnification, Ctrl+0 resets it.
   Ctrl+S toggles the bottom status bar. Tap it or press F10 for details.
   Ctrl+B shows or hides the chart piano. Tap a key to choose a chart.
   Hold or right-click for Quilt, Only and Hide/Show. Reset restores automatic selection.

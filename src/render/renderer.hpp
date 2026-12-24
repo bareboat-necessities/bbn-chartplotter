@@ -153,6 +153,9 @@ public:
     void setBasemapPalette(ChartPalette palette);
     // Change visible overlays and sounding numerals without replacing charts.
     void setChartDisplay(ChartDisplay display);
+    // Size of chart symbols, soundings and text, relative to the logical pixels
+    // that everything else is drawn in. Lines, patterns and light rings keep theirs.
+    void setSymbolScale(double scale);
     // Select the already prepared original BSB page on the next draw.
     void showOriginalRaster(bool original);
     // Submit a terrain hierarchy from coarse to fine. An uploaded ancestor

@@ -218,6 +218,7 @@ help, technical diagnostics and some detailed notices remain in English.
 | [Measure distance](docs/user-guide.md#measure-distance) | Tap the ruler button or press `M`, then drag the round grips. The line ignores land, depth and hazards. It is not a safe route. |
 | Change layers | `Shift+L` opens Layers. Tap a row or use arrows and `Space`. Choose **Apply** or press `Esc` to cancel. |
 | Adjust the display | `P` cycles day, dusk and night. `D` changes detail. `U` changes sounding units. |
+| [Enlarge text and symbols](docs/user-guide.md#larger-text-and-symbols) | `Ctrl` with `+` or `-` changes the magnification. `Ctrl+0` resets it. Layers sets chart symbols and buttons separately. |
 | Set safety thresholds | `F7` edits the contour. `F8` edits the depth. Enter metres and press `Enter`. |
 | Check chart visibility | `F9` prints chart status and effective contours in the terminal. |
 | [Status bar](docs/user-guide.md#status-bar) | `Ctrl+S` hides or shows the bottom row. Tap it or press `F10` for details. |

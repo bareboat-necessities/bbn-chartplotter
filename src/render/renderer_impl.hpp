@@ -367,6 +367,7 @@ struct PresentedView {
     std::vector<std::shared_ptr<const Chart>> charts;
     std::vector<VisibleTile> tiles;
     std::size_t reliefAreaCount{};
+    double symbolScale{1};
     std::vector<OverlayId> limitedOverlays;
     std::vector<OverlayId> limitedUi;
 };
@@ -392,6 +393,7 @@ struct ScreenAnnotation {
     bool compactable{};
     SymbolAtlas::PointDetail detail{};
     float glyphScale{1};
+    float fullScale{1}; // The size before a crowded place makes it smaller.
     bool moored{}; // A floating buoy over the seabed.
     bool carriesAid{}; // A structure with a light or other aid attached.
     bool carriesHazard{}; // Its rank is the most dangerous one attached.
@@ -722,6 +724,7 @@ public:
     void setActiveCharts(std::span<const Chart* const> charts);
     void setBasemap(const BasemapRenderSet& basemap);
     void setBasemapPalette(ChartPalette palette);
+    void setSymbolScale(double scale);
     void setChartDisplay(ChartDisplay display) {
         if (display_ == display) return;
         if (display_.visibility != display.visibility) recentlyVisible_.clear();
@@ -910,6 +913,7 @@ private:
     SDL_Window* window_;
     RendererOptions options_;
     ChartDisplay display_;
+    float symbolScale_{1};
     bool originalRaster_{};
     Profile profile_;
     VkQueryPool timestamps_{};

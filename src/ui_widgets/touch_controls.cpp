@@ -36,6 +36,11 @@ Colors colors(ChartPalette palette) {
 
 } // namespace
 
+double TouchControls::buttonSide(Point size, double scale) {
+    // Three of them have to fit in a small window.
+    return std::min(buttonSize * scale, std::max(buttonSize, std::min(size.x, size.y) / 5));
+}
+
 void TouchControls::setMenu(bool open) {
     if (menu_ == open) return;
     menu_ = open;
@@ -71,7 +76,8 @@ void TouchControls::arrange() {
 }
 
 void TouchControls::arrangeButtons() {
-    constexpr double gap = 8, side = buttonSize;
+    constexpr double gap = 8;
+    const auto side = buttonSide(frame_.size, frame_.buttonScale);
     const auto bottom = frame_.bottom - margin;
     const auto east = frame_.size.x - 10;
     const auto add = [&](Bounds area, Icon icon, SDL_Keycode key) {
@@ -98,7 +104,8 @@ void TouchControls::arrangeMenu() {
     if (frame_.tiles.empty()) return;
     constexpr double gap = 4;
     const auto width = std::min(frame_.size.x - margin, 760.);
-    constexpr double tileHeight = 60;
+    // Smaller tiles lose their margins, but two rows of text still fit.
+    const auto tileHeight = std::clamp(60 * frame_.buttonScale, 46., 90.);
     const auto available = frame_.sheetBottom - margin - headerHeight - margin;
     const auto most = static_cast<std::size_t>(std::clamp(std::floor(width / 118), 2., 6.));
     // Wider tiles hold longer words, so use only as many columns as the height needs.
@@ -128,7 +135,7 @@ void TouchControls::arrangeKeypad() {
     constexpr std::size_t rows = 4, columns = 4;
     const auto width = std::min(frame_.size.x - margin, 380.);
     const auto available = frame_.sheetBottom - margin - headerHeight - margin;
-    const auto stride = std::clamp(available / double(rows), 24., 58.);
+    const auto stride = std::clamp(available / double(rows), 24., std::clamp(58 * frame_.buttonScale, 46., 90.));
     const auto west = std::floor((frame_.size.x - width) / 2);
     const auto top = frame_.sheetBottom - margin - stride * double(rows) - headerHeight;
     sheet_ = {west, top, west + width, frame_.sheetBottom - margin / 2};
@@ -240,6 +247,7 @@ std::optional<OverlayBatch> TouchControls::draw() {
         text({sheet_.west + 14, sheet_.south + headerHeight / 2}, menu_ ? frame_.labels.menu : frame_.editor,
              sheet_.east - sheet_.west - (menu_ ? 84 : 28), menu_ ? 18 : 20, ink.ink, true);
     }
+    const auto drawn = sheet_.valid() ? 1. : buttonSide(frame_.size, frame_.buttonScale) / buttonSize;
     for (std::size_t i = 0; i < controls_.size(); ++i) {
         const auto& control = controls_[i];
         const auto& area = control.area;
@@ -250,8 +258,8 @@ std::optional<OverlayBatch> TouchControls::draw() {
         const auto c = area.center();
         const auto stroke = [&](std::initializer_list<Point> points) {
             OverlayScreenPath path{points, false};
-            for (auto& p : path.points) p = {p.x + c.x, p.y + c.y};
-            paint.add(std::move(path), {tint, 0, 2.6}, level + 2);
+            for (auto& p : path.points) p = {p.x * drawn + c.x, p.y * drawn + c.y};
+            paint.add(std::move(path), {tint, 0, 2.6 * drawn}, level + 2);
         };
         switch (control.icon) {
         case Icon::none: break;

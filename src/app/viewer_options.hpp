@@ -81,6 +81,8 @@ struct Options {
     bool touchCrosshair{};
     TouchMode touchMode{TouchMode::automatic};
     std::optional<double> uiScale; // Automatic when empty.
+    // Empty keeps the magnification of the last session. The sizes follow it.
+    std::optional<double> magnify, symbolScale, buttonScale;
     bool overlayDemo{};
     bool overlayBenchmark{};
     bool help{};

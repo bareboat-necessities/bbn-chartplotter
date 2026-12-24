@@ -130,6 +130,8 @@ public:
         return Action::none;
     }
 
+    // The logical pixels changed, not the window.
+    void rescale() { navigation_.setViewport(windowSize(window_)); }
     void track(View view) { navigation_.restore(view, navigation_.viewport()); }
     chart::View view() const { return navigation_.view(); }
     void useChartScale(std::uint32_t denominator) {

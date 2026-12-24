@@ -49,6 +49,15 @@ chart::ChartPalette nextPalette(chart::ChartPalette palette) {
     return chart::ChartPalette::day;
 }
 
+// Returns the sizes that remain relative to the new scale of the window.
+FittedMagnification applyMagnification(SDL_Window* window, const Magnification& magnification, double displayScale) {
+    int width{}, height{};
+    SDL_GetWindowSize(window, &width, &height);
+    const auto fitted = fitMagnification(magnification, displayScale, {double(width), double(height)});
+    setWindowScale(window, fitted.window);
+    return fitted;
+}
+
 double metresPerDrawablePixel(SDL_Window* window, chart::View view, Point logical) {
     int width{}, height{};
     SDL_Vulkan_GetDrawableSize(window, &width, &height);
@@ -80,6 +89,7 @@ struct ViewerState {
     std::optional<chart::NoaaViewLoader>& noaa;
 
     navigation::NavigationState* feed{};
+    double displayScale{1};
     std::optional<Point> stackCenter{};
     bool rasterKeys{true};
     bool running = true;
@@ -272,7 +282,29 @@ struct ViewerState {
         return true;
     }
 
+    // Fit the magnification to the window, which may have a new size.
+    void magnify() {
+        const auto before = windowScale(window.get());
+        const auto fitted = applyMagnification(window.get(), status.layers.magnification, displayScale);
+        renderer.setSymbolScale(fitted.symbols);
+        ui.setButtonScale(fitted.buttons);
+        if (windowScale(window.get()) == before) return;
+        interaction.rescale();
+        ui.invalidate(true);
+        dirty = true;
+    }
+
+    void saveMagnification() {
+        if (startup.batchMode) return;
+        try {
+            writeMagnification(options.sources.cacheDirectory, status.layers.magnification);
+        } catch (const std::exception& failure) {
+            std::cerr << "Could not save the magnification: " << failure.what() << '\n';
+        }
+    }
+
     void handle(SDL_Event event) {
+        if (event.type == SDL_WINDOWEVENT) magnify();
         toLogicalPixels(event, windowScale(window.get()));
         dispatch(event);
         typingByTouch = true;
@@ -302,7 +334,12 @@ struct ViewerState {
 #endif
         if (!ui.menuOpen() && handleSafetyInput(event)) return;
         if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) dirty = true;
+        const auto magnification = status.layers.magnification;
         const auto input = ui.handle(event, size, interaction);
+        if (status.layers.magnification != magnification) {
+            magnify();
+            saveMagnification();
+        }
         if (input != ViewerUi::Action::none) {
             if (input == ViewerUi::Action::providersChanged) {
                 // Hide resident charts immediately. Recompute coverage to reveal
@@ -1065,13 +1102,22 @@ double displayScale(SDL_Window* window) {
     return automaticWindowScale({double(bounds.w), double(bounds.h)}, reportedDensity(display) * width / drawable);
 }
 
+Magnification startupMagnification(const Options& options, bool batchMode) {
+    Magnification result;
+    if (options.magnify) result.factor = *options.magnify;
+    else if (!batchMode) result = readMagnification(options.sources.cacheDirectory).value_or(result);
+    if (options.symbolScale) result.symbols = options.symbolScale;
+    if (options.buttonScale) result.buttons = options.buttonScale;
+    return result;
+}
+
 // Some phones report a touchscreen as a mouse, and others only when it is first
 // touched. Nobody uses a mouse on a display this small.
-TouchMode touchModeOn(SDL_Window* window, TouchMode requested) {
+TouchMode touchModeOn(SDL_Window* window, double scale, TouchMode requested) {
     SDL_Rect bounds{};
     if (requested != TouchMode::automatic ||
         SDL_GetDisplayBounds(std::max(0, SDL_GetWindowDisplayIndex(window)), &bounds) != 0) return requested;
-    return std::min(bounds.w, bounds.h) / windowScale(window) < 500 ? TouchMode::on : requested;
+    return std::min(bounds.w, bounds.h) / scale < 500 ? TouchMode::on : requested;
 }
 
 } // namespace
@@ -1100,7 +1146,9 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
         throw std::runtime_error(SDL_GetError());
     }
     const bool batchMode = options.frames != 0 || !options.snapshot.empty();
-    setWindowScale(window.get(), options.uiScale.value_or(batchMode ? 1 : displayScale(window.get())));
+    const auto scale = options.uiScale.value_or(batchMode ? 1 : displayScale(window.get()));
+    const auto magnification = startupMagnification(options, batchMode);
+    const auto fitted = applyMagnification(window.get(), magnification, scale);
     SDL_SetWindowMinimumSize(window.get(), 160, 160);
     std::filesystem::path frameCaptureDirectory;
     if (const auto* output = std::getenv("BBN_TERRAIN_FRAME_CAPTURE"); output && *output) {
@@ -1150,10 +1198,13 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     status.layers = {options.display, status.initialProviders, options.reliefStyle};
     status.layers.graticule = options.showGraticule.value_or(!options.display.inspecting());
     status.layers.nightShadow = options.showNightShadow.value_or(!batchMode && !options.isolatedLayer);
+    status.layers.magnification = magnification;
     ViewerUi ui(renderer, inspector, options.touchCrosshair, status.layers,
                 {.initialProviders = status.initialProviders, .basemapOnly = options.basemapOnly,
                  .localInputs = !options.sources.localInputs.empty(), .reliefEnabled = options.reliefEnabled,
-                 .offline = options.sources.offline}, touchModeOn(window.get(), options.touchMode));
+                 .offline = options.sources.offline}, touchModeOn(window.get(), scale, options.touchMode));
+    ui.setButtonScale(fitted.buttons);
+    renderer.setSymbolScale(fitted.symbols);
     renderer.setChartDisplay(status.layers.display);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
     const auto camera = chart::presentationView(interaction.view(), status.layers.display);
@@ -1206,7 +1257,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                            0, 0, {}, {}, {}};
     ViewerState state{options, preparation, window, frameCaptureDirectory, startup, interaction, charts,
                       activation, bounds, renderer, basemapEnabled, basemap, ui, status,
-                      loader, cacheCoverage, terrain, noaa, feed};
+                      loader, cacheCoverage, terrain, noaa, feed, scale};
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (!startup.batchMode) {
         ui.geoEvent = SDL_RegisterEvents(1);
