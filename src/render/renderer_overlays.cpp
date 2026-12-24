@@ -409,14 +409,28 @@ void Renderer::Impl::prepareGraticule(Frame& frame, View view, Point logical, Po
         }
         return;
     }
+    // The chart comes first. Memory left beside an incomplete chart is for its retry.
+    if (visibilityReport_.resourceLimitedTiles || visibilityReport_.resourceLimitedRasterPages) {
+        reclaimGraticule();
+        target.count = 0;
+        target.generation = 0;
+        return;
+    }
     const auto& image = layer.scene.glyphs().image;
+    if (layer.texture && layer.texture->overlaySource.lock() != image) {
+        if (layer.texture->lastUse > completedSerial_) retiredTextures_.push_back(std::move(layer.texture));
+        layer.texture.reset();
+    }
     try {
-        if (!layer.texture || layer.texture->overlaySource.lock() != image) {
-            const SymbolAtlas unusedPalette;
-            auto texture = createTexture({image->width, image->height}, image->rgba, &unusedPalette, Priority::visibleChart);
-            texture->overlaySource = image;
-            if (layer.texture) retiredTextures_.push_back(std::move(layer.texture));
-            layer.texture = std::move(texture);
+        while (!layer.texture) {
+            try {
+                const SymbolAtlas unusedPalette;
+                layer.texture = createTexture({image->width, image->height}, image->rgba, &unusedPalette, Priority::visibleChart);
+                layer.texture->overlaySource = image;
+            } catch (const GpuBudgetExceeded&) {
+                // Labels of another display density can still hold the memory.
+                if (!waitForRetiredTextures()) throw;
+            }
         }
         if (target.generation == layer.scene.generation()) return;
         target.count = 0;
@@ -426,7 +440,7 @@ void Renderer::Impl::prepareGraticule(Frame& frame, View view, Point logical, Po
             createBuffer(target.vertices, ((vertices.size_bytes() - 1) / chunk + 1) * chunk, BufferPurpose::overlay);
         }
     } catch (const GpuBudgetExceeded&) {
-        // The chart comes first. The next frame tries again.
+        // The next frame tries again.
         target.count = 0;
         target.generation = 0;
         return;
@@ -434,6 +448,28 @@ void Renderer::Impl::prepareGraticule(Frame& frame, View view, Point logical, Po
     std::memcpy(target.vertices.mapped, vertices.data(), vertices.size_bytes());
     target.count = static_cast<std::uint32_t>(vertices.size());
     target.generation = layer.scene.generation();
+}
+
+// Lets required chart data replace the grid, which prepareGraticule() then
+// admits again if it still fits. Call this before the grid of a new frame.
+bool Renderer::Impl::reclaimGraticule() {
+    auto& texture = graticule_.texture;
+    bool reclaimed = false;
+    if (texture) {
+        if (texture->lastUse > completedSerial_) retiredTextures_.push_back(std::move(texture));
+        else reclaimed = true;
+        texture.reset();
+        reclaimed |= waitForRetiredTextures();
+    }
+    for (auto& frame : frames_) {
+        auto& grid = frame.graticule;
+        if (!grid.vertices.buffer || (frame.serial > completedSerial_ && !waitForSubmittedFrame(frame.serial))) continue;
+        grid.vertices.reset();
+        grid.count = 0;
+        grid.generation = 0;
+        reclaimed = true;
+    }
+    return reclaimed;
 }
 
 std::size_t Renderer::Impl::recordGraticule(VkCommandBuffer commands, const GraticuleFrame& frame,

@@ -835,6 +835,7 @@ private:
     void retireUnusedOverlayTextures(OverlayLayer& layer);
     void projectUi(Point logical, Point drawable);
     void prepareGraticule(Frame& frame, View view, Point logical, Point drawable);
+    bool reclaimGraticule();
     [[nodiscard]] std::size_t recordGraticule(VkCommandBuffer commands, const GraticuleFrame& frame,
                                               int width, int height) const;
     void prepareOverlays(OverlayLayer& layer, OverlayFrame& frame);

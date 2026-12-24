@@ -476,7 +476,6 @@ bool Renderer::Impl::draw(View view) {
     prepareGeometry(frame, chartRasters.inactive);
     prepareOverlays(overlays_, frame.overlays);
     prepareOverlays(ui_, frame.ui);
-    prepareGraticule(frame, view, {static_cast<double>(width), static_cast<double>(height)}, drawable);
     if (options_.profile) {
         const auto begin = Clock::now();
         prepareChartRasters(chartRasters);
@@ -486,6 +485,7 @@ bool Renderer::Impl::draw(View view) {
     } else {
         prepareChartRasters(chartRasters);
     }
+    prepareGraticule(frame, view, {static_cast<double>(width), static_cast<double>(height)}, drawable);
     prepareBasemap(frame, view, width, height);
     const bool terrainWasEmpty = visibleTerrain_.empty();
     visibilityReport_.resourceLimitedRelief = prepareTerrain(view, width, height);

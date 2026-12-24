@@ -879,6 +879,79 @@ void testChartAdmissionAfterSharedGpuRelease(SDL_Window* window) {
            "Released shared GPU memory must admit the ENC at the unchanged camera");
 }
 
+// The coordinate grid is optional, so its memory must never cost chart coverage.
+void testChartAdmissionOverGraticule(SDL_Window* window, bool raster) {
+    using namespace chart;
+    const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.gpuBytes = 64U << 20});
+    Renderer renderer(window, {.samples = 1, .resources = resources});
+    constexpr View view{{}, 1};
+    constexpr auto rasterColor = color(232, 76, 40);
+    const auto official = std::make_shared<Chart>(testChart());
+    if (raster) {
+        auto page = std::make_shared<ChartRasterPage>();
+        page->raster = {official->bounds, 256, 256, {}};
+        for (int i = 0; i < 256 * 256; ++i) page->raster.rgba.insert(page->raster.rgba.end(), {232, 76, 40, 255});
+        page->metresPerPixel = 1;
+        official->tiles.clear();
+        official->rasterPage = std::move(page);
+    } else {
+        official->tiles.resize(1);
+        official->tiles.front().layer = ChartLayer::coverage;
+        official->tiles.front().vertices.resize(150'000);
+    }
+    const auto ink = raster ? rasterColor : areaColor;
+    const auto shown = [&](const Raster& image) { return pixel(image, width / 2 + 7, height / 2 + 7) == ink; };
+    const auto limited = [&] {
+        const auto report = renderer.visibilityReport();
+        return report.resourceLimitedTiles + report.resourceLimitedRasterPages;
+    };
+    const std::array<const Chart*, 1> active{official.get()};
+    // Warm the staging buffers of both frames before measuring the chart.
+    std::size_t chartPeak{};
+    for (int i = 0; i < 2; ++i) {
+        renderer.addChart(official);
+        renderer.setActiveCharts(active);
+        const auto before = resources->snapshot().gpuBytes;
+        const auto image = snapshot(renderer, view);
+        chartPeak = resources->snapshot().gpuBytes - before;
+        expect(shown(image), "The fixture did not display its chart");
+        renderer.removeChart(*official);
+        for (int frame = 0; frame < 3; ++frame) snapshot(renderer, view);
+    }
+    const auto plain = snapshot(renderer, view);
+    const auto idle = resources->snapshot();
+    const auto framed = [&](const Raster& image) { return pixel(image, 7, height / 2) != pixel(plain, 7, height / 2); };
+
+    renderer.setGraticule(GraticuleStyle{});
+    for (int i = 0; i < 3; ++i) expect(framed(snapshot(renderer, view)), "The coordinate grid did not appear");
+    const auto occupied = resources->snapshot();
+    expect(occupied.gpuBytes > idle.gpuBytes && occupied.gpuBytes < idle.gpuBytes + chartPeak,
+           "The fixture did not isolate the memory of the grid");
+    auto pressure = resources->tryReserve(ResourceKind::gpuOther, idle.budget.gpuBytes - idle.gpuBytes - chartPeak,
+                                          Priority::criticalOverlay);
+    expect(pressure.has_value(), "The fixture could not limit GPU memory to the chart");
+    renderer.addChart(official);
+    renderer.setActiveCharts(active);
+    expect(shown(snapshot(renderer, view)) && !limited(), "A resident grid must give its memory to the chart");
+    for (int i = 0; i < 3; ++i) {
+        expect(shown(snapshot(renderer, view)) && !limited(), "The grid took memory back from the chart");
+    }
+
+    // The same choice in a single frame, with neither resident.
+    renderer.removeChart(*official);
+    renderer.setGraticule({});
+    for (int i = 0; i < 3; ++i) snapshot(renderer, view);
+    renderer.setGraticule(GraticuleStyle{});
+    renderer.addChart(official);
+    renderer.setActiveCharts(active);
+    expect(shown(snapshot(renderer, view)) && !limited(), "The grid was admitted before the chart");
+
+    pressure.reset();
+    const auto restored = snapshot(renderer, view);
+    expect(shown(restored) && framed(restored), "The grid did not return with the memory");
+    renderer.removeChart(*official);
+}
+
 void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
     renderer.addChart(chart);
     const std::array active{&chart};
@@ -4164,6 +4237,8 @@ int main(int argc, char** argv) {
         testTerrainRetryAfterChartRetirement(window.get(), true);
         testChartAdmissionAfterTerrainRetirement(window.get());
         testChartAdmissionAfterSharedGpuRelease(window.get());
+        testChartAdmissionOverGraticule(window.get(), false);
+        testChartAdmissionOverGraticule(window.get(), true);
         const auto fixture = testChart();
         const auto resources = std::make_shared<chart::ResourceManager>();
         chart::Renderer renderer(window.get(), {.samples = 1, .resources = resources});

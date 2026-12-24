@@ -323,6 +323,7 @@ void Renderer::Impl::prepareChartRasters(ChartRasterSelection& selection) {
                 if (reclaimRasterTextureBudget(selection.inactive)) continue;
                 if (reclaimBasemapGeometry()) continue;
                 if (reclaimTerrain(TerrainReclaim::fallback)) continue;
+                if (reclaimGraticule()) continue;
                 if (!blockedChartRasterTerrain_) blockedChartRasterTerrain_ = pendingTerrainFence();
                 ++visibilityReport_.resourceLimitedRasterPages;
                 return nullptr;
