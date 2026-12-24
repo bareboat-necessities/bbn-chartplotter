@@ -4,6 +4,7 @@
 
 #include "ui/language.hpp"
 #include "ui/measure_tool.hpp"
+#include "render/window_scale.hpp"
 
 #include <algorithm>
 #include <array>
@@ -344,14 +345,12 @@ std::optional<MeasureTool::Pointer> MeasureTool::pointer(const SDL_Event& event)
                        press_ && press_->button && (event.motion.state & SDL_BUTTON(press_->button)) != 0};
     case SDL_MOUSEWHEEL: {
         if (event.wheel.which == SDL_TOUCH_MOUSEID) return {};
-        int x{}, y{};
 #if SDL_VERSION_ATLEAST(2, 26, 0)
-        x = event.wheel.mouseX;
-        y = event.wheel.mouseY;
+        const auto x = double(event.wheel.mouseX), y = double(event.wheel.mouseY);
 #else
-        SDL_GetMouseState(&x, &y);
+        const auto [x, y] = mousePosition();
 #endif
-        return Pointer{Phase::wheel, {double(x), double(y)}, {}};
+        return Pointer{Phase::wheel, {x, y}, {}};
     }
     default:
         return {};

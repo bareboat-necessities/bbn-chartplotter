@@ -7,6 +7,11 @@
 namespace chart::app {
 using namespace navigation;
 
+namespace {
+// The rest of the heading closes the panel.
+constexpr double geoTab = 80;
+}
+
 bool ViewerUi::geoInput(const SDL_Event& e, Point size) {
     if (e.type == geoEvent) return layers_.geoPanel || layers_.landLine;
     if (e.type == SDL_MOUSEMOTION && !e.motion.state && contexts && !crosshair_.visible()) {
@@ -24,16 +29,26 @@ bool ViewerUi::geoInput(const SDL_Event& e, Point size) {
         layerMenu_.setEntries(layers_.entries(options_));
         return true;
     }
-    if (!layers_.geoPanel || size.x < 360) return false;
+    const auto panel = geographyPanel(size);
+    if (!panel.valid()) return false;
     Point p;
     if (e.type == SDL_FINGERDOWN) p = {e.tfinger.x * size.x, e.tfinger.y * size.y};
     else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.which != SDL_TOUCH_MOUSEID)
         p = {double(e.button.x), double(e.button.y)};
     else return false;
-    if (p.x < 8 || p.x >= 290 || p.y < 40 || p.y >= 80) return false;
-    tab = Context(int((p.x - 8) / 94));
+    if (p.x < panel.west || p.x >= panel.east || p.y < panel.south || p.y >= panel.south + 44) return false;
+    if (const int column = int((p.x - panel.west) / geoTab); column < 3) tab = Context(column);
+    else {
+        layers_.geoPanel = false;
+        layerMenu_.setEntries(layers_.entries(options_));
+    }
     consumedTap_ = true;
     return true;
+}
+
+Bounds ViewerUi::geographyPanel(Point size) const {
+    if (!layers_.geoPanel || size.x < 300 || size.y < 240) return {};
+    return {8, 40, 290, std::min(500., chartBottom(size) - (underTouchButtons(size, 290) ? touchRowHeight : 8))};
 }
 
 void ViewerUi::drawGeography(const UiFrame& f) {
@@ -43,12 +58,11 @@ void ViewerUi::drawGeography(const UiFrame& f) {
     const auto center = toGeographic(f.view.center);
     if (water && !water->evaluationOnly()) contexts->stations(water->read());
     contexts->submit(Context::center, center);
-    int x{}, y{};
-    SDL_GetMouseState(&x, &y);
+    const auto [x, y] = mousePosition();
     std::optional<GeoPoint> cursor;
     if (crosshair_.visible()) cursor = center;
     else if (SDL_GetMouseFocus() && x >= 0 && y >= 0 && x < size.x && y < size.y) {
-        auto world = camera.projectedAtScreen({double(x), double(y)});
+        auto world = camera.projectedAtScreen({x, y});
         if (std::abs(world.y) <= worldWidth / 2) cursor = toGeographic(world);
     }
     contexts->submit(Context::cursor, cursor);
@@ -71,12 +85,14 @@ void ViewerUi::drawGeography(const UiFrame& f) {
         shore->land->metres > 0.01)
         add(OverlayScreenPath{{camera.screenAtGeo(shore->origin), camera.screenAtGeo(shore->land->point)}, false},
             {color(238, 130, 43), 0, 2});
-    if (allow && layers_.geoPanel && size.x >= 360 && size.y >= 240) {
-        const double bottom = std::min(500., size.y - statusHeight() - piano_.height() - 8);
+    if (const auto panel = geographyPanel(size); allow && panel.valid()) {
+        const double bottom = panel.north;
         add(OverlayScreenPath{{{8,40}, {290,40}, {290,bottom}, {8,bottom}}, true}, {ink,dark,1});
+        add(OverlayScreenPath{{{264,54}, {276,66}}, false}, {ink,0,2});
+        add(OverlayScreenPath{{{264,66}, {276,54}}, false}, {ink,0,2});
         constexpr const char* names[]{"CENTER", "CURSOR", "BOAT"};
         for (int i = 0; i < 3; ++i)
-            add(OverlayAnnotation{{17 + i * 94., 60}, ui::language() == "en" ? names[i] : ui::tr(i == 0 ? "Center" : i == 1 ? "Cursor" : "Boat"), true, 84},
+            add(OverlayAnnotation{{17 + i * geoTab, 60}, ui::language() == "en" ? names[i] : ui::tr(i == 0 ? "Center" : i == 1 ? "Cursor" : "Boat"), true, geoTab - 10},
                 {i == int(tab) ? color(250, 186, 80) : ink, 0, 1, 14});
         double row = 88;
         auto line = [&](std::string value) {

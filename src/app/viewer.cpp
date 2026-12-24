@@ -112,6 +112,8 @@ struct ViewerState {
     // renderer's symbol atlas and token colors. No chart is rebuilt or re-uploaded.
     std::optional<chart::PaletteLoader> paletteLoader{};
     bool inspectingVisibility = false;
+    // The keypad on the screen replaces the system's keyboard, which would cover the chart.
+    bool typingByTouch = false;
     std::uint64_t terrainTraceFrame{}, capturedFrames{};
 
     ChartViewport chartViewport(View view, Point logical) const {
@@ -224,7 +226,7 @@ struct ViewerState {
             status.safetyInput = key == SDLK_F7 ? SafetyField::contour : SafetyField::depth;
             status.safetyText.clear();
             status.safetyError.clear();
-            SDL_StartTextInput();
+            if (!typingByTouch) SDL_StartTextInput();
         } else if (!status.safetyInput) {
             return false;
         } else if (event.type == SDL_TEXTINPUT) {
@@ -270,12 +272,19 @@ struct ViewerState {
         return true;
     }
 
-    void handle(const SDL_Event& event) {
+    void handle(SDL_Event event) {
+        toLogicalPixels(event, windowScale(window.get()));
+        dispatch(event);
+        typingByTouch = true;
+        while (const auto typed = ui.takeInput()) dispatch(*typed);
+        typingByTouch = false;
+    }
+
+    void dispatch(const SDL_Event& event) {
         // Keep diagnostics reachable while a modal panel owns key input.
         const auto size = windowSize(window.get());
         if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_F9 && !event.key.repeat) {
-            int x{}, y{};
-            SDL_GetMouseState(&x, &y);
+            const auto [x, y] = mousePosition();
             renderer.inspectVisibility({x - size.x * 0.5, size.y * 0.5 - y});
             inspectingVisibility = true;
             dirty = true;
@@ -347,7 +356,7 @@ struct ViewerState {
         case Interaction::Action::nextPick:
         case Interaction::Action::clearPick:
         case Interaction::Action::associations:
-            ui.handlePick(action, interaction.pickPosition());
+            ui.handlePick(action, interaction.pickPosition(), interaction.pickedByFinger());
             dirty = true;
             break;
         case Interaction::Action::none:
@@ -709,6 +718,20 @@ struct ViewerState {
         }
     }
 
+    TouchMenuState touchState() const {
+        const auto& portrayal = status.requestedSafety.portrayal;
+        TouchMenuState result{
+            .safety = initialReady && followViewport && !status.official,
+            .safetyContour = portrayal.safety_contour.value_or(chart::PortrayalSettings{}.safety_contour),
+            .safetyDepth = portrayal.safety_depth.value_or(chart::PortrayalSettings{}.safety_depth),
+            .fullscreen = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0};
+        if (options.sources.meshRequest.rasterScaling != chart::RasterScaling::original &&
+            std::ranges::any_of(activation.plan().charts, [](const auto& entry) { return bool(entry.chart->rasterPage); })) {
+            result.originalRaster = originalRaster;
+        }
+        return result;
+    }
+
     bool prepareDraw(const FrameView& camera, UploadState uploads) {
         if (!dirty && camera.reliefActive && status.gpuLimitedRelief && renderer.reliefUploadMayRetry()) {
             dirty = true;
@@ -736,7 +759,7 @@ struct ViewerState {
         if (!dirty) return false;
         ui.draw({.logical = camera.logical, .view = camera.view, .palette = status.palette, .batchMode = startup.batchMode,
                  .worldOverview = camera.worldOverview, .official = status.official, .osmBasemap = basemap.usingOsm(),
-                 .status = std::move(content)}, activation.plan());
+                 .status = std::move(content), .touch = touchState()}, activation.plan());
         return true;
     }
 
@@ -1018,22 +1041,66 @@ struct ViewerState {
 
 } // namespace
 
+namespace {
+
+// SDL window units to the inch, or zero when the display does not say.
+double reportedDensity(int display) {
+    float density{};
+    return SDL_GetDisplayDPI(display, &density, nullptr, nullptr) == 0 ? density : 0;
+}
+
+bool smallDisplay(const SDL_Rect& usable) {
+    return std::min(usable.w, usable.h) < 600 ||
+        handheldDisplay({double(usable.w), double(usable.h)}, reportedDensity(0));
+}
+
+double displayScale(SDL_Window* window) {
+    const auto display = std::max(0, SDL_GetWindowDisplayIndex(window));
+    SDL_Rect bounds{};
+    int width{}, drawable{};
+    SDL_GetWindowSize(window, &width, nullptr);
+    SDL_Vulkan_GetDrawableSize(window, &drawable, nullptr);
+    if (SDL_GetDisplayBounds(display, &bounds) != 0 || width <= 0 || drawable <= 0) return 1;
+    // A scaled desktop draws several pixels in each unit.
+    return automaticWindowScale({double(bounds.w), double(bounds.h)}, reportedDensity(display) * width / drawable);
+}
+
+// Some phones report a touchscreen as a mouse, and others only when it is first
+// touched. Nobody uses a mouse on a display this small.
+TouchMode touchModeOn(SDL_Window* window, TouchMode requested) {
+    SDL_Rect bounds{};
+    if (requested != TouchMode::automatic ||
+        SDL_GetDisplayBounds(std::max(0, SDL_GetWindowDisplayIndex(window)), &bounds) != 0) return requested;
+    return std::min(bounds.w, bounds.h) / windowScale(window) < 500 ? TouchMode::on : requested;
+}
+
+} // namespace
+
 void show(const Options& options, chart::WorkerPool& preparation, navigation::NavigationState* feed) {
     const Sdl sdl;
     int width = options.width;
     int height = options.height;
+    Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE;
     SDL_Rect usable{};
     if (!options.explicitSize && SDL_GetDisplayUsableBounds(0, &usable) == 0) {
-        width = std::min(width, std::max(160, usable.w - 32));
-        height = std::min(height, std::max(160, usable.h - 48));
+        if (smallDisplay(usable)) {
+            // Phones and small panels have no room to spare for a border around the chart.
+            width = std::max(160, usable.w);
+            height = std::max(160, usable.h);
+            flags |= SDL_WINDOW_MAXIMIZED;
+        } else {
+            width = std::min(width, std::max(160, usable.w - 32));
+            height = std::min(height, std::max(160, usable.h - 48));
+        }
     }
     using Window = std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)>;
     Window window(SDL_CreateWindow("BBN Chartplotter", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                      width, height, SDL_WINDOW_VULKAN | SDL_WINDOW_ALLOW_HIGHDPI |
-                      SDL_WINDOW_RESIZABLE), SDL_DestroyWindow);
+                      width, height, flags), SDL_DestroyWindow);
     if (!window) {
         throw std::runtime_error(SDL_GetError());
     }
+    const bool batchMode = options.frames != 0 || !options.snapshot.empty();
+    setWindowScale(window.get(), options.uiScale.value_or(batchMode ? 1 : displayScale(window.get())));
     SDL_SetWindowMinimumSize(window.get(), 160, 160);
     std::filesystem::path frameCaptureDirectory;
     if (const auto* output = std::getenv("BBN_TERRAIN_FRAME_CAPTURE"); output && *output) {
@@ -1084,7 +1151,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     ViewerUi ui(renderer, inspector, options.touchCrosshair, status.layers,
                 {.initialProviders = status.initialProviders, .basemapOnly = options.basemapOnly,
                  .localInputs = !options.sources.localInputs.empty(), .reliefEnabled = options.reliefEnabled,
-                 .offline = options.sources.offline});
+                 .offline = options.sources.offline}, touchModeOn(window.get(), options.touchMode));
     renderer.setChartDisplay(status.layers.display);
     std::cout << "Vulkan device " << renderer.deviceName() << std::endl;
     const auto camera = chart::presentationView(interaction.view(), status.layers.display);

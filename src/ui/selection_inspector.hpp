@@ -21,7 +21,11 @@ public:
     SelectionInspector(double tolerance, std::shared_ptr<ResourceManager> resources, WorkerPool* workers = nullptr,
         std::function<void()> wake = {}, bool profile = false);
 
-    void select(Renderer& renderer, Point logical);
+    // A finger covers what it points at. It reaches further than the mouse and
+    // prefers the nearest symbol instead of the one painted last.
+    void select(Renderer& renderer, Point logical, bool finger = false);
+    // The next tap starts with the first object, even at the same place on the screen.
+    void viewMoved();
     bool track(Renderer& renderer, Point logical);
     void inspect(Renderer& renderer);
     void next(Renderer& renderer, bool full = true);

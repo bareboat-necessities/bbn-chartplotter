@@ -7,6 +7,7 @@
 #include "ui/selection_inspector.hpp"
 #include "render/renderer.hpp"
 #include "render/screen_overlay.hpp"
+#include "render/window_scale.hpp"
 
 #include <SDL.h>
 
@@ -228,9 +229,7 @@ bool TouchCrosshair::handle(const SDL_Event& event, Renderer& renderer, Selectio
         return true;
     }
     if (event.type == SDL_MOUSEWHEEL && detailsOpen_ && event.wheel.which != SDL_TOUCH_MOUSEID) {
-        int x{}, y{};
-        SDL_GetMouseState(&x, &y);
-        if (contains(layout.panel, {static_cast<double>(x), static_cast<double>(y)})) {
+        if (contains(layout.panel, mousePosition())) {
             if (event.wheel.y) activate(event.wheel.y > 0 ? CrosshairButton::previousPage : CrosshairButton::nextPage,
                                          renderer, inspector);
             return true;

@@ -188,8 +188,20 @@ SelectionInspector::SelectionInspector(double tolerance, std::shared_ptr<Resourc
 #endif
 }
 
-void SelectionInspector::select(Renderer& renderer, Point logical) {
-    auto selected = renderer.pick(logical, tolerance_);
+void SelectionInspector::select(Renderer& renderer, Point logical, bool finger) {
+    constexpr double fingerReach = 16;
+    // Repeated taps land a few pixels apart, but mean the same objects.
+    if (finger && previousPosition_ &&
+        std::hypot(logical.x - previousPosition_->x, logical.y - previousPosition_->y) <= fingerReach) {
+        logical = *previousPosition_;
+    }
+    auto selected = renderer.pick(logical, finger ? std::max(tolerance_, fingerReach) : tolerance_);
+    if (finger && selected.chartPlane) {
+        // Lines and areas report the probe itself. They keep the paint order, after the symbols.
+        std::ranges::stable_sort(selected.chartFeatures, {}, [&](const ChartFeaturePick& hit) {
+            return hit.position == *selected.chartPlane ? std::numeric_limits<double>::infinity() : hit.distancePixels;
+        });
+    }
     const auto count = selected.overlays.size() + selected.chartFeatures.size();
     const bool samePlace = previousPosition_ &&
         std::hypot(logical.x - previousPosition_->x, logical.y - previousPosition_->y) <= 5;
@@ -219,6 +231,8 @@ bool SelectionInspector::track(Renderer& renderer, Point logical) {
     describe(renderer, false);
     return true;
 }
+
+void SelectionInspector::viewMoved() { previousPosition_.reset(); }
 
 void SelectionInspector::inspect(Renderer& renderer) { describe(renderer); }
 

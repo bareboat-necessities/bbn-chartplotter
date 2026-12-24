@@ -588,10 +588,9 @@ void Renderer::Impl::destroyImages() {
 
 bool Renderer::Impl::prepareDrawable() {
     if (!swapchainDirty_ || (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED)) return false;
-    int width{}, height{}, drawableWidth{}, drawableHeight{};
-    SDL_GetWindowSize(window_, &width, &height);
+    int drawableWidth{}, drawableHeight{};
     SDL_Vulkan_GetDrawableSize(window_, &drawableWidth, &drawableHeight);
-    return width > 0 && height > 0 && drawableWidth > 0 && drawableHeight > 0 &&
+    return drawableWidth > 0 && drawableHeight > 0 &&
         recreateSwapchain(drawableWidth, drawableHeight);
 }
 

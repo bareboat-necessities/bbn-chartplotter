@@ -31,6 +31,8 @@ public:
         return current(center) && !top_.empty() ? find(top_) : nullptr;
     }
     void layout(Point size, double bottomInset, ChartPalette palette, bool allow);
+    // Words the hints for a finger.
+    void setTouch(bool touch);
     void cancel();
     // Keep the last keys painted during a lookup, but never select a chart
     // from the previous camera center.
@@ -80,7 +82,7 @@ private:
     double bottom_{};
     std::size_t first_{}, capacity_{1};
     ChartPalette palette_{ChartPalette::day};
-    bool enabled_{true}, visible_{}, redraw_{}, ready_{}, previewVisible_{};
+    bool enabled_{true}, visible_{}, redraw_{}, ready_{}, previewVisible_{}, touch_{};
 };
 
 } // namespace chart

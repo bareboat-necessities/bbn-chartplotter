@@ -1,4 +1,5 @@
 #include "ui/language.hpp"
+#include "ui/navigation_layout.hpp"
 #include "ui/viewer_ui.hpp"
 #include "hydro/prediction.hpp"
 #include "hydro/civil_time.hpp"
@@ -38,11 +39,12 @@ bool ViewerUi::hydroInput(const SDL_Event& e, Point size) {
     else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.which != SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT)
         p = {double(e.button.x), double(e.button.y)};
     else return false;
-    const auto width = std::min(460.,size.x-24);
-    if (selectedStation && p.x >= 12 && p.x < 12+width && p.y >= 112 && p.y < 370) {
-        if (p.y < 154 && p.x > width-36) { selectedStation.reset(); timeMinutes = 0; }
-        else if (p.y < 165) stationLocal = !stationLocal;
-        else if (p.y > 275) { hoursShown = 72-hoursShown; timeMinutes = 0; }
+    const auto panel = stationPanel(size);
+    const auto width = panel.east-panel.west, top = panel.south;
+    if (panel.valid() && p.x >= panel.west && p.x < panel.east && p.y >= top && p.y < panel.north) {
+        if (p.y < top+42 && p.x > width-36) { selectedStation.reset(); timeMinutes = 0; }
+        else if (p.y < top+53) stationLocal = !stationLocal;
+        else if (p.y > top+163) { hoursShown = 72-hoursShown; timeMinutes = 0; }
         else if (!selectedStation->eventsOnly) timeMinutes = int(std::clamp((p.x-24)/(width-24),0.,1.) * hoursShown * 60);
     } else {
         auto hit = std::ranges::find_if(markers, [&](const auto& m) {
@@ -56,6 +58,24 @@ bool ViewerUi::hydroInput(const SDL_Event& e, Point size) {
     }
     consumedTap_ = true;
     return true;
+}
+
+Bounds ViewerUi::stationPanel(Point size) const {
+    if (!selectedStation || layers_.geoPanel) return {};
+    // Room for the graph and its texts. The last two lines need the full height.
+    constexpr double full = 258, least = 205;
+    const NavigationLayout box(size.x, layers_.gps, layers_.compass);
+    const bool indicators = box.left < box.right;
+    auto width = std::min(460., size.x - 24);
+    const auto limit = chartBottom(size) - (underTouchButtons(size, 12 + width) ? touchRowHeight : 4);
+    auto below = 112.;
+    if (layers_.showUnits && 12 + width > box.right - 190) below = box.unitsTop() + 40;
+    else if (indicators && 12 + width > box.left) below = std::max(below, box.top + 78);
+    const auto top = limit - below >= least ? below : std::max(4., limit - full);
+    // In a short window the panel moves up beside the GPS and compass.
+    if (indicators && top < below) width = std::min(width, box.left - 44);
+    if (limit - top < least || width < 200) return {};
+    return {12, top, 12 + width, std::min(top + full, limit)};
 }
 
 void ViewerUi::drawHydro(const UiFrame& f) {
@@ -100,7 +120,8 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         if (selectedStation && selectedStation->id == station.id && selectedStation->bin == station.bin &&
             selectedStation->product == station.product) selected = &s;
         if (p.x < 20 || p.x > size.x-20 || p.y < 45 || p.y > size.y-statusHeight()-piano_.height()-30 ||
-            (p.y < (size.x < 490 ? 184 : 134) && p.x > size.x-213) || markers.size()>=10) return;
+            (p.y < (size.x < 490 ? 184 : 134) && p.x > size.x-213) || markers.size()>=10 ||
+            touch_.buttons().intersects({p.x-20,p.y-20,p.x+20,p.y+20})) return;
         for (const auto& marker : markers)
             if (std::abs(marker.point.x-p.x)<125 && std::abs(marker.point.y-p.y)<54) return;
         markers.push_back({p,station.id,station.bin,station.product,s.kind==hydro::Kind::events});
@@ -148,35 +169,35 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         label({10,52},water && (!scene || water->pending()) ?
             ui::tr("Stations pending") : ui::tr("No prepared stations in view"),240);
     if (allowed && !selected) { selectedStation.reset(); timeMinutes = 0; }
-    if (selected && !layers_.geoPanel && size.y-statusHeight()-piano_.height()>330) {
-        const double width = std::min(460.,size.x-24);
+    if (const auto panel = stationPanel(size); selected && panel.valid()) {
+        const double width = panel.east-panel.west, top = panel.south, bottom = panel.north;
         const auto& s = *selected;
         const bool tide = s.station.product == hydro::Product::tide;
         const auto clock = [&](hydro::Time t) { return hydro::stationClock(s,t,stationLocal); };
-        const auto bottom = std::min(370.,size.y-statusHeight()-piano_.height()-4);
-        add(OverlayScreenPath{{{12,112},{12+width,112},{12+width,bottom},{12,bottom}},true},{ink,dark,1},95);
+        add(OverlayScreenPath{{{panel.west,top},{panel.east,top},{panel.east,bottom},{panel.west,bottom}},true},{ink,dark,1},95);
         const bool canada = s.station.provider == hydro::Provider::canada;
         const bool norway = s.station.provider == hydro::Provider::norway;
-        label({23,131},(canada ? "CHS IWLS  " : norway ? "Kartverket  " : s.station.provider == hydro::Provider::xtide ? "TCD  " : "NOAA  ") + s.station.name,width-60,96);
-        label({width-20,131},"X",24,96);
+        label({23,top+19},(canada ? "CHS IWLS  " : norway ? "Kartverket  " : s.station.provider == hydro::Provider::xtide ? "TCD  " : "NOAA  ") + s.station.name,width-60,96);
+        for (const double y : {-6.,6.})
+            add(OverlayScreenPath{{{panel.east-26,top+21-y},{panel.east-14,top+21+y}},false},{ink,0,2},96);
         auto value = [&](hydro::Sample v) { return tide ? height(v.value) : std::hypot(double(v.value),double(v.north))*3600/1852; };
         auto v = s.at(when);
         auto units = tide ? std::format("{} {}",suffix,canada ? "station datum" : norway ? "CD" : "MLLW") : std::format("kn bin {}",s.station.bin);
         if (s.kind==hydro::Kind::events) {
-            label({23,155},std::format("Events only   {}   {}",clock(when),units),width-20,96);
-            double y=184;
+            label({23,top+43},std::format("Events only   {}   {}",clock(when),units),width-20,96);
+            double y=top+72;
             for (const auto& e : s.events) {
                 if (e.utc<=when || e.utc>now+hours(hoursShown)) continue;
                 auto amount=e.type==hydro::EventType::slack ? std::string{} :
                     std::format("{:.2f}",tide ? height(e.value) : std::abs(double(e.value))*3600/1852);
                 label({23,y},std::format("{}   {}   {}",clock(e.utc),eventName(e.type),amount),width-20,96);
-                if ((y+=20)>265) break;
+                if ((y+=20)>top+153) break;
             }
-            if (y==184) label({23,184},"No more events in window",width-20,96);
-            label({23,286},std::format("Now to +{} h    Tap for {} h",hoursShown,72-hoursShown),width-20,96);
-            label({23,306},"NOAA subordinate station",width-20,96);
+            if (y==top+72) label({23,y},"No more events in window",width-20,96);
+            label({23,top+174},std::format("Now to +{} h    Tap for {} h",hoursShown,72-hoursShown),width-20,96);
+            label({23,top+194},"NOAA subordinate station",width-20,96);
         } else {
-            label({23,155},std::format("{} {}  {}",ui::tr("Prediction"),clock(when),
+            label({23,top+43},std::format("{} {}  {}",ui::tr("Prediction"),clock(when),
                 v ? std::format("{:.2f} {}",value(*v),units) : (ui::language() == "en" ? "unavailable" : ui::tr("Unavailable"))),width-20,96);
             std::vector<Point> curve;
             double low = 0, high = .01;
@@ -187,40 +208,40 @@ void ViewerUi::drawHydro(const UiFrame& f) {
                 low = std::min(low,y); high = std::max(high,y);
                 curve.push_back({24+(width-24)*m/(60*hoursShown),y});
             }
-            for (auto& p : curve) p.y = 262-(p.y-low)*85/(high-low);
+            for (auto& p : curve) p.y = top+150-(p.y-low)*85/(high-low);
             if (curve.size()>1) add(OverlayScreenPath{std::move(curve),false},{sea,0,2},96);
             const double x = 24+(width-24)*timeMinutes/(60*hoursShown);
-            add(OverlayScreenPath{{{x,172},{x,268}},false},{ink,0,1},97);
-            label({23,286},std::format("Now to +{} h    Tap for {} h",hoursShown,72-hoursShown),width-20,96);
+            add(OverlayScreenPath{{{x,top+60},{x,top+156}},false},{ink,0,1},97);
+            label({23,top+174},std::format("Now to +{} h    Tap for {} h",hoursShown,72-hoursShown),width-20,96);
             if (auto t = hydro::tide(s,when); t && t->nextHigh && t->nextLow)
-                label({23,305},std::format("{} {}   {} {}",ui::tr("High"),clock(t->nextHigh->utc),ui::tr("Low"),clock(t->nextLow->utc)),width-20,96);
+                label({23,top+193},std::format("{} {}   {} {}",ui::tr("High"),clock(t->nextHigh->utc),ui::tr("Low"),clock(t->nextLow->utc)),width-20,96);
             else if (!tide) {
                 auto next = [&](hydro::EventType type) {
                     for (const auto& e : s.events) if (e.type == type && e.utc>when) return clock(e.utc);
                     return std::string("--");
                 };
-                label({23,305},std::format("Slack {}   Flood {}   Ebb {}",next(hydro::EventType::slack),
+                label({23,top+193},std::format("Slack {}   Flood {}   Ebb {}",next(hydro::EventType::slack),
                     next(hydro::EventType::flood),next(hydro::EventType::ebb)),width-20,96);
             }
-            if (bottom>=340) {
-                if (canada) label({23,326},"Bareboat Necessities · Non-commercial only",width-20,96);
-                else if (norway) label({23,326},"Kartverket, Hydrographic Service · CC BY 4.0",width-20,96);
+            if (bottom>=top+228) {
+                if (canada) label({23,top+214},"Bareboat Necessities · Non-commercial only",width-20,96);
+                else if (norway) label({23,top+214},"Kartverket, Hydrographic Service · CC BY 4.0",width-20,96);
                 else if (tide && s.observed && s.observed->recent(now)) {
                     const auto& o = *s.observed;
-                    label({23,326},std::format("Observed {:.2f} {} {} {} [{}]",height(o.metres),suffix,clock(o.utc),
+                    label({23,top+214},std::format("Observed {:.2f} {} {} {} [{}]",height(o.metres),suffix,clock(o.utc),
                         o.quality=="v" ? "verified" : "preliminary",o.flags),width-20,96);
                 } else if (!tide && v) {
                     const auto speed = std::hypot(v->value,v->north);
                     const auto bearing = std::fmod(std::atan2(v->value,v->north)*180/std::numbers::pi+360.,360.);
-                    label({23,326},std::format("{}   {}",speed<.025 ? std::string("Slack") : std::format("Flow {:.0f} T",bearing),
+                    label({23,top+214},std::format("{}   {}",speed<.025 ? std::string("Slack") : std::format("Flow {:.0f} T",bearing),
                         s.station.depthMetres ? std::format("Depth {:.1f} {}",height(*s.station.depthMetres),suffix) : "Depth unknown"),width-20,96);
                 }
             }
         }
-        if (bottom>=360) {
+        if (bottom>=top+248) {
             const auto end=s.samples.empty() ? s.events.back().utc : s.samples.back().utc;
             const auto distance=geodesicInverse(toGeographic(f.view.center),s.station.position).distanceMetres;
-            label({23,348},std::format("{:.4f}, {:.4f}  {:.2f} NM  End {:%m-%d %R}Z",
+            label({23,top+236},std::format("{:.4f}, {:.4f}  {:.2f} NM  End {:%m-%d %R}Z",
                 s.station.position.latitude,s.station.position.longitude,distance/1852,end),width-20,96);
         }
     }
