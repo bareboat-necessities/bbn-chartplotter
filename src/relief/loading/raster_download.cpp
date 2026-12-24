@@ -646,6 +646,24 @@ PackReliefPlan planPackRelief(std::span<const Bounds> areas) {
     return result;
 }
 
+std::vector<PackReliefPlan> splitPackGebco(PackReliefPlan& plan, unsigned processes) {
+    auto& tiles = plan.tiles[sourceIndex(Source::gebco)];
+    // Every share stays large enough to use the global identifier grid.
+    const auto count = std::min<std::size_t>(processes, tiles.size() / (2 * PackGebco::bulkRequests));
+    if (count < 2) return {};
+    std::ranges::stable_sort(tiles, {}, PackGebco::key);
+    std::vector<PackReliefPlan> shares(count);
+    auto first = tiles.begin();
+    for (std::size_t i = 0; i < count; ++i) {
+        auto last = tiles.begin() + static_cast<std::ptrdiff_t>(tiles.size() * (i + 1) / count);
+        while (last != tiles.end() && PackGebco::key(*last) == PackGebco::key(*(last - 1))) ++last;
+        shares[i].tiles[sourceIndex(Source::gebco)].assign(first, last);
+        first = last;
+    }
+    tiles.clear();
+    return shares;
+}
+
 // Many workers read neighboring parts of the same remote rasters. The
 // environment can still override each of these.
 static void enlargeRasterCaches() {

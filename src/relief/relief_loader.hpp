@@ -79,6 +79,10 @@ struct PackReliefPlan {
     std::array<std::vector<ReliefTile>, reliefProviderCount> tiles;
 };
 PackReliefPlan planPackRelief(std::span<const Bounds> areas);
+// Move the GEBCO tiles of a large plan to separate plans for other processes.
+// GDAL reads and writes NetCDF under one lock per process. Tiles that share a
+// source window stay together. A small plan stays whole and returns nothing.
+std::vector<PackReliefPlan> splitPackGebco(PackReliefPlan& plan, unsigned processes);
 void downloadPackRelief(PackReliefPlan plan, const std::filesystem::path& cache,
                         const ReliefDownloadProgress& progress);
 

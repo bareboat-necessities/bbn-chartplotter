@@ -10,13 +10,19 @@
 #include "app/forecast_samples.hpp"
 #include "hydro/supplement.hpp"
 #include "relief/relief_loader.hpp"
+#include "relief/world_relief.hpp"
 #include "sqlite/sqlite.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/regional_terrain.hpp"
 #include "terrain/terrain_source.hpp"
 #include "terrain/terrain_store.hpp"
 
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <array>
 #include <deque>
@@ -25,6 +31,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <system_error>
 #include <thread>
 
 namespace chart::hydro {
@@ -248,6 +255,61 @@ void forEachRun(const Path& runs, const auto& visit) {
     std::cout << count << " terrain tiles processed\n";
 }
 
+// Child processes that write the GEBCO crops of a large plan.
+class GebcoExports {
+public:
+    GebcoExports() = default;
+    GebcoExports(const GebcoExports&) = delete;
+    GebcoExports& operator=(const GebcoExports&) = delete;
+    ~GebcoExports() {
+        for (const auto child : children_) ::kill(child, SIGTERM);
+        for (const auto child : children_) (void)status(child);
+    }
+
+    // Only safe while this process has a single thread.
+    void start(PackReliefPlan& plan, const Path& cache) {
+        for (auto& share : splitPackGebco(plan, std::clamp(std::thread::hardware_concurrency(), 1U, 4U))) {
+            std::cout.flush();
+            const auto child = ::fork();
+            if (child < 0) throw std::system_error(errno, std::generic_category(), "Start GEBCO export");
+            if (child == 0) ::_exit(run(std::move(share), cache));
+            children_.push_back(child);
+        }
+    }
+
+    void finish() {
+        bool failed{};
+        while (!children_.empty()) {
+            failed |= status(children_.back()) != 0;
+            children_.pop_back();
+        }
+        if (failed) throw std::runtime_error("GEBCO export process failed");
+    }
+
+private:
+    static int run(PackReliefPlan share, const Path& cache) {
+        try {
+            // It reads each part of the grids once.
+            ::setenv("GDAL_CACHEMAX", "256", 0);
+            downloadPackRelief(std::move(share), cache, {});
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << std::endl;
+            return 1;
+        }
+    }
+
+    static int status(pid_t child) {
+        int result{};
+        while (::waitpid(child, &result, 0) < 0) {
+            if (errno != EINTR) return -1;
+        }
+        return result;
+    }
+
+    std::vector<pid_t> children_;
+};
+
 void terrainInputs(const Path& cache, const Path& windows, bool transfer) {
     std::ifstream in(windows);
     std::vector<Bounds> areas;
@@ -265,10 +327,15 @@ void terrainInputs(const Path& cache, const Path& windows, bool transfer) {
         if (!tiles.empty()) std::cout << ' ' << info.key << '=' << tiles.size();
     }
     std::cout << std::endl;
-    if (transfer) downloadPackRelief(std::move(plan),cache,[](auto done,auto total,std::string_view label) {
+    if (!transfer) return;
+    GebcoExports gebco;
+    gebco.start(plan, cache);
+    downloadPackRelief(std::move(plan),cache,[](auto done,auto total,std::string_view label) {
         if (done==1 || done%256==0 || done==total)
             std::clog << "Regional inputs " << done << '/' << total << ' ' << label << '\n';
     });
+    gebco.finish();
+    std::filesystem::remove(cache / worldReliefCacheDirectory / worldIdentifierGrid);
 }
 
 void checkTerrain(const Path& registry, const Path& runs) {
