@@ -59,6 +59,7 @@ void ViewerUi::drawGeography(const UiFrame& f) {
     const bool allow = !menuOpen() && !crosshair_.detailsOpen() && !statusBar_.expanded();
     constexpr auto first = std::numeric_limits<OverlayId>::max() - 7000;
     OverlayBatch batch;
+    const auto unit = layers_.display.soundingUnit;
     const auto ink = f.palette == ChartPalette::night ? color(238, 146, 121) : color(248, 251, 255);
     const auto dark = color(13, 31, 45, 232);
     auto add = [&](OverlayGeometry shape, OverlayStyle style) {
@@ -97,7 +98,6 @@ void ViewerUi::drawGeography(const UiFrame& f) {
                     const auto& ref = *w->applicable;
                     line(std::format("{} {:.2f} NM",ref.series->station.name,ref.fromQuery.distanceMetres/1852));
                     const auto& t = *w->prediction;
-                    const auto unit = layers_.display.soundingUnit;
                     line(std::format("Station {:.2f} {} {}{}",displaySoundingDepth(t.now.value,unit),
                         depthUnitSuffix(unit),t.rising ? "rising" : "falling",
                         ref.connection==Connection::unknown ? " (?)" : ""));
@@ -128,16 +128,24 @@ void ViewerUi::drawGeography(const UiFrame& f) {
                 line(d.chart.metadata.cell);
                 if (d.nearbyMinimum) {
                     const auto& sample = d.soundings.front();
-                    line(std::format("Nearby {:.2f} {} {} ({} pt)", *d.nearbyMinimum, sample.units,
+                    const auto least = displayDepth(*d.nearbyMinimum, sample.units, unit);
+                    line(std::format("Nearby {:.2f} {} {} ({} pt)", least.value, least.units,
                         sample.datum, d.soundings.size()));
                 }
                 if (!layers_.depths) break;
-                for (const auto& s : d.soundings)
-                    line(std::format("{:.2f} {} at {:.0f} m", s.depth, s.units, s.metresAway));
-                for (const auto& a : d.areas)
-                    if (a.value && a.upperValue) line(std::format("Area {} to {} {}", *a.value, *a.upperValue, a.units));
-                for (const auto& h : d.hazards)
-                    if (h.value) line(std::format("Hazard {} {}", *h.value, h.units));
+                for (const auto& s : d.soundings) {
+                    const auto depth = displayDepth(s.depth, s.units, unit);
+                    line(std::format("{:.2f} {} at {:.0f} m", depth.value, depth.units, s.metresAway));
+                }
+                for (const auto& a : d.areas) if (a.value && a.upperValue) {
+                    const auto upper = displayDepth(*a.upperValue, a.units, unit);
+                    line(std::format("Area {} to {} {}", displayDepth(*a.value, a.units, unit).value,
+                        upper.value, upper.units));
+                }
+                for (const auto& h : d.hazards) if (h.value) {
+                    const auto depth = displayDepth(*h.value, h.units, unit);
+                    line(std::format("Hazard {} {}", depth.value, depth.units));
+                }
             }
         }
     }

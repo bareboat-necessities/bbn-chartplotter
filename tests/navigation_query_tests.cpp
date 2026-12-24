@@ -588,7 +588,26 @@ void testGeographicSummary(const std::filesystem::path& path) {
             "Area bounds were substituted for a numeric sounding");
 }
 
+void testDisplayDepth() {
+    const auto shows = [](double value, std::string_view units, SoundingUnit selected,
+                          double expected, std::string_view suffix) {
+        const auto depth = navigation::displayDepth(value, units, selected);
+        return std::abs(depth.value - expected) < 1.e-9 && depth.units == suffix;
+    };
+    require(shows(5.4864, "m", SoundingUnit::feet, 18, "ft") && shows(5.4864, "m", SoundingUnit::fathoms, 3, "fm") &&
+            shows(18, "ft", SoundingUnit::metres, 5.48, "m") && shows(3, "fathom", SoundingUnit::feet, 18, "ft") &&
+            shows(3, "fathom", SoundingUnit::fathoms, 3, "fm"),
+            "A charted depth did not follow the selected unit");
+    require(shows(5.856, "m", SoundingUnit::metres, 5.856, "m") && shows(18.125, "ft", SoundingUnit::feet, 18.125, "ft"),
+            "A depth already in the selected unit was altered");
+    require(shows(5.85, "m", SoundingUnit::feet, 19.19, "ft") && shows(-.4, "m", SoundingUnit::feet, -1.32, "ft"),
+            "A converted depth overstated the charted water");
+    require(shows(7.5, "", SoundingUnit::feet, 7.5, "") && shows(7.5, "km", SoundingUnit::feet, 7.5, "km"),
+            "A depth in an unknown unit was converted");
+}
+
 void run(const std::filesystem::path& path) {
+    testDisplayDepth();
     auto writer = std::make_shared<FeatureStore>(path);
     writer->replace("coarse", "coarse.000", "c-3-9", coarseCell());
     writer->replace("fine", "fine.000", "f-3-9", fineCell());

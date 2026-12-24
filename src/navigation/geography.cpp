@@ -1,5 +1,6 @@
 #include "navigation/geography.hpp"
 #include <algorithm>
+#include <cmath>
 #include <tuple>
 
 namespace chart::navigation {
@@ -23,6 +24,14 @@ bool barrier(const FeatureStore& store, GeoPoint a, GeoPoint b, std::stop_token 
     auto route = queryNavigation(store, q, stop);
     return !route.matches.empty() || !route.complete() || stop.stop_requested();
 }
+}
+
+DisplayDepth displayDepth(double value, std::string_view units, SoundingUnit selected) {
+    const auto metres = chartMetres(value, units);
+    const auto suffix = depthUnitSuffix(selected);
+    if (!metres || units == suffix) return {value, std::string(units)};
+    const auto depth = std::floor(displaySoundingDepth(*metres, selected) * 100 + 1.e-6) / 100;
+    return {depth == 0 ? 0. : depth, std::string(suffix)};
 }
 
 Geography geography(const FeatureStore& store, GeoPoint p, double radius, std::stop_token stop) {

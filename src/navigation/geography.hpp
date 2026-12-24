@@ -47,6 +47,14 @@ struct Geography {
     }
 };
 
+// A charted depth in the selected unit. Converted values round toward the
+// shallower hundredth. An unknown source unit leaves the value unconverted.
+struct DisplayDepth {
+    double value;
+    std::string units;
+};
+DisplayDepth displayDepth(double value, std::string_view units, SoundingUnit selected);
+
 // Synchronous worker functions. Use a background thread with a read-only store.
 Geography geography(const FeatureStore&, GeoPoint, double radiusMetres = 250, std::stop_token = {});
 ShoreResult nearestLand(const FeatureStore&, GeoPoint, std::stop_token = {});
