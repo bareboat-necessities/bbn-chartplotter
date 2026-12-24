@@ -15,6 +15,7 @@
 #include <utility>
 
 namespace chart::app {
+using widgets::TouchControls;
 
 ViewerUi::ViewerUi(Renderer& renderer, SelectionInspector& inspector, bool touchCrosshair,
                    ViewerLayers& layers, LayerMenuOptions options, TouchMode touchMode)
@@ -319,7 +320,8 @@ void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
         .bottom = chartBottom(size) - (attributionLayout_ ? 18 : 0),
         .sheetBottom = size.y - statusHeight(),
         .allow = active && !menuOpen() && !crosshair_.detailsOpen(),
-        .zoom = !measure_.open() && !statusBar_.expanded()};
+        .zoom = !measure_.open() && !statusBar_.expanded(),
+        .labels = {ui::tr("Menu"), ui::tr("Cancel"), ui::tr("Apply")}};
     // An open panel can reach under the buttons on a narrow screen.
     for (const auto& panel : {geographyPanel(size), stationPanel(size)})
         if (panel.valid() && underTouchButtons(size, panel.east)) next.top = std::max(next.top, panel.north);

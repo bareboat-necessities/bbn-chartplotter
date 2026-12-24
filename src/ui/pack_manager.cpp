@@ -4,6 +4,8 @@
 #include "packs/noaa_agreement.hpp"
 #include "portrayal/palette.hpp"
 #include "render/renderer.hpp"
+#include "ui_widgets/overlay_painter.hpp"
+#include "ui_widgets/pointer.hpp"
 
 #include <SDL.h>
 #include <nlohmann/json.hpp>
@@ -11,6 +13,7 @@
 #include <atomic>
 #include <format>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -155,7 +158,8 @@ struct PackManager::Panel {
     Point size{};
     std::optional<GeoPoint> boat;
     View view{};
-    std::size_t page{}, previousCount{};
+    std::size_t page{};
+    widgets::OverlayBlock overlays{std::numeric_limits<OverlayId>::max() - 10000};
     bool touch{};
     std::string selected, status, local;
     Catalogue catalogue;
@@ -166,7 +170,7 @@ struct PackManager::Panel {
     struct Press {
         std::size_t index;
         std::string title;
-        SDL_FingerID finger;
+        std::optional<widgets::Finger> finger;
     };
     std::optional<Press> pressed;
 
@@ -337,35 +341,25 @@ bool PackManager::handle(const SDL_Event& event, Point size) {
 }
 
 bool PackManager::Panel::input(const SDL_Event& e, Point logical) {
-    Point at{};
-    bool down{};
-    SDL_FingerID finger{};
-    switch (e.type) {
-    case SDL_WINDOWEVENT:
+    if (e.type == SDL_WINDOWEVENT) {
         pressed.reset();
         return false;
-    case SDL_KEYDOWN:
+    }
+    if (e.type == SDL_KEYDOWN) {
         if (!e.key.repeat && e.key.keysym.sym == SDLK_ESCAPE) return back();
         return true;
-    case SDL_FINGERDOWN: case SDL_FINGERUP:
-        if (e.tfinger.touchId == SDL_MOUSE_TOUCHID) return true;
-        finger = e.tfinger.fingerId;
-        at = {e.tfinger.x * logical.x, e.tfinger.y * logical.y};
-        down = e.type == SDL_FINGERDOWN;
-        break;
-    case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
-        if (e.button.which == SDL_TOUCH_MOUSEID || e.button.button != SDL_BUTTON_LEFT) return true;
-        at = {double(e.button.x), double(e.button.y)};
-        down = e.type == SDL_MOUSEBUTTONDOWN;
-        break;
-    case SDL_MOUSEMOTION: case SDL_MOUSEWHEEL: case SDL_FINGERMOTION: return true;
-    default: return false;
     }
+    if (!widgets::isPointerEvent(e)) return false;
+    const auto input = widgets::pointerEvent(e, logical);
+    // Only a finger or the left button has a press to follow.
+    if (!input || !input->primary() || input->phase == widgets::PointerEvent::Phase::move) return true;
+    const auto at = input->position;
+    const bool down = input->phase == widgets::PointerEvent::Phase::down;
     const auto start = std::exchange(pressed, {});
     for (std::size_t i = 0; i < controls.size(); ++i) {
         if (!controls[i].box.contains({at.x, at.y, at.x, at.y})) continue;
-        if (down && !start) pressed = Press{i, controls[i].title, finger};
-        else if (!down && start && start->finger == finger && start->index == i &&
+        if (down && !start) pressed = Press{i, controls[i].title, input->finger};
+        else if (!down && start && start->finger == input->finger && start->index == i &&
                  start->title == controls[i].title) {
             controls[i].action();
             dirty = true;
@@ -382,7 +376,7 @@ void PackManager::setTouch(bool touch) {
 void PackManager::draw(Renderer& renderer, Point size, ChartPalette palette, const View& view,
                        std::optional<GeoPoint> boat) {
     auto& p = *panel_;
-    if (!p.visible && !p.previousCount) return;
+    if (!p.visible && p.overlays.empty()) return;
     if (p.size != size || p.palette != palette || (p.filter == Filter::boat && p.boat != boat) ||
         ((p.filter == Filter::viewport || p.filter == Filter::center) && p.view != view)) p.dirty = true;
     p.size = size;
@@ -395,8 +389,7 @@ void PackManager::draw(Renderer& renderer, Point size, ChartPalette palette, con
 void PackManager::Panel::paint(Renderer& renderer) {
     dirty = false;
     controls.clear();
-    constexpr auto first = std::numeric_limits<OverlayId>::max() - 10000;
-    OverlayBatch batch;
+    auto paint = overlays.painter();
     const bool night = palette == ChartPalette::night;
     const bool dusk = palette == ChartPalette::dusk;
     const auto base = night ? color(31,15,21) : dusk ? color(16,27,41) : color(11,34,49);
@@ -407,17 +400,10 @@ void PackManager::Panel::paint(Renderer& renderer) {
     const auto l = (size.x - w)/2., t = (size.y - h)/2.;
     const auto unit = std::min(48., h/7.);
     const auto font = std::min(15., unit * .4);
-    auto add = [&](OverlayGeometry geometry, OverlayStyle style, int z) {
-        batch.upsert.push_back({first + batch.upsert.size(), std::move(geometry), style,
-                                {.pickable = false, .zOrder = z}});
-    };
-    auto box = [&](Bounds b, unsigned fill, unsigned border, int z) {
-        add(OverlayScreenPath{{{b.west,b.south},{b.east,b.south},{b.east,b.north},{b.west,b.north}},true},
-            {border,fill,1}, z);
-    };
+    auto box = [&](Bounds b, unsigned fill, unsigned border, int z) { paint.box(b, {border,fill,1}, z); };
     auto label = [&](Bounds b, const std::string& text, unsigned tint, double height) {
         if (!text.empty() && b.east - b.west > 8)
-            add(OverlayAnnotation{b.center(),text,false,b.east - b.west - 8}, {tint,0,1,height}, 253);
+            paint.text(b.center(), text, b.east - b.west - 8, height, tint, 253);
     };
     auto area = [&](double y, int col = 0, int cols = 1) -> Bounds {
         const auto dx = (w-12)/cols;
@@ -490,17 +476,17 @@ void PackManager::Panel::paint(Renderer& renderer) {
                 const auto cx = size.x/2;
                 const auto cy = t+(footer+2*unit)/2;
                 box({cx-mapH,cy-mapH/2,cx+mapH,cy+mapH/2},row,row,251);
-                add(OverlayScreenPath{{{cx-mapH,cy},{cx+mapH,cy}},false},{base,0,1},252);
-                add(OverlayScreenPath{{{cx,cy-mapH/2},{cx,cy+mapH/2}},false},{base,0,1},252);
+                paint.add(OverlayScreenPath{{{cx-mapH,cy},{cx+mapH,cy}},false},{base,0,1},252);
+                paint.add(OverlayScreenPath{{{cx,cy-mapH/2},{cx,cy+mapH/2}},false},{base,0,1},252);
                 for (const auto& polygon : p.coverage) for (const auto& ring : polygon) {
-                    if (ring.size()<3 || batch.upsert.size()>800) continue;
+                    if (ring.size()<3 || paint.size()>800) continue;
                     OverlayScreenPath line;
                     for (auto xy : ring)
                         line.points.push_back({cx+xy.x*mapH/180,cy-xy.y*mapH/180});
-                    add(std::move(line), {accent,0,1.5},253);
+                    paint.add(std::move(line), {accent,0,1.5},253);
                 }
                 const auto here = filter == Filter::boat && boat ? *boat : toGeographic(view.center);
-                add(OverlayAnnotation{{cx+here.longitude*mapH/180,cy-here.latitude*mapH/180},
+                paint.add(OverlayAnnotation{{cx+here.longitude*mapH/180,cy-here.latitude*mapH/180},
                     "location-generic",false,0,OverlayAnnotation::Style::openBridge}, {ink,0,1,14},254);
             }
             if (!busy) {
@@ -552,13 +538,8 @@ void PackManager::Panel::paint(Renderer& renderer) {
             if (page+1<pages) button(area(footer-unit,2,3),"Next",[this]{ ++page; });
         }
     }
-    for (auto i=batch.upsert.size(); i<previousCount; ++i) batch.remove.push_back(first+i);
-    previousCount = batch.upsert.size();
-    if (!renderer.applyUiBatch(std::move(batch)).rejected.empty()) {
-        OverlayBatch clear;
-        for (std::size_t i=0;i<previousCount;++i) clear.remove.push_back(first+i);
-        renderer.applyUiBatch(std::move(clear));
-        previousCount = 0;
+    if (!renderer.applyUiBatch(overlays.replace(std::move(paint))).rejected.empty()) {
+        renderer.applyUiBatch(overlays.clear());
         visible = false;
         controls.clear();
     }

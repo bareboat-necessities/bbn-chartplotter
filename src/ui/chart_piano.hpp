@@ -7,8 +7,12 @@
 #include "charts/chart_plan.hpp"
 #include "portrayal/palette.hpp"
 #include "render/overlays.hpp"
+#include "ui_widgets/overlay_painter.hpp"
+#include "ui_widgets/pointer.hpp"
 
 #include <SDL.h>
+
+#include <limits>
 
 namespace chart {
 
@@ -60,7 +64,7 @@ private:
         Target target;
         Point start;
         Uint32 time;
-        std::optional<std::pair<SDL_TouchID, SDL_FingerID>> finger;
+        std::optional<widgets::Finger> finger;
         Uint8 mouseButton;
         bool moved{};
     };
@@ -75,7 +79,7 @@ private:
     std::string top_, hover_, menu_;
     std::optional<Press> press_;
     std::vector<Button> buttons_;
-    std::vector<OverlayId> overlays_;
+    widgets::OverlayBlock overlays_{std::numeric_limits<OverlayId>::max() - 3000};
     Point center_{}; // Camera that supplied the displayed keys.
     Point size_{};
     Bounds strip_{};

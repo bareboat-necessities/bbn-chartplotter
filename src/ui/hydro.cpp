@@ -34,14 +34,12 @@ bool ViewerUi::hydroInput(const SDL_Event& e, Point size) {
         layerMenu_.setEntries(layers_.entries(options_));
         return true;
     }
-    Point p;
-    if (e.type == SDL_FINGERDOWN) p = {e.tfinger.x * size.x, e.tfinger.y * size.y};
-    else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.which != SDL_TOUCH_MOUSEID && e.button.button == SDL_BUTTON_LEFT)
-        p = {double(e.button.x), double(e.button.y)};
-    else return false;
+    const auto input = widgets::pointerEvent(e, size);
+    if (!input || input->phase != widgets::PointerEvent::Phase::down || !input->primary()) return false;
+    const auto p = input->position;
     const auto panel = stationPanel(size);
     const auto width = panel.east-panel.west, top = panel.south;
-    if (panel.valid() && p.x >= panel.west && p.x < panel.east && p.y >= top && p.y < panel.north) {
+    if (panel.valid() && widgets::contains(panel, p)) {
         if (p.y < top+42 && p.x > width-36) { selectedStation.reset(); timeMinutes = 0; }
         else if (p.y < top+53) stationLocal = !stationLocal;
         else if (p.y > top+163) { hoursShown = 72-hoursShown; timeMinutes = 0; }
@@ -86,21 +84,19 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         !f.batchMode && size.x >= 280 && size.y >= 180;
     hydroPainted = layers_.tides || layers_.currents;
     markers.clear();
-    constexpr auto first = std::numeric_limits<OverlayId>::max()-8000;
-    OverlayBatch batch;
+    auto paint = hydroOverlays.painter();
     const auto ink = f.palette == ChartPalette::night ? color(248,150,122) : color(248,251,255);
     const auto dark = color(12,30,44,235);
     const auto sea = f.palette == ChartPalette::night ? color(210,112,82) : color(37,198,220);
     auto add = [&](OverlayGeometry shape, OverlayStyle style, int z=85) {
-        batch.upsert.push_back({first+batch.upsert.size(),std::move(shape),style,{.pickable=false,.zOrder=z}});
+        paint.add(std::move(shape),style,z);
     };
     auto label = [&](Point p,std::string value,double width,int z=86) {
         if (z == 86) {
             width = std::min(width, 8.5*value.size());
             p.x = std::clamp(p.x,5.,size.x-width-6);
             const auto left = p.x-3, right = p.x+width+3;
-            add(OverlayScreenPath{{{left,p.y-9},{right,p.y-9},{right,p.y+9},{left,p.y+9}},true},
-                {0,color(13,30,48,205),0},z-1);
+            paint.box({left,p.y-9,right,p.y+9},{0,color(13,30,48,205),0},z-1);
         }
         add(OverlayAnnotation{p,std::move(value),true,width},{ink,dark,1,13},z);
     };
@@ -138,8 +134,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         if (station.product == hydro::Product::tide) {
             const auto next = s.at(when+minutes(10));
             const double level = std::clamp(double(v->value),-2.,2.)*5.;
-            add(OverlayScreenPath{{{p.x-6,p.y-14},{p.x+6,p.y-14},{p.x+6,p.y+14},{p.x-6,p.y+14}},true},
-                {ink,dark,1});
+            paint.box({p.x-6,p.y-14,p.x+6,p.y+14},{ink,dark,1},85);
             add(OverlayScreenPath{{{p.x,p.y+12},{p.x,p.y-level}},false},{sea,0,8});
             if (detail) label({p.x+10,p.y},std::format("{:.2f} {} {}",height(v->value),suffix,
                 !next ? "" : next->value>v->value ? "UP" : "DN"),100);
@@ -174,7 +169,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         const auto& s = *selected;
         const bool tide = s.station.product == hydro::Product::tide;
         const auto clock = [&](hydro::Time t) { return hydro::stationClock(s,t,stationLocal); };
-        add(OverlayScreenPath{{{panel.west,top},{panel.east,top},{panel.east,bottom},{panel.west,bottom}},true},{ink,dark,1},95);
+        paint.box(panel,{ink,dark,1},95);
         const bool canada = s.station.provider == hydro::Provider::canada;
         const bool norway = s.station.provider == hydro::Provider::norway;
         label({23,top+19},(canada ? "CHS IWLS  " : norway ? "Kartverket  " : s.station.provider == hydro::Provider::xtide ? "TCD  " : "NOAA  ") + s.station.name,width-60,96);
@@ -245,7 +240,6 @@ void ViewerUi::drawHydro(const UiFrame& f) {
                 s.station.position.latitude,s.station.position.longitude,distance/1852,end),width-20,96);
         }
     }
-    for (auto i=batch.upsert.size(); i<80; ++i) batch.remove.push_back(first+i);
-    renderer_.applyUiBatch(std::move(batch));
+    renderer_.applyUiBatch(hydroOverlays.replace(std::move(paint)));
 }
 }

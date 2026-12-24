@@ -7,12 +7,11 @@
 #include "portrayal/palette.hpp"
 #include "render/overlays.hpp"
 #include "ui/status_content.hpp"
+#include "ui_widgets/pointer.hpp"
 
 #include <optional>
 #include <span>
 #include <utility>
-
-union SDL_Event;
 
 namespace chart::app {
 
@@ -37,8 +36,8 @@ private:
 
     struct Press {
         Point start;
-        std::int64_t device{}, finger{};
-        bool touch{}, cancelled{};
+        std::optional<widgets::Finger> finger{};
+        bool cancelled{};
     };
     std::optional<Press> press_;
     StatusContent content_;

@@ -4,7 +4,8 @@
 
 #include "ui/language.hpp"
 #include "ui/measure_tool.hpp"
-#include "render/window_scale.hpp"
+#include "ui_widgets/panel_colors.hpp"
+#include "ui_widgets/shapes.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,10 +17,8 @@
 
 namespace chart {
 namespace {
+using widgets::contains;
 
-// Chart lines and screen controls use separate layers, but keep distinct ids in one block.
-constexpr auto firstPath = std::numeric_limits<OverlayId>::max() - 9000;
-constexpr auto firstControl = firstPath + 2 * MeasureTool::maximumPoints;
 constexpr double tapSlop = 4;
 constexpr double ringRadius = 8;
 constexpr double metresPerNauticalMile = 1852;
@@ -35,26 +34,20 @@ struct Colors {
 };
 
 Colors colors(ChartPalette palette) {
-    if (palette == ChartPalette::night) return {
-        color(226, 112, 72), color(0, 0, 0), color(176, 84, 54), color(8, 4, 4), color(21, 12, 13, 246),
-        color(104, 54, 45), color(223, 148, 113), color(48, 25, 23), color(96, 46, 36)};
-    if (palette == ChartPalette::dusk) return {
-        color(244, 196, 92), color(8, 14, 20), color(226, 180, 84), color(10, 18, 26), color(12, 23, 34, 246),
-        color(72, 94, 112), color(222, 229, 233), color(30, 52, 68), color(48, 84, 106)};
-    return {color(255, 222, 48), color(14, 22, 30), color(255, 222, 48), color(9, 24, 36), color(11, 27, 38, 246),
-            color(98, 127, 144), color(242, 247, 250), color(32, 59, 76), color(48, 94, 122)};
-}
-
-OverlayScreenPath box(Bounds b, double radius = 0) {
-    return {{{b.west, b.south}, {b.east, b.south}, {b.east, b.north}, {b.west, b.north}}, true, radius};
+    const auto [base, edge, control, ink] = widgets::panelColors(palette);
+    const auto with = [&](std::uint32_t line, std::uint32_t casing, std::uint32_t active, std::uint32_t activeInk,
+                          std::uint32_t pressed) {
+        return Colors{line, casing, active, activeInk, widgets::withAlpha(base, 246), edge, ink, control, pressed};
+    };
+    if (palette == ChartPalette::night)
+        return with(color(226, 112, 72), color(0, 0, 0), color(176, 84, 54), color(8, 4, 4), color(96, 46, 36));
+    if (palette == ChartPalette::dusk)
+        return with(color(244, 196, 92), color(8, 14, 20), color(226, 180, 84), color(10, 18, 26), color(48, 84, 106));
+    return with(color(255, 222, 48), color(14, 22, 30), color(255, 222, 48), color(9, 24, 36), color(48, 94, 122));
 }
 
 Bounds around(Point center, double reach) {
     return {center.x - reach, center.y - reach, center.x + reach, center.y + reach};
-}
-
-bool contains(Bounds area, Point point) {
-    return point.x >= area.west && point.x < area.east && point.y >= area.south && point.y < area.north;
 }
 
 double distance(Point a, Point b) { return std::hypot(a.x - b.x, a.y - b.y); }
@@ -323,40 +316,6 @@ void MeasureTool::layout(Frame frame) {
     placeGrips();
 }
 
-std::optional<MeasureTool::Pointer> MeasureTool::pointer(const SDL_Event& event) const {
-    using Phase = Pointer::Phase;
-    switch (event.type) {
-    case SDL_FINGERDOWN:
-    case SDL_FINGERMOTION:
-    case SDL_FINGERUP: {
-        const auto& touch = event.tfinger;
-        if (touch.touchId == SDL_MOUSE_TOUCHID || !std::isfinite(touch.x) || !std::isfinite(touch.y)) return {};
-        return Pointer{event.type == SDL_FINGERDOWN ? Phase::down : event.type == SDL_FINGERUP ? Phase::up : Phase::move,
-                       {touch.x * frame_.size.x, touch.y * frame_.size.y}, Finger{touch.touchId, touch.fingerId}};
-    }
-    case SDL_MOUSEBUTTONDOWN:
-    case SDL_MOUSEBUTTONUP:
-        if (event.button.which == SDL_TOUCH_MOUSEID) return {};
-        return Pointer{event.type == SDL_MOUSEBUTTONDOWN ? Phase::down : Phase::up,
-                       {double(event.button.x), double(event.button.y)}, {}, event.button.button};
-    case SDL_MOUSEMOTION:
-        if (event.motion.which == SDL_TOUCH_MOUSEID) return {};
-        return Pointer{Phase::move, {double(event.motion.x), double(event.motion.y)}, {}, 0,
-                       press_ && press_->button && (event.motion.state & SDL_BUTTON(press_->button)) != 0};
-    case SDL_MOUSEWHEEL: {
-        if (event.wheel.which == SDL_TOUCH_MOUSEID) return {};
-#if SDL_VERSION_ATLEAST(2, 26, 0)
-        const auto x = double(event.wheel.mouseX), y = double(event.wheel.mouseY);
-#else
-        const auto [x, y] = mousePosition();
-#endif
-        return Pointer{Phase::wheel, {x, y}, {}};
-    }
-    default:
-        return {};
-    }
-}
-
 MeasureTool::Target MeasureTool::hit(Point position) const {
     const auto over = std::ranges::find_if(controls_, [&](const Control& control) {
         return contains(control.area, position);
@@ -449,15 +408,16 @@ bool MeasureTool::handle(const SDL_Event& event, const View& view) {
         else if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) neutralize();
         return false;
     }
-    using Phase = Pointer::Phase;
-    const auto input = pointer(event);
+    using Phase = widgets::PointerEvent::Phase;
+    const auto input = widgets::pointerEvent(event, frame_.size);
     if (!input) return false;
     if (press_) {
         const bool owner = press_->finger == input->finger && input->phase != Phase::wheel &&
             (input->finger || input->phase == Phase::move || press_->button == input->button);
         if (!owner) return true;
         const bool lost = input->phase == Phase::down ||
-            (input->phase == Phase::move && !input->finger && !input->held);
+            (input->phase == Phase::move && !input->finger &&
+                !(press_->button && (input->held & SDL_BUTTON(press_->button))));
         if (!lost) {
             press_->position = input->position;
             if (distance(press_->start, press_->position) > tapSlop) press_->moved = true;
@@ -478,7 +438,7 @@ bool MeasureTool::handle(const SDL_Event& event, const View& view) {
     const bool panel = panel_.valid() && contains(panel_, input->position);
     if (input->phase == Phase::wheel) return panel;
     if (input->phase != Phase::down || (over.action == Action::none && !panel)) return false;
-    const bool primary = input->finger || input->button == SDL_BUTTON_LEFT;
+    const bool primary = input->primary();
     // The other buttons still turn the chart from a grip.
     if (!primary && over.action == Action::grip) return false;
     press_ = Press{primary ? over : Target{}, input->finger, input->button, input->position, input->position, {}};
@@ -538,45 +498,36 @@ OverlayBatch MeasureTool::drawChart() {
 }
 
 OverlayBatch MeasureTool::drawControls() {
-    OverlayBatch batch;
-    auto previous = std::exchange(controlOverlays_, {});
+    auto paint = controlOverlays_.painter();
     const auto ink = colors(frame_.palette);
-    const auto add = [&](OverlayGeometry geometry, OverlayStyle style, int z) {
-        const auto id = firstControl + controlOverlays_.size();
-        controlOverlays_.push_back(id);
-        batch.upsert.push_back({id, std::move(geometry), style, {.pickable = false, .zOrder = z}});
-    };
-    const auto text = [&](Point at, std::string value, double width, double size, std::uint32_t tint, int z, bool left) {
-        add(OverlayAnnotation{at, std::move(value), left, width}, {tint, 0, 1, size}, z);
-    };
     const auto held = [&](Action action) { return press_ && press_->target.action == action; };
     // Constant elements first. Their ids then stay the same while points come and go.
     if (button_.valid()) {
         const auto center = button_.center();
-        add(box(button_, 8), {open_ ? ink.line : ink.edge, held(Action::toggle) ? ink.pressed : ink.base,
-                              open_ ? 2. : 1.}, 96);
+        paint.box(button_, {open_ ? ink.line : ink.edge, held(Action::toggle) ? ink.pressed : ink.base,
+                            open_ ? 2. : 1.}, 96, 8);
         const auto tint = open_ ? ink.line : ink.ink;
-        add(box({center.x - 17, center.y - 8, center.x + 17, center.y + 8}, 2), {tint, 0, 2}, 97);
+        paint.box({center.x - 17, center.y - 8, center.x + 17, center.y + 8}, {tint, 0, 2}, 97, 2);
         for (int i = -2; i <= 2; ++i) {
             const auto x = center.x + i * 6;
-            add(box({x - 1, center.y - 7, x + 1, center.y + (i % 2 ? -2. : 1.)}), {tint, tint, 0}, 97);
+            paint.box({x - 1, center.y - 7, x + 1, center.y + (i % 2 ? -2. : 1.)}, {tint, tint, 0}, 97);
         }
     }
     if (panel_.valid()) {
-        add(box(panel_, 8), {ink.edge, ink.base, 1}, 104);
+        paint.box(panel_, {ink.edge, ink.base, 1}, 104, 8);
         constexpr std::array names{std::pair{Action::add, "Add"}, std::pair{Action::undo, "Undo"},
                                    std::pair{Action::clear, "Clear"}, std::pair{Action::close, "Close"}};
         for (const auto& [action, name] : names) {
             const auto area = control(action);
             const bool enabled = action == Action::add ? points_.size() < maximumPoints :
                 action != Action::undo || points_.size() > 2;
-            add(box(area, 6), {ink.edge, held(action) ? ink.pressed : enabled ? ink.control : ink.base, 1}, 105);
-            text(area.center(), ui::tr(name), area.east - area.west - 8, 15, enabled ? ink.ink : ink.edge, 106, false);
+            paint.box(area, {ink.edge, held(action) ? ink.pressed : enabled ? ink.control : ink.base, 1}, 105, 6);
+            paint.text(area.center(), ui::tr(name), area.east - area.west - 8, 15, enabled ? ink.ink : ink.edge, 106);
         }
         auto y = rowsTop_;
         for (std::size_t i = 0; i < rows_.size(); ++i) {
             const auto height = i ? rowHeight : headingHeight;
-            text({panel_.west + 12, y + height * 0.5}, rows_[i], rowsWidth_, i ? 14 : 21, i ? ink.ink : ink.line, 106, true);
+            paint.text({panel_.west + 12, y + height * 0.5}, rows_[i], rowsWidth_, i ? 14 : 21, i ? ink.ink : ink.line, 106, true);
             y += height;
         }
     }
@@ -590,23 +541,22 @@ OverlayBatch MeasureTool::drawControls() {
         const auto begin = along(ringRadius), end = along(stemLength - gripSize * 0.5);
         for (const auto& [tint, half] : {std::pair{ink.casing, 2.5}, std::pair{ink.line, 1.}}) {
             const auto layer = z + (tint == ink.casing ? 0 : 1);
-            if (toward.x != 0 && toward.y != 0) add(OverlayScreenPath{{begin, end}, false}, {tint, 0, half * 2}, layer);
+            if (toward.x != 0 && toward.y != 0) paint.add(OverlayScreenPath{{begin, end}, false}, {tint, 0, half * 2}, layer);
             else {
                 const auto x = toward.x == 0 ? half : 0, y = toward.y == 0 ? half : 0;
-                add(box({std::min(begin.x, end.x) - x, std::min(begin.y, end.y) - y,
-                         std::max(begin.x, end.x) + x, std::max(begin.y, end.y) + y}), {tint, tint, 0}, layer);
+                paint.box({std::min(begin.x, end.x) - x, std::min(begin.y, end.y) - y,
+                           std::max(begin.x, end.x) + x, std::max(begin.y, end.y) + y}, {tint, tint, 0}, layer);
             }
         }
-        add(box(around(grip.position, ringRadius + 1.5), ringRadius + 1.5), {ink.casing, 0, 5}, z);
-        add(box(around(grip.position, ringRadius), ringRadius), {ink.line, 0, 2}, z + 1);
-        add(box(around(grip.center, gripSize * 0.5), gripSize * 0.5),
-            {active ? ink.casing : ink.line, active ? ink.active : ink.base, 2}, z + 1);
-        text(grip.center, pointName(grip.point), gripSize - 10, 18, active ? ink.activeInk : ink.ink, z + 2, false);
+        const auto disc = [&](Point center, double radius, const OverlayStyle& style, int layer) {
+            paint.box(around(center, radius), style, layer, radius);
+        };
+        disc(grip.position, ringRadius + 1.5, {ink.casing, 0, 5}, z);
+        disc(grip.position, ringRadius, {ink.line, 0, 2}, z + 1);
+        disc(grip.center, gripSize * 0.5, {active ? ink.casing : ink.line, active ? ink.active : ink.base, 2}, z + 1);
+        paint.text(grip.center, pointName(grip.point), gripSize - 10, 18, active ? ink.activeInk : ink.ink, z + 2);
     }
-    for (const auto id : previous) {
-        if (id >= firstControl + controlOverlays_.size()) batch.remove.push_back(id);
-    }
-    return batch;
+    return controlOverlays_.replace(std::move(paint));
 }
 
 std::optional<MeasureTool::Drawing> MeasureTool::draw() {
@@ -639,9 +589,7 @@ OverlayBatch MeasureTool::reject(std::span<const OverlayId> lines) {
 
 bool MeasureTool::presented(std::span<const OverlayId> unavailable) {
     // Do not act on a button that could not be drawn.
-    undrawn_ = std::ranges::any_of(unavailable, [&](OverlayId id) {
-        return std::ranges::find(controlOverlays_, id) != controlOverlays_.end();
-    });
+    undrawn_ = controlOverlays_.missing(unavailable);
     ready_ = !undrawn_;
     return std::exchange(retry_, false);
 }

@@ -4,6 +4,7 @@
 
 #include "ui/language.hpp"
 #include "ui/selection_inspector.hpp"
+#include "ui_widgets/text_layout.hpp"
 #include "core/raster.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -23,15 +24,9 @@ namespace {
 
 constexpr auto highlightId = std::numeric_limits<OverlayId>::max();
 
-std::string_view clippedDetails(std::string_view input, std::size_t limit) {
-    auto count = std::min(limit, input.size());
-    while (count && count < input.size() && (static_cast<unsigned char>(input[count]) & 0xc0) == 0x80) --count;
-    return input.substr(0, count);
-}
-
 std::string known(std::string_view value, std::size_t limit = 240) {
     if (value.empty()) return ui::tr("unknown");
-    std::string printable(clippedDetails(value, limit));
+    std::string printable(widgets::clipText(value, limit));
     for (auto& c : printable) {
         if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
     }
@@ -336,8 +331,8 @@ void SelectionInspector::refreshDetails() {
         detailsCharge_ = std::move(*charge);
     }
     details_.reserve(bytes);
-    details_.append(clippedDetails(primary, bytes));
-    details_.append(clippedDetails(linked, bytes - details_.size()));
+    details_.append(widgets::clipText(primary, bytes));
+    details_.append(widgets::clipText(linked, bytes - details_.size()));
 #endif
 }
 

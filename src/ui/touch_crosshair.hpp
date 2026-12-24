@@ -6,11 +6,11 @@
 
 #include "core/chart.hpp"
 #include "render/overlays.hpp"
+#include "ui_widgets/overlay_painter.hpp"
 
 #include <chrono>
+#include <limits>
 #include <optional>
-#include <string>
-#include <string_view>
 #include <vector>
 
 union SDL_Event;
@@ -40,16 +40,6 @@ struct CrosshairLayout {
     [[nodiscard]] CrosshairButton hit(Point position, bool detailsOpen) const;
     [[nodiscard]] bool blocks(Point position, bool detailsOpen) const;
 };
-
-struct CrosshairTextPage {
-    std::vector<std::string> lines;
-    std::size_t page{};
-    std::size_t pages{1};
-};
-
-// UTF-8 boundaries and explicit line breaks are preserved. Only one page is allocated.
-CrosshairTextPage crosshairTextPage(std::string_view text, std::size_t columns,
-                                   std::size_t rows, std::size_t page);
 
 struct CrosshairPointerResult {
     bool consumed{};
@@ -105,7 +95,7 @@ private:
     CrosshairButton deferred_{CrosshairButton::none};
     std::size_t page_{};
     std::size_t pages_{1};
-    std::vector<OverlayId> overlays_;
+    widgets::OverlayBlock overlays_{std::numeric_limits<OverlayId>::max() - 1000};
 };
 
 } // namespace chart

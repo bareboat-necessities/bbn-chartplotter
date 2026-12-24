@@ -6,6 +6,7 @@
 
 #include "core/navigation.hpp"
 #include "render/window_scale.hpp"
+#include "ui_widgets/pointer.hpp"
 
 #include <SDL.h>
 
@@ -116,15 +117,10 @@ public:
             return Action::navigate;
         }
         if (event.type == SDL_MOUSEWHEEL && event.wheel.which != SDL_TOUCH_MOUSEID && fingers_.empty()) {
-#if SDL_VERSION_ATLEAST(2, 26, 0)
-            const auto x = double(event.wheel.mouseX), y = double(event.wheel.mouseY);
-#else
-            const auto [x, y] = mousePosition();
-#endif
             const double sign = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0 : 1.0;
             const double steps = sign * event.wheel.preciseY;
             if (steps != 0.0) {
-                navigation_.zoom(std::exp2(-steps * 0.25), {x, y});
+                navigation_.zoom(std::exp2(-steps * 0.25), widgets::wheelPosition(event.wheel));
                 return Action::navigate;
             }
         }

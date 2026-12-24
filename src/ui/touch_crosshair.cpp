@@ -5,8 +5,8 @@
 #include "ui/language.hpp"
 #include "ui/touch_crosshair.hpp"
 #include "ui/selection_inspector.hpp"
+#include "ui_widgets/text_layout.hpp"
 #include "render/renderer.hpp"
-#include "render/screen_overlay.hpp"
 #include "render/window_scale.hpp"
 
 #include <SDL.h>
@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <iostream>
 #include <numbers>
 #include <utility>
@@ -22,42 +21,10 @@
 namespace chart {
 namespace {
 
+// Unlike widgets::contains, the south and east edges belong to the box too.
 bool contains(Bounds bounds, Point point) {
     return point.x >= bounds.west && point.x <= bounds.east &&
            point.y >= bounds.south && point.y <= bounds.north;
-}
-
-std::size_t nextCharacter(std::string_view text, std::size_t position) {
-    ++position;
-    while (position < text.size() && (static_cast<unsigned char>(text[position]) & 0xc0) == 0x80) ++position;
-    return position;
-}
-
-struct TextLine { std::size_t end; std::size_t next; };
-TextLine lineEnd(std::string_view text, std::size_t start, std::size_t columns) {
-    auto position = start;
-    std::size_t lastSpace = std::string_view::npos;
-    std::size_t column = 0;
-    while (position < text.size()) {
-        if (text[position] == '\n') return {position, position + 1};
-        const auto next = nextCharacter(text, position);
-        const auto width = screenCharacterColumns(text.substr(position, next - position));
-        // Always consume the first character, even in a one-column panel.
-        // A combining mark can still join the last character of a full row.
-        if (width && position != start && column + width > columns) break;
-        if (text[position] == ' ') lastSpace = position;
-        column += width;
-        position = next;
-    }
-    if (position < text.size() && lastSpace != std::string_view::npos && lastSpace > start) {
-        return {lastSpace, lastSpace + 1};
-    }
-    return {position, position};
-}
-
-OverlayScreenPath rectangle(Bounds bounds) {
-    return {{{bounds.west, bounds.south}, {bounds.east, bounds.south},
-             {bounds.east, bounds.north}, {bounds.west, bounds.north}}, true};
 }
 
 } // namespace
@@ -96,28 +63,6 @@ CrosshairButton CrosshairLayout::hit(Point position, bool detailsOpen) const {
 
 bool CrosshairLayout::blocks(Point position, bool detailsOpen) const {
     return (position.y >= bottom - 96 && position.y < bottom) || (detailsOpen && contains(panel, position));
-}
-
-CrosshairTextPage crosshairTextPage(std::string_view text, std::size_t columns,
-                                   std::size_t rows, std::size_t requestedPage) {
-    columns = std::clamp<std::size_t>(columns, 1, 200);
-    rows = std::clamp<std::size_t>(rows, 1, 200);
-    std::size_t count = 0;
-    for (std::size_t cursor = 0; cursor < text.size(); ++count) cursor = lineEnd(text, cursor, columns).next;
-    CrosshairTextPage result;
-    result.pages = std::max<std::size_t>(1, (count + rows - 1) / rows);
-    result.page = std::min(requestedPage, result.pages - 1);
-    const auto first = result.page * rows;
-    std::size_t line = 0;
-    for (std::size_t cursor = 0; cursor < text.size() && line < first + rows; ++line) {
-        const auto end = lineEnd(text, cursor, columns);
-        if (line >= first) {
-            auto& value = result.lines.emplace_back(text.substr(cursor, end.end - cursor));
-            for (auto& c : value) if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
-        }
-        cursor = end.next;
-    }
-    return result;
 }
 
 void TouchCrosshair::setViewport(Point size, double bottomInset) {
@@ -304,10 +249,7 @@ CrosshairPointerResult CrosshairPointer::handle(const SDL_Event& event, const Cr
 
 bool TouchCrosshair::presented(Renderer& renderer, SelectionInspector& inspector) {
     if (!visible()) return false;
-    const auto unavailable = renderer.unavailableUi();
-    const bool ready = !overlays_.empty() && std::ranges::none_of(overlays_, [&](OverlayId id) {
-        return std::ranges::find(unavailable, id) != unavailable.end();
-    });
+    const bool ready = !overlays_.empty() && !overlays_.missing(renderer.unavailableUi());
     const bool readinessChanged = ready != controlsReady_;
     controlsReady_ = ready;
     if (!ready) {
@@ -341,31 +283,22 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
     // Changed controls are enabled only after all of this batch's overlays
     // have appeared in a successful presentation.
     controlsReady_ = false;
-    OverlayBatch batch;
-    auto previous = std::move(overlays_);
-    overlays_.clear();
     if (!visible()) {
-        batch.remove = std::move(previous);
-        renderer.applyUiBatch(std::move(batch));
+        renderer.applyUiBatch(overlays_.clear());
         return;
     }
-    constexpr auto firstId = std::numeric_limits<OverlayId>::max() - 1000;
+    auto paint = overlays_.painter();
     const OverlayStyle light{color(235, 243, 247), 0, 2, 15};
     const OverlayStyle dark{color(10, 27, 38), color(10, 27, 38, 242), 1, 15};
     const OverlayStyle active{color(120, 198, 235), color(21, 65, 89, 250), 2, 15};
     const OverlayStyle disabled{color(100, 114, 125), color(26, 38, 47, 250), 1, 15};
-    auto add = [&](OverlayGeometry geometry, OverlayStyle style, int z) {
-        const auto id = firstId + overlays_.size();
-        overlays_.push_back(id);
-        batch.upsert.push_back({id, std::move(geometry), style, {.pickable = false, .zOrder = z}});
-    };
     auto text = [&](Point anchor, std::string value, bool left = false, double size = 15, double width = 0) {
         auto style = light;
         style.sizePixels = size;
-        add(OverlayAnnotation{anchor, std::move(value), left, width}, style, 102);
+        paint.add(OverlayAnnotation{anchor, std::move(value), left, width}, style, 102);
     };
     auto button = [&](Bounds area, std::string value, bool available = true) {
-        add(rectangle(area), available ? active : disabled, 101);
+        paint.box(area, available ? active : disabled, 101);
         text(area.center(), std::move(value), false, 15, area.east - area.west - 12);
     };
     const CrosshairLayout layout(size_, bottomInset_);
@@ -381,11 +314,11 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
         OverlayScreenPath{{{center.x, center.y - 24}, {center.x, center.y - 7}}, false},
         OverlayScreenPath{{{center.x, center.y + 7}, {center.x, center.y + 24}}, false}};
     for (const auto& path : paths) {
-        add(path, {color(8, 18, 24), 0, 5, 15}, 90);
-        add(path, {color(250, 248, 218), 0, 2, 15}, 91);
+        paint.add(path, {color(8, 18, 24), 0, 5, 15}, 90);
+        paint.add(path, {color(250, 248, 218), 0, 2, 15}, 91);
     }
     if (!detailsOpen_ || !layout.detailsCoverToolbar()) {
-        add(rectangle({0, layout.bottom - 96, size_.x, layout.bottom}), dark, 100);
+        paint.box({0, layout.bottom - 96, size_.x, layout.bottom}, dark, 100);
         button(layout.inspect, ui::tr("Inspect"));
         button(layout.next, ui::tr("Next object"), inspector.count() > 1 && !pending_);
     }
@@ -393,15 +326,15 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
         auto status = inspector.label();
         if (status.empty() && pending_) status = ui::tr("Center cursor: moving...");
         if (status.empty()) status = ui::tr("Pan the chart to place an object under the center cursor");
-        const auto statusPage = crosshairTextPage(status, static_cast<std::size_t>(std::max(12., (size_.x - 24) / 8.5)), 2, 0);
+        const auto statusPage = widgets::textPage(status, static_cast<std::size_t>(std::max(12., (size_.x - 24) / 8.5)), 2, 0);
         for (std::size_t i = 0; i < statusPage.lines.size(); ++i) {
             text({12, layout.bottom - 86 + 17 * i}, statusPage.lines[i], true, 14, size_.x - 24);
         }
     }
     if (detailsOpen_) {
-        add(rectangle(layout.panel), dark, 100);
+        paint.box(layout.panel, dark, 100);
         const auto content = inspector.details().empty() ? std::string_view{inspector.label()} : std::string_view{inspector.details()};
-        const auto page = crosshairTextPage(content, layout.columns, layout.rows, page_);
+        const auto page = widgets::textPage(content, layout.columns, layout.rows, page_);
         page_ = page.page;
         pages_ = page.pages;
         text({layout.panel.west + 12, layout.panel.south + 10},
@@ -415,13 +348,9 @@ void TouchCrosshair::draw(Renderer& renderer, const SelectionInspector& inspecto
         button(layout.nextPage, ui::tr("More"), page.page + 1 < page.pages || inspector.hasMoreAssociations());
         button(layout.close, ui::tr("Close"));
     }
-    for (const auto id : previous) {
-        if (std::ranges::find(overlays_, id) == overlays_.end()) batch.remove.push_back(id);
-    }
-    if (!renderer.applyUiBatch(std::move(batch)).rejected.empty()) {
+    if (!renderer.applyUiBatch(overlays_.replace(std::move(paint))).rejected.empty()) {
         // Never leave invisible touch actions active after partial admission.
-        renderer.applyUiBatch({{}, std::move(overlays_)});
-        overlays_.clear();
+        renderer.applyUiBatch(overlays_.clear());
         cancelGesture();
         havePresented_ = false;
         enabled_ = pending_ = detailsOpen_ = false;

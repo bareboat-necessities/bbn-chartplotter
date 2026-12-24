@@ -1,9 +1,8 @@
 #include "ui/navigation_layout.hpp"
-#include <numbers>
 #include "ui/language.hpp"
 #include "ui/viewer_ui.hpp"
+#include "ui_widgets/shapes.hpp"
 #include <format>
-#include <limits>
 
 namespace chart::app {
 
@@ -54,8 +53,7 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
                                  ui::tr(units.label()) : std::string{}, warning, flags,
                              compass ? frame.view.rotation : 0.};
     if (indicators_ == layout) return;
-    constexpr auto first = std::numeric_limits<OverlayId>::max() - 5000;
-    OverlayBatch batch;
+    auto paint = indicatorOverlays_.painter();
     const bool night = frame.palette == ChartPalette::night;
     const bool dusk = frame.palette == ChartPalette::dusk;
     const auto ink = night ? color(246,148,123) : dusk ? color(246,219,183) : color(244,251,255);
@@ -65,22 +63,15 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
     const auto amber = night ? color(236,141,64) : color(255,195,72);
     const auto red = night ? color(236,72,62) : color(255,100,92);
     auto path = [&](std::vector<Point> pts, unsigned stroke, unsigned fill = 0, double width = 2, int z = 94) {
-        batch.upsert.push_back({first + batch.upsert.size(), OverlayScreenPath{std::move(pts),fill != 0},
-            {stroke,fill,width}, {.pickable=false,.zOrder=z}});
+        paint.add(OverlayScreenPath{std::move(pts),fill != 0}, {stroke,fill,width}, z);
     };
     auto label = [&](Point p, std::string value, double width, double height, unsigned tint) {
-        batch.upsert.push_back({first + batch.upsert.size(), OverlayAnnotation{p,std::move(value),false,width},
-            {tint,0,1,height}, {.pickable=false,.zOrder=96}});
+        paint.text(p,std::move(value),width,height,tint,96);
     };
     auto icon = [&](Point p, const char* name, double side, unsigned tint) {
-        batch.upsert.push_back({first + batch.upsert.size(),
-            OverlayAnnotation{p,name,false,0,OverlayAnnotation::Style::openBridge},
-            {tint,0,1,side}, {.pickable=false,.zOrder=95}});
+        paint.add(OverlayAnnotation{p,name,false,0,OverlayAnnotation::Style::openBridge}, {tint,0,1,side}, 95);
     };
-    auto polar = [](Point c, double degrees, double radius) {
-        const auto a = degrees * std::numbers::pi / 180.;
-        return Point{c.x + radius * std::sin(a), c.y - radius * std::cos(a)};
-    };
+    using widgets::polar;
     auto panel = [&](double x, double y, double w, double h, unsigned border) {
         std::vector<Point> pts;
         for (int i=0; i<4; ++i) {
@@ -90,9 +81,7 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
         path(std::move(pts),border,base,1.3,92);
     };
     auto disc = [&](Point c, double r, unsigned border, unsigned fill, int z) {
-        std::vector<Point> pts;
-        for (int i=0; i<32; ++i) pts.push_back(polar(c,i*11.25,r));
-        path(std::move(pts),border,fill,1.4,z);
+        path(widgets::circle(c,r,32),border,fill,1.4,z);
     };
     if (gps || compass) panel(box.left,box.top,box.right-box.left,70,rim);
     if (gps && compass) path({{box.divider,box.top+10},{box.divider,box.top+60}},rim,0,1);
@@ -136,9 +125,8 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
         } else {
             const auto light = night ? color(237,137,108) : dusk ? color(250,225,194) : color(255,255,255);
             const double height = size.x < 490 ? 29. : 36.;
-            batch.upsert.push_back({first + batch.upsert.size(),
-                OverlayAnnotation{{box.right-95,y},text,false,186,OverlayAnnotation::Style::embossed},
-                {light,0,1,height}, {.pickable=false,.zOrder=96}});
+            paint.add(OverlayAnnotation{{box.right-95,y},text,false,186,OverlayAnnotation::Style::embossed},
+                      {light,0,1,height}, 96);
         }
     }
     if (!warning.empty()) {
@@ -155,7 +143,6 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
         path({{w-62,11},{w-62,31}},rim,0,1);
         label({w-26,21},warning,64,17,tint);
     }
-    for (auto i=batch.upsert.size(); i<40; ++i) batch.remove.push_back(first+i);
-    if (renderer_.applyUiBatch(std::move(batch)).rejected.empty()) indicators_ = std::move(layout);
+    if (renderer_.applyUiBatch(indicatorOverlays_.replace(std::move(paint))).rejected.empty()) indicators_ = std::move(layout);
 }
 }

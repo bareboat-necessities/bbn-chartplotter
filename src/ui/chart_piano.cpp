@@ -5,11 +5,9 @@
 #include "ui/language.hpp"
 #include "ui/chart_piano.hpp"
 #include "downloader/chart_provider.hpp"
-#include "render/window_scale.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <tuple>
 #include <utility>
 
@@ -18,7 +16,6 @@ namespace {
 
 constexpr double tapSlop = 10;
 constexpr Uint32 holdMs = 450;
-constexpr auto firstOverlay = std::numeric_limits<OverlayId>::max() - 3000;
 
 std::string chartName(const ChartStackEntry& key) {
     if (!key.name.empty()) return key.name;
@@ -36,10 +33,6 @@ std::string scaleText(const ChartStackEntry& key) {
 // Names the standard only where the cell has a chart in both.
 std::string standardText(const ChartStackEntry& key, std::string text) {
     return key.sharedCell.empty() ? text : (key.s101 ? "S-101 · " : "S-57 · ") + text;
-}
-
-OverlayScreenPath box(Bounds b, double r = 0, double mark = 0) {
-    return {{{b.west, b.south}, {b.east, b.south}, {b.east, b.north}, {b.west, b.north}}, true, r, mark};
 }
 
 } // namespace
@@ -209,35 +202,22 @@ ChartPiano::Input ChartPiano::handle(const SDL_Event& event, Point center) {
         cancel();
         return {};
     }
-    const bool down = event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_FINGERDOWN;
-    const bool up = event.type == SDL_MOUSEBUTTONUP || event.type == SDL_FINGERUP;
-    const bool motion = event.type == SDL_MOUSEMOTION || event.type == SDL_FINGERMOTION;
-    Point p;
-    std::optional<std::pair<SDL_TouchID, SDL_FingerID>> finger;
-    Uint8 button{};
-    if (event.type == SDL_FINGERDOWN || event.type == SDL_FINGERUP || event.type == SDL_FINGERMOTION) {
-        const auto& touch = event.tfinger;
-        if (touch.touchId == SDL_MOUSE_TOUCHID || !std::isfinite(touch.x) || !std::isfinite(touch.y)) return {};
-        p = {touch.x * size_.x, touch.y * size_.y};
-        finger.emplace(touch.touchId, touch.fingerId);
-    } else if (event.type == SDL_MOUSEMOTION) {
-        if (event.motion.which == SDL_TOUCH_MOUSEID || (!press_ && event.motion.state)) return {};
-        p = {double(event.motion.x), double(event.motion.y)};
-    } else if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) {
-        if (event.button.which == SDL_TOUCH_MOUSEID) return {};
-        button = event.button.button;
-        if (button != SDL_BUTTON_LEFT && button != SDL_BUTTON_RIGHT) return {};
-        p = {double(event.button.x), double(event.button.y)};
-    } else if (event.type == SDL_MOUSEWHEEL && event.wheel.which != SDL_TOUCH_MOUSEID) {
-#if SDL_VERSION_ATLEAST(2, 26, 0)
-        const auto x = double(event.wheel.mouseX), y = double(event.wheel.mouseY);
-#else
-        const auto [x, y] = mousePosition();
-#endif
-        if (hit({x, y}).action == Action::none && menu_.empty()) return {};
+    const auto input = widgets::pointerEvent(event, size_);
+    if (!input) return {};
+    using Phase = widgets::PointerEvent::Phase;
+    const bool down = input->phase == Phase::down;
+    const bool up = input->phase == Phase::up;
+    const bool motion = input->phase == Phase::move;
+    const auto p = input->position;
+    const auto& finger = input->finger;
+    const auto button = input->button;
+    if (motion && !press_ && input->held) return {};
+    if ((down || up) && !input->primary() && button != SDL_BUTTON_RIGHT) return {};
+    if (input->phase == Phase::wheel) {
+        if (hit(p).action == Action::none && menu_.empty()) return {};
         if (current(center) && event.wheel.y) page((event.wheel.y < 0) != (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED));
         return {true};
-    } else return {};
+    }
 
     if (!current(center)) {
         const bool captured = press_.has_value();
@@ -291,7 +271,6 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
     ready_ = false;
     buttons_.clear();
     Drawing drawing;
-    auto& batch = drawing.ui;
     // The footprint follows the map, independent of button admission and
     // layout. Its stable ID lives in the geographic overlay namespace.
     const auto* previewKey = visible_ ? find(menu_.empty() ? hover_ : menu_) : nullptr;
@@ -300,7 +279,7 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
         const OverlayStyle style{night ? color(184, 89, 64) : color(255, 204, 86),
                                  color(255, 178, 52, night ? 12 : 32), 2};
         const auto add = [&](OverlayGeometry geometry) {
-            drawing.coverage.upsert.push_back({firstOverlay, std::move(geometry), style,
+            drawing.coverage.upsert.push_back({overlays_.first(), std::move(geometry), style,
                                                {.pickable = false, .zOrder = 88}});
         };
         const auto& b = previewKey->bounds;
@@ -309,12 +288,10 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
             add(OverlayPolygon{{{{b.west, b.south}, {b.east, b.south}, {b.east, b.north}, {b.west, b.north}}}});
         }
     }
-    if (previewVisible_ && drawing.coverage.upsert.empty()) drawing.coverage.remove.push_back(firstOverlay);
+    if (previewVisible_ && drawing.coverage.upsert.empty()) drawing.coverage.remove.push_back(overlays_.first());
     previewVisible_ = !drawing.coverage.upsert.empty();
-    auto previous = std::move(overlays_);
-    overlays_.clear();
     if (!visible_) {
-        batch.remove = std::move(previous);
+        drawing.ui = overlays_.clear();
         return drawing;
     }
 
@@ -324,17 +301,13 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
     const auto rim = night ? color(184, 89, 64) : color(255, 204, 86);
     const auto base = color(11, 26, 37, 245);
     const auto edge = color(70, 96, 111);
-    const auto add = [&](OverlayGeometry geometry, OverlayStyle style, int z) {
-        const auto id = firstOverlay + overlays_.size();
-        overlays_.push_back(id);
-        batch.upsert.push_back({id, std::move(geometry), style, {.pickable = false, .zOrder = z}});
-    };
+    auto paint = overlays_.painter();
     const auto text = [&](Point p, std::string value, double width, double size, std::uint32_t color) {
-        add(OverlayAnnotation{p, std::move(value), false, width}, {color, 0, 1, size}, 98);
+        paint.text(p, std::move(value), width, size, color, 98);
     };
     const auto control = [&](Bounds b, Target target, std::string label, bool available = true) {
         buttons_.push_back({b, std::move(target)});
-        add(box(b, 6), {edge, available ? color(32, 59, 76) : base, 1}, 96);
+        paint.box(b, {edge, available ? color(32, 59, 76) : base, 1}, 96, 6);
         text(b.center(), std::move(label), b.east - b.west - 10, 15, available ? ink : edge);
     };
 
@@ -352,7 +325,7 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
     const double stride = std::min(148., (size_.x - reset - 2 * arrow) / std::max<std::size_t>(1, count));
     const double left = std::floor((size_.x - reset - 2 * arrow - stride * count) * .5);
     strip_ = {left, y - 4, size_.x - left, bottom_};
-    add(box(strip_, 6), {base, base, 1}, 95);
+    paint.box(strip_, {base, base, 1}, 95, 6);
     const bool automatic = quilt_->hidden.empty() && quilt_->reference.empty() && quilt_->editions.empty();
     control({left + 2, y, left + reset - 2, y + 48}, {Action::reset}, automatic ? ui::tr("Auto") : ui::tr("Reset"));
     double x = left + reset;
@@ -381,15 +354,15 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
         const double cx = b.center().x;
         if (focused) anchor = cx;
         const double radius = quilt_->single ? 0 : 6;
-        add(box(b, radius), {border, fill, selected || focused ? 3. : 1.}, 96);
+        paint.box(b, {border, fill, selected || focused ? 3. : 1.}, 96, radius);
         text({cx, y + 15}, chartName(key), stride - 16, 14, foreground);
         text({cx, y + 34}, !key.available ? ui::tr("Unavailable") : hidden ? ui::tr("Hidden") :
              standardText(key, key.replaced ? ui::tr("Replaced") : scaleText(key)), stride - 16, 13, foreground);
         if (hidden) {
             const auto red = color(235, 79, 74);
-            add(box(b, radius, 16), {red, red, 0}, 97);
+            paint.add(widgets::rectangle(b, radius, 16), {red, red, 0}, 97);
         }
-        if (top) add(box({cx - 15, y + 43, cx + 15, y + 46}), {foreground, foreground, 1}, 97);
+        if (top) paint.box({cx - 15, y + 43, cx + 15, y + 46}, {foreground, foreground, 1}, 97);
     }
     if (arrow) control({x + 2, y, x + arrow - 2, y + 48}, {Action::next}, "▶", first_ + count < keys_.size());
 
@@ -403,7 +376,7 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
         const double mid = start + width * .5;
         const bool hidden = quilt_->hidden.contains(key->id);
         const auto type = rasterIdentity(key->id) ? ui::tr("Raster") : isCommunityChart(key->id) ? "OSEA" : ui::tr("Vector");
-        add(box({start, top, start + width, y - 7}, 6), {edge, base, 1}, 95);
+        paint.box({start, top, start + width, y - 7}, {edge, base, 1}, 95, 6);
         if (!compactMenu) text({mid, top + 16}, chartName(*key) + "  ·  " + type + "  ·  " + standardText(*key, scaleText(*key)), width - 16, 15, ink);
         if (!key->available) {
             text({mid, top + 36}, ui::tr("Unavailable") + "  ·  " + ui::tr("Pick another chart or Reset"), width - 14, 13, ink);
@@ -423,14 +396,12 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
             option(2, Action::visibility, hidden ? ui::tr("Show") : ui::tr("Hide"));
         }
     }
-    for (auto id : previous) if (id >= firstOverlay + overlays_.size()) batch.remove.push_back(id);
+    drawing.ui = overlays_.replace(std::move(paint));
     return drawing;
 }
 
 void ChartPiano::presented(std::span<const OverlayId> unavailable) {
-    ready_ = visible_ && !overlays_.empty() && std::ranges::none_of(unavailable, [&](OverlayId id) {
-        return id >= firstOverlay && id < firstOverlay + overlays_.size();
-    });
+    ready_ = visible_ && !overlays_.empty() && !overlays_.missing(unavailable);
     if (!ready_) cancel();
 }
 

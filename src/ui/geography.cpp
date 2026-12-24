@@ -31,12 +31,10 @@ bool ViewerUi::geoInput(const SDL_Event& e, Point size) {
     }
     const auto panel = geographyPanel(size);
     if (!panel.valid()) return false;
-    Point p;
-    if (e.type == SDL_FINGERDOWN) p = {e.tfinger.x * size.x, e.tfinger.y * size.y};
-    else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.which != SDL_TOUCH_MOUSEID)
-        p = {double(e.button.x), double(e.button.y)};
-    else return false;
-    if (p.x < panel.west || p.x >= panel.east || p.y < panel.south || p.y >= panel.south + 44) return false;
+    const auto input = widgets::pointerEvent(e, size);
+    if (!input || input->phase != widgets::PointerEvent::Phase::down) return false;
+    const auto p = input->position;
+    if (!widgets::contains({panel.west, panel.south, panel.east, panel.south + 44}, p)) return false;
     if (const int column = int((p.x - panel.west) / geoTab); column < 3) tab = Context(column);
     else {
         layers_.geoPanel = false;
@@ -72,22 +70,18 @@ void ViewerUi::drawGeography(const UiFrame& f) {
     const auto result = contexts->read(tab);
     const auto& shore = result.shore;
     const bool allow = !menuOpen() && !crosshair_.detailsOpen() && !statusBar_.expanded();
-    constexpr auto first = std::numeric_limits<OverlayId>::max() - 7000;
-    OverlayBatch batch;
+    auto paint = geoOverlays.painter();
     const auto unit = layers_.display.soundingUnit;
     const auto ink = f.palette == ChartPalette::night ? color(238, 146, 121) : color(248, 251, 255);
     const auto dark = color(13, 31, 45, 232);
-    auto add = [&](OverlayGeometry shape, OverlayStyle style) {
-        batch.upsert.push_back({first + batch.upsert.size(), std::move(shape), style,
-                                {.pickable = false, .zOrder = 94}});
-    };
+    auto add = [&](OverlayGeometry shape, OverlayStyle style) { paint.add(std::move(shape), style, 94); };
     if (allow && layers_.landLine && shore && shore->land && result.position == shore->origin &&
         shore->land->metres > 0.01)
         add(OverlayScreenPath{{camera.screenAtGeo(shore->origin), camera.screenAtGeo(shore->land->point)}, false},
             {color(238, 130, 43), 0, 2});
     if (const auto panel = geographyPanel(size); allow && panel.valid()) {
         const double bottom = panel.north;
-        add(OverlayScreenPath{{{8,40}, {290,40}, {290,bottom}, {8,bottom}}, true}, {ink,dark,1});
+        paint.box(panel, {ink,dark,1}, 94);
         add(OverlayScreenPath{{{264,54}, {276,66}}, false}, {ink,0,2});
         add(OverlayScreenPath{{{264,66}, {276,54}}, false}, {ink,0,2});
         constexpr const char* names[]{"CENTER", "CURSOR", "BOAT"};
@@ -166,7 +160,6 @@ void ViewerUi::drawGeography(const UiFrame& f) {
             }
         }
     }
-    for (auto i = batch.upsert.size(); i < 24; ++i) batch.remove.push_back(first + i);
-    renderer_.applyUiBatch(std::move(batch));
+    renderer_.applyUiBatch(geoOverlays.replace(std::move(paint)));
 }
 }

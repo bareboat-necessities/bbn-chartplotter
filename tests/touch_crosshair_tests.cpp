@@ -9,7 +9,6 @@
 
 #include <cmath>
 #include <iostream>
-#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -98,28 +97,6 @@ void layoutAndPointers() {
     synthetic.button.x = 100;
     synthetic.button.y = 570;
     expect(!pointer.handle(synthetic, layout, false).consumed, "Synthetic touch mouse event activated twice");
-}
-
-void pagination() {
-    using namespace chart;
-    const std::string note = "NOAA NOTE\nCafé – 航路\nKeep clear of the submerged wreck.\nEND";
-    auto first = crosshairTextPage(note, 14, 2, 0);
-    expect(first.pages >= 3 && first.lines.size() == 2 && first.lines[1] == "Café – 航路",
-           "UTF-8 or an explicit text line was damaged");
-    const auto last = crosshairTextPage(note, 14, 2, std::numeric_limits<std::size_t>::max());
-    expect(last.page + 1 == last.pages && last.lines.back() == "END", "Last page lost the end of a note");
-    const auto wide = crosshairTextPage("航路航路航路航路", 6, 2, 0);
-    expect(wide.lines[0] == "航路航" && wide.lines[1] == "路航路", "Wrapping split a UTF-8 character");
-    const auto mixed = crosshairTextPage("A港湾부산上海", 5, 3, 0);
-    expect(mixed.lines == std::vector<std::string>{"A港湾", "부산", "上海"},
-           "Wide inspection characters were squeezed into Latin-width columns");
-    const auto narrow = crosshairTextPage("か\u3099港", 1, 2, 0);
-    expect(narrow.lines == std::vector<std::string>{"か\u3099", "港"},
-           "A combining mark was separated from its kana at a line break");
-    const auto empty = crosshairTextPage({}, 0, 0, 99);
-    expect(empty.pages == 1 && empty.page == 0 && empty.lines.empty(), "Empty document paging was invalid");
-    const auto huge = crosshairTextPage(std::string(128 * 1024, 'W'), 20, 8, 100);
-    expect(huge.lines.size() == 8 && huge.pages > 800, "Large note was dropped or all pages were allocated");
 }
 
 void unavailableControls() {
@@ -217,10 +194,9 @@ void fixedScreenGeometry() {
 int main() {
     try {
         layoutAndPointers();
-        pagination();
         unavailableControls();
         fixedScreenGeometry();
-        std::cout << "Touch crosshair layout, capture, paging and screen geometry passed\n";
+        std::cout << "Touch crosshair layout, capture and screen geometry passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -144,11 +144,12 @@ The [Chart 1 workflow](../.github/workflows/render-chart1.yml) publishes the plo
 
 ## Source layout
 
-Use includes relative to `src`, such as `#include "enc/catalogue.hpp"`.
+Use includes relative to `src`, such as `#include "enc/catalogue.hpp"`. `src/ui_widgets` has no charts, navigation or translations. It must not include anything from `src/ui`.
 
 | Directory | Responsibility |
 | --- | --- |
 | `src/app`, `src/ui` | Command line, loading, event loop, status bar, chart piano, Layers, crosshair and object details |
+| `src/ui_widgets` | Reusable widgets and their parts: touch buttons, menu and keypad, overlay painting, pointer events, text pages and panel colors |
 | `src/core`, `src/util` | Chart types, view navigation, projection helpers, GDAL setup, hashing and PNG output |
 | `src/downloader`, `src/noaa` | Chart catalogues, package retrieval, NOAA selection and online imagery |
 | `src/cache`, `src/scheduler` | File checks, locking, refresh policies, work scheduling and resource budgets |

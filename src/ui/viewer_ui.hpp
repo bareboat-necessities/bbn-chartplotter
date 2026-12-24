@@ -15,12 +15,14 @@
 #include "ui/pack_manager.hpp"
 #include "ui/selection_inspector.hpp"
 #include "ui/status_bar.hpp"
-#include "ui/touch_controls.hpp"
 #include "ui/touch_crosshair.hpp"
 #include "ui/touch_mode.hpp"
 #include "ui/viewer_interaction.hpp"
 #include "ui/viewer_layers.hpp"
+#include "ui_widgets/overlay_painter.hpp"
+#include "ui_widgets/touch_controls.hpp"
 
+#include <limits>
 #include <optional>
 #include <tuple>
 
@@ -69,6 +71,7 @@ public:
     std::unique_ptr<navigation::Contexts> contexts;
     Uint32 geoEvent{};
     bool geoPainted{};
+    widgets::OverlayBlock geoOverlays{std::numeric_limits<OverlayId>::max() - 7000};
     navigation::Context tab{};
     void drawGeography(const UiFrame&);
     bool geoInput(const SDL_Event&, Point);
@@ -87,6 +90,7 @@ public:
     std::optional<Marker> selectedStation;
     int timeMinutes{}, hoursShown{24};
     bool hydroPainted{};
+    widgets::OverlayBlock hydroOverlays{std::numeric_limits<OverlayId>::max() - 8000};
     bool stationLocal{};
     navigation::Snapshot vessel{};
     navigation::Fix fix{};
@@ -116,7 +120,7 @@ private:
     static constexpr double touchRowHeight = 82;
     // Top of the lower controls.
     [[nodiscard]] double chartBottom(Point size) const;
-    [[nodiscard]] std::vector<TouchControls::Tile> touchMenu(const UiFrame& frame) const;
+    [[nodiscard]] std::vector<widgets::TouchControls::Tile> touchMenu(const UiFrame& frame) const;
     void drawTouch(const UiFrame& frame, std::string editor);
     void resetInspection();
     bool vesselInput(const SDL_Event&, Point);
@@ -128,10 +132,12 @@ private:
     navigation::Clock::time_point lastTick_{};
     navigation::Clock::time_point lastInfo_{};
     std::optional<std::tuple<Point, View, ChartPalette, std::uint64_t, unsigned, Bounds, double>> vesselLayout_;
+    widgets::OverlayBlock vesselOverlays_{std::numeric_limits<OverlayId>::max() - 6000};
     void indicators(const UiFrame&, const ActivePlan&);
     navigation::ZoomLevel zoom_{};
     std::string reference_;
     std::optional<std::tuple<Point, ChartPalette, std::string, std::string, unsigned, double>> indicators_;
+    widgets::OverlayBlock indicatorOverlays_{std::numeric_limits<OverlayId>::max() - 5000};
     void updateAttribution(bool visible, const UiFrame& frame, bool community, unsigned depth);
 
     Renderer& renderer_;
@@ -143,7 +149,7 @@ private:
     PackManager packs_;
     ChartPiano piano_;
     MeasureTool measure_;
-    TouchControls touch_;
+    widgets::TouchControls touch_;
     const TouchMode touchMode_;
     bool touchscreen_{};
     StatusBar statusBar_;

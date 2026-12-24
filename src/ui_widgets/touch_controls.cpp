@@ -2,18 +2,17 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui/language.hpp"
-#include "ui/touch_controls.hpp"
+#include "ui_widgets/touch_controls.hpp"
+#include "ui_widgets/panel_colors.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
+#include <utility>
 
-namespace chart::app {
+namespace chart::widgets {
 namespace {
 
-constexpr auto firstId = std::numeric_limits<OverlayId>::max() - 11'000;
 // A fingertip rolls while it presses.
 constexpr double tapSlop = 16;
 constexpr double margin = 8;
@@ -24,22 +23,15 @@ struct Colors {
 };
 
 Colors colors(ChartPalette palette) {
-    if (palette == ChartPalette::night) return {
-        color(21, 12, 13, 250), color(104, 54, 45), color(48, 25, 23, 246), color(110, 52, 40), color(223, 148, 113),
-        color(236, 141, 64), color(104, 66, 56), color(84, 40, 31)};
-    if (palette == ChartPalette::dusk) return {
-        color(12, 23, 34, 250), color(72, 94, 112), color(30, 52, 68, 246), color(58, 98, 122), color(222, 229, 233),
-        color(132, 203, 204), color(104, 118, 128), color(38, 84, 104)};
-    return {color(11, 27, 38, 250), color(98, 127, 144), color(32, 59, 76, 246), color(58, 112, 145), color(242, 247, 250),
-            color(162, 227, 195), color(118, 136, 147), color(27, 90, 126)};
-}
-
-bool contains(Bounds area, Point point) {
-    return point.x >= area.west && point.x < area.east && point.y >= area.south && point.y < area.north;
-}
-
-OverlayScreenPath box(Bounds b, double radius) {
-    return {{{b.west, b.south}, {b.east, b.south}, {b.east, b.north}, {b.west, b.north}}, true, radius};
+    const auto [base, edge, control, ink] = panelColors(palette);
+    const auto with = [&](std::uint32_t pressed, std::uint32_t accent, std::uint32_t disabled, std::uint32_t primary) {
+        return Colors{withAlpha(base, 250), edge, withAlpha(control, 246), pressed, ink, accent, disabled, primary};
+    };
+    if (palette == ChartPalette::night)
+        return with(color(110, 52, 40), color(236, 141, 64), color(104, 66, 56), color(84, 40, 31));
+    if (palette == ChartPalette::dusk)
+        return with(color(58, 98, 122), color(132, 203, 204), color(104, 118, 128), color(38, 84, 104));
+    return with(color(58, 112, 145), color(162, 227, 195), color(118, 136, 147), color(27, 90, 126));
 }
 
 } // namespace
@@ -152,10 +144,10 @@ void TouchControls::arrangeKeypad() {
     controls_.push_back({.kind = Control::Kind::text, .area = area(0, 3, 2), .label = "0"});
     controls_.push_back({.kind = Control::Kind::text, .area = area(2, 3), .label = "."});
     controls_.push_back({.area = area(3, 0), .icon = Icon::erase, .key = SDLK_BACKSPACE});
-    controls_.push_back({.area = area(3, 1), .label = ui::tr("Cancel"), .key = SDLK_ESCAPE});
+    controls_.push_back({.area = area(3, 1), .label = frame_.labels.cancel, .key = SDLK_ESCAPE});
     auto apply = area(3, 2);
     apply.north = area(3, 3).north;
-    controls_.push_back({.area = apply, .label = ui::tr("Apply"), .key = SDLK_RETURN, .primary = true});
+    controls_.push_back({.area = apply, .label = frame_.labels.apply, .key = SDLK_RETURN, .primary = true});
 }
 
 std::optional<std::size_t> TouchControls::hit(Point position) const {
@@ -203,42 +195,18 @@ bool TouchControls::handle(const SDL_Event& event, bool mapGesture) {
         return true;
     }
     if (!visible_ && !press_) return false;
-    enum { down, move, up } phase{};
-    Point position;
-    std::optional<Finger> finger;
-    switch (event.type) {
-    case SDL_FINGERDOWN:
-    case SDL_FINGERMOTION:
-    case SDL_FINGERUP:
-        if (event.tfinger.touchId == SDL_MOUSE_TOUCHID || !std::isfinite(event.tfinger.x) ||
-            !std::isfinite(event.tfinger.y)) return false;
-        phase = event.type == SDL_FINGERDOWN ? down : event.type == SDL_FINGERUP ? up : move;
-        position = {event.tfinger.x * frame_.size.x, event.tfinger.y * frame_.size.y};
-        finger = Finger{event.tfinger.touchId, event.tfinger.fingerId};
-        break;
-    case SDL_MOUSEBUTTONDOWN:
-    case SDL_MOUSEBUTTONUP:
-        if (event.button.which == SDL_TOUCH_MOUSEID) return false;
-        if (event.button.button != SDL_BUTTON_LEFT) return menuOpen();
-        phase = event.type == SDL_MOUSEBUTTONDOWN ? down : up;
-        position = {double(event.button.x), double(event.button.y)};
-        break;
-    case SDL_MOUSEMOTION:
-        if (event.motion.which == SDL_TOUCH_MOUSEID) return false;
-        phase = move;
-        position = {double(event.motion.x), double(event.motion.y)};
-        break;
-    case SDL_MOUSEWHEEL:
-        return menuOpen();
-    default:
-        return false;
-    }
+    const auto input = pointerEvent(event, frame_.size);
+    if (!input) return false;
+    using Phase = PointerEvent::Phase;
+    const auto phase = input->phase;
+    const auto position = input->position;
+    if (phase == Phase::wheel || (phase != Phase::move && !input->primary())) return menuOpen();
     if (press_) {
-        const bool owner = press_->finger == finger;
-        if (phase == down || (owner && std::hypot(position.x - press_->start.x, position.y - press_->start.y) > tapSlop)) {
+        const bool owner = press_->finger == input->finger;
+        if (phase == Phase::down || (owner && std::hypot(position.x - press_->start.x, position.y - press_->start.y) > tapSlop)) {
             if (std::exchange(press_->control, {})) redraw_ = true;
         }
-        if (phase == up && owner) {
+        if (phase == Phase::up && owner) {
             const auto target = std::exchange(press_, {})->control;
             redraw_ = true;
             // Copy the control, because activating it can replace the row.
@@ -247,10 +215,10 @@ bool TouchControls::handle(const SDL_Event& event, bool mapGesture) {
         return true;
     }
     const bool overSheet = sheet_.valid() && contains(sheet_, position);
-    if (phase != down) return menuOpen();
+    if (phase != Phase::down) return menuOpen();
     const auto target = hit(position);
     if (!menuOpen() && !overSheet && (!target || mapGesture)) return false;
-    press_ = Press{ready_ ? target : std::nullopt, finger, position};
+    press_ = Press{ready_ ? target : std::nullopt, input->finger, position};
     redraw_ = true;
     // The chart beside the menu closes it, as the first tap there would be blind.
     if (menuOpen() && !overSheet) setMenu(false);
@@ -260,20 +228,16 @@ bool TouchControls::handle(const SDL_Event& event, bool mapGesture) {
 std::optional<OverlayBatch> TouchControls::draw() {
     if (!std::exchange(redraw_, false)) return {};
     const auto ink = colors(frame_.palette);
-    OverlayBatch batch;
+    auto paint = overlays_.painter();
     // The status bar uses 109 and the Layers panel 200.
     const int level = sheet_.valid() ? 120 : 99;
-    const auto add = [&](OverlayGeometry geometry, OverlayStyle style, int z) {
-        batch.upsert.push_back({firstId + batch.upsert.size(), std::move(geometry), style,
-                                {.pickable = false, .zOrder = level + z}});
-    };
     const auto text = [&](Point position, const std::string& value, double width, double size, std::uint32_t tint,
                           bool left = false) {
-        if (!value.empty() && width > 4) add(OverlayAnnotation{position, value, left, width}, {tint, 0, 1, size}, 3);
+        if (!value.empty() && width > 4) paint.text(position, value, width, size, tint, level + 3, left);
     };
     if (sheet_.valid()) {
-        add(box(sheet_, 10), {ink.edge, ink.base, 1}, 0);
-        text({sheet_.west + 14, sheet_.south + headerHeight / 2}, menu_ ? ui::tr("Menu") : frame_.editor,
+        paint.box(sheet_, {ink.edge, ink.base, 1}, level, 10);
+        text({sheet_.west + 14, sheet_.south + headerHeight / 2}, menu_ ? frame_.labels.menu : frame_.editor,
              sheet_.east - sheet_.west - (menu_ ? 84 : 28), menu_ ? 18 : 20, ink.ink, true);
     }
     for (std::size_t i = 0; i < controls_.size(); ++i) {
@@ -281,13 +245,13 @@ std::optional<OverlayBatch> TouchControls::draw() {
         const auto& area = control.area;
         const bool pressed = press_ && press_->control == i && control.enabled;
         const auto tint = control.enabled ? ink.ink : ink.disabled;
-        add(box(area, 8), {ink.edge, pressed ? ink.pressed : control.primary ? ink.primary :
-                           control.enabled ? ink.control : ink.base, 1}, 1);
+        paint.box(area, {ink.edge, pressed ? ink.pressed : control.primary ? ink.primary :
+                         control.enabled ? ink.control : ink.base, 1}, level + 1, 8);
         const auto c = area.center();
         const auto stroke = [&](std::initializer_list<Point> points) {
             OverlayScreenPath path{points, false};
             for (auto& p : path.points) p = {p.x + c.x, p.y + c.y};
-            add(std::move(path), {tint, 0, 2.6}, 2);
+            paint.add(std::move(path), {tint, 0, 2.6}, level + 2);
         };
         switch (control.icon) {
         case Icon::none: break;
@@ -320,30 +284,24 @@ std::optional<OverlayBatch> TouchControls::draw() {
             text({c.x, area.south + height * .72}, control.value, width, size, control.enabled ? ink.accent : ink.disabled);
         }
     }
-    for (auto i = batch.upsert.size(); i < rendered_; ++i) batch.remove.push_back(firstId + i);
-    rendered_ = batch.upsert.size();
+    auto batch = overlays_.replace(std::move(paint));
     if (batch.upsert.empty() && batch.remove.empty()) return {};
     ready_ = false;
     return batch;
 }
 
 void TouchControls::presented(std::span<const OverlayId> unavailable) {
-    ready_ = rendered_ && std::ranges::none_of(unavailable, [&](OverlayId id) {
-        return id >= firstId && id < firstId + rendered_;
-    });
+    ready_ = !overlays_.empty() && !overlays_.missing(unavailable);
     if (!ready_ && press_) press_->control.reset();
 }
 
 OverlayBatch TouchControls::reject() {
-    OverlayBatch batch;
-    for (std::size_t i = 0; i < rendered_; ++i) batch.remove.push_back(firstId + i);
-    rendered_ = 0;
     ready_ = false;
     menu_ = false;
     press_.reset();
     // Retry with the next frame that changes anything.
     redraw_ = true;
-    return batch;
+    return overlays_.clear();
 }
 
-} // namespace chart::app
+} // namespace chart::widgets

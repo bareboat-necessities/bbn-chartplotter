@@ -2,6 +2,7 @@
 #include "ui/language.hpp"
 #include "ui/viewer_ui.hpp"
 #include "core/coordinates.hpp"
+#include "ui_widgets/shapes.hpp"
 #include <format>
 #include <numbers>
 
@@ -33,11 +34,9 @@ bool ViewerUi::vesselInput(const SDL_Event& e, Point size) {
     }
     if ((e.type == SDL_FINGERUP || e.type == SDL_MOUSEBUTTONUP) && consumedTap_)
         return std::exchange(consumedTap_, false);
-    Point p;
-    if (e.type == SDL_FINGERDOWN) p = {e.tfinger.x * size.x, e.tfinger.y * size.y};
-    else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.which != SDL_TOUCH_MOUSEID &&
-             e.button.button == SDL_BUTTON_LEFT) p = {double(e.button.x), double(e.button.y)};
-    else return false;
+    const auto input = widgets::pointerEvent(e, size);
+    if (!input || input->phase != widgets::PointerEvent::Phase::down || !input->primary()) return false;
+    const auto p = input->position;
     if (size.x < 240 || size.y < 160 || (layers_.geoPanel && size.x < 510)) return false;
     const NavigationLayout layout(size.x, layers_.gps, layers_.compass);
     switch (layout.hit(p.x, p.y)) {
@@ -101,18 +100,6 @@ bool ViewerUi::tick(Interaction& input, const NavigationState* feed, bool& moved
     return changed;
 }
 
-namespace {
-Point offset(Point p, double angle, double r) {
-    const double a = angle * std::numbers::pi / 180.;
-    return {p.x + std::sin(a) * r, p.y - std::cos(a) * r};
-}
-std::vector<Point> disc(Point p, double r) {
-    std::vector<Point> points;
-    for (int i = 0; i < 40; ++i) points.push_back(offset(p, 9 * i, r));
-    return points;
-}
-}
-
 void ViewerUi::drawVessel(const UiFrame& f) {
     const auto size = f.logical;
     const bool visible = !f.batchMode && size.x >= 240 && size.y >= 160 &&
@@ -125,20 +112,17 @@ void ViewerUi::drawVessel(const UiFrame& f) {
     const auto bottom = size.y - statusHeight() - piano_.height() - measure_.height() - 16;
     auto layout = std::tuple{size, f.view, f.palette, vessel.generation, flags, ruler, bottom};
     if (vesselLayout_ == layout) return;
-    constexpr auto first = std::numeric_limits<OverlayId>::max() - 6000;
-    OverlayBatch batch;
+    auto paint = vesselOverlays_.painter();
     const auto ink = f.palette == ChartPalette::night ? color(255, 158, 130) : color(249, 250, 251);
     const auto dark = color(13, 30, 48, 235);
     auto path = [&](std::vector<Point> points, unsigned stroke, unsigned fill = 0) {
-        batch.upsert.push_back({first + batch.upsert.size(), OverlayScreenPath{std::move(points), fill != 0},
-            {stroke, fill, 2}, {.pickable = false, .zOrder = 91}});
+        paint.add(OverlayScreenPath{std::move(points), fill != 0}, {stroke, fill, 2}, 91);
     };
     auto text = [&](Point p, std::string label, double width) {
         const auto left = p.x-3, right = std::min(size.x-2,p.x+width);
         const auto top = p.y-9, bottom = p.y+9;
         path({{left,top},{right,top},{right,bottom},{left,bottom}},dark,dark);
-        batch.upsert.push_back({first + batch.upsert.size(), OverlayAnnotation{p, std::move(label), true, width},
-            {ink, dark, 1, 13}, {.pickable = false, .zOrder = 92}});
+        paint.add(OverlayAnnotation{p, std::move(label), true, width}, {ink, dark, 1, 13}, 92);
     };
     const auto& s = vessel.state;
     if (visible && l.gps && inspectFix_ && !(l.geoPanel && size.x < 540)) {
@@ -177,7 +161,7 @@ void ViewerUi::drawVessel(const UiFrame& f) {
             if (!lost && l.headingLine && s.heading()) path({p, at(*s.heading(), 100)}, fill);
             auto bearing = s.heading();
             if (!bearing) bearing = s.courseTrue;
-            if (!bearing || lost) path(disc(p, 8), dark, fill);
+            if (!bearing || lost) path(widgets::circle(p, 8, 40), dark, fill);
             else {
                 const auto tip = at(*bearing, 20);
                 const double a = std::atan2(tip.x - p.x, p.y - tip.y) * 180 / std::numbers::pi;
@@ -189,11 +173,10 @@ void ViewerUi::drawVessel(const UiFrame& f) {
                         return at(*bearing + std::atan2(x, y) * 180 / std::numbers::pi, std::hypot(x, y));
                     };
                     path({hull(0,.5), hull(.5,.2), hull(.5,-.5), hull(-.5,-.5), hull(-.5,.2)}, dark, fill);
-                } else path({offset(p,a,16), offset(p,a+150,12), offset(p,a-150,12)}, dark, fill);
+                } else path({widgets::polar(p,a,16), widgets::polar(p,a+150,12), widgets::polar(p,a-150,12)}, dark, fill);
             }
         }
     }
-    for (auto i = batch.upsert.size(); i < 40; ++i) batch.remove.push_back(first + i);
-    if (renderer_.applyUiBatch(std::move(batch)).rejected.empty()) vesselLayout_ = layout;
+    if (renderer_.applyUiBatch(vesselOverlays_.replace(std::move(paint))).rejected.empty()) vesselLayout_ = layout;
 }
 }

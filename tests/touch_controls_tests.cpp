@@ -3,7 +3,7 @@
 */
 
 #include "render/window_scale.hpp"
-#include "ui/touch_controls.hpp"
+#include "ui_widgets/touch_controls.hpp"
 
 #include <SDL.h>
 
@@ -14,7 +14,7 @@
 
 namespace {
 using namespace chart;
-using app::TouchControls;
+using widgets::TouchControls;
 
 void expect(bool value, const std::string& message) {
     if (!value) throw std::runtime_error(message);
