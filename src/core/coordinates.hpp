@@ -37,6 +37,25 @@ struct Geodesic {
 // Closed ring with segments + 1 vertices, starting at true north.
 [[nodiscard]] std::vector<GeoPoint> rangeRing(GeoPoint center, double radiusMetres, unsigned segments = 72);
 
+struct GeodesicPathOptions {
+    // Largest distance between the drawn chords and the geodesic, in projected metres.
+    double tolerance{1'000};
+    // Widest segment in projected metres. Short segments can each take their own world copy.
+    double maximumStep{worldWidth / 256};
+    // Projected area to refine, in any world copy. An invalid box refines the whole path.
+    Bounds focus{};
+    std::size_t maximumPoints{1'024};
+    unsigned maximumDepth{24};
+};
+
+// Shortest WGS84 path as a polyline for the Mercator chart. Longitudes continue
+// past 180 degrees instead of wrapping, and identical positions give one vertex.
+// When a limit is reached the largest errors have already been refined.
+[[nodiscard]] std::vector<GeoPoint> geodesicPath(GeoPoint from, GeoPoint to, const GeodesicPathOptions& options);
+// Length on the WGS84 ellipsoid of the line of constant true bearing that takes
+// the shorter way in longitude.
+[[nodiscard]] double rhumbDistance(GeoPoint from, GeoPoint to);
+
 enum class PixelSpace { logical, framebuffer };
 
 // CPU equivalent of the elevation projection in the terrain shader.

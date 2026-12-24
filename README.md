@@ -215,6 +215,7 @@ help, technical diagnostics and some detailed notices remain in English.
 | Reset the view | `R` returns to level north-up. `Home` restores the starting view. |
 | Inspect an object | Tap or click. Repeat or press `Tab` to cycle overlapping objects. `A` shows more. `Delete` clears the selection. |
 | Inspect at the center | Press `C`, pan to the crosshair, then tap **Inspect** or **Next**. |
+| [Measure distance](docs/user-guide.md#measure-distance) | Tap the ruler button or press `M`, then drag the round grips. The line ignores land, depth and hazards. It is not a safe route. |
 | Change layers | `Shift+L` opens Layers. Tap a row or use arrows and `Space`. Choose **Apply** or press `Esc` to cancel. |
 | Adjust the display | `P` cycles day, dusk and night. `D` changes detail. `U` changes sounding units. |
 | Set safety thresholds | `F7` edits the contour. `F8` edits the depth. Enter metres and press `Enter`. |
@@ -224,7 +225,7 @@ help, technical diagnostics and some detailed notices remain in English.
 | [Vessel display](docs/navigation-api.md) | With an external position feed, press `Space` to follow and `N` to change orientation. |
 | [Geographic details](docs/geographical-queries.md) | `Ctrl+G` opens the panel, `Ctrl+D` expands depth and `Ctrl+L` shows the shoreline line. |
 | [Tides and currents](docs/tides-and-currents.md) | `Ctrl+T` and `Ctrl+C` toggle station markers. Tap a station to see its graph. [Providers](docs/hydrographic-providers.md) |
-| Manage the window | `F11` toggles fullscreen. `Esc` closes the panel or viewer. |
+| Manage the window | `F11` toggles fullscreen. `Esc` closes the panel, the measuring tool or the viewer. |
 
 Turn off **NOAA online tiles** in Layers to use **D**, **F7** and **F8**. If a chart lacks the requested safety contour, BBN uses the next deeper contour it contains. If neither exists, it reports the contour as unavailable. [Depth shading, symbols and display settings](docs/user-guide.md#chart-portrayal)
 

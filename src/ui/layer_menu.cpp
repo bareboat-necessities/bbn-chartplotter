@@ -202,7 +202,7 @@ bool LayerMenuModel::adjust(std::size_t index, int steps) {
 void LayerMenuModel::showAll() {
     if (open_) {
         for (const auto& entry : entries_) {
-            if (!entry.exclusiveGroup && !entry.number) stage(entry, true);
+            if (!entry.exclusiveGroup && !entry.number && !entry.tool) stage(entry, true);
         }
     }
 }

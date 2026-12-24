@@ -210,6 +210,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Aktív"sv, // hu
     },
     {
+        "Add"sv, // en
+        "Añadir"sv, // es
+        "Ajouter"sv, // fr
+        "Добавить"sv, // ru
+        "Hinzufügen"sv, // de
+        "Adicionar"sv, // pt
+        "Aggiungi"sv, // it
+        "Toevoegen"sv, // nl
+        "Legg til"sv, // nb
+        "Lägg till"sv, // sv
+        "Lisää"sv, // fi
+        "追加"sv, // ja
+        "추가"sv, // ko
+        "Dodaj"sv, // pl
+        "Додати"sv, // uk
+        "Ekle"sv, // tr
+        "إضافة"sv, // ar
+        "Προσθήκη"sv, // el
+        "添加"sv, // zh
+        "افزودن"sv, // fa
+        "Додај"sv, // sr
+        "Přidat"sv, // cs
+        "Adaugă"sv, // ro
+        "Hozzáadás"sv, // hu
+    },
+    {
         "Age"sv, // en
         "Antigüedad"sv, // es
         "Âge"sv, // fr
@@ -260,6 +286,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Použít"sv, // cs
         "Aplică"sv, // ro
         "Alkalmaz"sv, // hu
+    },
+    {
+        "Arriving"sv, // en
+        "Llegada"sv, // es
+        "Arrivée"sv, // fr
+        "Конечный"sv, // ru
+        "Ankunft"sv, // de
+        "Chegada"sv, // pt
+        "Arrivo"sv, // it
+        "Aankomst"sv, // nl
+        "Ankomst"sv, // nb
+        "Ankomst"sv, // sv
+        "Tulo"sv, // fi
+        "到着方位"sv, // ja
+        "도착"sv, // ko
+        "Końcowy"sv, // pl
+        "Кінцевий"sv, // uk
+        "Varış"sv, // tr
+        "الوصول"sv, // ar
+        "Άφιξη"sv, // el
+        "到达方位"sv, // zh
+        "رسیدن"sv, // fa
+        "Долазни"sv, // sr
+        "Konečný"sv, // cs
+        "Sosire"sv, // ro
+        "Érkezés"sv, // hu
     },
     {
         "Auto"sv, // en
@@ -990,6 +1042,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Térképek ki"sv, // hu
     },
     {
+        "Clear"sv, // en
+        "Borrar"sv, // es
+        "Effacer"sv, // fr
+        "Очистить"sv, // ru
+        "Löschen"sv, // de
+        "Limpar"sv, // pt
+        "Cancella"sv, // it
+        "Wissen"sv, // nl
+        "Tøm"sv, // nb
+        "Rensa"sv, // sv
+        "Tyhjennä"sv, // fi
+        "クリア"sv, // ja
+        "지우기"sv, // ko
+        "Wyczyść"sv, // pl
+        "Очистити"sv, // uk
+        "Temizle"sv, // tr
+        "مسح"sv, // ar
+        "Καθαρισμός"sv, // el
+        "清除"sv, // zh
+        "پاک کردن"sv, // fa
+        "Обриши"sv, // sr
+        "Vymazat"sv, // cs
+        "Șterge"sv, // ro
+        "Törlés"sv, // hu
+    },
+    {
         "Close"sv, // en
         "Cerrar"sv, // es
         "Fermer"sv, // fr
@@ -1040,6 +1118,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Kompas"sv, // cs
         "Busolă"sv, // ro
         "Iránytű"sv, // hu
+    },
+    {
+        "Constant heading"sv, // en
+        "Rumbo constante"sv, // es
+        "Cap constant"sv, // fr
+        "Постоянный курс"sv, // ru
+        "Konstanter Kurs"sv, // de
+        "Rumo constante"sv, // pt
+        "Rotta costante"sv, // it
+        "Constante koers"sv, // nl
+        "Konstant kurs"sv, // nb
+        "Konstant kurs"sv, // sv
+        "Vakiosuunta"sv, // fi
+        "一定針路"sv, // ja
+        "일정 침로"sv, // ko
+        "Stały kurs"sv, // pl
+        "Сталий курс"sv, // uk
+        "Sabit rota"sv, // tr
+        "اتجاه ثابت"sv, // ar
+        "Σταθερή πορεία"sv, // el
+        "恒定航向"sv, // zh
+        "سمت ثابت"sv, // fa
+        "Сталан курс"sv, // sr
+        "Stálý kurz"sv, // cs
+        "Drum constant"sv, // ro
+        "Állandó irány"sv, // hu
     },
     {
         "Contours"sv, // en
@@ -1874,6 +1978,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Látható"sv, // hu
     },
     {
+        "Initial"sv, // en
+        "Inicial"sv, // es
+        "Initial"sv, // fr
+        "Начальный"sv, // ru
+        "Anfang"sv, // de
+        "Inicial"sv, // pt
+        "Iniziale"sv, // it
+        "Begin"sv, // nl
+        "Start"sv, // nb
+        "Start"sv, // sv
+        "Alku"sv, // fi
+        "出発方位"sv, // ja
+        "출발"sv, // ko
+        "Początkowy"sv, // pl
+        "Початковий"sv, // uk
+        "Başlangıç"sv, // tr
+        "البداية"sv, // ar
+        "Αρχική"sv, // el
+        "起始方位"sv, // zh
+        "آغازین"sv, // fa
+        "Почетни"sv, // sr
+        "Počáteční"sv, // cs
+        "Inițial"sv, // ro
+        "Kezdő"sv, // hu
+    },
+    {
         "Inland water"sv, // en
         "Aguas interiores"sv, // es
         "Eaux intérieures"sv, // fr
@@ -2340,6 +2470,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "RŮZNÉ JEDN."sv, // cs
         "UNITĂȚI MIXTE"sv, // ro
         "VEGYES"sv, // hu
+    },
+    {
+        "Measure distance"sv, // en
+        "Medir distancia"sv, // es
+        "Mesurer la distance"sv, // fr
+        "Измерить расстояние"sv, // ru
+        "Distanz messen"sv, // de
+        "Medir distância"sv, // pt
+        "Misura distanza"sv, // it
+        "Afstand meten"sv, // nl
+        "Mål avstand"sv, // nb
+        "Mät avstånd"sv, // sv
+        "Mittaa etäisyys"sv, // fi
+        "距離を測る"sv, // ja
+        "거리 측정"sv, // ko
+        "Zmierz odległość"sv, // pl
+        "Виміряти відстань"sv, // uk
+        "Mesafe ölç"sv, // tr
+        "قياس المسافة"sv, // ar
+        "Μέτρηση απόστασης"sv, // el
+        "测量距离"sv, // zh
+        "اندازه‌گیری فاصله"sv, // fa
+        "Измери растојање"sv, // sr
+        "Měřit vzdálenost"sv, // cs
+        "Măsoară distanța"sv, // ro
+        "Távolság mérése"sv, // hu
     },
     {
         "Memory limit"sv, // en
@@ -3772,6 +3928,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Dőlés"sv, // hu
     },
     {
+        "Total"sv, // en
+        "Total"sv, // es
+        "Total"sv, // fr
+        "Всего"sv, // ru
+        "Gesamt"sv, // de
+        "Total"sv, // pt
+        "Totale"sv, // it
+        "Totaal"sv, // nl
+        "Totalt"sv, // nb
+        "Totalt"sv, // sv
+        "Yhteensä"sv, // fi
+        "合計"sv, // ja
+        "합계"sv, // ko
+        "Łącznie"sv, // pl
+        "Усього"sv, // uk
+        "Toplam"sv, // tr
+        "الإجمالي"sv, // ar
+        "Σύνολο"sv, // el
+        "总计"sv, // zh
+        "مجموع"sv, // fa
+        "Укупно"sv, // sr
+        "Celkem"sv, // cs
+        "Total"sv, // ro
+        "Összesen"sv, // hu
+    },
+    {
         "UNITS UNKNOWN"sv, // en
         "UNID. DESCON."sv, // es
         "UNITÉ INCONNUE"sv, // fr
@@ -3848,6 +4030,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Nedostupné"sv, // cs
         "Indisponibil"sv, // ro
         "Nem elérhető"sv, // hu
+    },
+    {
+        "Undo"sv, // en
+        "Deshacer"sv, // es
+        "Annuler"sv, // fr
+        "Отменить"sv, // ru
+        "Rückgängig"sv, // de
+        "Desfazer"sv, // pt
+        "Annulla"sv, // it
+        "Ongedaan"sv, // nl
+        "Angre"sv, // nb
+        "Ångra"sv, // sv
+        "Kumoa"sv, // fi
+        "元に戻す"sv, // ja
+        "실행 취소"sv, // ko
+        "Cofnij"sv, // pl
+        "Скасувати"sv, // uk
+        "Geri al"sv, // tr
+        "تراجع"sv, // ar
+        "Αναίρεση"sv, // el
+        "撤销"sv, // zh
+        "واگرد"sv, // fa
+        "Опозови"sv, // sr
+        "Zpět"sv, // cs
+        "Anulează"sv, // ro
+        "Visszavonás"sv, // hu
     },
     {
         "Updating view coverage"sv, // en

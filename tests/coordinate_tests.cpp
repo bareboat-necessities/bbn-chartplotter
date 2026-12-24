@@ -4,11 +4,15 @@
 
 #include "core/coordinates.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -107,6 +111,152 @@ void testGeodesics() {
     }
 }
 
+constexpr double nauticalMile = 1852;
+
+// Furthest a densely sampled geodesic gets from the polyline that draws it.
+double pathError(const std::vector<chart::GeoPoint>& path, chart::GeoPoint from, chart::GeoPoint to,
+                 double begin = 0, double end = 1) {
+    using namespace chart;
+    const auto route = geodesicInverse(from, to);
+    double worst = 0;
+    constexpr int samples = 5'000;
+    for (int i = 0; i <= samples; ++i) {
+        const auto position = geodesicDirect(from, route.initialBearingDegrees,
+                                             route.distanceMetres * (begin + (end - begin) * i / samples));
+        if (std::abs(position.latitude) >= maximumLatitude) continue;
+        const auto projected = toProjected(position);
+        auto nearest = std::numeric_limits<double>::infinity();
+        for (std::size_t j = 1; j < path.size(); ++j) {
+            const auto a = toProjected(path[j - 1]), b = toProjected(path[j]);
+            const auto p = nearestWorldCopy(projected, (a.x + b.x) * .5);
+            const Point along{b.x - a.x, b.y - a.y};
+            const auto length = along.x * along.x + along.y * along.y;
+            const auto t = length > 0 ? std::clamp(((p.x - a.x) * along.x + (p.y - a.y) * along.y) / length, 0., 1.) : 0;
+            nearest = std::min(nearest, std::hypot(p.x - a.x - t * along.x, p.y - a.y - t * along.y));
+        }
+        worst = std::max(worst, nearest);
+    }
+    return worst;
+}
+
+struct Passage {
+    chart::GeoPoint from, to;
+    double geodesic, initial, arriving, rhumb; // Nautical miles and degrees.
+};
+
+// Confirmed with PROJ's geod and, for the rhumb lines, by numerical
+// integration of the meridian arc and the isometric latitude.
+constexpr Passage passages[]{
+    // New York to Lisbon and San Francisco to Tokyo.
+    {{-73.80, 40.45}, {-9.35, 38.66}, 2923.942, 69.954, 113.712, 2992.561},
+    {{-122.60, 37.80}, {139.75, 35.20}, 4482.740, 302.838, 234.348, 4725.567},
+};
+
+void testPassages() {
+    using namespace chart;
+    for (const auto& passage : passages) {
+        const auto route = geodesicInverse(passage.from, passage.to);
+        expect(close(route.distanceMetres / nauticalMile, passage.geodesic, .001) &&
+               close(route.initialBearingDegrees, passage.initial, .001) &&
+               close(route.finalBearingDegrees, passage.arriving, .001), "A reference geodesic changed");
+        expect(close(rhumbDistance(passage.from, passage.to) / nauticalMile, passage.rhumb, .001) &&
+               close(rhumbDistance(passage.to, passage.from) / nauticalMile, passage.rhumb, .001),
+               "A reference rhumb line changed");
+    }
+}
+
+void testRhumbEdges() {
+    using namespace chart;
+    expect(rhumbDistance({12, 34}, {12, 34}) == 0 && rhumbDistance({180, 34}, {-180, 34}) == 0,
+           "Identical positions have a rhumb distance");
+    expect(close(rhumbDistance({10, 60}, {40, 60.0001}), 1'673'997.5212, .01),
+           "A nearly east-west rhumb line lost precision");
+    // Both sides of the switch to the parallel radius must agree.
+    for (const auto latitude : {0., 45., -72., 89.}) {
+        const auto parallel = rhumbDistance({0, latitude}, {25, latitude});
+        for (const auto change : {1e-13, 1e-9, 1e-6, 2e-5, 5.7e-5, 5.8e-5, 1e-4}) {
+            const auto degrees = change * std::cos(latitude * std::numbers::pi / 180);
+            const auto distance = rhumbDistance({0, latitude - degrees}, {25, latitude + degrees});
+            expect(std::isfinite(distance) && std::abs(distance / parallel - 1) < 1e-9,
+                   "The rhumb distance jumps near an east-west course");
+        }
+    }
+    const auto meridian = geodesicInverse({30, -20}, {30, 55}).distanceMetres;
+    expect(close(rhumbDistance({30, -20}, {30, 55}), meridian, 1e-6), "A meridian is not its own rhumb line");
+    expect(close(rhumbDistance({179.5, 10}, {-179.5, 10}), rhumbDistance({0, 10}, {1, 10}), 1e-6),
+           "The rhumb line took the long way across 180 degrees");
+    expect(close(rhumbDistance({0, 0}, {180, 0}), std::numbers::pi * 6'378'137, 1e-6),
+           "Opposite equatorial points have the wrong rhumb distance");
+    expect(close(rhumbDistance({0, 90}, {120, 90}), 0, 1e-6) &&
+           close(rhumbDistance({0, 0}, {120, 90}), geodesicInverse({0, 0}, {0, 90}).distanceMetres, 1e-6) &&
+           close(rhumbDistance({0, -90}, {120, 90}), geodesicInverse({0, -90}, {0, 90}).distanceMetres, 1e-6),
+           "A pole broke the rhumb distance");
+}
+
+void testGeodesicPath() {
+    using namespace chart;
+    const auto endpoints = [](const std::vector<GeoPoint>& path, GeoPoint from, GeoPoint to) {
+        return path.size() >= 2 && path.front() == from && path.back().latitude == to.latitude &&
+               close(std::remainder(path.back().longitude - to.longitude, 360), 0, 1e-9);
+    };
+    const GeoPoint cases[][2]{
+        {passages[0].from, passages[0].to}, {passages[1].from, passages[1].to}, {passages[1].to, passages[1].from},
+        {{179.99, -17}, {-179.98, -17.1}},      // Short hop across 180 degrees.
+        {{170, -45}, {-70, -55}},               // South Pacific.
+        {{0, 0}, {179.5, .3}},                  // Near-antipodal.
+        {{0, 0}, {180, 0}},                     // Antipodal.
+        {{-30, 20}, {150, -19.9}},
+        {{10, 80}, {-165, 78}},                 // Passes beyond the Mercator limit.
+        {{25, 60}, {-155, 70}},                 // Straight over the pole.
+        {{10, 89.9}, {60, -89.9}},
+        {{120, 90}, {0, 10}}, {{0, 10}, {120, 90}},
+        {{5, 10}, {5, 60}}, {{0, 0}, {90, 0}},
+        {{4, 52}, {4.00001, 52.00001}},
+        {{-20, -30}, {80, 35}},                 // Crosses its chord at the equator.
+    };
+    for (const auto& [from, to] : cases) {
+        for (const auto metresPerPixel : {150'000., 31'000., 2'000.}) {
+            const GeodesicPathOptions options{.tolerance = metresPerPixel * .5};
+            const auto path = geodesicPath(from, to, options);
+            expect(endpoints(path, from, to) && path.size() <= options.maximumPoints,
+                   "A geodesic path lost an endpoint or its vertex cap");
+            const auto error = pathError(path, from, to);
+            if (error > options.tolerance) throw std::runtime_error("A geodesic path is " +
+                std::to_string(error / metresPerPixel) + " px away at " + std::to_string(metresPerPixel) + " m/px");
+            for (std::size_t i = 1; i < path.size(); ++i) {
+                const auto a = path[i - 1], b = path[i];
+                expect(std::isfinite(a.longitude) && std::isfinite(a.latitude), "A geodesic path is not finite");
+                if (std::max(std::abs(a.latitude), std::abs(b.latitude)) >= maximumLatitude) continue;
+                expect(std::abs(toProjected(b).x - toProjected(a).x) <= options.maximumStep * (1 + 1e-9),
+                       "A path segment is too wide for one world copy");
+            }
+        }
+    }
+    const auto pacific = geodesicPath(passages[1].from, passages[1].to, {});
+    expect(close(pacific.back().longitude, 139.75 - 360), "A Pacific path did not continue past 180 degrees");
+
+    for (const auto& same : {GeoPoint{4, 52}, GeoPoint{-180, 0}, GeoPoint{30, 90}})
+        expect(geodesicPath(same, same, {}).size() == 1, "Identical points did not give one vertex");
+    expect(geodesicPath({180, 12}, {-180, 12}, {}).size() == 1, "180 degrees east and west are the same meridian");
+
+    // A close view refines only the part on screen and stays within the caps.
+    const auto& [from, to, geodesic, initial, arriving, rhumb] = passages[0];
+    const auto route = geodesicInverse(from, to);
+    const auto onRoute = toProjected(geodesicDirect(from, route.initialBearingDegrees, route.distanceMetres * .48));
+    for (const auto copy : {0., -worldWidth, worldWidth}) {
+        const Bounds focus{onRoute.x + copy - 640, onRoute.y - 400, onRoute.x + copy + 640, onRoute.y + 400};
+        const auto path = geodesicPath(from, to, {.tolerance = .5, .focus = focus});
+        expect(path.size() < 100, "Off-screen path sections were refined");
+        const auto reach = 400 / route.distanceMetres;
+        expect(pathError(path, from, to, .48 - reach, .48 + reach) <= .5, "A close view does not follow the geodesic");
+    }
+
+    const auto capped = geodesicPath(passages[1].from, passages[1].to, {.tolerance = 1e-6, .maximumPoints = 40});
+    expect(capped.size() == 40 && endpoints(capped, passages[1].from, passages[1].to), "The vertex cap was not kept");
+    const auto shallow = geodesicPath(passages[1].from, passages[1].to, {.tolerance = 1e-6, .maximumDepth = 3});
+    expect(shallow.size() == 9, "The depth cap was not kept");
+}
+
 void testOverviewStretch() {
     using namespace chart;
     constexpr double viewportHeight = 800;
@@ -202,6 +352,9 @@ int main() {
         testCamera();
         testPanAcrossTerrainModes();
         testGeodesics();
+        testPassages();
+        testRhumbEdges();
+        testGeodesicPath();
         testOverviewStretch();
         testPortrayalScale();
         testVisualReliefProjection();

@@ -3,6 +3,7 @@
 */
 
 #include "ui/language.hpp"
+#include "ui/navigation_layout.hpp"
 #include "ui/viewer_ui.hpp"
 
 #include <algorithm>
@@ -27,6 +28,7 @@ ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
     if (changes.empty()) return Action::redraw;
     const auto previous = layers_;
     layers_.apply(changes, interaction.view());
+    measure_.setOpen(layers_.measure);
     if (layers_ == previous) return Action::redraw;
 
     layerMenu_.setEntries(layers_.entries(options_));
@@ -43,15 +45,33 @@ ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
     return providersChanged ? Action::providersChanged : Action::redraw;
 }
 
+bool ViewerUi::measureInput(const SDL_Event& event, Interaction& interaction) {
+    const bool consumed = measure_.handle(event, presentationView(interaction.view(), layers_.display));
+    if (layers_.measure != measure_.open()) {
+        layers_.measure = measure_.open();
+        layerMenu_.setEntries(layers_.entries(options_));
+    }
+    if (measure_.capturing()) {
+        interaction.cancelGesture();
+        piano_.cancel();
+        crosshair_.cancelGesture();
+    }
+    return consumed;
+}
+
 ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interaction& interaction) {
+    if (event.type == SDL_WINDOWEVENT) measureInput(event, interaction);
     if (packs_.handle(event, size)) {
         if (event.type < SDL_USEREVENT) {
             interaction.cancelGesture();
             piano_.cancel();
             crosshair_.cancelGesture();
+            measure_.cancel();
         }
         return Action::redraw;
     }
+    // Extra fingers must not reach any other control before the first one lifts.
+    if (measure_.capturing() && event.type != SDL_KEYDOWN && measureInput(event, interaction)) return Action::redraw;
     const bool joinMap = interaction.navigating() &&
         (event.type == SDL_FINGERDOWN || event.type == SDL_MOUSEBUTTONDOWN);
     if (!joinMap && statusBar_.handle(event)) {
@@ -83,6 +103,7 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
         }
     }
 
+    if (!joinMap && measureInput(event, interaction)) return Action::redraw;
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (!joinMap && geoInput(event, size)) return Action::redraw;
 #endif
@@ -151,7 +172,8 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
         }
         return;
     }
-    const Point position{8, std::max(12., logical.y - statusHeight() - (crosshair_.visible() ? 109 : 14) - piano_.height())};
+    const Point position{8, std::max(12., logical.y - statusHeight() - (crosshair_.visible() ? 109 : 14) -
+                                       piano_.height() - measure_.height())};
     const auto maxWidth = logical.x - 16;
     const auto layout = std::tuple{position, maxWidth, community, depth, frame.palette};
     if (attributionLayout_ == layout) return;
@@ -168,6 +190,54 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
         {ink, chart::color(8, 18, 24, 232), 1, 11},
         {.pickable = false, .zOrder = 89}}}, {}});
     if (result.rejected.empty()) attributionLayout_ = layout;
+}
+
+void ViewerUi::drawMeasure(const UiFrame& frame) {
+    const auto size = frame.logical;
+    const NavigationLayout box(size.x, layers_.gps, layers_.compass);
+    MeasureTool::Frame next{.size = size, .view = frame.view, .palette = frame.palette,
+        .bottom = size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height(),
+        .allow = !frame.batchMode && !menuOpen() && !crosshair_.detailsOpen() && !statusBar_.expanded()};
+    // Panels of the geography and tide controls, which can reach the right edge.
+    std::vector<Bounds> panels;
+    if (layers_.geoPanel && size.x >= 360) panels.push_back({8, 40, 290, std::min(500., next.bottom)});
+    if (selectedStation && !layers_.geoPanel) panels.push_back({12, 112, 12 + std::min(460., size.x - 24), 370});
+    std::vector<Bounds> badges;
+    if (layers_.display.showsNautical()) {
+        if (layers_.showUnits) badges.push_back({box.right - 190, box.unitsTop(), box.right, box.unitsTop() + 36});
+        if (layers_.showZoom) badges.push_back({10, 6, 280, 36});
+    }
+    const auto fits = [&](const Bounds& area) {
+        const auto covers = [&](const Bounds& other) { return other.intersects(area); };
+        return area.west >= 4 && area.north + 4 <= next.bottom &&
+            std::ranges::none_of(panels, covers) && std::ranges::none_of(badges, covers);
+    };
+    constexpr auto side = MeasureTool::buttonSize;
+    const Bounds below{box.right - side, box.rulerTop(), box.right, box.rulerTop() + side};
+    const Bounds beside{box.left - 8 - side, box.top, box.left - 8, box.top + side};
+    // The scale badge can reach the place beside the compass.
+    const Bounds lower{beside.west, 40, beside.east, 40 + side};
+    for (const auto& place : {below, beside, lower}) {
+        if (!fits(place)) continue;
+        next.button = place;
+        break;
+    }
+    next.obstacles = std::move(panels);
+    next.obstacles.insert(next.obstacles.end(), badges.begin(), badges.end());
+    if (box.left < box.right) next.obstacles.push_back({box.left, box.top, box.right, box.top + 70});
+    const auto paint = [&] {
+        auto batch = measure_.draw();
+        if (!batch) return true;
+        const auto chart = renderer_.applyOverlayBatch(std::move(batch->chart));
+        if (!chart.rejected.empty()) renderer_.applyOverlayBatch(measure_.reject(chart.rejected));
+        return renderer_.applyUiBatch(std::move(batch->ui)).rejected.empty();
+    };
+    measure_.layout(next);
+    if (!paint()) {
+        next.allow = false;
+        measure_.layout(std::move(next));
+        paint();
+    }
 }
 
 void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
@@ -190,6 +260,7 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
             }
         }
     }
+    drawMeasure(frame);
     const bool community = layers_.display.showsNautical() && std::ranges::any_of(plan.charts,
         [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
     unsigned depth = 0;
@@ -219,9 +290,10 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
 }
 
 bool ViewerUi::presented() {
-    const bool changed = crosshair_.presented(renderer_, inspector_);
+    bool changed = crosshair_.presented(renderer_, inspector_);
     layerMenu_.presented(renderer_);
     piano_.presented(renderer_.unavailableUi());
+    changed |= measure_.presented(renderer_.unavailableUi());
     statusBar_.presented(renderer_.unavailableUi());
     if (traceStatus_) {
         auto next = statusBar_.content().describe();
