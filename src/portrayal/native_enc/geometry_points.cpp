@@ -44,9 +44,9 @@ std::vector<ChartVertex> GeometryReader::flatten(Batches& batches, std::vector<C
 }
 
 // Community contours carry their own labels. Grids also state their reference.
-void GeometryReader::contour(const OGRLineString& curve, const OGRFeature& feature, const Style& style, double depth) {
+void GeometryReader::contour(const OGRLineString& curve, const ChartRow& feature, const Style& style, double depth) {
     const auto tag = [&](const char* key) {
-        const auto* value = featureAttribute(current_feature_->sourceAttributes, key);
+        const auto* value = featureAttribute(feature.source().sourceAttributes, key);
         return value ? attributeText(*value) : std::string{};
     };
     const auto kind = tag("osea:kind");
@@ -96,13 +96,13 @@ void GeometryReader::contour(const OGRLineString& curve, const OGRFeature& featu
 }
 
 void GeometryReader::read_geometry(const OGRGeometry& geometry, std::string_view acronym,
-                   const OGRFeature& feature, const Style& style, bool collect_hazards) {
+                   const ChartRow& feature, const Style& style, bool collect_hazards) {
     switch (wkbFlatten(geometry.getGeometryType())) {
     case wkbPoint:
         point(*geometry.toPoint(), acronym, feature);
         break;
     case wkbLineString:
-        if (community_ && acronym == "DEPCNT" && current_feature_ && geometry.toLineString()->getNumPoints() >= 2) {
+        if (community_ && acronym == "DEPCNT" && geometry.toLineString()->getNumPoints() >= 2) {
             if (const auto depth = number(feature, "VALDCO")) {
                 contour(*geometry.toLineString(), feature, style, *depth);
                 break;
@@ -156,7 +156,7 @@ void GeometryReader::read_geometry(const OGRGeometry& geometry, std::string_view
     }
 }
 
-void GeometryReader::point(const OGRPoint& geometry, std::string_view acronym, const OGRFeature& feature) {
+void GeometryReader::point(const OGRPoint& geometry, std::string_view acronym, const ChartRow& feature) {
     const auto position = projection_(geometry.getX(), geometry.getY());
     if (!finite(position) || geometry.IsEmpty()) {
         return;
@@ -169,11 +169,11 @@ void GeometryReader::point(const OGRPoint& geometry, std::string_view acronym, c
             Sounding sounding{.x = static_cast<float>(position.x), .y = static_cast<float>(position.y),
                 .depth = static_cast<float>(depth),
                 .max_scale = feature_scale_limit(feature), .source_record = source_record_,
-                .native_s101 = current_standard_ == EncStandard::s101,
+                .native_s101 = feature.native(),
                 .shoalerThanDepthArea = number(feature, "EXPSOU") == 2};
-            if (const auto scale = number(feature, "SCAMIN");
-                scale && *scale >= 1 && *scale < 2'147'483'647 && std::trunc(*scale) == *scale) {
-                sounding.sourceScale = static_cast<std::uint32_t>(*scale);
+            if (const auto scale = minimum_scale(feature);
+                scale >= 1 && scale < 2'147'483'647 && std::trunc(scale) == scale) {
+                sounding.sourceScale = static_cast<std::uint32_t>(scale);
             }
             if (patterns_) {
                 sounding.vertical_quality = list_flags(feature, "QUASOU");
@@ -193,27 +193,25 @@ void GeometryReader::point(const OGRPoint& geometry, std::string_view acronym, c
     symbol(position, acronym, feature, std::move(shape));
 }
 
-EncPoint GeometryReader::feature_point(XY position, std::string_view acronym, const OGRFeature& feature) const {
+EncPoint GeometryReader::feature_point(XY position, std::string_view acronym, const ChartRow& feature) const {
     EncPoint point{static_cast<float>(position.x), static_cast<float>(position.y),
                    std::string(acronym), {}};
+    const auto& record = feature.source();
     point.safety_contour = safety_contour_;
-    point.native_s101 = current_standard_ == EncStandard::s101;
+    point.native_s101 = feature.native();
     point.source_record = source_record_;
-    if (current_feature_ && !current_feature_->type.starts_with("InlandEncObject:")) {
-        point.s101_type = current_feature_->type;
-    }
-    if (point.native_s101 && current_feature_) {
-        const auto& attributes = current_feature_->sourceAttributes;
+    if (!record.type.starts_with("InlandEncObject:")) point.s101_type = record.type;
+    if (point.native_s101) {
         const auto field = [&](std::string_view code) {
-            const auto* value = featureAttribute(attributes, code);
+            const auto* value = featureAttribute(record.sourceAttributes, code);
             return value ? attributeText(*value) : std::string{};
         };
-        if (current_feature_->sourceType.starts_with("osea:")) {
-            point.attributes.emplace_back("PORTRAYAL_FEATURE_ID", current_feature_->sourceId);
+        if (record.sourceType.starts_with("osea:")) {
+            point.attributes.emplace_back("PORTRAYAL_FEATURE_ID", record.sourceId);
             point.attributes.emplace_back("PORTRAYAL_OSEA", "1");
             // A lighthouse can be owned by a lateral or special-purpose
             // beacon. Check the site tags before promoting its support.
-            if (current_feature_->scaleMinimum >= 5'000'000 &&
+            if (record.scaleMinimum >= 5'000'000 &&
                 (acronym == "LNDMRK" || acronym == "BUISGL" || acronym.starts_with("BCN"))) {
                 const auto type = field("seamark:type");
                 if (type == "light_major" || type == "lighthouse" || field("man_made") == "lighthouse" ||
@@ -221,12 +219,12 @@ EncPoint GeometryReader::feature_point(XY position, std::string_view acronym, co
                     point.attributes.emplace_back("PORTRAYAL_LIGHTHOUSE", "1");
                 }
             }
-            if ((acronym == "BRIDGE" || acronym == "DAMCON") && number(feature, "PRIM") == 1) {
+            if ((acronym == "BRIDGE" || acronym == "DAMCON") && feature.primitive() == 1) {
                 point.s101_type.clear(); // Use the point landmark conversion for these structures.
             }
-            if (current_feature_->type == "LightSectored") {
+            if (record.type == "LightSectored") {
                 point.attributes.emplace_back("PORTRAYAL_SECTOR_GROUP",
-                    current_feature_->sourceId.substr(0, current_feature_->sourceId.find('/')));
+                    record.sourceId.substr(0, record.sourceId.find('/')));
             }
         }
         const auto agency = field("producingAgency");
@@ -238,7 +236,7 @@ EncPoint GeometryReader::feature_point(XY position, std::string_view acronym, co
         if (acronym == "LIGHTS" && !number(feature, "VALNMR")) {
             // Sector ranges can be nested in the S-101 complex attribute.
             double nominalRange = 0;
-            for (const auto& attribute : current_feature_->attributes) {
+            for (const auto& attribute : record.attributes) {
                 if (!attribute.code.starts_with("sectorCharacteristics") ||
                     attribute.code.find(".valueOfNominalRange") == std::string::npos) continue;
                 const auto value = attributeText(attribute.value());
@@ -249,43 +247,55 @@ EncPoint GeometryReader::feature_point(XY position, std::string_view acronym, co
             }
             if (nominalRange > 0) point.attributes.emplace_back("PORTRAYAL_NOMINAL_RANGE", std::to_string(nominalRange));
         }
-        const auto& links = current_feature_->links;
         const auto isStructure = [](const FeatureLink& link) {
             return link.kind == RecordKind::feature && link.association == "StructureEquipment" &&
                    link.role == "structure" && !link.targetId.empty();
         };
-        const auto structure = std::ranges::find_if(links, isStructure);
-        if (structure != links.end() && std::ranges::count_if(links, isStructure) == 1) {
+        const auto structure = std::ranges::find_if(record.links, isStructure);
+        if (structure != record.links.end() && std::ranges::count_if(record.links, isStructure) == 1) {
             point.attributes.emplace_back("PORTRAYAL_ASSOCIATED_SUPPORT", structure->targetId);
         }
+        point.attributes.emplace_back("PRIM", std::to_string(feature.primitive()));
+        point.attributes.emplace_back("LNAM", record.sourceId);
+        if (record.scaleMinimum > 0) {
+            point.attributes.emplace_back("scaleMinimum", portrayalText(record.scaleMinimum));
+        }
     }
-    for (int i = 0; i < feature.GetFieldCount(); ++i) {
-        std::string_view name = feature.GetFieldDefnRef(i)->GetNameRef();
-        const bool explicitly_empty = feature.IsFieldNull(i) ||
-            (feature.IsFieldSetAndNotNull(i) && empty_number(feature, i));
-        if (!feature.IsFieldSetAndNotNull(i) || explicitly_empty) {
+    for (const auto& field : feature.attributes()) {
+        std::string_view name = field.code;
+        const auto& value = field.value();
+        if (std::holds_alternative<std::monostate>(value)) {
             // An explicitly unknown opening clearance is distinct from an unbounded span.
-            if (acronym == "BRIDGE" && name == "VERCOP" && explicitly_empty) {
+            if (acronym == "BRIDGE" && name == Field{"VERCOP"}.in(point.native_s101)) {
                 point.attributes.emplace_back(name, std::string{});
             }
             continue;
         }
-        if (name == "RCID" || name == "GRUP" || name == "OBJL" ||
-            name == "RVER" || name == "AGEN" || name == "FIDN" || name == "FIDS" ||
-            name == "FFPT_RIND" || name == "NAME_RCNM" || name == "NAME_RCID" ||
-            name == "ORNT" || name == "USAG" || name == "MASK") {
+        if (point.native_s101) {
+            if (name == "scaleMinimum" || feature.hides(name)) continue;
+            const bool channels = community_ && name == "communicationChannel";
+            if (const auto* texts = std::get_if<std::vector<std::string>>(&value);
+                texts && texts->size() > 1 && !channels) {
+                for (std::size_t i = 0; i < texts->size(); ++i) {
+                    point.attributes.emplace_back(std::string(name) + '[' + std::to_string(i + 1) + ']', (*texts)[i]);
+                }
+                continue;
+            }
+            // OSEA captions print the radio channels with their count.
+            point.attributes.emplace_back(name, channels ? portrayalText(value) : attributeText(value));
             continue;
         }
+        if (record_field(name)) continue;
         // Inland S-57 spells this attribute in lowercase. The shared
         // Bridge rule uses it to select a fixed or opening span.
         if (acronym == "BRIDGE" && name == "catbrg") name = "CATBRG";
-        point.attributes.emplace_back(name, legacy_text(feature, i));
+        point.attributes.emplace_back(name, portrayalText(value));
     }
     if (settings_.chart_one) {
         point.attributes.emplace_back("PORTRAYAL_METRES_PER_MM", std::to_string(metres_per_mm_));
     }
     if (acronym == "NEWOBJ" && (topology_ || !buoyage_systems_.empty())) {
-        const auto* geometry = feature.GetGeometryRef();
+        const auto* geometry = feature.geometry();
         if (geometry && wkbFlatten(geometry->getGeometryType()) == wkbPoint) {
             const auto system = topology_ ? topology_->buoyageSystem(*geometry->toPoint())
                                           : legacyBuoyageSystem(*geometry);
@@ -294,14 +304,10 @@ EncPoint GeometryReader::feature_point(XY position, std::string_view acronym, co
             }
         }
     }
-    if (acronym == "LIGHTS" && current_standard_ == EncStandard::s57) {
-        const auto typeIndex = feature.GetFieldIndex("NAME_RCNM");
-        const auto idIndex = feature.GetFieldIndex("NAME_RCID");
-        if (typeIndex < 0 || idIndex < 0) return point;
-        int types_count{}, ids_count{};
-        const auto* types = feature.GetFieldAsIntegerList(typeIndex, &types_count);
-        const auto* ids = feature.GetFieldAsIntegerList(idIndex, &ids_count);
-        if (types_count == 1 && ids_count == 1 && types[0] == 110 && ids[0] > 0) {
+    if (acronym == "LIGHTS" && !point.native_s101) {
+        const auto types = feature.integers("NAME_RCNM");
+        const auto ids = feature.integers("NAME_RCID");
+        if (types.size() == 1 && ids.size() == 1 && types[0] == 110 && ids[0] > 0) {
             point.attributes.emplace_back("PORTRAYAL_LIGHT_NODE", std::to_string(ids[0]));
         }
     }
@@ -318,7 +324,7 @@ std::optional<int> GeometryReader::legacyBuoyageSystem(const OGRGeometry& geomet
     return system;
 }
 
-void GeometryReader::symbol(XY position, std::string_view acronym, const OGRFeature& feature, GeosGeometry shape) {
+void GeometryReader::symbol(XY position, std::string_view acronym, const ChartRow& feature, GeosGeometry shape) {
     geometry_bounds_.include(position);
     auto point = feature_point(position, acronym, feature);
     if (shape) {
@@ -328,14 +334,14 @@ void GeometryReader::symbol(XY position, std::string_view acronym, const OGRFeat
     emitPoint(std::move(point));
 }
 
-void GeometryReader::add_chart_instruction(XY position, const OGRFeature& feature, std::string instruction,
+void GeometryReader::add_chart_instruction(XY position, const ChartRow& feature, std::string instruction,
                            bool catalogue_text , float max_scale ,
                            std::string_view place_name , std::string_view place_class ,
                            SoundingUnit depth_unit , bool display_base ,
                            bool unbounded_base) {
     EncPoint point{static_cast<float>(position.x), static_cast<float>(position.y), "NEWOBJ", {}};
     point.source_record = source_record_;
-    point.native_s101 = current_standard_ == EncStandard::s101;
+    point.native_s101 = feature.native();
     point.attributes.emplace_back("SYMINS", std::move(instruction));
     if (catalogue_text) {
         point.attributes.emplace_back("S101_TEXT", "1");
@@ -345,7 +351,7 @@ void GeometryReader::add_chart_instruction(XY position, const OGRFeature& featur
     }
     if (!place_name.empty()) point.attributes.emplace_back("ENC_PLACE_NAME", place_name);
     if (!place_class.empty()) point.attributes.emplace_back("ENC_PLACE_CLASS", place_class);
-    point.attributes.emplace_back("PORTRAYAL_SOURCE_SCALE", std::to_string(number(feature, "SCAMIN").value_or(0)));
+    point.attributes.emplace_back("PORTRAYAL_SOURCE_SCALE", std::to_string(minimum_scale(feature)));
     if (community_) {
         point.attributes.emplace_back("PORTRAYAL_OSEA", "1");
         unbounded_base = false;
@@ -359,9 +365,8 @@ void GeometryReader::add_chart_instruction(XY position, const OGRFeature& featur
             place_class == "HRBARE" || place_class == "HRBBSN" || osea_route_area(place_class);
         // Length alone can promote an entire drainage network. Keep
         // mapped navigation routes eligible at their published scales.
-        if (catalogue_text && current_feature_ &&
-            (place_class == "RIVERS" || place_class == "CANALS" || place_class == "SEAARE")) {
-            const auto& tags = current_feature_->sourceAttributes;
+        if (catalogue_text && (place_class == "RIVERS" || place_class == "CANALS" || place_class == "SEAARE")) {
+            const auto& tags = feature.source().sourceAttributes;
             const auto tag = [&](const char* key) {
                 const auto* v = featureAttribute(tags, key);
                 return v ? attributeText(*v) : std::string{};
@@ -399,13 +404,13 @@ void GeometryReader::add_chart_instruction(XY position, const OGRFeature& featur
     if (unbounded_base) point.attributes.emplace_back("PORTRAYAL_UNBOUNDED_BASE", "1");
     const auto scamin = unbounded_base ? 0.F : stricter_scale_limit(feature_scale_limit(feature), max_scale);
     if (scamin > 0) {
-        point.attributes.emplace_back("SCAMIN", std::to_string(scamin));
+        add(point, "SCAMIN", std::to_string(scamin));
     }
     geometry_bounds_.include(position);
     emitPoint(std::move(point));
 }
 
-void GeometryReader::catalogue_marks(XY center, const OGRFeature& feature, const Style& style, std::string_view acronym) {
+void GeometryReader::catalogue_marks(XY center, const ChartRow& feature, const Style& style, std::string_view acronym) {
     for (const auto& mark : style.catalogue_symbols) {
         const auto offset_x = mark.offset_x * metres_per_mm_;
         const auto offset_y = mark.offset_y * metres_per_mm_;

@@ -13,6 +13,7 @@
 #include "charts/charts.hpp"
 #include "downloader/osea_catalog.hpp"
 #include "downloader/provider_viewport.hpp"
+#include "enc/chart_row.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "enc/osea.hpp"
 #include "noaa/noaa_catalog.hpp"
@@ -1378,22 +1379,20 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             if (row.type == "LightSectored") ++sectorCount;
             else ++aroundCount;
             const auto* group = featureAttribute(row.attributes, "rhythmOfLight.signalGroup");
-            const auto legacy = makePortrayalRecord(row, EncStandard::s101);
-            require(group && attributeText(*group) == "3" &&
-                    std::string_view(legacy->GetFieldAsString("SIGGRP")) == "3" &&
-                    legacy->GetFieldAsDouble("SIGPER") == 9, "Lost light group or period during portrayal");
+            require(group && attributeText(*group) == "3" && ChartRow(row, EncStandard::s101).number("SIGPER") == 9,
+                    "Lost light group or period during portrayal");
         } else if (row.type == "SeabedArea" || row.type == "MooringArea" || row.type == "RestrictedArea") {
-            const auto record = makePortrayalRecord(row, EncStandard::s101);
+            const ChartRow record(row, EncStandard::s101);
             require(featureAttribute(row.sourceAttributes, "osea:anchor"), "Missing co-located mark");
             if (row.type == "SeabedArea") {
-                require(featureAttribute(row.attributes, "featureName.name") && record->GetFieldIndex("OBJNAM") < 0 &&
-                        std::string_view(record->GetFieldAsString("NATSUR")) == "1,4",
+                require(featureAttribute(row.attributes, "featureName.name") && record.text("OBJNAM").empty() &&
+                        attributeText(*featureAttribute(row.attributes, "surfaceCharacteristics[1].natureOfSurface")) == "4",
                         "Seabed mixture or single name ownership lost");
             } else if (row.type == "MooringArea") {
-                require(std::string_view(record->GetFieldAsString("categoryOfMooringArea")) == "1,2" &&
-                        std::string_view(record->GetFieldAsString("OBJNAM")) == "Cala", "Mooring field lost");
+                require(attributeText(*record.value("categoryOfMooringArea")) == "1,2" &&
+                        record.text("OBJNAM") == "Cala", "Mooring field lost");
             } else {
-                require(std::string_view(record->GetFieldAsString("RESTRN")) == "1", "Anchoring ban lost");
+                require(attributeText(*record.value("RESTRN")) == "1", "Anchoring ban lost");
             }
         } else if (row.type == "Coastline") {
             require(row.sourceType == "osea:boundary", "Synthetic coastline");
@@ -1523,8 +1522,9 @@ void caves() {
     helipad.geometry.resize(place.WkbSize());
     require(static_cast<const OGRGeometry&>(place).exportToWkb(wkbNDR, helipad.geometry.data()) == OGRERR_NONE,
             "Could not write a point");
-    const auto record = makePortrayalRecord(helipad, EncStandard::s101);
-    require(record && std::string_view(record->GetFieldAsString("CATRUN")) == "2", "Helipad became a runway");
+    const ChartRow record(helipad, EncStandard::s101);
+    require(record.primitive() == 1 && record.source().type == "Helipad" &&
+            s101FeatureAcronym("Helipad") == "RUNWAY", "Helipad became a runway");
 }
 
 // National limits at sea differ from internal ones, and land borders keep

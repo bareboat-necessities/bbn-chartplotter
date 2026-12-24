@@ -124,6 +124,7 @@ set(POINT_PORTRAYAL_SOURCES
     src/portrayal/points/feature_mapping.cpp
     src/portrayal/points/label_layout.cpp
     src/portrayal/points/lua_rules.cpp
+    src/portrayal/points/rule_feature.cpp
     src/portrayal/points/symbol_output.cpp
     src/portrayal/points/visibility.cpp)
 
@@ -161,7 +162,7 @@ set(RELIEF_LOADING_SOURCES
 set(PORTRAYAL_SOURCES
     ${NATIVE_ENC_SOURCES}
     ${POINT_PORTRAYAL_SOURCES}
-    src/enc/feature_model.cpp
+    src/enc/chart_row.cpp src/enc/feature_model.cpp
     src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_scene.cpp
     src/portrayal/area_geometry_cache.cpp src/portrayal/enc.cpp
     src/portrayal/feature_info.cpp src/portrayal/palette.cpp src/portrayal/point_portrayal.cpp
@@ -169,6 +170,8 @@ set(PORTRAYAL_SOURCES
 # Terrain sampling: elevation rasters and ENC soundings, contours and land areas.
 set(TERRAIN_GRID_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/gebco-2026-medium.nc")
 set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chartplotter")
+# The IHO feature catalogue names the types and attributes of S-101 charts.
+set(S101_CATALOGUE_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/s101/101_Feature_Catalogue_2.1.0.xml")
 set(TERRAIN_SOURCES
     src/terrain/chart_depth.cpp src/terrain/elevation_raster.cpp src/terrain/terrain.cpp
     src/terrain/terrain_canvas.cpp src/terrain/terrain_engine.cpp src/terrain/terrain_source.cpp
@@ -195,7 +198,8 @@ add_library(chart-geodesics STATIC src/core/geodesics.cpp)
 target_include_directories(chart-geodesics PUBLIC src)
 target_link_libraries(chart-geodesics PRIVATE deps::chart-data)
 
-add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp src/enc/storage_symbols.cpp src/enc/feature_model_codec.cpp)
+add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp src/enc/storage_symbols.cpp src/enc/feature_model_codec.cpp
+    src/enc/s101_vocabulary.cpp)
 target_include_directories(chart-feature-attributes PUBLIC src)
 target_link_libraries(chart-feature-attributes PUBLIC chart-serde)
 
@@ -228,7 +232,7 @@ add_library(chart-data STATIC
     src/downloader/brazil_raster_catalog.cpp src/downloader/peru_raster_catalog.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
     src/enc/catalogue.cpp src/enc/catalogue_mark_spool.cpp src/enc/enc.cpp src/enc/enc_signals.cpp
-    src/enc/enc_text.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
+    src/enc/enc_text.cpp src/enc/iso8211.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/cached_coverage.cpp src/charts/inland_overview.cpp
     src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
@@ -379,9 +383,11 @@ target_link_libraries(chart-pdf-export
 # Prepared PDF scenes are reused while the sources that build them are unchanged.
 set(SCENE_INPUTS
     ${NATIVE_ENC_SOURCES} src/portrayal/native_enc/detail.hpp
-    ${POINT_PORTRAYAL_SOURCES} src/portrayal/points/detail.hpp
-    src/enc/feature_model.cpp src/enc/feature_model.hpp src/enc/s57_crosswalk.hpp src/enc/s57_vocabulary.hpp
-    src/portrayal/scene.hpp src/portrayal/enc.cpp src/portrayal/feature_names.hpp
+    ${POINT_PORTRAYAL_SOURCES} src/portrayal/points/detail.hpp src/portrayal/points/rule_feature.hpp
+    src/enc/chart_row.cpp src/enc/chart_row.hpp src/enc/feature_model.cpp src/enc/feature_model.hpp
+    src/enc/s57_crosswalk.hpp src/enc/s57_vocabulary.hpp src/portrayal/point_fields.hpp
+    src/enc/iso8211.cpp src/enc/s101_vocabulary.cpp src/enc/s101_vocabulary.hpp
+    src/enc/s101_vocabulary.inc src/portrayal/scene.hpp src/portrayal/enc.cpp src/portrayal/feature_names.hpp
     src/portrayal/chart_projection.hpp src/portrayal/chart1_scene.cpp src/portrayal/safety_edges.cpp
     src/portrayal/safety_edges.hpp src/portrayal/point_portrayal.cpp src/portrayal/chart1_instructions.cpp
     src/portrayal/chart1_instructions.hpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_patterns.hpp
@@ -517,6 +523,9 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain_memory_tests.py")
         add_test(NAME terrain-trace-analysis-tests
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain_trace_analysis_tests.py")
+        add_test(NAME s101-vocabulary-current
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/s101_vocabulary.py" --check
+                "${S101_CATALOGUE_ASSET}" "${CMAKE_CURRENT_SOURCE_DIR}/src/enc/s101_vocabulary.inc")
     endif()
     add_executable(terrain-store-tests tests/terrain_store_tests.cpp)
     target_link_libraries(terrain-store-tests PRIVATE chart-data SQLite::SQLite3)

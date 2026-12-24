@@ -6,7 +6,7 @@
 #include "enc/feature_model_gdal.hpp"
 #include "enc/osea.hpp"
 #include "enc/feature_model_codec.hpp"
-#include "enc/s57_crosswalk.hpp"
+#include "enc/s57_vocabulary.hpp"
 #include "enc/s57_slices.hpp"
 #include "portrayal/scene.hpp"
 #include "cache/cache_file.hpp"
@@ -118,27 +118,6 @@ std::vector<FeatureAttribute> fieldsOf(const OGRFeature& row, EncStandard standa
     return fields;
 }
 
-using FieldAlias = std::pair<std::string_view, std::string_view>;
-
-constexpr FieldAlias additionalAliases[]{
-    {"OBJNAM", "featureName.name"}, {"NOBJNM", "featureName.name[1]"},
-    {"DATSTA", "fixedDateRange.dateStart"}, {"DATEND", "fixedDateRange.dateEnd"},
-    {"PERSTA", "periodicDateRange.dateStart"}, {"PEREND", "periodicDateRange.dateEnd"},
-    {"INFORM", "information.text"}, {"TXTDSC", "information.fileReference"},
-    {"NINFOM", "information.text[1]"}, {"NTXTDS", "information.fileReference[1]"},
-    {"HORCLR", "horizontalClearanceFixed.horizontalClearanceValue"},
-    {"VERCLR", "verticalClearanceFixed.verticalClearanceValue"},
-    {"VERCOP", "verticalClearanceOpen.verticalClearanceValue"},
-    {"VERCCL", "verticalClearanceClosed.verticalClearanceValue"},
-    {"VERCSA", "verticalClearanceSafe.verticalClearanceValue"},
-    {"VALACM", "valueOfAnnualChangeInMagneticVariation"},
-    {"SIGPER", "rhythmOfLight.signalPeriod"}, {"LITCHR", "rhythmOfLight.lightCharacteristic"},
-    {"SECTR1", "sectorLimit.sectorLimitOne"}, {"SECTR2", "sectorLimit.sectorLimitTwo"},
-    {"VERDAT", "verticalDatum"}, {"POSACC", "horizontalPositionUncertainty"},
-    {"VERACC", "verticalUncertainty"}, {"QUAPOS", "qualityOfHorizontalMeasurement"},
-    {"SCAMAX", "scaleMaximum"}, {"CSCALE", "maximumDisplayScale"}, {"CATCOV", "categoryOfCoverage"},
-};
-
 // IEHG Inland ENC Feature Catalogue 2.4 (corrigendum 2). Numeric object
 // codes also identify these records when the GDAL dictionary calls them Generic.
 struct InlandObject {
@@ -182,7 +161,7 @@ const InlandObject* inlandObject(const ChartFeature& feature) {
     return match == std::end(inlandObjects) ? nullptr : &*match;
 }
 
-constexpr FieldAlias inlandAliases[]{
+constexpr s57::FieldAlias inlandAliases[]{
     {"verdat", "verticalDatum"},
     {"restrn", "inlandRestrictionCode"},
     {"wtwdis", "waterwayDistance"},
@@ -224,8 +203,8 @@ void normalizeS57(ChartFeature& feature, bool inland, bool inland24) {
     const auto primitive = static_cast<int>(scalar(featureAttribute(feature.sourceAttributes, "PRIM")));
     for (auto& field : feature.sourceAttributes) {
         const auto* mapped = s57Attribute(field.code);
-        const auto alias = std::ranges::find(additionalAliases, std::string_view(field.code), &FieldAlias::first);
-        if (mapped || alias != std::end(additionalAliases)) {
+        const auto alias = std::ranges::find(s57::aliases, std::string_view(field.code), &s57::FieldAlias::first);
+        if (mapped || alias != std::end(s57::aliases)) {
             FeatureName target(mapped ? std::string_view(mapped->target) : alias->second);
             if (mapped && mapped->kind == ValueKind::radar_conspicuous) {
                 const auto code = scalar(&field.value());
@@ -255,7 +234,7 @@ void normalizeS57(ChartFeature& feature, bool inland, bool inland24) {
     if (!inland) return;
     if (inland24) {
         for (auto& field : feature.sourceAttributes) {
-            const auto alias = std::ranges::find(inlandAliases, std::string_view(field.code), &FieldAlias::first);
+            const auto alias = std::ranges::find(inlandAliases, std::string_view(field.code), &s57::FieldAlias::first);
             if (alias == std::end(inlandAliases) || featureAttribute(feature.attributes, alias->second)) continue;
             if (field.code == "restrn") {
                 feature.attributes.push_back(normalizeS57Codes(field, alias->second, false));
@@ -831,71 +810,6 @@ void writeField(OGRFeature& row, int index, const AttributeValue& value, OGRFiel
     }, value);
 }
 
-std::vector<FeatureAttribute> nativeLegacyFields(const ChartFeature& feature, int primitive) {
-    std::vector<FeatureAttribute> fields;
-    fields.reserve(3 + feature.attributes.size());
-    fields.emplace_back("PRIM", static_cast<std::int64_t>(primitive));
-    fields.emplace_back("LNAM", feature.sourceId);
-    if (feature.scaleMinimum > 0) fields.push_back({"SCAMIN", feature.scaleMinimum});
-    const auto acronym = portrayalAcronym(feature, EncStandard::s101);
-    if (acronym == "M_COVR") fields.push_back({"CATCOV", std::int64_t{1}});
-    const bool community = feature.sourceType.starts_with("osea:");
-    const bool secondary = community && featureAttribute(feature.sourceAttributes, "osea:component");
-    if (community) {
-        if (feature.type == "Dolphin") fields.emplace_back("CATMOR", std::int64_t{1});
-        if (feature.type == "Bollard") fields.emplace_back("CATMOR", std::int64_t{3});
-        if (const auto* top = featureAttribute(feature.attributes, "topmark.topmarkDaymarkShape")) {
-            fields.emplace_back("TOPSHP", *top);
-        }
-        // OSEA represents a mixture as repeated S-101 complex attributes.
-        // Preserve the source order used by the catalogue's seabed legend.
-        if (feature.type == "SeabedArea" && !featureAttribute(feature.attributes, "natureOfSurface")) {
-            std::vector<std::int64_t> materials;
-            for (const auto& field : feature.attributes) {
-                const std::string_view code = field.code;
-                if (code != "surfaceCharacteristics.natureOfSurface" &&
-                    !(code.starts_with("surfaceCharacteristics[") && code.ends_with("].natureOfSurface"))) continue;
-                if (const auto* value = std::get_if<std::int64_t>(&field.value())) materials.push_back(*value);
-            }
-            if (!materials.empty()) fields.emplace_back("NATSUR", std::move(materials));
-        }
-        if (const auto* category = featureAttribute(feature.attributes, "categoryOfMooringArea")) {
-            fields.emplace_back("categoryOfMooringArea", *category);
-        }
-    }
-    if (feature.type == "MooringBuoy") fields.push_back({"CATMOR", std::int64_t{7}});
-    if (feature.type == "Helipad") fields.push_back({"CATRUN", std::int64_t{2}});
-    for (const auto& field : feature.attributes) {
-        if (field.code == "scaleMinimum") continue;
-        if (secondary && field.code.starts_with("featureName")) continue;
-        if (field.code == "rhythmOfLight.signalGroup") {
-            // SIGGRP is a scalar string. OGR string-list formatting would
-            // turn a three-flash group into "(1:3)" in the portrayal rule.
-            const auto* groups = std::get_if<std::vector<std::string>>(&field.value());
-            if (groups && groups->size() > 1) {
-                std::string ordered;
-                for (const auto& group : *groups) ordered += '(' + group + ')';
-                fields.emplace_back("SIGGRP", std::move(ordered));
-            } else {
-                fields.emplace_back("SIGGRP", attributeText(field.value()));
-            }
-            continue;
-        }
-        const auto* mapped = s101Attribute(field.code);
-        const auto alias = std::ranges::find(additionalAliases, std::string_view(field.code), &FieldAlias::second);
-        if (mapped || alias != std::end(additionalAliases)) {
-            if (field.code == "radarConspicuous") {
-                if (const auto* conspicuous = std::get_if<bool>(&field.value())) {
-                    fields.push_back({"CONRAD", std::int64_t{*conspicuous ? 1 : 2}});
-                    continue;
-                }
-            }
-            fields.emplace_back(mapped ? mapped->source : alias->first, field.value());
-        }
-    }
-    return fields;
-}
-
 } // namespace
 
 void normalizeOseaSoundingCodes(ChartFeature& feature) {
@@ -1043,37 +957,20 @@ std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard stand
     return feature.sourceType;
 }
 
-PortrayalRecord makePortrayalRecord(const ChartFeature& feature, EncStandard standard, GDALDataset* input) {
-    OGRGeometry* raw{};
-    if (!feature.geometry.empty() &&
-        OGRGeometryFactory::createFromWkb(feature.geometry.data(), nullptr, &raw, feature.geometry.size(),
-                                         wkbVariantIso) != OGRERR_NONE) {
-        throw std::runtime_error("Cannot read chart geometry for " + feature.sourceId);
-    }
-    std::unique_ptr<OGRGeometry> geometry(raw);
-    const auto primitive = geometry ? geometry->getDimension() + 1 : 0;
-    auto synthetic = standard == EncStandard::s101 ? nativeLegacyFields(feature, primitive)
-                                                   : std::vector<FeatureAttribute>{};
-    const auto& fields = standard == EncStandard::s101 ? synthetic : feature.sourceAttributes;
-    PortrayalRecord row(nullptr, OGRFeature::DestroyFeature);
-    auto* layer = input && standard == EncStandard::s57 ? input->GetLayerByName(feature.sourceType.c_str()) : nullptr;
-    if (layer) {
-        row.reset(OGRFeature::CreateFeature(layer->GetLayerDefn()));
-    } else {
-        auto* definition = new OGRFeatureDefn(feature.sourceType.c_str());
-        definition->Reference();
-        for (const auto& field : fields) {
-            if (definition->GetFieldIndex(field.code.c_str()) < 0) {
-                OGRFieldDefn descriptor(field.code.c_str(), gdalType(field.value(), portrayAsString(field.code)));
-                definition->AddFieldDefn(&descriptor);
-            }
+PortrayalRecord makePortrayalRecord(const ChartFeature& feature) {
+    auto* definition = new OGRFeatureDefn(feature.sourceType.c_str());
+    definition->Reference();
+    for (const auto& field : feature.sourceAttributes) {
+        if (definition->GetFieldIndex(field.code.c_str()) < 0) {
+            OGRFieldDefn descriptor(field.code.c_str(), gdalType(field.value(), portrayAsString(field.code)));
+            definition->AddFieldDefn(&descriptor);
         }
-        row.reset(OGRFeature::CreateFeature(definition));
-        definition->Release();
     }
+    PortrayalRecord row(OGRFeature::CreateFeature(definition), OGRFeature::DestroyFeature);
+    definition->Release();
     if (!row) throw std::runtime_error("Cannot create chart portrayal record");
-    if (geometry) row->SetGeometryDirectly(geometry.release());
-    for (const auto& field : fields) {
+    if (auto geometry = featureGeometry(feature)) row->SetGeometryDirectly(geometry.release());
+    for (const auto& field : feature.sourceAttributes) {
         const auto index = row->GetFieldIndex(field.code.c_str());
         if (index >= 0) writeField(*row, index, field.value(), row->GetFieldDefnRef(index)->GetType());
     }

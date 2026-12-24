@@ -406,7 +406,7 @@ EncTopology::EncTopology(const ChartRecordSource& records, const std::filesystem
     records.replaySourceTypes(topologySources, ChartRecordLinks::optional, [&](const ChartFeature& record, std::size_t) {
         if (stop.stop_requested()) throw std::runtime_error("ENC topology indexing canceled");
         const std::string_view name = record.sourceType;
-        const auto feature = makePortrayalRecord(record, EncStandard::s57);
+        const auto feature = makePortrayalRecord(record);
         const auto id = integer_field(*feature, "RCID");
         if (name == "ConnectedNode") {
             const auto* geometry = feature->GetGeometryRef();

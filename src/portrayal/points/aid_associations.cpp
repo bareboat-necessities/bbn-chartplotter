@@ -49,12 +49,12 @@ SectorGroups sector_groups(std::span<const EncPoint> points) {
         if (members.size() < 2) return true;
         // Keep feature-level properties on the source feature when a combined
         // portrayal could change their meaning or when display lifetimes differ.
-        constexpr std::array attributes{"CATLIT", "HEIGHT", "VERDAT", "STATUS", "OBJNAM", "NOBJNM", "EXCLIT", "MLTYLT",
+        constexpr Field attributes[]{"CATLIT", "HEIGHT", "VERDAT", "STATUS", "OBJNAM", "NOBJNM", "EXCLIT", "MLTYLT",
             "SCAMIN", "SCAMAX", "DATSTA", "DATEND", "PERSTA", "PEREND", "MARSYS"};
         const auto& first = *members.front();
         return std::ranges::any_of(members, [&](const EncPoint* member) {
             return position_key(*member) != position_key(first) ||
-                !std::ranges::all_of(attributes, [&](const char* key) { return get(*member, key) == get(first, key); });
+                !std::ranges::all_of(attributes, [&](Field key) { return get(*member, key) == get(first, key); });
         });
     });
     return groups;
@@ -63,7 +63,7 @@ SectorGroups sector_groups(std::span<const EncPoint> points) {
 bool buoy_or_beacon(const EncPoint& point) {
     return point.acronym.starts_with("BOY") || point.acronym.starts_with("BCN") ||
            point.acronym == "LITFLT" ||
-           (point.acronym == "MORFAC" && get(point, "CATMOR") == "7");
+           mooringBuoy(point);
 }
 
 TopmarkAssociations::TopmarkAssociations(const std::vector<EncPoint>& points) {

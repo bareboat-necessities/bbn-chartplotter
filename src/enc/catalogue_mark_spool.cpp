@@ -4,6 +4,7 @@
 
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/portrayal_sqlite.hpp"
+#include "portrayal/point_fields.hpp"
 #include "portrayal/portrayal.hpp"
 #include "scheduler/resource_manager.hpp"
 
@@ -37,11 +38,6 @@ template <typename T, std::size_t Size>
 std::span<const std::uint8_t> objectBytes(std::span<const T, Size> values) {
     static_assert(std::is_trivially_copyable_v<T>);
     return {reinterpret_cast<const std::uint8_t*>(values.data()), values.size_bytes()};
-}
-
-std::string_view field(const EncPoint& point, std::string_view name) {
-    const auto found = std::ranges::find(point.attributes, name, &std::pair<std::string, std::string>::first);
-    return found == point.attributes.end() ? std::string_view{} : std::string_view{found->second};
 }
 
 void references(std::string_view links, const auto& consume) {
@@ -226,24 +222,24 @@ void CatalogueMarkSpool::append(EncPoint point, bool deferred) {
     const auto ordinal = deferred ? impl_->deferredPointSequence++ : impl_->pointSequence++;
     const auto topmark = point.acronym == "TOPMAR";
     const auto support = point.acronym.starts_with("BOY") || point.acronym.starts_with("BCN") ||
-        point.acronym == "LITFLT" || (point.acronym == "MORFAC" && field(point, "CATMOR") == "7");
+        point.acronym == "LITFLT" || mooringBuoy(point);
     const auto payload = encode(point);
     int shape = 0;
-    if (const auto text = field(point, "TOPSHP"); !text.empty()) {
+    if (const auto text = get(point, topmarkShape); !text.empty()) {
         const auto parsed = std::from_chars(text.data(), text.data() + text.size(), shape);
         if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) shape = 0;
     }
-    const auto stringField = [&](std::string_view name) {
-        const auto value = field(point, name);
+    const auto stringField = [&](Field name) {
+        const auto value = get(point, name);
         return value.empty() ? std::string_view{""} : value;
     };
     impl_->points.run(ordinal, std::bit_cast<std::uint32_t>(point.x), std::bit_cast<std::uint32_t>(point.y),
                       topmark, support, shape, stringField("PORTRAYAL_SECTOR_GROUP"), stringField("SCAMIN"),
                       point.source_record, std::span(payload), point.motif.has_value());
-    if (const auto name = field(point, "LNAM"); !name.empty()) impl_->ids.run(name, ordinal);
+    if (const auto name = get(point, "LNAM"); !name.empty()) impl_->ids.run(name, ordinal);
     if (topmark || support) {
         std::int64_t order = 0;
-        references(field(point, "LNAM_REFS"), [&](std::string_view id) {
+        references(get(point, "LNAM_REFS"), [&](std::string_view id) {
             impl_->refs.run(ordinal, order++, id);
         });
     }

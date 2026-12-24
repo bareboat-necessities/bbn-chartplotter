@@ -32,7 +32,7 @@ PointNames point_names(std::span<const EncPoint> points) {
             light_building = std::ranges::find(functions, 33) != functions.end();
         }
         const bool light_site = light || landmark || beacon || light_building;
-        const bool coastalName = !get(point, "PORTRAYAL_OSEA").empty() &&
+        const bool coastalName = community_mark(point) &&
             (point.acronym == "FORSTC" || point.acronym == "AIRARE" || point.acronym == "LNDELV" ||
              point.acronym == "MooringArea" || point.acronym == "RESARE");
         if (area_name.empty() && !light_site && !coastalName &&
@@ -261,9 +261,9 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         }
         const auto* attachedTopmark = topmarks ? topmarks->mark(point) : nullptr;
         auto topmark = point.resolvedTopmark;
-        const bool community = !get(point, "PORTRAYAL_OSEA").empty();
+        const bool community = community_mark(point);
         if (!topmark && community && (point.acronym.starts_with("BOY") || point.acronym.starts_with("BCN"))) {
-            topmark = number<int>(get(point, "TOPSHP"));
+            topmark = number<int>(get(point, topmarkShape));
         }
         if (attachedTopmark) topmark.emplace(number<int>(get(*attachedTopmark, "TOPSHP")).value_or(0));
         const auto topmarkRecord = attachedTopmark ? attachedTopmark->source_record :
@@ -462,7 +462,9 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                 // Geometric sectors and rings follow a bounded primary flare
                 // through collision layout. The flare retains the true anchor.
                 EncPoint flare = point;
-                std::erase_if(flare.attributes, [](const auto& item) { return item.first == "VALNMR"; });
+                std::erase_if(flare.attributes, [&](const auto& item) {
+                    return item.first == Field{"VALNMR"}.in(point.native_s101);
+                });
                 placement = {.max_scale = max_scale, .world_units_per_pixel = point.world_units_per_pixel};
                 rules.point(flare, "LightAllAround", std::nullopt, 1, location->descriptions,
                             emit, [&](std::string_view label, int priority, bool description, bool depth) {

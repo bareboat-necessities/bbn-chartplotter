@@ -46,53 +46,30 @@ void ProjectFeature::visit(OGRPoint* point) {
     }
 }
 
-std::optional<double> number(const OGRFeature& feature, const char* field) {
-    const int index = feature.GetFieldIndex(field);
-    if (index < 0 || !feature.IsFieldSetAndNotNull(index)) {
-        return std::nullopt;
-    }
-    const double value = feature.GetFieldAsDouble(index);
-    if (!std::isfinite(value) || value == s57_empty_number) {
-        return std::nullopt;
-    }
-    return value;
+double minimum_scale(const ChartRow& feature) {
+    return std::max(0.0, feature.native() ? feature.source().scaleMinimum : number(feature, "SCAMIN").value_or(0));
 }
 
-float feature_scale_limit(const OGRFeature& feature) {
-    return static_cast<float>(std::max(0.0, number(feature, "SCAMIN").value_or(0)));
+float feature_scale_limit(const ChartRow& feature) { return static_cast<float>(minimum_scale(feature)); }
+
+bool record_field(std::string_view name) {
+    constexpr std::string_view fields[]{
+        "RCID", "GRUP", "OBJL", "RVER", "AGEN", "FIDN", "FIDS", "FFPT_RIND",
+        "NAME_RCNM", "NAME_RCID", "ORNT", "USAG", "MASK",
+    };
+    return std::ranges::find(fields, name) != std::end(fields);
 }
 
-bool empty_number(const OGRFeature& feature, int index) {
-    const auto type = feature.GetFieldDefnRef(index)->GetType();
-    return (type == OFTInteger || type == OFTInteger64 || type == OFTReal) &&
-        feature.GetFieldAsDouble(index) == s57_empty_number;
+std::string feature_name(const ChartRow& feature) {
+    return encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
 }
 
-std::string legacy_text(const OGRFeature& row, int index) {
-    if (row.GetFieldDefnRef(index)->GetType() == OFTIntegerList) {
-        int count{};
-        const auto* values = row.GetFieldAsIntegerList(index, &count);
-        std::string result;
-        for (int i{}; values && i < count; ++i) {
-            if (i) result += ',';
-            result += std::to_string(values[i]);
-        }
-        return result;
-    }
-    return row.GetFieldAsString(index);
-}
-
-std::string_view text_field(const OGRFeature& feature, const char* name) {
-    const int index = feature.GetFieldIndex(name);
-    return index >= 0 && feature.IsFieldSetAndNotNull(index) ? feature.GetFieldAsString(index) : "";
-}
-
-bool visible_on_dates(const OGRFeature& feature, const std::optional<PortrayalDateRange>& selection) {
+bool visible_on_dates(const ChartRow& feature, const std::optional<PortrayalDateRange>& selection) {
     return !selection || date_portrayal({text_field(feature, "DATSTA"), text_field(feature, "DATEND"),
                                          text_field(feature, "PERSTA"), text_field(feature, "PEREND")}, selection).visible;
 }
 
-Color depth_color(const OGRFeature& feature, const PortrayalSettings& settings, double safety_contour) {
+Color depth_color(const ChartRow& feature, const PortrayalSettings& settings, double safety_contour) {
     const auto minimum = number(feature, "DRVAL1");
     const auto maximum = number(feature, "DRVAL2");
     if (!minimum && !maximum) {
@@ -194,14 +171,12 @@ Color chart_one_color(std::string_view token, const Chart1Patterns* patterns) {
     return 0;
 }
 
-Style chart_one_style(const OGRFeature& feature, const Chart1Patterns* patterns) {
-    const int index = feature.GetFieldIndex("SYMINS");
-    std::string_view instructions = index >= 0 && feature.IsFieldSetAndNotNull(index)
-        ? feature.GetFieldAsString(index) : "";
+Style chart_one_style(const ChartRow& feature, const Chart1Patterns* patterns) {
+    auto instructions = text_field(feature, "SYMINS");
     Style style{0, 0, Pass::hazards};
     if (instructions.empty()) {
         // S-52 SYMINS02 defines distinct defaults for curves and surfaces.
-        const auto primitive = number(feature, "PRIM");
+        const auto primitive = feature.primitive();
         if (primitive == 2) {
             style.catalogue_strokes.push_back({.color = "CHMGD", .width = 0.6, .interval = 20,
                 .dashes = {{0, 3.6}, {7.2, 3.6}, {12.6, 3.6}, {17.4, 2.6}},
@@ -278,7 +253,7 @@ Style chart_one_style(const OGRFeature& feature, const Chart1Patterns* patterns)
     return style;
 }
 
-Style style_for(std::string_view acronym, const OGRFeature& feature, const Chart1Patterns* patterns,
+Style style_for(std::string_view acronym, const ChartRow& feature, const Chart1Patterns* patterns,
                 const PortrayalSettings& settings, double safety_contour) {
     if (acronym == "NEWOBJ") {
         return chart_one_style(feature, patterns);
@@ -388,19 +363,11 @@ std::string_view take_token(std::string_view& input, char delimiter) {
     return token;
 }
 
-std::uint32_t list_flags(const OGRFeature& feature, const char* field) {
-    const auto index = feature.GetFieldIndex(field);
-    if (index < 0 || !feature.IsFieldSetAndNotNull(index)) {
-        return 0;
-    }
-    const auto encoded = legacy_text(feature, index);
+std::uint32_t list_flags(const ChartRow& feature, Field field) {
+    const auto* value = feature.value(field);
+    if (!value) return 0;
+    const auto encoded = portrayalText(*value);
     std::string_view values = encoded;
-    if (values.starts_with('(') && values.ends_with(')')) {
-        take_token(values, ':');
-        if (!values.empty()) {
-            values.remove_suffix(1);
-        }
-    }
     std::uint32_t flags = 0;
     while (!values.empty()) {
         const auto token = take_token(values, ',');
@@ -410,12 +377,7 @@ std::uint32_t list_flags(const OGRFeature& feature, const char* field) {
         if (result.ec != std::errc{} || result.ptr != end || code <= 0 || code >= 32) {
             continue;
         }
-        if (std::string_view(field) == "TECSOU") {
-            // S-65 Annex B's S-57 to S-101 sounding technique conversions.
-            if (code == 6) code = 18;
-            else if (code == 7) code = 15;
-            else if (code == 14) code = 17;
-        }
+        if (!feature.native() && field.s57 == "TECSOU") code = s101VerticalTechnique(code);
         flags |= 1u << code;
     }
     return flags;

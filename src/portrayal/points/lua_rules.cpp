@@ -56,10 +56,6 @@ function GetFeatureName(feature)
 end
 
 function ChartViewerRun(rule, feature, context, colocatedText, dateHighlight)
-    setmetatable(feature, {__index = function(self, key)
-        if type(key) == 'string' and key:sub(1, 1) == '!' then return rawget(self, key:sub(2)) end
-        return pointMethods[key]
-    end})
     local output = {}
     local portrayal = {
         DrawingInstructions = output,
@@ -180,37 +176,7 @@ function ChartViewerSounding(depth, scale, context, quality, technique, status, 
     return SNDFRM04(sounding, nil, context, spatial, CreateScaledDecimal(depth, scale))
 end
 
-function ChartViewerSector(feature, first, last, orientation)
-    local sector = {colour = feature.colour, valueOfNominalRange = feature.valueOfNominalRange,
-        lightVisibility = feature.lightVisibility}
-    if first and last then
-        sector.sectorLimit = {
-            sectorLimitOne = {sectorBearing = CreateScaledDecimal(first, 3)},
-            sectorLimitTwo = {sectorBearing = CreateScaledDecimal(last, 3)},
-        }
-    elseif orientation then
-        sector.directionalCharacter = {
-            moireEffect = contains(feature.categoryOfLight, {16}),
-            orientation = {orientationValue = CreateScaledDecimal(orientation, 3)}
-        }
-    end
-    feature.rhythmOfLight.lightSector = {sector}
-    feature.sectorCharacteristics = {feature.rhythmOfLight}
-end
-
-function ChartViewerAppendSector(feature, member)
-    local addition = member.sectorCharacteristics[1]
-    local period = addition.signalPeriod and addition.signalPeriod:ToNumber()
-    for _, rhythm in ipairs(feature.sectorCharacteristics) do
-        if rhythm.lightCharacteristic == addition.lightCharacteristic and
-           (rhythm.signalPeriod and rhythm.signalPeriod:ToNumber()) == period and
-           rhythm.signalGroup[1] == addition.signalGroup[1] and rhythm._sequence == addition._sequence then
-            table.insert(rhythm.lightSector, addition.lightSector[1])
-            return
-        end
-    end
-    table.insert(feature.sectorCharacteristics, addition)
-end
+return pointMethods
 )";
 
 } // namespace
@@ -281,31 +247,169 @@ int catalogue_searcher(lua_State* state) {
     return 1;
 }
 
-void push_scaled(lua_State* state, double value, int digits) {
-    if (!std::isfinite(value) || std::abs(value) > 1.0e8) {
-        lua_pushnil(state);
-        return;
-    }
-    constexpr int factors[]{1, 10, 100, 1000};
+namespace {
+
+// Leaves the catalogue's decimal constructor and its arguments on the stack.
+void prepare_scaled(lua_State* state, double value, int digits) {
+    constexpr int factors[]{1, 10, 100, 1'000, 10'000, 100'000, 1'000'000};
     lua_getglobal(state, "CreateScaledDecimal");
     lua_pushinteger(state, std::llround(value * factors[digits]));
     lua_pushinteger(state, digits);
-    call(state, 2, 1);
 }
 
-void set_number(lua_State* state, int feature, const char* name, int value) {
-    lua_pushinteger(state, value);
-    lua_setfield(state, feature, name);
-}
+constexpr double max_scaled = 1.0e8;
 
-void set_list(lua_State* state, int feature, const char* name, const std::vector<int>& values) {
-    lua_createtable(state, static_cast<int>(values.size()), 0);
-    int index = 1;
-    for (auto value : values) {
-        lua_pushinteger(state, value);
-        lua_seti(state, -2, index++);
+struct AttributePart {
+    int index{}; // Zero without a number.
+    bool nested{};
+};
+
+// Matches "name", "name.part", "name[2]" and "name[2].part" below a parent path.
+std::optional<AttributePart> attribute_part(const RuleAttribute& attribute, std::string_view parent,
+                                            std::string_view name) {
+    auto path = attribute.path;
+    if (!path.starts_with(parent)) return std::nullopt;
+    path.remove_prefix(parent.size());
+    if (!path.starts_with(name)) return std::nullopt;
+    path.remove_prefix(name.size());
+    AttributePart part;
+    if (path.starts_with('[')) {
+        const auto close = path.find(']');
+        if (close == path.npos) return std::nullopt;
+        std::from_chars(path.data() + 1, path.data() + close, part.index);
+        path.remove_prefix(close + 1);
     }
-    lua_setfield(state, feature, name);
+    part.nested = attribute.type == AttributeType::complex || path.starts_with('.');
+    return part.nested || path.empty() ? std::optional(part) : std::nullopt;
+}
+
+bool push_value(lua_State* state, const RuleAttribute& attribute, AttributeType type) {
+    const auto text = attribute.text;
+    switch (type) {
+        case AttributeType::integer:
+            if (const auto value = number<int>(text)) {
+                lua_pushinteger(state, *value);
+                return true;
+            }
+            return false;
+        case AttributeType::real: {
+            const auto value = number<double>(text);
+            if (!value || std::abs(*value) > max_scaled) return false;
+            // Rules may print a native value, so keep the decimals it was encoded with.
+            const auto point = text.find('.');
+            const auto digits = attribute.type || text.find_first_of("eE") != text.npos ? 3 :
+                point == text.npos ? 0 : static_cast<int>(std::min<std::size_t>(6, text.size() - point - 1));
+            prepare_scaled(state, *value, digits);
+            lua_call(state, 2, 1);
+            return true;
+        }
+        case AttributeType::boolean:
+            if (text != "true" && text != "false") return false;
+            lua_pushboolean(state, text == "true");
+            return true;
+        default:
+            if (text.empty()) return false;
+            lua_pushlstring(state, text.data(), text.size());
+            return true;
+    }
+}
+
+// The complex attribute that owns a path such as "sectorCharacteristics[1].".
+std::string_view container_of(std::string_view parent) {
+    parent.remove_suffix(1);
+    if (parent.ends_with(']')) parent = parent.substr(0, parent.rfind('['));
+    const auto dot = parent.rfind('.');
+    return dot == parent.npos ? parent : parent.substr(dot + 1);
+}
+
+// Lua's __index of a feature and of its complex attributes. It decodes only
+// what the rule asks for and keeps the result in the table. Both upvalues, the
+// feature and its methods, belong to the rule state. Lua reports errors with
+// longjmp, so nothing here may own memory.
+int feature_index(lua_State* state) {
+    constexpr int self = 1;
+    constexpr int key = 2;
+    if (lua_type(state, key) != LUA_TSTRING) return 0;
+    const char* name = lua_tostring(state, key);
+    if (*name >= 'A' && *name <= 'Z') {
+        lua_pushvalue(state, key);
+        lua_rawget(state, lua_upvalueindex(2));
+        return 1;
+    }
+    if (*name == '!' || *name == '@') {
+        // The catalogue's marks for "may be unbound" and "keep unknown values".
+        lua_pushstring(state, ++name);
+        lua_replace(state, key);
+        lua_pushvalue(state, key);
+        if (lua_rawget(state, self) != LUA_TNIL) return 1;
+        lua_pop(state, 1);
+    }
+    const auto& feature = *static_cast<const RuleFeature*>(lua_touserdata(state, lua_upvalueindex(1)));
+    lua_pushliteral(state, "_path");
+    const bool nested = lua_rawget(state, self) == LUA_TSTRING;
+    const char* parent = nested ? lua_tostring(state, -1) : "";
+    const auto push_part = [&](const RuleAttribute& attribute, AttributePart part, AttributeType type) {
+        if (!part.nested) return push_value(state, attribute, type);
+        lua_createtable(state, 0, 4);
+        lua_pushliteral(state, "_path");
+        if (part.index) {
+            lua_pushfstring(state, "%s%s[%d].", parent, name, part.index);
+        } else {
+            lua_pushfstring(state, "%s%s.", parent, name);
+        }
+        lua_rawset(state, -3);
+        lua_getmetatable(state, self);
+        lua_setmetatable(state, -2);
+        return true;
+    };
+    // The next item after the given one. A later entry replaces an earlier
+    // one, so conversions can refine what the crosswalk supplied.
+    const auto next = [&](int after) {
+        std::pair<const RuleAttribute*, AttributePart> found{};
+        for (const auto& attribute : feature.attributes()) {
+            const auto part = attribute_part(attribute, parent, name);
+            if (!part || part->index <= after || (found.first && part->index > found.second.index)) continue;
+            found = {&attribute, *part};
+        }
+        return found;
+    };
+    const auto [first, part] = next(-1);
+    const auto* known = catalogueAttribute(name);
+    const auto type = first && first->type ? *first->type : known ? known->type : AttributeType::text;
+    const bool repeats = first && first->type && !part.nested ? first->repeats :
+        known ? attributeRepeats(*known, nested ? container_of(parent) : feature.type()) : part.index > 0;
+    if (!repeats) {
+        if (!first || !push_part(*first, part, type)) return 0;
+    } else {
+        lua_createtable(state, 1, 0);
+        const auto list = lua_absindex(state, -1);
+        lua_Integer count = 0;
+        for (auto item = next(-1); item.first; item = next(item.second.index)) {
+            if (type == AttributeType::integer && !item.second.nested) {
+                each_integer(item.first->text, [&](int value) {
+                    lua_pushinteger(state, value);
+                    lua_seti(state, list, ++count);
+                });
+            } else if (push_part(*item.first, item.second, type)) {
+                lua_seti(state, list, ++count);
+            }
+        }
+    }
+    lua_pushvalue(state, key);
+    lua_pushvalue(state, -2);
+    lua_rawset(state, self);
+    return 1;
+}
+
+} // namespace
+
+void push_scaled(lua_State* state, double value) {
+    if (!std::isfinite(value) || std::abs(value) > max_scaled) {
+        lua_pushnil(state);
+        return;
+    }
+    prepare_scaled(state, value, 3);
+    call(state, 2, 1);
 }
 
 void push_list_mask(lua_State* state, std::uint32_t mask) {
@@ -323,418 +427,15 @@ void scale_field(lua_State* state, int feature, const char* name, double value) 
     lua_setfield(state, feature, name);
 }
 
-void push_vertical_clearance(lua_State* state, const EncPoint& point, std::string_view source) {
-    lua_createtable(state, 0, 3);
-    const auto clearance = lua_absindex(state, -1);
-    if (const auto value = number<double>(get(point, source))) {
-        scale_field(state, clearance, "verticalClearanceValue", *value);
-    }
-    if (const auto uncertainty = number<double>(get(point, "VERACC"))) {
-        lua_createtable(state, 0, 1);
-        scale_field(state, lua_absindex(state, -1), "uncertaintyFixed", *uncertainty);
-        lua_setfield(state, clearance, "verticalUncertainty");
-    }
-}
-
-void set_text(lua_State* state, int feature, const char* name, std::string_view value) {
-    if (!value.empty()) {
-        lua_pushlstring(state, value.data(), value.size());
-        lua_setfield(state, feature, name);
-    }
-}
-
-std::string s100_date(std::string_view input) {
-    if (input.size() == 8 && std::ranges::all_of(input, [](char character) {
-            return character >= '0' && character <= '9';
-        })) {
-        return std::string(input.substr(0, 4)) + '-' + std::string(input.substr(4, 2)) + '-' +
-               std::string(input.substr(6, 2));
-    }
-    return {};
-}
-
-void push_seabed_characteristics(lua_State* state, const EncPoint& point, int feature) {
-    constexpr std::array<std::string_view, 19> natures{
-        "", "M", "Cy", "Si", "S", "St", "G", "P", "Cb", "R", "", "R", "", "", "Co", "", "", "Sh", "R",
-    };
-    constexpr std::array<std::string_view, 11> qualifiers{
-        "", "f", "m", "c", "bk", "sy", "so", "sf", "v", "ca", "h",
-    };
-    const auto nature = seabed_layers(get(point, "NATSUR"));
-    const auto quality = seabed_layers(get(point, "NATQUA"));
-    std::string label;
-    lua_createtable(state, 4, 0);
-    int index = 1;
-    for (std::size_t layer = 0; layer < nature.size(); ++layer) {
-        std::string layer_label;
-        for (std::size_t part = 0; part < nature[layer].size(); ++part) {
-            const auto kind = static_cast<std::size_t>(nature[layer][part]);
-            if (kind >= natures.size() || natures[kind].empty()) continue;
-            const auto qualifier = layer < quality.size() && part < quality[layer].size()
-                ? static_cast<std::size_t>(quality[layer][part]) : 0;
-            lua_createtable(state, 0, 3);
-            const auto characteristics = lua_absindex(state, -1);
-            set_number(state, characteristics, "natureOfSurface", static_cast<int>(kind));
-            set_number(state, characteristics, "underlyingLayer", static_cast<int>(layer));
-            if (!layer_label.empty()) layer_label += ' ';
-            if (qualifier > 0 && qualifier < qualifiers.size()) {
-                set_number(state, characteristics, "natureOfSurfaceQualifyingTerms", static_cast<int>(qualifier));
-                layer_label += qualifiers[qualifier];
-            }
-            layer_label += natures[kind];
-            lua_seti(state, -2, index++);
-        }
-        if (!layer_label.empty()) {
-            if (!label.empty()) label += '/';
-            label += layer_label;
-        }
-    }
-    const bool hard_bottom = nature.empty() && quality.size() == 1 &&
-        std::ranges::equal(quality.front(), std::array{10});
-    if (hard_bottom) {
-        lua_createtable(state, 0, 2);
-        const auto characteristics = lua_absindex(state, -1);
-        set_number(state, characteristics, "natureOfSurfaceQualifyingTerms", 10);
-        set_number(state, characteristics, "underlyingLayer", 0);
-        lua_seti(state, -2, index);
-    }
-    lua_setfield(state, feature, "surfaceCharacteristics");
-    if (hard_bottom) {
-        lua_pushboolean(state, true);
-        lua_setfield(state, feature, "_hardBottom");
-    }
-    set_text(state, feature, "_seabedLabel", label);
-}
-
-void push_feature(lua_State* state, const EncPoint& point, const char* rule, std::optional<int> topmark,
-                  int primitive) {
-    lua_createtable(state, 0, 20);
-    const auto feature = lua_absindex(state, -1);
-    lua_pushstring(state, rule);
-    lua_setfield(state, feature, "Code");
-    set_number(state, feature, "PrimitiveType", primitive);
-    if (std::string_view(rule) == "VirtualAISAidToNavigation") {
-        set_number(state, feature, "virtualAISAidToNavigationType", virtual_aid_type(point).value_or(0));
-    }
-
-    // Some mandatory list fields may be empty after an S-57 unknown attribute value.
-    for (const char* name : {"colour", "status", "signalGeneration", "featureName",
-                            "categoryOfAnchorage", "categoryOfSpecialPurposeMark", "categoryOfLight",
-                            "categoryOfAirportAirfield", "restriction"}) {
-        lua_newtable(state);
-        lua_setfield(state, feature, name);
-    }
-    if (const auto quality = number<int>(get(point, "QUAPOS"))) {
-        lua_createtable(state, 0, 1);
-        set_number(state, lua_absindex(state, -1), "qualityOfHorizontalMeasurement", *quality);
-        lua_setfield(state, feature, "_spatialQuality");
-    }
-    if (point.acronym == "M_QUAL") {
-        // S-65 Annex B §2.2.3.1 preserves CATZOC as the basis of transitional portrayal.
-        lua_createtable(state, 1, 0);
-        lua_createtable(state, 0, 1);
-        if (const auto category = number<int>(get(point, "CATZOC"));
-            category && *category >= 1 && *category <= 6) {
-            set_number(state, lua_absindex(state, -1), "categoryOfZoneOfConfidenceInData", *category);
-        }
-        lua_seti(state, -2, 1);
-        lua_setfield(state, feature, "zoneOfConfidence");
-    }
-    for (const auto& [key, value] : point.attributes) {
-        const auto attribute = std::ranges::find(attributes, key, &Attribute::source);
-        if (attribute == std::ranges::end(attributes)) {
-            continue;
-        }
-        switch (attribute->kind) {
-            case ValueKind::integer:
-                if (const auto parsed = number<int>(value)) {
-                    set_number(state, feature, attribute->target, *parsed);
-                }
-                break;
-            case ValueKind::list: {
-                auto values = integer_list(value);
-                if (key == "TECSOU") {
-                    std::ranges::transform(values, values.begin(), vertical_technique);
-                }
-                set_list(state, feature, attribute->target, values);
-                break;
-            }
-            case ValueKind::scaled:
-                if (const auto parsed = number<double>(value)) {
-                    scale_field(state, feature, attribute->target, *parsed);
-                }
-                break;
-            case ValueKind::text_list:
-                lua_createtable(state, 1, 0);
-                if (!value.empty()) {
-                    lua_pushlstring(state, value.data(), value.size());
-                    lua_seti(state, -2, 1);
-                }
-                lua_setfield(state, feature, attribute->target);
-                break;
-            case ValueKind::radar_conspicuous:
-                // S-65 §12.12 also treats a conspicuous radar reflector as true.
-                if (const auto parsed = number<int>(value); parsed && *parsed >= 1 && *parsed <= 3) {
-                    lua_pushboolean(state, *parsed != 2);
-                    lua_setfield(state, feature, attribute->target);
-                }
-                break;
-        }
-    }
-    if (point.acronym == "NAVLNE") {
-        if (const auto category = number<int>(get(point, "CATNAV"))) {
-            set_number(state, feature, "categoryOfNavigationLine", *category);
-        }
-        lua_createtable(state, 0, 1);
-        if (const auto bearing = number<double>(get(point, "ORIENT"));
-            bearing && *bearing >= 0.0 && *bearing <= 360.0) {
-            scale_field(state, lua_absindex(state, -1), "orientationValue", *bearing);
-        }
-        lua_setfield(state, feature, "orientation");
-    }
-    if (point.acronym == "DISMAR") {
-        // Inland distance marks carry the chainage in wtwdis. A legacy S-57
-        // dictionary may omit its unit, so display the source number alone.
-        if (const auto distance = number<double>(get(point, "wtwdis")); distance && std::isfinite(*distance)) {
-            lua_createtable(state, 0, 1);
-            lua_pushnumber(state, *distance);
-            lua_setfield(state, -2, "waterwayDistance");
-            lua_setfield(state, feature, "measuredDistanceValue");
-        }
-    }
-    const auto name = get(point, "OBJNAM");
-    if (!name.empty()) {
-        lua_getfield(state, feature, "featureName");
-        lua_createtable(state, 0, 1);
-        lua_pushlstring(state, name.data(), name.size());
-        lua_setfield(state, -2, "name");
-        lua_seti(state, -2, 1);
-        lua_pop(state, 1);
-    }
-    auto information = get(point, "INFORM");
-    if (information.empty()) {
-        information = get(point, "NINFOM");
-    }
-    const auto file = get(point, "TXTDSC");
-    if (!information.empty() || !file.empty()) {
-        lua_createtable(state, 1, 0);
-        lua_createtable(state, 0, 2);
-        const auto item = lua_absindex(state, -1);
-        set_text(state, item, "text", information);
-        set_text(state, item, "fileReference", file);
-        lua_seti(state, -2, 1);
-        lua_setfield(state, feature, "information");
-    }
-    const auto start_date = s100_date(get(point, "DATSTA"));
-    const auto end_date = s100_date(get(point, "DATEND"));
-    if (!start_date.empty() || !end_date.empty()) {
-        lua_createtable(state, 0, 2);
-        const auto item = lua_absindex(state, -1);
-        set_text(state, item, "dateStart", start_date);
-        set_text(state, item, "dateEnd", end_date);
-        lua_setfield(state, feature, "fixedDateRange");
-    }
-    if (point.acronym == "WRECKS" && get(point, "VALSOU").empty() &&
-        get(point, "HEIGHT").empty() && get(point, "WATLEV").empty()) {
-        // Preserve the S-52 WRECKS05 clearance for a categorized wreck with
-        // unknown water level and no surveyed sounding or height.
-        const auto category = number<int>(get(point, "CATWRK"));
-        if (category == 2) {
-            scale_field(state, feature, "defaultClearanceDepth", -15.0);
-        } else if (category == 1) {
-            const auto seabed = number<double>(get(point, "SURROUNDING_DEPTH")).value_or(0.0);
-            scale_field(state, feature, "defaultClearanceDepth", std::max(20.1, seabed - 66.0));
-        }
-    }
-    if (point.acronym == "OBSTRN" && std::string_view(rule) == "Obstruction") {
-        // These standardized S-57 INFORM values convert to S-101 category values.
-        // Volcanoes are valid only as point features.
-        if (primitive == 1 && information_is(point, "Active submarine volcano")) {
-            set_number(state, feature, "categoryOfObstruction", 21);
-        } else if (information_is(point, "Wave energy device")) {
-            set_number(state, feature, "categoryOfObstruction", 12);
-        } else if (information_is(point, "Underwater turbine")) {
-            set_number(state, feature, "categoryOfObstruction", 20);
-        } else if (information_is(point, "Decommissioned platform jacket")) {
-            set_number(state, feature, "categoryOfObstruction", 24);
-        }
-    }
-    if (point.acronym == "OBSTRN" && std::string_view(rule) == "Dam") {
-        set_number(state, feature, "categoryOfDam", 1);
-    }
-    if (point.acronym == "CTRPNT") {
-        const auto category = number<int>(get(point, "CATCTR"));
-        set_list(state, feature, "categoryOfLandmark", {category == 1 ? 22 : 23});
-        set_number(state, feature, "visualProminence", 2);
-    }
-    if (point.s101_type == "MooringArea") {
-        set_list(state, feature, "categoryOfMooringArea", integer_list(get(point, "categoryOfMooringArea")));
-    }
-    if (point.acronym == "RESARE") {
-        auto categories = integer_list(get(point, "CATREA"));
-        std::ranges::replace(categories, 26, 32);
-        set_list(state, feature, "categoryOfRestrictedArea", categories);
-        set_list(state, feature, "restriction", integer_list(get(point, "RESTRN")));
-    }
-    if (point.acronym == "OSPARE") {
-        // S-65 Annex B §11.7.4 maps wind and tank farms from CATPRA.
-        // S-57 can identify wave and current farms in a standardized INFORM value.
-        const auto category = number<int>(get(point, "CATPRA"));
-        if (category == 9) {
-            set_number(state, feature, "categoryOfOffshoreProductionArea", 1);
-        } else if (category == 8) {
-            set_number(state, feature, "categoryOfOffshoreProductionArea", 4);
-        } else if (information_is(point, "Wave farm")) {
-            set_number(state, feature, "categoryOfOffshoreProductionArea", 2);
-        } else if (information_is(point, "Current farm")) {
-            set_number(state, feature, "categoryOfOffshoreProductionArea", 3);
-        }
-    }
-    if (point.acronym == "RDOCAL") {
-        // S-101 uses an orientation list that may be empty. An S-57 radio
-        // calling-in feature carries at most one bearing.
-        lua_createtable(state, 1, 0);
-        if (const auto orientation = number<double>(get(point, "ORIENT"));
-            orientation && *orientation >= 0 && *orientation <= 360) {
-            push_scaled(state, *orientation);
-            lua_seti(state, -2, 1);
-        }
-        lua_setfield(state, feature, "orientationValue");
-    }
-    if (point.acronym == "SMCFAC" && std::string_view(rule) == "MooringBuoy") {
-        // S-65 Annex B §4.6.5 supplies a spherical shape for a converted visitors' mooring.
-        set_number(state, feature, "buoyShape", 3);
-        lua_pushboolean(state, true);
-        lua_setfield(state, feature, "visitorsMooring");
-    }
-    if (point.acronym == "MORFAC") {
-        const auto category = number<int>(get(point, "CATMOR"));
-        if (category == 1 || category == 2) {
-            set_number(state, feature, "categoryOfDolphin", *category);
-        } else if (category == 4) {
-            set_number(state, feature, "categoryOfShorelineConstruction", 23);
-        } else if (category == 7 && get(point, "BOYSHP").empty()) {
-            set_number(state, feature, "buoyShape", 3);
-        }
-    }
-    if (const auto category = number<int>(get(point, "CATTRK"))) {
-        lua_pushboolean(state, *category == 1);
-        lua_setfield(state, feature, "basedOnFixedMarks");
-    }
-    const auto span_rule = std::string_view(rule);
-    if (primitive == 1 && (point.acronym == "BRIDGE" || point.acronym == "DAMCON")) {
-        // S-65 §§4.8.5 and 4.8.10 convert point dams and bridges to landmarks.
-        set_list(state, feature, "categoryOfLandmark", {point.acronym == "BRIDGE" ? 26 : 27});
-        if (get(point, "CONVIS").empty()) {
-            set_number(state, feature, "visualProminence", 2);
-        }
-    } else if (point.acronym == "BRIDGE") {
-        lua_pushboolean(state, bridge_opens(point));
-        lua_setfield(state, feature, "openingBridge");
-    }
-    if (point.acronym == "TUNNEL" || point.acronym == "CONVYR" ||
-        span_rule == "SpanFixed" || span_rule == "SpanOpening") {
-        if (const auto horizontal_clearance = number<double>(get(point, "HORCLR"))) {
-            lua_createtable(state, 0, 2);
-            const auto clearance = lua_absindex(state, -1);
-            scale_field(state, clearance, "horizontalClearanceValue", *horizontal_clearance);
-            if (const auto uncertainty = number<double>(get(point, "HORACC"))) {
-                scale_field(state, clearance, "horizontalDistanceUncertainty", *uncertainty);
-            }
-            lua_setfield(state, feature, "horizontalClearanceFixed");
-        }
-        if (span_rule == "SpanOpening") {
-            push_vertical_clearance(state, point, "VERCCL");
-            lua_setfield(state, feature, "verticalClearanceClosed");
-            push_vertical_clearance(state, point, "VERCOP");
-            const auto open_value = std::ranges::find(point.attributes, "VERCOP",
-                                                         &std::pair<std::string, std::string>::first);
-            lua_pushboolean(state, open_value == point.attributes.end());
-            lua_setfield(state, -2, "verticalClearanceUnlimited");
-            lua_setfield(state, feature, "verticalClearanceOpen");
-        } else if (span_rule == "SpanFixed" || number<double>(get(point, "VERCLR"))) {
-            push_vertical_clearance(state, point, "VERCLR");
-            lua_setfield(state, feature, "verticalClearanceFixed");
-        }
-    } else if (point.acronym == "CBLOHD" || point.acronym == "PIPOHD") {
-        if (number<double>(get(point, "VERCLR"))) {
-            push_vertical_clearance(state, point, "VERCLR");
-            lua_setfield(state, feature, "verticalClearanceFixed");
-        }
-        if (point.acronym == "CBLOHD" && number<double>(get(point, "VERCSA"))) {
-            push_vertical_clearance(state, point, "VERCSA");
-            lua_setfield(state, feature, "verticalClearanceSafe");
-        }
-    }
-    if (topmark) {
-        lua_createtable(state, 0, 1);
-        lua_pushinteger(state, *topmark);
-        lua_setfield(state, -2, "topmarkDaymarkShape");
-        lua_setfield(state, feature, "topmark");
-    }
-    if (point.acronym == "TS_FEB" || point.acronym == "CURENT") {
-        lua_createtable(state, 0, 1);
-        if (const auto speed = number<double>(get(point, "CURVEL"))) {
-            scale_field(state, lua_absindex(state, -1), "speedMaximum", *speed);
-        }
-        lua_setfield(state, feature, "speed");
-    }
-    if (point.acronym == "MAGVAR") {
-        // S-101 encodes the S-57 reference year as a year-only truncated date.
-        const auto year = trimmed(get(point, "RYRMGV"));
-        if (year.size() == 4 && number<int>(year).value_or(0) > 0) {
-            set_text(state, feature, "referenceYearForMagneticVariation", std::string(year) + "----");
-        }
-    }
-    if (point.acronym == "LOCMAG") {
-        // S-65 Annex B §3.1.2 converts VALLMA in decimal minutes to the
-        // S-101 complex attribute in degrees. An absent value has no label.
-        const auto value = number<double>(get(point, "VALLMA"));
-        lua_createtable(state, value ? 1 : 0, 0);
-        if (value) {
-            lua_createtable(state, 0, 1);
-            scale_field(state, lua_absindex(state, -1), "magneticAnomalyValue", *value / 60.0);
-            lua_seti(state, -2, 1);
-        }
-        lua_setfield(state, feature, "valueOfLocalMagneticAnomaly");
-    }
-    if (point.acronym == "SBDARE") {
-        push_seabed_characteristics(state, point, feature);
-    }
-    if (point.acronym == "LIGHTS") {
-        const auto range = number<double>(get(point, "VALNMR"));
-        lua_pushboolean(state, range && *range >= 10.0);
-        lua_setfield(state, feature, "majorLight");
-        lua_createtable(state, 0, 3);
-        const auto rhythm = lua_absindex(state, -1);
-        if (const auto characteristic = number<int>(get(point, "LITCHR"))) {
-            set_number(state, rhythm, "lightCharacteristic", *characteristic);
-        }
-        if (const auto period = number<double>(get(point, "SIGPER"))) {
-            scale_field(state, rhythm, "signalPeriod", *period);
-        }
-        lua_createtable(state, 1, 0);
-        const auto signal_group = get(point, "SIGGRP");
-        if (!signal_group.empty()) {
-            lua_pushlstring(state, signal_group.data(), signal_group.size());
-            lua_seti(state, -2, 1);
-        }
-        lua_setfield(state, rhythm, "signalGroup");
-        set_text(state, rhythm, "_sequence", get(point, "SIGSEQ"));
-        lua_setfield(state, feature, "rhythmOfLight");
-        if (std::string_view(rule) == "LightSectored") {
-            lua_getglobal(state, "ChartViewerSector");
-            lua_pushvalue(state, feature);
-            for (const auto attribute : {"SECTR1", "SECTR2", "ORIENT"}) {
-                if (const auto value = number<double>(get(point, attribute)); value && *value >= 0.0 && *value <= 360.0) {
-                    lua_pushinteger(state, std::llround(*value * 1000.0));
-                } else {
-                    lua_pushnil(state);
-                }
-            }
-            call(state, 4, 0);
-        }
-    }
+void Rules::push_feature() {
+    auto* state = state_.get();
+    lua_createtable(state, 0, 12);
+    lua_pushstring(state, feature_.type());
+    lua_setfield(state, -2, "Code");
+    lua_pushinteger(state, feature_.primitive());
+    lua_setfield(state, -2, "PrimitiveType");
+    lua_rawgeti(state, LUA_REGISTRYINDEX, feature_metatable_);
+    lua_setmetatable(state, -2);
 }
 
 Rules::Rules(std::shared_ptr<const PreparedCatalogue> catalogue, const PortrayalSettings& settings)
@@ -759,8 +460,13 @@ Rules::Rules(std::shared_ptr<const PreparedCatalogue> catalogue, const Portrayal
     }
     lua_pop(state, 2);
 
+    lua_createtable(state, 0, 1);
+    lua_pushlightuserdata(state, &feature_);
     load_script(state, host, "ChartViewerHost");
-    call(state, 0, 0);
+    call(state, 0, 1);
+    lua_pushcclosure(state, feature_index, 2);
+    lua_setfield(state, -2, "__index");
+    feature_metatable_ = luaL_ref(state, LUA_REGISTRYINDEX);
     load_module("S100Scripting");
     load_module("SNDFRM04");
     configure(settings);
@@ -961,12 +667,10 @@ std::vector<std::string> S101GeometryPortrayal::commands(const EncPoint& feature
         // The original bridge still supplies the name, while the span supplies
         // the clearance labels and linework for this source geometry.
         const char* span = nullptr;
-        if (feature.acronym == "BRIDGE" && primitive != 1) {
+        if (feature.acronym == "BRIDGE" && primitive != 1 && (!feature.native_s101 || community_mark(feature))) {
             const bool horizontal = !get(feature, "HORCLR").empty();
             if (bridge_opens(feature)) {
-                const auto open = std::ranges::find(feature.attributes, "VERCOP",
-                                                       &std::pair<std::string, std::string>::first);
-                if (horizontal || open != feature.attributes.end() || !get(feature, "VERCCL").empty()) {
+                if (horizontal || has(feature, "VERCOP") || !get(feature, "VERCCL").empty()) {
                     span = "SpanOpening";
                 }
             } else if (horizontal || !get(feature, "VERCLR").empty()) {

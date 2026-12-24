@@ -14,7 +14,7 @@ std::uint32_t visibilityDenominator(std::string_view value) {
         ? static_cast<std::uint32_t>(*scale) : 0U;
 }
 
-bool hasCategory(const EncPoint& point, std::string_view attribute, std::initializer_list<int> codes) {
+bool hasCategory(const EncPoint& point, Field attribute, std::initializer_list<int> codes) {
     auto values = unwrapped_list(get(point, attribute));
     while (!values.empty()) {
         const auto delimiter = values.find(',');
@@ -152,7 +152,7 @@ float compilationLimit(float compilationScale, SemanticLimit limit, bool inland)
 }
 
 bool oseaPassageLight(const EncPoint& point, std::uint32_t sourceScale) {
-    return sourceScale >= 5'000'000 && !get(point, "PORTRAYAL_OSEA").empty() &&
+    return sourceScale >= 5'000'000 && community_mark(point) &&
         (point.acronym == "LIGHTS" || !get(point, "PORTRAYAL_LIGHTHOUSE").empty());
 }
 
@@ -163,7 +163,7 @@ VisibilityMetadata pointVisibility(const EncPoint& point, float compilationScale
     const auto limits = passageLight ? SemanticLimit{VisibilityClass::landfall, 500, 32} :
         classify(point, usageBand, inland);
     auto rule = visibilityDenominator(get(point, "PORTRAYAL_RULE_SCALE"));
-    if (point.acronym == "LNDELV" && !get(point, "PORTRAYAL_OSEA").empty()) {
+    if (point.acronym == "LNDELV" && community_mark(point)) {
         // A multi-role OSM landmark can inherit the SCAMIN of a major aid.
         // Limit its spot height independently, including both text labels.
         const auto height = number<double>(get(point, "ELEVAT")).value_or(0);

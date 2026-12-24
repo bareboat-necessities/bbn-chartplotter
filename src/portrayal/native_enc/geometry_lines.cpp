@@ -180,7 +180,7 @@ void GeometryReader::line_stroke(const OGRLineString& source, const Chart1Stroke
 }
 
 void GeometryReader::hazard_line(const OGRLineString& source, std::string_view acronym,
-                 const OGRFeature& feature) {
+                 const ChartRow& feature) {
     OGRLineString projected;
     for (int i = 0; i < source.getNumPoints(); ++i) {
         const auto position = project(source, i);

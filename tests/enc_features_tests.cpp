@@ -19,6 +19,7 @@
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/chart_projection.hpp"
 #include "portrayal/enc.hpp"
+#include "portrayal/point_fields.hpp"
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -176,10 +177,7 @@ void testInlandProfile(const std::filesystem::path& workspace) {
     };
     bool notice{}, chainage{}, riverName{};
     consumer.point = [&](chart::EncPoint point) {
-        const auto field = [&](std::string_view name) -> std::string_view {
-            const auto found = std::ranges::find(point.attributes, name, &std::pair<std::string, std::string>::first);
-            return found == point.attributes.end() ? std::string_view{} : found->second;
-        };
+        const auto field = [&](chart::Field name) { return chart::get(point, name); };
         if (point.acronym == "NOTMRK") notice = field("fnctnm") == "1" && field("SCAMIN") == "22000";
         if (point.acronym == "DISMAR") chainage = field("wtwdis") == "10.2" && field("SCAMIN") == "8000";
         if (point.acronym == "NEWOBJ" && field("ENC_PLACE_CLASS") == "WTWAXS") {
@@ -375,10 +373,7 @@ void testCommunityPlaceName(const std::filesystem::path& workspace) {
     std::vector<unsigned> crossingScales;
     std::set<std::string> coastalNames;
     consumer.point = [&](chart::EncPoint point) {
-        const auto field = [&](std::string_view name) -> std::string {
-            const auto i = std::ranges::find(point.attributes, name, &std::pair<std::string, std::string>::first);
-            return i == point.attributes.end() ? std::string{} : i->second;
-        };
+        const auto field = [&](chart::Field name) { return std::string(chart::get(point, name)); };
         if (point.acronym == "CRANES" && field("PRIM") == "1") ++cranes;
         if ((point.acronym == "BCNSPP" || point.acronym == "BOYSPP") && field("PRIM") == "1") ++pointEquipment;
         if (point.acronym == "BCNSPP") {

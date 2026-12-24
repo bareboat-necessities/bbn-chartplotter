@@ -8,10 +8,8 @@ namespace chart {
 
 namespace point_detail {
 
-std::string_view get(const EncPoint& point, std::string_view acronym) {
-    const auto field = std::ranges::find(point.attributes, acronym,
-                                         &std::pair<std::string, std::string>::first);
-    return field == point.attributes.end() ? std::string_view{} : std::string_view(field->second);
+bool community_mark(const EncPoint& point) {
+    return !get(point, "PORTRAYAL_OSEA").empty();
 }
 
 std::string_view trimmed(std::string_view value) {
@@ -35,18 +33,8 @@ std::string_view unwrapped_list(std::string_view input) {
 }
 
 std::vector<int> integer_list(std::string_view input) {
-    input = unwrapped_list(input);
     std::vector<int> values;
-    while (!input.empty()) {
-        const auto delimiter = input.find(',');
-        if (const auto parsed = number<int>(input.substr(0, delimiter))) {
-            values.push_back(*parsed);
-        }
-        if (delimiter == std::string_view::npos) {
-            break;
-        }
-        input.remove_prefix(delimiter + 1);
-    }
+    each_integer(input, [&](int value) { values.push_back(value); });
     return values;
 }
 
@@ -109,7 +97,8 @@ std::string paper_fog_caption(const EncPoint& point) {
     const auto category = number<unsigned>(get(point, "CATFOG")).value_or(0);
     if (category == 0 || category >= types.size()) return {};
     std::string caption(types[category]);
-    auto groups = trimmed(get(point, "SIGGRP"));
+    const auto signals = signalGroups(point);
+    auto groups = trimmed(signals);
     while (!groups.empty()) {
         const bool bracketed = groups.starts_with('(');
         const auto end = bracketed ? groups.find(')') : groups.size();
@@ -123,7 +112,7 @@ std::string paper_fog_caption(const EncPoint& point) {
         if (!bracketed) break;
         groups.remove_prefix(end + 1);
     }
-    const auto append = [&](std::string_view key, const char* unit) {
+    const auto append = [&](Field key, const char* unit) {
         if (const auto value = number<double>(get(point, key)); value && *value > 0) {
             char buffer[32];
             if (const auto [end, error] = std::to_chars(buffer, buffer + sizeof(buffer), *value);
@@ -134,7 +123,7 @@ std::string paper_fog_caption(const EncPoint& point) {
             }
         }
     };
-    append("SIGPER", "s");
+    append(signalPeriod, "s");
     append("VALMXR", "M");
     const auto generation = integer_list(get(point, "SIGGEN"));
     if (std::ranges::any_of(generation, [](auto code) { return code == 3 || code == 5 || code == 6; })) {
@@ -146,7 +135,8 @@ std::string paper_fog_caption(const EncPoint& point) {
 std::string paper_racon_caption(const EncPoint& point) {
     const auto category = number<int>(get(point, "CATRTB"));
     if (category != 2 && category != 3) return {};
-    auto group = trimmed(get(point, "SIGGRP"));
+    const auto signals = signalGroups(point);
+    auto group = trimmed(signals);
     if (group.size() >= 2 && group.starts_with('(') && group.ends_with(')')) {
         group = group.substr(1, group.size() - 2);
     }
@@ -173,7 +163,7 @@ bool bridge_opens(const EncPoint& feature) {
 
 const char* feature_code(const EncPoint& point, int primitive) {
     if (!point.s101_type.empty()) return point.s101_type.c_str();
-    const auto mode = [&point](std::string_view key) { return number<int>(get(point, key)).value_or(0); };
+    const auto mode = [&point](Field key) { return number<int>(get(point, key)).value_or(0); };
     const auto source_primitive = primitive == 0 ? number<int>(get(point, "PRIM")).value_or(1) : primitive;
     if (point.acronym == "BOYSPP") {
         // S-65 Annex B §12.4.1.1 identifies the blue-and-yellow, vertically striped wreck mark.
