@@ -2807,16 +2807,22 @@ void testBackgroundPublication(const std::filesystem::path& root) {
     }
 
     // A new viewport cancels the batch without waiting for the disk. Finished
-    // cells are still published, and the rest can be prepared later.
+    // cells are still published, and the rest can be prepared later. A slow
+    // disk can report the first cell after all others are prepared, so one
+    // cell stays in use until the cancellation.
     const auto moved = sourcesFor(root / "moved");
     const InventoryStore after(moved.cacheDirectory / "chart-inventory.sqlite");
     std::set<std::string> kept;
     {
+        std::optional<CacheLock> held(std::in_place, moved.cacheDirectory / "noaa" / (cells[busy] + ".zip.lock"),
+                                      std::stop_token{});
         ChartLoader loader(pool);
         std::stop_source stop;
         loader.warmCached(moved, {}, cells, [&](const auto& id, auto error) {
             if (!error) kept.insert(id);
-            if (!kept.empty()) stop.request_stop();
+            if (kept.empty()) return;
+            stop.request_stop();
+            held.reset();
         }, stop.get_token());
     }
     std::size_t published = 0;
