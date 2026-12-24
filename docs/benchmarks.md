@@ -127,20 +127,28 @@ A failed group is prepared individually, and grouping stops after a second failu
 
 Online, the viewer prepares nearby cells after the visible ones, and then the rest of the downloaded archives. On Linux, new NOAA ENC and OSEA cells of these background jobs are published in groups of up to four, or after two seconds. Workers build each cell in a private directory and commit its rows without a WAL sync. A separate thread then syncs the files of the group, the feature WALs and the directories, and activates all its cells in one inventory transaction. Nothing refers to a cell before its files and rows are durable. If a group fails, its cells are published individually.
 
-| NOAA New York harbour, online with a local copy of the archives, modelled board and card | Before | After |
+| NOAA New York harbour, modelled board and card | Before | After |
 | --- | --- | --- |
-| Visible charts ready | 13.2 to 13.8 s | 11.3 to 11.5 s |
+| Visible charts ready | 13.2 to 13.8 s | 11.3 to 11.7 s |
 | 25 cells prepared | 32 to 33 s | 23 to 26 s |
 | 41 cells prepared | 46 to 48 s | 33 to 34 s |
 | Bytes written | 350 MB | 305 to 323 MB |
-| Flushes | 911 to 938 | 700 to 793 |
-| Random writes | 2,400 to 2,540 | 1,200 to 1,370 |
-| Cells prepared in 45 s while the view moves every 2 to 4 s | 36 to 44 | 55 to 57 |
-| Peak memory of the test process | 152 MB | 158 to 160 MB |
+| Flushes | 911 to 949 | 700 to 793 |
+| Random writes | 2,400 to 2,550 | 1,200 to 1,370 |
+| Peak memory of the test process | 152 to 154 MB | 158 to 160 MB |
+| Cells prepared in 45 s while the view moves every 2 to 4 s | 32 to 44 | 51 to 57 |
 
-Each range covers two or three runs. The board has 1.2 CPUs. The card is an ext4 image that writes 20 MB/s, reads 40 MB/s, needs 15 ms per flush and adds 1.8 ms to a random write. It is not a substitute for a run on a Raspberry Pi.
+| The same area, archives already downloaded | Before | After |
+| --- | --- | --- |
+| 40 cells prepared | 50 to 51 s | 36 to 37 s |
+| Bytes written | 329 MB | 294 MB |
+| Flushes | 818 to 829 | 565 to 570 |
+| Random writes | 1,860 to 1,910 | 780 to 820 |
+| Peak memory of the test process | 197 MB | 210 to 211 MB |
 
-- **A new view does not wait for the card.** The publishing thread belongs to the loader, not to the batch, and finishes the group after the view has moved on. In 34 moves, half of the views waited less than 0.1 s for background work to stop, as before.
+Each range covers at least two runs. Downloads came from a local copy, so the network is not part of these times. The board has 1.2 CPUs. The card is an ext4 image that writes 20 MB/s, reads 40 MB/s, needs 15 ms per flush and adds 1.8 ms to a random write. It is not a substitute for a run on a Raspberry Pi.
+
+- **A new view does not wait for the card.** The publishing thread belongs to the loader, not to the batch, and finishes the group after the view has moved on. In two pairs of runs with a moving view, the median wait for background work to stop fell from 0.16 and 0.30 s to 0.02 and 0.03 s, and the longest from 2.0 to 1.4 s.
 - **Checkpoints do not block commits.** The viewer's feature writer uses an 8 MiB page cache, and checkpoints after 4,096 WAL pages (16 MiB) instead of 1,000. During background preparation the publishing thread copies these pages over a second connection. Closing the viewer in the middle of the preparation took 3.0 s instead of 1.7 s, as the last pages are copied then.
 - **The mesh and the feature rows of a cell are written at the same time**, instead of one after the other.
 - **Scratch files stay off the card.** ext4 starts to write a file when it is closed after being truncated, even if it is deleted next. Scratch files are therefore opened without truncation.
