@@ -6,6 +6,9 @@
 #include "enc/feature_model_gdal.hpp"
 #include "enc/osea.hpp"
 #include "enc/feature_model_codec.hpp"
+#include "enc/s101_reader.hpp"
+#include "enc/s101_text.hpp"
+#include "enc/s101_vocabulary.hpp"
 #include "enc/s57_vocabulary.hpp"
 #include "enc/s57_slices.hpp"
 #include "portrayal/scene.hpp"
@@ -14,7 +17,6 @@
 
 #include <zstd.h>
 #include <cpl_conv.h>
-#include <cpl_vsi.h>
 
 #include <algorithm>
 #include <array>
@@ -22,10 +24,8 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
-#include <iomanip>
 #include <limits>
 #include <ranges>
-#include <sstream>
 #include <stdexcept>
 #include <type_traits>
 
@@ -302,37 +302,92 @@ void s57Links(ChartFeature& feature) {
 }
 
 void s101Links(ChartFeature& feature) {
-    for (auto& field : feature.sourceAttributes) {
-        for (const auto& [prefix, kind] : {std::pair{"infoAssociation", RecordKind::information},
-                                          std::pair{"featureAssociation", RecordKind::feature}}) {
-            const auto name = std::string(prefix) + "RecordId";
-            if (!field.code.starts_with(name)) continue;
-            const auto suffix = field.code.substr(name.size());
-            feature.links.push_back({kind, {}, attributeText(field.value()),
-                valueText(feature.sourceAttributes, std::string(prefix) + "Code" + suffix),
-                valueText(feature.sourceAttributes, std::string(prefix) + "RoleCode" + suffix)});
-        }
-    }
-    const auto* ids = featureAttribute(feature.sourceAttributes, "geometryRecordId");
-    if (!ids) return;
-    const auto add = [&](std::int64_t id, const std::string& layer, const std::string& orientation) {
-        feature.links.push_back({RecordKind::spatial, layer, layer + ':' + std::to_string(id), {}, orientation});
+    // GDAL numbers repeated associations, for example featureAssociationRefRecordId[2].
+    struct Association { std::string_view record, layer, code, role; RecordKind kind; };
+    constexpr Association associations[]{
+        {"infoAssociationRecordId", {}, "infoAssociationCode", "infoAssociationRoleCode", RecordKind::information},
+        {"featureAssociationRefRecordId", "featureAssociationRefLayerName", "featureAssociationCode",
+         "featureAssociationRoleCode", RecordKind::feature},
     };
-    if (const auto* list = std::get_if<std::vector<std::int64_t>>(ids)) {
-        const auto values = [&](std::string_view name) -> const std::vector<std::string>* {
-            const auto* field = featureAttribute(feature.sourceAttributes, name);
-            return field ? std::get_if<std::vector<std::string>>(field) : nullptr;
-        };
-        const auto* layers = values("geometryLayerName");
-        const auto* orientations = values("geometryOrientation");
-        for (std::size_t i{}; i < list->size(); ++i) {
-            add((*list)[i], layers && i < layers->size() ? (*layers)[i] : "",
-                orientations && i < orientations->size() ? (*orientations)[i] : "");
+    for (const auto& field : feature.sourceAttributes) {
+        for (const auto& association : associations) {
+            if (!field.code.starts_with(association.record)) continue;
+            const auto text = [&](std::string_view name) {
+                return valueText(feature.sourceAttributes, std::string(name).append(field.code.substr(association.record.size())));
+            };
+            feature.links.push_back({association.kind, association.layer.empty() ? std::string{} : text(association.layer),
+                attributeText(field.value()), text(association.code), text(association.role)});
         }
-    } else if (const auto* id = std::get_if<std::int64_t>(ids)) {
-        add(*id, valueText(feature.sourceAttributes, "geometryLayerName"),
-            valueText(feature.sourceAttributes, "geometryOrientation"));
     }
+    // One value is a scalar and several are a list.
+    const auto values = [&](std::string_view name) {
+        std::vector<std::string> result;
+        const auto* value = featureAttribute(feature.sourceAttributes, name);
+        if (!value) return result;
+        if (const auto* list = std::get_if<std::vector<std::string>>(value)) return *list;
+        if (const auto* ids = std::get_if<std::vector<std::int64_t>>(value)) {
+            for (const auto id : *ids) result.push_back(std::to_string(id));
+        } else {
+            result.push_back(attributeText(*value));
+        }
+        return result;
+    };
+    const auto spatial = [&](std::string_view prefix, std::string_view qualifier, const char* association) {
+        const auto ids = values(std::string(prefix) + "RecordId");
+        if (ids.empty()) return;
+        const auto layers = values(std::string(prefix) + "LayerName");
+        const auto roles = values(qualifier);
+        for (std::size_t i{}; i < ids.size(); ++i) {
+            const auto layer = i < layers.size() ? layers[i] : std::string{};
+            feature.links.push_back({RecordKind::spatial, layer, layer + ':' + ids[i], association,
+                                     i < roles.size() ? roles[i] : std::string{}});
+        }
+    };
+    spatial("geometry", "geometryOrientation", "");
+    spatial("mask", "maskIndicator", s101MaskAssociation.data());
+}
+
+// S-100 replaces the unknown parts of a date by hyphens: "----0630" and "2025----".
+// GDAL reads a full date as "2025/06/30" and a single year as a number. Use the
+// S-57 spelling for all of them: "20250630", "--0630" and "2025".
+std::string compactDate(std::string text) {
+    std::erase(text, '/');
+    if (text.starts_with("----")) text.erase(0, 2);
+    while (text.size() > 4 && text.ends_with("--")) text.resize(text.size() - 2);
+    return text;
+}
+
+// Bring the values of an S-101 record into the form of the feature catalogue.
+// GDAL numbers repeated values, as in colour[1] and colour[2]. Keep those of an
+// integer attribute together, as S-57 lists do.
+void normalizeS101(std::vector<FeatureAttribute>& attributes) {
+    std::vector<std::pair<std::size_t, std::vector<std::int64_t>>> lists;
+    std::size_t kept{};
+    for (auto& field : attributes) {
+        const std::string_view code = field.code;
+        const auto open = code.ends_with(']') ? code.rfind('[') : code.npos;
+        const auto path = code.substr(0, open);
+        const auto dot = path.rfind('.');
+        const auto* definition = catalogueAttribute(dot == path.npos ? path : path.substr(dot + 1));
+        const auto* number = std::get_if<std::int64_t>(&field.value());
+        if (definition && definition->type == AttributeType::date && !std::holds_alternative<std::monostate>(field.value())) {
+            field = {field.code, compactDate(attributeText(field.value()))};
+        } else if (definition && definition->type == AttributeType::integer && number && open != code.npos) {
+            const auto list = std::ranges::find_if(lists, [&](const auto& entry) {
+                return std::string_view(attributes[entry.first].code) == path;
+            });
+            if (list != lists.end()) {
+                list->second.push_back(*number);
+                continue;
+            }
+            lists.emplace_back(kept, std::vector{*number});
+            field.code = FeatureName(std::string(path));
+        }
+        if (&field != &attributes[kept]) attributes[kept] = std::move(field);
+        ++kept;
+    }
+    attributes.resize(kept);
+    for (auto& [index, values] : lists) attributes[index] = {attributes[index].code, std::move(values)};
 }
 
 bool s57Spatial(std::string_view layer) {
@@ -361,20 +416,6 @@ void readGeometry(ChartFeature& feature, const OGRGeometry& geometry) {
     if (geometry.exportToWkb(wkbNDR, feature.geometry.data(), wkbVariantIso) != OGRERR_NONE) {
         throw std::runtime_error("Cannot serialize chart feature " + feature.sourceId);
     }
-}
-
-int latestUpdate(const std::filesystem::path& path) {
-    int update{};
-    std::filesystem::path candidate = path;
-    for (int next = 1; next < 1000; ++next) {
-        std::ostringstream extension;
-        extension << '.' << std::setfill('0') << std::setw(3) << next;
-        candidate.replace_extension(extension.str());
-        VSIStatBufL stat{};
-        if (VSIStatL(chart::platform::narrow(candidate).c_str(), &stat) != 0 || !VSI_ISREG(stat.st_mode)) break;
-        update = next;
-    }
-    return update;
 }
 
 DatasetMetadata readMetadata(GDALDataset& dataset, const std::filesystem::path& path, EncStandard standard) {
@@ -412,10 +453,14 @@ DatasetMetadata readMetadata(GDALDataset& dataset, const std::filesystem::path& 
                                                      std::string(entry.substr(equal + 1))});
             }
         }
+        // The edition carries its update number, for example 4.2. Zero cancels the chart.
         metadata.edition = valueText(metadata.sourceAttributes, "DATASET_EDITION");
+        if (const auto point = metadata.edition.find('.'); point != std::string::npos) {
+            metadata.update = metadata.edition.substr(point + 1);
+            metadata.edition.resize(point);
+        }
         const auto identifier = valueText(metadata.sourceAttributes, "DATASET_IDENTIFIER");
         if (!identifier.empty()) metadata.cell = std::filesystem::path(identifier).stem().string();
-        metadata.update = std::to_string(latestUpdate(path));
         if (metadata.cell.size() >= 7 && metadata.cell.starts_with("101")) metadata.producer = metadata.cell.substr(3, 4);
         metadata.depthUnits = "m";
         metadata.elevationUnits = "m";
@@ -431,6 +476,7 @@ void readLayer(DatasetMetadata& metadata, OGRLayer& layer, std::stop_token stop,
     const auto kind = recordKind(name, standard);
     const bool inland = isInlandEnc(metadata);
     const bool inland24 = inland && inlandEncProfileVersion(metadata) == "2.4";
+    const bool testEdition = isS101TestEdition(metadata);
     layer.ResetReading();
     for (PortrayalRecord row(layer.GetNextFeature(), OGRFeature::DestroyFeature); row;
          row.reset(layer.GetNextFeature())) {
@@ -460,6 +506,7 @@ void readLayer(DatasetMetadata& metadata, OGRLayer& layer, std::stop_token stop,
             constexpr std::string_view structural[]{
                 "recordId", "recordVersion", "featureIdentificationNumber", "featureIdentificationSubdivision",
                 "producingAgency", "geometryLayerName", "geometryRecordId", "geometryOrientation", "informationType",
+                "maskLayerName", "maskRecordId", "maskIndicator",
             };
             for (auto& field : feature.sourceAttributes) {
                 if (std::ranges::find(structural, std::string_view(field.code)) == std::end(structural) &&
@@ -468,6 +515,8 @@ void readLayer(DatasetMetadata& metadata, OGRLayer& layer, std::stop_token stop,
                 }
             }
             s101Links(feature);
+            if (testEdition) renameS101TestEdition(feature);
+            normalizeS101(feature.attributes);
             if (feature.type == "DataCoverage") {
                 auto scale = scalar(featureAttribute(feature.attributes, "optimumDisplayScale"));
                 if (scale <= 0) scale = scalar(featureAttribute(feature.attributes, "maximumDisplayScale"));
@@ -522,6 +571,9 @@ DatasetMetadata readDatasetRecords(GDALDataset& input, const std::filesystem::pa
     UniformDatum sounding;
     UniformDatum elevation;
     auto metadata = readMetadata(input, path, standard);
+    // Opening the dataset already reported every edition difference.
+    std::optional<S101ReaderMessages> messages;
+    if (standard == EncStandard::s101) messages.emplace();
     for (int index{}; index < input.GetLayerCount(); ++index) {
         if (stop.stop_requested()) throw std::runtime_error("ENC ingestion canceled");
         if (auto* layer = input.GetLayer(index)) {
@@ -535,6 +587,9 @@ DatasetMetadata readDatasetRecords(GDALDataset& input, const std::filesystem::pa
         }
     }
     if (standard == EncStandard::s101) {
+        if (!messages->damage().empty()) {
+            throw std::runtime_error("Cannot read S-101 chart " + path.string() + " (" + messages->damage() + ')');
+        }
         metadata.depthDatum = std::move(sounding.value);
         metadata.elevationDatum = std::move(elevation.value);
     }
@@ -833,41 +888,23 @@ void normalizeOseaSoundingCodes(ChartFeature& feature) {
     }
 }
 
-bool isS101Cell(const std::filesystem::path& path) {
-    std::array<char, 24> leader{};
-    const std::unique_ptr<VSILFILE, decltype(&VSIFCloseL)> input(VSIFOpenL(chart::platform::narrow(path).c_str(), "rb"), VSIFCloseL);
-    if (input && VSIFReadL(leader.data(), 1, leader.size(), input.get()) == leader.size() && leader[6] == 'L') {
-        // The ISO 8211 DDR identifies the dialect through the DSID structure,
-        // so renaming an unencrypted S-101 cell does not change detection.
-        const auto size = unsignedField(std::string_view(leader.data(), 5));
-        if (size > static_cast<int>(leader.size())) {
-            std::string descriptor(size - leader.size(), '\0');
-            if (VSIFReadL(descriptor.data(), 1, descriptor.size(), input.get()) == descriptor.size()) {
-                return descriptor.find("RCNM!RCID!ENSP!ENED!PRSP!PRED!PROF!DSNM") != std::string::npos;
-            }
-        }
-    }
-    return path.stem().string().starts_with("101");
-}
-
 GdalChart openChartDataset(const std::filesystem::path& path, EncStandard standard) {
     registerGdalDrivers();
     const auto* name = standard == EncStandard::s101 ? "S101" : "S57";
     if (!GetGDALDriverManager()->GetDriverByName(name)) {
-        throw std::runtime_error(std::string("GDAL was built without the ") + name +
-                                 " vector driver (S-101 requires GDAL 3.14 or newer)");
+        throw std::runtime_error("Cannot open " + path.string() + ". GDAL was built without the " + name +
+                                 " vector driver" + (standard == EncStandard::s101 ? ", which needs GDAL 3.14 or newer" : ""));
     }
+    if (standard == EncStandard::s101) return openS101Dataset(path);
     const char* const drivers[]{name, nullptr};
     // GDAL's S-57 list tokenizer discards empty tokens. NATSUR and NATQUA use
     // positional blanks to align the surface and its qualifier on each layer.
-    const char* const s57Options[]{"UPDATES=APPLY", "RECODE_BY_DSSI=ON", "RETURN_LINKAGES=ON",
+    const char* const options[]{"UPDATES=APPLY", "RECODE_BY_DSSI=ON", "RETURN_LINKAGES=ON",
         "RETURN_PRIMITIVES=ON", "LNAM_REFS=ON", "PRESERVE_EMPTY_NUMBERS=ON", "LIST_AS_STRING=ON", nullptr};
-    const char* const s101Options[]{"UPDATES=APPLY", nullptr};
-    const auto* options = standard == EncStandard::s101 ? s101Options : s57Options;
     GdalChart dataset(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(path).c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
                                                         drivers, options, nullptr)), GDALClose);
     if (!dataset) {
-        throw std::runtime_error(std::string("Cannot open ") + name + " cell " + path.string() +
+        throw std::runtime_error("Cannot open S57 cell " + path.string() +
                                  " (" + CPLGetLastErrorMsg() + ")");
     }
     return dataset;
@@ -939,6 +976,10 @@ ChartRecordSource spoolS57ChartDataset(const std::filesystem::path& path, const 
         return std::move(*metadata);
     });
     return spoolSource(std::move(metadata), std::move(spool), stop);
+}
+
+std::string datasetIssueDate(const DatasetMetadata& metadata) {
+    return valueText(metadata.sourceAttributes, metadata.standard == EncStandard::s57 ? "DSID_ISDT" : "DATASET_REFERENCE_DATE");
 }
 
 DatasetMetadata readChartMetadata(GDALDataset& dataset, const std::filesystem::path& path, EncStandard standard) {

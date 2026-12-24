@@ -25,6 +25,7 @@
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "cache/cache_lock.hpp"
+#include "iso8211_record.hpp"
 
 #include <algorithm>
 #include <array>
@@ -55,6 +56,9 @@
 #include <sqlite3.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+
+// Tests of S-101 charts, in s101_chart_tests.cpp.
+void testS101Charts(const std::filesystem::path& scratch);
 
 namespace {
 
@@ -468,29 +472,6 @@ struct FixtureEvents {
     FixtureEvents() { require(SDL_InitSubSystem(SDL_INIT_EVENTS) == 0, "Cannot initialize ENC fixture events"); }
     ~FixtureEvents() { SDL_QuitSubSystem(SDL_INIT_EVENTS); }
 };
-
-std::string iso8211Record(char type, std::initializer_list<std::pair<std::string_view, std::string>> fields = {}) {
-    const auto decimal = [](std::size_t number) {
-        auto digits = std::to_string(number);
-        return std::string(5 - digits.size(), '0') + digits;
-    };
-    constexpr char fieldTerminator = '\x1e';
-    std::string directory, payload;
-    for (const auto& [tag, value] : fields) {
-        directory += tag;
-        directory += decimal(value.size() + 1);
-        directory += decimal(payload.size());
-        payload += value;
-        payload += fieldTerminator;
-    }
-    directory += fieldTerminator;
-    std::string leader(24, ' ');
-    leader.replace(0, 5, decimal(leader.size() + directory.size() + payload.size()));
-    leader[6] = type;
-    leader.replace(12, 5, decimal(leader.size() + directory.size()));
-    leader.replace(20, 4, "5504");
-    return leader + directory + payload;
-}
 
 void testS57SliceUpdates() {
     const ScratchDirectory scratch("s57-slice-updates");
@@ -2347,8 +2328,12 @@ int main(int argc, char** argv) {
                 testGeometryScale(true);
                 return 0;
             }
+            if (argc == 2 && std::string_view(argv[1]) == "--s101") {
+                testS101Charts(ScratchDirectory("s101-charts").path);
+                return EXIT_SUCCESS;
+            }
             if (argc != 3 || std::string_view(argv[1]) != "--benchmark-cold-enc") {
-                throw std::invalid_argument("Usage: enc-features-tests [--benchmark-safety | --benchmark-cold-enc ZONES_PER_SIDE]");
+                throw std::invalid_argument("Usage: enc-features-tests [--s101 | --benchmark-safety | --benchmark-cold-enc ZONES_PER_SIDE]");
             }
             const auto zones = std::stoi(argv[2]);
             if (zones < 6 || zones > 24) throw std::invalid_argument("Use 6 through 24 zones per side");

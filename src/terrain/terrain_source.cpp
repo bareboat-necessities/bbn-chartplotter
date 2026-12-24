@@ -472,19 +472,14 @@ std::string rasterGeneration(const fs::path& path) {
 } // namespace
 
 std::filesystem::path packagedTerrainGrid() {
-    std::error_code error;
-    const auto executable = chart::platform::executablePath();
-    if (executable.is_absolute()) {
-        const auto grid = executable.parent_path().parent_path() / "share/bbn-chartplotter/gebco-2026-medium.nc";
-        if (fs::is_regular_file(grid, error)) return grid;
-    }
+    return chart::platform::packagedFile("gebco-2026-medium.nc", {
 #ifdef BBN_TERRAIN_GRID_PATH
-    if (fs::is_regular_file(BBN_TERRAIN_GRID_PATH, error)) return BBN_TERRAIN_GRID_PATH;
+        BBN_TERRAIN_GRID_PATH,
 #endif
 #ifdef BBN_BUILD_TERRAIN_GRID_PATH
-    if (fs::is_regular_file(BBN_BUILD_TERRAIN_GRID_PATH, error)) return BBN_BUILD_TERRAIN_GRID_PATH;
+        BBN_BUILD_TERRAIN_GRID_PATH,
 #endif
-    return {};
+    });
 }
 
 struct WorldTerrainSource::Impl {

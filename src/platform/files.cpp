@@ -308,7 +308,11 @@ FilesystemSync::FilesystemSync(const fs::path&) {}
 FilesystemSync::~FilesystemSync() = default;
 void FilesystemSync::sync() {}
 #endif
-void initializeRuntime() {}
+void initializeRuntime() {
+    // The Debian package ships its own GDAL, whose tables must come from the same version.
+    const auto table = packagedFile("gdal/s57attributes.csv", {});
+    if (!table.empty()) ::setenv("GDAL_DATA", table.parent_path().c_str(), 1);
+}
 void lowerThreadPriority() { (void)::nice(10); }
 std::uint64_t physicalMemory() {
     const auto pages = ::sysconf(_SC_PHYS_PAGES);
@@ -352,4 +356,18 @@ void syncDirectory(const fs::path& directory) {
     if (fd >= 0) platform::close(fd);
     if (error) throw std::system_error(error, std::generic_category(), "Sync " + directory.string());
 }
+
+fs::path packagedFile(std::string_view name, std::initializer_list<fs::path> fallbacks) {
+    std::error_code error;
+    const auto executable = executablePath();
+    if (executable.is_absolute()) {
+        auto file = executable.parent_path().parent_path() / "share/bbn-chartplotter" / name;
+        if (fs::is_regular_file(file, error)) return file;
+    }
+    for (const auto& file : fallbacks) {
+        if (fs::is_regular_file(file, error)) return file;
+    }
+    return {};
+}
+
 } // namespace chart::platform

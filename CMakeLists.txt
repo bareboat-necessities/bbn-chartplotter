@@ -162,7 +162,7 @@ set(RELIEF_LOADING_SOURCES
 set(PORTRAYAL_SOURCES
     ${NATIVE_ENC_SOURCES}
     ${POINT_PORTRAYAL_SOURCES}
-    src/enc/chart_row.cpp src/enc/feature_model.cpp
+    src/enc/chart_row.cpp src/enc/feature_model.cpp src/enc/s101_reader.cpp src/enc/s101_updates.cpp
     src/portrayal/chart1_instructions.cpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_scene.cpp
     src/portrayal/area_geometry_cache.cpp src/portrayal/enc.cpp
     src/portrayal/feature_info.cpp src/portrayal/palette.cpp src/portrayal/point_portrayal.cpp
@@ -199,7 +199,7 @@ target_include_directories(chart-geodesics PUBLIC src)
 target_link_libraries(chart-geodesics PRIVATE deps::chart-data)
 
 add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp src/enc/storage_symbols.cpp src/enc/feature_model_codec.cpp
-    src/enc/s101_vocabulary.cpp)
+    src/enc/s101_text.cpp src/enc/s101_vocabulary.cpp)
 target_include_directories(chart-feature-attributes PUBLIC src)
 target_link_libraries(chart-feature-attributes PUBLIC chart-serde)
 
@@ -259,7 +259,9 @@ target_include_directories(chart-data PUBLIC src PRIVATE src/third_party "${NLOH
 target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
 target_compile_definitions(chart-data PRIVATE
     "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-medium.nc\""
-    "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\"")
+    "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\""
+    "BBN_S101_CATALOGUE_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/101_Feature_Catalogue_2.1.0.xml\""
+    "BBN_BUILD_S101_CATALOGUE_PATH=\"${S101_CATALOGUE_ASSET}\"")
 target_link_libraries(chart-data PRIVATE chart-cache chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition deps::chart-data deps::catalogue deps::zstd OpenSSL::Crypto LibLZMA::LibLZMA chart-sqlite
     Threads::Threads)
 if(TERRAIN_HDF5_FOUND)
@@ -386,8 +388,8 @@ set(SCENE_INPUTS
     ${POINT_PORTRAYAL_SOURCES} src/portrayal/points/detail.hpp src/portrayal/points/rule_feature.hpp
     src/enc/chart_row.cpp src/enc/chart_row.hpp src/enc/feature_model.cpp src/enc/feature_model.hpp
     src/enc/s57_crosswalk.hpp src/enc/s57_vocabulary.hpp src/portrayal/point_fields.hpp
-    src/enc/iso8211.cpp src/enc/s101_vocabulary.cpp src/enc/s101_vocabulary.hpp
-    src/enc/s101_vocabulary.inc src/portrayal/scene.hpp src/portrayal/enc.cpp src/portrayal/feature_names.hpp
+    src/enc/iso8211.cpp src/enc/s101_reader.cpp src/enc/s101_reader.hpp src/enc/s101_updates.cpp src/enc/s101_vocabulary.cpp src/enc/s101_vocabulary.hpp
+    src/enc/s101_vocabulary.inc src/enc/s101_text.cpp src/enc/s101_text.hpp src/portrayal/scene.hpp src/portrayal/enc.cpp src/portrayal/feature_names.hpp
     src/portrayal/chart_projection.hpp src/portrayal/chart1_scene.cpp src/portrayal/safety_edges.cpp
     src/portrayal/safety_edges.hpp src/portrayal/point_portrayal.cpp src/portrayal/chart1_instructions.cpp
     src/portrayal/chart1_instructions.hpp src/portrayal/chart1_patterns.cpp src/portrayal/chart1_patterns.hpp
@@ -413,7 +415,9 @@ target_compile_definitions(chart-pdf PRIVATE "CHART_SCENE_VERSION=\"${SCENE_VERS
 
 install(TARGETS chartplotter chart-pdf RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES COPYING DESTINATION "${CMAKE_INSTALL_DOCDIR}")
-install(FILES "${TERRAIN_GRID_ASSET}" assets/gebco-2026-bootstrap.sqlite3 DESTINATION "${TERRAIN_DATA_DESTINATION}")
+install(FILES "${TERRAIN_GRID_ASSET}" assets/gebco-2026-bootstrap.sqlite3 "${S101_CATALOGUE_ASSET}"
+    DESTINATION "${TERRAIN_DATA_DESTINATION}")
+install(FILES assets/s101/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.s101-feature-catalogue)
 install(FILES "${OPENBRIDGE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.openbridge)
 install(FILES "${OPENBRIDGE_DIR}/OpenBridge-NOTICE.md" DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES assets/GEBCO-NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
@@ -423,6 +427,24 @@ endif()
 install(FILES src/third_party/osea/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.osea)
 install(FILES docs/OSEA-NOTICES.md docs/OSEA-DATA-PROVENANCE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)
+
+if(BBN_GDAL_ROOT)
+    # Only the chartplotter's programs find this copy. It replaces the system GDAL in the process.
+    set(GDAL_LIBRARY_DESTINATION "${CMAKE_INSTALL_LIBDIR}/bbn-chartplotter")
+    file(GLOB GDAL_SONAME RELATIVE "${BBN_GDAL_ROOT}/lib" "${BBN_GDAL_ROOT}/lib/libgdal.so.[0-9][0-9]")
+    file(REAL_PATH "${BBN_GDAL_ROOT}/lib/${GDAL_SONAME}" GDAL_LIBRARY)
+    install(FILES "${GDAL_LIBRARY}" DESTINATION "${GDAL_LIBRARY_DESTINATION}" RENAME "${GDAL_SONAME}")
+    install(FILES "${BBN_GDAL_ROOT}/share/gdal/s57attributes.csv" "${BBN_GDAL_ROOT}/share/gdal/s57objectclasses.csv"
+        DESTINATION "${TERRAIN_DATA_DESTINATION}/gdal")
+    install(FILES "${BBN_GDAL_ROOT}/share/gdal/LICENSE.TXT" DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.gdal)
+    file(RELATIVE_PATH GDAL_RPATH "/${CMAKE_INSTALL_BINDIR}" "/${GDAL_LIBRARY_DESTINATION}")
+    foreach(program chartplotter chart-pdf chart-query)
+        if(TARGET ${program})
+            set_property(TARGET ${program} PROPERTY INSTALL_RPATH "$ORIGIN/${GDAL_RPATH}")
+        endif()
+    endforeach()
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS "${BBN_GDAL_ROOT}/lib")
+endif()
 
 if(WIN32)
     set(CPACK_GENERATOR ZIP)
@@ -624,9 +646,10 @@ if(BUILD_TESTING)
     add_executable(enc-signals-tests tests/enc_signals_tests.cpp)
     target_link_libraries(enc-signals-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME enc-signals-tests COMMAND enc-signals-tests)
-    add_executable(enc-features-tests tests/enc_features_tests.cpp ${LOADER_SOURCES})
+    add_executable(enc-features-tests tests/enc_features_tests.cpp tests/s101_chart_tests.cpp ${LOADER_SOURCES})
     target_link_libraries(enc-features-tests PRIVATE chart-data deps::chart-data deps::sdl)
     add_test(NAME enc-features-tests COMMAND enc-features-tests)
+    add_test(NAME s101-chart-tests COMMAND enc-features-tests --s101)
     add_executable(loader-selection-tests tests/loader_selection_tests.cpp src/app/loader_selection.cpp)
     target_link_libraries(loader-selection-tests PRIVATE chart-data)
     add_test(NAME loader-selection-tests COMMAND loader-selection-tests)

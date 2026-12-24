@@ -1,0 +1,36 @@
+name: GDAL with the S-101 driver
+description: Restore the GDAL that the Debian package ships in /opt/bbn-gdal, or build it on a Debian Trixie container
+
+runs:
+  using: composite
+  steps:
+    # The script holds the version and the options.
+    - id: name
+      shell: bash
+      run: echo "key=gdal-trixie-$(dpkg --print-architecture)-$(sha256sum tools/build_gdal.sh | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+    - id: cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: /opt/bbn-gdal
+        key: ${{ steps.name.outputs.key }}
+
+    - name: Build GDAL
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        apt-get -o Acquire::Retries=3 update
+        apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+          build-essential ca-certificates cmake git ninja-build pkg-config python3 \
+          libcurl4-openssl-dev libdeflate-dev libexpat1-dev libgeos-dev libgeotiff-dev libhdf5-dev libjson-c-dev \
+          liblzma-dev libnetcdf-dev libopenjp2-7-dev libproj-dev libsqlite3-dev libtiff-dev libzstd-dev zlib1g-dev
+        tools/build_gdal.sh /opt/bbn-gdal
+
+    - name: Keep the build
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: /opt/bbn-gdal
+        key: ${{ steps.name.outputs.key }}

@@ -1,0 +1,243 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "enc/feature_model.hpp"
+#include "enc/s101_text.hpp"
+#include "s101_dataset.hpp"
+
+#include <gdal_priv.h>
+
+#include <array>
+#include <functional>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+
+namespace fs = std::filesystem;
+using s101_test::Attribute;
+using s101_test::Dataset;
+
+constexpr auto chartFile = "101XX00TEST1.000";
+
+void require(bool result, const std::string& message) {
+    if (!result) throw std::runtime_error(message);
+}
+
+void requireText(const std::string& name, std::string_view text, std::string_view part) {
+    const bool found = part.empty() ? text.empty() : text.find(part) != text.npos;
+    require(found, name + ": expected \"" + std::string(part) + "\" in \"" + std::string(text) + '"');
+}
+
+// Two depth areas side by side, a sector light, a buoy with its name placed
+// apart, and a restricted area whose outer edge is masked.
+struct ChartOptions {
+    std::string product{"2.0.0"};
+    std::string edition{"1.0"};
+    std::string issued{"20260101"};
+    std::string buoy{"LateralBuoy"};
+    std::string extraType{};
+    std::vector<unsigned> masked{5, 6, 7};
+};
+
+Dataset testChart(const ChartOptions& options = {}) {
+    Dataset chart;
+    chart.product = options.product;
+    chart.edition = options.edition;
+    chart.issued = options.issued;
+    chart.information(1, "ContactDetails", {{"communicationChannel", "[VHF0012]"}, {"information", ""}, {"language", "eng", 2},
+                                            {"text", "Call before entry", 2}});
+    const std::vector<s101_test::Position> corners{{10, 54}, {10.02, 54}, {10.02, 54.02}, {10, 54.02}, {10.04, 54}, {10.04, 54.02}};
+    for (unsigned id = 1; id <= corners.size(); ++id) chart.point(id, corners[id - 1]);
+    chart.point(7, {10.01, 54.01});
+    chart.point(8, {10.03, 54.01});
+    chart.point(9, {10.035, 54.015});
+    constexpr std::array<std::pair<unsigned, unsigned>, 7> edges{{{1, 2}, {2, 3}, {3, 4}, {4, 1}, {2, 5}, {5, 6}, {6, 3}}};
+    for (unsigned id = 1; id <= edges.size(); ++id) {
+        const auto [first, last] = edges[id - 1];
+        chart.curve(id, first, last, {corners[first - 1], corners[last - 1]});
+    }
+    chart.surface(1, {-4, -3, -2, -1}); // Clockwise.
+    chart.surface(2, {2, -7, -6, -5});
+    chart.surface(3, {-4, -3, -7, -6, -5, -1});
+    chart.soundings(1, {{{10.005, 54.005}, 3.2}, {{10.025, 54.005}, 12.5}});
+
+    chart.feature({.id = 1, .type = "DataCoverage", .attributes = {{"maximumDisplayScale", "22000"}, {"minimumDisplayScale", "90000"}},
+                   .spatial = {Dataset::surfaceRecord, 3}});
+    chart.feature({.id = 2, .type = "DepthArea", .attributes = {{"depthRangeMinimumValue", "0"}, {"depthRangeMaximumValue", "5"}},
+                   .spatial = {Dataset::surfaceRecord, 1}});
+    chart.feature({.id = 3, .type = "DepthArea", .attributes = {{"depthRangeMinimumValue", "10"}, {"depthRangeMaximumValue", "20"}},
+                   .spatial = {Dataset::surfaceRecord, 2}});
+    chart.feature({.id = 4, .type = "LightSectored", .attributes = {
+                       {"sectorCharacteristics", ""}, {"lightCharacteristic", "2", 1}, {"signalPeriod", "10", 1},
+                       {"lightSector", "", 1}, {"colour", "3", 4}, {"valueOfNominalRange", "8", 4}, {"sectorLimit", "", 4},
+                       {"sectorLimitOne", "", 7}, {"sectorBearing", "350", 8}, {"sectorLimitTwo", "", 7}, {"sectorBearing", "90.5", 10},
+                       {"lightSector", "", 1, 2}, {"colour", "4", 12}, {"directionalCharacter", "", 12}, {"orientation", "", 14},
+                       {"orientationValue", "123", 15}},
+                   .spatial = {Dataset::pointRecord, 7}});
+    chart.feature({.id = 5, .type = options.buoy, .attributes = {
+                       {"buoyShape", "1"}, {"categoryOfLateralMark", "1"}, {"colour", "4"}, {"scaleMinimum", "45000"},
+                       {"featureName", ""}, {"language", "deu", 5}, {"name", "Grüne Tonne", 5}, {"nameUsage", "2", 5},
+                       {"featureName", "", 0, 2}, {"language", "eng", 9}, {"name", "Green buoy", 9}, {"nameUsage", "1", 9}},
+                   .spatial = {Dataset::pointRecord, 8}, .features = {{6, "TextAssociation", "theCartographicText"}}});
+    chart.feature({.id = 6, .type = "TextPlacement", .attributes = {{"textOffsetBearing", "90"}, {"textOffsetDistance", "10"}, {"textType", "1"}},
+                   .spatial = {Dataset::pointRecord, 9}});
+    chart.feature({.id = 7, .type = "RestrictedArea", .attributes = {{"restriction", "7"}, {"restriction", "1", 0, 2}},
+                   .spatial = {Dataset::surfaceRecord, 2}, .information = {{1, "AdditionalInformation", "theInformation"}}, .masked = options.masked});
+    chart.feature({.id = 8, .type = "Sounding", .spatial = {Dataset::multiPointRecord, 1}});
+    if (!options.extraType.empty()) chart.feature({.id = 9, .type = options.extraType, .spatial = {Dataset::surfaceRecord, 1}});
+    return chart;
+}
+
+const chart::ChartFeature* featureOf(const chart::ChartDataset& chart, std::string_view type) {
+    const auto found = std::ranges::find_if(chart.features, [&](const auto& feature) {
+        return feature.kind == chart::RecordKind::feature && feature.type == type;
+    });
+    return found == chart.features.end() ? nullptr : &*found;
+}
+
+std::string valueOf(const chart::ChartFeature* feature, std::string_view attribute) {
+    const auto* value = feature ? chart::featureAttribute(feature->attributes, attribute) : nullptr;
+    return value ? chart::attributeText(*value) : std::string{};
+}
+
+void testMissingDriver(const fs::path& file) {
+    try {
+        const auto chart = chart::readChartDataset(file);
+    } catch (const std::exception& error) {
+        for (const auto& part : {file.string(), std::string("GDAL 3.14")}) requireText("Missing driver", error.what(), part);
+        return;
+    }
+    throw std::runtime_error("An S-101 chart opened without the S-101 driver");
+}
+
+// Leaves a well-formed file that does not match its own record counts.
+void dropLastRecord(std::string& bytes) {
+    std::size_t last = 0;
+    for (std::size_t next = 0; next < bytes.size(); next += std::stoul(bytes.substr(next, 5))) last = next;
+    bytes.resize(last);
+}
+
+void testOpening(const fs::path& scratch) {
+    struct Case {
+        std::string name;
+        ChartOptions options;
+        std::string warning;
+        std::string error{};
+        std::string keep{"LateralBuoy"}; // A type that the opened chart must have.
+        std::function<void(std::string&)> damage{};
+    };
+    const std::vector<Case> cases{
+        {"current edition", {}, ""},
+        {"type of catalogue 2.1.0", {.extraType = "HighConfidenceDepthArea"}, "", "", "HighConfidenceDepthArea"},
+        {"unknown type", {.extraType = "FutureArea"}, "Not in the feature catalogue: FutureArea", "", "FutureArea"},
+        {"geometry of another edition", {.extraType = "LateralBeacon"}, "Not in the feature catalogue: LateralBeacon (surface)", "", "LateralBeacon"},
+        {"test edition", {.product = "1.1.0", .buoy = "BuoyLateral"}, "Test data of edition 1.1.0", "", "LateralBuoy"},
+        {"aliases are for 1.x only", {.buoy = "BuoyLateral"}, "Not in the feature catalogue: BuoyLateral", "", "BuoyLateral"},
+        {"truncated", {}, "", "is encrypted or damaged", "", [](std::string& bytes) { bytes.resize(bytes.size() * 2 / 3); }},
+        {"missing record", {}, "", "Cannot open S-101 chart", "", dropLastRecord},
+        {"missing record and unknown type", {.extraType = "FutureArea"}, "", "Cannot open S-101 chart", "", dropLastRecord},
+        {"encrypted", {}, "", "Encrypted charts are not supported", "", [](std::string& bytes) {
+             for (auto& byte : bytes) byte = static_cast<char>(byte ^ 0x5a);
+         }},
+    };
+    int number = 0;
+    for (const auto& test : cases) {
+        auto bytes = testChart(test.options).bytes();
+        if (test.damage) test.damage(bytes);
+        const auto file = scratch / std::to_string(++number) / chartFile;
+        fs::create_directories(file.parent_path());
+        std::ofstream(file, std::ios::binary) << bytes;
+        require(chart::isS101Cell(file), test.name + ": not recognized as S-101");
+        std::string error;
+        try {
+            const auto chart = chart::readChartDataset(file);
+            requireText(test.name, chart::s101ChartWarning(chart.metadata), test.warning);
+            require(featureOf(chart, test.keep), test.name + ": lost the feature " + test.keep);
+        } catch (const std::exception& failure) {
+            error = failure.what();
+        }
+        requireText(test.name, error, test.error);
+    }
+}
+
+void testRecords(const fs::path& scratch) {
+    const auto file = scratch / "records" / chartFile;
+    testChart().write(file);
+    const auto chart = chart::readChartDataset(file);
+    require(chart.metadata.standard == chart::EncStandard::s101 && chart.metadata.compilationScale == 22'000 &&
+            chart.metadata.edition == "1" && chart.metadata.update == "0" && chart::datasetIssueDate(chart.metadata) == "20260101",
+            "The S-101 dataset description changed");
+    struct Case { std::string_view type, attribute, value; };
+    constexpr Case cases[]{
+        {"LightSectored", "sectorCharacteristics.lightCharacteristic", "2"},
+        {"LightSectored", "sectorCharacteristics.lightSector[1].colour", "3"},
+        {"LightSectored", "sectorCharacteristics.lightSector[1].sectorLimit.sectorLimitTwo.sectorBearing", "90.5"},
+        {"LightSectored", "sectorCharacteristics.lightSector[2].directionalCharacter.orientation.orientationValue", "123"},
+        {"RestrictedArea", "restriction", "7,1"},
+        {"LateralBuoy", "featureName[2].name", "Green buoy"},
+    };
+    for (const auto& [type, attribute, expected] : cases) {
+        const auto value = valueOf(featureOf(chart, type), attribute);
+        require(value == expected, std::string(attribute) + ": expected " + std::string(expected) + ", got " + value);
+    }
+    const auto& area = *featureOf(chart, "RestrictedArea");
+    require(std::ranges::count(area.links, "mask", [](const auto& link) { return link.association.text(); }) == 3 &&
+            std::ranges::any_of(area.links, [](const auto& link) { return link.kind == chart::RecordKind::information; }),
+            "The restricted area lost its masked edges or its contacts");
+}
+
+// Names and details in the language of the user, then English, then the first one.
+void testText() {
+    using Fields = std::vector<chart::FeatureAttribute>;
+    const Fields record{
+        {"restriction", std::vector<std::int64_t>{7, 1}},
+        {"communicationChannel", std::vector<std::string>{"[VHF0012]", "[VHF0016]"}},
+        {"information[1].language", std::string("deu")}, {"information[1].text", std::string("Vor Einfahrt melden")},
+        {"information[2].language", std::string("eng")}, {"information[2].headline", std::string("Entry")},
+        {"information[2].text", std::string("Call before entry")},
+        {"featureName[1].language", std::string("nld")}, {"featureName[1].name", std::string("Haven")},
+        {"featureName[2].language", std::string("fra")}, {"featureName[2].name", std::string("Port")},
+        {"scheduleByDayOfWeek.dayOfWeek", std::int64_t{2}}, {"scheduleByDayOfWeek.timeOfDayStart", std::string("08:00")},
+    };
+    struct Case { std::string_view interface, information, name; };
+    constexpr Case cases[]{
+        {"de", "information: Vor Einfahrt melden", "Haven"},
+        {"fr", "information: headline Entry, Call before entry", "Port"},
+        {"en", "information: headline Entry, Call before entry", "Haven"},
+        {"ja", "information: headline Entry, Call before entry", "Haven"},
+    };
+    for (const auto& [interface, information, name] : cases) {
+        const auto language = chart::s101Language(interface);
+        const std::vector<std::string> expected{
+            "restriction: Entry Prohibited, Anchoring Prohibited", "communication channel: [VHF0012], [VHF0016]",
+            std::string(information), "feature name: " + std::string(name),
+            "schedule by day of week: day of week Monday, time of day start 08:00"};
+        const auto lines = chart::describeRecord(record, language);
+        std::string text;
+        for (const auto& line : lines) text += line + '\n';
+        require(lines == expected, "Wrong details in " + std::string(interface) + ":\n" + text);
+        require(chart::preferredText(chart::languageTexts(record, "featureName", "name"), language) == name,
+                "Wrong name in " + std::string(interface));
+    }
+}
+
+} // namespace
+
+void testS101Charts(const fs::path& scratch) {
+    testText();
+    const auto file = scratch / chartFile;
+    testChart().write(file);
+    auto* drivers = GetGDALDriverManager();
+    auto* driver = drivers->GetDriverByName("S101");
+    if (driver) {
+        testOpening(scratch / "opening");
+        testRecords(scratch);
+        drivers->DeregisterDriver(driver);
+        delete driver; // The manager no longer owns it.
+    } else {
+        std::cout << "GDAL has no S-101 driver. Only its absence is tested.\n";
+    }
+    testMissingDriver(file);
+}
