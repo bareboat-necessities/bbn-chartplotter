@@ -361,6 +361,29 @@ int main() {
         expect(resumes == 1 && transferred == total, "Resumed download repeated bytes");
         expectTree(root, good, files);
 
+        // A pause while the files are saved keeps the finished extraction.
+        root = fresh();
+        {
+            struct : std::stringbuf {
+                std::atomic_bool cancel{};
+                int sync() override {
+                    if (!cancel && str().find("Saving ") != std::string::npos) {
+                        cancel = true;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                    }
+                    return 0;
+                }
+            } log;
+            std::ostream out(&log);
+            expect(bbn::packs::run(download, out, &log.cancel) != 0 && log.cancel, "Pause while saving was ignored");
+            expect(run({"--list-installed-packs", "--json", "--offline"}).find("\"packs\":[]") != std::string::npos,
+                   "Paused pack was activated");
+        }
+        run(download);
+        expect(requests == static_cast<int>(good.volumes.size()) && transferred == total,
+               "Pack paused while saving was downloaded again");
+        expectTree(root, good, files);
+
         std::cout << "Pack installation, damage, interruption and pause passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -76,6 +76,11 @@ void exercise() {
         expect(panel.handle(e, size), "Worker event escaped to the chart");
         draw();
     };
+    // One update can deliver the news of several events. Wait for the state.
+    auto await = [&](const char* text) {
+        while (!buttons.contains(text)) pump();
+    };
+    const auto done = "Done. Reopen the viewer to refresh chart coverage.";
     auto tap = [&](std::string s) {
         if (!buttons.contains(s)) throw std::runtime_error("Missing control " + s);
         auto p = buttons.at(s);
@@ -112,17 +117,17 @@ void exercise() {
     expect(installs == 0, "File installed without confirmation");
     tap("Install");
     // A long step stays visible although it follows the last byte count at once.
-    while (!buttons.contains("Checking osea-japan")) pump();
+    await("Checking osea-japan");
     checked = true;
-    while (!buttons.contains("Done. Reopen the viewer to refresh chart coverage.")) pump();
+    await(done);
     expect(installs == 1 && offlineRequests == 1 && onlineRequests == 2, "USB install requested a network refresh");
     auto dropEast = [&] {
         e.drop.file = SDL_strdup("east.bbnpak");
         expect(panel.handle(e,size),"Drop unhandled");
         draw();
         tap("Install");
-        pump();
-        expect(!buttons.contains("I agree") && buttons.contains("Decline"),"Premature agreement");
+        await("Decline");
+        expect(!buttons.contains("I agree"),"Premature agreement");
     };
     dropEast();
     tap("Decline");
@@ -132,7 +137,7 @@ void exercise() {
     tap("Previous");
     for (int i=0; buttons.contains("Next") && i<100; ++i) tap("Next");
     tap("I agree");
-    pump();
+    await(done);
     expect(installs==2 && offlineRequests==2,"Consent lost the selected USB pack");
     tap("Close");
     expect(!panel.open() && buttons.empty(), "Pack overlays leaked");

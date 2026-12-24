@@ -681,8 +681,11 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
         removeVolumes(); // verified above, so the flush need not write them
         chart::platform::syncFilesystem(stage);
         fs::rename(stage,dest);
-        chart::platform::syncDirectory(parent);
     }
+    // Also after a run that stopped behind the rename.
+    chart::platform::syncDirectory(parent);
+    // A pause while saving keeps the complete revision for the next run.
+    check(stop);
     registry.change(id,&m);
     removeVolumes();
     out << "Activated " << id << ' ' << rev << '\n';
