@@ -205,6 +205,7 @@ public:
     // Decode installed bitmap tiles into the viewer's own cache. Never
     // activate a new generation, transfer data or replace a displayed page.
     void warmRasterTiles(std::span<const std::string> cells, ChartMeshRequest request, std::stop_token stop);
+    // Prepares at most `downloadJobs` cells at once, however many are listed.
     void warmRemote(const ChartSources& sources, const std::vector<std::string>& cells,
                   const std::function<void(const std::string&)>& onWarmed, std::stop_token stop,
                   CellCancellation* cancellation = nullptr);

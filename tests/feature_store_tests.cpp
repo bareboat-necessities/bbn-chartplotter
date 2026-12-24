@@ -28,13 +28,18 @@
 #include <algorithm>
 #include <set>
 #include <array>
+#include <barrier>
+#include <chrono>
+#include <condition_variable>
 #include <fstream>
 #include <future>
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 
 namespace {
@@ -2425,7 +2430,8 @@ void testManagedAdoption(const std::filesystem::path& root) {
             "collection missed the adopted row or deleted an unrelated legacy row");
 }
 
-void writeArchiveCell(const std::filesystem::path& path, double longitude, const char* update = "S57_UPDN=0", int nodes = 1) {
+void writeArchiveCell(const std::filesystem::path& path, double longitude, const char* update = "S57_UPDN=0", int nodes = 1,
+                      int coverageParts = 0) {
     auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
     require(driver, "S-57 fixture driver is unavailable");
     const char* const options[]{"S57_CSCL=14000", update, nullptr};
@@ -2454,8 +2460,43 @@ void writeArchiveCell(const std::filesystem::path& path, double longitude, const
     for (int id = 1; id <= nodes; ++id) {
         write("IsolatedNode", {{"RCNM", 110}, {"RCID", id}, {"RVER", 1}, {"RUIN", 1}}, &position);
     }
+    // Separate squares, each bounded by one closed edge.
+    const auto add = [&](const char* layerName, std::initializer_list<std::pair<const char*, int>> fields,
+                         const OGRGeometry* geometry, int edge = 0) {
+        auto* layer = dataset->GetLayerByName(layerName);
+        require(layer, "missing coverage fixture layer");
+        const std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)> record(
+            OGRFeature::CreateFeature(layer->GetLayerDefn()), OGRFeature::DestroyFeature);
+        for (const auto& [field, value] : fields) record->SetField(field, value);
+        for (const auto& [field, value] : std::initializer_list<std::pair<const char*, int>>{
+                 {"NAME_RCNM", 130}, {"NAME_RCID", edge}, {"ORNT", 1}, {"USAG", 1}, {"MASK", 2}}) {
+            if (edge) record->SetField(field, 1, &value);
+        }
+        require(!geometry || record->SetGeometry(geometry) == OGRERR_NONE, "could not set coverage fixture geometry");
+        require(layer->CreateFeature(record.get()) == OGRERR_NONE, "could not write coverage fixture record");
+    };
+    const auto corner = [&](int part) { return OGRPoint(longitude + 0.01 * part, 40.5); };
+    for (int part = 1; part <= coverageParts; ++part) {
+        const auto start = corner(part);
+        add("ConnectedNode", {{"RCNM", 120}, {"RCID", part}, {"RVER", 1}, {"RUIN", 1}}, &start);
+    }
+    for (int part = 1; part <= coverageParts; ++part) {
+        const auto start = corner(part);
+        OGRLineString square;
+        for (const auto& [x, y] : std::initializer_list<std::pair<double, double>>{
+                 {0, 0}, {0.005, 0}, {0.005, 0.005}, {0, 0.005}, {0, 0}})
+            square.addPoint(start.getX() + x, start.getY() + y);
+        add("Edge", {{"RCNM", 130}, {"RCID", part}, {"RVER", 1}, {"RUIN", 1},
+                     {"NAME_RCNM_0", 120}, {"NAME_RCID_0", part}, {"ORNT_0", 255}, {"USAG_0", 255},
+                     {"TOPI_0", 1}, {"MASK_0", 255}, {"NAME_RCNM_1", 120}, {"NAME_RCID_1", part},
+                     {"ORNT_1", 255}, {"USAG_1", 255}, {"TOPI_1", 2}, {"MASK_1", 255}}, &square);
+    }
     write("BOYLAT", {{"RCID", 1}, {"PRIM", 1}, {"GRUP", 2}, {"OBJL", 17}, {"RVER", 1}, {"FIDN", 1},
                      {"FIDS", 1}, {"AGEN", 540}, {"BOYSHP", 1}, {"CATLAM", 1}});
+    for (int part = 1; part <= coverageParts; ++part) {
+        add("M_COVR", {{"RCID", 1 + part}, {"PRIM", 3}, {"GRUP", 2}, {"OBJL", 302}, {"RVER", 1}, {"FIDN", 1 + part},
+                       {"FIDS", 1}, {"AGEN", 540}, {"CATCOV", 1}}, nullptr, part);
+    }
 }
 
 void testRecordOverflow(const std::filesystem::path& root) {
@@ -2488,9 +2529,9 @@ void testRecordOverflow(const std::filesystem::path& root) {
     require(rejected, "Truncated record spill was accepted");
 }
 
-void writeNoaaArchive(const std::filesystem::path& root, const std::string& id) {
+void writeNoaaArchive(const std::filesystem::path& root, const std::string& id, int coverageParts = 0) {
     const auto base = root / (id + ".000");
-    writeArchiveCell(base, -72);
+    writeArchiveCell(base, -72, "S57_UPDN=0", 1, coverageParts);
     std::ifstream input(base, std::ios::binary);
     const std::string bytes(std::istreambuf_iterator<char>(input), {});
     const auto path = root / "noaa" / (id + ".zip");
@@ -2793,6 +2834,76 @@ void testBackgroundPublication(const std::filesystem::path& root) {
     require(remaining == cells.size(), "Resuming omitted a completion");
 }
 
+#ifdef __linux__
+// The view moves on while a group waits for the inventory. Its cells still
+// become active, although their coverage no longer fits in memory. Cells that
+// were cancelled in the middle of their preparation are free for the next view.
+void testOvertakenPublication(const std::filesystem::path& root) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    registerGdalDrivers();
+    ChartSources sources;
+    sources.offline = true;
+    sources.cacheDirectory = root;
+    sources.resources = std::make_shared<ResourceManager>();
+    fs::create_directories(root / "noaa");
+    std::vector<std::string> cells;
+    for (int i = 0; i < 16; ++i) writeNoaaArchive(root, cells.emplace_back("US5D" + std::to_string(1000 + i)), 20);
+    const InventoryStore inventory(root / "chart-inventory.sqlite");
+    const auto bundles = [&] {
+        std::error_code missing;
+        std::size_t count = 0;
+        for (const auto& entry : fs::directory_iterator(root / generationDirectory, missing)) count += entry.is_directory();
+        return count;
+    };
+    WorkerPool pool(3, sources.resources, WorkerPool::CountPolicy::headless);
+    std::size_t renamed = 0;
+    {
+        ChartLoader loader(pool);
+        std::stop_source moved;
+        std::jthread view([&](std::stop_token test) {
+            const auto db = sqlite::open((root / "chart-inventory.sqlite").string().c_str(), SQLITE_OPEN_READWRITE);
+            sqlite::check(db.get(), sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr), "Hold inventory");
+            // A group enters the shared directory just before its activation.
+            while (!test.stop_requested() && bundles() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            renamed = bundles();
+            moved.request_stop();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            sqlite::check(db.get(), sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr), "Release inventory");
+        });
+        loader.warmCached(sources, {}, cells, [](const auto&, auto) {}, moved.get_token());
+        view.request_stop();
+        view.join();
+        const auto active = [&] {
+            return static_cast<std::size_t>(std::ranges::count_if(cells, [&](const auto& id) {
+                return inventory.active("installed", id, false).has_value();
+            }));
+        };
+        for (int i = 0; i < 2000 && active() < renamed; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        require(renamed > 0 && active() >= renamed, "A new view failed the activation of finished cells");
+        // One by one, as a batch would release what an earlier batch still holds.
+        std::stop_source late;
+        std::mutex mutex;
+        std::condition_variable_any finished;
+        std::jthread watchdog([&](std::stop_token test) {
+            std::unique_lock lock(mutex);
+            if (!finished.wait_for(lock, test, std::chrono::seconds(60), [] { return false; }) && !test.stop_requested())
+                late.request_stop();
+        });
+        for (std::size_t i = cells.size(); i-- > 0;) {
+            loader.warmCached(sources, {}, std::span(cells).subspan(i, 1), [&](const auto& id, auto error) {
+                require(!error, "Could not prepare a cancelled cell again: " + id);
+            }, late.get_token());
+        }
+        require(!late.stop_requested(), "A cancelled cell stayed locked");
+    }
+    for (const auto& id : cells) {
+        const auto head = inventory.active("installed", id);
+        require(head && head->polygons.size() == 20, "Lost the coverage of an overtaken cell");
+    }
+}
+#endif
+
 // Relaxed commits are visible at once. A sync covers them all, and also rows
 // that another process may have left unsynced.
 void testRelaxedCommits(const std::filesystem::path& root) {
@@ -2863,6 +2974,35 @@ void testRelaxedCommits(const std::filesystem::path& root) {
     initial.syncCommits();
     initial.endInitialImport();
     require(initial.containsManaged(a), "Lost the cell of an initial load");
+}
+
+// Two publications can rely on the same flush. Neither may continue before it
+// is complete.
+void testConcurrentCommitSync(const std::filesystem::path& root) {
+    using namespace chart;
+    std::filesystem::create_directories(root);
+    const auto authority = root / "chart-inventory.sqlite";
+    InventoryStore inventory(authority);
+    FeatureStore writer(root / "features.sqlite", FeatureStore::Mode::readWrite, {.inventory = authority});
+    writer.bindInventory(authority);
+    const auto data = completeDataset();
+    prep::Session session(true);
+    writer.relaxCommitSync(true);
+    for (int i = 0; i < 100; ++i) {
+        const auto name = std::to_string(i);
+        writer.stage({"pack", name, std::string(64 - name.size(), 'a') + name}, chartRecords(data));
+        const auto before = prep::fileSync.calls.load();
+        std::barrier start(2);
+        const auto sync = [&] {
+            start.arrive_and_wait();
+            writer.syncCommits();
+            return prep::fileSync.calls.load() > before;
+        };
+        auto other = std::async(std::launch::async, sync);
+        const bool durable = sync();
+        require(other.get() && durable, "Returned before another caller had synced the rows");
+    }
+    writer.relaxCommitSync(false);
 }
 
 // Deferred cells share a transaction, but one failing cell must not roll back
@@ -3318,7 +3458,11 @@ int main(int argc, char** argv) {
         testNoaaBatchedImport(root / "noaa-batched");
         testSharedDeferredCommits(root / "shared-deferred");
         testBackgroundPublication(root / "background-publication");
+#ifdef __linux__
+        testOvertakenPublication(root / "overtaken-publication");
+#endif
         testRelaxedCommits(root / "relaxed-commits");
+        testConcurrentCommitSync(root / "concurrent-sync");
         testParallelIndexFailure(root / "parallel-index-failure");
         testReissuedPickReplay(root / "reissued-pick-replay");
         testArchiveReconciliation(root / "archive-reconciliation");

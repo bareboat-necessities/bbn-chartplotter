@@ -38,7 +38,7 @@ template <class EnsureCompiler, class Deliver>
 void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vector<std::string>& cells,
                  std::stop_token stop, bool warmOnly, Priority priority, EnsureCompiler ensureCompiler, Deliver deliver,
                  CellCancellation* cancellation = nullptr,
-                 [[maybe_unused]] OvertakenPublications* overtaken = nullptr) {
+                 [[maybe_unused]] OvertakenPublications* overtaken = nullptr, std::size_t maximumJobs = 0) {
     if (cells.empty() || stop.stop_requested()) return;
     const bool needsVector = std::ranges::any_of(cells, [&](const auto& id) {
         const auto* provider = remoteProviderCell(sources, id);
@@ -59,7 +59,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
     // Outlives the workers, which fill its cells.
     std::unique_ptr<BackgroundPublication> publication;
 #endif
-    PreparationBatch batch(pool, ahead);
+    PreparationBatch batch(pool, ahead, maximumJobs);
     RemoteDownloads downloads(sources, cells, ahead, &batch, priority, stop, cancellation);
     const auto& compiler = ensureCompiler(priority, needsVector);
 #ifdef BBN_BACKGROUND_PUBLICATION
@@ -363,7 +363,7 @@ void ChartLoader::warmRemote(const ChartSources& sources, const std::vector<std:
                 }
             }
             if (result.warmed) onWarmed(cells[index]);
-        }, cancellation, impl_->groupedPublication());
+        }, cancellation, impl_->groupedPublication(), std::max(1U, sources.downloadJobs));
 }
 
 void ChartLoader::stream(const ChartSources& inputSources, const std::function<void(Chart)>& onChart,

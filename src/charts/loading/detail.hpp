@@ -430,7 +430,7 @@ class OvertakenPublications;
 
 #if defined(BBN_HAS_FEATURE_DATABASE) && defined(__linux__)
 #define BBN_BACKGROUND_PUBLICATION 1
-// Publishes the new cells of one background batch a few at a time. Workers
+// Publishes the new cells of one background batch in groups. Workers
 // build each cell in a private directory and commit its rows without a WAL
 // sync. A separate thread flushes and activates finished cells together, as
 // flushes are slow on an SD card and a cell by itself needs more than twenty.

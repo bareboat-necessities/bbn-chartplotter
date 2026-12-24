@@ -12,8 +12,9 @@ namespace chart_loading {
 
 namespace {
 
-// Larger groups save few further flushes, and keep more finished cells
-// unpublished.
+// A group starts with this many finished cells or at this age, and takes every
+// cell that has finished by then. More cells collect while the card is slow.
+// Waiting for more saves few further flushes, and keeps them unpublished.
 constexpr std::size_t groupCells = 4;
 constexpr std::chrono::seconds groupAge{2};
 

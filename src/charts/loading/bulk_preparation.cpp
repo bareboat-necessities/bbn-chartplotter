@@ -319,8 +319,11 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
         try {
             warmRemoteCell(id, initial);
         } catch (const std::exception& failure) {
-            if (!initial || stop.stop_requested()) throw;
-            switch (publication->discard(index, id, failure)) {
+            if (!initial) throw;
+            // Also unlocks a cancelled cell. The publication can outlive this batch.
+            const auto unstaged = publication->discard(index, id, failure);
+            if (stop.stop_requested()) throw;
+            switch (unstaged) {
                 case BackgroundPublication::Unstaged::failed: throw;
                 case BackgroundPublication::Unstaged::installed: return PreparationResult{.warmed = true};
                 case BackgroundPublication::Unstaged::busy: return PreparationResult{};

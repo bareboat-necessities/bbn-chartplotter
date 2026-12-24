@@ -63,6 +63,9 @@ struct FeatureStore::Impl {
     // While relaxed, commits skip the WAL sync but never share a transaction.
     unsigned relaxed{};
     bool unsynced{};
+    // Taken before mutex, and held until the WAL is durable. A second caller
+    // must not return while the flush that covers its rows is still running.
+    std::mutex syncing;
     // Pages this connection wrote before the last checkpoint().
     unsigned checkpointPages{};
     int checkpointed{};

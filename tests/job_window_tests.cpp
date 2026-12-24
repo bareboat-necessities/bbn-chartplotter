@@ -104,7 +104,8 @@ void testWorkerCannotMoveResult() {
 // A batch can leave workers free for a view that needs them.
 void testJobLimit() {
     chart::WorkerPool workers(4, {}, chart::WorkerPool::CountPolicy::headless);
-    for (const auto [limit, allowed] : {std::pair{2, 2}, std::pair{9, 4}, std::pair{0, 4}}) {
+    for (const int limit : {2, 9, 0}) {
+        const int allowed = limit == 2 ? 2 : 4;
         std::atomic_int active{}, peak{};
         std::size_t seen = 0;
         chart::JobWindow<Result> window(workers, 0, limit);
@@ -112,6 +113,9 @@ void testJobLimit() {
             window.post(index, chart::Priority::visibleChart, [&] {
                 const int now = ++active;
                 for (int last = peak; last < now && !peak.compare_exchange_weak(last, now);) {}
+                // Hold the first jobs until all permitted workers have one.
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                while (peak < allowed && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 --active;
                 return Result(1);
@@ -119,7 +123,7 @@ void testJobLimit() {
             return true;
         }, [&](std::size_t, Result) { return ++seen, true; });
         expect(seen == 40 && peak <= allowed, "A batch ran more jobs than its limit");
-        expect(allowed == 2 || peak > 2, "A batch without a tighter limit did not use the workers");
+        expect(peak == allowed, "A batch did not use the workers that it may");
     }
 }
 

@@ -125,7 +125,7 @@ A failed group is prepared individually, and grouping stops after a second failu
 
 ### Background preparation in the viewer
 
-Online, the viewer prepares nearby cells after the visible ones, and then the rest of the downloaded archives. On Linux, new NOAA ENC and OSEA cells of these background jobs are published in groups of up to four, or after two seconds. Workers build each cell in a private directory and commit its rows without a WAL sync. A separate thread then syncs the files of the group, the feature WALs and the directories, and activates all its cells in one inventory transaction. Nothing refers to a cell before its files and rows are durable. If a group fails, its cells are published individually.
+Online, the viewer prepares nearby cells after the visible ones, and then the rest of the downloaded archives. On Linux, new NOAA ENC and OSEA cells of these background jobs are published in groups. A group starts once four cells have finished, or two seconds after the first, and takes every cell that has finished by then. Workers build each cell in a private directory and commit its rows without a WAL sync. A separate thread then syncs the files of the group, the feature WALs and the directories, and activates all its cells in one inventory transaction. Nothing refers to a cell before its files and rows are durable. If a group fails, its cells are published individually.
 
 | NOAA New York harbour, modelled board and card | Before | After |
 | --- | --- | --- |

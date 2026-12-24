@@ -245,6 +245,7 @@ void FeatureStore::checkpoint() {
 
 void FeatureStore::syncCommits() {
     for (auto& shard : shards_) shard->syncCommits();
+    const std::lock_guard syncing(impl_->syncing);
     std::unique_lock lock(impl_->mutex);
     if (!impl_->unsynced) return;
 #ifdef __linux__

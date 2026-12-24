@@ -302,6 +302,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         std::shared_ptr<portrayal_sqlite::Database> coverage;
         std::vector<CoveragePolygon> inlineParts;
         std::size_t remainingCoverage = 16 * 1024;
+        // A group activates its cells after a new view has stopped this batch.
+        const auto coverageStop = initial ? std::stop_token{} : stop;
         if (publishing) {
             std::optional<portrayal_sqlite::Statement> part;
             revision.emplace(preparedRevision(provider, identity, input, featureMember, key, *dataset,
@@ -313,7 +315,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                     }
                     if (!coverage) {
                         const auto& scratch = deferred ? initial->stagingRoot : bundle;
-                        coverage = std::make_shared<portrayal_sqlite::Database>(scratch / "inventory-coverage", stop,
+                        coverage = std::make_shared<portrayal_sqlite::Database>(scratch / "inventory-coverage", coverageStop,
                             "CREATE TABLE part(west REAL,south REAL,east REAL,north REAL,wkb BLOB,excluded INTEGER); BEGIN;");
                         part.emplace(coverage->get(), "INSERT INTO part VALUES(?,?,?,?,?,?)");
                     }
@@ -373,14 +375,14 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                     syncWithLedger ? bundle : compiler.cacheDirectory());
             revision->generationManifest = publishedPath(manifest);
             observe({ActivationState::validated, {}, {}, revision->generationManifest});
-            CoveragePartSource replayCoverage = [polygons = std::move(inlineParts), coverage = std::move(coverage), stop]
+            CoveragePartSource replayCoverage = [polygons = std::move(inlineParts), coverage = std::move(coverage), coverageStop]
                 (const CoveragePartConsumer& consume) {
                 for (const auto& part : polygons) consume(part.envelope, part.wkb, part.exclusion);
                 if (!coverage) return;
                 portrayal_sqlite::Statement parts(coverage->get(),
                     "SELECT west,south,east,north,wkb,excluded FROM part ORDER BY rowid");
                 while (parts.next()) {
-                    checkStop(stop);
+                    checkStop(coverageStop);
                     consume({parts.real(0), parts.real(1), parts.real(2), parts.real(3)}, parts.blob(4),
                             parts.integer(5) != 0);
                 }
