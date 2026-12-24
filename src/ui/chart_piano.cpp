@@ -5,6 +5,7 @@
 #include "ui/language.hpp"
 #include "ui/chart_piano.hpp"
 #include "downloader/chart_provider.hpp"
+#include "render/window_scale.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -106,6 +107,12 @@ void ChartPiano::layout(Point size, double bottomInset, ChartPalette palette, bo
         palette_ = palette;
         redraw_ = true;
     }
+}
+
+void ChartPiano::setTouch(bool touch) {
+    if (touch_ == touch) return;
+    touch_ = touch;
+    redraw_ = true;
 }
 
 void ChartPiano::cancel() {
@@ -213,14 +220,12 @@ ChartPiano::Input ChartPiano::handle(const SDL_Event& event, Point center) {
         if (button != SDL_BUTTON_LEFT && button != SDL_BUTTON_RIGHT) return {};
         p = {double(event.button.x), double(event.button.y)};
     } else if (event.type == SDL_MOUSEWHEEL && event.wheel.which != SDL_TOUCH_MOUSEID) {
-        int x{}, y{};
 #if SDL_VERSION_ATLEAST(2, 26, 0)
-        x = event.wheel.mouseX;
-        y = event.wheel.mouseY;
+        const auto x = double(event.wheel.mouseX), y = double(event.wheel.mouseY);
 #else
-        SDL_GetMouseState(&x, &y);
+        const auto [x, y] = mousePosition();
 #endif
-        if (hit({double(x), double(y)}).action == Action::none && menu_.empty()) return {};
+        if (hit({x, y}).action == Action::none && menu_.empty()) return {};
         if (current(center) && event.wheel.y) page((event.wheel.y < 0) != (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED));
         return {true};
     } else return {};
@@ -394,7 +399,8 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
             text({mid, top + 36}, ui::tr("Unavailable") + "  ·  " + ui::tr("Pick another chart or Reset"), width - 14, 13, ink);
         } else if (menu_.empty()) {
             const auto state = hidden ? ui::tr("Hidden") : key->id == top_ ? ui::tr("In view") : ui::tr("Available");
-            text({mid, top + 36}, std::string(state) + "  ·  " + ui::tr("Hold or right-click for options"), width - 14, 13, ink);
+            text({mid, top + 36}, std::string(state) + "  ·  " +
+                (touch_ ? ui::tr("Hold for options") : ui::tr("Hold or right-click for options")), width - 14, 13, ink);
         } else {
             const auto option = [&](int index, Action action, std::string label) {
                 const auto x = start + width * index / 3;

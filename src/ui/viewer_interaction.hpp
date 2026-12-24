@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/navigation.hpp"
+#include "render/window_scale.hpp"
 
 #include <SDL.h>
 
@@ -29,13 +30,6 @@ struct Sdl {
     }
     ~Sdl() { SDL_Quit(); }
 };
-
-inline Point windowSize(SDL_Window* window) {
-    int width{};
-    int height{};
-    SDL_GetWindowSize(window, &width, &height);
-    return {static_cast<double>(width), static_cast<double>(height)};
-}
 
 struct Finger {
     SDL_TouchID device;
@@ -100,6 +94,7 @@ public:
             const auto down = std::exchange(mouseDown_, std::nullopt);
             if (down && distance(*down, position) <= tapSlop) {
                 pickPosition_ = position;
+                pickedByFinger_ = false;
                 return Action::pick;
             }
             return Action::none;
@@ -121,18 +116,15 @@ public:
             return Action::navigate;
         }
         if (event.type == SDL_MOUSEWHEEL && event.wheel.which != SDL_TOUCH_MOUSEID && fingers_.empty()) {
-            int x{};
-            int y{};
 #if SDL_VERSION_ATLEAST(2, 26, 0)
-            x = event.wheel.mouseX;
-            y = event.wheel.mouseY;
+            const auto x = double(event.wheel.mouseX), y = double(event.wheel.mouseY);
 #else
-            SDL_GetMouseState(&x, &y);
+            const auto [x, y] = mousePosition();
 #endif
             const double sign = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0 : 1.0;
             const double steps = sign * event.wheel.preciseY;
             if (steps != 0.0) {
-                navigation_.zoom(std::exp2(-steps * 0.25), {static_cast<double>(x), static_cast<double>(y)});
+                navigation_.zoom(std::exp2(-steps * 0.25), {x, y});
                 return Action::navigate;
             }
         }
@@ -154,6 +146,7 @@ public:
         navigation_.setReliefStyle(style);
     }
     Point pickPosition() const { return pickPosition_; }
+    [[nodiscard]] bool pickedByFinger() const { return pickedByFinger_; }
     [[nodiscard]] bool navigating() const { return dragButton_ || !fingers_.empty(); }
     void cancelGesture() {
         dragButton_ = 0;
@@ -164,6 +157,8 @@ public:
 
 private:
     static constexpr double tapSlop = 5;
+    // A fingertip rolls while it taps. The map catches up once it is a drag.
+    static constexpr double fingerSlop = 12;
 
     void fitHome(Point viewport) {
         if (savedHome_) {
@@ -309,8 +304,9 @@ private:
         if (event.type == SDL_FINGERUP) {
             fingers_.erase(current);
             const auto down = std::exchange(touchDown_, std::nullopt);
-            if (down && fingers_.empty() && distance(pixels(*down), pixels(position)) <= tapSlop) {
+            if (down && fingers_.empty() && distance(pixels(*down), pixels(position)) <= fingerSlop) {
                 pickPosition_ = pixels(position);
+                pickedByFinger_ = true;
                 return Action::pick;
             }
             return Action::none;
@@ -318,7 +314,7 @@ private:
         if (fingers_.size() == 1) {
             const auto previous = touchDown_.value_or(current->position);
             current->position = position;
-            if (touchDown_ && distance(pixels(previous), pixels(position)) <= tapSlop) return Action::none;
+            if (touchDown_ && distance(pixels(previous), pixels(position)) <= fingerSlop) return Action::none;
             touchDown_.reset();
             navigation_.pan(pixels({position.x - previous.x, position.y - previous.y}));
             return Action::navigate;
@@ -358,6 +354,7 @@ private:
     std::optional<Point> mouseDown_;
     std::optional<Point> touchDown_;
     Point pickPosition_;
+    bool pickedByFinger_{};
     std::vector<Finger> fingers_;
 };
 

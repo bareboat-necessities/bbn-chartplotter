@@ -6,6 +6,7 @@
 #include "ui/status_bar.hpp"
 #include "ui/touch_crosshair.hpp"
 #include "render/screen_overlay.hpp"
+#include "render/window_scale.hpp"
 
 #include <SDL.h>
 
@@ -237,9 +238,7 @@ bool StatusBar::handle(const SDL_Event& event) {
 #if SDL_VERSION_ATLEAST(2, 26, 0)
         return over(event.wheel.mouseY);
 #else
-        int y{};
-        SDL_GetMouseState(nullptr, &y);
-        return over(y);
+        return over(mousePosition().y);
 #endif
     }
     const bool down = event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_FINGERDOWN;

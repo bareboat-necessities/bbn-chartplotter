@@ -1,0 +1,231 @@
+/*
+  Copyright (c) 2026 Mikhail Grushinskiy
+*/
+
+#include "render/window_scale.hpp"
+#include "ui/touch_controls.hpp"
+
+#include <SDL.h>
+
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using namespace chart;
+using app::TouchControls;
+
+void expect(bool value, const std::string& message) {
+    if (!value) throw std::runtime_error(message);
+}
+
+constexpr Point phones[]{{320, 568}, {360, 640}, {360, 720}, {430, 932}, {568, 320}, {640, 360}, {844, 390}};
+constexpr double statusBar = 36, piano = 56;
+
+// One finger on the controls, with the texts they last painted.
+struct Screen {
+    TouchControls controls;
+    TouchControls::Frame frame;
+    std::map<std::string, Point> texts;
+
+    explicit Screen(Point size) {
+        const bool narrow = size.x < 490;
+        frame = {.size = size, .top = narrow ? 236. : 186., .bottom = size.y - statusBar - piano,
+                 .sheetBottom = size.y - statusBar, .allow = true, .zoom = true};
+        for (int i = 0; i < 20; ++i)
+            frame.tiles.push_back({.key = SDL_Keycode(SDLK_a + i), .modifiers = Uint16(i % 2 ? KMOD_LCTRL : 0),
+                                   .title = "Tile " + std::to_string(i), .value = i % 3 ? "Shown" : "",
+                                   .enabled = i != 4, .stay = i == 5});
+        paint();
+    }
+    void paint() {
+        controls.layout(frame);
+        if (const auto batch = controls.draw()) {
+            texts.clear();
+            for (const auto& drawing : batch->upsert) {
+                expect(drawing.id > 0, "Missing overlay id");
+                if (const auto* path = std::get_if<OverlayScreenPath>(&drawing.geometry)) {
+                    for (const auto& p : path->points)
+                        expect(p.x >= 0 && p.x <= frame.size.x && p.y >= 0 && p.y <= frame.size.y,
+                               "A touch control left the screen");
+                } else if (const auto* text = std::get_if<OverlayAnnotation>(&drawing.geometry)) {
+                    texts[text->text] = text->position;
+                }
+            }
+        }
+        controls.presented({});
+    }
+    bool send(Uint32 type, Point at, SDL_FingerID id = 1, bool mapGesture = false) {
+        SDL_Event event{};
+        event.type = type;
+        event.tfinger.touchId = 1;
+        event.tfinger.fingerId = id;
+        event.tfinger.x = float(at.x / frame.size.x);
+        event.tfinger.y = float(at.y / frame.size.y);
+        return controls.handle(event, mapGesture);
+    }
+    bool tap(Point at) {
+        const bool down = send(SDL_FINGERDOWN, at);
+        expect(send(SDL_FINGERUP, at) == down, "A tap was split between the controls and the chart");
+        paint();
+        return down;
+    }
+    void tap(const std::string& text) {
+        expect(texts.contains(text), "Not on screen: " + text);
+        expect(tap(texts.at(text)), "Ignored a tap on " + text);
+    }
+    // The menu button is in the lower right corner of the group.
+    Point menu() const { return {controls.buttons().east - 24, controls.buttons().north - 24}; }
+};
+
+void chartButtons() {
+    for (const auto size : phones) {
+        const auto name = std::to_string(int(size.x)) + "x" + std::to_string(int(size.y));
+        Screen screen(size);
+        const auto area = screen.controls.buttons();
+        const bool column = area.north - area.south > area.east - area.west;
+        expect(std::max(area.north - area.south, area.east - area.west) == 3 * TouchControls::buttonSize + 16,
+               "Missing touch buttons at " + name);
+        expect(area.north <= screen.frame.bottom, "Touch buttons cover the lower controls at " + name);
+        const auto step = TouchControls::buttonSize + 8;
+        const auto at = [&](int index) {
+            const auto menu = screen.menu();
+            return column ? Point{menu.x, menu.y - index * step} : Point{menu.x - index * step, menu.y};
+        };
+        for (const auto& [index, key] : {std::pair{1, SDLK_MINUS}, std::pair{2, SDLK_PLUS}}) {
+            expect(screen.tap(at(index)), "Zoom button did not take the finger at " + name);
+            const auto typed = screen.controls.takeInput();
+            expect(typed && typed->type == SDL_KEYDOWN && typed->key.keysym.sym == key && !screen.controls.takeInput(),
+                   "Zoom button typed the wrong key at " + name);
+        }
+        expect(!screen.tap(Point{size.x / 4, screen.frame.top}), "Touch controls took a tap on the chart");
+    }
+}
+
+void menu() {
+    for (const auto size : phones) {
+        Screen screen(size);
+        expect(screen.tap(screen.menu()) && screen.controls.menuOpen(), "The menu did not open");
+        for (const auto& tile : screen.frame.tiles)
+            expect(screen.texts.contains(tile.title), "The menu lost " + tile.title);
+        screen.tap("Tile 1");
+        const auto typed = screen.controls.takeInput();
+        expect(typed && typed->key.keysym.sym == SDLK_b && typed->key.keysym.mod == KMOD_LCTRL,
+               "A tile typed the wrong shortcut");
+        expect(!screen.controls.menuOpen(), "The menu stayed open over the panel it opened");
+
+        screen.tap(screen.menu());
+        screen.tap("Tile 4");
+        expect(!screen.controls.takeInput() && screen.controls.menuOpen(), "A disabled tile worked");
+        screen.tap("Tile 5");
+        expect(screen.controls.takeInput() && screen.controls.menuOpen(), "A setting closed the menu");
+        // Beside the menu, where there is room for a tap, or on the close button.
+        if (size.y > 700) expect(screen.tap(Point{size.x / 2, 10}), "The tap that closes the menu reached the chart");
+        else {
+            SDL_Event escape{};
+            escape.type = SDL_KEYDOWN;
+            escape.key.keysym.sym = SDLK_ESCAPE;
+            expect(screen.controls.handle(escape), "Escape skipped the menu");
+        }
+        expect(!screen.controls.menuOpen() && !screen.controls.takeInput(), "The menu did not close");
+    }
+    Screen quit({360, 720});
+    quit.frame.tiles = {{.key = SDLK_UNKNOWN, .title = "Exit"}};
+    quit.paint();
+    quit.tap(quit.menu());
+    quit.tap("Exit");
+    const auto event = quit.controls.takeInput();
+    expect(event && event->type == SDL_QUIT, "Exit did not quit");
+}
+
+void cancelledTaps() {
+    Screen screen({360, 720});
+    const auto menu = screen.menu();
+    expect(screen.send(SDL_FINGERDOWN, menu) && screen.send(SDL_FINGERMOTION, {menu.x - 40, menu.y}) &&
+           screen.send(SDL_FINGERUP, {menu.x - 40, menu.y}) && !screen.controls.menuOpen(),
+           "Sliding off a button did not cancel it");
+    expect(screen.send(SDL_FINGERDOWN, menu) && screen.send(SDL_FINGERMOTION, {menu.x - 6, menu.y + 5}) &&
+           screen.send(SDL_FINGERUP, {menu.x - 6, menu.y + 5}) && screen.controls.menuOpen(),
+           "A rolling fingertip cancelled the button");
+    Screen pinch({360, 720});
+    expect(!pinch.send(SDL_FINGERDOWN, pinch.menu(), 2, true), "A button stole the second finger of a pinch");
+    pinch.send(SDL_FINGERUP, pinch.menu(), 2, true);
+    expect(pinch.send(SDL_FINGERDOWN, pinch.menu()) && pinch.send(SDL_FINGERDOWN, {40, 300}, 2) &&
+           pinch.send(SDL_FINGERUP, {40, 300}, 2) && pinch.send(SDL_FINGERUP, pinch.menu()) &&
+           !pinch.controls.menuOpen(), "A second finger did not cancel the button");
+    // The box under a finger can change between pressing and lifting.
+    Screen moved({360, 720});
+    moved.send(SDL_FINGERDOWN, moved.menu());
+    const auto old = moved.menu();
+    moved.frame.bottom -= 56;
+    moved.paint();
+    moved.send(SDL_FINGERUP, old);
+    expect(!moved.controls.menuOpen(), "A button that moved away was pressed");
+    moved.frame.allow = false;
+    moved.paint();
+    expect(!moved.controls.buttons().valid() && !moved.tap(old), "Hidden controls took a tap");
+}
+
+void keypad() {
+    for (const auto size : phones) {
+        Screen screen(size);
+        screen.frame.editor = "Safety contour (m) _";
+        screen.paint();
+        expect(screen.controls.keypadOpen() && screen.texts.contains(screen.frame.editor),
+               "The keypad hides what is being edited");
+        for (const std::string digit : {"1", "2", ".", "5", "0"}) {
+            screen.tap(digit);
+            const auto typed = screen.controls.takeInput();
+            expect(typed && typed->type == SDL_TEXTINPUT && typed->text.text == digit, "Wrong digit");
+        }
+        for (const auto& [text, key] : {std::pair{"Cancel", SDLK_ESCAPE}, std::pair{"Apply", SDLK_RETURN}}) {
+            screen.tap(text);
+            const auto typed = screen.controls.takeInput();
+            expect(typed && typed->type == SDL_KEYDOWN && typed->key.keysym.sym == key, "Wrong keypad command");
+        }
+        screen.frame.editor.clear();
+        screen.paint();
+        expect(!screen.controls.keypadOpen() && screen.controls.buttons().valid(), "The keypad stayed open");
+    }
+}
+
+void scale() {
+    expect(automaticWindowScale({1920, 1080}, 96) == 1 && automaticWindowScale({3840, 2160}, 163) == 1 &&
+           automaticWindowScale({1920, 1200}, 224) == 1, "A desktop or tablet was scaled");
+    expect(automaticWindowScale({1080, 1920}, 96) == 1 && automaticWindowScale({2560, 1080}, 0) == 1,
+           "A rotated or wide monitor was taken for a phone");
+    expect(automaticWindowScale({1080, 2340}, 400) == 2.5 && automaticWindowScale({2340, 1080}, 400) == 2.5 &&
+           automaticWindowScale({1080, 2340}, 96) == 2.5 && automaticWindowScale({1440, 3200}, 0) == 3.25,
+           "A phone kept tiny controls");
+    expect(automaticWindowScale({360, 720}, 0) == 1 && automaticWindowScale({720, 1440}, 500) == 2.25,
+           "Scaling left less than 320 pixels across");
+    SDL_Event drag{};
+    drag.type = SDL_MOUSEMOTION;
+    int x = 0, sum = 0;
+    for (int i = 0; i < 100; ++i) {
+        drag.motion.x = ++x;
+        drag.motion.xrel = 1;
+        toLogicalPixels(drag, 2.5);
+        sum += drag.motion.xrel;
+        expect(drag.motion.x == int(x / 2.5), "Wrong scaled position");
+    }
+    expect(sum == 40, "A slow drag lost its movement");
+}
+
+} // namespace
+
+int main(int, char**) {
+    try {
+        chartButtons();
+        menu();
+        cancelledTaps();
+        keypad();
+        scale();
+        std::cout << "Touch buttons, menu, keypad and window scale passed\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+    return 0;
+}

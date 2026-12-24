@@ -730,6 +730,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Központi térkép"sv, // hu
     },
     {
+        "Center cursor"sv, // en
+        "Cursor central"sv, // es
+        "Curseur central"sv, // fr
+        "Центральный курсор"sv, // ru
+        "Mittelcursor"sv, // de
+        "Cursor central"sv, // pt
+        "Cursore centrale"sv, // it
+        "Middencursor"sv, // nl
+        "Midtmarkør"sv, // nb
+        "Mittmarkör"sv, // sv
+        "Keskikohdistin"sv, // fi
+        "中央カーソル"sv, // ja
+        "중앙 커서"sv, // ko
+        "Kursor środkowy"sv, // pl
+        "Центральний курсор"sv, // uk
+        "Orta imleç"sv, // tr
+        "المؤشر المركزي"sv, // ar
+        "Κεντρικός δείκτης"sv, // el
+        "中心光标"sv, // zh
+        "نشانگر مرکزی"sv, // fa
+        "Средишњи курсор"sv, // sr
+        "Středový kurzor"sv, // cs
+        "Cursor central"sv, // ro
+        "Középső kurzor"sv, // hu
+    },
+    {
         "Center cursor: moving..."sv, // en
         "Cursor central en movimiento…"sv, // es
         "Curseur central en mouvement…"sv, // fr
@@ -886,6 +912,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Térképi mélységek"sv, // hu
     },
     {
+        "Chart keys"sv, // en
+        "Teclas de cartas"sv, // es
+        "Touches de cartes"sv, // fr
+        "Клавиши карт"sv, // ru
+        "Kartentasten"sv, // de
+        "Teclas de cartas"sv, // pt
+        "Tasti delle carte"sv, // it
+        "Kaarttoetsen"sv, // nl
+        "Kartknapper"sv, // nb
+        "Kortknappar"sv, // sv
+        "Karttanäppäimet"sv, // fi
+        "海図キー"sv, // ja
+        "해도 키"sv, // ko
+        "Klawisze map"sv, // pl
+        "Клавіші карт"sv, // uk
+        "Harita tuşları"sv, // tr
+        "مفاتيح الخرائط"sv, // ar
+        "Πλήκτρα χαρτών"sv, // el
+        "海图键"sv, // zh
+        "کلیدهای نقشه"sv, // fa
+        "Тастери карата"sv, // sr
+        "Klávesy map"sv, // cs
+        "Taste hărți"sv, // ro
+        "Térképgombok"sv, // hu
+    },
+    {
         "Chart loading failed"sv, // en
         "Error al cargar cartas"sv, // es
         "Échec du chargement"sv, // fr
@@ -936,6 +988,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Paměť map"sv, // cs
         "Memorie hărți"sv, // ro
         "Térképmemória"sv, // hu
+    },
+    {
+        "Chart packs"sv, // en
+        "Paquetes de cartas"sv, // es
+        "Lots de cartes"sv, // fr
+        "Наборы карт"sv, // ru
+        "Kartenpakete"sv, // de
+        "Pacotes de cartas"sv, // pt
+        "Pacchetti di carte"sv, // it
+        "Kaartpakketten"sv, // nl
+        "Kartpakker"sv, // nb
+        "Kortpaket"sv, // sv
+        "Karttapaketit"sv, // fi
+        "海図パック"sv, // ja
+        "해도 팩"sv, // ko
+        "Pakiety map"sv, // pl
+        "Набори карт"sv, // uk
+        "Harita paketleri"sv, // tr
+        "حزم الخرائط"sv, // ar
+        "Πακέτα χαρτών"sv, // el
+        "海图包"sv, // zh
+        "بسته‌های نقشه"sv, // fa
+        "Пакети карата"sv, // sr
+        "Balíčky map"sv, // cs
+        "Pachete de hărți"sv, // ro
+        "Térképcsomagok"sv, // hu
     },
     {
         "Chart plane"sv, // en
@@ -1092,6 +1170,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Zavřít"sv, // cs
         "Închide"sv, // ro
         "Bezár"sv, // hu
+    },
+    {
+        "Colors"sv, // en
+        "Colores"sv, // es
+        "Couleurs"sv, // fr
+        "Цвета"sv, // ru
+        "Farben"sv, // de
+        "Cores"sv, // pt
+        "Colori"sv, // it
+        "Kleuren"sv, // nl
+        "Farger"sv, // nb
+        "Färger"sv, // sv
+        "Värit"sv, // fi
+        "配色"sv, // ja
+        "색상"sv, // ko
+        "Kolory"sv, // pl
+        "Кольори"sv, // uk
+        "Renkler"sv, // tr
+        "الألوان"sv, // ar
+        "Χρώματα"sv, // el
+        "配色"sv, // zh
+        "رنگ‌ها"sv, // fa
+        "Боје"sv, // sr
+        "Barvy"sv, // cs
+        "Culori"sv, // ro
+        "Színek"sv, // hu
     },
     {
         "Compass"sv, // en
@@ -1354,6 +1458,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Ismeretlen mélység"sv, // hu
     },
     {
+        "Detail"sv, // en
+        "Detalle"sv, // es
+        "Détail"sv, // fr
+        "Детализация"sv, // ru
+        "Detailgrad"sv, // de
+        "Detalhe"sv, // pt
+        "Dettaglio"sv, // it
+        "Detail"sv, // nl
+        "Detaljer"sv, // nb
+        "Detaljnivå"sv, // sv
+        "Tarkkuus"sv, // fi
+        "詳細度"sv, // ja
+        "상세도"sv, // ko
+        "Szczegółowość"sv, // pl
+        "Деталізація"sv, // uk
+        "Ayrıntı"sv, // tr
+        "التفاصيل"sv, // ar
+        "Λεπτομέρεια"sv, // el
+        "详细程度"sv, // zh
+        "جزئیات"sv, // fa
+        "Детаљност"sv, // sr
+        "Podrobnost"sv, // cs
+        "Detaliu"sv, // ro
+        "Részletesség"sv, // hu
+    },
+    {
         "Details"sv, // en
         "Detalles"sv, // es
         "Détails"sv, // fr
@@ -1536,6 +1666,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Érvényes"sv, // hu
     },
     {
+        "Exit"sv, // en
+        "Salir"sv, // es
+        "Quitter"sv, // fr
+        "Выход"sv, // ru
+        "Beenden"sv, // de
+        "Sair"sv, // pt
+        "Esci"sv, // it
+        "Afsluiten"sv, // nl
+        "Avslutt"sv, // nb
+        "Avsluta"sv, // sv
+        "Lopeta"sv, // fi
+        "終了"sv, // ja
+        "종료"sv, // ko
+        "Zakończ"sv, // pl
+        "Вихід"sv, // uk
+        "Çıkış"sv, // tr
+        "خروج"sv, // ar
+        "Έξοδος"sv, // el
+        "退出"sv, // zh
+        "خروج"sv, // fa
+        "Излаз"sv, // sr
+        "Ukončit"sv, // cs
+        "Ieșire"sv, // ro
+        "Kilépés"sv, // hu
+    },
+    {
         "FATHOMS"sv, // en
         "BRAZAS"sv, // es
         "BRASSES"sv, // fr
@@ -1666,6 +1822,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Hajó követése"sv, // hu
     },
     {
+        "Full"sv, // en
+        "Completo"sv, // es
+        "Complet"sv, // fr
+        "Полная"sv, // ru
+        "Vollständig"sv, // de
+        "Completo"sv, // pt
+        "Completo"sv, // it
+        "Volledig"sv, // nl
+        "Full"sv, // nb
+        "Fullständig"sv, // sv
+        "Täysi"sv, // fi
+        "すべて"sv, // ja
+        "전체"sv, // ko
+        "Pełna"sv, // pl
+        "Повна"sv, // uk
+        "Tam"sv, // tr
+        "كاملة"sv, // ar
+        "Πλήρης"sv, // el
+        "完整"sv, // zh
+        "کامل"sv, // fa
+        "Пуна"sv, // sr
+        "Úplná"sv, // cs
+        "Complet"sv, // ro
+        "Teljes"sv, // hu
+    },
+    {
         "Full (inspection)"sv, // en
         "Completa (inspección)"sv, // es
         "Complet (inspection)"sv, // fr
@@ -1690,6 +1872,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Úplný (kontrola)"sv, // cs
         "Complet (inspecție)"sv, // ro
         "Teljes (vizsgálat)"sv, // hu
+    },
+    {
+        "Full screen"sv, // en
+        "Pantalla completa"sv, // es
+        "Plein écran"sv, // fr
+        "Полный экран"sv, // ru
+        "Vollbild"sv, // de
+        "Tela cheia"sv, // pt
+        "Schermo intero"sv, // it
+        "Volledig scherm"sv, // nl
+        "Fullskjerm"sv, // nb
+        "Helskärm"sv, // sv
+        "Koko näyttö"sv, // fi
+        "全画面"sv, // ja
+        "전체 화면"sv, // ko
+        "Pełny ekran"sv, // pl
+        "Повний екран"sv, // uk
+        "Tam ekran"sv, // tr
+        "ملء الشاشة"sv, // ar
+        "Πλήρης οθόνη"sv, // el
+        "全屏"sv, // zh
+        "تمام‌صفحه"sv, // fa
+        "Цео екран"sv, // sr
+        "Celá obrazovka"sv, // cs
+        "Ecran complet"sv, // ro
+        "Teljes képernyő"sv, // hu
     },
     {
         "GPS status"sv, // en
@@ -1924,6 +2132,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Příliv"sv, // cs
         "Flux"sv, // ro
         "Dagály"sv, // hu
+    },
+    {
+        "Hold for options"sv, // en
+        "Mantenga pulsado para ver opciones"sv, // es
+        "Appui long pour les options"sv, // fr
+        "Удерживайте для настроек"sv, // ru
+        "Halten für Optionen"sv, // de
+        "Mantenha pressionado para opções"sv, // pt
+        "Tenere premuto per le opzioni"sv, // it
+        "Ingedrukt houden voor opties"sv, // nl
+        "Hold for valg"sv, // nb
+        "Håll för alternativ"sv, // sv
+        "Valinnat pitkällä painalluksella"sv, // fi
+        "長押しでオプションを表示"sv, // ja
+        "길게 눌러 옵션 표시"sv, // ko
+        "Przytrzymaj, aby zobaczyć opcje"sv, // pl
+        "Утримуйте для параметрів"sv, // uk
+        "Seçenekler için basılı tutun"sv, // tr
+        "اضغط مطولاً للخيارات"sv, // ar
+        "Πατήστε παρατεταμένα για επιλογές"sv, // el
+        "长按查看选项"sv, // zh
+        "برای گزینه‌ها نگه دارید"sv, // fa
+        "Задржите за опције"sv, // sr
+        "Pro možnosti podržte"sv, // cs
+        "Țineți apăsat pentru opțiuni"sv, // ro
+        "Tartsa nyomva a beállításokhoz"sv, // hu
     },
     {
         "Hold or right-click for options"sv, // en
@@ -2524,6 +2758,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Memóriakorlát"sv, // hu
     },
     {
+        "Menu"sv, // en
+        "Menú"sv, // es
+        "Menu"sv, // fr
+        "Меню"sv, // ru
+        "Menü"sv, // de
+        "Menu"sv, // pt
+        "Menu"sv, // it
+        "Menu"sv, // nl
+        "Meny"sv, // nb
+        "Meny"sv, // sv
+        "Valikko"sv, // fi
+        "メニュー"sv, // ja
+        "메뉴"sv, // ko
+        "Menu"sv, // pl
+        "Меню"sv, // uk
+        "Menü"sv, // tr
+        "القائمة"sv, // ar
+        "Μενού"sv, // el
+        "菜单"sv, // zh
+        "منو"sv, // fa
+        "Мени"sv, // sr
+        "Nabídka"sv, // cs
+        "Meniu"sv, // ro
+        "Menü"sv, // hu
+    },
+    {
         "More"sv, // en
         "Más"sv, // es
         "Suite"sv, // fr
@@ -2758,6 +3018,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Nincs előkészített állomás a nézetben"sv, // hu
     },
     {
+        "North up"sv, // en
+        "Norte arriba"sv, // es
+        "Nord en haut"sv, // fr
+        "Север вверху"sv, // ru
+        "Norden oben"sv, // de
+        "Norte para cima"sv, // pt
+        "Nord in alto"sv, // it
+        "Noorden boven"sv, // nl
+        "Nord opp"sv, // nb
+        "Norr uppåt"sv, // sv
+        "Pohjoinen ylös"sv, // fi
+        "北を上"sv, // ja
+        "북쪽 위로"sv, // ko
+        "Północ u góry"sv, // pl
+        "Північ угорі"sv, // uk
+        "Kuzey yukarı"sv, // tr
+        "الشمال للأعلى"sv, // ar
+        "Βορράς επάνω"sv, // el
+        "北向上"sv, // zh
+        "شمال بالا"sv, // fa
+        "Север горе"sv, // sr
+        "Sever nahoře"sv, // cs
+        "Nordul sus"sv, // ro
+        "Észak felül"sv, // hu
+    },
+    {
         "Notice"sv, // en
         "Aviso"sv, // es
         "Avis"sv, // fr
@@ -2784,6 +3070,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Értesítés"sv, // hu
     },
     {
+        "Off"sv, // en
+        "Desactivado"sv, // es
+        "Désactivé"sv, // fr
+        "Выкл."sv, // ru
+        "Aus"sv, // de
+        "Desativado"sv, // pt
+        "Disattivato"sv, // it
+        "Uit"sv, // nl
+        "Av"sv, // nb
+        "Av"sv, // sv
+        "Pois"sv, // fi
+        "オフ"sv, // ja
+        "꺼짐"sv, // ko
+        "Wył."sv, // pl
+        "Вимк."sv, // uk
+        "Kapalı"sv, // tr
+        "متوقف"sv, // ar
+        "Ανενεργό"sv, // el
+        "关闭"sv, // zh
+        "خاموش"sv, // fa
+        "Искљ."sv, // sr
+        "Vypnuto"sv, // cs
+        "Oprit"sv, // ro
+        "Ki"sv, // hu
+    },
+    {
+        "On"sv, // en
+        "Activado"sv, // es
+        "Activé"sv, // fr
+        "Вкл."sv, // ru
+        "Ein"sv, // de
+        "Ativado"sv, // pt
+        "Attivato"sv, // it
+        "Aan"sv, // nl
+        "På"sv, // nb
+        "På"sv, // sv
+        "Päällä"sv, // fi
+        "オン"sv, // ja
+        "켜짐"sv, // ko
+        "Wł."sv, // pl
+        "Увімк."sv, // uk
+        "Açık"sv, // tr
+        "مفعّل"sv, // ar
+        "Ενεργό"sv, // el
+        "开启"sv, // zh
+        "روشن"sv, // fa
+        "Укљ."sv, // sr
+        "Zapnuto"sv, // cs
+        "Pornit"sv, // ro
+        "Be"sv, // hu
+    },
+    {
         "Only"sv, // en
         "Solo"sv, // es
         "Seule"sv, // fr
@@ -2808,6 +3146,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Pouze"sv, // cs
         "Doar"sv, // ro
         "Csak"sv, // hu
+    },
+    {
+        "Original sheet"sv, // en
+        "Hoja original"sv, // es
+        "Feuille originale"sv, // fr
+        "Исходный лист"sv, // ru
+        "Originalblatt"sv, // de
+        "Folha original"sv, // pt
+        "Foglio originale"sv, // it
+        "Origineel blad"sv, // nl
+        "Originalt kartblad"sv, // nb
+        "Originalblad"sv, // sv
+        "Alkuperäinen lehti"sv, // fi
+        "元の図"sv, // ja
+        "원본 도면"sv, // ko
+        "Oryginalny arkusz"sv, // pl
+        "Оригінальний аркуш"sv, // uk
+        "Özgün pafta"sv, // tr
+        "اللوحة الأصلية"sv, // ar
+        "Αρχικό φύλλο"sv, // el
+        "原始图幅"sv, // zh
+        "برگ اصلی"sv, // fa
+        "Изворни лист"sv, // sr
+        "Původní list"sv, // cs
+        "Foaia originală"sv, // ro
+        "Eredeti lap"sv, // hu
     },
     {
         "Overlay"sv, // en
@@ -3146,6 +3510,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Rastr"sv, // cs
         "Raster"sv, // ro
         "Raszter"sv, // hu
+    },
+    {
+        "Reduced"sv, // en
+        "Reducido"sv, // es
+        "Réduit"sv, // fr
+        "Сокращённая"sv, // ru
+        "Reduziert"sv, // de
+        "Reduzido"sv, // pt
+        "Ridotto"sv, // it
+        "Beperkt"sv, // nl
+        "Redusert"sv, // nb
+        "Reducerad"sv, // sv
+        "Suppea"sv, // fi
+        "簡略"sv, // ja
+        "간략"sv, // ko
+        "Ograniczona"sv, // pl
+        "Скорочена"sv, // uk
+        "Azaltılmış"sv, // tr
+        "مختصرة"sv, // ar
+        "Μειωμένη"sv, // el
+        "精简"sv, // zh
+        "کاهش‌یافته"sv, // fa
+        "Смањена"sv, // sr
+        "Omezená"sv, // cs
+        "Redus"sv, // ro
+        "Csökkentett"sv, // hu
     },
     {
         "Reference"sv, // en
@@ -3720,6 +4110,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Mélységegységek"sv, // hu
     },
     {
+        "Standard"sv, // en
+        "Estándar"sv, // es
+        "Standard"sv, // fr
+        "Стандартная"sv, // ru
+        "Standard"sv, // de
+        "Padrão"sv, // pt
+        "Standard"sv, // it
+        "Standaard"sv, // nl
+        "Standard"sv, // nb
+        "Standard"sv, // sv
+        "Vakio"sv, // fi
+        "標準"sv, // ja
+        "표준"sv, // ko
+        "Standardowa"sv, // pl
+        "Стандартна"sv, // uk
+        "Standart"sv, // tr
+        "قياسية"sv, // ar
+        "Τυπική"sv, // el
+        "标准"sv, // zh
+        "استاندارد"sv, // fa
+        "Стандардна"sv, // sr
+        "Standardní"sv, // cs
+        "Standard"sv, // ro
+        "Szokásos"sv, // hu
+    },
+    {
         "Standard nautical chart"sv, // en
         "Carta náutica estándar"sv, // es
         "Carte marine standard"sv, // fr
@@ -3744,6 +4160,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Standardní námořní mapa"sv, // cs
         "Hartă nautică standard"sv, // ro
         "Normál tengeri térkép"sv, // hu
+    },
+    {
+        "Starting view"sv, // en
+        "Vista inicial"sv, // es
+        "Vue de départ"sv, // fr
+        "Начальный вид"sv, // ru
+        "Startansicht"sv, // de
+        "Vista inicial"sv, // pt
+        "Vista iniziale"sv, // it
+        "Beginweergave"sv, // nl
+        "Startvisning"sv, // nb
+        "Startvy"sv, // sv
+        "Aloitusnäkymä"sv, // fi
+        "初期表示"sv, // ja
+        "시작 화면"sv, // ko
+        "Widok początkowy"sv, // pl
+        "Початковий вигляд"sv, // uk
+        "Başlangıç görünümü"sv, // tr
+        "العرض الأولي"sv, // ar
+        "Αρχική προβολή"sv, // el
+        "初始视图"sv, // zh
+        "نمای آغازین"sv, // fa
+        "Почетни приказ"sv, // sr
+        "Výchozí pohled"sv, // cs
+        "Vedere inițială"sv, // ro
+        "Kezdő nézet"sv, // hu
     },
     {
         "Stations pending"sv, // en
@@ -3796,6 +4238,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Stav"sv, // cs
         "Stare"sv, // ro
         "Állapot"sv, // hu
+    },
+    {
+        "Status bar"sv, // en
+        "Barra de estado"sv, // es
+        "Barre d’état"sv, // fr
+        "Строка состояния"sv, // ru
+        "Statusleiste"sv, // de
+        "Barra de estado"sv, // pt
+        "Barra di stato"sv, // it
+        "Statusbalk"sv, // nl
+        "Statuslinje"sv, // nb
+        "Statusrad"sv, // sv
+        "Tilarivi"sv, // fi
+        "ステータスバー"sv, // ja
+        "상태 표시줄"sv, // ko
+        "Pasek stanu"sv, // pl
+        "Рядок стану"sv, // uk
+        "Durum çubuğu"sv, // tr
+        "شريط الحالة"sv, // ar
+        "Γραμμή κατάστασης"sv, // el
+        "状态栏"sv, // zh
+        "نوار وضعیت"sv, // fa
+        "Статусна трака"sv, // sr
+        "Stavový řádek"sv, // cs
+        "Bară de stare"sv, // ro
+        "Állapotsor"sv, // hu
     },
     {
         "Terrain follows tilt"sv, // en

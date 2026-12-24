@@ -199,6 +199,21 @@ Use `--chart-cell openseamap:b5_247500000_600000000` with `--chart-provider open
 
 Each cell uses the requested safety contour or its next deeper encoded contour. If neither exists, the viewer reports the contour as unavailable and applies the requested threshold to depth areas. The safety depth controls sounding emphasis separately. Changing display units leaves both thresholds in metres. See [IHO S-52 §3.2.2](https://iho.int/uploads/user/pubs/standards/s-52/S-52%20Edition%206.1.1%20-%20June%202015.pdf#page=40) and [IHO S-98 §11.6.1](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf#page=29).
 
+### Phones and touchscreens
+
+A touchscreen, or a display under 500 logical pixels on its short side, adds touch buttons to the chart. The layout adapts to upright and sideways phones from 320 pixels across.
+
+- **+** and **−** zoom. You can also pinch. Drag with one finger to pan and with three to rotate and tilt.
+- **☰** opens the menu. Tiles with a green value show the current setting. Colors, detail and sounding units change with each tap. The others close the menu. Tap ✕ or the chart to go back.
+- **Safety contour** and **Safety depth** open a keypad. Enter metres and tap **Apply**.
+- Tap near a symbol to inspect it. Tap the same place again for the next object there. For small or crowded objects, turn on **Center cursor** and move the chart under it.
+- Swipe sideways in Layers to change pages. Hold a chart key for its options.
+
+| Option | Effect |
+| --- | --- |
+| `--touch-controls auto`, `on` or `off` | Show the touch buttons when a touchscreen is found or first used (default), always or never. |
+| `--ui-scale auto` or `0.5`-`4` | Enlarge the controls, texts and chart symbols together. Automatic scaling enlarges them only on phones with dense displays, to about 160 logical pixels per inch. Set it yourself if they look too small or too large. |
+
 ### Status bar
 
 The bottom row shows the display scale, coordinates at the center of the view, active chart and ground resolution. Icons mark rotation, tilt, depth units, background work and coverage warnings. On narrow screens, warnings and progress take priority.

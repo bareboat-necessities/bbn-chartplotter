@@ -300,6 +300,7 @@ def run_suite(args, work):
         "--msaa", "1", "--present", "mailbox", "--gpu-cache-mib", "16", "--chart-cache-mib", "32",
         "--prepare-memory-mib", "24", "--managed-cpu-mib", "128", "--gpu-memory-mib", "96",
         "--prefetch-nm", "10", "--touch-crosshair", "--pick-tolerance", "9",
+        "--touch-controls", "on", "--ui-scale", "1.25",
         "--rotation", "15", "--tilt", "15", "--no-relief-auto-download",
         expect="Presented 2 frame(s)", headless=False,
     )
@@ -389,6 +390,7 @@ def run_suite(args, work):
         ("--relief-opacity", "1.1"), ("--relief-lod-error", "0"),
         ("--relief-land", "true"), ("--relief-water", "false"),
         ("--relief-labels", "yes"), ("--relief-aids", "true"), ("--relief-nautical", "no"),
+        ("--touch-controls", "yes"), ("--ui-scale", "9"),
     ):
         cli(f"reject invalid {option}", option, bad_value, status=1, expect=option)
 
