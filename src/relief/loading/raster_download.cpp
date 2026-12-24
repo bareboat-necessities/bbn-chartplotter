@@ -572,7 +572,10 @@ void downloadReliefRequests(const ReliefRequests& requests, const fs::path& cach
     }
     for (auto& task : downloads) task.get();
     if (stop.stop_requested()) throw std::runtime_error("Relief download canceled");
-    (void)inventory.refresh(stop);
+    // Several processes export one pack. A crop missing from their shared
+    // catalog would be missing from the pack.
+    if (packExport) inventory.save(stop);
+    else (void)inventory.refresh(stop);
     if (failed != 0) {
         throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(total) +
                                  " relief source requests incomplete. " + firstFailure);
