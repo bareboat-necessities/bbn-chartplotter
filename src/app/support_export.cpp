@@ -31,6 +31,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <semaphore>
 #include <system_error>
 #include <thread>
 
@@ -390,8 +391,16 @@ void terrain(const Path& cache, const Path& runs) {
         tile.samples.emplace(*tile.heights);
     };
     std::deque<std::shared_ptr<Band>> bands;
+    // The scheduler refuses work beyond a fixed queue. A band of a wide region
+    // has more blocks than that, so each one waits for room.
+    std::counting_semaphore<> room{0};
+    struct Slot {
+        std::counting_semaphore<>& room;
+        ~Slot() { room.release(); }
+    };
     // The main thread mostly waits for the workers. SQLite needs little of it.
     WorkerPool workers(0, {}, WorkerPool::CountPolicy::headless);
+    room.release(std::ptrdiff_t{4} * workers.size());
     std::size_t pending{};
     const auto writeBand = [&] {
         const auto band = std::move(bands.front());
@@ -417,7 +426,9 @@ void terrain(const Path& cache, const Path& runs) {
         }
         pending += band->tiles.size();
         for (auto& [column, indices] : blocks) {
-            band->blocks.push_back(workers.submit(Priority::coarseTerrain, [&prepare, band, indices = std::move(indices)] {
+            room.acquire();
+            band->blocks.push_back(workers.submit(Priority::coarseTerrain, [&prepare, &room, band, indices = std::move(indices)] {
+                const Slot slot{room};
                 for (const auto index : indices) prepare(band->tiles[index]);
             }));
         }
