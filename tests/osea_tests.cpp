@@ -283,6 +283,57 @@ void testPrediction(const fs::path& cache, const ProviderCell& sample) {
             activation.plan().charts.front().chart == &fine, "The preview must retire when detail is ready");
 }
 
+// Bands are published where they add detail. Zooming in over other water must
+// keep the broader chart and its depth contours instead of an empty screen.
+void broaderCharts(const fs::path& cache, const ProviderCell& cell) {
+    ProviderCatalogue catalogue;
+    const auto add = [&](unsigned band, double west, double south) {
+        auto next = cell;
+        const auto step = osea::bands[band - 1].step;
+        next.usage = band;
+        next.compilationScale = osea::bands[band - 1].scale;
+        next.cell = "b" + std::to_string(band) + "_" + std::to_string(std::lround(west * 1e7)) + "_" +
+            std::to_string(std::lround(south * 1e7));
+        next.coverage = {{west, south, west + step, south + step}};
+        auto slice = std::make_shared<OseaSlice>(*cell.osea);
+        slice->display = next.coverage.front();
+        next.osea = std::move(slice);
+        const auto id = next.id();
+        catalogue.emplace(id, std::move(next));
+        return id;
+    };
+    const auto overview = add(1, -15, 45), general = add(2, -5, 45), coastal = add(3, -5, 45);
+    const auto approach = add(4, -4, 45.5);
+    const auto datelineEast = add(2, -180, 45), datelineWest = add(1, 165, 45);
+    ProviderViewportIndex index;
+    const auto snapshot = std::make_shared<const ProviderCatalogue>(catalogue);
+    const auto visible = [&](ChartViewport viewport) {
+        std::vector<ChartInventoryCell> cells, indexed;
+        appendViewportCells(cells, catalogue, cache, viewport);
+        index.append(indexed, snapshot, cache, viewport);
+        require(std::ranges::equal(cells, indexed, {}, &ChartInventoryCell::id, &ChartInventoryCell::id),
+                "Indexed viewport offered different broader charts");
+        return chartCellsForViewportAndNearby(viewport, cells, cache, false, false, false, {}, 0).visible;
+    };
+    using Ids = std::vector<std::string>;
+    require(visible({{-4.6, 45.1, -4.2, 45.4}, 3}) == Ids{coastal}, "A broader chart loaded beneath a complete one");
+    require(visible({{-4.6, 45.1, -3.2, 45.4}, 3}) == Ids{general, coastal}, "Coastal gap lost the General chart");
+    require(visible({{-4.1, 45.55, -3.9, 45.65}, 4}) == Ids{coastal, approach}, "Approach gap lost the Coastal chart");
+    require(visible({{-4.6, 45.1, -4.5, 45.2}, 6}) == Ids{coastal}, "Harbor zoom lost the Coastal chart");
+    require(visible({{-3.2, 48, -3.1, 48.1}, 6}) == Ids{general}, "Harbor zoom lost the General chart");
+    require(visible({{-9.2, 48, -9.1, 48.1}, 5}) == Ids{overview}, "Harbor zoom lost the Overview chart");
+    require(visible({{179.5, 48, -179.5, 48.5}, 4}) == Ids{datelineWest, datelineEast},
+            "Broader charts were not found on both sides of the antimeridian");
+    // The chart piano lists every scale at the center exactly once.
+    ChartViewport piano{{-4.6, 45.1, -4.2, 45.4}, 2, std::pair{-4.4, 45.2}};
+    piano.quilt = std::make_shared<const ChartQuilt>();
+    std::vector<ChartInventoryCell> cells;
+    appendViewportCells(cells, catalogue, cache, piano);
+    const auto stack = chartCellsForViewportAndNearby(piano, cells, cache, false, false, false, {}, 0).stack;
+    require(cells.size() == 3 && stack.size() == 3 && std::ranges::count(cells, true, &ChartInventoryCell::pianoOnly) == 1,
+            "The chart piano repeated or lost a scale");
+}
+
 void selection(const fs::path& cache, const ProviderCell& cell) {
     const ChartViewport viewport{{-.08, 50.1, -.02, 50.2}, 6};
     ProviderCatalogue catalogue{{cell.id(), cell}};
@@ -642,7 +693,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         b.points = {{100000,500100000,41},{150000,500120000,-3}};
         b.shapes = {{{{"layer","DEPARE"},{"DRVAL1","0"},{"DRVAL2","5"}},
                      {{{0,500000000},{200000,500000000},{200000,500200000},{0,500000000}}},true}};
-        b.shapes.push_back({{{"layer","DEPCNT"},{"VALDCO","44"}},{{{0,500000000},{10000,500010000}},{{15000,500015000},{20000,500020000}}},false});
+        b.shapes.push_back({{{"layer","DEPCNT"},{"VALDCO","44"},{"SCAMIN","65000"}},{{{0,500000000},{10000,500010000}},{{15000,500015000},{20000,500020000}}},false});
         auto block = h::encode(b);
         h::Bytes payload;
         h::varint(payload,block.size());
@@ -841,6 +892,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             }
             if (f.type=="DepthContour") {
                 ++contours;
+                require(f.scaleMinimum==65000,"Charted contour lost its own scale limit");
                 require(f.geometry.size()==91 && f.geometry[1]==5,"Disjoint contour paths were connected");
             }
             if (f.type=="DepthArea") {
@@ -896,7 +948,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             require(derived==2,"Missing modeled contours or depth areas");
             require(modelMetadata.depthDatum=="LAT","Lost verified model datum");
             // A Coastal line continues past the detailed chart boundary.
-            modeled.shapes.push_back({{{"layer","DEPCNT"},{"VALDCO","50"}},
+            modeled.shapes.push_back({{{"layer","DEPCNT"},{"VALDCO","50"},{"SCAMIN","700000"}},
                 {{{2000000,501200000},{3000000,501200000}}},false});
             stage();
             for (const std::string parent : {"", "b3_12500000_500000000.osea", "b2_0_500000000.osea"})
@@ -905,7 +957,10 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             const auto context = readOseaRecords(output,[&](const ChartFeature& f) {
                 if (f.sourceType != "osea:DepthContour") return;
                 require(f.bounds && f.bounds->maxX <= .25, "Context leaked beyond the chart");
-                if (f.bounds->minX == .2 && f.bounds->maxX == .25) clipped = true;
+                if (f.bounds->minX == .2 && f.bounds->maxX == .25) {
+                    require(f.scaleMinimum == 700000, "Context lost the broader chart's scale limit");
+                    clipped = true;
+                }
             },{},{},"b3_0_500000000.osea");
             require(clipped && context.depthDatum == "LAT" &&
                     featureAttribute(context.sourceAttributes,"osea:contextTile"),"Missing clipped context or datum");
@@ -927,13 +982,20 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             const auto sidecar = fs::path(coastal).replace_extension(".oh6");
             std::ofstream(coastal, std::ios::binary) << tile("B42", false, osea::bandBit(3));
             fs::copy_file(fs::path(output).replace_extension(".oh6"), sidecar);
-            int models = 0, soundings = 0;
+            int models = 0, soundings = 0, limited = 0;
             auto inspect = [&](const ChartFeature& f) {
                 if (std::string_view(f.conversion) == Conversion::modeledDepth) ++models;
+                if (f.type == "DepthContour" && f.scaleMinimum) {
+                    // The model must not disappear before the General chart takes over.
+                    require(chartBandForViewScale(f.scaleMinimum - 1., 3) == 3 &&
+                            chartBandForViewScale(f.scaleMinimum + 1., 3) == 2,
+                            "Modeled depths and their chart leave the screen at different scales");
+                    ++limited;
+                }
                 if (f.type == "Sounding") ++soundings;
             };
             readOseaRecords(coastal, inspect, {});
-            require(models == 2, "Standalone coastal model lost");
+            require(models == 2 && limited == 1, "Standalone coastal model lost");
             std::ofstream(sidecar, std::ios::binary | std::ios::app) << raw;
             rejects([&]{ readOseaRecords(coastal, inspect, {}); });
             require(!soundings, "Standalone coastal survey supplied navigation observations");
@@ -1176,9 +1238,12 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     std::ofstream(index) << sparse;
     ProviderCatalogue remote;
     for (auto& view : readOseaCatalogue(index, {})) remote.emplace(view.id(), view);
+    const ChartViewport waterfront{{.1, 50.1, .2, 50.2}, 6};
     std::vector<ChartInventoryCell> visible;
-    appendViewportCells(visible, remote, cache, {{.1, 50.1, .2, 50.2}, 6});
-    require(visible.size() == 1 && visible.front().usageBand == 5, "Missing non-port waterfront at close zoom");
+    appendViewportCells(visible, remote, cache, waterfront);
+    require(visible.front().usageBand == 5 &&
+            chartCellsForViewportAndNearby(waterfront, visible, cache, false, false, false, {}, 0).visible ==
+                std::vector{visible.front().id()}, "Missing non-port waterfront at close zoom");
     {
         ChartViewport close{{.1, 50.1, .2, 50.2}, 6, std::pair{.15, 50.15}};
         close.quilt = std::make_shared<ChartQuilt>();
@@ -1313,9 +1378,11 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         indexed.clear();
         pianoIndex.append(indexed, snapshot, cache, view, disabled);
         require(indexed.empty(), "Disabled OSEA layer populated piano");
+        view.quilt.reset();
         std::vector<ChartInventoryCell> result;
-        appendViewportCells(result, all, cache, {{.1, 50.1, .2, 50.2}, i});
-        require(result.size() == 1 && result.front().usageBand == i, "Mixed usage bands in one viewport");
+        appendViewportCells(result, all, cache, view);
+        const auto plain = select(result);
+        require(plain.visible.size() == 1 && all.at(plain.visible.front()).usage == i, "Mixed usage bands in one viewport");
         if (i < osea::bands.size()) {
             const auto scale = osea::bands[i-1].floor;
             require(chartBandForScale(scale) == i + 1 && chartBandForScale(scale + 1) == i,
@@ -1426,6 +1493,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             [&](const ChartFeature&, std::size_t ordinal) { ordinals.push_back(ordinal); });
         require(ordinals == std::vector<std::size_t>{7, 8}, "Canceled spool replay affected the next pass");
     }
+    broaderCharts(cache, cell);
     selection(cache, cell);
     testPrediction(cache, cell);
     ProviderCatalogue neighbours;

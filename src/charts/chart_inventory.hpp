@@ -56,7 +56,7 @@ struct ChartInventoryCell {
     bool symbolReachOnly{};
     // A split source can be readable without a monolithic package file.
     bool cachedParts{};
-    bool pianoOnly{}; // Other OSEA scales at the center, excluded from automatic coverage.
+    bool pianoOnly{}; // Finer OSEA scales at the center, excluded from automatic coverage.
 
     [[nodiscard]] std::string id() const;
 };

@@ -99,15 +99,17 @@ inline unsigned chartBandForScale(double scale) {
     return 1U + static_cast<unsigned>(std::ranges::count_if(bandScales, [&](double limit) { return scale <= limit; }));
 }
 
+// A chart stays on screen this far beyond its band while the view zooms.
+inline constexpr double chartBandHysteresis = 0.06;
+
 // Usage-band promotion is optional viewport behavior. Compilation-scale band
 // inference and feature-level source restrictions use their exact thresholds.
 inline unsigned chartBandForViewScale(double scale, unsigned previousBand) {
     const auto band = chartBandForScale(scale);
     if (previousBand == 0 || previousBand > 6 || band == previousBand) return band;
-    constexpr double hysteresis = 0.06;
     return band < previousBand
-        ? std::min(previousBand, chartBandForScale(scale / (1 + hysteresis)))
-        : std::max(previousBand, chartBandForScale(scale / (1 - hysteresis)));
+        ? std::min(previousBand, chartBandForScale(scale / (1 + chartBandHysteresis)))
+        : std::max(previousBand, chartBandForScale(scale / (1 - chartBandHysteresis)));
 }
 
 } // namespace chart

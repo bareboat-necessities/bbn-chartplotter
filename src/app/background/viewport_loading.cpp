@@ -345,7 +345,8 @@ void BackgroundLoader::Session::updateViewport(std::unique_lock<std::mutex>& loc
             std::error_code ec;
             if (!std::filesystem::is_regular_file(remoteChartArchive(sources, needed.front()), ec)) {
                 auto preview = oseaPreview(*sources.providerCatalogue, view.viewport, token);
-                if (!preview.empty() && !retryAfter.contains(preview)) {
+                if (!preview.empty() && !retryAfter.contains(preview) &&
+                    std::ranges::find(needed, preview) == needed.end()) {
                     selection->preview = preview;
                     needed.insert(needed.begin(), std::move(preview));
                 }

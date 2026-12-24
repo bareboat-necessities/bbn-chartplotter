@@ -222,6 +222,14 @@ private:
     }
 };
 
+// Modeled depths belong to the whole chart. Keep them for as long as the chart
+// is on screen, including the zoom hysteresis that delays the broader band.
+unsigned modeledDepthScale(unsigned band, unsigned scaleMinimum) {
+    if (band < 2 || scaleMinimum == 0) return scaleMinimum;
+    const auto limit = std::ceil(osea::bands.at(band - 2).floor * (1 + chartBandHysteresis));
+    return std::max(scaleMinimum, static_cast<unsigned>(limit));
+}
+
 void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::Tile& tile, DatasetMetadata& metadata,
                const ChartRecordConsumer& consume, const std::optional<OseaWindow>& window,
                std::stop_token stop, const std::string& depthTile) {
@@ -315,6 +323,7 @@ void emitHydro(WaterMask& water, const std::filesystem::path& file, const osea::
                 const auto n = std::stoll(attrs.at("SCAMIN").get<std::string>());
                 h::check(n >= 0 && n <= INT32_MAX);
                 f.scaleMinimum = static_cast<unsigned>(n);
+                if (modeled) f.scaleMinimum = modeledDepthScale(tile.band, f.scaleMinimum);
             }
             for (auto [from,to] : {std::pair{"DRVAL1","depthRangeMinimumValue"},
                                     {"DRVAL2","depthRangeMaximumValue"},{"VALDCO","valueOfDepthContour"}}) {
