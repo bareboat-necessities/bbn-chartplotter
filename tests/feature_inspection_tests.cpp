@@ -192,7 +192,9 @@ void testProgressive(Fixture& fixture) {
         accuracy && accuracy->value() && attributeText(*accuracy->value()) == "12.5" &&
         accuracy->observations.front().method == MetadataMethod::associatedRecord,
         "Inspection did not combine sounding-specific datum, geographic quality and associated accuracy");
-
+    require(primary->information.size() == 16 && primary->information.front().record.type == "SpatialQuality" &&
+        !primary->information.front().record.attributes.empty(),
+        "The first page of an S-101 feature omitted the information that it refers to");
 
     require(primary->next && harness.inspector.page(*primary, *primary->next), "Failed to request the first association page");
     auto first = harness.take();

@@ -255,6 +255,9 @@ void testRoundTrip(const std::filesystem::path& path) {
     require(!reopened.dataset("charts", "missing.000"), "missing member returned a dataset");
     require(!reopened.dataset("charts", "retired.000"), "retired member retained an authoritative dataset");
     require(reopened.search({"Anchorage", {}, {}}).size() == 1, "search mixed information with chart features");
+    const auto described = reopened.search({"Unindexed", {}, {}});
+    require(described.size() == 1 && described.front().sourceId == "1" && described.front().name == "Indexed Anchorage",
+            "search by the text of an information record missed the feature that refers to it");
     const auto indexed = reopened.feature("charts", "test.000", "1");
     require(indexed && indexed->summary.name == "Indexed Anchorage",
             "information record with the same source ID replaced the indexed feature");

@@ -6,6 +6,7 @@
 
 #include "charts/dataset_generation.hpp"
 #include "enc/chart_observations.hpp"
+#include "enc/osea.hpp"
 #include "scheduler/worker_pool.hpp"
 
 #include <ogr_geometry.h>
@@ -281,7 +282,7 @@ struct FeatureInspector::State {
     }
 
     void readDocuments(InspectionResult& result, const DatasetGeneration& generation, std::stop_token stop) const {
-        SupportingTextOptions options{.resources = resources};
+        SupportingTextOptions options{.resources = resources, .language = result.selection.language};
         const auto read = [&](const ChartFeature& record, std::optional<SupportingTextResult>& output) {
             if (stop.stop_requested() || !hasSupportingTextReferences(record)) return;
             if (options.maxBytes == 0 || options.maxDocuments == 0) {
@@ -301,6 +302,7 @@ struct FeatureInspector::State {
             }
         };
         if (result.record) read(result.record->feature, result.supportingText);
+        for (auto& information : result.information) read(information.record, information.supportingText);
         for (auto& association : result.associations) {
             if (association.record.target) read(association.record.target->feature, association.supportingText);
         }
@@ -322,6 +324,7 @@ struct FeatureInspector::State {
         bool incomplete = !result.record || result.record->attributesOmitted || result.datasetAttributesOmitted ||
             result.soundingUnresolved;
         std::vector<ChartFeature> associated;
+        std::size_t associatedBytes{};
         std::optional<ChartRecordKey> spatialRecord;
         const auto collect = [&](InspectionLink& link) {
             if (!link.target || link.target->attributesOmitted) incomplete = true;
@@ -341,6 +344,7 @@ struct FeatureInspector::State {
             incomplete = true;
         } else if (auto direct = takeLinks(ordinal, metadataWorkBytes)) {
             incomplete |= direct->limited || direct->nextLink.has_value();
+            associatedBytes = direct->bytesUsed;
             InspectionLink* spatial = nullptr;
             std::size_t spatialCount{}, exactSpatialCount{};
             for (auto& link : direct->links) {
@@ -366,6 +370,7 @@ struct FeatureInspector::State {
                 // spatial record instead of the geographic feature record.
                 if (auto links = takeLinks(spatialOrdinal, metadataWorkBytes - direct->bytesUsed)) {
                     incomplete |= links->limited || links->nextLink.has_value();
+                    associatedBytes += links->bytesUsed;
                     for (auto& link : links->links) {
                         if (link.link.kind == RecordKind::information) collect(link);
                     }
@@ -404,6 +409,15 @@ struct FeatureInspector::State {
             result.resourcePressure = true;
             result.status = InspectionStatus::partial;
         }
+        if (!isNativeS101(result.dataset->metadata)) return;
+        std::erase_if(associated, [](const ChartFeature& record) { return record.kind != RecordKind::information; });
+        if (associated.empty()) return;
+        if (!result.reservation.tryGrow(associatedBytes)) {
+            result.resourcePressure = true;
+            result.status = InspectionStatus::partial;
+            return;
+        }
+        for (auto& record : associated) result.information.push_back({std::move(record), {}});
     }
 
     static void readAssociations(InspectionResult& result, StoredInspection stored, const InspectionCursor& cursor) {

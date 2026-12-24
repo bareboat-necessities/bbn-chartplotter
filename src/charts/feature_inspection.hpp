@@ -29,6 +29,7 @@ struct InspectionSelection {
     std::optional<InspectionSounding> sounding;
     std::stop_token stop;
     bool preview{}; // Resolve the feature label without geometry or document reads.
+    std::string_view language{"eng"}; // Of the text in S-101 charts. Three letters.
 };
 
 struct InspectionCursor {
@@ -41,6 +42,12 @@ struct InspectedAssociation {
     std::optional<InspectionCursor> children;
     bool cycle{};
     bool depthLimited{};
+    std::optional<SupportingTextResult> supportingText;
+};
+
+// A record of contacts, service hours, notices or quality that an S-101 feature refers to.
+struct InspectedInformation {
+    ChartFeature record;
     std::optional<SupportingTextResult> supportingText;
 };
 
@@ -58,6 +65,7 @@ struct InspectionResult {
     std::optional<InspectionCursor> page;
     std::optional<InspectionCursor> next;
     std::vector<InspectedAssociation> associations;
+    std::vector<InspectedInformation> information;
     std::optional<SupportingTextResult> supportingText;
     std::string presentation;
     InspectionStatus status{InspectionStatus::complete};

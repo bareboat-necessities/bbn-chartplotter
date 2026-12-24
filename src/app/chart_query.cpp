@@ -8,12 +8,16 @@
 #include "charts/supporting_text.hpp"
 #include "downloader/chart_provider.hpp"
 #include "cache/freshness.hpp"
+#include "enc/osea.hpp"
+#include "enc/s101_text.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 
 namespace {
@@ -29,6 +33,7 @@ constexpr std::string_view usage =
     "       chart-query INVENTORY inventory [COLLECTION [IDENTITY [LIMIT]]]\n"
     "Options: --type CLASS --limit N --candidate-limit N --shallow-metres M --all-pages\n"
     "         --text [--cache-dir DIRECTORY] (supporting TXTDSC/NTXTDS documents; 64 KiB per object)\n"
+    "         --language CODE (text of S-101 charts in every command, for example fr; English by default)\n"
     "Use an S-101 class name or an S-57 acronym for TYPE. Quote text with spaces.\n";
 
 constexpr auto issueNames = std::to_array<std::string_view>({
@@ -109,7 +114,7 @@ void print(const chart::InventoryLifecycle& entry) {
         field("edition", cell.edition);
         field("update", cell.update);
         field("producer", revision->producer);
-        field("publicationDate", revision->cell.issueDate);
+        field("publicationDate", cell.issueDate);
         field("updateDate", revision->updateDate);
         field("qualitySummary", revision->qualitySummary);
         field("providerFingerprint", revision->providerFingerprint);
@@ -241,11 +246,11 @@ void print(const chart::NavigationMatch& match) {
 
 void printSupportingText(const chart::NavigationMatch& match, const std::filesystem::path& cache,
                          const std::filesystem::path& database,
-                         const std::shared_ptr<chart::ResourceManager>& resources) {
+                         const std::shared_ptr<chart::ResourceManager>& resources, std::string_view language) {
     if (!chart::hasSupportingTextReferences(match.record)) return;
     const chart::DatasetGeneration generation(cache, match.dataset.version, database);
     const auto text = chart::readSupportingText(generation, match.dataset.metadata, match.record,
-                                               {.resources = resources});
+                                               {.resources = resources, .language = language});
     for (const auto& document : text.documents) {
         std::cout << "{\"supportingText\":";
         jsonString(document.reference);
@@ -263,7 +268,22 @@ void printSupportingText(const chart::NavigationMatch& match, const std::filesys
     if (text.referenceLimit) std::cout << "issue\tsupporting-text-reference-limit\n";
 }
 
-int navigation(const chart::FeatureStore& store, std::string_view command, int argc, char* argv[]) {
+// The S-101 record and the contacts, hours and notices it refers to, in words.
+void printDetails(const chart::FeatureStore& store, const chart::DatasetVersionRef& version, const chart::ChartFeature& feature,
+                  const std::vector<chart::ResolvedFeatureLink>& links, std::string_view language) {
+    const auto print = [&](const chart::ChartFeature& record) {
+        for (const auto& line : chart::describeRecord(record.attributes, language)) {
+            std::cout << "detail\t" << record.type << '\t' << std::quoted(line) << '\n';
+        }
+    };
+    print(feature);
+    for (const auto& link : links) {
+        if (link.link.kind != chart::RecordKind::information || !link.target) continue;
+        if (const auto record = store.record(version, *link.target)) print(*record);
+    }
+}
+
+int navigation(const chart::FeatureStore& store, std::string_view command, int argc, char* argv[], std::string_view language) {
     using enum chart::NavigationQueryKind;
     chart::NavigationQuery query;
     query.resources = std::make_shared<chart::ResourceManager>();
@@ -301,7 +321,10 @@ int navigation(const chart::FeatureStore& store, std::string_view command, int a
         const auto result = chart::queryNavigation(store, query);
         for (const auto& match : result.matches) {
             print(match);
-            if (supportingText) printSupportingText(match, textCache, argv[1], query.resources);
+            if (chart::isNativeS101(match.dataset.metadata)) {
+                printDetails(store, match.dataset.version, match.record, match.links, language);
+            }
+            if (supportingText) printSupportingText(match, textCache, argv[1], query.resources, language);
         }
         std::cout << "depth-information\t" << depthNames.at(static_cast<std::size_t>(result.depth)) << '\n';
         const bool more = result.next && allPages &&
@@ -336,6 +359,14 @@ int main(int argc, char* argv[]) {
         std::cout << usage;
         return 0;
     }
+    auto language = chart::s101Language("en");
+    const std::span arguments(argv, static_cast<std::size_t>(argc));
+    if (const auto option = std::ranges::find(arguments, "--language", [](const char* text) { return std::string_view(text); });
+        arguments.end() - option >= 2) {
+        language = chart::s101Language(option[1]);
+        std::rotate(option, option + 2, arguments.end());
+        argc -= 2;
+    }
     const auto command = argc > 2 ? std::string_view(argv[2]) : std::string_view{};
     const bool search = command == "search" && argc <= 5;
     const bool nearby = command == "nearby" && argc >= 6 && argc <= 7;
@@ -359,10 +390,19 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         const chart::FeatureStore store(argv[1], chart::FeatureStore::Mode::readOnly);
-        if (analytical) return navigation(store, command, argc, argv);
+        if (analytical) return navigation(store, command, argc, argv, language);
         if (search) {
             const chart::FeatureSearch query{argc >= 4 ? argv[3] : "", argc >= 5 ? argv[4] : "", {}};
-            for (const auto& feature : store.search(query)) print(feature);
+            for (const auto& feature : store.search(query)) {
+                print(feature);
+                const auto version = feature.datasetVersion();
+                const auto dataset = store.metadata(version);
+                if (!dataset || !chart::isNativeS101(dataset->metadata)) continue;
+                const chart::ChartRecordKey key{chart::RecordKind::feature, feature.sourceId, feature.sourceType};
+                const auto record = store.record(version, key);
+                const auto links = store.resolveLinks(version, key);
+                if (record && links) printDetails(store, version, *record, *links, language);
+            }
         } else {
             for (const auto& match : store.nearby(parseNumber<double>(argv[3]), parseNumber<double>(argv[4]),
                                                    parseNumber<double>(argv[5]), argc == 7 ? argv[6] : "")) {
