@@ -64,7 +64,7 @@ struct CoverageCandidate {
     bool symbolReachOnly{};
     std::uint32_t compilationScale{};
     std::string name{}; // Short cell name for path-qualified local files.
-    bool pianoOnly{}; // Other OSEA scales at the center, excluded from automatic coverage.
+    bool pianoOnly{}; // Finer OSEA scales at the center, excluded from automatic coverage.
 };
 
 struct CoverageRequest {
@@ -89,6 +89,8 @@ struct CoverageSelection {
     // Every usable chart of a preferred band, then finer charts only where the
     // preferred rectangles leave gaps. Coarse bands first. Raster views
     // instead request the finest useful sheet in each part of the view.
+    // Community charts fill the remaining gaps, finest first, so a broader
+    // tile stays wherever the display band has none.
     std::vector<std::string> charts;
     // Charts that would cover a remaining gap but cannot be loaded now.
     std::vector<std::string> unavailable;

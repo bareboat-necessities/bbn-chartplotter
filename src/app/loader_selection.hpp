@@ -9,6 +9,10 @@
 #include <chrono>
 #include <unordered_map>
 
+namespace chart {
+struct DesiredCharts;
+}
+
 namespace chart::loader_detail {
 
 // Value snapshots of loader-owned state. Watchers only read these under the loader mutex.
@@ -50,6 +54,12 @@ struct ResidencyView {
     std::vector<std::string> missing(const NoaaViewSelection& selection, const NoaaViewport& view,
                                      std::span<const std::string> pinned, const RetryTimes& retryAfter) const;
 };
+
+// A broader community chart only fills a gap in the view's own band. Leave it
+// to the next viewport pass, unless it is pinned or already on screen, so it
+// can never hold back a new safety profile for the other charts.
+void dropOptionalCoverage(DesiredCharts& desired, const ResidentCharts& residents,
+                          const ProviderCatalogue* catalogue, unsigned usageBand);
 
 NoaaMotion updateMotion(NoaaMotion motion, const std::optional<NoaaViewport>& previousView,
                         const NoaaViewport& viewport);

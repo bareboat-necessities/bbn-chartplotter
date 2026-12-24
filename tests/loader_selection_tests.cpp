@@ -3,6 +3,7 @@
 */
 
 #include "app/loader_selection.hpp"
+#include "charts/chart_plan.hpp"
 #include "charts/inland_overview.hpp"
 #include "core/navigation.hpp"
 #include "downloader/osea_catalog.hpp"
@@ -200,6 +201,33 @@ void visibleAndPinned() {
            "Load visible cells first and include only eligible pinned cells once");
     view.meshViewport.reset();
     expect(residents.pinnedOnScreen("away", view), "Without a viewport all resident pins are candidates");
+}
+
+void optionalCoverage() {
+    ProviderCatalogue catalogue;
+    for (const auto& [id, band] : {std::pair{"openseamap:b2_0_0", 2U}, {"openseamap:b3_0_0", 3U}, {"openseamap:b4_0_0", 4U}}) {
+        ProviderCell cell;
+        cell.provider = ChartProvider::openseamap;
+        cell.usage = band;
+        cell.osea = std::make_shared<OseaSlice>();
+        catalogue.emplace(id, cell);
+    }
+    const std::vector<std::string> all{"US4TEST1", "openseamap:b4_0_0", "openseamap:b3_0_0", "openseamap:b2_0_0"};
+    const auto drop = [&](const ResidentCharts& residents, std::vector<std::string> pinned, unsigned band) {
+        DesiredCharts desired;
+        desired.charts = desired.unavailable = all;
+        desired.pinned = std::move(pinned);
+        dropOptionalCoverage(desired, residents, &catalogue, band);
+        return std::pair{desired.charts, desired.unavailable};
+    };
+    using Ids = std::vector<std::string>;
+    const Ids own{all[0], all[1]};
+    expect(drop({}, {}, 4) == std::pair{own, own}, "A missing broader chart must not block a safety profile");
+    expect(drop({{all[2], {}}}, {}, 4) == std::pair{Ids{all[0], all[1], all[2]}, own},
+           "Charts on screen must change their safety profile together");
+    expect(drop({}, {all[3]}, 4) == std::pair{Ids{all[0], all[1], all[3]}, Ids{all[0], all[1], all[3]}},
+           "A pinned chart is never optional");
+    expect(drop({}, {}, 2) == std::pair{all, all}, "Charts of the view's own band remain required");
 }
 
 void rasterPrediction() {
@@ -474,6 +502,7 @@ int main() {
         vectorTransitions();
         rasterMotion();
         pageAndPortrayal();
+        optionalCoverage();
         visibleAndPinned();
         rasterPrediction();
         inlandDownloads();
