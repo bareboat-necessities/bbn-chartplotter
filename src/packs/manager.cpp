@@ -667,6 +667,7 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
         if (raster) recordRaster(dest);
         else verify(m,dest,stop);
     } else {
+        chart::platform::FilesystemSync storage(parent);
         if (!raster) fs::remove_all(stage);
         fs::create_directories(stage);
         if (raster) {
@@ -679,7 +680,7 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
         // not refer to files that had only reached the page cache.
         out << "Saving " << id << '\n' << std::flush;
         removeVolumes(); // verified above, so the flush need not write them
-        chart::platform::syncFilesystem(stage);
+        storage.sync();
         fs::rename(stage,dest);
     }
     // Also after a run that stopped behind the rename.

@@ -232,7 +232,9 @@ std::FILE* openStream(const fs::path& path, const char* mode) {
 void startWriteback(int, std::uint64_t, std::uint64_t) {}
 void dropCache(int, std::uint64_t, std::uint64_t) {}
 void readAhead(int, std::uint64_t, std::uint64_t) {}
-void syncFilesystem(const fs::path&) {}
+FilesystemSync::FilesystemSync(const fs::path&) {}
+FilesystemSync::~FilesystemSync() = default;
+void FilesystemSync::sync() {}
 void lowerThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
 void initializeRuntime() {
     // libcurl uses Schannel, which verifies servers against the Windows
@@ -288,20 +290,23 @@ void dropCache(int fd, std::uint64_t offset, std::uint64_t size) {
 void readAhead(int fd, std::uint64_t offset, std::uint64_t size) {
     (void)::posix_fadvise(fd, static_cast<off_t>(offset), static_cast<off_t>(size), POSIX_FADV_WILLNEED);
 }
-void syncFilesystem(const fs::path& directory) {
-    const int fd = platform::open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    int error = fd < 0 ? errno : 0;
-    while (!error && ::syncfs(fd) != 0) {
-        if (errno != EINTR) error = errno;
+FilesystemSync::FilesystemSync(const fs::path& directory)
+    : file_(platform::open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) {
+    if (file_ < 0) throw std::system_error(errno, std::generic_category(), "Open " + directory.string());
+}
+FilesystemSync::~FilesystemSync() { platform::close(file_); }
+void FilesystemSync::sync() {
+    while (::syncfs(file_) != 0) {
+        if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "Save files");
     }
-    if (fd >= 0) platform::close(fd);
-    if (error) throw std::system_error(error, std::generic_category(), "Sync " + directory.string());
 }
 #else
 void startWriteback(int, std::uint64_t, std::uint64_t) {}
 void dropCache(int, std::uint64_t, std::uint64_t) {}
 void readAhead(int, std::uint64_t, std::uint64_t) {}
-void syncFilesystem(const fs::path&) {}
+FilesystemSync::FilesystemSync(const fs::path&) {}
+FilesystemSync::~FilesystemSync() = default;
+void FilesystemSync::sync() {}
 #endif
 void initializeRuntime() {}
 void lowerThreadPriority() { (void)::nice(10); }
