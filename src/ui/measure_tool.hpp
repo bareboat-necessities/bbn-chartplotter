@@ -88,9 +88,10 @@ public:
     };
     std::optional<Drawing> draw();
     // The renderer had no room for these chart lines. The result removes what is
-    // left of their legs, which may show an earlier route. The next draw retries.
+    // left of their legs, which may show an earlier route. Every draw retries.
     [[nodiscard]] OverlayBatch reject(std::span<const OverlayId> lines);
-    void presented(std::span<const OverlayId> unavailable);
+    // True asks for another frame, once, because removing a line can free the room it needs.
+    bool presented(std::span<const OverlayId> unavailable);
 
     // Nautical miles, or whole metres below a tenth of one.
     [[nodiscard]] static std::string distanceText(double metres);
@@ -162,7 +163,8 @@ private:
     std::vector<Control> controls_;
     std::vector<Grip> grips_;
     std::optional<Press> press_;
-    bool ready_{};
+    bool ready_{}, undrawn_{};
+    bool rejected_{}, retrying_{}, retry_{};
 
     std::optional<Painted> painted_;
     std::vector<OverlayId> controlOverlays_;

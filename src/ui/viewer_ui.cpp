@@ -290,10 +290,10 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
 }
 
 bool ViewerUi::presented() {
-    const bool changed = crosshair_.presented(renderer_, inspector_);
+    bool changed = crosshair_.presented(renderer_, inspector_);
     layerMenu_.presented(renderer_);
     piano_.presented(renderer_.unavailableUi());
-    measure_.presented(renderer_.unavailableUi());
+    changed |= measure_.presented(renderer_.unavailableUi());
     statusBar_.presented(renderer_.unavailableUi());
     if (traceStatus_) {
         auto next = statusBar_.content().describe();

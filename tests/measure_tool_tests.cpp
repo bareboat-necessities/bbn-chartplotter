@@ -202,6 +202,18 @@ void testOpening() {
         bench.open();
         expect(std::ranges::equal(points, bench.tool.points()) && bench.tool.grips().size() == 1,
                "Reopening lost points that are still in view");
+        // The panel can cover every point that was in view while the tool was closed.
+        bench.send(key(SDLK_ESCAPE));
+        const auto before = bench.frame.view;
+        const ChartCoordinates camera(before, size, size);
+        const auto down = bench.frame.bottom - 20 - camera.screenAtGeo(points[1]).y;
+        bench.frame.view.center.y += down * before.metersPerPixel;
+        bench.open();
+        expect(std::ranges::equal(points, bench.tool.points()) && bench.tool.grips().empty(),
+               "Reopening lost points that the panel covers");
+        bench.frame.view = before;
+        bench.update();
+        expect(bench.tool.grips().size() == 1, "Panning did not uncover the points");
         bench.send(key(SDLK_ESCAPE));
         bench.frame.view.center.x += 3 * size.x * bench.frame.view.metersPerPixel;
         bench.open();
@@ -672,11 +684,23 @@ void testAntimeridian() {
     }
 }
 
+void testUndrawnGrip() {
+    Bench bench({1280, 800});
+    bench.open();
+    const auto center = bench.grip(0).center;
+    const std::vector<OverlayId> unavailable(bench.uiIds.begin(), bench.uiIds.end());
+    bench.tool.presented(unavailable);
+    expect(!bench.touch(SDL_FINGERDOWN, center) && !bench.tool.capturing(), "A grip that was not drawn took a press");
+    bench.tool.presented({});
+    expect(bench.touch(SDL_FINGERDOWN, center) && bench.touch(SDL_FINGERUP, center), "A drawn grip missed a press");
+}
+
 void testRejectedLine() {
     Bench bench({1280, 800});
     bench.open();
     const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.cpuBytes = 8 << 20, .temporaryBytes = 1 << 20});
     OverlayScene scene(resources);
+    bool again{};
     const auto attempt = [&] {
         bench.tool.layout(bench.frame);
         auto drawing = bench.tool.draw();
@@ -687,7 +711,7 @@ void testRejectedLine() {
             expect(removed.upsert.empty() && removed.remove.size() == 2, "A rejected line left its old route");
             scene.apply(removed);
         }
-        bench.tool.presented({});
+        again = bench.tool.presented({});
         const auto view = bench.frame.view;
         scene.project(ChartCoordinates(view, bench.frame.size, bench.frame.size), view, bench.frame.size, {}, 0);
         scene.present();
@@ -699,18 +723,33 @@ void testRejectedLine() {
 
     // Leave no memory for another line, then move a point.
     std::vector<ResourceReservation> held;
-    for (std::size_t bytes = 8 << 20; bytes >= 16; bytes /= 2)
-        while (auto charge = resources->tryReserve(ResourceKind::overlayGeometry, bytes, Priority::criticalOverlay))
-            held.push_back(std::move(*charge));
-    const auto center = bench.grip(0).center;
-    bench.touch(SDL_FINGERDOWN, center);
-    bench.touch(SDL_FINGERMOTION, {center.x + 40, center.y + 30});
-    bench.touch(SDL_FINGERUP, {center.x + 40, center.y + 30});
+    const auto exhaust = [&] {
+        for (std::size_t bytes = 8 << 20; bytes >= 16; bytes /= 2)
+            while (auto charge = resources->tryReserve(ResourceKind::overlayGeometry, bytes, Priority::criticalOverlay))
+                held.push_back(std::move(*charge));
+    };
+    const auto movePoint = [&] {
+        const auto center = bench.grip(0).center;
+        bench.touch(SDL_FINGERDOWN, center);
+        bench.touch(SDL_FINGERMOTION, {center.x + 40, center.y + 30});
+        bench.touch(SDL_FINGERUP, {center.x + 40, center.y + 30});
+    };
+    exhaust();
+    movePoint();
     expect(!attempt() && scene.draws().empty(), "The old route stayed beside the new distance");
+    expect(again, "Nothing asked for the frame that can bring the line back");
+    expect(attempt() && !again && scene.draws().size() == 2, "Removing the old route did not make room for the line");
+
+    // Without that room the tool must not ask for frame after frame.
+    exhaust();
+    movePoint();
+    expect(!attempt() && again, "A second rejection did not ask for another frame");
+    exhaust();
+    expect(!attempt() && !again, "The tool keeps asking for frames without memory");
     held.clear();
     expect(attempt() && scene.draws().size() == 2, "The line did not return with free memory");
     bench.tool.layout(bench.frame);
-    expect(!bench.tool.draw(), "An accepted line was drawn again");
+    expect(!again && !bench.tool.draw(), "An accepted line was drawn again");
 }
 
 } // namespace
@@ -727,6 +766,7 @@ int main() {
         testText();
         testAntimeridian();
         testRejectedLine();
+        testUndrawnGrip();
         std::cout << "Measuring grips, panel, legs, navigation and antimeridian passed\n";
         return 0;
     } catch (const std::exception& error) {

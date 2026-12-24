@@ -301,7 +301,14 @@ void MeasureTool::layout(Frame frame) {
     placePanel(arrange_ && points_.empty() ? maximumRows - 1 : rows_.size());
     if (visible_ && press_ && press_->target.action == Action::grip && press_->moved) drag(frame_.view);
     placeGrips();
-    if (visible_ && std::exchange(arrange_, false) && grips_.empty()) {
+    // Points under the panel were in view until it opened, so they stay.
+    const auto inView = [&] {
+        const ChartCoordinates camera(frame_.view, frame_.size, frame_.size);
+        return std::ranges::any_of(points_, [&](GeoPoint point) {
+            return contains({0, 0, frame_.size.x, frame_.bottom}, camera.screenAtGeo(point));
+        });
+    };
+    if (visible_ && std::exchange(arrange_, false) && !inView()) {
         points_.clear();
         const auto area = chartArea();
         for (const auto across : {1. / 3, 2. / 3}) {
@@ -361,6 +368,7 @@ MeasureTool::Target MeasureTool::hit(Point position) const {
     // window a point in the corner may have no other place for its grip.
     Target nearest;
     auto reach = std::numeric_limits<double>::infinity();
+    if (undrawn_) return control; // A press must not move a point whose grip cannot be seen.
     for (const auto& grip : grips_) {
         const auto away = distance(position, grip.center);
         if (away > gripSize * 0.5) continue;
@@ -610,6 +618,7 @@ std::optional<MeasureTool::Drawing> MeasureTool::draw() {
     if (painted_ == next) return {};
     painted_ = std::move(next);
     ready_ = false;
+    retrying_ = std::exchange(rejected_, false);
     return Drawing{drawControls(), drawChart()};
 }
 
@@ -621,15 +630,21 @@ OverlayBatch MeasureTool::reject(std::span<const OverlayId> lines) {
         paths_[i] = {};
         batch.remove.insert(batch.remove.end(), {casing, casing + 1});
     }
-    if (!batch.remove.empty()) painted_.reset();
+    if (!batch.remove.empty()) {
+        painted_.reset();
+        rejected_ = true;
+        retry_ = !retrying_;
+    }
     return batch;
 }
 
-void MeasureTool::presented(std::span<const OverlayId> unavailable) {
+bool MeasureTool::presented(std::span<const OverlayId> unavailable) {
     // Do not act on a button that could not be drawn.
-    ready_ = std::ranges::none_of(unavailable, [&](OverlayId id) {
+    undrawn_ = std::ranges::any_of(unavailable, [&](OverlayId id) {
         return std::ranges::find(controlOverlays_, id) != controlOverlays_.end();
     });
+    ready_ = !undrawn_;
+    return std::exchange(retry_, false);
 }
 
 } // namespace chart
