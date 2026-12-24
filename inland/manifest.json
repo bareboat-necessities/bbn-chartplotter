@@ -1,6 +1,6 @@
 {
-  "revision": "fbc45b583e8a5fce8bbf890df699e5e221896cbe",
-  "plotter_sha256": "fdb21ddffa8aad92b08779de77e75b7119a3d75faea47104905038c9fcfdcdc5",
+  "revision": "aff3eabf50a466b1447dd1b7f685d84399a5a3c7",
+  "plotter_sha256": "03a796f5481356156e8d1354a559ee413712d43cac99fb13969d22645e11360b",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-24T15:16:01.685133+00:00",
+      "retrieved_utc": "2026-12-24T16:08:27.132368+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "5e1227edbd64f7a9f30baf816c928b2f4d5ae29f23e9e54678ff856f9eb884a3"
@@ -102,7 +102,7 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-24T15:16:05.515504+00:00",
+      "retrieved_utc": "2026-12-24T16:08:31.022050+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
         "sha256": "48e5e3a287d94d0bf262e51fc6dbb64406859e9b92fd11f9c20b735302360daa"
@@ -178,7 +178,7 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-24T15:16:31.370317+00:00",
+      "retrieved_utc": "2026-12-24T16:08:55.242779+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
         "sha256": "06cfe2fe2739478087bf955469286688bc0525bd37e90f64d6c53b25aa3a7db1"
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-24T15:16:36.065081+00:00",
+      "retrieved_utc": "2026-12-24T16:09:00.143453+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "3e0d0f5eb389cc42da2c67a5ae2e753490d04606deed6e24ff1eab6809f72263"
