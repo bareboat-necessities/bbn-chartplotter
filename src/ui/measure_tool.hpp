@@ -6,9 +6,12 @@
 
 #include "portrayal/palette.hpp"
 #include "render/overlays.hpp"
+#include "ui_widgets/overlay_painter.hpp"
+#include "ui_widgets/pointer.hpp"
 
 #include <SDL.h>
 
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -105,17 +108,9 @@ private:
         std::size_t point{};
         bool operator==(const Target&) const = default;
     };
-    using Finger = std::pair<SDL_TouchID, SDL_FingerID>;
-    struct Pointer {
-        enum class Phase { down, move, up, wheel } phase;
-        Point position;
-        std::optional<Finger> finger;
-        Uint8 button{};
-        bool held{}; // The mouse button is still down.
-    };
     struct Press {
         Target target; // None once the press can no longer act.
-        std::optional<Finger> finger;
+        std::optional<widgets::Finger> finger;
         Uint8 button{};
         Point start, position;
         Point gripped; // Point position on screen when the press began.
@@ -134,7 +129,6 @@ private:
         bool operator==(const Painted&) const = default;
     };
 
-    [[nodiscard]] std::optional<Pointer> pointer(const SDL_Event& event) const;
     [[nodiscard]] Target hit(Point position) const;
     void activate(Action action);
     void drag(const View& view);
@@ -167,7 +161,9 @@ private:
     bool rejected_{}, retrying_{}, retry_{};
 
     std::optional<Painted> painted_;
-    std::vector<OverlayId> controlOverlays_;
+    // Chart lines and screen controls use separate layers, but keep distinct ids in one block.
+    static constexpr auto firstPath = std::numeric_limits<OverlayId>::max() - 9000;
+    widgets::OverlayBlock controlOverlays_{firstPath + 2 * maximumPoints};
     // Chart geometry stays valid while the view is inside the refined area at a similar scale.
     struct Path {
         std::optional<std::pair<GeoPoint, GeoPoint>> ends; // Empty when it needs a new polyline.

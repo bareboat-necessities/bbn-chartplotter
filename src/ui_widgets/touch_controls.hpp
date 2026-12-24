@@ -6,28 +6,29 @@
 
 #include "portrayal/palette.hpp"
 #include "render/overlays.hpp"
+#include "ui_widgets/overlay_painter.hpp"
+#include "ui_widgets/pointer.hpp"
 
 #include <SDL.h>
 
 #include <deque>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
-#include <utility>
 #include <vector>
 
-namespace chart::app {
+namespace chart::widgets {
 
-// Buttons for a screen without a keyboard or mouse: zoom, a menu of the viewer's
-// shortcuts, and a keypad for depths. Every button types the matching key, so a
-// command has one implementation for both. Coordinates are logical pixels, and
-// boxes run from north-west to south-east with south as the top.
+// Buttons for a screen without a keyboard or mouse: zoom, a menu of the
+// application's shortcuts, and a keypad for numbers. Every button types the
+// matching key, so a command has one implementation for both.
 class TouchControls {
 public:
     static constexpr double buttonSize = 48;
 
     struct Tile {
-        // SDLK_UNKNOWN asks the viewer to quit.
+        // SDLK_UNKNOWN asks the application to quit.
         SDL_Keycode key{};
         Uint16 modifiers{};
         std::string title;
@@ -38,10 +39,15 @@ public:
 
         bool operator==(const Tile&) const = default;
     };
+    struct Labels {
+        std::string menu{"Menu"}, cancel{"Cancel"}, apply{"Apply"};
+
+        bool operator==(const Labels&) const = default;
+    };
     struct Frame {
         Point size{};
         ChartPalette palette{ChartPalette::day};
-        // Free chart area at the right edge, between the indicators and the lower panels.
+        // Free area at the right edge for the round buttons.
         double top{}, bottom{};
         // The lower edge of the menu and keypad. Only the status bar stays visible below it.
         double sheetBottom{};
@@ -50,6 +56,7 @@ public:
         std::vector<Tile> tiles{};
         // Text being edited. The keypad stays open while it is not empty.
         std::string editor{};
+        Labels labels{};
 
         bool operator==(const Frame&) const = default;
     };
@@ -57,12 +64,12 @@ public:
     void layout(Frame frame);
     // A map gesture that is under way keeps fingers that land on the round buttons.
     bool handle(const SDL_Event& event, bool mapGesture = false);
-    // The next key press to pass to the viewer.
+    // The next key press to pass to the application.
     std::optional<SDL_Event> takeInput();
     [[nodiscard]] bool menuOpen() const { return visible_ && menu_; }
     [[nodiscard]] bool keypadOpen() const { return visible_ && !frame_.editor.empty(); }
     [[nodiscard]] bool capturing() const { return press_.has_value(); }
-    // Boxes of the chart buttons, for neighbouring controls. Empty while hidden.
+    // Boxes of the round buttons, for neighbouring controls. Empty while hidden.
     [[nodiscard]] Bounds buttons() const { return buttons_; }
     std::optional<OverlayBatch> draw();
     void presented(std::span<const OverlayId> unavailable);
@@ -79,7 +86,6 @@ private:
         Uint16 modifiers{};
         bool enabled{true}, stay{}, primary{};
     };
-    using Finger = std::pair<SDL_TouchID, SDL_FingerID>;
     struct Press {
         std::optional<std::size_t> control;
         std::optional<Finger> finger;
@@ -100,8 +106,8 @@ private:
     std::vector<Control> controls_;
     std::optional<Press> press_;
     std::deque<SDL_Event> input_;
-    std::size_t rendered_{};
+    OverlayBlock overlays_{std::numeric_limits<OverlayId>::max() - 11'000};
     bool redraw_{}, ready_{};
 };
 
-} // namespace chart::app
+} // namespace chart::widgets

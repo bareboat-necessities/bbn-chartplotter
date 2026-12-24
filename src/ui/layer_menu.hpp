@@ -5,7 +5,10 @@
 #pragma once
 
 #include "render/overlays.hpp"
+#include "ui_widgets/overlay_painter.hpp"
+#include "ui_widgets/pointer.hpp"
 
+#include <limits>
 #include <map>
 #include <optional>
 #include <span>
@@ -13,8 +16,6 @@
 #include <utility>
 #include <variant>
 #include <vector>
-
-union SDL_Event;
 
 namespace chart {
 
@@ -88,8 +89,6 @@ public:
     void presented(Renderer& renderer);
 
 private:
-    using Finger = std::pair<std::int64_t, std::int64_t>;
-
     struct Target {
         std::size_t control;
         int adjustment{};
@@ -99,7 +98,7 @@ private:
 
     struct Press {
         Point start;
-        std::optional<Finger> finger;
+        std::optional<widgets::Finger> finger;
         std::optional<Target> target;
     };
 
@@ -119,7 +118,7 @@ private:
     std::size_t focus_{};
     std::size_t page_{};
     std::optional<Press> press_;
-    std::vector<OverlayId> overlays_;
+    widgets::OverlayBlock overlays_{std::numeric_limits<OverlayId>::max() - 2000};
     bool hidden_{};
     bool packRequest_{};
     bool statusVisible_{};

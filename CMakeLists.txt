@@ -334,12 +334,17 @@ target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::
 add_library(chart-language STATIC src/ui/language.cpp)
 target_include_directories(chart-language PUBLIC src)
 
+# Reusable widgets, without charts, navigation or translations.
+add_library(chart-ui-widgets STATIC
+    src/ui_widgets/pointer.cpp src/ui_widgets/text_layout.cpp src/ui_widgets/touch_controls.cpp)
+target_link_libraries(chart-ui-widgets PUBLIC chart-renderer)
+
 add_library(chart-ui STATIC
     src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/measure_tool.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
-    src/ui/touch_controls.cpp src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
+    src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
 target_sources(chart-ui PRIVATE src/ui/pack_manager.cpp)
 target_include_directories(chart-ui PRIVATE "${NLOHMANN_INCLUDE_DIR}")
-target_link_libraries(chart-ui PUBLIC chart-renderer chart-language)
+target_link_libraries(chart-ui PUBLIC chart-renderer chart-language chart-ui-widgets)
 if(TARGET chart-feature-store)
     # SelectionInspector's public header depends on the same feature configuration in every consumer.
     target_link_libraries(chart-ui PUBLIC chart-feature-store)
@@ -493,7 +498,7 @@ target_link_libraries(platform-tests PRIVATE chart-cache)
 if(BUILD_TESTING)
     set_property(TARGET platform-tests PROPERTY EXCLUDE_FROM_ALL FALSE)
     # Drive the touch panel without a live network, window or Vulkan device.
-    add_executable(pack-ui-tests tests/pack_ui_tests.cpp src/ui/pack_manager.cpp
+    add_executable(pack-ui-tests tests/pack_ui_tests.cpp src/ui/pack_manager.cpp src/ui_widgets/pointer.cpp
                    src/core/coordinates.cpp src/core/navigation.cpp)
     target_include_directories(pack-ui-tests PRIVATE src "${NLOHMANN_INCLUDE_DIR}")
     target_link_libraries(pack-ui-tests PRIVATE Threads::Threads deps::sdl)
@@ -745,9 +750,13 @@ if(BUILD_TESTING)
     add_test(NAME touch-crosshair-tests COMMAND touch-crosshair-tests)
     set_tests_properties(touch-crosshair-tests PROPERTIES TIMEOUT 5)
     add_executable(touch-controls-tests tests/touch_controls_tests.cpp)
-    target_link_libraries(touch-controls-tests PRIVATE chart-ui)
+    target_link_libraries(touch-controls-tests PRIVATE chart-ui-widgets)
     add_test(NAME touch-controls-tests COMMAND touch-controls-tests)
     set_tests_properties(touch-controls-tests PROPERTIES TIMEOUT 5)
+    add_executable(ui-widget-tests tests/ui_widget_tests.cpp)
+    target_link_libraries(ui-widget-tests PRIVATE chart-ui-widgets)
+    add_test(NAME ui-widget-tests COMMAND ui-widget-tests)
+    set_tests_properties(ui-widget-tests PROPERTIES TIMEOUT 5)
     add_executable(status-bar-tests tests/status_bar_tests.cpp)
     target_link_libraries(status-bar-tests PRIVATE chart-ui)
     add_test(NAME status-bar-tests COMMAND status-bar-tests)

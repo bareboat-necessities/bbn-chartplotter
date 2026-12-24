@@ -4,9 +4,8 @@
 
 #include "ui/language.hpp"
 #include "ui/status_bar.hpp"
-#include "ui/touch_crosshair.hpp"
-#include "render/screen_overlay.hpp"
-#include "render/window_scale.hpp"
+#include "ui_widgets/overlay_painter.hpp"
+#include "ui_widgets/text_layout.hpp"
 
 #include <SDL.h>
 
@@ -44,19 +43,14 @@ Colors colors(ChartPalette palette) {
 // Icons are drawn on an 18-unit grid. The UI renderer strokes the paths at
 // framebuffer resolution, including fractional display scales.
 struct Drawing {
-    std::vector<DynamicOverlay> elements;
-
-    void add(OverlayGeometry geometry, OverlayStyle style, int z) {
-        elements.push_back({firstId + elements.size(), std::move(geometry), style,
-                            {.pickable = false, .zOrder = z}});
-    }
+    widgets::OverlayPainter paint{firstId};
 
     void box(double x, double y, double w, double h, std::uint32_t ink, int z = 110) {
-        add(OverlayScreenPath{{{x, y}, {x+w, y}, {x+w, y+h}, {x, y+h}}, true}, {ink, ink, 0}, z);
+        paint.box({x, y, x + w, y + h}, {ink, ink, 0}, z);
     }
 
     void label(double x, double y, double width, std::string text, std::uint32_t ink, double font = 14) {
-        add(OverlayAnnotation{{x, y}, std::move(text), true, width}, {ink, 0, 1, font}, 112);
+        paint.text({x, y}, std::move(text), width, font, ink, 112, true);
     }
 
     void icon(StatusIcon type, double x, double y, std::uint32_t ink) {
@@ -66,7 +60,7 @@ struct Drawing {
                 p.x += x;
                 p.y += y - 9;
             }
-            add(std::move(path), {ink, 0, 1.7}, 111);
+            paint.add(std::move(path), {ink, 0, 1.7}, 111);
         };
         using enum StatusIcon;
         switch (type) {
@@ -139,26 +133,6 @@ struct Drawing {
     }
 };
 
-// Limit labels by display columns, never splitting a UTF-8 sequence or
-// squeezing a long inspection result into a few unreadable pixels.
-std::size_t shorten(std::string& text, std::size_t columns) {
-    std::size_t used{}, last{};
-    for (std::size_t i = 0; i < text.size();) {
-        if (static_cast<unsigned char>(text[i]) < 32) text[i] = ' ';
-        const auto start = i++;
-        while (i < text.size() && (static_cast<unsigned char>(text[i]) & 0xc0) == 0x80) ++i;
-        const auto width = screenCharacterColumns(std::string_view(text).substr(start, i - start));
-        if (used + width > columns) {
-            text.resize(last);
-            text += "…";
-            return columns;
-        }
-        used += width;
-        if (used < columns) last = i;
-    }
-    return used;
-}
-
 void drawFields(Drawing& drawing, const StatusContent& content, Point size, const Colors& ink) {
     const auto& fields = content.fields;
     std::vector<std::size_t> order(fields.size());
@@ -175,7 +149,8 @@ void drawFields(Drawing& drawing, const StatusContent& content, Point size, cons
         slot.text = field.text;
         const auto available = remaining - iconSpace - 2 * inset;
         const auto columns = static_cast<std::size_t>(std::min(available, 440.) / columnWidth);
-        const auto length = shorten(slot.text, columns);
+        // A long inspection result never gets squeezed into a few unreadable pixels.
+        const auto length = widgets::shortenText(slot.text, columns);
         // Never leave a partial position, angle, scale or depth on screen.
         if (slot.text != field.text && field.priority < StatusPriority::selection &&
             field.icon != StatusIcon::chart) continue;
@@ -234,40 +209,26 @@ bool StatusBar::handle(const SDL_Event& event) {
     }
     if (!height_) return false;
     const auto over = [&](double y) { return y >= size_.y - height_ && y <= size_.y; };
-    if (event.type == SDL_MOUSEWHEEL && event.wheel.which != SDL_TOUCH_MOUSEID) {
-#if SDL_VERSION_ATLEAST(2, 26, 0)
-        return over(event.wheel.mouseY);
-#else
-        return over(mousePosition().y);
-#endif
-    }
-    const bool down = event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_FINGERDOWN;
-    const bool up = event.type == SDL_MOUSEBUTTONUP || event.type == SDL_FINGERUP;
-    Press input;
-    if (event.type == SDL_FINGERDOWN || event.type == SDL_FINGERMOTION || event.type == SDL_FINGERUP) {
-        const auto& finger = event.tfinger;
-        if (finger.touchId == SDL_MOUSE_TOUCHID) return false;
-        input = {{finger.x * size_.x, finger.y * size_.y}, finger.touchId, finger.fingerId, true};
-    } else if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) {
-        if (event.button.which == SDL_TOUCH_MOUSEID) return false;
-        input.start = {double(event.button.x), double(event.button.y)};
-        input.cancelled = event.button.button != SDL_BUTTON_LEFT;
-    } else if (event.type == SDL_MOUSEMOTION && event.motion.which != SDL_TOUCH_MOUSEID) {
-        input.start = {double(event.motion.x), double(event.motion.y)};
-    } else return false;
+    const auto input = widgets::pointerEvent(event, size_);
+    if (!input) return false;
+    using Phase = widgets::PointerEvent::Phase;
+    const auto position = input->position;
+    if (input->phase == Phase::wheel) return over(position.y);
+    const bool down = input->phase == Phase::down;
+    const bool otherButton = input->phase != Phase::move && !input->primary();
     if (press_) {
-        if (down || input.touch != press_->touch || input.device != press_->device || input.finger != press_->finger) {
+        if (down || input->finger != press_->finger) {
             press_->cancelled = true;
             return true;
         }
-        if (std::hypot(input.start.x - press_->start.x, input.start.y - press_->start.y) > 10) press_->cancelled = true;
-        if (up) {
-            if (!press_->cancelled && !input.cancelled && over(input.start.y) && ready_) {
+        if (std::hypot(position.x - press_->start.x, position.y - press_->start.y) > 10) press_->cancelled = true;
+        if (input->phase == Phase::up) {
+            if (!press_->cancelled && !otherButton && over(position.y) && ready_) {
                 const auto packs = [&](Point p) {
                     return expanded() && size_.x >= 300 && p.y >= size_.y - rowHeight &&
                            p.x >= size_.x - 120 && p.x < size_.x - 36;
                 };
-                if (packs(input.start) && packs(press_->start)) {
+                if (packs(position) && packs(press_->start)) {
                     page_ = 0;
                     redraw_ = packRequest_ = true;
                 } else advance();
@@ -276,9 +237,8 @@ bool StatusBar::handle(const SDL_Event& event) {
         }
         return true;
     }
-    if (!down || !over(input.start.y)) return false;
-    input.cancelled |= !ready_ || !content_.editor.empty();
-    press_ = input;
+    if (!down || !over(position.y)) return false;
+    press_ = Press{position, input->finger, otherButton || !ready_ || !content_.editor.empty()};
     return true;
 }
 
@@ -305,7 +265,7 @@ std::optional<OverlayBatch> StatusBar::draw(Point size, ChartPalette palette, St
     const auto columns = static_cast<std::size_t>(width / columnWidth);
     if (!content_.editor.empty()) {
         const auto rows = static_cast<std::size_t>(std::max(1., (size.y - rowHeight) / 18));
-        const auto error = crosshairTextPage(content_.validation, columns, rows, 0);
+        const auto error = widgets::textPage(content_.validation, columns, rows, 0);
         height_ = rowHeight + 18 * error.lines.size();
         drawing.icon(StatusIcon::safety, inset, mid, ink.accent);
         drawing.label(inset + iconSpace, mid, width - iconSpace, content_.editor, ink.text);
@@ -314,7 +274,7 @@ std::optional<OverlayBatch> StatusBar::draw(Point size, ChartPalette palette, St
         }
     } else if (expanded()) {
         const auto rows = static_cast<std::size_t>(std::clamp((size.y - 160) / 18, 1., 6.));
-        const auto detail = crosshairTextPage(content_.describe(), columns, rows, page_ - 1);
+        const auto detail = widgets::textPage(content_.describe(), columns, rows, page_ - 1);
         page_ = detail.page + 1;
         pages_ = detail.pages;
         height_ = rowHeight + 18 * detail.lines.size() + 4;
@@ -337,7 +297,7 @@ std::optional<OverlayBatch> StatusBar::draw(Point size, ChartPalette palette, St
     if (content_.editor.empty()) {
         const auto d = expanded() ? -3. : 3.;
         const auto x = size.x - 18;
-        drawing.add(OverlayScreenPath{{{x-6,mid+d},{x,mid-d},{x+6,mid+d}}, false}, {ink.accent,0,2}, 111);
+        drawing.paint.add(OverlayScreenPath{{{x-6,mid+d},{x,mid-d},{x+6,mid+d}}, false}, {ink.accent,0,2}, 111);
     }
     const auto top = size.y - height_;
     drawing.box(0, top, size.x, height_, ink.base, 109);
@@ -346,16 +306,17 @@ std::optional<OverlayBatch> StatusBar::draw(Point size, ChartPalette palette, St
     // On a pan, usually just the center text changes. Reusing the other
     // overlay IDs avoids reserving their geometry again under memory pressure.
     OverlayBatch batch;
-    for (std::size_t i = 0; i < drawing.elements.size(); ++i) {
-        const auto& next = drawing.elements[i];
+    auto elements = drawing.paint.take();
+    for (std::size_t i = 0; i < elements.size(); ++i) {
+        const auto& next = elements[i];
         if (i < rendered_.size()) {
             const auto& old = rendered_[i];
             if (old.style == next.style && old.policy == next.policy && old.geometry == next.geometry) continue;
         }
         batch.upsert.push_back(next);
     }
-    for (auto i = drawing.elements.size(); i < rendered_.size(); ++i) batch.remove.push_back(firstId + i);
-    rendered_ = std::move(drawing.elements);
+    for (auto i = elements.size(); i < rendered_.size(); ++i) batch.remove.push_back(firstId + i);
+    rendered_ = std::move(elements);
     if (batch.upsert.empty() && batch.remove.empty()) return {};
     ready_ = false;
     return batch;

@@ -4,6 +4,8 @@
 
 #include "ui/language.hpp"
 #include "ui/layer_menu.hpp"
+#include "ui_widgets/panel_colors.hpp"
+#include "ui_widgets/shapes.hpp"
 #include "render/renderer.hpp"
 
 #include <SDL.h>
@@ -13,7 +15,6 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
-#include <limits>
 #include <locale>
 #include <sstream>
 #include <stdexcept>
@@ -21,6 +22,7 @@
 
 namespace chart {
 namespace {
+using widgets::contains;
 
 struct Controls {
     explicit Controls(std::size_t layerCount)
@@ -32,16 +34,6 @@ struct Controls {
 
 constexpr double tapSlop = 12;
 constexpr std::size_t maximumPageRows = 12;
-
-bool contains(Bounds bounds, Point point) {
-    return bounds.west <= point.x && point.x < bounds.east &&
-           bounds.south <= point.y && point.y < bounds.north;
-}
-
-OverlayScreenPath rectangle(Bounds bounds) {
-    return {{{bounds.west, bounds.south}, {bounds.east, bounds.south},
-             {bounds.east, bounds.north}, {bounds.west, bounds.north}}, true};
-}
 
 struct NumberControls {
     Bounds decrease, increase, value;
@@ -363,36 +355,17 @@ std::optional<LayerMenu::Target> LayerMenu::hit(Point position) const {
 }
 
 bool LayerMenu::pointer(const SDL_Event& event) {
-    Point position;
-    std::optional<Finger> finger;
-    switch (event.type) {
-    case SDL_MOUSEBUTTONDOWN:
-    case SDL_MOUSEBUTTONUP:
-        if (event.button.which == SDL_TOUCH_MOUSEID || event.button.button != SDL_BUTTON_LEFT) return open();
-        position = {static_cast<double>(event.button.x), static_cast<double>(event.button.y)};
-        break;
-    case SDL_MOUSEMOTION:
-        if (event.motion.which == SDL_TOUCH_MOUSEID) return open();
-        position = {static_cast<double>(event.motion.x), static_cast<double>(event.motion.y)};
-        break;
-    case SDL_FINGERDOWN:
-    case SDL_FINGERUP:
-    case SDL_FINGERMOTION:
-        if (event.tfinger.touchId == SDL_MOUSE_TOUCHID ||
-            !std::isfinite(event.tfinger.x) || !std::isfinite(event.tfinger.y)) return open();
-        finger = Finger{event.tfinger.touchId, event.tfinger.fingerId};
-        position = {event.tfinger.x * size_.x, event.tfinger.y * windowHeight_};
-        break;
-    default: return false;
-    }
-
-    const bool down = event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_FINGERDOWN;
-    const bool released = event.type == SDL_MOUSEBUTTONUP || event.type == SDL_FINGERUP;
+    const auto input = widgets::pointerEvent(event, {size_.x, windowHeight_});
+    if (!input) return open() && widgets::isPointerEvent(event);
+    using Phase = widgets::PointerEvent::Phase;
+    if (input->phase == Phase::wheel || (input->phase != Phase::move && !input->primary())) return open();
+    const auto position = input->position;
+    const auto& finger = input->finger;
     if (press_) {
         if (press_->finger != finger || std::hypot(position.x - press_->start.x, position.y - press_->start.y) >= tapSlop) {
             press_->target.reset();
         }
-        if (released && press_->finger == finger) {
+        if (input->phase == Phase::up && press_->finger == finger) {
             const auto target = press_->target;
             const Point moved{position.x - press_->start.x, position.y - press_->start.y};
             press_.reset();
@@ -408,7 +381,7 @@ bool LayerMenu::pointer(const SDL_Event& event) {
         }
         return true;
     }
-    if (down) {
+    if (input->phase == Phase::down) {
         const auto control = hit(position);
         if (open() || control) {
             press_ = Press{position, finger, control};
@@ -471,38 +444,28 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
     redraw_ = false;
     ready_ = false;
     statusVisible_ = showBadge;
-    OverlayBatch batch;
-    auto previous = std::move(overlays_);
-    overlays_.clear();
-    constexpr auto firstId = std::numeric_limits<OverlayId>::max() - 2000;
-    const OverlayStyle panel{color(98, 127, 144), color(11, 27, 38, 250), 1};
+    auto paint = overlays_.painter();
+    const auto shared = widgets::panelColors(ChartPalette::day);
+    const OverlayStyle panel{shared.edge, widgets::withAlpha(shared.base, 250), 1};
     const OverlayStyle row{color(42, 70, 85), color(21, 42, 55), 1};
     const OverlayStyle focus{color(151, 215, 250), color(25, 62, 81), 2};
     const OverlayStyle primary{color(114, 187, 230), color(27, 80, 111), 1};
-    const auto textColour = color(242, 247, 250);
     const auto shownColour = color(162, 227, 195);
     const auto hiddenColour = color(251, 203, 136);
     const auto count = entries.size();
     const Layout layout(size_, page_, count, touch_);
     const Controls actions(count);
     const auto scaling = layout.textScale;
-    auto add = [&](OverlayGeometry geometry, OverlayStyle style, int z) {
-        const auto id = firstId + overlays_.size();
-        overlays_.push_back(id);
-        batch.upsert.push_back({id, std::move(geometry), style, {.pickable = false, .zOrder = z}});
-    };
-    auto box = [&](Bounds area, OverlayStyle style, int z) { add(rectangle(area), style, z); };
     auto label = [&](Point at, std::string value, double width, double fontSize, bool left = false,
                      std::uint32_t ink = 0) {
-        if (width > 2) add(OverlayAnnotation{at, std::move(value), left, width},
-                           {ink ? ink : textColour, 0, 1, fontSize * scaling}, 202);
+        if (width > 2) paint.text(at, std::move(value), width, fontSize * scaling, ink ? ink : shared.ink, 202, left);
     };
     auto button = [&](Bounds area, std::string value, OverlayStyle style) {
-        box(area, style, 201);
+        paint.box(area, style, 201);
         label(area.center(), std::move(value), area.east - area.west - 6 * scaling, 14);
     };
     if (open()) {
-        box(layout.panel, panel, 200);
+        paint.box(layout.panel, panel, 200);
         const auto headingX = layout.body.west + 4 * scaling;
         const auto headingWidth = layout.body.east - headingX - 4 * scaling;
         label({headingX, layout.panel.south + (touch_ ? 17 : 14) * scaling}, ui::tr("Layers"), headingWidth - 86, 18, true);
@@ -516,7 +479,7 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
         for (auto index = layout.first; index < std::min(layout.first + layout.rows, count); ++index) {
             const auto area = layout.row(index);
             const auto padding = 6 * scaling;
-            box(area, index == focus_ ? focus : row, 201);
+            paint.box(area, index == focus_ ? focus : row, 201);
             if (const auto value = model_.number(index)) {
                 const auto numeric = layout.numeric(area);
                 const auto& config = *entries[index].number;
@@ -536,12 +499,12 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
             const Bounds check{area.west + padding, centerY - checkSize / 2,
                                area.west + padding + checkSize, centerY + checkSize / 2};
             const auto stateWidth = std::min((ui::language() == "en" ? 54 : 82) * scaling, (area.east - area.west) / 3);
-            box(check, enabled ? primary : panel, 202);
+            paint.box(check, enabled ? primary : panel, 202);
             if (enabled) {
-                add(OverlayScreenPath{{{check.west + 3 * scaling, centerY},
-                                       {check.west + 7 * scaling, centerY + 4 * scaling},
-                                       {check.east - 3 * scaling, centerY - 4 * scaling}}, false},
-                    {shownColour, 0, 2 * scaling}, 203);
+                paint.add(OverlayScreenPath{{{check.west + 3 * scaling, centerY},
+                                             {check.west + 7 * scaling, centerY + 4 * scaling},
+                                             {check.east - 3 * scaling, centerY - 4 * scaling}}, false},
+                          {shownColour, 0, 2 * scaling}, 203);
             }
             label({check.east + padding, centerY}, entries[index].label,
                   area.east - check.east - stateWidth - 2 * padding, 15, true);
@@ -566,12 +529,8 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
     } else if (showBadge) {
         button(layout.badge, ui::tr("Layers hidden") + (touch_ ? "" : " · Shift+L"), panel);
     }
-    for (const auto id : previous) {
-        if (id >= firstId + overlays_.size()) batch.remove.push_back(id);
-    }
-    if (!renderer.applyUiBatch(std::move(batch)).rejected.empty()) {
-        renderer.applyUiBatch({{}, std::move(overlays_)});
-        overlays_.clear();
+    if (!renderer.applyUiBatch(overlays_.replace(std::move(paint))).rejected.empty()) {
+        renderer.applyUiBatch(overlays_.clear());
         if (open()) {
             close();
             std::clog << "Chart layers menu unavailable under memory pressure\n";
@@ -581,10 +540,7 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
 
 void LayerMenu::presented(Renderer& renderer) {
     if (overlays_.empty()) return;
-    const auto unavailable = renderer.unavailableUi();
-    ready_ = std::ranges::none_of(overlays_, [&](OverlayId id) {
-        return std::ranges::find(unavailable, id) != unavailable.end();
-    });
+    ready_ = !overlays_.missing(renderer.unavailableUi());
     if (!ready_ && press_) press_->target.reset();
 }
 
