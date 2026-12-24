@@ -148,7 +148,7 @@ def render_plot(plot, viewer, output):
     png = output / "png" / f"{stem}.png"
     log = output / "logs" / f"{stem}.log"
     print(f"Rendering {stem}: {plot.title}", flush=True)
-    execute([*viewer, *BASE_SETTINGS, *plot.options(), "--pdf", pdf], log)
+    execute([*viewer, *BASE_SETTINGS, *plot.options(), "--pdf-grid", "off", "--pdf", pdf], log)
     diagnostics = log.read_text(encoding="utf-8")
     expected_count = 1 if plot.cell else 14
     if not re.search(rf"\({expected_count} cells?, \d+ triangles, \d+ line segments, \d+ symbol instances\)", diagnostics):

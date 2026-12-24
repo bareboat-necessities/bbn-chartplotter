@@ -174,6 +174,8 @@ Portrayal and inspection
   --symbol-density PERCENT        Set symbol density (25-200, default 100).
   --sounding-density PERCENT      Set sounding density (25-200, default 100).
   --soundings on|off              Toggle depth soundings (default on).
+  --grid on|off                   Toggle latitude and longitude lines and the scale
+                                  frame (default on, off with an isolated --layer).
   --sounding-units UNIT           Use meters, feet or fathoms for depths and tide levels.
   --layer NAME                    Isolate relief, nautical, areas, contours,
                                   symbols, soundings, coverage, coastline, basemap-water,
@@ -218,6 +220,7 @@ Viewer controls
   R resets orientation. Home restores the starting view. F11 toggles fullscreen.
   Click or tap to inspect. Tab cycles picks, A loads more, Delete clears.
   C toggles the center cursor. Enter inspects at the cursor.
+  G shows or hides the latitude and longitude grid and its scale frame.
   M or the ruler button measures the shortest distance. Drag the round grips.
   The line ignores land, depth and hazards. It is not a safe route.
   F7/F8 edit safety contour/depth. P cycles palettes, D decluttering, U units.

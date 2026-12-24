@@ -1302,6 +1302,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Mélységvonalak"sv, // hu
     },
     {
+        "Coordinate grid"sv, // en
+        "Cuadrícula de coordenadas"sv, // es
+        "Grille de coordonnées"sv, // fr
+        "Сетка координат"sv, // ru
+        "Koordinatengitter"sv, // de
+        "Grade de coordenadas"sv, // pt
+        "Griglia di coordinate"sv, // it
+        "Coördinatenraster"sv, // nl
+        "Koordinatnett"sv, // nb
+        "Koordinatnät"sv, // sv
+        "Koordinaattiverkko"sv, // fi
+        "経緯度線"sv, // ja
+        "좌표 격자"sv, // ko
+        "Siatka współrzędnych"sv, // pl
+        "Сітка координат"sv, // uk
+        "Koordinat ızgarası"sv, // tr
+        "شبكة الإحداثيات"sv, // ar
+        "Πλέγμα συντεταγμένων"sv, // el
+        "经纬网"sv, // zh
+        "شبکهٔ مختصات"sv, // fa
+        "Координатна мрежа"sv, // sr
+        "Souřadnicová síť"sv, // cs
+        "Grilă de coordonate"sv, // ro
+        "Koordináta-háló"sv, // hu
+    },
+    {
         "Coverage"sv, // en
         "Cobertura"sv, // es
         "Couverture"sv, // fr

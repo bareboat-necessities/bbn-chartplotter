@@ -224,7 +224,7 @@ add_library(chart-data STATIC
     ${BASIC_ENC_SOURCES}
     ${CHART_LOADING_SOURCES}
     ${RELIEF_LOADING_SOURCES}
-    src/core/navigation.cpp src/core/coordinates.cpp
+    src/core/navigation.cpp src/core/coordinates.cpp src/core/graticule.cpp
     src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/zstd_codec.cpp
     src/scheduler/worker_pool.cpp
     src/downloader/downloads.cpp src/downloader/noaa_bulk.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
@@ -322,7 +322,7 @@ endforeach()
 configure_file(src/render/openbridge.hpp.in "${SHADER_DIR}/openbridge.hpp" @ONLY)
 
 add_library(chart-renderer STATIC
-    src/render/overlay_scene.cpp src/render/screen_layout.cpp
+    src/render/overlay_scene.cpp src/render/screen_layout.cpp src/render/graticule_scene.cpp
     src/render/renderer.cpp src/render/renderer_device.cpp src/render/renderer_overlays.cpp
     src/render/renderer_terrain.cpp src/render/renderer_annotations.cpp src/render/renderer_geometry.cpp
     src/render/renderer_rasters.cpp src/render/renderer_picking.cpp src/render/renderer_frame.cpp
@@ -736,6 +736,10 @@ if(BUILD_TESTING)
     target_link_libraries(screen-overlay-tests PRIVATE chart-renderer)
     add_test(NAME screen-overlay-tests COMMAND screen-overlay-tests)
     set_tests_properties(screen-overlay-tests PROPERTIES TIMEOUT 5)
+    add_executable(graticule-tests tests/graticule_tests.cpp)
+    target_link_libraries(graticule-tests PRIVATE chart-renderer)
+    add_test(NAME graticule-tests COMMAND graticule-tests)
+    set_tests_properties(graticule-tests PROPERTIES TIMEOUT 5)
     add_executable(touch-crosshair-tests tests/touch_crosshair_tests.cpp)
     target_link_libraries(touch-crosshair-tests PRIVATE chart-ui)
     add_test(NAME touch-crosshair-tests COMMAND touch-crosshair-tests)

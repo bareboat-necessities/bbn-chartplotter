@@ -344,18 +344,19 @@ void write_pdf(const std::filesystem::path& destination, double width, double he
 
 void export_pdf(const std::filesystem::path& destination, const RenderScene& scene,
                 const PortrayalAtlas& atlas, std::string_view title, double scale_denominator,
-                const PdfPaperLayout* paper) {
+                const PdfPaperLayout* paper, bool graticule) {
     if (scene.triangles.size() % 3 != 0 || scene.lines.size() % 2 != 0) {
         throw std::runtime_error("Cannot export an incomplete chart geometry batch");
     }
     auto page = fit_page(scene.bounds, scale_denominator);
     extend_page_for_symbols(page, scene.symbols);
-    const double padding = paper ? pdf_graticule_margin : 0;
+    const bool framed = paper || graticule;
+    const double padding = framed ? pdf_graticule_margin : 0;
     page.origin_x += padding;
     page.origin_y += padding;
     const double chart_width = page.width + 2 * padding;
     const double width = chart_width + (paper ? pdf_furniture_sidebar_width : 0);
-    const double height = paper ? std::max(page.height + 2 * padding, pdf_furniture_minimum_height) : page.height;
+    const double height = std::max(page.height + 2 * padding, paper ? pdf_furniture_minimum_height : 0);
     if (width > maximum_pdf_page_side || height > maximum_pdf_page_side) {
         throw std::invalid_argument("PDF page scale with chart furniture is outside the supported range");
     }
@@ -363,29 +364,29 @@ void export_pdf(const std::filesystem::path& destination, const RenderScene& sce
                                 page.x(scene.bounds.max_x), page.y(scene.bounds.min_y),
                                 page.origin_x, page.origin_y, page.scale};
     write_pdf(destination, width, height, title, [&](cairo_t* context) {
-        if (paper) {
+        if (framed) {
             cairo_save(context);
             cairo_rectangle(context, padding, padding, page.width, page.height);
             cairo_clip(context);
         }
         set_color(context, scene.background);
-        if (paper) {
+        if (framed) {
             cairo_rectangle(context, grid.left, grid.top, grid.right - grid.left, grid.bottom - grid.top);
             cairo_fill(context);
         } else {
             cairo_paint(context);
         }
         draw_triangles(context, page, scene.triangles);
-        if (paper) draw_pdf_graticule(context, scene.origin, grid, false);
+        if (graticule) draw_pdf_graticule(context, scene.origin, grid, false);
         draw_lines(context, page, scene.lines);
         if (paper) {
             draw_pdf_isogonics(context, scene.features, page.scale, page.origin_x, page.origin_y,
                                grid.left, grid.top, grid.right - grid.left, grid.bottom - grid.top);
         }
         draw_symbols(context, page, scene.symbols, atlas);
+        if (framed) cairo_restore(context);
+        if (graticule) draw_pdf_graticule(context, scene.origin, grid, true);
         if (paper) {
-            cairo_restore(context);
-            draw_pdf_graticule(context, scene.origin, grid, true);
             draw_pdf_chart_furniture(context, chart_width, page.scale, title, paper->cells, paper->magnetic_point);
             draw_paper_tables(context, *paper, scene);
         }

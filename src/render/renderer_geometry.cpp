@@ -73,6 +73,7 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
                 if (reclaimRasterTextureBudget(inactiveRasters)) continue;
                 if (draw.chartIndex && reclaimBasemapGeometry()) continue;
                 if (draw.chartIndex && reclaimTerrain(TerrainReclaim::fallback)) continue;
+                if (draw.chartIndex && reclaimGraticule()) continue;
                 if (draw.chartIndex && !blockedChartGeometryTerrain_) blockedChartGeometryTerrain_ = pendingTerrainFence();
                 if (draw.chartIndex) {
                     const auto limit = draw.tile->layer == ChartLayer::coverage ? ChartGeometryLimit::coverage :

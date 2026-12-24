@@ -452,6 +452,20 @@ struct OverlayFrame {
     std::uint64_t generation{};
 };
 
+// Coordinate lines and the scale frame. One mesh and one glyph image keep the
+// whole layer in a single draw.
+struct GraticuleLayer {
+    GraticuleScene scene;
+    std::unique_ptr<Texture> texture;
+    std::vector<Bounds> obstacles;
+};
+
+struct GraticuleFrame {
+    Buffer vertices;
+    std::uint32_t count{};
+    std::uint64_t generation{};
+};
+
 struct Frame {
     VkCommandBuffer commands{};
     VkSemaphore imageAvailable{};
@@ -460,6 +474,7 @@ struct Frame {
     // Each mapped buffer is written only after its frame fence has completed.
     OverlayFrame overlays;
     OverlayFrame ui;
+    GraticuleFrame graticule;
     std::uint64_t serial{};
     std::vector<TerrainTileId> profiledTerrainUploads;
     terrain_trace::TimePoint terrainSubmitted{};
@@ -710,6 +725,7 @@ public:
     void clearRaster();
     OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
     OverlayBatchResult applyUiBatch(OverlayBatch batch);
+    void setGraticule(std::optional<GraticuleStyle> style) { graticule_.scene.setStyle(style); }
     [[nodiscard]] std::span<const OverlayId> unavailableUi() const { return presentedView_.limitedUi; }
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point point, double tolerance) const {
         auto hits = overlays_.scene.pickPresented(point, tolerance);
@@ -818,6 +834,10 @@ private:
     void prepareMooringChains(View view, int width, int height);
     void retireUnusedOverlayTextures(OverlayLayer& layer);
     void projectUi(Point logical, Point drawable);
+    void prepareGraticule(Frame& frame, View view, Point logical, Point drawable);
+    bool reclaimGraticule();
+    [[nodiscard]] std::size_t recordGraticule(VkCommandBuffer commands, const GraticuleFrame& frame,
+                                              int width, int height) const;
     void prepareOverlays(OverlayLayer& layer, OverlayFrame& frame);
     void uploadOverlayImages(VkCommandBuffer commands, const OverlayLayer& layer, const OverlayFrame& frame);
     ResidentTile uploadTile(const Tile& tile, Frame& frame, bool basemap = false);
@@ -1004,6 +1024,7 @@ private:
     std::vector<Bounds> overlayObstacles_;
     OverlayLayer overlays_;
     OverlayLayer ui_;
+    GraticuleLayer graticule_;
     Point uiSize_, uiDrawable_;
     bool uiDirty_{};
     std::vector<OverlayTerrainPatch> overlayTerrain_;

@@ -3,6 +3,7 @@
 */
 
 #include "pdf/pdf_graticule.hpp"
+#include "core/graticule.hpp"
 #include "portrayal/chart_projection.hpp"
 #include "portrayal/enc.hpp"
 
@@ -17,57 +18,51 @@
 namespace chart {
 namespace {
 
-constexpr double arcseconds_per_degree = 3600;
-constexpr double border_tick = 5;
+// Depths of the frame, outward from the neat line in points.
+constexpr double bar_width = 2.6;
+constexpr double bar_tick = 3.8;
+constexpr double fine_tick = 3.4;
+constexpr double line_tick = 5;
 constexpr double label_size = 7.2;
 constexpr double coordinate_label_gap = 46;
 
-struct Tick {
-    double arcseconds;
-    double point;
-    bool major;
+// The scale along one pair of sides.
+struct Scale {
+    double low; // Graticule angles at the ends.
+    double high;
+    GraticuleInterval interval;
+    std::vector<GraticuleDivision> divisions;
 };
 
 struct Grid {
     PdfGraticuleFrame frame;
-    double west;
-    double east;
     double south;
     double north;
-    double latitude_step;
-    double longitude_step;
-    std::vector<Tick> meridians;
-    std::vector<Tick> parallels;
+    Scale longitude;
+    Scale latitude;
+    Projection projection;
+
+    double x(double angle) const {
+        return frame.origin_x + projection.unwrapped_x(angle / graticuleDegree) * frame.points_per_metre;
+    }
+    double y(double angle) const {
+        return frame.origin_y - projection.y(angle / graticuleDegree) * frame.points_per_metre;
+    }
 };
+
+void set_ink(cairo_t* context) { cairo_set_source_rgb(context, 0.17, 0.24, 0.29); }
 
 void segment(cairo_t* context, double x0, double y0, double x1, double y1) {
     cairo_move_to(context, x0, y0);
     cairo_line_to(context, x1, y1);
 }
 
-double angular_step(double degrees, double points) {
-    constexpr std::array steps{0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0,
-        15.0, 20.0, 30.0, 60.0, 120.0, 180.0, 300.0, 600.0, 900.0, 1200.0, 1800.0,
-        3600.0, 7200.0, 10800.0, 18000.0, 36000.0, 54000.0, 72000.0, 108000.0, 162000.0,
-        216000.0, 324000.0, 648000.0};
-    const auto target = degrees * arcseconds_per_degree / std::clamp(points / 100.0, 2.0, 12.0);
-    const auto candidate = std::ranges::lower_bound(steps, target);
-    return candidate == steps.end() ? steps.back() : *candidate;
-}
-
-template <class ToPoints>
-std::vector<Tick> ticks(double lower, double upper, double major_step, double points, ToPoints to_points) {
-    constexpr int subdivisions = 5;
-    const int multiplier = points >= 130 ? subdivisions : 1;
-    const double step = major_step / multiplier;
-    const auto first = static_cast<long long>(std::ceil(lower * arcseconds_per_degree / step));
-    const auto last = static_cast<long long>(std::floor(upper * arcseconds_per_degree / step));
-    std::vector<Tick> result;
-    for (auto index = first; index <= last; ++index) {
-        const double angle = index * step;
-        result.push_back({angle, to_points(angle / arcseconds_per_degree), index % multiplier == 0});
-    }
-    return result;
+Scale make_scale(double low, double high, double points, double points_per_angle) {
+    low *= graticuleDegree;
+    high *= graticuleDegree;
+    // Between two and twelve labels fit along a side.
+    const auto interval = graticuleInterval(points_per_angle, points / std::clamp(points / 100.0, 2.0, 12.0));
+    return {low, high, interval, graticuleDivisions(low, high, interval)};
 }
 
 Grid make_grid(EncOrigin origin, const Projection& projection, PdfGraticuleFrame frame) {
@@ -93,41 +88,13 @@ Grid make_grid(EncOrigin origin, const Projection& projection, PdfGraticuleFrame
     const double east = longitude(frame.right);
     const double south = latitude(frame.bottom);
     const double north = latitude(frame.top);
-    const double width = frame.right - frame.left;
-    const double height = frame.bottom - frame.top;
-    const double lon_step = angular_step(east - west, width);
-    const double lat_step = angular_step(north - south, height);
-    return {frame, west, east, south, north, lat_step, lon_step,
-        ticks(west, east, lon_step, width, x), ticks(south, north, lat_step, height, y)};
-}
-
-std::string coordinate(double degrees, bool longitude, double step, bool corner) {
-    if (longitude) degrees = std::remainder(degrees, 360.0);
-    const int precision = step < 0.1 ? 100 : step < 1 ? 10 : 1;
-    const auto angle = std::llround(std::abs(degrees) * arcseconds_per_degree * precision);
-    const long long degree = angle / (3600 * precision);
-    const long long minute = angle / (60 * precision) % 60;
-    const long long second = angle / precision % 60;
-    const long long fraction = angle % precision;
-    std::string label = std::to_string(degree) + "°";
-    if (corner || minute || second || fraction || step < 3600) {
-        if (minute < 10) label += '0';
-        label += std::to_string(minute) + "′";
-    }
-    if (corner || second || fraction || step < 60) {
-        if (second < 10) label += '0';
-        label += std::to_string(second);
-        if (precision > 1) {
-            label += '.';
-            if (precision == 100 && fraction < 10) label += '0';
-            label += std::to_string(fraction);
-        }
-        label += "″";
-    }
-    if (angle && !(longitude && angle == 180 * 3600 * precision)) {
-        label += longitude ? (degrees < 0 ? 'W' : 'E') : (degrees < 0 ? 'S' : 'N');
-    }
-    return label;
+    // Parallels are closest together where the chart is nearest the equator.
+    const double nearest = std::clamp(0.0, south, north);
+    const double meridian_points = (x(1.0) - x(0.0)) / graticuleDegree;
+    const double parallel_points = meridian_points / std::cos(nearest * Projection::radians_per_degree);
+    return {frame, south, north,
+        make_scale(west, east, frame.right - frame.left, meridian_points),
+        make_scale(south, north, frame.bottom - frame.top, parallel_points), projection};
 }
 
 void label(cairo_t* context, const std::string& text, double x, double y, double rotation, double alignment) {
@@ -136,7 +103,16 @@ void label(cairo_t* context, const std::string& text, double x, double y, double
     cairo_rotate(context, rotation);
     cairo_text_extents_t extents;
     cairo_text_extents(context, text.c_str(), &extents);
-    cairo_move_to(context, -extents.x_bearing - extents.width * alignment, 0);
+    const double left = -extents.x_bearing - extents.width * alignment;
+    // A white edge separates the reading from chart names that overhang the frame.
+    cairo_move_to(context, left, 0);
+    cairo_text_path(context, text.c_str());
+    cairo_set_source_rgb(context, 1, 1, 1);
+    cairo_set_line_width(context, 2);
+    cairo_set_line_join(context, CAIRO_LINE_JOIN_ROUND);
+    cairo_stroke(context);
+    set_ink(context);
+    cairo_move_to(context, left, 0);
     cairo_show_text(context, text.c_str());
     cairo_restore(context);
 }
@@ -183,7 +159,7 @@ double latitude_at_distance(double south, double north, double distance) {
     return std::midpoint(low, high);
 }
 
-void draw_metric_scale(cairo_t* context, const Grid& grid, const Projection& projection) {
+void draw_metric_scale(cairo_t* context, const Grid& grid) {
     constexpr double points_per_metre_at_50000 = 72.0 / (0.0254 * 50000.0);
     const auto& frame = grid.frame;
     const double height = frame.bottom - frame.top;
@@ -196,7 +172,7 @@ void draw_metric_scale(cairo_t* context, const Grid& grid, const Projection& pro
     const double x = frame.left - 23.0;
     const auto y = [&](double metres) {
         const double latitude = latitude_at_distance(grid.south, grid.north, metres);
-        return frame.origin_y - projection.y(latitude) * frame.points_per_metre;
+        return grid.y(latitude * graticuleDegree);
     };
     cairo_set_line_width(context, 0.45);
     segment(context, x, frame.top, x, frame.bottom);
@@ -218,58 +194,104 @@ void draw_metric_scale(cairo_t* context, const Grid& grid, const Projection& pro
     }
 }
 
-void draw_border(cairo_t* context, const Grid& grid, const Projection& projection) {
+void draw_bars(cairo_t* context, const Grid& grid) {
+    const auto& frame = grid.frame;
+    for (const auto& [low, high] : graticuleBars(grid.longitude.low, grid.longitude.high, grid.longitude.interval)) {
+        const double left = grid.x(low), width = grid.x(high) - left;
+        cairo_rectangle(context, left, frame.top - bar_width, width, bar_width);
+        cairo_rectangle(context, left, frame.bottom, width, bar_width);
+    }
+    for (const auto& [low, high] : graticuleBars(grid.latitude.low, grid.latitude.high, grid.latitude.interval)) {
+        const double top = grid.y(high), height = grid.y(low) - top;
+        cairo_rectangle(context, frame.left - bar_width, top, bar_width, height);
+        cairo_rectangle(context, frame.right, top, bar_width, height);
+    }
+    cairo_fill(context);
+}
+
+void draw_ticks(cairo_t* context, const Grid& grid) {
+    const auto& frame = grid.frame;
+    // A line's tick crosses the bars. The others stand on them.
+    const auto reach = [](GraticuleRank rank) {
+        return rank == GraticuleRank::line ? std::pair{0.0, line_tick}
+             : rank == GraticuleRank::bar ? std::pair{bar_width, bar_tick} : std::pair{bar_width, fine_tick};
+    };
+    for (const auto& [angle, rank] : grid.longitude.divisions) {
+        const auto [inner, outer] = reach(rank);
+        const double x = grid.x(static_cast<double>(angle));
+        segment(context, x, frame.top - inner, x, frame.top - outer);
+        segment(context, x, frame.bottom + inner, x, frame.bottom + outer);
+    }
+    for (const auto& [angle, rank] : grid.latitude.divisions) {
+        const auto [inner, outer] = reach(rank);
+        const double y = grid.y(static_cast<double>(angle));
+        segment(context, frame.left - inner, y, frame.left - outer, y);
+        segment(context, frame.right + inner, y, frame.right + outer, y);
+    }
+}
+
+void draw_border(cairo_t* context, const Grid& grid) {
     const auto& frame = grid.frame;
     const double width = frame.right - frame.left;
     const double height = frame.bottom - frame.top;
-    cairo_set_source_rgb(context, 0.17, 0.24, 0.29);
+    // Chart names can overhang the frame. Clear the bars' band beneath it.
+    cairo_set_source_rgb(context, 1, 1, 1);
+    cairo_set_line_width(context, bar_width);
+    cairo_rectangle(context, frame.left - bar_width / 2, frame.top - bar_width / 2, width + bar_width, height + bar_width);
+    cairo_stroke(context);
+    set_ink(context);
+    draw_bars(context, grid);
     cairo_set_line_width(context, 0.6);
     cairo_rectangle(context, frame.left, frame.top, width, height);
     cairo_stroke(context);
-    for (const auto& tick : grid.meridians) {
-        const double length = tick.major ? border_tick : border_tick * 0.5;
-        segment(context, tick.point, frame.top, tick.point, frame.top - length);
-        segment(context, tick.point, frame.bottom, tick.point, frame.bottom + length);
-    }
-    for (const auto& tick : grid.parallels) {
-        const double length = tick.major ? border_tick : border_tick * 0.5;
-        segment(context, frame.left, tick.point, frame.left - length, tick.point);
-        segment(context, frame.right, tick.point, frame.right + length, tick.point);
-    }
+    cairo_set_line_width(context, 0.4);
+    cairo_rectangle(context, frame.left - bar_width, frame.top - bar_width,
+                    width + 2 * bar_width, height + 2 * bar_width);
+    draw_ticks(context, grid);
     cairo_stroke(context);
 
     cairo_select_font_face(context, "DejaVu Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(context, label_size);
+    // The corners state the exact limits of the chart.
+    const auto corner = [](const Scale& scale, double angle, GraticuleAxis axis) {
+        return graticuleLabel(angle, axis, std::min(scale.interval.tick, graticuleMinute));
+    };
+    const auto west = corner(grid.longitude, grid.longitude.low, GraticuleAxis::longitude);
+    const auto east = corner(grid.longitude, grid.longitude.high, GraticuleAxis::longitude);
+    const auto south = corner(grid.latitude, grid.latitude.low, GraticuleAxis::latitude);
+    const auto north = corner(grid.latitude, grid.latitude.high, GraticuleAxis::latitude);
     // On a narrow frame, put the two corner readings on adjacent lines.
     const bool narrow = width < 2 * coordinate_label_gap;
     const bool short_frame = height < 2 * coordinate_label_gap;
-    longitude_labels(context, frame, coordinate(grid.west, true, grid.longitude_step, true), frame.left, 0.0);
-    longitude_labels(context, frame, coordinate(grid.east, true, grid.longitude_step, true),
-                     narrow ? std::max(frame.right, frame.left + coordinate_label_gap) : frame.right,
+    longitude_labels(context, frame, west, frame.left, 0.0);
+    longitude_labels(context, frame, east, narrow ? std::max(frame.right, frame.left + coordinate_label_gap) : frame.right,
                      1.0, narrow ? 9.0 : 0.0);
-    latitude_labels(context, frame, coordinate(grid.north, false, grid.latitude_step, true), frame.top, 1.0);
-    latitude_labels(context, frame, coordinate(grid.south, false, grid.latitude_step, true),
-                    short_frame ? std::max(frame.bottom, frame.top + coordinate_label_gap) : frame.bottom,
+    latitude_labels(context, frame, north, frame.top, 1.0);
+    latitude_labels(context, frame, south, short_frame ? std::max(frame.bottom, frame.top + coordinate_label_gap) : frame.bottom,
                     0.0, short_frame ? 9.0 : 0.0);
     double last = frame.left + coordinate_label_gap / 2;
-    for (const auto& tick : grid.meridians) {
-        if (tick.major && tick.point - last >= coordinate_label_gap &&
-            frame.right - tick.point >= 1.5 * coordinate_label_gap) {
-            const double degrees = tick.arcseconds / arcseconds_per_degree;
-            longitude_labels(context, frame, coordinate(degrees, true, grid.longitude_step, false), tick.point, 0.5);
-            last = tick.point;
+    for (const auto& [value, rank] : grid.longitude.divisions) {
+        const auto angle = static_cast<double>(value);
+        const double x = grid.x(angle);
+        if (rank == GraticuleRank::line && x - last >= coordinate_label_gap &&
+            frame.right - x >= 1.5 * coordinate_label_gap) {
+            longitude_labels(context, frame, graticuleLabel(angle, GraticuleAxis::longitude, grid.longitude.interval.line),
+                             x, 0.5);
+            last = x;
         }
     }
     last = frame.bottom - coordinate_label_gap / 2;
-    for (const auto& tick : grid.parallels) {
-        if (tick.major && last - tick.point >= coordinate_label_gap &&
-            tick.point - frame.top >= 1.5 * coordinate_label_gap) {
-            const double degrees = tick.arcseconds / arcseconds_per_degree;
-            latitude_labels(context, frame, coordinate(degrees, false, grid.latitude_step, false), tick.point, 0.5);
-            last = tick.point;
+    for (const auto& [value, rank] : grid.latitude.divisions) {
+        const auto angle = static_cast<double>(value);
+        const double y = grid.y(angle);
+        if (rank == GraticuleRank::line && last - y >= coordinate_label_gap &&
+            y - frame.top >= 1.5 * coordinate_label_gap) {
+            latitude_labels(context, frame, graticuleLabel(angle, GraticuleAxis::latitude, grid.latitude.interval.line),
+                            y, 0.5);
+            last = y;
         }
     }
-    draw_metric_scale(context, grid, projection);
+    draw_metric_scale(context, grid);
 }
 
 void draw_grid_lines(cairo_t* context, const Grid& grid) {
@@ -278,11 +300,13 @@ void draw_grid_lines(cairo_t* context, const Grid& grid) {
     cairo_set_line_width(context, 0.42);
     const std::array dashes{2.0, 2.5};
     cairo_set_dash(context, dashes.data(), dashes.size(), 0.0);
-    for (const auto& tick : grid.meridians) {
-        if (tick.major) segment(context, tick.point, frame.top, tick.point, frame.bottom);
+    for (const auto& [angle, rank] : grid.longitude.divisions) {
+        const double x = grid.x(static_cast<double>(angle));
+        if (rank == GraticuleRank::line) segment(context, x, frame.top, x, frame.bottom);
     }
-    for (const auto& tick : grid.parallels) {
-        if (tick.major) segment(context, frame.left, tick.point, frame.right, tick.point);
+    for (const auto& [angle, rank] : grid.latitude.divisions) {
+        const double y = grid.y(static_cast<double>(angle));
+        if (rank == GraticuleRank::line) segment(context, frame.left, y, frame.right, y);
     }
     cairo_stroke(context);
 }
@@ -303,7 +327,7 @@ void draw_pdf_graticule(cairo_t* context, EncOrigin origin, const PdfGraticuleFr
     const Grid grid = make_grid(origin, projection, frame);
     if (grid.frame.right <= grid.frame.left || grid.frame.bottom <= grid.frame.top) return;
     cairo_save(context);
-    if (border) draw_border(context, grid, projection);
+    if (border) draw_border(context, grid);
     else draw_grid_lines(context, grid);
     cairo_restore(context);
 }
