@@ -5,12 +5,13 @@
 #include "raster/bsb_filter.hpp"
 #include "scheduler/worker_pool.hpp"
 
-#include <gdal_priv.h>
-
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
+#include <utility>
 
 namespace chart::bsb {
 namespace {
@@ -66,19 +67,49 @@ struct Footprint {
     }
 };
 
+// Baseline amd64 has no rounding instruction, and std::floor is a call.
+int floorInt(double v) {
+    const int i = static_cast<int>(v);
+    return i - (v < i);
+}
+
+int ceilInt(double v) {
+    const int i = static_cast<int>(v);
+    return i + (v > i);
+}
+
+// Whole texels, in either source or enlarged pixels.
+struct Extent {
+    int left, top, right, bottom;
+
+    static Extent of(const Footprint& c) {
+        return {floorInt(std::min(std::min(c.nw.x, c.ne.x), std::min(c.se.x, c.sw.x))),
+                floorInt(std::min(std::min(c.nw.y, c.ne.y), std::min(c.se.y, c.sw.y))),
+                ceilInt(std::max(std::max(c.nw.x, c.ne.x), std::max(c.se.x, c.sw.x))),
+                ceilInt(std::max(std::max(c.nw.y, c.ne.y), std::max(c.se.y, c.sw.y)))};
+    }
+    bool contains(const Extent& e) const {
+        return e.left >= left && e.top >= top && e.right <= right && e.bottom <= bottom &&
+            e.left < e.right && e.top < e.bottom;
+    }
+};
+
 // One indexed patch at a time. Even the rotated case reads each KAP
 // scanline once per strip, independent of the number of intersecting texels.
 struct Patch {
+    // Rows are compared a word at a time. Keep one readable after the end.
+    static constexpr std::size_t padding = 8;
+
     const Palette& palette;
-    int x{}, y{}, width{}, height{};
-    std::span<const std::uint8_t> indices;
+    Extent bounds;
+    const std::uint8_t* indices;
 
-    std::vector<Pixel> enlarged;
-
-    Pixel at(int u, int v) const {
-        if (!enlarged.empty()) return enlarged[(v - y) * width + u - x];
-        return palette[indices[(v - y) * width + u - x]];
+    int width() const { return bounds.right - bounds.left; }
+    int height() const { return bounds.bottom - bounds.top; }
+    const std::uint8_t* texel(int u, int v) const {
+        return indices + std::ptrdiff_t{v - bounds.top} * width() + (u - bounds.left);
     }
+    Pixel at(int u, int v) const { return palette[*texel(u, v)]; }
 };
 
 struct Sum {
@@ -100,40 +131,128 @@ struct Sum {
         // tie when adjacent tiles accumulate a slightly different area.
         const auto byte = [](double v) {
             constexpr double roundingTolerance = 1e-7;
-            return static_cast<std::uint8_t>(std::clamp(v + 0.5 + roundingTolerance, 0.0, 255.0));
+            return static_cast<std::uint8_t>(std::min(v + 0.5 + roundingTolerance, 255.0));
         };
-        return {byte(r / mass), byte(g / mass), byte(b / mass), byte(coverage / area)};
+        const auto scale = 1 / mass;
+        return {byte(r * scale), byte(g * scale), byte(b * scale), byte(coverage / area)};
     }
 };
 
-template<class Add>
-void integrate(const Patch& patch, const Footprint& cell, const Polygon* part, Add add) {
-    if (!part && cell.nw.y == cell.ne.y && cell.sw.y == cell.se.y &&
-        cell.nw.x == cell.sw.x && cell.ne.x == cell.se.x) {
-        // Most Mercator sheets have separable source axes.
-        const auto [left, right] = std::minmax(cell.nw.x, cell.ne.x);
-        const auto [top, bottom] = std::minmax(cell.nw.y, cell.sw.y);
-        const int x0 = std::max(patch.x, static_cast<int>(std::floor(left)));
-        const int x1 = std::min(patch.x + patch.width, static_cast<int>(std::ceil(right)));
-        const int y0 = std::max(patch.y, static_cast<int>(std::floor(top)));
-        const int y1 = std::min(patch.y + patch.height, static_cast<int>(std::ceil(bottom)));
-        for (int y = y0; y < y1; ++y) {
-            const auto dy = std::min(bottom, y + 1.0) - std::max(top, double(y));
-            for (int x = x0; x < x1; ++x) {
-                add(x, y, dy * (std::min(right, x + 1.0) - std::max(left, double(x))));
+// Exact areas of a convex footprint over the unit texels of its extent.
+// Clipping the outline against every texel is far too slow for the sheared
+// cells of an ordinary calibration. Accumulate the signed area right of each
+// edge instead, as outline font rasterizers do, and integrate along the row.
+class Coverage {
+public:
+    // Adjacent grid nodes are at most 16 texels apart on either axis.
+    static constexpr int maxEdge = 40;
+
+    static bool fits(const Extent& e) { return e.right - e.left <= maxEdge && e.bottom - e.top <= maxEdge; }
+
+    Coverage(const Footprint& cell, const Extent& e)
+        : left_(e.left), top_(e.top), columns_(e.right - e.left), rows_(e.bottom - e.top), stride_(columns_ + 2),
+          aligned_(cell.nw.y == cell.ne.y && cell.sw.y == cell.se.y &&
+                   cell.nw.x == cell.sw.x && cell.ne.x == cell.se.x) {
+        if (aligned_) {
+            // Unrotated sheets with an affine calibration have separable axes.
+            const auto [west, east] = std::minmax(cell.nw.x, cell.ne.x);
+            const auto [north, south] = std::minmax(cell.nw.y, cell.sw.y);
+            for (int i = 0; i < columns_; ++i) {
+                buffer_[i] = std::min(east, left_ + i + 1.0) - std::max(west, double(left_ + i));
+            }
+            for (int j = 0; j < rows_; ++j) {
+                heights_[j] = std::min(south, top_ + j + 1.0) - std::max(north, double(top_ + j));
+            }
+            return;
+        }
+        std::fill_n(buffer_.data(), rows_ * stride_, 0.0);
+        const auto local = [&](Point p) { return Point{p.x - left_, p.y - top_}; };
+        const auto nw = local(cell.nw), ne = local(cell.ne), se = local(cell.se), sw = local(cell.sw);
+        edge(nw, ne);
+        edge(ne, se);
+        edge(se, sw);
+        edge(sw, nw);
+    }
+
+    // Visit the texels inside the bounds as (x, y, area).
+    template<class Add>
+    void visit(const Extent& bounds, Add add) const {
+        const int first = std::max(bounds.left - left_, 0), last = std::min(bounds.right - left_, columns_);
+        const int end = std::min(bounds.bottom - top_, rows_);
+        for (int j = std::max(bounds.top - top_, 0); j < end; ++j) {
+            if (aligned_) {
+                for (int i = first; i < last; ++i) add(left_ + i, top_ + j, heights_[j] * buffer_[i]);
+                continue;
+            }
+            const auto* row = &buffer_[j * stride_];
+            double area = 0;
+            for (int i = 0; i < first; ++i) area += row[i];
+            for (int i = first; i < last; ++i) {
+                area += row[i];
+                // Texels just outside the outline collect rounding noise.
+                if (std::abs(area) > 1e-12) add(left_ + i, top_ + j, std::abs(area));
             }
         }
-        return;
     }
-    Polygon shape{{cell.nw, cell.ne, cell.se, cell.sw}, 4};
-    if (part) shape = *part;
+
+private:
+    void edge(Point a, Point b) {
+        if (a.y == b.y) return;
+        const double sign = a.y < b.y ? 1 : -1;
+        if (sign < 0) std::swap(a, b);
+        const auto [low, high] = std::minmax(a.x, b.x);
+        const auto slope = (b.x - a.x) / (b.y - a.y);
+        auto x = a.x, y = a.y;
+        for (int j = static_cast<int>(y); y < b.y; ++j) {
+            const auto bottom = std::min(j + 1.0, b.y);
+            // Rounding in a nearly level edge must not leave the extent.
+            const auto next = bottom == b.y ? b.x : std::clamp(a.x + (bottom - a.y) * slope, low, high);
+            segment(&buffer_[j * stride_], std::min(x, next), std::max(x, next), sign * (bottom - y));
+            x = next;
+            y = bottom;
+        }
+    }
+
+    // Area to the right of one edge within a row, as differences along x.
+    static void segment(double* row, double from, double to, double height) {
+        const int i = static_cast<int>(from);
+        const int end = ceilInt(to);
+        if (end <= i + 1) {
+            const auto right = (from + to) * 0.5 - i;
+            row[i] += height * (1 - right);
+            row[i + 1] += height * right;
+            return;
+        }
+        const auto scale = 1 / (to - from);
+        const auto head = 1 - (from - i), tail = to - (end - 1);
+        const auto first = 0.5 * scale * head * head, last = 0.5 * scale * tail * tail;
+        row[i] += height * first;
+        if (end == i + 2) {
+            row[i + 1] += height * (1 - first - last);
+        } else {
+            const auto second = scale * (head + 0.5);
+            row[i + 1] += height * (second - first);
+            for (int k = i + 2; k < end - 1; ++k) row[k] += height * scale;
+            row[end - 1] += height * (1 - second - (end - i - 3) * scale - last);
+        }
+        row[end] += height * last;
+    }
+
+    int left_, top_, columns_, rows_, stride_;
+    bool aligned_;
+    std::array<double, maxEdge> heights_;
+    std::array<double, maxEdge * (maxEdge + 2)> buffer_;
+};
+
+// Clip a polygon to each texel. Only the partial cells along the cutline and
+// footprints of an implausible size still need this.
+template<class Add>
+void integrate(const Extent& bounds, const Polygon& shape, Add add) {
     Bounds extent;
     for (unsigned i = 0; i < shape.size; ++i) extent.include(shape.points[i]);
     if (!extent.valid()) return;
-    const int x0 = std::max(patch.x, static_cast<int>(std::floor(extent.west)));
-    const int x1 = std::min(patch.x + patch.width, static_cast<int>(std::ceil(extent.east)));
-    const int y0 = std::max(patch.y, static_cast<int>(std::floor(extent.south)));
-    const int y1 = std::min(patch.y + patch.height, static_cast<int>(std::ceil(extent.north)));
+    const int x0 = std::max(bounds.left, floorInt(extent.west)), x1 = std::min(bounds.right, ceilInt(extent.east));
+    const int y0 = std::max(bounds.top, floorInt(extent.south)), y1 = std::min(bounds.bottom, ceilInt(extent.north));
     for (int y = y0; y < y1; ++y) {
         const auto row = shape.clip([&](Point p) { return p.y - y; })
                               .clip([&](Point p) { return y + 1 - p.y; });
@@ -145,9 +264,60 @@ void integrate(const Patch& patch, const Footprint& cell, const Polygon* part, A
     }
 }
 
+template<class Add>
+void integrate(const Extent& bounds, const Footprint& cell, const Extent& e, Add add) {
+    if (Coverage::fits(e)) Coverage(cell, e).visit(bounds, add);
+    else integrate(bounds, Polygon{{cell.nw, cell.ne, cell.se, cell.sw}, 4}, add);
+}
+
+// Area of a footprint per palette index. A cell rarely sees more than a few
+// inks, and each needs only one color product and one contrast weight.
+class Tally {
+public:
+    void add(std::uint8_t index, double area) {
+        auto& total = areas_[index];
+        if (total == 0) used_[count_++] = index;
+        total += area;
+    }
+    std::span<const std::uint8_t> used() const { return {used_.data(), count_}; }
+    double area(std::uint8_t index) const { return areas_[index]; }
+    void clear() {
+        for (const auto index : used()) areas_[index] = 0;
+        count_ = 0;
+    }
+
+private:
+    std::array<double, 256> areas_{};
+    std::array<std::uint8_t, 256> used_{};
+    std::size_t count_{};
+};
+
+// Compare whole words. Most of a chart is one flat ink.
+bool flat(const std::uint8_t* texel, int pitch, int columns, int rows) {
+    const auto load = [](const std::uint8_t* bytes) {
+        std::uint64_t word;
+        std::memcpy(&word, bytes, sizeof(word));
+        return word;
+    };
+    const auto ink = 0x0101010101010101ULL * *texel;
+    const unsigned unused = columns < 8 ? 64 - 8 * columns : 0;
+    for (; rows--; texel += pitch) {
+        const auto difference = load(texel) ^ ink;
+        if constexpr (std::endian::native == std::endian::little) {
+            if (difference << unused) return false;
+        } else {
+            if (difference >> unused) return false;
+        }
+        for (int i = 8; i < columns; i += 8) {
+            if (load(texel + std::min(i, columns - 8)) != ink) return false;
+        }
+    }
+    return true;
+}
+
 // Split a possibly concave PLY ring at the vertices within this row.
 // Between consecutive heights crossings are ordered straight edges.
-// Only boundary cells need polygon clipping.
+// Only boundary cells need polygon clipping. The others form one span.
 struct Edge {
     double top, bottom;
 };
@@ -156,8 +326,8 @@ struct Cutline {
     std::vector<double> breaks;
     std::vector<Edge> crossings;
 
-    template<class Visit>
-    void visit(std::span<const Point> ring, int y, int width, Visit visitCell) {
+    template<class Partial, class Full>
+    void visit(std::span<const Point> ring, int y, int west, int east, Partial partial, Full full) {
         breaks = {double(y), y + 1.0};
         for (auto p : ring) if (p.y > y && p.y < y + 1) breaks.push_back(p.y);
         std::ranges::sort(breaks);
@@ -177,21 +347,28 @@ struct Cutline {
             std::ranges::sort(crossings, {}, [](Edge e) { return e.top + e.bottom; });
             for (std::size_t i = 1; i < crossings.size(); i += 2) {
                 const auto l = crossings[i - 1], r = crossings[i];
-                const auto bound = [width](double x) { return int(std::clamp(x, -1.0, width + 1.0)); };
+                const auto bound = [=](double x) { return int(std::clamp(x, double(west), double(east))); };
                 const auto begin = bound(std::floor(std::min(l.top, l.bottom)));
                 const auto end = bound(std::ceil(std::max(r.top, r.bottom)));
-                for (int x = begin; x < end; ++x) {
-                    if (top == y && bottom == y + 1 && std::max(l.top, l.bottom) <= x &&
-                        std::min(r.top, r.bottom) >= x + 1) {
-                        visitCell(x, nullptr);
-                    } else {
-                        const Polygon trap{{Point{l.top, top}, Point{r.top, top},
-                                            Point{r.bottom, bottom}, Point{l.bottom, bottom}}, 4};
-                        auto part = trap.clip([&](Point p) { return p.x - x; })
-                                        .clip([&](Point p) { return x + 1 - p.x; });
-                        if (part.size >= 3) visitCell(x, &part);
+                auto inner = end, outer = end;
+                if (top == y && bottom == y + 1) {
+                    const auto from = bound(std::ceil(std::max(l.top, l.bottom)));
+                    const auto to = bound(std::floor(std::min(r.top, r.bottom)));
+                    if (from < to) {
+                        inner = from;
+                        outer = to;
+                        full(inner, outer);
                     }
                 }
+                const auto edge = [&](int x) {
+                    const Polygon trap{{Point{l.top, top}, Point{r.top, top},
+                                        Point{r.bottom, bottom}, Point{l.bottom, bottom}}, 4};
+                    auto part = trap.clip([&](Point p) { return p.x - x; })
+                                    .clip([&](Point p) { return x + 1 - p.x; });
+                    if (part.size >= 3) partial(x, part);
+                };
+                for (int x = begin; x < inner; ++x) edge(x);
+                for (int x = outer; x < end; ++x) edge(x);
             }
         }
     }
@@ -210,36 +387,49 @@ double strength(double footprint) {
            (1.0 - ramp(6, 12, footprint));
 }
 
+using ContrastTable = std::array<std::array<float, 443>, 31>;
+
+const ContrastTable& contrastTable() {
+    static const auto table = [] {
+        ContrastTable values;
+        for (unsigned i = 0; i < values.size(); ++i) {
+            for (unsigned j = 0; j < values[i].size(); ++j) {
+                values[i][j] = std::pow(std::max(1U, j), i * 0.01);
+            }
+        }
+        return values;
+    }();
+    return table;
+}
+
 struct Contrast {
+    const ContrastTable& table;
     double r, g, b;
     unsigned index;
     double fraction;
 
     double weight(Pixel p) const {
-        static const auto table = [] {
-            std::array<std::array<float, 443>, 31> values;
-            for (unsigned i = 0; i < values.size(); ++i) {
-                for (unsigned j = 0; j < values[i].size(); ++j) {
-                    values[i][j] = std::pow(std::max(1U, j), i * 0.01);
-                }
-            }
-            return values;
-        }();
         const auto dr = p[0] - r, dg = p[1] - g, db = p[2] - b;
         const auto d = static_cast<unsigned>(std::sqrt(dr * dr + dg * dg + db * db) + 0.5);
-        return std::lerp(double(table[index][d]), double(table[index + 1][d]), fraction);
+        const double low = table[index][d], high = table[index + 1][d];
+        return low + (high - low) * fraction;
     }
 };
 
-Contrast guide(const Pixel* center, int pitch, double exponent) {
-    Sum sum;
+Contrast guide(const ContrastTable& table, const Pixel* center, int pitch, double exponent) {
+    // All terms are whole numbers, so sum them as such.
+    std::array<std::uint32_t, 4> sum{};
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
-            sum.add(center[y * pitch + x], (x == 0 ? 2 : 1) * (y == 0 ? 2 : 1));
+            const auto p = center[y * pitch + x];
+            const std::uint32_t weight = (x == 0 ? 2 : 1) * (y == 0 ? 2 : 1) * p[3];
+            for (int c = 0; c < 3; ++c) sum[c] += weight * p[c];
+            sum[3] += weight;
         }
     }
     const auto index = std::min(29U, static_cast<unsigned>(100 * exponent));
-    return {sum.r / sum.mass, sum.g / sum.mass, sum.b / sum.mass, index, exponent * 100 - index};
+    const auto scale = 1.0 / sum[3];
+    return {table, sum[0] * scale, sum[1] * scale, sum[2] * scale, index, exponent * 100 - index};
 }
 
 bool dark(Pixel pixel) {
@@ -284,15 +474,13 @@ static_assert(std::ranges::count(simplePoints, true) == 116);
 // bilinear sampler) on narrow marks. Anchor the core of each source pixel,
 // then release its edges smoothly. Keep weak ink near the threshold.
 double originalWeight(const Patch& patch, Point center, Pixel& original) {
-    const int u = int(std::floor(center.x)), v = int(std::floor(center.y));
+    const int u = floorInt(center.x), v = floorInt(center.y);
     const auto left = u - (center.x < u + 0.5);
     const auto top = v - (center.y < v + 0.5);
-    if (left * 3 < patch.x || (left + 2) * 3 > patch.x + patch.width ||
-        top * 3 < patch.y || (top + 2) * 3 > patch.y + patch.height) return 0;
-    const auto source = [&](int x, int y) { return patch.at(x * 3 + 1, y * 3 + 1); };
-    original = source(u, v);
-    const auto a = source(left, top), b = source(left + 1, top);
-    const auto c = source(left, top + 1), d = source(left + 1, top + 1);
+    if (!patch.bounds.contains({left, top, left + 2, top + 2})) return 0;
+    original = patch.at(u, v);
+    const auto a = patch.at(left, top), b = patch.at(left + 1, top);
+    const auto c = patch.at(left, top + 1), d = patch.at(left + 1, top + 1);
     if (a[3] != 255 || b[3] != 255 || c[3] != 255 || d[3] != 255) return 0;
     for (const auto p : {a, b, c, d}) {
         const auto level = std::max({p[0], p[1], p[2]});
@@ -300,22 +488,6 @@ double originalWeight(const Patch& patch, Point center, Pixel& original) {
     }
     const double r = std::max(std::abs(center.x - u - 0.5), std::abs(center.y - v - 0.5));
     return 0.75 * (1 - ramp(0.16, 0.32, r));
-}
-
-// At overzoom most texels fall entirely within a flat fill. All four
-// corners and the anchored source center must agree. Skewed footprints,
-// coverage boundaries and larger spans still use the full area integral.
-bool solid(const Patch& patch, const Footprint& cell, Pixel& color) {
-    if (cell.nw.y != cell.ne.y || cell.sw.y != cell.se.y ||
-        cell.nw.x != cell.sw.x || cell.ne.x != cell.se.x) return false;
-    const int x = int(std::floor(3 * cell.nw.x)), y = int(std::floor(3 * cell.nw.y));
-    const int u = int(std::floor(3 * cell.se.x)), v = int(std::floor(3 * cell.se.y));
-    if (x < patch.x || y < patch.y || u >= patch.x + patch.width || v >= patch.y + patch.height ||
-        u < x || v < y || u > x + 1 || v > y + 1) return false;
-    color = patch.at(x, y);
-    if (color[3] != 255 || color != patch.at(u, v) || color != patch.at(x, v) || color != patch.at(u, y)) return false;
-    const auto p = cell.interpolate(0.5, 0.5);
-    return color == patch.at(int(p.x) * 3 + 1, int(p.y) * 3 + 1);
 }
 
 bool canChange(const Pixel* center, int pitch) {
@@ -408,256 +580,448 @@ void smoothBlock(Source source, int x, int y, Pixel* block, int pitch) {
     }
 }
 
+// The patch at three times its size, with smoothed strokes.
+struct Enlarged {
+    Extent source, bounds;
+    std::vector<Pixel> pixels;
+    // Source pixels with the same ink two pixels around them. Nothing
+    // below changes such a pixel or the edge of its neighbors.
+    std::vector<std::uint8_t> quiet;
+
+    Pixel at(int u, int v) const {
+        return pixels[std::size_t(v - bounds.top) * (bounds.right - bounds.left) + (u - bounds.left)];
+    }
+    bool still(const Extent& e) const {
+        if (!source.contains(e)) return false;
+        const auto pitch = source.right - source.left;
+        auto* row = &quiet[std::size_t(e.top - source.top) * pitch + (e.left - source.left)];
+        unsigned all = 1;
+        for (int y = e.top; y < e.bottom; ++y, row += pitch) {
+            for (int x = 0; x < e.right - e.left; ++x) all &= row[x];
+        }
+        return all;
+    }
+};
+
+// Plain loops over bytes. Compilers turn them into vector compares.
+void findQuiet(const Patch& patch, std::vector<std::uint8_t>& across, std::vector<std::uint8_t>& quiet) {
+    const int width = patch.width(), height = patch.height();
+    for (int y = 0; y < height; ++y) {
+        const auto* const in = patch.indices + std::size_t(y) * width;
+        auto* const out = &across[std::size_t(y) * width];
+        for (int x = 2; x < width - 2; ++x) {
+            out[x] = (in[x - 2] == in[x]) & (in[x - 1] == in[x]) & (in[x + 1] == in[x]) & (in[x + 2] == in[x]);
+        }
+    }
+    for (int y = 2; y < height - 2; ++y) {
+        const auto* const in = patch.indices + std::size_t(y) * width;
+        const auto* const run = &across[std::size_t(y) * width];
+        auto* const out = &quiet[std::size_t(y) * width];
+        const std::ptrdiff_t one = width, two = 2 * one;
+        for (int x = 2; x < width - 2; ++x) {
+            out[x] = run[x - two] & run[x - one] & run[x] & run[x + one] & run[x + two] &
+                (in[x - two] == in[x]) & (in[x - one] == in[x]) & (in[x + one] == in[x]) & (in[x + two] == in[x]);
+        }
+    }
+}
+
 // A 5x5 tent softens the remaining stair steps on the 3x grid. Restore
 // contrast around the local midpoint without inventing channel extrema.
 // Read the saved rows so the result does not depend on traversal direction.
-bool softenSteps(std::span<Pixel> pixels, int pitch, int height, std::stop_token stop) {
-    if (height < 5 || pitch < 5) return true;
-    std::vector<Pixel> rows(5 * pitch);
-    std::copy_n(pixels.data(), 4 * pitch, rows.data());
-    constexpr std::array weights{1, 2, 3, 2, 1};
-    for (int y = 2; y + 2 < height; ++y) {
-        if (stop.stop_requested()) return false;
-        std::copy_n(&pixels[(y + 2) * pitch], pitch, &rows[((y + 2) % 5) * pitch]);
-        std::array<const Pixel*, 5> taps{};
-        for (int j = 0; j < 5; ++j) taps[j] = &rows[((y + j - 2) % 5) * pitch];
-        for (int x = 2; x + 2 < pitch; ++x) {
-            if (x % 3 == 1 && y % 3 == 1) continue;
-            const auto center = taps[2][x];
-            // A long straight edge has no stair step. Filtering only its
-            // sides would vary stroke weight between anchored centers.
-            const bool horizontal = taps[2][x - 1] == center && taps[2][x + 1] == center;
-            const bool vertical = taps[1][x] == center && taps[3][x] == center;
-            if ((horizontal && vertical) ||
-                (horizontal && taps[2][x - 2] == center && taps[2][x + 2] == center) ||
-                (vertical && taps[0][x] == center && taps[4][x] == center)) continue;
-            Pixel lo = center, hi = center;
-            std::array<int, 3> sum{};
-            for (int j = 0; j < 5; ++j) {
-                for (int i = 0; i < 5; ++i) {
-                    const auto p = taps[j][x + i - 2];
-                    const int weight = weights[i] * weights[j];
-                    for (int c = 0; c < 3; ++c) {
-                        lo[c] = std::min(lo[c], p[c]);
-                        hi[c] = std::max(hi[c], p[c]);
-                        sum[c] += weight * p[c];
-                    }
-                    lo[3] &= p[3];
-                }
-            }
-            if (lo[3] != 255) continue;
-            Pixel q = center;
-            for (int c = 0; c < 3; ++c) {
-                // Twice the tent average minus the midpoint, rounded once.
-                const auto value = (4 * sum[c] - 81 * (lo[c] + hi[c]) + 81) / 162;
-                q[c] = std::clamp(value, int(lo[c]), int(hi[c]));
-            }
-            if (dark(q) == dark(center)) pixels[y * pitch + x] = q;
+//
+// Ink edges make every test here unpredictable. Evaluate all pixels between
+// the first and the last changing one and select by mask, in short loops that
+// compilers vectorize for NEON and SSE2 alike.
+class StepSoftener {
+public:
+    explicit StepSoftener(int pitch) : pitch_(pitch), result_(pitch) {
+        for (auto& row : saved_) row = Row(pitch);
+    }
+
+    static std::size_t bytes(int pitch) { return pitch * (rows * Row::pixelBytes + sizeof(std::uint32_t)); }
+
+    void row(std::vector<Pixel>& pixels, int y, const std::uint8_t* quiet) {
+        int first = 0, last = pitch_ / 3;
+        while (first < last && quiet[first]) ++first;
+        while (last > first && quiet[last - 1]) --last;
+        if (first == last) return;
+        for (int j = y - 2; j <= y + 2; ++j) save(pixels, j);
+        const int begin = std::max(3 * first, 2), end = std::min(3 * last, pitch_ - 2);
+        soften(saved_[(y - 2) % rows], saved_[(y - 1) % rows], saved_[y % rows], saved_[(y + 1) % rows],
+               saved_[(y + 2) % rows], begin, end);
+        auto* const out = &pixels[std::size_t(y) * pitch_];
+        const auto* const result = result_.data();
+        if (y % 3 != 1) {
+            std::memcpy(out + begin, result + begin, std::size_t(end - begin) * sizeof(Pixel));
+            return;
+        }
+        // The center of each source pixel is an anchor.
+        for (int x = begin; x < end; ++x) if (x % 3 != 1) std::memcpy(out + x, result + x, sizeof(Pixel));
+    }
+
+private:
+    static constexpr int rows = 5;
+
+    // One row before it changes, with its horizontal tent and extrema.
+    struct Row {
+        static constexpr std::size_t pixelBytes = sizeof(std::uint32_t) + 4 * (sizeof(std::uint16_t) + 2);
+
+        Row() = default;
+        explicit Row(std::size_t pitch) : pixels(pitch), sum(4 * pitch), low(4 * pitch), high(4 * pitch) {}
+
+        int y{-1};
+        std::vector<std::uint32_t> pixels;
+        std::vector<std::uint16_t> sum;
+        std::vector<std::uint8_t> low, high;
+    };
+
+    void save(const std::vector<Pixel>& pixels, int y) {
+        auto& row = saved_[y % rows];
+        if (row.y == y) return;
+        row.y = y;
+        const auto* const source = &pixels[std::size_t(y) * pitch_];
+        std::memcpy(row.pixels.data(), source, pitch_ * sizeof(Pixel));
+        const auto* __restrict in = source->data();
+        auto* __restrict sum = row.sum.data();
+        auto* __restrict low = row.low.data();
+        auto* __restrict high = row.high.data();
+        const int end = 4 * (pitch_ - 2);
+        for (int i = 8; i < end; ++i) {
+            sum[i] = static_cast<std::uint16_t>(in[i - 8] + 2 * in[i - 4] + 3 * in[i] + 2 * in[i + 4] + in[i + 8]);
+        }
+        for (int i = 8; i < end; ++i) {
+            const auto a = std::min(in[i - 8], in[i - 4]), b = std::min(in[i + 4], in[i + 8]);
+            low[i] = std::min(std::min(a, b), in[i]);
+        }
+        for (int i = 8; i < end; ++i) {
+            const auto a = std::max(in[i - 8], in[i - 4]), b = std::max(in[i + 4], in[i + 8]);
+            high[i] = std::max(std::max(a, b), in[i]);
         }
     }
-    return true;
-}
 
-bool enlarge(Patch& patch, ResourceReservation& work, std::stop_token stop) {
-    const auto count = 9 * patch.indices.size();
-    const int pitch = patch.width * 3;
-    if (count > (1U << 20) || !work.tryGrow((count + 5 * pitch) * sizeof(Pixel))) {
+    // The tent is separable. Combine the five saved rows in blocks that fit
+    // in a few vector registers. The last one can overlap the one before.
+    void soften(const Row& a, const Row& b, const Row& c, const Row& d, const Row& e, int begin, int end) {
+        constexpr int block = 16;
+        int x = begin;
+        for (; x + block <= end; x += block) softenBlock<block>(a, b, c, d, e, x);
+        if (x < end && end - begin >= block) softenBlock<block>(a, b, c, d, e, end - block);
+        else for (; x < end; ++x) softenBlock<1>(a, b, c, d, e, x);
+    }
+
+    template<int pixels>
+    void softenBlock(const Row& a, const Row& b, const Row& c, const Row& d, const Row& e, int x) {
+        constexpr int channels = 4 * pixels;
+        constexpr auto word = [](Pixel p) { return std::bit_cast<std::uint32_t>(p); };
+        constexpr auto inkMask = word({128, 128, 128, 0}), opaque = word({0, 0, 0, 255});
+        const auto* __restrict pa = &a.pixels[x];
+        const auto* __restrict pb = &b.pixels[x];
+        const auto* __restrict pc = &c.pixels[x];
+        const auto* __restrict pd = &d.pixels[x];
+        const auto* __restrict pe = &e.pixels[x];
+        auto* __restrict out = &result_[x];
+        // A long straight edge has no stair step. Filtering only its sides
+        // would vary stroke weight between anchored centers.
+        std::array<std::uint32_t, pixels> steps;
+        std::uint32_t any = 0;
+        for (int i = 0; i < pixels; ++i) {
+            const auto center = pc[i];
+            const bool horizontal = (pc[i - 1] == center) & (pc[i + 1] == center);
+            const bool vertical = (pb[i] == center) & (pd[i] == center);
+            const bool wide = (pc[i - 2] == center) & (pc[i + 2] == center);
+            const bool tall = (pa[i] == center) & (pe[i] == center);
+            steps[i] = !((horizontal & vertical) | (horizontal & wide) | (vertical & tall));
+            any |= steps[i];
+        }
+        if (!any) {
+            std::copy_n(pc, pixels, out);
+            return;
+        }
+
+        const auto* __restrict sa = &a.sum[4 * x];
+        const auto* __restrict sb = &b.sum[4 * x];
+        const auto* __restrict sc = &c.sum[4 * x];
+        const auto* __restrict sd = &d.sum[4 * x];
+        const auto* __restrict se = &e.sum[4 * x];
+        const auto extreme = [&](auto member, auto choose, std::uint8_t* __restrict result) {
+            const auto* __restrict ra = &(a.*member)[4 * x];
+            const auto* __restrict rb = &(b.*member)[4 * x];
+            const auto* __restrict rc = &(c.*member)[4 * x];
+            const auto* __restrict rd = &(d.*member)[4 * x];
+            const auto* __restrict re = &(e.*member)[4 * x];
+            for (int i = 0; i < channels; ++i) {
+                const auto outer = choose(ra[i], re[i]), inner = choose(rb[i], rd[i]);
+                result[i] = choose(choose(outer, inner), rc[i]);
+            }
+        };
+        std::array<std::uint8_t, channels> low, high, value;
+        extreme(&Row::low, [](std::uint8_t p, std::uint8_t q) { return std::min(p, q); }, low.data());
+        extreme(&Row::high, [](std::uint8_t p, std::uint8_t q) { return std::max(p, q); }, high.data());
+        for (int i = 0; i < channels; ++i) {
+            // Twice the tent average minus the midpoint, rounded once. The
+            // half keeps whole quotients clear of the reciprocal's error.
+            const int sum = sa[i] + 2 * sb[i] + 3 * sc[i] + 2 * sd[i] + se[i];
+            const int lo = low[i], hi = high[i];
+            const auto q = static_cast<int>((static_cast<float>(4 * sum - 81 * (lo + hi) + 81) + 0.5F) * (1.0F / 162));
+            value[i] = static_cast<std::uint8_t>(std::min(std::max(q, lo), hi));
+        }
+        const auto proposal = std::bit_cast<std::array<std::uint32_t, pixels>>(value);
+        const auto least = std::bit_cast<std::array<std::uint32_t, pixels>>(low);
+        for (int i = 0; i < pixels; ++i) {
+            const auto center = pc[i];
+            const bool clear = (least[i] & opaque) == opaque;
+            const auto softened = (proposal[i] & ~opaque) | (center & opaque);
+            const bool sameInk = ((softened & inkMask) == 0) == ((center & inkMask) == 0);
+            out[i] = (steps[i] != 0) & clear & sameInk ? softened : center;
+        }
+    }
+
+    int pitch_;
+    std::array<Row, rows> saved_;
+    std::vector<std::uint32_t> result_;
+};
+
+bool enlarge(const Patch& patch, Enlarged& result, ResourceReservation& work, std::stop_token stop) {
+    const int width = patch.width(), height = patch.height(), pitch = 3 * width;
+    const auto texels = std::size_t(width) * height, count = 9 * texels;
+    if (count > (1U << 20) ||
+        !work.tryGrow(count * sizeof(Pixel) + 2 * texels + StepSoftener::bytes(pitch))) {
         throw ResourcePressure("BSB enlargement exceeds available memory");
     }
-    patch.enlarged.resize(count);
-    const auto source = [&](int x, int y) { return patch.palette[patch.indices[y * patch.width + x]]; };
-    for (int y = 0; y < patch.height; ++y) {
+    result.source = patch.bounds;
+    result.bounds = {3 * patch.bounds.left, 3 * patch.bounds.top, 3 * patch.bounds.right, 3 * patch.bounds.bottom};
+    result.quiet.resize(texels);
+    {
+        std::vector<std::uint8_t> across(texels);
+        findQuiet(patch, across, result.quiet);
+    }
+    auto& pixels = result.pixels;
+    pixels.resize(count);
+    const auto source = [&](int x, int y) { return patch.palette[patch.indices[y * width + x]]; };
+    for (int y = 0; y < height; ++y) {
         if (stop.stop_requested()) return false;
-        for (int x = 0; x < patch.width; ++x) {
-            const auto center = source(x, y);
-            for (int i = 0; i < 3; ++i) {
-                std::fill_n(&patch.enlarged[(y * 3 + i) * pitch + x * 3], 3, center);
-            }
-        }
+        auto* const row = &pixels[std::size_t(3 * y) * pitch];
+        for (int x = 0; x < width; ++x) row[3 * x] = row[3 * x + 1] = row[3 * x + 2] = source(x, y);
+        std::copy_n(row, pitch, row + pitch);
+        std::copy_n(row, pitch, row + 2 * pitch);
     }
     // Four independent sets of non-touching blocks. Phase is absolute
     // in source space so adjacent tiles see the same connectivity tests.
     for (int row = 0; row < 2; ++row) for (int col = 0; col < 2; ++col) {
-        for (int y = 2 + ((row + patch.y) & 1); y + 2 < patch.height; y += 2) {
+        for (int y = 2 + ((row + patch.bounds.top) & 1); y + 2 < height; y += 2) {
             if (stop.stop_requested()) return false;
-            for (int x = 2 + ((col + patch.x) & 1); x + 2 < patch.width; x += 2) {
-                smoothBlock(source, x, y, &patch.enlarged[3 * y * pitch + 3 * x], pitch);
+            const auto* const quiet = &result.quiet[std::size_t(y) * width];
+            for (int x = 2 + ((col + patch.bounds.left) & 1); x + 2 < width; x += 2) {
+                if (!quiet[x]) smoothBlock(source, x, y, &pixels[std::size_t(3 * y) * pitch + 3 * x], pitch);
             }
         }
     }
-    if (!softenSteps(patch.enlarged, pitch, 3 * patch.height, stop)) return false;
-    patch.x *= 3;
-    patch.y *= 3;
-    patch.width *= 3;
-    patch.height *= 3;
+    if (3 * height < 5 || pitch < 5) return true;
+    StepSoftener steps(pitch);
+    for (int y = 2; y + 2 < 3 * height; ++y) {
+        if (stop.stop_requested()) return false;
+        steps.row(pixels, y, &result.quiet[std::size_t(y / 3) * width]);
+    }
     return true;
 }
 
-// Contrast weighting cannot change a flat, fully covered rectangle.
-// Check every palette index inside it, including narrow isolated marks.
-bool flatFill(const Patch& patch, const Footprint& cell, Pixel& color) {
-    if (cell.nw.y != cell.ne.y || cell.sw.y != cell.se.y ||
-        cell.nw.x != cell.sw.x || cell.ne.x != cell.se.x) return false;
-    const int left = int(std::floor(cell.nw.x)), right = int(std::ceil(cell.se.x));
-    const int top = int(std::floor(cell.nw.y)), bottom = int(std::ceil(cell.se.y));
-    if (left < patch.x || top < patch.y || right > patch.x + patch.width || bottom > patch.y + patch.height ||
-        left >= right || top >= bottom) return false;
-    const auto* row = patch.indices.data() + (top - patch.y) * patch.width + (left - patch.x);
-    const auto index = *row;
-    color = patch.palette[index];
-    if (color[3] != 255) return false;
-    for (int y = top; y < bottom; ++y) {
-        for (int x = 0; x < right - left; ++x) if (row[x] != index) return false;
-        if (y + 1 < bottom) row += patch.width;
+// A magnified cell. Blend the smoothed strokes with the area average as the
+// scale approaches one, and hold on to the core of the original pixel.
+Pixel magnified(const Patch& source, const Enlarged& enlarged, Footprint cell, const Extent& e, double area) {
+    if (enlarged.still(e)) {
+        const auto ink = source.at(e.left, e.top);
+        if (ink[3] == 255) return ink;
     }
-    return true;
+    const auto blend = 1 - ramp(0.50, 0.80, std::sqrt(area));
+    Pixel original{};
+    const auto keep = blend * originalWeight(source, cell.interpolate(0.5, 0.5), original);
+    for (auto* p : {&cell.nw, &cell.ne, &cell.se, &cell.sw}) {
+        p->x *= 3;
+        p->y *= 3;
+    }
+    const auto fine = Extent::of(cell);
+    if (blend == 1 && enlarged.bounds.contains(fine)) {
+        // At overzoom most texels fall entirely within a flat fill.
+        const auto ink = enlarged.at(fine.left, fine.top);
+        bool same = ink[3] == 255 && (keep == 0 || original == ink);
+        for (int v = fine.top; same && v < fine.bottom; ++v) {
+            for (int u = fine.left; u < fine.right; ++u) same &= enlarged.at(u, v) == ink;
+        }
+        if (same) return ink;
+    }
+    Sum sum;
+    if (keep > 0) sum.add(original, keep * area);
+    integrate(enlarged.bounds, cell, fine, [&](int u, int v, double weight) {
+        const auto w = weight * (1 - keep) / 9;
+        if (blend < 1) sum.add(source.at(u / 3, v / 3), w * (1 - blend));
+        sum.add(enlarged.at(u, v), w * blend);
+    });
+    return sum.color(area);
 }
 
 bool renderStrip(const Patch& source, std::span<const Point> grid, std::span<const Point> cutline,
                  Raster& output, unsigned first, unsigned rows, RasterScaling scaling,
                  ResourceReservation& work, std::stop_token stop) {
-    const auto stride = output.width + 3;
-    const auto pitch = output.width + 2;
+    const int width = output.width, stride = width + 3, pitch = width + 2;
+    const int begin = first, end = first + rows;
+    const auto footprint = [&](int x, int y) {
+        const auto* const corner = &grid[std::size_t(y + 1 - begin) * stride + (x + 1)];
+        return Footprint{corner[0], corner[1], corner[stride + 1], corner[stride]};
+    };
+    // Compute the contrast guide only on reduction. Its extra row and
+    // column at each edge make it independent of strip and tile boundaries.
+    constexpr double magnifiedArea = 0.8 * 0.8, leastReduced = 1.1 * 1.1, mostReduced = 12 * 12;
+    bool magnify = false, detail = false;
+    for (int y = begin; y < end; ++y) {
+        double least = 1e300, most = 0;
+        for (int x = 0; x < width; ++x) {
+            const auto area = footprint(x, y).area();
+            least = std::min(least, area);
+            most = std::max(most, area);
+        }
+        magnify |= least < magnifiedArea;
+        detail |= scaling == RasterScaling::detail && most > leastReduced && least < mostReduced;
+    }
+
+    struct Ink {
+        double area;
+        std::uint8_t index;
+    };
+    // Inks of the cells to be weighted in one row.
+    struct Inks {
+        std::vector<Ink> values;
+        std::vector<std::uint32_t> ends;
+    };
+    const auto count = detail ? std::size_t(rows + 2) * pitch : 0;
+    if (!work.tryGrow(count * sizeof(Pixel) + (detail ? 2 * pitch * sizeof(std::uint32_t) : 0))) {
+        throw ResourcePressure("BSB contrast guide exceeds available memory");
+    }
+    std::vector<Pixel> averages(count);
+    std::array<Inks, 2> inks;
+    if (detail) for (auto& row : inks) row.ends.resize(pitch);
+    // One skewed strip may cross a scale threshold. A neighboring
+    // magnified footprint must not change the samples for a reduced one.
+    Enlarged enlarged;
+    if (magnify && !enlarge(source, enlarged, work, stop)) return false;
+
     Cutline mask;
     mask.breaks.reserve(cutline.size() + 2);
     mask.crossings.reserve(cutline.size());
     std::vector<Sum> sums(pitch);
-    const auto footprint = [&](int x, int y) {
-        const auto i = (y + 1 - first) * stride + (x + 1);
-        return Footprint{grid[i], grid[i + 1], grid[i + 1 + stride], grid[i + stride]};
-    };
-    // Compute the contrast guide only on reduction. Its extra row and
-    // column at each edge make it independent of strip and tile boundaries.
-    const auto cellScale = [&](int x, int y) { return std::sqrt(footprint(x, y).area()); };
-    const bool weightDetail = scaling == RasterScaling::detail;
-    bool magnify = false, detail = false;
-    for (int y = int(first); y < int(first + rows); ++y) {
-        for (int x = 0; x < int(output.width); ++x) {
-            const auto scale = cellScale(x, y);
-            magnify |= scale < 0.8;
-            detail |= weightDetail && scale > 1.1 && scale < 12;
-        }
-    }
-    const auto count = detail ? (rows + 2) * pitch : 0;
-    if (!work.tryGrow(count * (sizeof(Pixel) + 1))) throw ResourcePressure("BSB contrast guide exceeds available memory");
-    std::vector<Pixel> averages(count);
-    std::vector<std::uint8_t> uniform(count);
-    // One skewed strip may cross a scale threshold. A neighboring
-    // magnified footprint must not change the samples for a reduced one.
-    auto expanded = source;
-    if (magnify && !enlarge(expanded, work, stop)) return false;
+    std::vector<int> partial;
+    partial.reserve(pitch);
+    Tally tally;
+    const auto& contrasts = contrastTable();
 
-    const auto render = [&](int y, bool guideOnly) {
-        std::ranges::fill(sums, Sum{});
-        mask.visit(cutline, y, output.width, [&](int x, Polygon* part) {
-            auto cell = footprint(x, y);
-            const auto area = cell.area();
-            if (part) {
-                for (unsigned i = 0; i < part->size; ++i) {
-                    auto& p = part->points[i];
-                    p = cell.interpolate(p.x - x, p.y - y);
-                }
+    // Average every cell in one row by area. This is final except for the
+    // cells whose inks are kept to be weighted by contrast.
+    const auto average = [&](int y) {
+        const bool visible = y >= begin && y < end;
+        auto* const averaged = detail ? &averages[std::size_t(y + 1 - begin) * pitch + 1] : nullptr;
+        auto* const out = visible ? output.rgba.data() + std::size_t(y) * width * 4 : nullptr;
+        if (visible) std::fill_n(out, std::size_t(width) * 4, std::uint8_t{});
+        auto& kept = inks[y & 1];
+        kept.values.clear();
+        int column = -1;
+        const auto finish = [&](int x) {
+            if (detail) for (; column < x; ++column) kept.ends[column + 1] = kept.values.size();
+        };
+        const auto write = [&](int x, Pixel color) {
+            if (averaged) averaged[x] = color;
+            if (visible && x >= 0 && x < width) std::memcpy(out + 4 * x, color.data(), 4);
+        };
+        const int border = detail ? 1 : 0;
+        mask.visit(cutline, y, -border, width + border, [&](int x, Polygon& part) {
+            const auto cell = footprint(x, y);
+            for (unsigned i = 0; i < part.size; ++i) {
+                auto& p = part.points[i];
+                p = cell.interpolate(p.x - x, p.y - y);
             }
             auto& sum = sums[x + 1];
-            if (detail && !part && area > 1.0) {
-                const auto i = (y + 1 - first) * pitch + x + 1;
-                if (guideOnly) uniform[i] = flatFill(source, cell, averages[i]);
-                if (uniform[i]) {
-                    sum.add(averages[i], area);
-                    return;
-                }
+            if (std::ranges::find(partial, x) == partial.end()) {
+                partial.push_back(x);
+                sum = {};
             }
-            if (magnify && !guideOnly && !part && area < 0.8 * 0.8) {
-                Pixel original{};
-                if (area <= 0.25 && solid(expanded, cell, original)) {
-                    sum.add(original, area);
-                    return;
+            integrate(source.bounds, part, [&](int u, int v, double area) { sum.add(source.at(u, v), area); });
+        }, [&](int from, int to) {
+            for (int x = from; x < to; ++x) {
+                const auto cell = footprint(x, y);
+                const auto area = cell.area();
+                const auto e = Extent::of(cell);
+                const bool larger = magnify && visible && area < magnifiedArea && x >= 0 && x < width;
+                if (larger && !detail) {
+                    write(x, magnified(source, enlarged, cell, e, area));
+                    continue;
                 }
-                const auto blend = 1 - ramp(0.50, 0.80, std::sqrt(area));
-                const auto keep = blend * originalWeight(expanded, cell.interpolate(0.5, 0.5), original);
-                if (keep > 0) sum.add(original, keep * area);
-                if (keep == 1) return;
-                const auto triple = [](Point& p) { p.x *= 3; p.y *= 3; };
-                triple(cell.nw);
-                triple(cell.ne);
-                triple(cell.sw);
-                triple(cell.se);
-                integrate(expanded, cell, nullptr, [&](int u, int v, double weight) {
-                    const auto w = weight * (1 - keep) / 9;
-                    if (blend < 1) sum.add(source.at(u / 3, v / 3), w * (1 - blend));
-                    sum.add(expanded.at(u, v), w * blend);
+                // Contrast weighting cannot change a flat, fully covered cell.
+                // This checks every texel, including narrow isolated marks.
+                if (source.bounds.contains(e) &&
+                    flat(source.texel(e.left, e.top), source.width(), e.right - e.left, e.bottom - e.top)) {
+                    const auto ink = source.at(e.left, e.top);
+                    if (ink[3] == 255) {
+                        write(x, ink);
+                        continue;
+                    }
+                }
+                integrate(source.bounds, cell, e, [&](int u, int v, double part) {
+                    tally.add(*source.texel(u, v), part);
                 });
-            } else if (!guideOnly && detail && !part && x >= 0 && x < int(output.width) &&
-                       averages[(y + 1 - first) * pitch + x + 1][3] == 255 && strength(std::sqrt(area)) > 0) {
-                const auto contrast = guide(&averages[(y + 1 - first) * pitch + x + 1], pitch, strength(std::sqrt(area)));
-                integrate(source, cell, nullptr, [&](int u, int v, double weight) {
-                    const auto p = source.at(u, v);
-                    sum.add(p, weight, contrast.weight(p));
-                });
-            } else {
-                integrate(source, cell, part, [&](int u, int v, double weight) {
-                    sum.add(source.at(u, v), weight);
-                });
+                Sum sum;
+                for (const auto index : tally.used()) sum.add(source.palette[index], tally.area(index));
+                const auto color = sum.color(area);
+                write(x, color);
+                if (larger) {
+                    std::ranges::copy(magnified(source, enlarged, cell, e, area), out + 4 * x);
+                } else if (detail && visible && color[3] == 255 && area > leastReduced && area < mostReduced &&
+                           x >= 0 && x < width) {
+                    finish(x);
+                    const auto used = tally.used();
+                    auto& values = kept.values;
+                    if (values.size() + used.size() > values.capacity()) {
+                        const auto capacity = std::max<std::size_t>(1024, 2 * values.capacity());
+                        if (!work.tryGrow((capacity - values.capacity()) * sizeof(Ink))) {
+                            throw ResourcePressure("BSB contrast weights exceed available memory");
+                        }
+                        values.reserve(capacity);
+                    }
+                    for (const auto index : used) values.push_back({tally.area(index), index});
+                    finish(x + 1);
+                }
+                tally.clear();
             }
         });
-        const int border = guideOnly ? 1 : 0;
-        for (int x = -border; x < int(output.width) + border; ++x) {
-            const auto color = sums[x + 1].color(footprint(x, y).area());
-            if (guideOnly) averages[(y + 1 - first) * pitch + x + 1] = color;
-            else std::ranges::copy(color, output.rgba.data() + (y * output.width + x) * 4);
+        for (const auto x : partial) write(x, sums[x + 1].color(footprint(x, y).area()));
+        partial.clear();
+        finish(width + 1);
+    };
+    const auto weigh = [&](int y) {
+        const auto& kept = inks[y & 1];
+        auto* const out = output.rgba.data() + std::size_t(y) * width * 4;
+        std::uint32_t next = kept.ends[0];
+        for (int x = 0; x < width; ++x) {
+            const auto from = std::exchange(next, kept.ends[x + 1]);
+            if (from == next) continue;
+            const auto area = footprint(x, y).area();
+            const auto contrast = guide(contrasts, &averages[std::size_t(y + 1 - begin) * pitch + x + 1], pitch,
+                                        strength(std::sqrt(area)));
+            Sum sum;
+            for (auto i = from; i < next; ++i) {
+                const auto p = source.palette[kept.values[i].index];
+                sum.add(p, kept.values[i].area, contrast.weight(p));
+            }
+            std::ranges::copy(sum.color(area), out + 4 * x);
         }
     };
-    if (detail) {
-        for (int y = int(first) - 1; y <= int(first + rows); ++y) {
-            if (stop.stop_requested()) return false;
-            render(y, true);
-        }
-    }
-    for (int y = int(first); y < int(first + rows); ++y) {
+    for (int y = detail ? begin - 1 : begin; y < (detail ? end + 1 : end); ++y) {
         if (stop.stop_requested()) return false;
-        render(y, false);
+        average(y);
+        // The guide for a row needs the averages of the next one.
+        if (detail && y > begin) weigh(y - 1);
     }
     return true;
 }
 
 } // namespace
-
-std::size_t Scanlines::enable(unsigned width, unsigned height, std::size_t budget, ResourceReservation& memory) {
-    // Limit even very large panels to 4 MiB. Do not zero-fill unused rows.
-    stride_ = static_cast<int>(std::min(width, 4096U));
-    const auto rowBytes = stride_ + sizeof(Slot);
-    const auto count = std::min<std::size_t>(height, std::min<std::size_t>(budget, 4U << 20) / rowBytes);
-    const auto bytes = count * rowBytes;
-    if (!bytes || !memory.tryGrow(bytes, Priority::nearbyChart)) return 0;
-    slots_.resize(count);
-    pixels_ = std::make_unique_for_overwrite<std::uint8_t[]>(count * stride_);
-    return bytes;
-}
-
-std::span<const std::uint8_t> Scanlines::read(GDALRasterBand& band, int row, int begin, int end,
-                                              std::span<std::uint8_t> scratch) {
-    const auto decode = [&] {
-        if (band.ReadBlock(0, row, scratch.data()) != CE_None) {
-            throw std::runtime_error("Cannot decode a BSB panel scanline");
-        }
-    };
-    if (slots_.empty() || end - begin > stride_) {
-        decode();
-        return scratch.subspan(begin, end - begin);
-    }
-    const auto i = row % slots_.size();
-    auto& slot = slots_[i];
-    auto* pixels = pixels_.get() + i * stride_;
-    if (slot.row != row || begin < slot.start || end > slot.start + stride_) {
-        decode();
-        // Tiles in one band are normally visited west to east. Also keep
-        // columns to the left for the filter margin and short reversals.
-        const int start = std::clamp(begin - (stride_ - (end - begin)) / 4, 0, band.GetXSize() - stride_);
-        std::copy_n(scratch.data() + start, stride_, pixels);
-        slot = {row, start};
-    }
-    return {pixels + (begin - slot.start), static_cast<std::size_t>(end - begin)};
-}
 
 FilterBatch::FilterBatch(WorkerPool* pool) : workers_(pool) {
     // Read-ahead must leave capacity for a new camera.
@@ -710,40 +1074,40 @@ bool FilterBatch::finish() {
     return true;
 }
 
-bool filterStrip(GDALRasterBand& band, const Palette& palette, std::vector<Point> grid,
+bool filterStrip(Scanlines& lines, const Palette& palette, std::vector<Point> grid,
                  std::span<const Point> cutline, Raster& output, unsigned first, unsigned rows,
-                 RasterScaling scaling, ResourceReservation work, std::stop_token stop, Scanlines& lines,
-                 FilterBatch& batch) {
+                 RasterScaling scaling, ResourceReservation work, std::stop_token stop, FilterBatch& batch) {
     Bounds extent;
     for (auto p : grid) extent.include(p);
     const auto limit = [](double value, int end) { return int(std::clamp(value, 0.0, double(end))); };
     // Two pixels for run direction, up to three neighboring block
     // dependencies across the four passes and one for the final stencil.
     constexpr int margin = 6;
-    const int x0 = limit(std::floor(extent.west) - margin, band.GetXSize());
-    const int y0 = limit(std::floor(extent.south) - margin, band.GetYSize());
-    const int x1 = limit(std::ceil(extent.east) + margin, band.GetXSize());
-    const int y1 = limit(std::ceil(extent.north) + margin, band.GetYSize());
+    const int x0 = limit(std::floor(extent.west) - margin, lines.columns());
+    const int y0 = limit(std::floor(extent.south) - margin, lines.rows());
+    const int x1 = limit(std::ceil(extent.east) + margin, lines.columns());
+    const int y1 = limit(std::ceil(extent.north) + margin, lines.rows());
     if (x1 <= x0 || y1 <= y0) return true;
     const auto pitch = output.width + 2;
     const auto pixels = std::size_t(x1 - x0) * (y1 - y0);
-    const auto bytes = pixels + band.GetXSize() + pitch * sizeof(Sum) +
+    const auto bytes = pixels + Patch::padding + lines.columns() + pitch * (sizeof(Sum) + sizeof(int)) +
         (cutline.size() + 2) * (sizeof(Edge) + sizeof(double));
     if (pixels > (4U << 20) || !work.tryGrow(bytes)) {
         throw ResourcePressure("BSB filter patch exceeds available memory");
     }
 
-    std::vector<std::uint8_t> indices(pixels);
-    std::vector<std::uint8_t> scanline(band.GetXSize());
+    std::vector<std::uint8_t> indices(pixels + Patch::padding);
+    std::vector<std::uint8_t> scanline(lines.columns());
+    lines.limit(y1);
     for (int y = y0; y < y1; ++y) {
         if (stop.stop_requested()) return false;
-        const auto pixels = lines.read(band, y, x0, x1, scanline);
+        const auto pixels = lines.read(y, x0, x1, scanline);
         std::ranges::copy(pixels, indices.data() + (y - y0) * (x1 - x0));
     }
 
     auto run = [grid = std::move(grid), indices = std::move(indices), work = std::move(work), &palette,
                 x0, y0, x1, y1, cutline, &output, first, rows, scaling, stop]() mutable {
-        const Patch source{palette, x0, y0, x1 - x0, y1 - y0, indices, {}};
+        const Patch source{palette, {x0, y0, x1, y1}, indices.data()};
         return renderStrip(source, grid, cutline, output, first, rows, scaling, work, stop);
     };
     if (rows >= 8 && output.width >= 128 && batch.available()) {

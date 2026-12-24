@@ -60,7 +60,12 @@ constexpr std::size_t pendingLimit = 8U << 20;
 constexpr std::size_t pendingEntries = 16;
 constexpr unsigned maxTileEdge = 1024;
 constexpr std::size_t codecHeadroom = 2U << 20;
-constexpr auto quotaTrimInterval = std::chrono::milliseconds(250);
+// Checking the quota visits every file of the cache, which takes seconds on a
+// cold SD card. Start after the first view is up and let the card spend only a
+// small part of its time on this. In between, count the bytes written.
+constexpr auto quotaTrimInterval = std::chrono::seconds(15);
+constexpr int quotaTrimSpacing = 20;
+constexpr std::uintmax_t quotaRecountBytes = 32U << 20;
 
 constexpr std::array magic{'B', 'B', 'N', 'R', 'T', '0', '1', '\n'};
 constexpr std::string_view keyVersion = "raster-tile-v1\n";
@@ -127,9 +132,9 @@ bool matches(const ChartRasterTile& tile, Bounds interior, Bounds padded, unsign
 
 struct DiskEntry {
     fs::path path;
-    fs::file_time_type time;
     std::uintmax_t bytes{};
     bool unfinished{};
+    fs::file_time_type time{};
 };
 
 // Disposable cache operations skip a shard held by another process.
@@ -175,17 +180,22 @@ std::vector<DiskEntry> shardFiles(const fs::path& shard, std::stop_token stop = 
         if (!staged && (path.extension() != tileExtension || !datasetGenerationFingerprint(path.stem().string()))) {
             continue;
         }
+        // The listing usually has the file types already.
         std::error_code entryError;
-        if (!fs::is_regular_file(item->symlink_status(entryError))) continue;
+        if (item->is_symlink(entryError) || !item->is_regular_file(entryError)) continue;
         const auto bytes = item->file_size(entryError);
-        if (entryError) continue;
-        const auto time = item->last_write_time(entryError);
-        if (!entryError) entries.push_back({path, time, bytes, staged});
+        if (!entryError) entries.push_back({path, bytes, staged});
     }
     return entries;
 }
 
+// Only eviction needs the times, and each one is another lookup on disk.
 void oldestFirst(std::vector<DiskEntry>& entries) {
+    std::erase_if(entries, [](DiskEntry& entry) {
+        std::error_code error;
+        if (!entry.path.empty()) entry.time = fs::last_write_time(entry.path, error);
+        return entry.path.empty() || error;
+    });
     std::ranges::sort(entries, {}, [](const DiskEntry& entry) { return std::tie(entry.time, entry.path); });
 }
 
@@ -211,7 +221,7 @@ bool makeSpace(const fs::path& path, std::size_t bytes) {
     oldestFirst(entries);
     for (const auto& entry : entries) {
         std::error_code ignored;
-        if (!entry.path.empty() && entry.path != path && fs::remove(entry.path, ignored)) {
+        if (entry.path != path && fs::remove(entry.path, ignored)) {
             used -= entry.bytes;
             --count;
             if (fits()) return true;
@@ -374,8 +384,9 @@ struct RasterTileCache::Impl {
             std::make_shared<ResourceReservation>(std::move(*memory)), filtered});
     }
 
-    bool write(const Entry& entry, std::stop_token stop) {
-        if (stop.stop_requested()) return false;
+    // Returns the size of the stored tile, or zero.
+    std::size_t write(const Entry& entry, std::stop_token stop) {
+        if (stop.stop_requested()) return 0;
         const auto& tile = *entry.tile;
         const auto& raster = tile.raster;
         const auto bytes = raster.rgba.size();
@@ -383,29 +394,38 @@ struct RasterTileCache::Impl {
         auto temporary = resources
             ? resources->tryReserve(ResourceKind::decompression, bound + codecHeadroom, Priority::nearbyChart)
             : std::optional<ResourceReservation>(std::in_place);
-        if (!temporary) return false;
+        if (!temporary) return 0;
         const auto content = zstdCompress(raster.rgba, 1);
-        if (stop.stop_requested()) return false;
+        if (stop.stop_requested()) return 0;
         auto disk = resources
             ? resources->tryReserve(ResourceKind::disk, sizeof(TileHeader) + content.size(), Priority::nearbyChart)
             : std::optional<ResourceReservation>(std::in_place);
-        if (!disk) return false;
+        if (!disk) return 0;
         TileHeader header{magic, {}, pixelChecksum(raster.rgba), tile.bounds, raster.bounds, raster.width, raster.height};
         std::ranges::copy(entry.id, header.key.begin());
         const auto path = tilePath(directory, entry.id);
         fs::create_directories(directory);
-        if (!cacheDirectoryExists(directory)) return false;
+        if (!cacheDirectoryExists(directory)) return 0;
         fs::create_directory(path.parent_path());
-        if (!cacheDirectoryExists(path.parent_path())) return false;
+        if (!cacheDirectoryExists(path.parent_path())) return 0;
         const ShardLock lock(path.parent_path(), stop);
-        if (!lock || !makeSpace(path, sizeof(header) + content.size()) || stop.stop_requested()) return false;
+        if (!lock || !makeSpace(path, sizeof(header) + content.size()) || stop.stop_requested()) return 0;
         publishFile(path, {std::span(reinterpret_cast<const std::uint8_t*>(&header), sizeof(header)), content});
-        return true;
+        return sizeof(header) + content.size();
     }
 
+    // Only the writer thread uses the two counters.
     void enforceQuota() {
         try {
-            const auto quota = trimChartCacheToBudget(directory.parent_path(), resources->snapshot().budget.diskBytes);
+            const auto limit = resources->snapshot().budget.diskBytes;
+            if (countedBytes && writtenBytes <= quotaRecountBytes && *countedBytes + writtenBytes <= limit) {
+                resources->observeDiskCache(*countedBytes + writtenBytes);
+                return;
+            }
+            countedBytes.reset();
+            const auto quota = trimChartCacheToBudget(directory.parent_path(), limit);
+            countedBytes = quota.retainedBytes;
+            writtenBytes = 0;
             resources->observeDiskCache(quota.retainedBytes);
             resources->recordEvictions(quota.removed.entries);
         } catch (const std::exception&) {
@@ -415,7 +435,7 @@ struct RasterTileCache::Impl {
 
     void writerLoop(std::stop_token stop) {
         std::unique_lock lock(mutex);
-        Clock::time_point trimAt;
+        Clock::time_point trimAt, nextTrim;
         const auto work = [&] { return !pending.empty() || (quotaDirty && flushing); };
         while (!stop.stop_requested()) {
             if (quotaDirty) changed.wait_until(lock, stop, trimAt, work);
@@ -423,7 +443,10 @@ struct RasterTileCache::Impl {
             if (stop.stop_requested()) break;
             if (quotaDirty && (Clock::now() >= trimAt || (flushing && pending.empty()))) {
                 lock.unlock();
+                const auto start = Clock::now();
                 enforceQuota();
+                const auto end = Clock::now();
+                nextTrim = end + quotaTrimSpacing * (end - start);
                 lock.lock();
                 quotaDirty = false;
                 changed.notify_all();
@@ -434,9 +457,10 @@ struct RasterTileCache::Impl {
             pending.pop_front();
             writingBytes = entry.tile->raster.rgba.size();
             lock.unlock();
-            bool published = false;
+            std::size_t published = 0;
             try {
                 published = write(entry, stop);
+                writtenBytes += published;
             } catch (const std::exception&) {
                 // Failed writes leave the computed tile available to callers.
             }
@@ -447,7 +471,7 @@ struct RasterTileCache::Impl {
             if (!published && entry.pass == RasterPass::prepare) preparationFailed = true;
             if (published && resources && !quotaDirty) {
                 quotaDirty = true;
-                trimAt = Clock::now() + quotaTrimInterval;
+                trimAt = std::max<Clock::time_point>(Clock::now() + quotaTrimInterval, nextTrim);
             }
             changed.notify_all();
         }
@@ -473,6 +497,9 @@ struct RasterTileCache::Impl {
     std::deque<Entry> pending;
     std::size_t residentBytes{}, pendingBytes{}, writingBytes{};
     bool quotaDirty{}, flushing{}, preparationFailed{};
+    // The size of the whole cache at the last check, and tiles stored since.
+    std::optional<std::uintmax_t> countedBytes;
+    std::uintmax_t writtenBytes{};
     std::jthread writer;
 };
 

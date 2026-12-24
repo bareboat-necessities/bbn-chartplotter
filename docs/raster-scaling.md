@@ -93,12 +93,73 @@ capped at 128 MiB and a twelfth of the shared memory budget when present.
 The renderer can retain up to 32 MiB of inactive textures within its GPU
 budget. Higher priority sheets get texture space first. A lower tile can
 skip its upload only when ready opaque tiles completely cover it.
-Each cached KAP reader can retain up to 4 MiB of decoded row slices and
-up to 3 MiB of compressed data for small panels. The idle readers share
-the smaller of 16 MiB or one eighth of the CPU budget. One worker owns
-the GDAL reader. Up to three other preparation workers can filter
-independent strips. Under pressure the reader can retry without these
+Each cached KAP reader can retain up to 4 MiB of decoded row slices, and
+up to 3 MiB of compressed data for small panels that need the GDAL driver.
+The idle readers share the smaller of 16 MiB or one eighth of the CPU
+budget. One worker owns the reader. Up to three other preparation workers
+can filter independent strips. Under pressure the reader can retry without these
 buffers and helpers.
+
+## Reading sheets from a slow card
+
+* A WGS 84 Mercator sheet opens from its header, `REF` points and row
+  index. Rows are read in blocks of up to 128 KiB as tiles need them. GDAL
+  reads the whole file and queries the PROJ database about 590 times to
+  open the same sheet. It remains in charge of every other projection or
+  datum, and takes over a sheet as soon as a row or the index is irregular.
+* Saving a tile lists its shard once. The whole cache is measured 15 s
+  after the first tile and again only when the bytes written since could
+  exceed the disk budget or pass 32 MiB. The loader checks it from 15 s
+  after startup, at most once a minute.
+* The filter loops use no intrinsics. GCC vectorizes the stair-step filter,
+  the test for flat areas and the opacity check for NEON and SSE2.
+
+`raster-tile-benchmark` times a sheet without a viewer and prints a digest
+of the pixels, so two builds can be compared:
+
+```sh
+cmake --build build --target raster-tile-benchmark
+build/raster-tile-benchmark 4342B01.KAP
+```
+
+The table compares `e8c72ea` with this reader on two sheets of the OpenCPN
+Brazil snapshot (2025-11-13). Median ms per 258 × 258 tile in one thread,
+x86-64, GCC 14, Release. A footprint is the number of source pixels per
+tile pixel. All digests matched.
+
+| Step | 110801 before | after | 4342B01 before | after |
+| --- | ---: | ---: | ---: | ---: |
+| Reopen the sheet | 5.9 | 0.10 | 6.6 | 0.08 |
+| Original, footprint 0.6 | 1.2 | 0.18 | 1.4 | 0.29 |
+| Original, footprint 2 | 5.0 | 1.3 | 4.2 | 1.6 |
+| Original, footprint 4 | 12.9 | 2.3 | 14.9 | 3.4 |
+| Detail, footprint 0.3 | 6.5 | 2.9 | 6.6 | 3.3 |
+| Detail, footprint 0.6 | 15.2 | 4.6 | 16.7 | 7.0 |
+| Detail, footprint 0.9 | 6.5 | 2.0 | 7.0 | 2.6 |
+| Detail, footprint 2 | 9.5 | 2.9 | 13.7 | 5.5 |
+| Detail, footprint 4 | 17.3 | 4.6 | 27.9 | 9.3 |
+| Detail, footprint 8 | 55.1 | 9.2 | 84.2 | 16.8 |
+
+With 550 Brazil sheets installed and no saved tiles, one offline snapshot
+at 1280 × 800 took the following. Each is a single run on four x86-64 cores
+with software Vulkan, after dropping the installed files from the page
+cache. The snapshots matched pixel for pixel.
+
+| View | Wall before | after | CPU before | after |
+| --- | ---: | ---: | ---: | ---: |
+| Guanabara Bay | 1.53 s | 0.81 s | 3.7 s | 1.7 s |
+| Coast from Santos to Rio | 2.86 s | 1.08 s | 6.6 s | 1.7 s |
+| Whole country | 3.07 s | 1.21 s | 8.1 s | 1.9 s |
+
+Installing the snapshot folder took 11.9 s before and 4.2 s after. Opening
+110801 cold and drawing 12 detail tiles at a footprint of 0.6 read 2,180 KiB
+from disk before and 392 KiB after. Saving 120 tiles to a store of 5,760
+made about 120,000 file status calls before and 30,000 after.
+
+These figures come from a server with fast storage. Raspberry Pi hardware
+and SD cards have not been measured, nor have original Peru sheets. An
+aarch64 build under QEMU matched the pixels of the previous x86-64 build
+on four of the Brazil sheets, including one rotated and one polynomial.
 
 ## Motion replay
 
@@ -220,7 +281,8 @@ floor, calibration and Vulkan linear sampler remain in use.
 
 * Filtered reads project shared pixel corners in strips of 32 rows. Integrate
   overlaps in source coordinates, using rectangles for aligned footprints
-  and polygon clipping otherwise. Split the projected PLY ring at vertex
+  and signed areas along the edges of others. Only cells on the cutline
+  need polygon clipping. Split the projected PLY ring at vertex
   heights and integrate only covered parts. RGB accumulates with alpha,
   while coverage is independent of detail weight. The output stays straight
   RGBA8. At partially transparent filtered edges the shader interpolates
@@ -244,8 +306,8 @@ floor, calibration and Vulkan linear sampler remain in use.
   passes on non-touching blocks use an 8-connected dark and 4-connected
   light simple-point test. The tent pass keeps the resulting classes.
   A six-source-pixel margin and absolute block phase align adjacent reads.
-  Uniform opaque footprints spanning at most 2×2 reconstructed samples
-  bypass area integration if the anchored center agrees.
+  Uniform opaque footprints bypass area integration if the anchored
+  center agrees.
 * Reconstruction is bounded at 1,048,576 enlarged pixels per strip.
   Discontinuous projections and steps above 16 source pixels per axis
   skip refinement. Cutlines retain fractional coverage.

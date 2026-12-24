@@ -436,20 +436,24 @@ ChartCacheBytes chartCacheBytes(const fs::path& cacheDirectory, std::stop_token 
     ChartCacheBytes usage;
     std::set<std::pair<chart::platform::Device, chart::platform::Inode>> linked;
     std::error_code error;
+    enum { other, meshes, rasterTiles } area = other;
     for (fs::recursive_directory_iterator it(cacheDirectory, fs::directory_options::skip_permission_denied, error), end;
          !error && it != end && !stop.stop_requested(); it.increment(error)) {
+        if (it.depth() == 0) {
+            const auto name = it->path().filename();
+            area = name == "meshes" ? meshes : name == rasterTileCacheDirectory ? rasterTiles : other;
+        }
+        // The listing usually has the file types already.
+        std::error_code ignored;
+        if (!it->is_symlink(ignored) && it->is_directory(ignored)) continue;
         chart::platform::FileInfo info{};
         if (chart::platform::lstat(it->path(), &info) != 0 || !S_ISREG(info.st_mode)) continue;
         const auto bytes = static_cast<std::uintmax_t>(info.st_size);
         if (info.st_nlink <= 1 || linked.emplace(info.st_dev, info.st_ino).second) usage.total += bytes;
         // The eviction routines account for each disposable path. The total
         // footprint above counts hard links to the same file only once.
-        const auto relative = it->path().lexically_relative(cacheDirectory);
-        if (relative.begin() == relative.end()) continue;
-        if (*relative.begin() == "meshes" && relative.extension() == ".mesh") usage.meshes += bytes;
-        if (*relative.begin() == rasterTileCacheDirectory && relative.extension() == ".tile") {
-            usage.rasterTiles += bytes;
-        }
+        if (area == meshes && it->path().extension() == ".mesh") usage.meshes += bytes;
+        if (area == rasterTiles && it->path().extension() == ".tile") usage.rasterTiles += bytes;
     }
     return usage;
 }

@@ -236,6 +236,7 @@ add_library(chart-data STATIC
     src/charts/world_coastline.cpp "${WORLD_COASTLINE_HEADER}"
     src/charts/basemap_sources.cpp src/charts/basemap_mesh.cpp src/charts/basemap_runtime.cpp
     src/raster/bsb_chart.cpp src/raster/bsb_filter.cpp
+    src/raster/bsb_projection.cpp src/raster/bsb_scanlines.cpp
     src/raster/raster_generation.cpp src/raster/raster_tile_cache.cpp
     src/raster/brazil_chart_inputs.cpp
     src/relief/enc_relief_constraints.cpp src/relief/relief_loader.cpp
@@ -591,6 +592,10 @@ if(BUILD_TESTING)
     target_link_libraries(bsb-chart-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME bsb-chart-tests COMMAND bsb-chart-tests)
     set_tests_properties(bsb-chart-tests PROPERTIES TIMEOUT 5)
+    add_executable(bsb-render-tests tests/bsb_render_tests.cpp)
+    target_link_libraries(bsb-render-tests PRIVATE chart-data deps::chart-data)
+    add_test(NAME bsb-render-tests COMMAND bsb-render-tests)
+    set_tests_properties(bsb-render-tests PROPERTIES TIMEOUT 20)
     add_executable(coordinate-tests tests/coordinate_tests.cpp)
     target_link_libraries(coordinate-tests PRIVATE chart-data)
     add_test(NAME coordinate-tests COMMAND coordinate-tests)
@@ -739,6 +744,8 @@ if(BUILD_TESTING)
     add_test(NAME world-coastline-tests COMMAND world-coastline-tests)
 endif()
 
+add_executable(raster-tile-benchmark EXCLUDE_FROM_ALL tools/benchmark_raster_tiles.cpp)
+target_link_libraries(raster-tile-benchmark PRIVATE chart-data)
 add_executable(chart-memory-benchmark EXCLUDE_FROM_ALL tools/benchmark_chart_memory.cpp)
 target_link_libraries(chart-memory-benchmark PRIVATE chart-data)
 

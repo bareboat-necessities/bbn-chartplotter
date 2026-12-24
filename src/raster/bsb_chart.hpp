@@ -65,8 +65,11 @@ public:
 private:
     friend class BsbReaderCache;
     enum class VsiBuffer { defaultConfig, bounded, disabled };
+    enum class Decoder { direct, driver };
     static std::unique_ptr<BsbChart> openPanel(const std::filesystem::path& path, const ResourceManager* resources,
-        std::stop_token stop, VsiBuffer buffering);
+        std::stop_token stop, VsiBuffer buffering, Decoder decoder = Decoder::direct);
+    std::optional<BsbWindow> renderWindow(Bounds bounds, std::uint32_t width, std::uint32_t height,
+        std::stop_token stop, RasterScaling scaling);
     struct Impl;
     explicit BsbChart(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
