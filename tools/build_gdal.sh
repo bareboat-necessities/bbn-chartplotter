@@ -24,6 +24,7 @@ trap 'rm -rf -- "$work"' EXIT
 git init -q "$work/gdal"
 git -C "$work/gdal" config core.autocrlf false
 git -C "$work/gdal" fetch -q --depth 1 https://github.com/OSGeo/gdal.git "$commit"
+git -C "$work/gdal" sparse-checkout set --no-cone '*' '!autotest/**' # Its paths are too long for Windows.
 git -C "$work/gdal" checkout -q FETCH_HEAD
 
 libraries=(ZLIB DEFLATE ZSTD LIBLZMA TIFF GEOTIFF CURL EXPAT SQLITE3 GEOS OPENJPEG NETCDF JSONC)
