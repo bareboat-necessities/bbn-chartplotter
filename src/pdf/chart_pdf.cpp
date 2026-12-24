@@ -92,6 +92,7 @@ struct Options {
     bool prepare_catalogue{};
     bool list_panels{};
     bool pdf_tables{};
+    std::optional<bool> pdf_grid;
     bool help{};
 };
 
@@ -123,6 +124,8 @@ Options
   --pdf-scale N         Export at 1:N scale, for example 14000 for a Chart 1 detail
   --pdf-layout MODE     chart (default), paper (chart with compass and datum notes),
                         or furniture-reference (standalone Chart No. 1 examples)
+  --pdf-grid on|off     Draw latitude and longitude lines and a scale frame around
+                        the chart (default on)
   --pdf-magnetic-point LAT,LON
                         Use the nearest encoded magnetic point in a paper PDF
   --pdf-tables          Add encoded tide and marina tables and caution notes to a paper PDF
@@ -292,6 +295,8 @@ Options parse_options(int argc, char** argv) {
             else throw std::invalid_argument("--pdf-layout requires chart, paper or furniture-reference");
         } else if (arg == "--pdf-magnetic-point") {
             options.magnetic_point = parse_magnetic_point(value());
+        } else if (arg == "--pdf-grid") {
+            options.pdf_grid = parse_switch(arg, value(), "on", "off");
         } else if (arg == "--pdf-tables") {
             options.pdf_tables = true;
         } else if (arg == "--pdf-tide-stations") {
@@ -368,12 +373,16 @@ Options parse_options(int argc, char** argv) {
     if (options.pdf_layout != Options::PdfLayout::chart && options.pdf.empty()) {
         throw std::invalid_argument("--pdf-layout requires --pdf");
     }
+    if (options.pdf_grid && options.pdf.empty()) {
+        throw std::invalid_argument("--pdf-grid requires --pdf");
+    }
     if ((options.magnetic_point || options.pdf_tables || !options.tide_stations.empty()) &&
         options.pdf_layout != Options::PdfLayout::paper) {
         throw std::invalid_argument("magnetic point selection and supplemental tables require --pdf-layout paper");
     }
     if (options.pdf_layout == Options::PdfLayout::furniture_reference &&
-        (source_set || !options.panel.empty() || !options.chart1_archive.empty() || options.pdf_scale != 0)) {
+        (source_set || !options.panel.empty() || !options.chart1_archive.empty() || options.pdf_scale != 0 ||
+         options.pdf_grid)) {
         throw std::invalid_argument("the furniture-reference PDF uses its own examples and page scale");
     }
     if (!options.feature_info.empty() &&
@@ -537,7 +546,8 @@ int run(const Options& options) {
             }
         }
         const PdfPaperLayout layout{furniture, options.magnetic_point, &tides, marinas, options.pdf_tables};
-        export_pdf(options.pdf, scene, atlas, id, options.pdf_scale, paper ? &layout : nullptr);
+        export_pdf(options.pdf, scene, atlas, id, options.pdf_scale, paper ? &layout : nullptr,
+                   options.pdf_grid.value_or(true));
         std::cout << "Wrote vector PDF " << options.pdf.string() << '\n';
     }
     return 0;

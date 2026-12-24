@@ -310,6 +310,11 @@ def run_suite(args, work):
     cli("Natural Earth fallback", *view, "--no-basemap", "--no-relief", "--snapshot", natural,
         expect="Basemap runtime | resolution natural-earth", headless=False)
     png(natural)
+    plain = work / "without-grid.png"
+    cli("opt out of the coordinate grid", *view, "--no-basemap", "--no-relief", "--grid", "off", "--snapshot", plain,
+        expect="Presented 2 frame(s)", headless=False)
+    if natural.read_bytes() == plain.read_bytes():
+        raise AssertionError("The coordinate grid is missing from the default view")
 
     relief_view = [*world_cache, *offline, "--basemap-only", "--view=-10,-8,10,8",
                    "--size", "320x200", "--frames", "2", "--profile"]
@@ -382,7 +387,7 @@ def run_suite(args, work):
         status=1, expect="Native portrayal settings")
     for option, bad_value in (
         ("--tilt", "81"), ("--msaa", "3"), ("--prefetch-nm", "501"), ("--frames", "0"),
-        ("--date-range", "2025-02-30,2025-12-31"), ("--soundings", "false"), ("--download-radius", "0,0,0"),
+        ("--date-range", "2025-02-30,2025-12-31"), ("--soundings", "false"), ("--grid", "yes"), ("--download-radius", "0,0,0"),
         ("--download-relief-bbox", "bad"),
         ("--relief-mode", "terrain"),
         ("--relief-shading", "3"), ("--relief-light-azimuth", "nan"), ("--relief-light-elevation", "-1"),

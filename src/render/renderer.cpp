@@ -47,6 +47,7 @@ Renderer::Impl::~Impl() {
         chartRasterTextures_.clear();
         overlays_.textures.clear();
         ui_.textures.clear();
+        graticule_.texture.reset();
         retiredTextures_.clear();
         terrain_.clear();
         terrainDescriptors_.reset();
@@ -60,6 +61,7 @@ Renderer::Impl::~Impl() {
             frame.staging.reset();
             frame.overlays.vertices.reset();
             frame.ui.vertices.reset();
+            frame.graticule.vertices.reset();
             vkDestroyFence(device_, frame.ready, nullptr);
             vkDestroySemaphore(device_, frame.imageAvailable, nullptr);
         }
@@ -266,6 +268,8 @@ OverlayBatchResult Renderer::applyUiBatch(OverlayBatch batch) {
     return impl_->applyUiBatch(std::move(batch));
 }
 
+void Renderer::setGraticule(std::optional<GraticuleStyle> style) { impl_->setGraticule(style); }
+
 std::span<const OverlayId> Renderer::unavailableUi() const { return impl_->unavailableUi(); }
 
 std::vector<OverlayHit> Renderer::pickOverlays(Point logicalPixels, double tolerance) const {
@@ -295,7 +299,7 @@ RenderResourceCounts Renderer::Impl::resourceCounts() const {
         ++result.textures;
         if (texture->descriptor) ++result.textureDescriptorSets;
     };
-    for (const auto* texture : {&basemapTexture_, &symbolTexture_, &pendingRaster_, &activeRaster_}) {
+    for (const auto* texture : {&basemapTexture_, &symbolTexture_, &pendingRaster_, &activeRaster_, &graticule_.texture}) {
         count(*texture);
     }
     for (const auto& [key, texture] : chartRasterTextures_) count(texture);

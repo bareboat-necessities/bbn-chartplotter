@@ -44,7 +44,7 @@ void Renderer::Impl::releaseCompletedTextures() {
         }
     }
     std::erase_if(retiredTextures_, [this](const auto& texture) { return texture->lastUse <= completedSerial_; });
-    for (auto* texture : {symbolTexture_.get(), basemapTexture_.get(), activeRaster_.get()}) {
+    for (auto* texture : {symbolTexture_.get(), basemapTexture_.get(), activeRaster_.get(), graticule_.texture.get()}) {
         if (texture && texture->uploadSerial != 0 && texture->uploadSerial <= completedSerial_) {
             texture->staging.reset();
         }
@@ -168,6 +168,7 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
             if (!activeRaster_) draws += recordNative(commands, view, basis, width, height, chartTiles.subspan(nativeFills));
         }
     }
+    draws += recordGraticule(commands, frame.graticule, width, height);
     const auto overlayDraws = recordOverlays(commands, overlays_, frame.overlays, width, height);
     // The screen layer always finishes the frame, independent of chart z-order.
     const auto uiDraws = recordOverlays(commands, ui_, frame.ui, width, height);
@@ -475,6 +476,7 @@ bool Renderer::Impl::draw(View view) {
     prepareGeometry(frame, chartRasters.inactive);
     prepareOverlays(overlays_, frame.overlays);
     prepareOverlays(ui_, frame.ui);
+    prepareGraticule(frame, view, {static_cast<double>(width), static_cast<double>(height)}, drawable);
     if (options_.profile) {
         const auto begin = Clock::now();
         prepareChartRasters(chartRasters);
@@ -576,6 +578,10 @@ bool Renderer::Impl::draw(View view) {
     if (!visibleTerrain_.empty()) terrainIndicesLastUse_ = serial_;
     uploadOverlayImages(frame.commands, overlays_, frame.overlays);
     uploadOverlayImages(frame.commands, ui_, frame.ui);
+    if (graticule_.texture && frame.graticule.count) {
+        if (graticule_.texture->uploadSerial == 0) uploadTexture(frame.commands, *graticule_.texture);
+        graticule_.texture->lastUse = serial_;
+    }
     const auto& image = images_[index];
     const auto firstQuery = static_cast<std::uint32_t>(2 * frameIndex_);
     if (timestamps_) {

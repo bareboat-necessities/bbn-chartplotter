@@ -16,6 +16,14 @@ std::optional<std::uint32_t> overlayVertexStart(const OverlayFrame& frame, const
     return draw.firstVertex;
 }
 
+// Geometry is projected to SDL pixels by ChartCoordinates. The flag tells the
+// shader that these colors are literal rather than ENC tokens.
+ChartTransform screenTransform(int width, int height) {
+    constexpr unsigned literalColors = 2;
+    return {{-1, -1}, {2.0F / width, 2.0F / height}, {2.0F / width, 2.0F / height},
+            {1, 0}, {0, 1}, 1, 0, literalColors, 0, {}};
+}
+
 double terrainAdmission(std::uint32_t packed, int index) {
     return static_cast<double>((packed >> (8 * index)) & 255U) / 255.0;
 }
@@ -377,6 +385,71 @@ void Renderer::Impl::projectOverlays(View view, int width, int height, Point dra
     }
 }
 
+void Renderer::Impl::prepareGraticule(Frame& frame, View view, Point logical, Point drawable) {
+    auto& target = frame.graticule;
+    auto& layer = graticule_;
+    // Coordinate labels stay clear of the controls. A box that spans much of
+    // the window outlines something else, such as the center cursor's lines.
+    layer.obstacles.clear();
+    if (layer.scene.visible()) {
+        for (const auto& draw : ui_.scene.draws()) {
+            const auto& box = draw.bounds;
+            if (!box.valid() || (box.east - box.west) * (box.north - box.south) > logical.x * logical.y / 4) continue;
+            layer.obstacles.push_back(box);
+        }
+    }
+    layer.scene.project(view, logical, drawable, layer.obstacles);
+    const auto vertices = layer.scene.vertices();
+    if (vertices.empty()) {
+        target.count = 0;
+        target.generation = 0;
+        if (!layer.scene.visible()) {
+            target.vertices.reset();
+            if (layer.texture) retiredTextures_.push_back(std::move(layer.texture));
+        }
+        return;
+    }
+    const auto& image = layer.scene.glyphs().image;
+    try {
+        if (!layer.texture || layer.texture->overlaySource.lock() != image) {
+            const SymbolAtlas unusedPalette;
+            auto texture = createTexture({image->width, image->height}, image->rgba, &unusedPalette, Priority::visibleChart);
+            texture->overlaySource = image;
+            if (layer.texture) retiredTextures_.push_back(std::move(layer.texture));
+            layer.texture = std::move(texture);
+        }
+        if (target.generation == layer.scene.generation()) return;
+        target.count = 0;
+        target.generation = 0;
+        if (target.vertices.capacity < vertices.size_bytes()) {
+            constexpr VkDeviceSize chunk = 64 * 1024;
+            createBuffer(target.vertices, ((vertices.size_bytes() - 1) / chunk + 1) * chunk, BufferPurpose::overlay);
+        }
+    } catch (const GpuBudgetExceeded&) {
+        // The chart comes first. The next frame tries again.
+        target.count = 0;
+        target.generation = 0;
+        return;
+    }
+    std::memcpy(target.vertices.mapped, vertices.data(), vertices.size_bytes());
+    target.count = static_cast<std::uint32_t>(vertices.size());
+    target.generation = layer.scene.generation();
+}
+
+std::size_t Renderer::Impl::recordGraticule(VkCommandBuffer commands, const GraticuleFrame& frame,
+                                            int width, int height) const {
+    if (!frame.count || !graticule_.texture) return 0;
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_[VertexFormat::general]);
+    constexpr VkDeviceSize offset{};
+    vkCmdBindVertexBuffers(commands, 0, 1, &frame.vertices.buffer, &offset);
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_,
+                            0, 1, &graticule_.texture->descriptor, 0, nullptr);
+    const auto transform = screenTransform(width, height);
+    vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
+    vkCmdDraw(commands, frame.count, 1, 0, 0);
+    return 1;
+}
+
 void Renderer::Impl::prepareOverlays(OverlayLayer& layer, OverlayFrame& frame) {
     // A fully admitted generation can be recorded again from this frame's
     // buffer. Failed admissions still retry independently for each frame.
@@ -518,11 +591,7 @@ std::size_t Renderer::Impl::recordOverlays(VkCommandBuffer commands, const Overl
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_[VertexFormat::general]);
     constexpr VkDeviceSize offset{};
     vkCmdBindVertexBuffers(commands, 0, 1, &frame.vertices.buffer, &offset);
-    // Geometry is projected to SDL pixels by ChartCoordinates. The flag
-    // tells the shader that these colors are literal rather than ENC tokens.
-    constexpr unsigned literalColors = 2;
-    ChartTransform transform{{-1, -1}, {2.0F / width, 2.0F / height}, {2.0F / width, 2.0F / height},
-                                   {1, 0}, {0, 1}, 1, 0, literalColors, 0, {}};
+    auto transform = screenTransform(width, height);
     Point translation{std::numeric_limits<double>::infinity(), 0};
     const Texture* bound = nullptr;
     std::size_t calls{};

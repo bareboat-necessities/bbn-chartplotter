@@ -88,6 +88,8 @@ struct Options {
     std::optional<chart::NoaaArea> hydroRegion{};
     bool explicitSize{};
     bool showSoundings{true};
+    // Shown by default, except when --layer isolates part of the chart.
+    std::optional<bool> showGraticule;
 
     [[nodiscard]] bool autoInstallBasemap() const {
         return basemapEnabled && basemapAutoDownload && !sources.offline && !frames && snapshot.empty() &&

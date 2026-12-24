@@ -9,3 +9,17 @@ Press N or tap the compass to cycle north, course, heading and manual. NO COURSE
 Ctrl+I toggles the fix indicator. Tap it for position details. OFA small target beside the compass indicates no position, LOST an invalid fix, OLD an expired fix, LOW degraded quality, FIX a recent position and DGN enhanced quality. A retained lost or stale position appears gray. An external application must supply vessel state.
 
 GPS, orientation, follow, magnification and overzoom use [OpenBridge SVG icons](../src/third_party/openbridge/OpenBridge-NOTICE.md) bundled with the viewer. The compass needle rotates independently of the mode symbol.
+
+## Coordinate grid
+
+Latitude and longitude lines cross the chart, with a scale frame round its edge. The frame's alternating bars mark a fixed interval, which is one minute at middle zooms. **One minute of latitude is about one nautical mile**, so use the side scales, level with the area you are measuring, to read distances. Do not use the longitude scales for distance.
+
+The spacing follows the zoom, from 180° to 0.01′. Labels show degrees and decimal minutes. On a rotated chart each side of the frame shows whichever coordinate changes most along it. In a 3D view the grid lies at sea level.
+
+The grid starts enabled. To hide it:
+
+- Press `G`, or clear **Coordinate grid** in the Layers panel (`Shift+L`).
+- Start with `--grid off`. An isolated `--layer` view also starts without it, unless you add `--grid on`.
+- Export a PDF without it using `chart-pdf --pdf-grid off`.
+
+The S-101 catalogue has scale bar symbols but no graticule, so the grid uses its own muted greys for day, dusk and night.

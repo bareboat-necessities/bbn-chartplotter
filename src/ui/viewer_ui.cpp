@@ -101,6 +101,11 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
             layerMenu_.setEntries(layers_.entries(options_));
             return Action::redraw;
         }
+        if (key.sym == SDLK_g && !(key.mod & (KMOD_CTRL | KMOD_SHIFT | KMOD_GUI | KMOD_ALT))) {
+            if (!event.key.repeat) layers_.graticule = !layers_.graticule;
+            layerMenu_.setEntries(layers_.entries(options_));
+            return Action::redraw;
+        }
     }
 
     if (!joinMap && measureInput(event, interaction)) return Action::redraw;
@@ -172,9 +177,10 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
         }
         return;
     }
-    const Point position{8, std::max(12., logical.y - statusHeight() - (crosshair_.visible() ? 109 : 14) -
+    const double inset = layers_.graticule ? graticuleBand - 2 : 0; // Clear of the scale frame.
+    const Point position{8 + inset, std::max(12., logical.y - inset - statusHeight() - (crosshair_.visible() ? 109 : 14) -
                                        piano_.height() - measure_.height())};
-    const auto maxWidth = logical.x - 16;
+    const auto maxWidth = logical.x - 16 - 2 * inset;
     const auto layout = std::tuple{position, maxWidth, community, depth, frame.palette};
     if (attributionLayout_ == layout) return;
     const auto ink = community && frame.palette == chart::ChartPalette::day
@@ -260,6 +266,10 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
             }
         }
     }
+    // The frame ends above the bars that fill the width of the window. The
+    // narrower piano floats over it, so that it does not move the frame.
+    renderer_.setGraticule(layers_.graticule ? std::optional{GraticuleStyle{frame.palette,
+        statusHeight() + (crosshair_.visible() ? 96 : 0)}} : std::nullopt);
     drawMeasure(frame);
     const bool community = layers_.display.showsNautical() && std::ranges::any_of(plan.charts,
         [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });

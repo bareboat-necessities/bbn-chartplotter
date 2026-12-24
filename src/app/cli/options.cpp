@@ -363,6 +363,8 @@ Options parse(int argc, char** argv) {
             options.display.visibility.soundingDensity = integer(next(), argument, 25, 200) / 100.0F;
         } else if (argument == "--soundings") {
             options.showSoundings = selection(nativeValue(), argument);
+        } else if (argument == "--grid") {
+            options.showGraticule = selection(next(), argument);
         } else if (argument == "--sounding-units") {
             options.display.soundingUnit = soundingUnit(nativeValue());
         } else if (argument == "--layer") {

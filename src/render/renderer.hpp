@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/raster.hpp"
+#include "render/graticule_scene.hpp"
 #include "render/overlays.hpp"
 
 #include <memory>
@@ -172,6 +173,9 @@ public:
     // Independent screen layer. IDs are local to this layer. Only fixed,
     // non-pickable screen paths and annotations belong here.
     OverlayBatchResult applyUiBatch(OverlayBatch batch);
+    // Coordinate lines, labels and the scale frame, in a layer between the chart
+    // and its dynamic overlays. An empty style hides them.
+    void setGraticule(std::optional<GraticuleStyle> style);
     // Return visible hits from top to bottom, in the last drawn logical view.
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point logicalPixels, double tolerance = 4) const;
     // Uses the last successfully presented view, including layout, scale, exact

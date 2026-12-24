@@ -169,6 +169,12 @@ void testViewerLayers() {
     expect(!menu.visible(peru) && menu.visible(local) && menu.number(depth) == adjusted &&
            !menu.visible(row("3D relief")), "Refreshing the picker lost applied changes");
 
+    expect(layers.graticule && menu.visible(row("Coordinate grid")), "The coordinate grid should start visible");
+    menu.open();
+    menu.toggle(row("Coordinate grid"));
+    layers.apply(menu.apply(), View{});
+    expect(!layers.graticule && layers.showUnits && layers.showZoom, "The coordinate grid switch changed another layer");
+
     const auto limited = layers.entries({.initialProviders = {}, .basemapOnly = true, .reliefEnabled = false});
     expect(std::ranges::none_of(limited, [](const LayerMenuEntry& entry) {
         return providerForLayer(entry.id) || entry.id == noaaTilesLayerId || entry.id >= terrainModeStart ||
