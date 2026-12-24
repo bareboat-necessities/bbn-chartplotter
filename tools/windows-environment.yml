@@ -12,7 +12,7 @@ dependencies:
   - proj
   - libcurl >=7.68
   - libarchive
-  - libxml2
+  - libxml2-devel
   - libpng
   - zstd
   - liblzma-devel
