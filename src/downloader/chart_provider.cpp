@@ -285,27 +285,45 @@ static void appendCandidates(std::vector<ChartInventoryCell>& cells, const auto&
     }
 }
 
+// The other bands of the viewport. Broader charts fill places where the current
+// band has no published tile. Finer ones only appear in the chart piano.
 // The five logical views have independent IDs even when they share pack bytes.
 // Probe the validated v6 grid directly so panning never scans the other bands.
-static void appendOseaPianoCells(std::vector<ChartInventoryCell>& cells, const ProviderCatalogue& catalogue,
+static void appendOtherOseaBands(std::vector<ChartInventoryCell>& cells, const ProviderCatalogue& catalogue,
                                  const fs::path& cache, const ChartViewport& viewport,
                                  ChartProviderSelection providers) {
-    if (!viewport.quilt || !viewport.center || !providers.contains(ChartProvider::openseamap)) return;
-    const auto [lon, lat] = *viewport.center;
+    if (!providers.contains(ChartProvider::openseamap)) return;
     const auto& area = viewport.area;
-    if (!(lon >= -180 && lon <= 180 && lat >= -90 && lat <= 90) ||
-        area.east - area.west + (area.east < area.west ? 360 : 0) >= 300) return;
-    for (unsigned band = 1; band <= osea::bands.size(); ++band) {
-        if (band == oseaViewportBand(viewport.maxUsageBand)) continue;
+    const double east = area.east + (area.east < area.west ? 360 : 0);
+    if (!(east - area.west < 300)) return;
+    const auto find = [&](unsigned band, long column, long row) -> const ProviderCell* {
         const auto step = osea::bands[band - 1].step;
-        const auto origin = [step](double coordinate) {
-            return std::to_string(static_cast<int>(std::floor(coordinate / step) * step * 1e7));
+        const auto origin = [step](long index) {
+            return std::to_string(static_cast<int>(static_cast<double>(index) * step * 1e7));
         };
-        const auto id = "openseamap:b" + std::to_string(band) + "_" + origin(lon) + "_" + origin(lat);
-        const auto it = catalogue.find(id);
-        if (it == catalogue.end() || !it->second.osea) continue;
-        const auto& cell = it->second;
-        cells.emplace_back(cell.inventoryCell(cache)).pianoOnly = true;
+        const auto it = catalogue.find("openseamap:b" + std::to_string(band) + "_" + origin(column) + "_" + origin(row));
+        return it == catalogue.end() || !it->second.osea ? nullptr : &it->second;
+    };
+    const auto index = [](unsigned band, double coordinate) {
+        return static_cast<long>(std::floor(coordinate / osea::bands[band - 1].step));
+    };
+    const auto current = oseaViewportBand(viewport.maxUsageBand);
+    for (unsigned band = 1; band < current; ++band) {
+        const auto turn = std::lround(360 / osea::bands[band - 1].step);
+        for (auto x = index(band, area.west); x <= index(band, east); ++x) {
+            const auto column = x >= turn / 2 ? x - turn : x;
+            for (auto row = index(band, area.south); row <= index(band, area.north); ++row) {
+                if (const auto* cell = find(band, column, row)) cells.emplace_back(cell->inventoryCell(cache));
+            }
+        }
+    }
+    if (!viewport.quilt || !viewport.center) return;
+    const auto [lon, lat] = *viewport.center;
+    if (!(lon >= -180 && lon <= 180 && lat >= -90 && lat <= 90)) return;
+    for (unsigned band = current + 1; band <= osea::bands.size(); ++band) {
+        if (const auto* cell = find(band, index(band, lon), index(band, lat))) {
+            cells.emplace_back(cell->inventoryCell(cache)).pianoOnly = true;
+        }
     }
 }
 
@@ -313,7 +331,7 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
                          const fs::path& cache, const ChartViewport& viewport,
                          ChartProviderSelection providers) {
     appendCandidates(cells, std::views::values(catalogue), cache, viewport, providers);
-    appendOseaPianoCells(cells, catalogue, cache, viewport, providers);
+    appendOtherOseaBands(cells, catalogue, cache, viewport, providers);
 }
 
 void ProviderViewportIndex::append(std::vector<ChartInventoryCell>& cells,
@@ -341,7 +359,7 @@ void ProviderViewportIndex::append(std::vector<ChartInventoryCell>& cells,
         return *cell;
     });
     appendCandidates(cells, candidates, cache, viewport, providers);
-    appendOseaPianoCells(cells, *catalogue, cache, viewport, providers);
+    appendOtherOseaBands(cells, *catalogue, cache, viewport, providers);
 }
 
 std::string ProviderCell::id() const {

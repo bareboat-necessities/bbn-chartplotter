@@ -400,6 +400,9 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         exact.emplace(request);
     }
     std::map<const CoverageCandidate*, PolygonGaps::Geometry> exactFootprints;
+    const auto hidden = [&](const CoverageCandidate& candidate) {
+        return request.quilt && request.quilt->hidden.contains(candidate.id);
+    };
     ordered.reserve(candidates.size());
     std::vector<CellEdition> cells;
     if (std::ranges::any_of(candidates, isS101FileName, &CoverageCandidate::cell)) {
@@ -442,7 +445,9 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
                 }
             }
         }
-        if (request.quilt && request.quilt->hidden.contains(candidate.id)) continue;
+        // Hiding a community chart leaves its place empty. A broader one must
+        // not take over, so keep the hidden footprint until coverage is claimed.
+        if (hidden(candidate) && (!isCommunityChart(candidate.id) || candidate.symbolReachOnly)) continue;
         if (!candidate.pianoOnly && !(edition && edition->replaced)) ordered.push_back(&candidate);
     }
     const bool raster = request.rasterDisplayScale > 0;
@@ -451,7 +456,10 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         const bool fill = raster && !preferRaster(candidate->id, scale, request.rasterDisplayScale);
         unsigned rank = candidate->band;
         if (raster) rank = fill ? std::numeric_limits<unsigned>::max() - scale : scale;
-        return std::tuple{fill, rank, candidate->distance, std::string_view(candidate->id)};
+        // Community charts only fill gaps, so the finest one claims a place first.
+        const bool community = isCommunityChart(candidate->id);
+        if (community) rank = std::numeric_limits<unsigned>::max() - rank;
+        return std::tuple{community, fill, rank, candidate->distance, std::string_view(candidate->id)};
     });
 
     unsigned coarsest = std::numeric_limits<unsigned>::max();
@@ -504,7 +512,10 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
     for (const auto* candidate : ordered) {
         checkStop(stop);
         if (!hasGaps()) break;
-        if (candidate->usable && !candidate->symbolReachOnly && isCommunityChart(candidate->id) && fillsGap(*candidate)) {
+        if (candidate->symbolReachOnly || !isCommunityChart(candidate->id)) continue;
+        if (hidden(*candidate)) {
+            claim(*candidate);
+        } else if (candidate->usable && fillsGap(*candidate)) {
             result.charts.push_back(candidate->id);
             claim(*candidate);
         }

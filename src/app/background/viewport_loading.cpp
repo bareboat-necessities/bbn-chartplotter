@@ -95,7 +95,9 @@ void BackgroundLoader::Session::loadVisible(const ViewRequest& view, std::stop_t
             auto replacement = providers.select(view.viewport, false, token, motion, unavailable());
             // Reselection may overtake the UI's first frame of the
             // preview. Keep the fallback eligible for this same camera.
-            if (selection) replacement.preview = std::move(selection->preview);
+            // A preview that now fills a gap is retried like any other chart.
+            if (selection && std::ranges::find(replacement.visible, selection->preview) == replacement.visible.end())
+                replacement.preview = std::move(selection->preview);
             selection = std::move(replacement);
         } catch (const std::exception& failure) {
             if (!token.stop_requested()) error = failure.what();
@@ -345,7 +347,8 @@ void BackgroundLoader::Session::updateViewport(std::unique_lock<std::mutex>& loc
             std::error_code ec;
             if (!std::filesystem::is_regular_file(remoteChartArchive(sources, needed.front()), ec)) {
                 auto preview = oseaPreview(*sources.providerCatalogue, view.viewport, token);
-                if (!preview.empty() && !retryAfter.contains(preview)) {
+                if (!preview.empty() && !retryAfter.contains(preview) &&
+                    std::ranges::find(needed, preview) == needed.end()) {
                     selection->preview = preview;
                     needed.insert(needed.begin(), std::move(preview));
                 }

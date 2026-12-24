@@ -713,6 +713,46 @@ void testProviderLayers() {
            fallback.missing.empty(), "Hidden sheets or unavailable cells leaked into the fallback plan");
 }
 
+void testCommunityGapFill() {
+    using chart::Bounds;
+    using chart::CoverageCandidate;
+    using chart::CoverageRequest;
+    const Bounds view{0, 0, 2, 1}, west{0, 0, 1, 1}, east{1, 0, 2, 1}, wide{-5, -5, 5, 5};
+    const CoverageRequest request{view, 4, 1e-6};
+    std::vector<CoverageCandidate> tiles{
+        {"openseamap:b1_wide", 1, {wide}, 0, true},
+        {"openseamap:b2_wide", 2, {wide}, 0, true},
+        {"openseamap:b4_west", 4, {west}, 0, true}};
+    auto s = selectCoverage(request, tiles);
+    expect(s.charts == Strings{"openseamap:b4_west", "openseamap:b2_wide"} && s.unavailable.empty(),
+           "Water without an Approach tile must keep the next broader chart");
+    tiles.push_back({"openseamap:b4_east", 4, {east}, 0, true});
+    s = selectCoverage(request, tiles);
+    expect(sorted(s.charts) == Strings{"openseamap:b4_east", "openseamap:b4_west"},
+           "A broader chart was loaded beneath complete detail");
+    tiles.back().usable = false;
+    s = selectCoverage(request, tiles);
+    expect(s.charts == Strings{"openseamap:b4_west", "openseamap:b2_wide"},
+           "A detailed tile that cannot be loaded must leave the broader chart");
+    tiles[0].usable = tiles[1].usable = false;
+    s = selectCoverage(request, tiles);
+    expect(s.charts == Strings{"openseamap:b4_west"} && s.unavailable == Strings{"openseamap:b4_east"},
+           "Report the missing detail once, not every broader chart behind it");
+    tiles[0].usable = tiles[1].usable = true;
+    chart::ChartQuilt quilt;
+    quilt.hidden = {"openseamap:b4_west"};
+    auto filtered = request;
+    filtered.quilt = &quilt;
+    s = selectCoverage(filtered, std::span(tiles).subspan(2, 1));
+    expect(s.charts.empty() && s.unavailable.empty(), "A hidden chart was drawn or reported missing");
+    tiles.back().usable = true;
+    s = selectCoverage(filtered, tiles);
+    expect(s.charts == Strings{"openseamap:b4_east"}, "A broader chart replaced a hidden one");
+    tiles.push_back({"US3BASE1", 3, {view}, 0, true});
+    s = selectCoverage(request, tiles);
+    expect(s.charts == Strings{"US3BASE1"}, "Community coverage displaced an official chart");
+}
+
 void testChartPiano(const fs::path& root) {
     using namespace chart;
     const Bounds bounds{-1, -1, 1, 1};
@@ -1382,6 +1422,7 @@ int main() {
         testCoveragePolygons();
         testInlandOverCommunity();
         testProviderLayers();
+        testCommunityGapFill();
         testChartPiano(root / "piano");
         testChartEditions();
         testRasterPanCoverage();

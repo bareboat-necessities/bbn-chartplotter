@@ -58,6 +58,18 @@ bool usesOseaPreview(const ChartSources& sources, const std::string& id) {
     return cell != sources.providerCatalogue->end() && cell->second.usage >= 4;
 }
 
+void dropOptionalCoverage(DesiredCharts& desired, const ResidentCharts& residents,
+                          const ProviderCatalogue* catalogue, unsigned usageBand) {
+    if (!catalogue) return;
+    const auto broader = [&](const std::string& id) {
+        const auto cell = catalogue->find(id);
+        return cell != catalogue->end() && cell->second.osea && cell->second.usage < oseaViewportBand(usageBand) &&
+            std::ranges::find(desired.pinned, id) == desired.pinned.end();
+    };
+    std::erase_if(desired.unavailable, broader);
+    std::erase_if(desired.charts, [&](const std::string& id) { return broader(id) && !residents.contains(id); });
+}
+
 std::vector<NoaaViewport> vectorZoomViews(const NoaaViewport& view, int direction) {
     std::vector<NoaaViewport> result;
     if (!view.view || !view.logicalSize || view.view->tilt != 0) return result;

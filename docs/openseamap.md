@@ -23,7 +23,7 @@ guarantee complete nautical data.
 
 ## How to open a chart
 
-With the default providers, pan or zoom into a covered area. The viewer selects one band per location, with a small hysteresis when zooming near a threshold. The scale limits within each chart still govern individual features.
+With the default providers, pan or zoom into a covered area. The viewer selects one band per location, with a small hysteresis when zooming near a threshold. Where that band has no published tile, or its tile cannot be loaded, the next broader chart stays on screen with its depth contours. The scale limits within each chart still govern individual features.
 
 | Band | Display denominator | Grid |
 | --- | ---: | ---: |
@@ -645,6 +645,8 @@ physical depth bands, with shared Approach/Harbor attachments. The reader
 accepts the reviewed source identities, dates, digests and original
 vertical-reference strings. Existing portrayal, preparation, and download
 interfaces are unchanged. No conversion to chart datum is performed.
+Modeled depths stay visible for as long as their chart does, including the
+zoom hysteresis at the edge of its band.
 The new Baltic 10 m model has an explicitly unverified vertical datum;
 the Trave model retains DHHN92; the Australian Peterborough to Port Fairy
 grid retains MSL. These are model layers, not surveyed point soundings.
