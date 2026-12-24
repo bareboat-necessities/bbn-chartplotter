@@ -187,6 +187,9 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
         curl_easy_setopt(transfer.get(), CURLOPT_LOW_SPEED_LIMIT, 512L);
     }
     curl_easy_setopt(transfer.get(), CURLOPT_NOSIGNAL, 1L);
+    if (options.closeStalled) {
+        curl_easy_setopt(transfer.get(), CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_1_1));
+    }
     if (options.receiveBufferBytes > 0) {
         curl_easy_setopt(transfer.get(), CURLOPT_BUFFERSIZE, options.receiveBufferBytes);
     }
@@ -309,6 +312,12 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
     if (status != CURLE_OK) {
         const char* detail = error[0] ? error.data() : curl_easy_strerror(status);
         const auto message = "Cannot download " + url + ": " + detail;
+        if (status == CURLE_OPERATION_TIMEDOUT) {
+            curl_off_t requested{}, elapsed{};
+            curl_easy_getinfo(transfer.get(), CURLINFO_PRETRANSFER_TIME_T, &requested);
+            curl_easy_getinfo(transfer.get(), CURLINFO_TOTAL_TIME_T, &elapsed);
+            if (requested > 0 && elapsed < curl_off_t{options.timeoutSeconds} * 1'000'000) throw StalledDownload(message);
+        }
         if (retryableDownload(status, outcome.status)) throw RetryableDownloadError(message);
         throw std::runtime_error(message);
     }

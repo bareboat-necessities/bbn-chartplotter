@@ -22,4 +22,16 @@ template<class Request>
 auto packRequest(Request request) {
     return packRequest(request,[](auto delay) { std::this_thread::sleep_for(delay); });
 }
+
+// For a picture that somebody waits for. NOAA's server never answers some
+// requests, but often answers the same one at once when asked again. At other
+// times it is slow, so later attempts wait longer.
+template<class Request>
+auto promptRequest(Request request) {
+    for (const long seconds : {6L,6L,12L,12L}) {
+        try { return request(seconds); }
+        catch (const StalledDownload&) {}
+    }
+    return request(30L);
+}
 }

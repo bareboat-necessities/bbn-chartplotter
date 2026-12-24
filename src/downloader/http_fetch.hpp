@@ -28,6 +28,12 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// The server accepted the request, but then sent nothing for lowSpeedSeconds.
+class StalledDownload : public RetryableDownloadError {
+public:
+    using RetryableDownloadError::RetryableDownloadError;
+};
+
 class DownloadCanceled : public std::runtime_error {
 public:
     DownloadCanceled() : std::runtime_error("Download canceled") {}
@@ -47,6 +53,9 @@ struct HttpFetchOptions {
     HttpValidator unless;
     bool identityEncoding{};
     long receiveBufferBytes{};
+    // Use HTTP/1.1, which closes the connection of a stalled transfer. HTTP/2
+    // cancels only the request, so the next attempt would stall there too.
+    bool closeStalled{};
     const DownloadProgress* progress{};
     // Record the response version while a resumable body is being written.
     const std::filesystem::path* checkpointValidator{};

@@ -5,6 +5,7 @@
 #include "downloader/downloads.hpp"
 #include "downloader/enc_archive.hpp"
 #include "downloader/http_fetch.hpp"
+#include "downloader/pack_retry.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "scheduler/resource_manager.hpp"
 
@@ -185,7 +186,15 @@ void downloadReliefMetadata(std::string_view url, const fs::path& destination, s
 void downloadNoaaDisplayImage(std::string_view query, const fs::path& destination, std::stop_token stop) {
     constexpr std::string_view endpoint = "https://gis.charttools.noaa.gov/arcgis/rest/services/MCS/ENCOnline/"
                                           "MapServer/exts/MaritimeChartService/WMSServer?";
-    fetchHttps(std::string(endpoint).append(query), destination, maxNoaaDisplayImageBytes, stop, 30L);
+    const auto url = std::string(endpoint).append(query);
+    promptRequest([&](long seconds) {
+        HttpFetchOptions options;
+        options.timeoutSeconds = 30;
+        options.lowSpeedSeconds = seconds;
+        options.closeStalled = true;
+        HttpFetchResult result;
+        fetchHttps(url, destination, maxNoaaDisplayImageBytes, stop, options, result);
+    });
 }
 
 } // namespace chart

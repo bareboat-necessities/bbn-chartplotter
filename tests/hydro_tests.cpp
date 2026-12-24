@@ -411,6 +411,20 @@ int main(int argc, char** argv) {
         try { chart::packRequest([&]{ ++attempts; throw std::runtime_error("corrupt tile"); },wait); }
         catch (const std::runtime_error&) {}
         check(attempts==1);
+        std::vector<long> waits;
+        check(chart::promptRequest([&](long limit) {
+            waits.push_back(limit);
+            if (waits.size()<3) throw chart::StalledDownload("silent");
+            return 7;
+        })==7 && waits==std::vector<long>{6,6,12});
+        waits.clear();
+        try { chart::promptRequest([&](long limit) { waits.push_back(limit); throw chart::StalledDownload("silent"); }); }
+        catch (const chart::StalledDownload&) {}
+        check(waits==std::vector<long>{6,6,12,12,30});
+        waits.clear();
+        try { chart::promptRequest([&](long limit) { waits.push_back(limit); throw chart::RetryableDownloadError("503"); }); }
+        catch (const chart::RetryableDownloadError&) {}
+        check(waits.size()==1);
     }
     {
         auto inactive=site;
