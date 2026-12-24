@@ -31,10 +31,12 @@
 #include <memory>
 #include <numbers>
 #include <span>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -284,21 +286,31 @@ void testNativeGebco(const std::filesystem::path& cache) {
                       [](int x, int y) { return x + 64*y - 2048; });
     std::unique_ptr<GDALDataset, decltype(&GDALClose)> grid(
         static_cast<GDALDataset*>(GDALOpen(input.c_str(), GA_ReadOnly)), GDALClose);
+    const char* arguments[]{"-of","MEM","-srcwin","3","2","55","50",nullptr};
+    const std::unique_ptr<GDALTranslateOptions, decltype(&GDALTranslateOptionsFree)> options(
+        GDALTranslateOptionsNew(const_cast<char**>(arguments), nullptr), &GDALTranslateOptionsFree);
+    const std::unique_ptr<GDALDataset, decltype(&GDALClose)> window(
+        static_cast<GDALDataset*>(GDALTranslate("", grid.get(), options.get(), nullptr)), GDALClose);
     for (unsigned stride : {1u,2u,3u,4u,7u}) {
         const GebcoWindow tile{{-180+9.5/240,90-(8.5+5*stride)/240,
                                 -180+(9.5+6*stride)/240,90-8.5/240},stride};
         const auto output = cache / "subset.nc";
-        if (!grid || !PackGebco::extract(*grid, tile, output))
-            throw std::runtime_error("Cannot crop native GEBCO fixture");
-        std::unique_ptr<GDALDataset, decltype(&GDALClose)> cropped(
-            static_cast<GDALDataset*>(GDALOpen(output.c_str(), GA_ReadOnly)), GDALClose);
-        std::array<int,42> samples{};
-        if (!cropped || cropped->GetRasterBand(1)->RasterIO(GF_Read,0,0,7,6,samples.data(),7,6,
-                                                            GDT_Int32,0,0) != CE_None)
-            throw std::runtime_error("Cannot read native GEBCO subset");
-        for (int i = 0; i < 42; ++i)
-            if (samples[i] != 9 + i%7*int(stride) + 64*(8 + i/7*int(stride)) - 2048)
-                throw std::runtime_error("Native GEBCO stride shifted a sample");
+        // The complete grid, then a window of it that starts elsewhere.
+        for (const auto& [source, left, top] : {std::tuple{grid.get(), 0, 0}, std::tuple{window.get(), 3, 2}}) {
+            if (!source || !PackGebco::extract(*source, tile, output, left, top))
+                throw std::runtime_error("Cannot crop native GEBCO fixture");
+            std::unique_ptr<GDALDataset, decltype(&GDALClose)> cropped(
+                static_cast<GDALDataset*>(GDALOpen(output.c_str(), GA_ReadOnly)), GDALClose);
+            std::array<int,42> samples{};
+            if (!cropped || cropped->GetRasterBand(1)->RasterIO(GF_Read,0,0,7,6,samples.data(),7,6,
+                                                                GDT_Int32,0,0) != CE_None)
+                throw std::runtime_error("Cannot read native GEBCO subset");
+            for (int i = 0; i < 42; ++i)
+                if (samples[i] != 9 + i%7*int(stride) + 64*(8 + i/7*int(stride)) - 2048)
+                    throw std::runtime_error("Native GEBCO stride shifted a sample");
+        }
+        if (window && PackGebco::extract(*window, tile, output, 20, 2))
+            throw std::runtime_error("Cropped GEBCO outside of the loaded window");
     }
 }
 
@@ -387,6 +399,32 @@ void testPackReliefPlanning() {
         std::ranges::set_union(left.tiles[i],right.tiles[i],std::back_inserter(expected));
         if (expected!=both.tiles[i]) throw std::runtime_error("Lost or duplicate date line terrain");
     }
+
+    constexpr auto gebco = static_cast<std::size_t>(chart::ReliefProvider::gebco);
+    constexpr auto land = static_cast<std::size_t>(chart::ReliefProvider::copernicus30);
+    auto small = single;
+    if (!chart::splitPackGebco(small, 4).empty() || small.tiles != single.tiles)
+        throw std::runtime_error("A small plan must stay in one process");
+    chart::PackReliefPlan large;
+    for (int y = 300; y < 500; ++y)
+        for (int x = 200; x < 450; ++x) large.tiles[gebco].push_back({10, x, y});
+    large.tiles[land] = {{11, 5, 6}};
+    const auto wanted = large.tiles[gebco];
+    const auto shares = chart::splitPackGebco(large, 4);
+    if (shares.size() != 3 || !large.tiles[gebco].empty() || large.tiles[land].size() != 1)
+        throw std::runtime_error("A large plan must move its GEBCO tiles to other processes");
+    std::vector<chart::ReliefTile> joined;
+    std::set<std::pair<int, int>> blocks;
+    for (const auto& share : shares) {
+        std::set<std::pair<int, int>> own;
+        for (const auto tile : share.tiles[gebco]) own.emplace(tile.x / 16, tile.y / 16);
+        for (const auto block : own)
+            if (!blocks.insert(block).second) throw std::runtime_error("Two processes share a GEBCO window");
+        if (share.tiles[gebco].size() < 8192) throw std::runtime_error("A GEBCO share is too small");
+        joined.insert(joined.end(), share.tiles[gebco].begin(), share.tiles[gebco].end());
+    }
+    std::ranges::sort(joined);
+    if (!std::ranges::is_permutation(joined, wanted)) throw std::runtime_error("Lost or duplicate GEBCO tiles");
 }
 
 void testWorldwideReliefProviderSelection(const std::filesystem::path& cache) {

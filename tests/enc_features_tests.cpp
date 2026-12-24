@@ -40,6 +40,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -1817,6 +1818,65 @@ void testDisconnectedAreaCuts() {
             "Disconnected clips changed the fill or forced a whole-polygon fallback");
 }
 
+// The areas of a cell reuse one scratch file, which is not truncated. A small
+// area must not read what a larger one left behind it.
+void testSharedAreaSpill() {
+    const ScratchDirectory workspace("shared-area-spill");
+    chart::ChartDataset dataset;
+    dataset.metadata.cell = "SPILL";
+    dataset.metadata.compilationScale = 14'000;
+    dataset.metadata.usageBand = 5;
+    constexpr double spacing = 0.01;
+    double west = 12;
+    for (const int holes : {24, 14, 18}) {
+        OGRPolygon polygon;
+        const auto addSquare = [&](double x, double y, double width) {
+            OGRLinearRing ring;
+            ring.addPoint(x, y);
+            ring.addPoint(x + width, y);
+            ring.addPoint(x + width, y + width);
+            ring.addPoint(x, y + width);
+            ring.closeRings();
+            require(polygon.addRing(&ring) == OGRERR_NONE, "Cannot build a spilled polygon fixture");
+        };
+        addSquare(west, 54, spacing * holes);
+        for (int row = 0; row < holes; ++row)
+            for (int column = 0; column < holes; ++column)
+                addSquare(west + spacing * (column + 0.25), 54 + spacing * (row + 0.25), spacing / 2);
+        auto& land = dataset.features.emplace_back();
+        land.bounds = chart::FeatureBounds{west, 54, west + spacing * holes, 54 + spacing * holes};
+        west += spacing * (holes + 1);
+        land.sourceId = "land-" + std::to_string(holes);
+        land.sourceType = "LNDARE";
+        land.type = "LandArea";
+        land.sourceAttributes = {{"PRIM", std::int64_t{3}}, {"GRUP", std::int64_t{2}}};
+        land.geometry.resize(polygon.WkbSize());
+        require(static_cast<const OGRGeometry&>(polygon).exportToWkb(wkbNDR, land.geometry.data(), wkbVariantIso)
+                    == OGRERR_NONE, "Cannot encode a spilled polygon");
+    }
+    const auto fill = [&](std::size_t memory) {
+        std::vector<std::tuple<float, float, std::uint32_t>> vertices;
+        chart::EncCellLayout layout;
+        layout.origin = {12.3, 54.1};
+        chart::EncSceneConsumer consumer;
+        consumer.vertexBufferBytes = memory;
+        consumer.triangles = [&](std::span<const chart::ChartVertex> batch) {
+            for (const auto& vertex : batch) vertices.emplace_back(vertex.x, vertex.y, vertex.source_record);
+        };
+        consumer.point = [](chart::EncPoint) {};
+        consumer.sounding = [](chart::Sounding) {};
+        chart::read_enc_streamed("SPILL.000", &layout, nullptr, {}, chart::chartRecords(dataset), workspace.path, consumer);
+        return vertices;
+    };
+    const auto expected = fill(64U << 20);
+    std::map<std::uint32_t, std::size_t> sizes;
+    for (const auto& vertex : expected) ++sizes[std::get<2>(vertex)];
+    require(sizes.size() == 3 && std::ranges::all_of(sizes, [](const auto& area) {
+        return area.second > chart::AreaGeometryCache::chunkVertices;
+    }), "The spill fixture is too small");
+    require(fill(0) == expected, "An area read another one's spilled triangles");
+}
+
 void testLargePolygonHoles() {
     const ScratchDirectory workspace("large-polygon-holes");
     constexpr chart::EncOrigin origin{12, 54};
@@ -2407,6 +2467,7 @@ int main(int argc, char** argv) {
         testAreaGeometryCacheRejectsOrphanTriangles();
         testNonblockingCacheLockReportsContention();
         testLargePolygonHoles();
+        testSharedAreaSpill();
         testDisconnectedAreaCuts();
         testColdPreparation(6);
     } catch (const std::exception& error) {

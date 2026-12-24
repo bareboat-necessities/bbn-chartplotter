@@ -319,6 +319,19 @@ void parallelBatches(const FixtureDirectory& fixture) {
            "Concurrent publication lost retention metadata");
 }
 
+void producerEncodedSamples(const FixtureDirectory& fixture) {
+    const auto file = fixture.file("encoded.sqlite");
+    const auto value = tile({6, 11, 12});
+    const TerrainSamples samples(value);
+    TerrainStore store(file);
+    const std::array entries{TerrainCacheEntry{"stored", value, {}}, TerrainCacheEntry{"produced", value, {}, &samples}};
+    expect(store.writeBatch(entries) == entries.size() && store.read(value.id, "produced") == value,
+           "Samples encoded by a producer did not round trip");
+    expect(count(file, "SELECT count(*) FROM terrain_tiles") == 2 &&
+           count(file, "SELECT count(DISTINCT samples) FROM terrain_tiles") == 1,
+           "A producer encoded samples differently from the store");
+}
+
 void recoverInterruptedPublication(const FixtureDirectory& fixture) {
     const auto file = fixture.file("interrupted.sqlite");
     const auto root = tile({});
@@ -600,6 +613,7 @@ int main(int argc, char** argv) {
         reopenAndRepair(fixture);
         boundedStore(fixture);
         parallelBatches(fixture);
+        producerEncodedSamples(fixture);
         recoverInterruptedPublication(fixture);
         boundedWal(fixture);
         inspectDuringSchemaWrite(fixture);

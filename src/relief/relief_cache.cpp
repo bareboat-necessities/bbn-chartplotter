@@ -7,15 +7,50 @@
 
 #include "relief/gebco_grid.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <iterator>
+#include <thread>
+#include <vector>
 
 namespace chart {
 namespace {
 
 namespace fs = std::filesystem;
+
+struct CacheFile {
+    fs::path path;
+    ReliefProvider provider{};
+    bool identifiers{};
+};
+
+// Each file opens, decodes and closes on its own, so all processors can help.
+std::vector<const CacheFile*> invalidFiles(const std::vector<CacheFile>& files) {
+    std::vector<std::uint8_t> valid(files.size());
+    std::atomic<std::size_t> next{};
+    const auto check = [&] {
+        for (auto i = next++; i < files.size(); i = next++) {
+            const auto& [path, provider, identifiers] = files[i];
+            // The grid of an identifier file "row.tid.nc" is "row.nc".
+            valid[i] = identifiers ?
+                validGebcoTypeIdentifiers(path.parent_path() / path.stem().replace_extension(".nc"), path) :
+                relief_detail::verifyRawReliefRaster(path, provider);
+        }
+    };
+    std::vector<std::future<void>> workers;
+    const auto count = std::min<std::size_t>(std::max(1U, std::thread::hardware_concurrency()), files.size());
+    for (std::size_t i = 0; i < count; ++i) workers.push_back(std::async(std::launch::async, check));
+    for (auto& worker : workers) worker.get();
+    std::vector<const CacheFile*> result;
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        if (!valid[i]) result.push_back(&files[i]);
+    }
+    return result;
+}
 
 template<class Visitor>
 void visitCacheFiles(const fs::path& directory, const Visitor& visit,
@@ -67,10 +102,7 @@ bool publishedTilePath(const fs::path& relative, std::string_view row) {
 
 ReliefCacheStatus reliefCacheStatus(const fs::path& cache, bool verify) {
     ReliefCacheStatus result;
-    const auto invalid = [&](const fs::path& path) {
-        ++result.invalid;
-        std::clog << "Invalid relief cache entry " << path.string() << '\n';
-    };
+    std::vector<CacheFile> files;
     std::function<void(const fs::path&, std::error_code)> scanError;
     if (verify) scanError = [&](const fs::path& path, std::error_code error) {
         ++result.invalid;
@@ -87,14 +119,13 @@ ReliefCacheStatus reliefCacheStatus(const fs::path& cache, bool verify) {
                 row.extension() == ".tid";
             if (identifiers) row.replace_extension();
             if (!publishedTilePath(path.lexically_relative(directory), row.generic_string())) return;
-            if (identifiers) {
-                row += ".nc";
-                if (verify && !validGebcoTypeIdentifiers(path.parent_path() / row, path)) invalid(path);
-                return;
-            }
-            ++result.sourceTiles[static_cast<std::size_t>(provider.id)];
-            if (verify && !relief_detail::verifyRawReliefRaster(path, provider.id)) invalid(path);
+            if (!identifiers) ++result.sourceTiles[static_cast<std::size_t>(provider.id)];
+            if (verify) files.push_back({path, provider.id, identifiers});
         }, scanError);
+    }
+    for (const auto* file : invalidFiles(files)) {
+        ++result.invalid;
+        std::clog << "Invalid relief cache entry " << file->path.string() << '\n';
     }
     return result;
 }

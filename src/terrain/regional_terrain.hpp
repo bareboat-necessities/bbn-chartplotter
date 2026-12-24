@@ -33,7 +33,11 @@ public:
 
     [[nodiscard]] std::vector<TerrainTileId> registerSources(std::span<const RegionalReliefInputs> inputs);
     // Load new metadata and flush registrations. Run on a preparation worker.
+    // A catalog that another process holds is left for the next call.
     [[nodiscard]] std::vector<TerrainTileId> refresh(std::stop_token stop = {});
+    // Write every registration for a process that opens the same cache later.
+    // Waits for other writers and throws if the catalog stays unavailable.
+    void save(std::stop_token stop = {});
     [[nodiscard]] RegionalReliefInputs sources(TerrainTileId id) const;
     [[nodiscard]] bool mayContribute(TerrainTileId id) const;
     [[nodiscard]] std::vector<TerrainTileId> detailDomains(Bounds footprint = {}) const;
@@ -62,8 +66,21 @@ struct RegionalTerrainNames {
     const HeightTile& world, const RegionalReliefInputs& inputs, std::stop_token stop = {},
     bool* complete = nullptr, RegionalTerrainNames* vocabulary = nullptr);
 
-// Only for the dedicated export pool. Handles close when its threads exit.
-[[nodiscard]] std::shared_ptr<const HeightTile> composePackTerrain(const HeightTile& world, const RegionalReliefInputs& inputs,
-                                                    bool& complete, RegionalTerrainNames& vocabulary);
+// Composes the tiles of a pack like composeRegionalTerrain. Neighboring tiles
+// share decoded rasters, up to a limit on their memory, so give the workers of
+// one export the same composer and tiles that lie close together.
+class PackTerrainComposer {
+public:
+    explicit PackTerrainComposer(std::size_t maximumRasterBytes = std::size_t{512} << 20);
+    ~PackTerrainComposer();
+
+    // Safe to call from several threads.
+    [[nodiscard]] std::shared_ptr<const HeightTile> compose(const HeightTile& world, const RegionalReliefInputs& inputs,
+                                                           bool& complete);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 } // namespace chart

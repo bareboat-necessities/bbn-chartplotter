@@ -300,8 +300,15 @@ FeatureStore::StageResult FeatureStore::stage(const DatasetVersionRef& version, 
 FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, const ChartRecordSource& records,
                                              bool managed, std::stop_token stop, bool grouped, const WhileQueued& work) {
     checkStop(stop);
-    if (!shards_.empty())
-        return route(version.source, version.member, true).write(version, records, managed, stop, grouped, work);
+    if (!shards_.empty()) {
+        auto& shard = route(version.source, version.member, true);
+        {
+            // Another connection may have added this route without a sync.
+            const std::lock_guard lock(impl_->mutex);
+            impl_->unsynced = true;
+        }
+        return shard.write(version, records, managed, stop, grouped, work);
+    }
     using Clock = std::chrono::steady_clock;
     const bool profile = impl_->profile;
     const auto now = [profile] { return profile ? Clock::now() : Clock::time_point{}; };
@@ -336,6 +343,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         std::optional<SharedCell<Impl>> cell;
         const auto release = [&] {
             if (transaction) transaction->commit();
+            if (impl_->relaxed) impl_->unsynced = true;
             if (cell) cell->release();
         };
         if (grouped) {
@@ -361,6 +369,7 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
                 adopt.run();
                 checkStop(stop);
                 release();
+                impl_->unsynced = true;
             }
             return StageResult::retained;
         }

@@ -270,6 +270,29 @@ void checkCancellation(const WorldElevationRaster& raster) {
     }
 }
 
+bool passes(const WorldElevationRaster& raster, std::stop_token stop, unsigned workers) {
+    try {
+        raster.verify(stop, workers);
+        return true;
+    } catch (const std::runtime_error&) {
+        return false;
+    }
+}
+
+void checkVerification(const fs::path& path) {
+    constexpr unsigned workers = 4;
+    writeRaster(path, -2814);
+    {
+        const WorldElevationRaster raster(path);
+        require(passes(raster, {}, workers), "Several workers rejected a valid native grid");
+        std::stop_source stop;
+        stop.request_stop();
+        require(!passes(raster, stop.get_token(), workers), "Canceled native grid verification completed");
+    }
+    writeRaster(path, 12000); // Above any elevation on Earth, in one corner.
+    require(!passes(WorldElevationRaster(path), {}, workers), "Several workers missed a damaged native sample");
+}
+
 void checkLayouts(const fs::path& directory) {
     const auto path = directory / "layout.nc";
     writeRaster(path, -2814, {.endianness = NC_ENDIAN_BIG});
@@ -334,6 +357,7 @@ int main() {
         const TemporaryDirectory directory;
         checkReplacement(directory.path);
         checkLayouts(directory.path);
+        checkVerification(directory.path / "verified.nc");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

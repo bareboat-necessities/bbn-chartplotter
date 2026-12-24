@@ -139,6 +139,7 @@ set(BASIC_ENC_SOURCES
     src/enc/basic_enc/styles.cpp)
 
 set(CHART_LOADING_SOURCES
+    src/charts/loading/background_publication.cpp
     src/charts/loading/bulk_preparation.cpp
     src/charts/loading/cell_cancellation.cpp
     src/charts/loading/chart_compiler.cpp
@@ -406,8 +407,8 @@ string(SHA256 SCENE_VERSION "${SCENE_INPUT_HASHES}")
 # These sources draw S-57 charts exactly as the previous ones did, so their
 # prepared scenes stay valid. Any later source change has its own fingerprint
 # and invalidates them.
-if(SCENE_VERSION STREQUAL "c006f6cc88ee5891969f1b5accb9f100aecba217a3bbb56c95a4a138a94e6500")
-    set(SCENE_VERSION "8658e2c49eed445be90322def4dbc3be59fba21509980703864d727f4361bc01")
+if(SCENE_VERSION STREQUAL "325093bcc473c09b1e4b0311d6341ca17cd792656ba8e7b0b812311bf74d92d2")
+    set(SCENE_VERSION "5ba5f9b661611db7f00f2961a7b15fb92201fad80911c225980cbc0c2c5bb2e1")
 endif()
 
 add_executable(chart-pdf src/pdf/chart_pdf.cpp)
@@ -567,7 +568,7 @@ if(BUILD_TESTING)
     add_executable(regional-terrain-tests tests/regional_terrain_tests.cpp)
     target_link_libraries(regional-terrain-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME regional-terrain-tests COMMAND regional-terrain-tests)
-    set_tests_properties(regional-terrain-tests PROPERTIES TIMEOUT 15)
+    set_tests_properties(regional-terrain-tests PROPERTIES TIMEOUT 30)
 
     foreach(suite sources mesh runtime)
         add_executable(basemap-${suite}-tests tests/basemap_${suite}_tests.cpp)

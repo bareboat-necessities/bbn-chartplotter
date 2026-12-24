@@ -12,7 +12,9 @@
 #include <ogr_spatialref.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <future>
 #include <iomanip>
 #include <limits>
 #include <numbers>
@@ -382,23 +384,40 @@ bool WorldElevationRaster::read(int column, int row, int width, int height, floa
     return !stop.stop_requested();
 }
 
-void WorldElevationRaster::verify(std::stop_token stop) const {
+void WorldElevationRaster::verify(std::stop_token stop, unsigned workers) const {
     // Verify source values by reading them, in strips bounded to
     // roughly one MiB even for a native global grid.
     const auto height = std::max(1, 262144 / columns);
-    std::vector<float> values(static_cast<std::size_t>(columns) * height);
-    bool found = false;
-    for (int y = 0; y < rows; y += height) {
-        if (stop.stop_requested()) throw DownloadCanceled();
-        const auto lines = std::min(height, rows - y);
-        if (!read(0, y, columns, lines, values.data(), columns, stop)) throw DownloadCanceled();
-        for (const float value : std::span(values).first(static_cast<std::size_t>(columns) * lines)) {
-            if (valid(value)) found = true;
-            else if (!std::isnan(value) && (!noData || value != static_cast<float>(*noData))) {
-                throw std::runtime_error("Invalid signed elevation in world relief grid");
+    const auto gap = noData ? static_cast<float>(*noData) : missing;
+    std::atomic<int> next{};
+    std::atomic<bool> found{}, failed{};
+    const auto scan = [&] {
+        try {
+            std::vector<float> values(static_cast<std::size_t>(columns) * height);
+            for (int y = next.fetch_add(height); y < rows && !failed; y = next.fetch_add(height)) {
+                if (stop.stop_requested()) throw DownloadCanceled();
+                const auto lines = std::min(height, rows - y);
+                if (!read(0, y, columns, lines, values.data(), columns, stop)) throw DownloadCanceled();
+                // valid() for a whole strip, without a branch for each sample.
+                unsigned elevations{}, unexpected{};
+                for (const float value : std::span(values).first(static_cast<std::size_t>(columns) * lines)) {
+                    const unsigned absent = unsigned(value != value) | unsigned(value == gap);
+                    const unsigned inside = unsigned(value >= -12000) & unsigned(value <= 10000);
+                    elevations |= inside & ~absent;
+                    unexpected |= ~(inside | absent) & 1U;
+                }
+                if (unexpected) throw std::runtime_error("Invalid signed elevation in world relief grid");
+                if (elevations) found = true;
             }
+        } catch (...) {
+            failed = true; // Stop the others early.
+            throw;
         }
-    }
+    };
+    std::vector<std::future<void>> helpers;
+    for (unsigned i = 1; i < workers && canReadConcurrently(); ++i) helpers.push_back(std::async(std::launch::async, scan));
+    scan();
+    for (auto& helper : helpers) helper.get();
     if (!found) throw std::runtime_error("World relief grid has no valid elevations");
 }
 

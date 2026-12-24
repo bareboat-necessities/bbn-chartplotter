@@ -36,17 +36,22 @@ class JobWindow {
 
 public:
     // Each admission pass skips at most `lookahead` inputs that are not ready
-    // yet, by default as many as there are workers.
-    explicit JobWindow(WorkerPool& pool, std::size_t lookahead = 0)
-        : pool_(pool), capacity_(pool.size()), lookahead_(lookahead != 0 ? lookahead : capacity_) {}
+    // yet, by default as many as there are workers. `limit` keeps the batch
+    // from using every worker.
+    explicit JobWindow(WorkerPool& pool, std::size_t lookahead = 0, std::size_t limit = 0)
+        : pool_(pool), capacity_(limit != 0 ? std::min<std::size_t>(limit, pool.size()) : pool.size()),
+          lookahead_(lookahead != 0 ? lookahead : capacity_) {}
 
-    ~JobWindow() {
-        std::unique_lock lock(mutex_);
-        changed_.wait(lock, [&] { return running_ == 0; });
-    }
+    ~JobWindow() { wait(); }
 
     JobWindow(const JobWindow&) = delete;
     JobWindow& operator=(const JobWindow&) = delete;
+
+    // A stopped run() returns while its last jobs are still running.
+    void wait() {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [&] { return running_ == 0; });
+    }
 
     // An input became ready; offer waiting indices again.
     void wake() {

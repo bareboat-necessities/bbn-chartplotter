@@ -16,6 +16,7 @@
 #include <array>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 namespace chart {
 namespace {
@@ -196,7 +197,7 @@ WorldReliefLevel inspectLevel(const fs::path& file, Resolution resolution, bool 
         status.columns = raster.columns;
         status.rows = raster.rows;
         status.arcSeconds = raster.projection[1] * 3600;
-        if (verify) raster.verify();
+        if (verify) raster.verify({}, std::max(1U, std::thread::hardware_concurrency()));
         status.valid = true;
     } catch (const std::exception& exception) {
         std::clog << file.filename().string() << ": " << exception.what() << '\n';

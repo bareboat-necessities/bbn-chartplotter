@@ -55,6 +55,10 @@ inline constexpr auto quotaInterval = std::chrono::minutes(1);
 // with the charts of the opening view for a slow card.
 inline constexpr auto firstQuotaDelay = std::chrono::seconds(15);
 inline constexpr auto cachedMeshRescanDelay = std::chrono::minutes(2);
+// Cells per concurrent job of the idle sweep, and per download slot of the
+// read-ahead. Larger batches keep workers busy while transfers finish.
+inline constexpr unsigned cachedMeshBatch = 4;
+inline constexpr unsigned nearbyBatch = 4;
 inline constexpr auto optionalPreparationSettle = std::chrono::seconds(1);
 // After cells fail, the same view is selected again without them at most this
 // often, so other charts can cover their area.

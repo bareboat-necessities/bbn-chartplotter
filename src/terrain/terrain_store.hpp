@@ -41,10 +41,22 @@ struct TerrainCacheWrite {
     bool protectFallback{};
 };
 
+// The compressed samples of one tile. Encoding is most of the cost of a write
+// and needs no store, so a producer can do it on its own threads.
+class TerrainSamples {
+public:
+    explicit TerrainSamples(const HeightTile& tile);
+
+private:
+    friend class TerrainStore;
+    std::vector<std::uint8_t> bytes_;
+};
+
 struct TerrainCacheEntry {
     std::string_view generation;
     const HeightTile& tile;
     TerrainCacheWrite retention;
+    const TerrainSamples* samples{}; // From this same tile. Encoded by the store if absent.
 };
 
 struct TerrainCertificateEntry {

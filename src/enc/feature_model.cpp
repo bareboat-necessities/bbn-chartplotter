@@ -614,7 +614,7 @@ class NormalizedSpool {
 
         explicit SpillWriter(const std::filesystem::path& path) {
             stream.exceptions(std::ios::badbit | std::ios::failbit);
-            stream.open(path, std::ios::binary);
+            stream.open(path, StagedFile::streamMode);
         }
         void flush() {
             if (!used) return;

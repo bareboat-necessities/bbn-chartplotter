@@ -26,9 +26,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
     const auto baseName = member.empty() ? input.filename() : fs::path(member).filename();
     std::string configuration, configName;
     bool publishing = needsPublication && !preserveActive;
-    // During a headless import this worker holds the cell lock through publication.
-    // Commit its lifecycle with the head instead of syncing the WAL at every step.
-    const bool batch = publishing && warmOnly && request.verifyFrames;
+    // During a headless import this worker holds the cell lock through publication,
+    // as does a group. Commit the lifecycle with the head instead of at every step.
+    const bool batch = publishing && warmOnly && (request.verifyFrames || initial);
     std::vector<InventoryObservation> pending;
     const auto observe = [&](InventoryObservation state) {
         if (batch) pending.push_back(std::move(state));
@@ -66,7 +66,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         const auto selector = fingerprintSources({}, stop, context.empty() ? std::string_view(member) : context);
         // Polygon triangulation depends on normalized geometry and the cell
         // projection, independently of the active portrayal catalogue and safety profile.
-        const auto areaGeometry = bundle / "geometry" / "enc-areas-1" / (selector + ".sqlite");
+        const auto areaGeometry = bundle / areaGeometryDirectory / "enc-areas-1" / (selector + ".sqlite");
         // InventoryStore persists generic path spelling. Use the same key
         // for feature rows and mesh record orders, even when the native path
         // contains backslashes and an inventory round trip returns slashes.
@@ -94,7 +94,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             // The private group has exclusive ownership until the rename.
             if (!deferred) meshLock.emplace(mesh.string() + ".lock", stop);
         };
-        if (version) selectMesh(version);
+        if (version) {
+            selectMesh(version);
+            if (needsPublication) index.retain();
+        }
         auto readRequest = request;
         if (warmOnly) {
             readRequest = {};
@@ -112,6 +115,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (request.preparedOnly && !cached) return {};
         if (warmOnly && !needsIndex && !needsPublication && cached) return std::nullopt;
         ResourceReservation work;
+        // An online cell builds its mesh on this worker while the queued index
+        // writer waits for the disk. A headless import uses a second worker.
+        const bool headless = warmOnly && request.verifyFrames && provider != ChartProvider::openseamap;
         bool overlapIndex = false;
         std::size_t workspaceBytes{};
         std::optional<TemporaryDirectory> workspace;
@@ -205,11 +211,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 // A retry may encounter an incomplete earlier sync.
                 syncGenerationArtifact(ledger, ledgerRoot);
             }
-            // SQLite commits the staged index with WAL and synchronous=FULL.
+            // SQLite commits the staged index, which syncCommits covers below.
             // Opening and closing the database directly would release process locks.
-            if (needsIndex && provider != ChartProvider::openseamap &&
-                warmOnly && request.verifyFrames && compiler.workers().size() > 1) {
-                overlapIndex = work.tryGrow(preparationWorkspaceBytes);
+            if (needsIndex && provider != ChartProvider::openseamap && compiler.workers().size() > 1) {
+                overlapIndex = !headless || work.tryGrow(preparationWorkspaceBytes);
             }
             if (!overlapIndex) {
                 const bool retained = needsIndex && !index.write(*dataset, stop);
@@ -238,7 +243,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             };
             bool wrote;
             std::exception_ptr portrayalFailure;
-            if (provider == ChartProvider::openseamap) {
+            if (!headless) {
                 // Even a saturated pool can portray this chart while the
                 // writer drains older cells. Only publish after both finish.
                 bool compiled = false;
@@ -274,6 +279,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             result = cached ? std::move(*cached)
                             : compiler.compileToCache(base, *dataset, workspace->path(), mesh, areaGeometry, indexedRecords, stop);
         }
+#ifdef BBN_HAS_FEATURE_DATABASE
+        // A background batch that is still publishing leaves commits unsynced.
+        if (needsIndex && !publishing) compiler.featureStore()->syncCommits();
+#endif
         if (!cached && !publishing) syncGenerationArtifact(mesh, compiler.cacheDirectory());
         if (batch) {
             std::error_code error;
@@ -298,6 +307,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         std::shared_ptr<portrayal_sqlite::Database> coverage;
         std::vector<CoveragePolygon> inlineParts;
         std::size_t remainingCoverage = 16 * 1024;
+        // A group activates its cells after a new view has stopped this batch.
+        const auto coverageStop = initial ? std::stop_token{} : stop;
         if (publishing) {
             std::optional<portrayal_sqlite::Statement> part;
             revision.emplace(preparedRevision(provider, identity, input, featureMember, key, *dataset,
@@ -309,7 +320,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                     }
                     if (!coverage) {
                         const auto& scratch = deferred ? initial->stagingRoot : bundle;
-                        coverage = std::make_shared<portrayal_sqlite::Database>(scratch / "inventory-coverage", stop,
+                        coverage = std::make_shared<portrayal_sqlite::Database>(scratch / "inventory-coverage", coverageStop,
                             "CREATE TABLE part(west REAL,south REAL,east REAL,north REAL,wkb BLOB,excluded INTEGER); BEGIN;");
                         part.emplace(coverage->get(), "INSERT INTO part VALUES(?,?,?,?,?,?)");
                     }
@@ -371,14 +382,14 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                     syncWithLedger ? bundle : compiler.cacheDirectory());
             revision->generationManifest = publishedPath(manifest);
             observe({ActivationState::validated, {}, {}, revision->generationManifest});
-            CoveragePartSource replayCoverage = [polygons = std::move(inlineParts), coverage = std::move(coverage), stop]
+            CoveragePartSource replayCoverage = [polygons = std::move(inlineParts), coverage = std::move(coverage), coverageStop]
                 (const CoveragePartConsumer& consume) {
                 for (const auto& part : polygons) consume(part.envelope, part.wkb, part.exclusion);
                 if (!coverage) return;
                 portrayal_sqlite::Statement parts(coverage->get(),
                     "SELECT west,south,east,north,wkb,excluded FROM part ORDER BY rowid");
                 while (parts.next()) {
-                    checkStop(stop);
+                    checkStop(coverageStop);
                     consume({parts.real(0), parts.real(1), parts.real(2), parts.real(3)}, parts.blob(4),
                             parts.integer(5) != 0);
                 }
@@ -390,6 +401,10 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 initial->generation = std::move(generation);
                 return std::nullopt;
             }
+#ifdef BBN_HAS_FEATURE_DATABASE
+            // Outside a batch only the shard directory is left to sync.
+            if (syncWithLedger) compiler.featureStore()->syncCommits();
+#endif
             prep::Timer timer(prep::activate);
             if (!compiler.inventory().activateGeneration(*revision, installed ? installed->publication : 0, stop,
                                                          replayCoverage, pending)) {
