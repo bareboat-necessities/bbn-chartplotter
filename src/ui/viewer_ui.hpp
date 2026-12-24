@@ -7,6 +7,7 @@
 #ifdef BBN_HAS_FEATURE_DATABASE
 #include "navigation/contexts.hpp"
 #endif
+#include "core/daylight.hpp"
 #include "navigation/orientation.hpp"
 #include "hydro/worker.hpp"
 #include "navigation/indicators.hpp"
@@ -62,6 +63,8 @@ public:
     [[nodiscard]] double statusHeight() const { return statusBar_.height(); }
     [[nodiscard]] bool menuOpen() const { return layerMenu_.open() || packs_.open(); }
     [[nodiscard]] bool waiting() const { return crosshair_.waiting(); }
+    // The night shadow is in view and moves with the time.
+    [[nodiscard]] bool nightShown() const { return nightDrawn_.has_value(); }
     [[nodiscard]] std::string_view inspection() const {
         // The center cursor already has its own two-line inspection toolbar.
         return crosshair_.enabled() ? std::string_view{} : std::string_view{inspector_.label()};
@@ -131,6 +134,7 @@ private:
     double lookAheadSeconds_{30};
     navigation::Clock::time_point lastTick_{};
     navigation::Clock::time_point lastInfo_{};
+    std::optional<UtcTime> nightDrawn_;
     std::optional<std::tuple<Point, View, ChartPalette, std::uint64_t, unsigned, Bounds, double>> vesselLayout_;
     widgets::OverlayBlock vesselOverlays_{std::numeric_limits<OverlayId>::max() - 6000};
     void indicators(const UiFrame&, const ActivePlan&);

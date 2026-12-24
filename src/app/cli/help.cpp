@@ -176,6 +176,9 @@ Portrayal and inspection
   --soundings on|off              Toggle depth soundings (default on).
   --grid on|off                   Toggle latitude and longitude lines and the scale
                                   frame (default on, off with an isolated --layer).
+  --night-shadow on|off           Toggle the shadow over the night side of the world
+                                  when zoomed out (default on, off with --snapshot,
+                                  --frames or an isolated --layer).
   --sounding-units UNIT           Use meters, feet or fathoms for depths and tide levels.
   --layer NAME                    Isolate relief, nautical, areas, contours,
                                   symbols, soundings, coverage, coastline, basemap-water,

@@ -222,6 +222,7 @@ help, technical diagnostics and some detailed notices remain in English.
 | Check chart visibility | `F9` prints chart status and effective contours in the terminal. |
 | [Status bar](docs/user-guide.md#status-bar) | `Ctrl+S` hides or shows the bottom row. Tap it or press `F10` for details. |
 | [Coordinate grid](docs/navigation-overlays.md#coordinate-grid) | Latitude and longitude lines with a scale frame. `G` or `--grid off` hides them. |
+| [Night shadow](docs/navigation-overlays.md#night-shadow) | Zoom all the way out to see day and night around the world. `--night-shadow off` hides it. |
 | [Chart indicators](docs/navigation-overlays.md) | `Ctrl+U` toggles sounding units and `Ctrl+O` toggles scale warnings. |
 | [Vessel display](docs/navigation-api.md) | With an external position feed, press `Space` to follow and `N` to change orientation. |
 | [Geographic details](docs/geographical-queries.md) | `Ctrl+G` opens the panel, `Ctrl+D` expands depth and `Ctrl+L` shows the shoreline line. |

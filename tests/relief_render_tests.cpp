@@ -952,6 +952,50 @@ void testChartAdmissionOverGraticule(SDL_Window* window, bool raster) {
     renderer.removeChart(*official);
 }
 
+void testNightShadow(chart::Renderer& renderer) {
+    using namespace chart;
+    const auto light = [](const Raster& image, View view, GeoPoint position) {
+        const auto at = ChartCoordinates(view, {width, height}, {width, height}).screenAtGeo(position);
+        const auto rgba = pixel(image, static_cast<int>(at.x), static_cast<int>(at.y));
+        return static_cast<int>((rgba & 0xffU) + (rgba >> 8 & 0xffU) + (rgba >> 16 & 0xffU));
+    };
+    // The June sun stands over 60 degrees east, so midnight is at 120 degrees west.
+    constexpr GeoPoint sun{60, 23.4};
+    constexpr GeoPoint noon{60, 10}, midnight{-120, 10}, dusk{160, 0}, midnightSun{-120, 75}, polarNight{60, -75};
+    for (const auto& [rotation, tilt] : {std::pair{0.0, 0.0}, {90.0, 0.0}, {-20.0, 30.0}}) {
+        Navigation navigation;
+        navigation.setReliefEnabled(false);
+        navigation.restore({toProjected({150, 0}), 1e9, rotation, tilt}, {width, height});
+        const auto view = navigation.view();
+        renderer.setNightShadow({});
+        const auto plain = snapshot(renderer, view);
+        renderer.setNightShadow(sun);
+        const auto shaded = snapshot(renderer, view);
+        const auto change = [&](GeoPoint position) { return light(plain, view, position) - light(shaded, view, position); };
+        expect(change(noon) == 0, "The shadow covered the day side");
+        expect(change(midnight) > 0, "The night side has no shadow");
+        expect(change(dusk) > 0 && change(dusk) < change(midnight), "Twilight should be lighter than the night");
+        if (rotation == 0) {
+            // These latitudes only fit in a view that shows the whole height of the world.
+            auto north = view, south = view;
+            north.center.y = toProjected(midnightSun).y;
+            south.center.y = toProjected(polarNight).y;
+            const auto compare = [&](View other, GeoPoint position) {
+                renderer.setNightShadow({});
+                const auto before = light(snapshot(renderer, other), other, position);
+                renderer.setNightShadow(sun);
+                return before - light(snapshot(renderer, other), other, position);
+            };
+            expect(compare(north, midnightSun) == 0, "The midnight sun set");
+            expect(compare(south, polarNight) > 0, "The sun rose in the polar night");
+        }
+    }
+    const View region{toProjected(midnight), 1'000};
+    const auto shaded = snapshot(renderer, region);
+    renderer.setNightShadow({});
+    expect(shaded.rgba == snapshot(renderer, region).rgba, "The shadow must not cover a regional chart");
+}
+
 void testDecluttering(chart::Renderer& renderer, const chart::Chart& chart) {
     renderer.addChart(chart);
     const std::array active{&chart};
@@ -4247,6 +4291,7 @@ int main(int argc, char** argv) {
         testPaletteSwitch(renderer);
         testCommunityWaterPattern(renderer);
         testWorldOverview(renderer);
+        testNightShadow(renderer);
         testPresentedPicking(renderer, window.get());
         testAnnotationPriorityAtCapacity(renderer);
         testChartRasterPages(renderer);

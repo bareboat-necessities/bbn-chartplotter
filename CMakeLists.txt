@@ -72,7 +72,7 @@ endif()
 
 set(SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 foreach(SHADER chart.vert solid.vert uniform.vert glyph.vert chart.frag raster.vert raster.frag terrain.vert terrain.frag
-               chain.vert chain.frag)
+               chain.vert chain.frag night.vert night.frag)
     string(REPLACE "." "_" SYMBOL "${SHADER}")
     set(SPV "${SHADER_DIR}/${SHADER}.spv")
     set(HEADER "${SHADER_DIR}/${SYMBOL}_spv.hpp")
@@ -224,7 +224,7 @@ add_library(chart-data STATIC
     ${BASIC_ENC_SOURCES}
     ${CHART_LOADING_SOURCES}
     ${RELIEF_LOADING_SOURCES}
-    src/core/navigation.cpp src/core/coordinates.cpp src/core/graticule.cpp
+    src/core/navigation.cpp src/core/coordinates.cpp src/core/graticule.cpp src/core/daylight.cpp
     src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/zstd_codec.cpp
     src/scheduler/worker_pool.cpp
     src/downloader/downloads.cpp src/downloader/noaa_bulk.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp

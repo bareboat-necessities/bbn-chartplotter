@@ -9,6 +9,7 @@
 #include "charts/cache_pruning.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
+#include "core/daylight.hpp"
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
 #include "portrayal/osea_water.hpp"
@@ -360,6 +361,40 @@ void testNavigation() {
     expect(close(bounds.east - bounds.west, 200.0), "Initial extent crossed the long way around the world");
     navigation.fit(bounds, {500, 200});
     expect(close(std::abs(navigation.view().center.x), chart::worldWidth * 0.5), "Wrong dateline center");
+}
+
+void testDaylight() {
+    using namespace std::chrono;
+    const auto sun = [](year_month_day date, minutes time) { return chart::subsolarPoint(sys_days{date} + time); };
+    const auto near = [](chart::GeoPoint actual, double longitude, double latitude) {
+        return std::abs(std::remainder(actual.longitude - longitude, 360)) < 0.05 &&
+               std::abs(actual.latitude - latitude) < 0.02;
+    };
+    // Solstices and an equinox, then the extremes of the equation of time. The
+    // positions come from Astropy.
+    expect(std::abs(sun(2024y / March / 20, 3h + 6min).latitude) < 0.02 &&
+           std::abs(sun(2026y / June / 21, 8h + 25min).latitude - 23.436) < 0.02 &&
+           std::abs(sun(2026y / December / 21, 20h + 50min).latitude + 23.436) < 0.02,
+           "The sun has the wrong declination");
+    expect(near(sun(2026y / February / 11, 12h), 3.54, -13.93) && near(sun(2026y / November / 3, 12h), -4.11, -15.15) &&
+           near(sun(2026y / November / 3, 0min), 175.89, -14.99), "The sun is over the wrong meridian");
+
+    // The shadow is complete at the zoom limit in every orientation.
+    const chart::Point viewport{1280, 800};
+    for (const auto& [rotation, tilt] : {std::pair{0.0, 0.0}, {30.0, 0.0}, {0.0, 60.0}}) {
+        chart::Navigation navigation;
+        navigation.restore({{0, 0}, 1e9, rotation, tilt}, viewport);
+        expect(close(chart::nightShadowStrength(navigation.view(), viewport), 1), "The widest view needs the full shadow");
+        double previous = 1;
+        while (chart::usesWorldOverview(navigation.view(), viewport)) {
+            const auto strength = chart::nightShadowStrength(navigation.view(), viewport);
+            expect(strength > 0 && strength <= previous, "The shadow should fade while zooming in");
+            previous = strength;
+            navigation.zoom(0.99, {640, 400});
+        }
+        expect(previous < 0.05, "The shadow should not vanish at once");
+        expect(chart::nightShadowStrength(navigation.view(), viewport) == 0, "The shadow reached a regional view");
+    }
 }
 
 void testOrientation() {
@@ -2253,6 +2288,7 @@ int main(int argc, char** argv) {
         testReliefTiltHysteresis();
         testReliefDisabled();
         testOrientation();
+        testDaylight();
         testNoaaRasterPadding();
         testPaletteTokens();
         testNoaaSession(fs::path(temp) / "session");

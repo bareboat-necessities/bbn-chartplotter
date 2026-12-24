@@ -42,10 +42,14 @@ ViewBasis viewBasis(View view) {
     return {{cosine, sine}, {-sine * foreshortening, cosine * foreshortening}};
 }
 
-bool usesWorldOverview(View view, Point viewport) {
+double longestViewEdge(View view, Point viewport) {
     constexpr double radians = std::numbers::pi / 180.0;
     const double chartHeight = viewport.y / std::cos(view.tilt * radians);
-    return view.metersPerPixel * std::max(viewport.x, chartHeight) >= worldWidth * 0.5;
+    return view.metersPerPixel * std::max(viewport.x, chartHeight);
+}
+
+bool usesWorldOverview(View view, Point viewport) {
+    return longestViewEdge(view, viewport) >= worldWidth * 0.5;
 }
 
 double projectedToGroundScale(double northing) {

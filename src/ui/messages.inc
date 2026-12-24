@@ -2992,6 +2992,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Éjszaka"sv, // hu
     },
     {
+        "Night shadow"sv, // en
+        "Sombra nocturna"sv, // es
+        "Ombre de la nuit"sv, // fr
+        "Ночная тень"sv, // ru
+        "Nachtseite"sv, // de
+        "Sombra da noite"sv, // pt
+        "Ombra notturna"sv, // it
+        "Nachtschaduw"sv, // nl
+        "Nattskygge"sv, // nb
+        "Nattskugga"sv, // sv
+        "Yön varjo"sv, // fi
+        "夜の影"sv, // ja
+        "밤 그림자"sv, // ko
+        "Cień nocy"sv, // pl
+        "Нічна тінь"sv, // uk
+        "Gece gölgesi"sv, // tr
+        "ظل الليل"sv, // ar
+        "Σκιά της νύχτας"sv, // el
+        "夜间阴影"sv, // zh
+        "سایهٔ شب"sv, // fa
+        "Ноћна сенка"sv, // sr
+        "Noční stín"sv, // cs
+        "Umbra nopții"sv, // ro
+        "Éjszakai árnyék"sv, // hu
+    },
+    {
         "No chart layers registered"sv, // en
         "No hay capas"sv, // es
         "Aucun calque"sv, // fr

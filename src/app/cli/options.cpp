@@ -367,11 +367,14 @@ Options parse(int argc, char** argv) {
             options.showSoundings = selection(nativeValue(), argument);
         } else if (argument == "--grid") {
             options.showGraticule = selection(next(), argument);
+        } else if (argument == "--night-shadow") {
+            options.showNightShadow = selection(next(), argument);
         } else if (argument == "--sounding-units") {
             options.display.soundingUnit = soundingUnit(nativeValue());
         } else if (argument == "--layer") {
             const auto layer = next();
             options.display.layers = inspectionMask(layer);
+            options.isolatedLayer = layer != "all";
             if (layer != "relief" && layer != "nautical" && layer != "all") nativeOptions = true;
         } else if (argument == "--msaa") {
             const auto samples = integer(next(), argument, 1, 4);

@@ -307,6 +307,8 @@ def run_suite(args, work):
     if "Profile: frames=" not in render or "msaa_peak_mib=0 " not in render:
         raise AssertionError(f"Vulkan profile did not report one sample: {render}")
     png(picture)
+    world_view = [*empty, *offline, "--basemap-only", "--no-basemap", "--no-relief", "--view=-180,-60,180,60",
+                  "--size", "320x200", "--frames", "2"]
     natural = work / "coastline.png"
     cli("Natural Earth fallback", *view, "--no-basemap", "--no-relief", "--snapshot", natural,
         expect="Basemap runtime | resolution natural-earth", headless=False)
@@ -316,6 +318,15 @@ def run_suite(args, work):
         expect="Presented 2 frame(s)", headless=False)
     if natural.read_bytes() == plain.read_bytes():
         raise AssertionError("The coordinate grid is missing from the default view")
+    world = {}
+    for shadow in ("default", "off", "on"):
+        world[shadow] = work / f"world-{shadow}.png"
+        cli(f"world view with night shadow {shadow}", *world_view, *([] if shadow == "default" else ["--night-shadow", shadow]),
+            "--snapshot", world[shadow], expect="Presented 2 frame(s)", headless=False)
+    if world["default"].read_bytes() != world["off"].read_bytes():
+        raise AssertionError("A default snapshot depends on the time of day")
+    if world["on"].read_bytes() == world["off"].read_bytes():
+        raise AssertionError("The night shadow is missing from the world view")
 
     relief_view = [*world_cache, *offline, "--basemap-only", "--view=-10,-8,10,8",
                    "--size", "320x200", "--frames", "2", "--profile"]

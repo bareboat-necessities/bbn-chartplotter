@@ -63,7 +63,9 @@ struct ViewBasis {
 };
 
 [[nodiscard]] ViewBasis viewBasis(View view);
-// The longest visible chart edge spans at least half the projected world.
+// The longest visible chart edge in projected metres, independent of rotation.
+[[nodiscard]] double longestViewEdge(View view, Point viewport);
+// That edge spans at least half the projected world.
 [[nodiscard]] bool usesWorldOverview(View view, Point viewport);
 // Web Mercator distances at this northing, multiplied by this factor, give
 // approximate ground distances on the Mercator reference sphere.
