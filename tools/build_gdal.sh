@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Build the GDAL that the Debian package ships in its own library directory.
-# It has the S-101 driver, new in GDAL 3.14, and only the other drivers that
-# the chartplotter uses. Debian 13 has GDAL 3.10.
+# Build the GDAL that the Debian and Windows packages ship. It has the S-101
+# driver, new in GDAL 3.14, and only the other drivers that the chartplotter
+# uses. Debian 13 has GDAL 3.10 and conda-forge has 3.13.
 #
 # Usage: tools/build_gdal.sh PREFIX [JOBS]
 # Then:  cmake -S . -B build -DBBN_GDAL_ROOT=PREFIX
 #
+# On Windows, run it with Git Bash from the shell of tools/windows_shell.ps1.
 # CI caches the result by the checksum of this file.
 set -euo pipefail
 
@@ -21,10 +22,11 @@ trap 'rm -rf -- "$work"' EXIT
 
 # Git verifies the content against the commit name.
 git init -q "$work/gdal"
+git -C "$work/gdal" config core.autocrlf false
 git -C "$work/gdal" fetch -q --depth 1 https://github.com/OSGeo/gdal.git "$commit"
 git -C "$work/gdal" checkout -q FETCH_HEAD
 
-libraries=(ZLIB DEFLATE ZSTD LIBLZMA TIFF GEOTIFF CURL EXPAT SQLITE3 GEOS OPENJPEG NETCDF HDF5 JSONC)
+libraries=(ZLIB DEFLATE ZSTD LIBLZMA TIFF GEOTIFF CURL EXPAT SQLITE3 GEOS OPENJPEG NETCDF JSONC)
 drivers=(GDAL_ENABLE_DRIVER_{NETCDF,JP2OPENJPEG,BSB,SRTMHGT} OGR_ENABLE_DRIVER_{S57,S101,SQLITE,GPKG})
 unused=(JPEG12 LERC OPENCAD QHULL GIF)
 options=()

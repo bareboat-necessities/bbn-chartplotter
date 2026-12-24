@@ -42,7 +42,7 @@ chartplotter --cell US5BOSCD --portrayal noaa --size 1280x800 --offline
 
 ### S-101 charts
 
-The Debian package opens unencrypted S-101 charts: one `.000` file, a folder, or an S-100 exchange set with its `CATALOG.XML`, as a folder or a ZIP. The Windows package does not have the reader yet and says so when you open one.
+BBN opens unencrypted S-101 charts: one `.000` file, a folder, or an S-100 exchange set with its `CATALOG.XML`, as a folder or a ZIP.
 
 ```sh
 chartplotter /path/to/S100_ROOT

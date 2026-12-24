@@ -1,22 +1,44 @@
 name: GDAL with the S-101 driver
-description: Restore the GDAL that the Debian package ships in /opt/bbn-gdal, or build it on a Debian Trixie container
+description: Restore the GDAL that the packages ship, or build it on a Debian Trixie container or a Windows runner
+
+inputs:
+  conda-env:
+    description: The environment of tools/windows-environment.yml, on Windows
+    default: ''
+outputs:
+  root:
+    description: The directory to give to CMake as BBN_GDAL_ROOT
+    value: ${{ steps.name.outputs.root }}
 
 runs:
   using: composite
   steps:
-    # The script holds the version and the options.
+    # The script holds the version and the options. conda-forge moves on
+    # between runs, and a DLL fits only the library versions it was built with.
     - id: name
       shell: bash
-      run: echo "key=gdal-trixie-$(dpkg --print-architecture)-$(sha256sum tools/build_gdal.sh | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      env:
+        CONDA_ENV: ${{ inputs.conda-env }}
+      run: |
+        libraries=
+        if [[ $RUNNER_OS == Windows ]]; then
+          platform=windows-amd64 root=C:/bbn-gdal
+          libraries=$(ls "$CONDA_ENV/conda-meta" | grep -E '^(expat|geos|geotiff|json-c|libcurl|libdeflate|liblzma|libnetcdf|libsqlite|libtiff|libzlib|openjpeg|proj|zstd)-[0-9]')
+          echo "$libraries"
+        else
+          platform=trixie-$(dpkg --print-architecture) root=/opt/bbn-gdal
+        fi
+        echo "root=$root" >> "$GITHUB_OUTPUT"
+        echo "key=gdal-$platform-$({ cat tools/build_gdal.sh; printf %s "$libraries"; } | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
     - id: cache
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
-        path: /opt/bbn-gdal
+        path: ${{ steps.name.outputs.root }}
         key: ${{ steps.name.outputs.key }}
 
-    - name: Build GDAL
-      if: steps.cache.outputs.cache-hit != 'true'
+    - name: Build GDAL on Debian
+      if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
       shell: bash
       env:
         DEBIAN_FRONTEND: noninteractive
@@ -24,13 +46,25 @@ runs:
         apt-get -o Acquire::Retries=3 update
         apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
           build-essential ca-certificates cmake git ninja-build pkg-config python3 \
-          libcurl4-openssl-dev libdeflate-dev libexpat1-dev libgeos-dev libgeotiff-dev libhdf5-dev libjson-c-dev \
+          libcurl4-openssl-dev libdeflate-dev libexpat1-dev libgeos-dev libgeotiff-dev libjson-c-dev \
           liblzma-dev libnetcdf-dev libopenjp2-7-dev libproj-dev libsqlite3-dev libtiff-dev libzstd-dev zlib1g-dev
-        tools/build_gdal.sh /opt/bbn-gdal
+        tools/build_gdal.sh "${{ steps.name.outputs.root }}"
+
+    - name: Build GDAL on Windows
+      if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+      shell: pwsh
+      env:
+        CONDA_ENV: ${{ inputs.conda-env }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+        . tools/windows_shell.ps1 $env:CONDA_ENV
+        # Without the path, Windows may start the bash of its Linux subsystem.
+        & "$env:ProgramFiles\Git\bin\bash.exe" tools/build_gdal.sh "${{ steps.name.outputs.root }}"
 
     - name: Keep the build
       if: steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
-        path: /opt/bbn-gdal
+        path: ${{ steps.name.outputs.root }}
         key: ${{ steps.name.outputs.key }}

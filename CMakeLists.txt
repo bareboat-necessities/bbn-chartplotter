@@ -430,14 +430,16 @@ install(FILES docs/OSEA-NOTICES.md docs/OSEA-DATA-PROVENANCE.md DESTINATION "${C
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)
 
 if(BBN_GDAL_ROOT)
+    install(FILES "${BBN_GDAL_ROOT}/share/gdal/s57attributes.csv" "${BBN_GDAL_ROOT}/share/gdal/s57objectclasses.csv"
+        DESTINATION "${TERRAIN_DATA_DESTINATION}/gdal")
+    install(FILES "${BBN_GDAL_ROOT}/share/gdal/LICENSE.TXT" DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.gdal)
+endif()
+if(BBN_GDAL_ROOT AND NOT WIN32) # tools/package_windows.py adds the DLL.
     # Only the chartplotter's programs find this copy. It replaces the system GDAL in the process.
     set(GDAL_LIBRARY_DESTINATION "${CMAKE_INSTALL_LIBDIR}/bbn-chartplotter")
     file(GLOB GDAL_SONAME RELATIVE "${BBN_GDAL_ROOT}/lib" "${BBN_GDAL_ROOT}/lib/libgdal.so.[0-9][0-9]")
     file(REAL_PATH "${BBN_GDAL_ROOT}/lib/${GDAL_SONAME}" GDAL_LIBRARY)
     install(FILES "${GDAL_LIBRARY}" DESTINATION "${GDAL_LIBRARY_DESTINATION}" RENAME "${GDAL_SONAME}")
-    install(FILES "${BBN_GDAL_ROOT}/share/gdal/s57attributes.csv" "${BBN_GDAL_ROOT}/share/gdal/s57objectclasses.csv"
-        DESTINATION "${TERRAIN_DATA_DESTINATION}/gdal")
-    install(FILES "${BBN_GDAL_ROOT}/share/gdal/LICENSE.TXT" DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.gdal)
     file(RELATIVE_PATH GDAL_RPATH "/${CMAKE_INSTALL_BINDIR}" "/${GDAL_LIBRARY_DESTINATION}")
     foreach(program chartplotter chart-pdf chart-query)
         if(TARGET ${program})
@@ -471,8 +473,8 @@ if(BUILD_TESTING OR WIN32)
 endif()
 
 if(WIN32)
-    add_executable(windows-bundle-tests EXCLUDE_FROM_ALL tests/windows_bundle_tests.cpp)
-    target_link_libraries(windows-bundle-tests PRIVATE chart-data deps::chart-data)
+    add_executable(windows-bundle-tests EXCLUDE_FROM_ALL tests/windows_bundle_tests.cpp tests/s101_chart_tests.cpp)
+    target_link_libraries(windows-bundle-tests PRIVATE chart-data deps::chart-data deps::catalogue)
     if(TARGET chart-feature-store)
         target_link_libraries(windows-bundle-tests PRIVATE chart-feature-store)
         target_compile_definitions(windows-bundle-tests PRIVATE BBN_HAS_FEATURE_DATABASE)

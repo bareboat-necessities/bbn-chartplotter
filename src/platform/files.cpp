@@ -240,13 +240,13 @@ void initializeRuntime() {
     // libcurl uses Schannel, which verifies servers against the Windows
     // certificate store. The package carries no CA bundle.
     const auto root = executablePath().parent_path().parent_path();
-    const auto supply = [&](const wchar_t* name, const fs::path& relative) {
-        if (::_wgetenv(name)) return;
+    const auto supply = [&](const wchar_t* name, const fs::path& relative, bool replace = false) {
+        if (!replace && ::_wgetenv(name)) return;
         const auto value = root / relative;
         if (fs::exists(value)) ::_wputenv_s(name, value.c_str());
     };
-    supply(L"GDAL_DATA", "share/gdal");
-    supply(L"GDAL_DRIVER_PATH", "lib/gdalplugins");
+    // The package ships its own GDAL, whose tables must come from the same version.
+    supply(L"GDAL_DATA", "share/bbn-chartplotter/gdal", true);
     supply(L"PROJ_DATA", "share/proj");
     supply(L"FONTCONFIG_FILE", "etc/fonts/fonts.conf");
 }
