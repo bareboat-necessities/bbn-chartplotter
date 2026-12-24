@@ -20,7 +20,7 @@ using UtcTime = std::chrono::sys_time<std::chrono::milliseconds>;
 [[nodiscard]] GeoPoint subsolarPoint(UtcTime utc);
 
 // Strength of the night shadow, from 0 to 1. It is complete when the chart is
-// zoomed all the way out and gone once less than half the world fits across.
+// zoomed all the way out and gone where the world overview ends.
 [[nodiscard]] double nightShadowStrength(View view, Point viewport);
 
 } // namespace chart

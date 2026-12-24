@@ -385,9 +385,14 @@ void testDaylight() {
         chart::Navigation navigation;
         navigation.restore({{0, 0}, 1e9, rotation, tilt}, viewport);
         expect(close(chart::nightShadowStrength(navigation.view(), viewport), 1), "The widest view needs the full shadow");
-        navigation.zoom(0.75, {640, 400});
-        expect(close(chart::nightShadowStrength(navigation.view(), viewport), 0.5), "The shadow should fade while zooming in");
-        navigation.zoom(0.5, {640, 400});
+        double previous = 1;
+        while (chart::usesWorldOverview(navigation.view(), viewport)) {
+            const auto strength = chart::nightShadowStrength(navigation.view(), viewport);
+            expect(strength > 0 && strength <= previous, "The shadow should fade while zooming in");
+            previous = strength;
+            navigation.zoom(0.99, {640, 400});
+        }
+        expect(previous < 0.05, "The shadow should not vanish at once");
         expect(chart::nightShadowStrength(navigation.view(), viewport) == 0, "The shadow reached a regional view");
     }
 }

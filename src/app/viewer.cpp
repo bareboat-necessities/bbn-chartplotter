@@ -1149,7 +1149,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     status.initialProviders = initialProviderLayers(options);
     status.layers = {options.display, status.initialProviders, options.reliefStyle};
     status.layers.graticule = options.showGraticule.value_or(!options.display.inspecting());
-    status.layers.nightShadow = options.showNightShadow.value_or(!batchMode && !options.display.inspecting());
+    status.layers.nightShadow = options.showNightShadow.value_or(!batchMode && !options.isolatedLayer);
     ViewerUi ui(renderer, inspector, options.touchCrosshair, status.layers,
                 {.initialProviders = status.initialProviders, .basemapOnly = options.basemapOnly,
                  .localInputs = !options.sources.localInputs.empty(), .reliefEnabled = options.reliefEnabled,

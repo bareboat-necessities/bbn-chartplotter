@@ -96,6 +96,7 @@ struct Options {
     // Shown by default in the interactive viewer. A picture that depends on the
     // time of day needs an explicit choice.
     std::optional<bool> showNightShadow;
+    bool isolatedLayer{}; // --layer names anything but all.
 
     [[nodiscard]] bool autoInstallBasemap() const {
         return basemapEnabled && basemapAutoDownload && !sources.offline && !frames && snapshot.empty() &&

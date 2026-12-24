@@ -27,10 +27,13 @@ GeoPoint subsolarPoint(UtcTime utc) {
 }
 
 double nightShadowStrength(View view, Point viewport) {
+    if (!usesWorldOverview(view, viewport)) return 0;
     // Navigation stops zooming out when this footprint spans the world.
     const auto bounds = viewportBounds(view, viewport);
     const double share = std::max(bounds.east - bounds.west, bounds.north - bounds.south) / worldWidth;
-    return std::clamp(2 * share - 1, 0.0, 1.0);
+    // The share at the end of the world overview, which rotation changes.
+    const double end = share * worldWidth * 0.5 / longestViewEdge(view, viewport);
+    return end < 1 ? std::clamp((share - end) / (1 - end), 0.0, 1.0) : 0;
 }
 
 } // namespace chart

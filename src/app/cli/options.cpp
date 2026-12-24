@@ -374,6 +374,7 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--layer") {
             const auto layer = next();
             options.display.layers = inspectionMask(layer);
+            options.isolatedLayer = layer != "all";
             if (layer != "relief" && layer != "nautical" && layer != "all") nativeOptions = true;
         } else if (argument == "--msaa") {
             const auto samples = integer(next(), argument, 1, 4);
