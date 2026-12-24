@@ -33,7 +33,11 @@ public:
 
     [[nodiscard]] std::vector<TerrainTileId> registerSources(std::span<const RegionalReliefInputs> inputs);
     // Load new metadata and flush registrations. Run on a preparation worker.
+    // A catalog that another process holds is left for the next call.
     [[nodiscard]] std::vector<TerrainTileId> refresh(std::stop_token stop = {});
+    // Write every registration for a process that opens the same cache later.
+    // Waits for other writers and throws if the catalog stays unavailable.
+    void save(std::stop_token stop = {});
     [[nodiscard]] RegionalReliefInputs sources(TerrainTileId id) const;
     [[nodiscard]] bool mayContribute(TerrainTileId id) const;
     [[nodiscard]] std::vector<TerrainTileId> detailDomains(Bounds footprint = {}) const;

@@ -21,6 +21,7 @@
 #include <atomic>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <exception>
 #include <future>
@@ -33,6 +34,7 @@
 #include <shared_mutex>
 #include <string_view>
 #include <sys/stat.h>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -809,7 +811,7 @@ SourceStatement catalogStatement(sqlite3* db, const char* sql) {
     return result;
 }
 
-SourceDatabase openCatalog(const fs::path& path) {
+SourceDatabase openCatalog(const fs::path& path, std::chrono::milliseconds wait = std::chrono::milliseconds(150)) {
     fs::create_directories(path.parent_path());
     sqlite3* connection{};
     const auto status = sqlite3_open_v2(chart::platform::narrow(path).c_str(), &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE |
@@ -817,7 +819,7 @@ SourceDatabase openCatalog(const fs::path& path) {
     SourceDatabase db(connection, sqlite3_close);
     if (!db) throw std::runtime_error("Cannot allocate regional source catalog connection");
     checkCatalog(db.get(), status);
-    checkCatalog(db.get(), sqlite3_busy_timeout(db.get(), 150));
+    checkCatalog(db.get(), sqlite3_busy_timeout(db.get(), static_cast<int>(wait.count())));
     sqlite3_limit(db.get(), SQLITE_LIMIT_LENGTH, 64 * 1024);
     catalogSql(db.get(), "PRAGMA trusted_schema = OFF;"
                "PRAGMA journal_mode = WAL;"
@@ -936,8 +938,22 @@ struct RegionalTerrainInventory::Impl {
 
     Impl(fs::path path, ReliefProviderSelection selection) : cache(std::move(path)), providers(selection) {}
 
-    void persist(const std::map<fs::path, Entry>& changes, std::stop_token stop) {
-        auto* db = database.get();
+    fs::path catalogPath() const { return cache / "relief-v1" / "source-catalog.sqlite3"; }
+
+    std::map<fs::path, Entry> pendingChanges() const {
+        const std::shared_lock lock(mutex);
+        return pending;
+    }
+
+    // Requires an exclusive lock on the mutex.
+    void forgetPending(const std::map<fs::path, Entry>& saved) {
+        for (const auto& [path, entry] : saved) {
+            const auto current = pending.find(path);
+            if (current != pending.end() && sameRaster(current->second.source, entry.source)) pending.erase(current);
+        }
+    }
+
+    static void persist(sqlite3* db, const std::map<fs::path, Entry>& changes, std::stop_token stop) {
         catalogSql(db, "BEGIN IMMEDIATE");
         const auto rollback = [db](sqlite3*) {
             if (!sqlite3_get_autocommit(db)) sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
@@ -1002,20 +1018,16 @@ std::vector<TerrainTileId> RegionalTerrainInventory::registerSources(std::span<c
 
 std::vector<TerrainTileId> RegionalTerrainInventory::refresh(std::stop_token stop) {
     if (impl_->cache.empty() || stop.stop_requested()) return {};
-    std::map<fs::path, Impl::Entry> pending;
     const std::lock_guard worker(impl_->refreshMutex);
-    {
-        const std::shared_lock lock(impl_->mutex);
-        pending = impl_->pending;
-    }
+    const auto pending = impl_->pendingChanges();
     try {
         if (!impl_->database) {
-            const auto path = impl_->cache / "relief-v1" / "source-catalog.sqlite3";
+            const auto path = impl_->catalogPath();
             std::error_code error;
             if (pending.empty() && !fs::is_regular_file(path, error)) return {};
             impl_->database = openCatalog(path);
         }
-        if (!pending.empty()) impl_->persist(pending, stop);
+        if (!pending.empty()) Impl::persist(impl_->database.get(), pending, stop);
 
         auto* db = impl_->database.get();
         const auto query = catalogStatement(db,
@@ -1056,12 +1068,7 @@ std::vector<TerrainTileId> RegionalTerrainInventory::refresh(std::stop_token sto
 
         std::set<TerrainTileId> changed;
         const std::unique_lock lock(impl_->mutex);
-        for (const auto& [path, entry] : pending) {
-            const auto current = impl_->pending.find(path);
-            if (current != impl_->pending.end() && sameRaster(current->second.source, entry.source)) {
-                impl_->pending.erase(current);
-            }
-        }
+        impl_->forgetPending(pending);
         for (const auto& entry : fresh) {
             const auto relative = relativeSourcePath(entry.source.raster().path, impl_->cache);
             if (relative && impl_->pending.contains(*relative)) continue;
@@ -1074,6 +1081,27 @@ std::vector<TerrainTileId> RegionalTerrainInventory::refresh(std::stop_token sto
         impl_->database.reset();
         return {};
     }
+}
+
+void RegionalTerrainInventory::save(std::stop_token stop) {
+    if (impl_->cache.empty()) return;
+    const std::lock_guard worker(impl_->refreshMutex);
+    const auto pending = impl_->pendingChanges();
+    if (pending.empty()) return;
+    for (int attempt = 1; !stop.stop_requested(); ++attempt) {
+        try {
+            const auto db = openCatalog(impl_->catalogPath(), std::chrono::minutes(1));
+            Impl::persist(db.get(), pending, stop);
+            break;
+        } catch (const std::exception& error) {
+            // SQLite does not wait when two processes create the catalog.
+            if (attempt == 5) throw std::runtime_error(std::string("Cannot save the regional source catalog: ") + error.what());
+            std::this_thread::sleep_for(std::chrono::milliseconds(100) * attempt);
+        }
+    }
+    if (stop.stop_requested()) return;
+    const std::unique_lock lock(impl_->mutex);
+    impl_->forgetPending(pending);
 }
 
 RegionalReliefInputs RegionalTerrainInventory::sources(TerrainTileId id) const {
