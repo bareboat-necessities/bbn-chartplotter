@@ -6,25 +6,29 @@
 
 #include "core/chart.hpp"
 
-#include <SDL.h>
-
+#include <cstdint>
 #include <optional>
 #include <utility>
 
+// Panels that only hold a press do not need SDL in their headers.
+union SDL_Event;
+struct SDL_MouseWheelEvent;
+
 namespace chart::widgets {
 
-using Finger = std::pair<SDL_TouchID, SDL_FingerID>;
+// SDL's ids of the touch device and the finger.
+using Finger = std::pair<std::int64_t, std::int64_t>;
 
 // A mouse or finger event in logical pixels.
 struct PointerEvent {
     enum class Phase { down, move, up, wheel } phase{};
     Point position;
     std::optional<Finger> finger{}; // Empty for the mouse.
-    Uint8 button{};  // The mouse button that was pressed or released.
-    Uint32 held{};   // SDL's mask of mouse buttons that are down during a move.
+    std::uint8_t button{};  // The mouse button that was pressed or released.
+    std::uint32_t held{};   // SDL's mask of mouse buttons that are down during a move.
 
     // A finger or the left mouse button. Moves and the wheel have no button.
-    [[nodiscard]] bool primary() const { return finger || button == SDL_BUTTON_LEFT; }
+    [[nodiscard]] bool primary() const;
 };
 
 [[nodiscard]] bool isPointerEvent(const SDL_Event& event);

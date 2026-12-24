@@ -8,6 +8,8 @@
 #include "ui_widgets/shapes.hpp"
 #include "ui_widgets/text_layout.hpp"
 
+#include <SDL.h>
+
 #include <cmath>
 #include <iostream>
 #include <limits>

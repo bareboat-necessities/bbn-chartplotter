@@ -5,9 +5,13 @@
 #include "ui_widgets/pointer.hpp"
 #include "render/window_scale.hpp"
 
+#include <SDL.h>
+
 #include <cmath>
 
 namespace chart::widgets {
+
+bool PointerEvent::primary() const { return finger || button == SDL_BUTTON_LEFT; }
 
 bool isPointerEvent(const SDL_Event& event) {
     switch (event.type) {
