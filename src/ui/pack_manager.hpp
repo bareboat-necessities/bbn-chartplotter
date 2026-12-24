@@ -19,6 +19,8 @@ public:
     ~PackManager();
     bool open() const;
     void show();
+    // Leaves out hints for a mouse.
+    void setTouch(bool touch);
     bool handle(const SDL_Event& event, Point size);
     void draw(Renderer& renderer, Point size, ChartPalette palette, const View& view,
               std::optional<GeoPoint> boat);

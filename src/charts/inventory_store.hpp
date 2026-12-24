@@ -56,7 +56,6 @@ struct InventoryRevision {
     ChartInventoryCell cell;
     std::vector<CoveragePolygon> polygons;
     InventoryProducer producer;
-    std::string issueDate;
     std::string updateDate;
     std::string qualitySummary;
     std::string statusDetail;
@@ -139,6 +138,8 @@ public:
     // all heads untouched if any surviving member lacks its validated generation.
     [[nodiscard]] bool reconcileLocalArchive(const std::filesystem::path& source, std::string_view fingerprint,
                                              const std::unordered_set<std::string_view>& members, std::stop_token stop = {});
+    // Takes an installed chart out of use. Returns false if there is none.
+    bool withdraw(std::string_view identity, std::string_view reason);
     // Active heads and their retained rollback revisions protect the bundle.
     [[nodiscard]] bool generationProtected(std::string_view fingerprint) const;
     [[nodiscard]] bool rollback(std::string_view collection, std::string_view identity,

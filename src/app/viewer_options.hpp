@@ -9,6 +9,7 @@
 #include "relief/relief_providers.hpp"
 #include "relief/world_relief.hpp"
 #include "render/renderer.hpp"
+#include "ui/touch_mode.hpp"
 
 #include <filesystem>
 #include <optional>
@@ -78,6 +79,8 @@ struct Options {
     bool listChartProviders{};
     bool pruneCache{};
     bool touchCrosshair{};
+    TouchMode touchMode{TouchMode::automatic};
+    std::optional<double> uiScale; // Automatic when empty.
     bool overlayDemo{};
     bool overlayBenchmark{};
     bool help{};

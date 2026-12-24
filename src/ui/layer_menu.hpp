@@ -80,6 +80,8 @@ public:
     bool takePackRequest() { return std::exchange(packRequest_, false); }
     void setEntries(std::span<const LayerMenuEntry> entries);
     void setViewport(Point size, double bottomInset = 0);
+    // Taller rows and buttons for fingers. The hint then omits the keyboard shortcut.
+    void setTouch(bool touch);
     bool handle(const SDL_Event& event);
     [[nodiscard]] std::vector<LayerVisibilityChange> takeChanges();
     void draw(Renderer& renderer, bool showStatus);
@@ -111,6 +113,7 @@ private:
 
     Point size_{1280, 800};
     double windowHeight_{800};
+    bool touch_{};
     LayerMenuModel model_;
     std::vector<LayerVisibilityChange> changes_;
     std::size_t focus_{};

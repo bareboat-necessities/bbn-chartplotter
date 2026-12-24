@@ -3,6 +3,7 @@
 */
 
 #include "platform/files.hpp"
+#include "enc/iso8211.hpp"
 #include "enc/s57_slices.hpp"
 #include "scheduler/resource_manager.hpp"
 
@@ -27,129 +28,17 @@ namespace chart {
 namespace {
 namespace fs = std::filesystem;
 
-constexpr std::size_t leaderLength = 24;
 constexpr std::size_t maxRoots = 4096;
-constexpr char fieldEnd = '\x1e';
 constexpr unsigned featureName = 100;
-
-[[noreturn]] void invalidRecord() {
-    throw std::runtime_error("Invalid ISO 8211 record in S-57 source");
-}
 
 void checkStop(std::stop_token stop) {
     if (stop.stop_requested()) throw std::runtime_error("S-57 preparation canceled");
 }
 
-unsigned decimal(std::string_view text) {
-    unsigned value{};
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) invalidRecord();
-    return value;
+// GDAL clones the input bytes and field descriptors, then materializes geometry and indexes.
+std::size_t workingCost(const Iso8211Records& input) {
+    return input.record().size() * 8 + input.fieldCount() * 128 + 512;
 }
-
-std::uint32_t little(std::string_view text) {
-    std::uint32_t value{};
-    for (std::size_t index = 0; index < text.size(); ++index) {
-        value |= static_cast<std::uint32_t>(static_cast<unsigned char>(text[index])) << (8 * index);
-    }
-    return value;
-}
-
-using Input = std::unique_ptr<VSILFILE, decltype(&VSIFCloseL)>;
-
-std::string_view bytes(std::span<const char> data) {
-    return {data.data(), data.size()};
-}
-
-class ExchangeRecords {
-public:
-    ExchangeRecords(const fs::path& path, std::size_t workingBytes)
-        : file_(VSIFOpenL(chart::platform::narrow(path).c_str(), "rb"), VSIFCloseL), workingBytes_(workingBytes) {
-        if (!file_) throw std::runtime_error("Cannot open S-57 source " + path.string());
-    }
-
-    bool next() {
-        if (reuse_) {
-            const auto length = record_.size() - fieldsAt_;
-            const auto read = VSIFReadL(record_.data() + fieldsAt_, 1, length, file_.get());
-            if (read == 0 && VSIFEofL(file_.get())) return false;
-            if (!length || read != length) invalidRecord();
-            return true;
-        }
-        std::array<char, leaderLength> leader;
-        const auto read = VSIFReadL(leader.data(), 1, leader.size(), file_.get());
-        if ((read == 0 && VSIFEofL(file_.get())) || (read != 0 && leader[0] == '^')) return false;
-        if (read != leader.size()) invalidRecord();
-        fieldsAt_ = decimal(bytes(leader).substr(12, 5));
-        if (fieldsAt_ <= leaderLength) invalidRecord();
-        tagLength_ = digit(leader[23]);
-        sizeLength_ = digit(leader[20]);
-        offsetLength_ = digit(leader[21]);
-        entryWidth_ = tagLength_ + sizeLength_ + offsetLength_;
-        if ((fieldsAt_ - leaderLength - 1) % entryWidth_ != 0) invalidRecord();
-
-        record_.assign(leader.begin(), leader.end());
-        readBytes(fieldsAt_);
-        if (record_[fieldsAt_ - 1] != fieldEnd) invalidRecord();
-        auto length = static_cast<std::size_t>(decimal(bytes(leader).substr(0, 5)));
-        if (!length) {
-            length = fieldsAt_;
-            for (auto index = leaderLength; index + entryWidth_ <= fieldsAt_ - 1; index += entryWidth_) {
-                const auto [offset, size] = extent(index);
-                length = std::max(length, offset + size);
-            }
-        }
-        readBytes(length);
-        reuse_ = leader[6] == 'R';
-        if (reuse_) record_[6] = 'D';
-        return true;
-    }
-
-    char type() const { return record_[6]; }
-    std::string_view record() const { return bytes(record_); }
-    std::size_t fieldCount() const { return (fieldsAt_ - leaderLength - 1) / entryWidth_; }
-    // GDAL clones the input bytes and field descriptors, then materializes geometry and indexes.
-    std::size_t workingCost() const { return record_.size() * 8 + fieldCount() * 128 + 512; }
-
-    template<class Consume>
-    void fields(const Consume& consume) const {
-        for (auto index = leaderLength; index + entryWidth_ <= fieldsAt_ - 1; index += entryWidth_) {
-            const auto [offset, size] = extent(index);
-            if (offset > record_.size() || size > record_.size() - offset) invalidRecord();
-            auto value = bytes(record_).substr(offset, size);
-            if (!value.empty() && value.back() == fieldEnd) value.remove_suffix(1);
-            consume(bytes(record_).substr(index, tagLength_), value);
-        }
-    }
-
-private:
-    static unsigned digit(char value) {
-        if (value < '1' || value > '9') invalidRecord();
-        return static_cast<unsigned>(value - '0');
-    }
-
-    [[nodiscard]] std::pair<std::size_t, std::size_t> extent(std::size_t index) const {
-        const auto entry = bytes(record_).substr(index + tagLength_, sizeLength_ + offsetLength_);
-        return {fieldsAt_ + decimal(entry.substr(sizeLength_)), decimal(entry.substr(0, sizeLength_))};
-    }
-
-    void readBytes(std::size_t length) {
-        const auto previous = record_.size();
-        if (length < previous) invalidRecord();
-        if (length > workingBytes_) throw ResourcePressure("An S-57 source record exceeds the preparation budget");
-        record_.resize(length);
-        if (VSIFReadL(record_.data() + previous, 1, length - previous, file_.get()) != length - previous) {
-            invalidRecord();
-        }
-    }
-
-    Input file_;
-    std::size_t workingBytes_;
-    std::vector<char> record_;
-    std::size_t fieldsAt_{};
-    std::size_t tagLength_{}, sizeLength_{}, offsetLength_{}, entryWidth_{};
-    bool reuse_{};
-};
 
 struct RecordKey {
     unsigned name{};
@@ -213,7 +102,7 @@ std::bitset<1 << 16> knownClasses() {
         const auto* directory = CPLGetConfigOption("S57_CSV", nullptr);
         const auto* shared = CPLFindFile("gdal", std::string(name).c_str());
         const auto path = directory ? fs::path(directory) / name : fs::path(shared ? shared : "");
-        return Input(path.empty() ? nullptr : VSIFOpenL(chart::platform::narrow(path).c_str(), "rb"), VSIFCloseL);
+        return VsiFile(path.empty() ? nullptr : VSIFOpenL(chart::platform::narrow(path).c_str(), "rb"), VSIFCloseL);
     };
     auto input = open(file);
     if (!input && (profile == "Additional_Military_Layers" || profile == "Inland_Waterways")) {
@@ -231,11 +120,6 @@ std::bitset<1 << 16> knownClasses() {
         }
     }
     return result;
-}
-
-std::string updateExtension(unsigned number) {
-    auto text = std::to_string(number);
-    return "." + std::string(3 - text.size(), '0') + text;
 }
 
 class SliceIndex {
@@ -283,9 +167,9 @@ public:
             VSIStatBufL info;
             if (update != 0 && (VSIStatL(chart::platform::narrow(path).c_str(), &info) != 0 || !VSI_ISREG(info.st_mode))) break;
             ++fileCount_;
-            ExchangeRecords input(path, workingBytes_);
+            Iso8211Records input(path, workingBytes_);
             std::size_t position = 0;
-            if (!input.next() || input.type() != 'L') invalidRecord();
+            if (!input.next() || input.type() != 'L') invalidIso8211Record();
             addPayload(payload, input, update, position++, {});
             while (input.next()) {
                 checkStop(stop_);
@@ -295,13 +179,13 @@ public:
                 input.fields([&](std::string_view name, std::string_view value) {
                     if (name == "FRID" || name == "VRID") {
                         const bool feature = name == "FRID";
-                        if (record.name || value.size() < (feature ? 12U : 8U)) invalidRecord();
-                        record = {little(value.substr(0, 1)), little(value.substr(1, 4))};
+                        if (record.name || value.size() < (feature ? 12U : 8U)) invalidIso8211Record();
+                        record = {littleEndian(value.substr(0, 1)), littleEndian(value.substr(1, 4))};
                         if ((feature && record.name != featureName) || (!feature && !spatial(record.name))) {
-                            invalidRecord();
+                            invalidIso8211Record();
                         }
-                        if (feature) objectClass = little(value.substr(7, 2));
-                        operation = little(value.substr(feature ? 11 : 7, 1));
+                        if (feature) objectClass = littleEndian(value.substr(7, 2));
+                        operation = littleEndian(value.substr(feature ? 11 : 7, 1));
                     }
                 });
                 if (record.name) {
@@ -314,11 +198,11 @@ public:
                         if (name == "FSPT" && record.name == featureName) width = 8;
                         if (name == "VRPT" && record.name == 130) width = 9;
                         if (!width) return;
-                        if (value.size() % width != 0) invalidRecord();
+                        if (value.size() % width != 0) invalidIso8211Record();
                         for (std::size_t start = 0; start < value.size(); start += width) {
-                            const auto kind = little(value.substr(start, 1));
+                            const auto kind = littleEndian(value.substr(start, 1));
                             if ((name == "FSPT" && spatial(kind)) || (name == "VRPT" && kind == 120)) {
-                                link.integers(record.name, record.id, kind, little(value.substr(start + 1, 4)));
+                                link.integers(record.name, record.id, kind, littleEndian(value.substr(start + 1, 4)));
                                 link.run();
                             }
                         }
@@ -382,9 +266,9 @@ public:
 private:
     sqlite3* db() const { return database_.get(); }
 
-    static void addPayload(Statement& insert, const ExchangeRecords& input, unsigned update, std::size_t position,
+    static void addPayload(Statement& insert, const Iso8211Records& input, unsigned update, std::size_t position,
                            RecordKey key) {
-        insert.integers(update, position, key.name, key.id, input.workingCost());
+        insert.integers(update, position, key.name, key.id, workingCost(input));
         insert.blob(6, input.record());
         insert.run();
     }
@@ -460,11 +344,11 @@ std::optional<std::size_t> wholeS57CellWorkingBytes(const std::filesystem::path&
         auto path = base;
         path.replace_extension(updateExtension(update));
         try {
-            ExchangeRecords input(path, scanBytes);
-            if (!input.next() || input.type() != 'L') invalidRecord();
+            Iso8211Records input(path, scanBytes);
+            if (!input.next() || input.type() != 'L') invalidIso8211Record();
             do {
                 checkStop(stop);
-                const auto cost = input.workingCost();
+                const auto cost = workingCost(input);
                 if (cost > remaining) return false;
                 remaining -= cost;
             } while (input.next());

@@ -5,6 +5,7 @@
 #include "ui/language.hpp"
 #include "ui/chart_piano.hpp"
 #include "downloader/chart_provider.hpp"
+#include "render/window_scale.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -30,6 +31,11 @@ std::string chartName(const ChartStackEntry& key) {
 std::string scaleText(const ChartStackEntry& key) {
     if (key.scale) return "1:" + std::to_string(key.scale);
     return key.band ? ui::tr("Band") + " " + std::to_string(key.band) : ui::tr("Scale unknown");
+}
+
+// Names the standard only where the cell has a chart in both.
+std::string standardText(const ChartStackEntry& key, std::string text) {
+    return key.sharedCell.empty() ? text : (key.s101 ? "S-101 · " : "S-57 · ") + text;
 }
 
 OverlayScreenPath box(Bounds b, double r = 0, double mark = 0) {
@@ -75,7 +81,7 @@ void ChartPiano::setStack(std::vector<ChartStackEntry> stack, const ActivePlan& 
     // without invalidating unchanged buttons, text or touch targets.
     const bool sameKeys = std::ranges::equal(keys_, stack, [](const auto& a, const auto& b) {
         return a.id == b.id && a.scale == b.scale && a.band == b.band &&
-               a.name == b.name && a.available == b.available;
+               a.name == b.name && a.available == b.available && a.replaced == b.replaced;
     });
     if (sameKeys && top == top_ && hover_.empty() && menu_.empty()) {
         keys_ = std::move(stack);
@@ -106,6 +112,12 @@ void ChartPiano::layout(Point size, double bottomInset, ChartPalette palette, bo
         palette_ = palette;
         redraw_ = true;
     }
+}
+
+void ChartPiano::setTouch(bool touch) {
+    if (touch_ == touch) return;
+    touch_ = touch;
+    redraw_ = true;
 }
 
 void ChartPiano::cancel() {
@@ -152,6 +164,10 @@ ChartPiano::Input ChartPiano::activate(const Target& target, bool details) {
         if (select) {
             next->reference = key->id;
             next->single = target.action == Action::single;
+            if (key->replaced) {
+                for (const auto& other : keys_) if (other.sharedCell == key->sharedCell) next->editions.erase(other.id);
+                next->editions.insert(key->id);
+            }
         } else if (!hidden) {
             next->hidden.insert(key->id);
             if (key->id == next->reference) {
@@ -213,14 +229,12 @@ ChartPiano::Input ChartPiano::handle(const SDL_Event& event, Point center) {
         if (button != SDL_BUTTON_LEFT && button != SDL_BUTTON_RIGHT) return {};
         p = {double(event.button.x), double(event.button.y)};
     } else if (event.type == SDL_MOUSEWHEEL && event.wheel.which != SDL_TOUCH_MOUSEID) {
-        int x{}, y{};
 #if SDL_VERSION_ATLEAST(2, 26, 0)
-        x = event.wheel.mouseX;
-        y = event.wheel.mouseY;
+        const auto x = double(event.wheel.mouseX), y = double(event.wheel.mouseY);
 #else
-        SDL_GetMouseState(&x, &y);
+        const auto [x, y] = mousePosition();
 #endif
-        if (hit({double(x), double(y)}).action == Action::none && menu_.empty()) return {};
+        if (hit({x, y}).action == Action::none && menu_.empty()) return {};
         if (current(center) && event.wheel.y) page((event.wheel.y < 0) != (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED));
         return {true};
     } else return {};
@@ -339,7 +353,7 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
     const double left = std::floor((size_.x - reset - 2 * arrow - stride * count) * .5);
     strip_ = {left, y - 4, size_.x - left, bottom_};
     add(box(strip_, 6), {base, base, 1}, 95);
-    const bool automatic = quilt_->hidden.empty() && quilt_->reference.empty();
+    const bool automatic = quilt_->hidden.empty() && quilt_->reference.empty() && quilt_->editions.empty();
     control({left + 2, y, left + reset - 2, y + 48}, {Action::reset}, automatic ? ui::tr("Auto") : ui::tr("Reset"));
     double x = left + reset;
     if (arrow) {
@@ -358,7 +372,7 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
             isCommunityChart(key.id) ? color(203, 173, 255) : color(117, 226, 165);
         const auto dark = rasterIdentity(key.id) ? color(22, 77, 120) :
             isCommunityChart(key.id) ? color(84, 55, 125) : color(20, 92, 67);
-        const bool dim = hidden || !key.available;
+        const bool dim = hidden || !key.available || key.replaced;
         const auto fill = dim ? base : top && day ? bright : dark;
         const auto foreground = top && !dim && day ? color(9, 32, 43) : ink;
         const auto border = selected || focused ? rim : top ? ink : bright;
@@ -369,7 +383,8 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
         const double radius = quilt_->single ? 0 : 6;
         add(box(b, radius), {border, fill, selected || focused ? 3. : 1.}, 96);
         text({cx, y + 15}, chartName(key), stride - 16, 14, foreground);
-        text({cx, y + 34}, !key.available ? ui::tr("Unavailable") : hidden ? ui::tr("Hidden") : scaleText(key), stride - 16, 13, foreground);
+        text({cx, y + 34}, !key.available ? ui::tr("Unavailable") : hidden ? ui::tr("Hidden") :
+             standardText(key, key.replaced ? ui::tr("Replaced") : scaleText(key)), stride - 16, 13, foreground);
         if (hidden) {
             const auto red = color(235, 79, 74);
             add(box(b, radius, 16), {red, red, 0}, 97);
@@ -389,12 +404,14 @@ std::optional<ChartPiano::Drawing> ChartPiano::draw() {
         const bool hidden = quilt_->hidden.contains(key->id);
         const auto type = rasterIdentity(key->id) ? ui::tr("Raster") : isCommunityChart(key->id) ? "OSEA" : ui::tr("Vector");
         add(box({start, top, start + width, y - 7}, 6), {edge, base, 1}, 95);
-        if (!compactMenu) text({mid, top + 16}, chartName(*key) + "  ·  " + type + "  ·  " + scaleText(*key), width - 16, 15, ink);
+        if (!compactMenu) text({mid, top + 16}, chartName(*key) + "  ·  " + type + "  ·  " + standardText(*key, scaleText(*key)), width - 16, 15, ink);
         if (!key->available) {
             text({mid, top + 36}, ui::tr("Unavailable") + "  ·  " + ui::tr("Pick another chart or Reset"), width - 14, 13, ink);
         } else if (menu_.empty()) {
-            const auto state = hidden ? ui::tr("Hidden") : key->id == top_ ? ui::tr("In view") : ui::tr("Available");
-            text({mid, top + 36}, std::string(state) + "  ·  " + ui::tr("Hold or right-click for options"), width - 14, 13, ink);
+            const auto state = hidden ? ui::tr("Hidden") : key->replaced ? ui::tr("Replaced") :
+                key->id == top_ ? ui::tr("In view") : ui::tr("Available");
+            text({mid, top + 36}, std::string(state) + "  ·  " +
+                (touch_ ? ui::tr("Hold for options") : ui::tr("Hold or right-click for options")), width - 14, 13, ink);
         } else {
             const auto option = [&](int index, Action action, std::string label) {
                 const auto x = start + width * index / 3;

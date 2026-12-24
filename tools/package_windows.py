@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Complete an installed MSVC build into a portable Windows directory.
 
-usage: package_windows.py CONDA_PREFIX DIST_ROOT
+usage: package_windows.py CONDA_PREFIX GDAL_ROOT DIST_ROOT
 
-Copies the DLL closure of the executables and GDAL plugins from the
-conda-forge environment (tools/windows-environment.yml), the newest Visual C++
-runtime, GDAL, PROJ and fontconfig data, DejaVu fonts, and the licenses of
-every conda package that contributed a file.
+Copies the DLL closure of the executables from our GDAL (tools/build_gdal.sh)
+and the conda-forge environment (tools/windows-environment.yml), the newest
+Visual C++ runtime, PROJ and fontconfig data, DejaVu fonts, and the licenses
+of every conda package that contributed a file.
 """
 import json
 import os
@@ -130,7 +130,7 @@ class Stage:
                 self.copy(file, destination / file.relative_to(source))
 
 
-def package(prefix, root):
+def package(prefix, gdal, root):
     library = prefix / "Library"
     bin_dir = root / "bin"
     executables = [bin_dir / f"{name}.exe" for name in EXECUTABLES]
@@ -141,16 +141,14 @@ def package(prefix, root):
     # hold only what this run selects. CMake installs no DLLs into bin.
     for dll in bin_dir.glob("*.dll"):
         dll.unlink()
-    for managed in ("share/gdal", "share/proj", "lib/gdalplugins", "etc/fonts", "share/fontconfig"):
+    for managed in ("share/proj", "etc/fonts", "share/fontconfig"):
         shutil.rmtree(root / managed, ignore_errors=True)
     for font in (root / "share" / "fonts").glob("DejaVu*.ttf"):
         font.unlink()
 
-    # Data read at runtime. chart::platform::initializeRuntime() points GDAL,
-    # PROJ and fontconfig at these directories relative to bin.
-    stage.copy_tree(library / "share" / "gdal", root / "share" / "gdal")
+    # Data read at runtime. chart::platform::initializeRuntime() points PROJ
+    # and fontconfig at these directories relative to bin.
     stage.copy_tree(library / "share" / "proj", root / "share" / "proj")
-    stage.copy_tree(library / "lib" / "gdalplugins", root / "lib" / "gdalplugins")
     stage.copy_tree(library / "etc" / "fonts", root / "etc" / "fonts")
     stage.copy_tree(library / "share" / "fontconfig", root / "share" / "fontconfig")
     fonts = root / "share" / "fonts"
@@ -164,7 +162,7 @@ def package(prefix, root):
     config.write_text(text, encoding="utf-8")
 
     available = {}
-    for directory in (library / "bin", prefix):
+    for directory in (gdal / "bin", library / "bin", prefix):
         for dll in directory.glob("*.dll"):
             available.setdefault(dll.name.lower(), dll)
     runtimes = runtime_sources(prefix)
@@ -173,7 +171,7 @@ def package(prefix, root):
         runtime_dlls.update({dll.name.lower(): dll for dll in directory.glob("*.dll") if VC_RUNTIME.match(dll.name)})
     system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
 
-    pending = executables + list((root / "lib" / "gdalplugins").glob("*.dll"))
+    pending = list(executables)
     # The SDL2 compatibility library loads SDL3 dynamically.
     if "sdl3.dll" in available:
         stage.copy(available["sdl3.dll"], bin_dir / available["sdl3.dll"].name)
@@ -210,8 +208,8 @@ def package(prefix, root):
         raise RuntimeError("libcurl uses OpenSSL for TLS, which needs a bundled CA certificate file")
 
     # Attribute each copy to the conda package that installed its actual
-    # source. Files from outside the environment (the Visual Studio runtime)
-    # are listed with their own version and redistributable folder.
+    # source. Files from outside the environment (GDAL and the Visual Studio
+    # runtime) are listed with their own version and origin.
     from_prefix = set()
     inventory = []
     for destination, source in sorted(stage.sources.items()):
@@ -219,7 +217,8 @@ def package(prefix, root):
             from_prefix.add(source.relative_to(prefix).as_posix().lower())
         except ValueError:
             version = ".".join(map(str, file_version(source)))
-            inventory.append(f"{destination.relative_to(root).as_posix()} {version} Visual Studio {source.parent.name}")
+            origin = "tools/build_gdal.sh" if source.is_relative_to(gdal) else f"Visual Studio {source.parent.name}"
+            inventory.append(f"{destination.relative_to(root).as_posix()} {version} {origin}")
     packages = []
     for record_path in sorted((prefix / "conda-meta").glob("*.json")):
         record = json.loads(record_path.read_text(encoding="utf-8"))
@@ -238,6 +237,6 @@ def package(prefix, root):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 4:
         sys.exit(__doc__)
-    package(Path(sys.argv[1]), Path(sys.argv[2]))
+    package(*map(Path, sys.argv[1:]))

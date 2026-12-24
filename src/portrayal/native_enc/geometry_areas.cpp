@@ -8,7 +8,7 @@ namespace chart {
 
 namespace native_enc_detail {
 
-void GeometryReader::polygon(const OGRPolygon& source, std::string_view acronym, const OGRFeature& feature,
+void GeometryReader::polygon(const OGRPolygon& source, std::string_view acronym, const ChartRow& feature,
              const Style& style) {
     const auto component = polygonComponent_++;
     const auto* exterior = source.getExteriorRing();
@@ -111,7 +111,7 @@ bool GeometryReader::add_projected_ring(OGRPolygon& polygon, const OGRLinearRing
 }
 
 void GeometryReader::fill_and_symbol(const OGRPolygon& polygon, std::string_view acronym,
-                     const OGRFeature& feature, const Style& style, const AreaGeometryCache::Digest* digest,
+                     const ChartRow& feature, const Style& style, const AreaGeometryCache::Digest* digest,
                      std::size_t component, bool replayed) {
     const auto ctx = geos_.context;
     GeosGeometry shape(polygon.exportToGEOS(ctx), GeosDeleter{ctx});
@@ -514,7 +514,7 @@ void GeometryReader::patterned_fill(const OGRPolygon& polygon, const Chart1Fill&
 }
 
 void GeometryReader::place_symbol(GeosGeometry shape, const GeosGeometry& location,
-                  std::string_view acronym, const OGRFeature& feature) {
+                  std::string_view acronym, const ChartRow& feature) {
     const auto ctx = geos_.context;
     XY position{};
     if (location && GEOSGeomGetX_r(ctx, location.get(), &position.x) &&

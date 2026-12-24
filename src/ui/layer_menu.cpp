@@ -48,48 +48,64 @@ struct NumberControls {
 };
 
 struct Layout {
-    Layout(Point size, std::size_t page, std::size_t layerCount) {
+    Layout(Point size, std::size_t page, std::size_t layerCount, bool touch) {
         const auto inset = std::min({8., size.x / 24, size.y / 24});
         const auto available = size.y - 2 * inset;
         const auto scale = std::clamp(available / 150, 0.1, 1.0);
-        const auto header = 46 * scale;
-        rowHeight = 36 * scale;
-        const auto footer = 40 * scale;
+        const auto header = (touch ? 50 : 46) * scale;
+        rowHeight = (touch ? 48 : 36) * scale;
+        const auto footer = (touch ? 54 : 40) * scale;
         const auto slots = std::max<std::size_t>(1, layerCount);
         const bool paged = slots > maximumPageRows || available < header + slots * rowHeight + footer;
-        const auto pager = paged ? 28 * scale : 0.;
-        rows = static_cast<std::size_t>(std::clamp(std::floor((available - header - footer - pager) /
+        // A phone on its side has width to spare: one row holds every button, and
+        // the layers use two columns where both stay readable.
+        const bool wide = touch && paged && available < 420 && size.x >= 500;
+        const std::size_t columns = wide && size.x >= 630 ? 2 : 1;
+        const auto pager = paged && !wide ? (touch ? 50 : 28) * scale : 0.;
+        lines = static_cast<std::size_t>(std::clamp(std::floor((available - header - footer - pager) /
             rowHeight), 1., static_cast<double>(std::min(slots, maximumPageRows))));
+        rows = lines * columns;
         pageCount = (slots - 1) / rows + 1;
-        const auto width = std::min(340., size.x - 2 * inset);
-        panel = {size.x - inset - width, inset, size.x - inset, inset + header + rows * rowHeight + pager + footer};
+        const auto width = std::min(wide ? 760. : touch ? 420. : 340., size.x - 2 * inset);
+        panel = {size.x - inset - width, inset, size.x - inset, inset + header + lines * rowHeight + pager + footer};
         first = std::min(page, pageCount - 1) * rows;
         rowTop = panel.south + header;
-        body = {panel.west + inset, rowTop, panel.east - inset, rowTop + rows * rowHeight};
-        const auto buttonWidth = (body.east - body.west) / 3;
+        body = {panel.west + inset, rowTop, panel.east - inset, rowTop + lines * rowHeight};
+        columnWidth = (body.east - body.west) / double(columns);
+        const auto buttonWidth = (body.east - body.west) / (wide ? 6 : 3);
         const auto controlsTop = body.north + pager + 2 * scale;
         for (std::size_t index = 0; index < controls.size(); ++index) {
-            const auto x = body.west + index * buttonWidth;
+            const auto x = body.west + (index + (wide ? 3 : 0)) * buttonWidth;
             controls[index] = {x + scale, controlsTop, x + buttonWidth - scale, panel.north - 5 * scale};
         }
         if (pageCount > 1) {
-            back = {body.west + scale, body.north + scale, body.west + buttonWidth - scale,
-                    body.north + pager - scale};
-            more = {body.east - buttonWidth + scale, back.south, body.east - scale, back.north};
+            const auto top = wide ? controlsTop : body.north + scale;
+            const auto bottom = wide ? controls.front().north : body.north + pager - scale;
+            const auto cell = [&](double index) -> Bounds {
+                const auto x = body.west + index * buttonWidth;
+                return {x + scale, top, x + buttonWidth - scale, bottom};
+            };
+            back = cell(0);
+            pageNumber = cell(1);
+            more = cell(2);
         }
-        badge = {panel.east - std::min(186., width), panel.south, panel.east, panel.south + 28 * scale};
+        badge = {panel.east - std::min(186., width), panel.south, panel.east, panel.south + (touch ? 44 : 28) * scale};
         textScale = scale;
+        numberButton = touch ? 48 : 34;
     }
 
     [[nodiscard]] Bounds row(std::size_t index) const {
-        const auto top = rowTop + (index - first) * rowHeight;
-        return {body.west, top, body.east, top + rowHeight - textScale};
+        const auto slot = index - first;
+        const auto top = rowTop + (slot % lines) * rowHeight;
+        const auto west = body.west + (slot / lines) * columnWidth;
+        return {west, top, west + columnWidth - (columnWidth < body.east - body.west ? textScale : 0),
+                top + rowHeight - textScale};
     }
 
     [[nodiscard]] NumberControls numeric(Bounds area) const {
         const auto width = area.east - area.west;
         const auto padding = std::min(5 * textScale, width / 20);
-        const auto button = std::min(34 * textScale, width / 6);
+        const auto button = std::min(numberButton * textScale, width / 6);
         const auto value = std::min(64 * textScale, width / 3);
         const auto right = area.east - padding;
         const auto top = area.south + padding;
@@ -104,10 +120,11 @@ struct Layout {
                 panel.east - 4, rowTop - 3};
     }
 
-    Bounds panel, body, back, more, badge;
+    Bounds panel, body, back, pageNumber, more, badge;
     std::array<Bounds, 3> controls;
-    double rowTop{}, rowHeight{}, textScale{};
-    std::size_t first{}, rows{}, pageCount{};
+    double rowTop{}, rowHeight{}, columnWidth{}, textScale{}, numberButton{34};
+    // A page holds rows of layers, stacked in columns of so many lines.
+    std::size_t first{}, rows{}, lines{}, pageCount{};
 };
 
 } // namespace
@@ -233,7 +250,7 @@ void LayerMenu::setEntries(std::span<const LayerMenuEntry> entries) {
     } else {
         focus_ = current.size() + control;
     }
-    const Layout layout(size_, page_, current.size());
+    const Layout layout(size_, page_, current.size(), touch_);
     page_ = focus_ < current.size() ? focus_ / layout.rows : std::min(page_, layout.pageCount - 1);
     changeControls();
 }
@@ -245,7 +262,16 @@ void LayerMenu::setViewport(Point size, double bottomInset) {
     if (size == size_) return;
     size_ = size;
     const auto count = model_.entries().size();
-    const Layout layout(size_, page_, count);
+    const Layout layout(size_, page_, count, touch_);
+    page_ = focus_ < count ? focus_ / layout.rows : std::min(page_, layout.pageCount - 1);
+    changeControls();
+}
+
+void LayerMenu::setTouch(bool touch) {
+    if (touch_ == touch) return;
+    touch_ = touch;
+    const auto count = model_.entries().size();
+    const Layout layout(size_, page_, count, touch_);
     page_ = focus_ < count ? focus_ / layout.rows : std::min(page_, layout.pageCount - 1);
     changeControls();
 }
@@ -269,7 +295,7 @@ void LayerMenu::select(std::size_t control) {
     focus_ = control;
     const auto count = model_.entries().size();
     if (control < count) {
-        const auto page = control / Layout(size_, page_, count).rows;
+        const auto page = control / Layout(size_, page_, count, touch_).rows;
         if (page != page_) changeControls();
         page_ = page;
     }
@@ -277,7 +303,7 @@ void LayerMenu::select(std::size_t control) {
 }
 
 void LayerMenu::turnPage(int direction) {
-    const Layout layout(size_, page_, model_.entries().size());
+    const Layout layout(size_, page_, model_.entries().size(), touch_);
     if (direction < 0 && page_ > 0) select((page_ - 1) * layout.rows);
     if (direction > 0 && page_ + 1 < layout.pageCount) select((page_ + 1) * layout.rows);
 }
@@ -314,7 +340,7 @@ void LayerMenu::activate(Target target) {
 std::optional<LayerMenu::Target> LayerMenu::hit(Point position) const {
     if (!ready_) return {};
     const auto count = model_.entries().size();
-    const Layout layout(size_, page_, count);
+    const Layout layout(size_, page_, count, touch_);
     const Controls actions(count);
     if (!open()) return statusVisible_ && contains(layout.badge, position) ? std::optional{Target{actions.status}} : std::nullopt;
     if (contains(layout.packs(), position)) return Target{actions.packs};
@@ -368,7 +394,13 @@ bool LayerMenu::pointer(const SDL_Event& event) {
         }
         if (released && press_->finger == finger) {
             const auto target = press_->target;
+            const Point moved{position.x - press_->start.x, position.y - press_->start.y};
             press_.reset();
+            // A finger has no wheel. A swipe turns the page like a book or a list.
+            if (open() && finger && std::max(std::abs(moved.x), std::abs(moved.y)) > 40) {
+                turnPage((std::abs(moved.x) > std::abs(moved.y) ? moved.x : moved.y) < 0 ? 1 : -1);
+                return true;
+            }
             if (target && hit(position) == target) {
                 if (target->control < Controls(model_.entries().size()).focusCount) select(target->control);
                 activate(*target);
@@ -451,7 +483,7 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
     const auto shownColour = color(162, 227, 195);
     const auto hiddenColour = color(251, 203, 136);
     const auto count = entries.size();
-    const Layout layout(size_, page_, count);
+    const Layout layout(size_, page_, count, touch_);
     const Controls actions(count);
     const auto scaling = layout.textScale;
     auto add = [&](OverlayGeometry geometry, OverlayStyle style, int z) {
@@ -473,14 +505,14 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
         box(layout.panel, panel, 200);
         const auto headingX = layout.body.west + 4 * scaling;
         const auto headingWidth = layout.body.east - headingX - 4 * scaling;
-        label({headingX, layout.panel.south + 14 * scaling}, ui::tr("Layers"), headingWidth - 86, 18, true);
+        label({headingX, layout.panel.south + (touch_ ? 17 : 14) * scaling}, ui::tr("Layers"), headingWidth - 86, 18, true);
         button(layout.packs(), "Packs", primary);
         const bool suppressesComposites = std::ranges::any_of(entries, [&](const LayerMenuEntry& entry) {
             return entry.suppressesCompositesWhenHidden && !model_.visible(&entry - entries.data());
         });
         const auto message = suppressesComposites ? ui::tr("Filtering disables composite chart images") :
             ui::tr("Changes take effect with Apply");
-        label({headingX, layout.panel.south + 34 * scaling}, message, headingWidth - 86, 13, true);
+        label({headingX, layout.panel.south + (touch_ ? 37 : 34) * scaling}, message, headingWidth - 86, 13, true);
         for (auto index = layout.first; index < std::min(layout.first + layout.rows, count); ++index) {
             const auto area = layout.row(index);
             const auto padding = 6 * scaling;
@@ -524,15 +556,15 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
         if (layout.pageCount > 1) {
             if (page_ > 0) button(layout.back, ui::tr("Back"), row);
             if (page_ + 1 < layout.pageCount) button(layout.more, ui::tr("More"), row);
-            label({layout.panel.center().x, layout.more.center().y},
+            label(layout.pageNumber.center(),
                   std::to_string(page_ + 1) + " / " + std::to_string(layout.pageCount),
-                  layout.controls.front().east - layout.controls.front().west, 13);
+                  layout.pageNumber.east - layout.pageNumber.west, 13);
         }
         button(layout.controls[0], ui::tr("Show all"), focus_ == actions.showAll ? focus : row);
         button(layout.controls[1], ui::tr("Cancel"), focus_ == actions.cancel ? focus : row);
         button(layout.controls[2], ui::tr("Apply"), focus_ == actions.apply ? focus : primary);
     } else if (showBadge) {
-        button(layout.badge, ui::tr("Layers hidden") + " · Shift+L", panel);
+        button(layout.badge, ui::tr("Layers hidden") + (touch_ ? "" : " · Shift+L"), panel);
     }
     for (const auto id : previous) {
         if (id >= firstId + overlays_.size()) batch.remove.push_back(id);

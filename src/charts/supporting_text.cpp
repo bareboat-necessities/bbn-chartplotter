@@ -5,6 +5,8 @@
 #include "platform/files.hpp"
 #include "charts/supporting_text.hpp"
 #include "downloader/enc_archive.hpp"
+#include "enc/osea.hpp"
+#include "enc/s101_text.hpp"
 
 #include <cpl_conv.h>
 #include <cpl_string.h>
@@ -257,7 +259,8 @@ SupportingTextResult readSupportingText(const DatasetGeneration& generation, con
     checkStop(stop);
     SupportingTextResult result;
     appendReferences(result, feature.sourceAttributes, options.maxDocuments, true);
-    appendReferences(result, feature.attributes, options.maxDocuments, false);
+    appendReferences(result, isNativeS101(metadata) && !options.language.empty()
+        ? inPreferredLanguage(feature.attributes, options.language) : feature.attributes, options.maxDocuments, false);
     if (result.documents.empty()) return result;
     if (options.resources) {
         const auto bytes = options.maxBytes * 8 + options.maxDocuments * 4096 + 128 * 1024;

@@ -15,7 +15,9 @@
 #include "ui/pack_manager.hpp"
 #include "ui/selection_inspector.hpp"
 #include "ui/status_bar.hpp"
+#include "ui/touch_controls.hpp"
 #include "ui/touch_crosshair.hpp"
+#include "ui/touch_mode.hpp"
 #include "ui/viewer_interaction.hpp"
 #include "ui/viewer_layers.hpp"
 
@@ -23,6 +25,14 @@
 #include <tuple>
 
 namespace chart::app {
+
+// Settings the touch menu shows that the viewer owns.
+struct TouchMenuState {
+    bool safety{}; // The safety thresholds can be edited.
+    double safetyContour{}, safetyDepth{};
+    std::optional<bool> originalRaster{}; // Empty without raster charts.
+    bool fullscreen{};
+};
 
 struct UiFrame {
     Point logical;
@@ -33,6 +43,7 @@ struct UiFrame {
     bool official{};
     bool osmBasemap{};
     StatusContent status{};
+    TouchMenuState touch{};
 };
 
 // Main-thread controls share one screen-space layer. Only the piano's geographic
@@ -40,7 +51,7 @@ struct UiFrame {
 class ViewerUi {
 public:
     ViewerUi(Renderer& renderer, SelectionInspector& inspector, bool touchCrosshair,
-             ViewerLayers& layers, LayerMenuOptions options);
+             ViewerLayers& layers, LayerMenuOptions options, TouchMode touchMode = TouchMode::automatic);
 
     // The viewer supplies the active chart stack and consumes the resulting quilt.
     [[nodiscard]] ChartPiano& piano() { return piano_; }
@@ -61,11 +72,16 @@ public:
     navigation::Context tab{};
     void drawGeography(const UiFrame&);
     bool geoInput(const SDL_Event&, Point);
+    [[nodiscard]] Bounds geographyPanel(Point size) const;
+#else
+    [[nodiscard]] Bounds geographyPanel(Point) const { return {}; }
 #endif
     std::unique_ptr<hydro::Worker> water;
     Uint32 waterEvent{};
     void drawHydro(const UiFrame&);
     bool hydroInput(const SDL_Event&, Point);
+    // Boxes of the open panels. Empty while they are closed or do not fit.
+    [[nodiscard]] Bounds stationPanel(Point size) const;
     struct Marker { Point point; std::string id; int bin; hydro::Product product; bool eventsOnly{}; };
     std::vector<Marker> markers;
     std::optional<Marker> selectedStation;
@@ -80,7 +96,9 @@ public:
     bool tick(Interaction&, const navigation::NavigationState*, bool& moved);
     enum class Action { none, redraw, providersChanged, quiltChanged };
     [[nodiscard]] Action handle(const SDL_Event& event, Point size, Interaction& interaction);
-    void handlePick(Interaction::Action action, Point position);
+    void handlePick(Interaction::Action action, Point position, bool finger = false);
+    // The next key pressed on the touch controls.
+    [[nodiscard]] std::optional<SDL_Event> takeInput() { return touch_.takeInput(); }
     [[nodiscard]] bool updateInspection();
     void invalidate(bool moved);
     void draw(UiFrame frame, const ActivePlan& plan);
@@ -91,6 +109,15 @@ private:
     Action applyLayers(Interaction& interaction);
     bool measureInput(const SDL_Event& event, Interaction& interaction);
     void drawMeasure(const UiFrame& frame);
+    [[nodiscard]] bool touchActive() const;
+    // A panel that reaches this far east leaves a strip below it for a row of touch
+    // buttons and the attribution.
+    [[nodiscard]] bool underTouchButtons(Point size, double east) const;
+    static constexpr double touchRowHeight = 82;
+    // Top of the lower controls.
+    [[nodiscard]] double chartBottom(Point size) const;
+    [[nodiscard]] std::vector<TouchControls::Tile> touchMenu(const UiFrame& frame) const;
+    void drawTouch(const UiFrame& frame, std::string editor);
     void resetInspection();
     bool vesselInput(const SDL_Event&, Point);
     void drawVessel(const UiFrame&);
@@ -116,6 +143,9 @@ private:
     PackManager packs_;
     ChartPiano piano_;
     MeasureTool measure_;
+    TouchControls touch_;
+    const TouchMode touchMode_;
+    bool touchscreen_{};
     StatusBar statusBar_;
     bool traceStatus_{};
     std::string lastStatus_;

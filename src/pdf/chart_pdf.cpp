@@ -478,7 +478,9 @@ int run(const Options& options) {
     auto atlas = load_portrayal_atlas(options.cache / "portrayal", options.catalogue, options.offline, options.palette);
     std::cout << "Portrayal atlas cache " << (atlas.cache_hit ? "hit" : "miss") << " ("
               << atlas.symbols.size() << " entries, " << atlas.image.width << 'x' << atlas.image.height << ")\n";
-    const std::string render_version = std::string(CHART_SCENE_VERSION) + ':' + atlas.digest + portrayal_cache_suffix(settings);
+    // S-101 charts were once drawn from S-57 names.
+    const std::string render_version = std::string(CHART_SCENE_VERSION) + ':' + atlas.digest + portrayal_cache_suffix(settings) +
+                                       (isS101Cell(cells.front()) ? ":native" : "");
     const auto key = scene_cache_key(cells, render_version);
     const auto cache_file = options.cache / "scenes" / (key + ".bin");
     auto cached = read_scene_cache(cache_file);

@@ -33,14 +33,35 @@ chartplotter /path/to/US5BOSCD.000
 chartplotter /path/to/ENC_ROOT
 ```
 
-Debian 13 supports S-57. To open an unencrypted S-101 cell with `chartplotter FILE.000`, use a GDAL build with the [S101 vector driver](https://gdal.org/en/latest/drivers/vector/s101.html) and prepare the native portrayal catalogue.
-
 For NOAA ENC Viewer imagery, switch on **NOAA online tiles** or use `--portrayal noaa`. Zooming requests an image at the new scale. Reopen the same extent and window size to reuse a cached image. The composite covers the charts selected in the piano. Turn it off to see individual charts.
 
 ```sh
 chartplotter --cell US5BOSCD --portrayal noaa --size 1280x800 --prepare-only
 chartplotter --cell US5BOSCD --portrayal noaa --size 1280x800 --offline
 ```
+
+### S-101 charts
+
+BBN opens unencrypted S-101 charts: one `.000` file, a folder, or an S-100 exchange set with its `CATALOG.XML`, as a folder or a ZIP.
+
+```sh
+chartplotter /path/to/S100_ROOT
+chartplotter /path/to/exchange-set.zip
+```
+
+![A made-up S-101 chart by day and at night](s101/harbour.png)
+
+*A made-up chart. The names, light sectors and restricted area are drawn by the rules of the IHO.*
+
+BBN keeps each S-101 chart in the cache folder. An update set can hold only the new files, so open it the same way when it arrives.
+
+- Updates are applied in order. When one is missing, damaged or too old, the chart stays at its last good update and BBN names the problem. A later update waits until the missing one arrives.
+- A new edition or a reissue replaces the chart. A cancellation removes it.
+- When you have the S-57 and the S-101 chart of the same cell, BBN draws the one with the later issue date, or the S-101 chart if the dates are equal. The [chart piano](../README.md#chart-piano) shows both and marks the other one **Replaced**. Tap that key to draw it instead. **Reset** returns to the automatic choice.
+
+The details panel shows restrictions, contacts, service hours, nautical information and quality, along with the edition and issue date. Text appears in the interface language where the chart has it, then in English, then in the first language it has. `chart-query` prints the same details with its `search` and `point` commands. Choose the language with `--language`, for example `--language fr`.
+
+Read the warnings in the [status bar](#status-bar) and the details panel. BBN draws a chart that has names from outside the IHO feature catalogue 2.1.0, and lists those names. Charts of the 1.x editions are test data. **BBN does not check signatures**, so it cannot tell whether a chart is genuine. Encrypted charts do not open.
 
 ### Raster sheets
 
@@ -198,6 +219,21 @@ Use `--chart-cell openseamap:b5_247500000_600000000` with `--chart-provider open
 **F7** edits the safety contour and **F8** edits the safety depth in the native viewer. Enter metres and press **Enter** to apply or **Esc** to cancel. The [status bar](#status-bar) shows preparation progress and failures. Expand it to compare requested and effective values. If a change fails, the previous settings stay active. Re-enter the value to retry.
 
 Each cell uses the requested safety contour or its next deeper encoded contour. If neither exists, the viewer reports the contour as unavailable and applies the requested threshold to depth areas. The safety depth controls sounding emphasis separately. Changing display units leaves both thresholds in metres. See [IHO S-52 §3.2.2](https://iho.int/uploads/user/pubs/standards/s-52/S-52%20Edition%206.1.1%20-%20June%202015.pdf#page=40) and [IHO S-98 §11.6.1](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf#page=29).
+
+### Phones and touchscreens
+
+A touchscreen, or a display under 500 logical pixels on its short side, adds touch buttons to the chart. The layout adapts to upright and sideways phones from 320 pixels across.
+
+- **+** and **−** zoom. You can also pinch. Drag with one finger to pan and with three to rotate and tilt.
+- **☰** opens the menu. Tiles with a green value show the current setting. Colors, detail and sounding units change with each tap. The others close the menu. Tap ✕ or the chart to go back.
+- **Safety contour** and **Safety depth** open a keypad. Enter metres and tap **Apply**.
+- Tap near a symbol to inspect it. Tap the same place again for the next object there. For small or crowded objects, turn on **Center cursor** and move the chart under it.
+- Swipe sideways in Layers to change pages. Hold a chart key for its options.
+
+| Option | Effect |
+| --- | --- |
+| `--touch-controls auto`, `on` or `off` | Show the touch buttons when a touchscreen is found or first used (default), always or never. |
+| `--ui-scale auto` or `0.5`-`4` | Enlarge the controls, texts and chart symbols together. Automatic scaling enlarges them only on phones with dense displays, to about 160 logical pixels per inch. Set it yourself if they look too small or too large. |
 
 ### Status bar
 

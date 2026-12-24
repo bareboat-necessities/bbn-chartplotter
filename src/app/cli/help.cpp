@@ -189,7 +189,10 @@ Viewer and diagnostics
   --size WIDTHxHEIGHT             Set the window size (default 1280x800).
   --frames COUNT                  Exit after presenting COUNT frames.
   --snapshot FILE.png             Save a PNG after chart preparation and exit.
-  --touch-crosshair               Enable the center cursor and touch controls.
+  --touch-controls auto|on|off    Show zoom, menu and keypad buttons (default auto).
+                                  Auto needs a touchscreen or a phone-sized display.
+  --ui-scale auto|FACTOR          Enlarge controls and symbols (0.5-4, default auto).
+  --touch-crosshair               Start with the center cursor.
   --pick-tolerance PX             Pick radius (0-32 logical pixels, default 5).
   --overlay-demo                  Show simulated traffic, route and range rings.
   --overlay-benchmark             Time traffic, raster and pan updates.
@@ -227,6 +230,7 @@ Viewer controls
   Shift+L opens the Layers panel. Toggle individual chart providers,
   NOAA online tiles, chart features, relief and basemap, then choose Apply.
   O toggles the original KAP image when raster filtering is enabled.
+  Touchscreens show + and - buttons and a menu with these commands.
   F9 reports chart visibility and cache usage. Esc closes the panel, ruler or viewer.
 
 Without inputs, the viewer reopens the last view or starts at US5NYCBG.

@@ -8,19 +8,26 @@ channels:
   - conda-forge
 dependencies:
   # Chart data, terrain and downloads
-  - libgdal-core >=3.10
-  - libgdal-netcdf          # GEBCO and regional relief grids
   - geos >=3.10
   - proj
   - libcurl >=7.68
   - libarchive
-  - libxml2
+  - libxml2-devel
   - libpng
   - zstd
   - liblzma-devel
   - openssl
   - libsqlite
   - nlohmann_json
+  # Also used by GDAL, which tools/build_gdal.sh builds
+  - expat
+  - geotiff
+  - json-c
+  - libdeflate
+  - libnetcdf               # GEBCO and regional relief grids
+  - libtiff
+  - openjpeg
+  - zlib
   # Portrayal catalogue, screen text and PDF export
   - cairo
   - pango

@@ -341,7 +341,7 @@ Sheet inspectSheet(const ProviderCell& advertised, const fs::path& source, std::
     };
     assignCommon(&Panel::edition, revision.cell.edition);
     assignCommon(&Panel::revision, revision.cell.update);
-    assignCommon(&Panel::publicationDate, revision.issueDate);
+    assignCommon(&Panel::publicationDate, revision.cell.issueDate);
     assignCommon(&Panel::noticeDate, revision.updateDate);
     if (sheet.title.empty()) sheet.title = sheet.panels.front().title;
     if (decodedScale) revision.cell.compilationScale = decodedScale;
@@ -626,7 +626,7 @@ std::optional<Chart> buildChart(std::shared_ptr<const DatasetGeneration> generat
     page->producer = revision.producer;
     page->edition = revision.cell.edition;
     page->revision = revision.cell.update;
-    page->publicationDate = revision.issueDate;
+    page->publicationDate = revision.cell.issueDate;
     page->notice = commonPanelValue(sheet, &Panel::notice);
     const bool peru = revision.cell.provider == ChartProvider::peru;
     const bool river = peru && (revision.cell.cell == "4101" || revision.cell.cell.starts_with("4101-") ||
@@ -836,7 +836,6 @@ RasterInstallResult installRasterGeneration(const ProviderCell& cell, const fs::
     revision.cell = cell.inventoryCell(cache);
     revision.cell.fingerprint = fingerprint;
     revision.producer = cell.producer.empty() ? chartProvider(cell.provider).producer : cell.producer.text();
-    revision.issueDate = cell.issueDate;
     revision.providerFingerprint = cell.packageVersion;
     revision.standard = InventoryStandard::bsbKap;
     revision.horizontalCrs = HorizontalCrs::epsg4326;
@@ -1050,7 +1049,7 @@ static BrazilRasterImportSummary importBrazilRasterSheets(std::span<const Brazil
             const auto known = [](const std::string& value) { return value.empty() ? "unknown" : value.c_str(); };
             report << id << " | " << (result.installed ? "installed" : "installed chart retained")
                 << " | edition=" << known(active->cell.edition) << " | revision=" << known(active->cell.update)
-                << " | edition date=" << known(active->issueDate) << " | notice date=" << known(active->updateDate)
+                << " | edition date=" << known(active->cell.issueDate) << " | notice date=" << known(active->updateDate)
                 << '\n';
         } catch (const std::exception& failure) {
             checkStop(stop);

@@ -4,6 +4,7 @@
 
 #include "enc/enc_signals.hpp"
 #include "enc/enc_codes.hpp"
+#include "portrayal/point_fields.hpp"
 
 #include <ogr_feature.h>
 
@@ -87,7 +88,7 @@ bool groupCharacter(char c) {
 
 // The S-57 SIGGRP field is ordered. Keep blank positions for combined lights
 // and accept a bare field as one group for encodings encountered in practice.
-std::vector<std::string_view> signalGroups(std::string_view text) {
+std::vector<std::string_view> splitGroups(std::string_view text) {
     if (text.empty() || text.size() > 96) {
         return {};
     }
@@ -196,7 +197,7 @@ std::string fogSignalCode(int category, std::string_view groupText, std::string_
         "", "Explos", "Dia", "Siren", "Horn", "Horn", "Horn", "Bell", "Whis", "Gong", "Horn"
     };
     const auto type = abbreviation(types, category);
-    const auto groups = signalGroups(groupText);
+    const auto groups = splitGroups(groupText);
     const auto period = quantity(periodText, 's');
 
     std::string signals;
@@ -228,7 +229,7 @@ std::string encLightCode(const OGRFeature& feature) {
         "", "", "occas", "", "", "", "", "temp", "priv", "", "", "exting", "", "", "", "", "", "U"
     };
     const std::string groupText(fieldText(feature, "SIGGRP"));
-    const auto groups = signalGroups(groupText);
+    const auto groups = splitGroups(groupText);
     std::string light = rhythmCode(scalarCode(feature, "LITCHR"), groups);
     const auto colors = lightColors(feature);
     if (!light.ends_with(')') || colors.size() > 2) {
@@ -260,15 +261,24 @@ std::string encFogSignalCode(const OGRFeature& feature) {
     return fogSignalCode(category, groupText, fieldText(feature, "SIGPER"), generation);
 }
 
-std::string encFogSignalCode(std::span<const std::pair<std::string, std::string>> attributes) {
-    const auto text = [&](std::string_view name) {
-        const auto field = std::ranges::find(attributes, name, &std::pair<std::string, std::string>::first);
-        return field == attributes.end() ? std::string_view{} : trim(field->second);
+std::string encFogSignalCode(const EncPoint& point) {
+    const auto code = [&](Field name) {
+        return firstCode([&](auto visit) { textCodes(trim(get(point, name)), visit); });
     };
-    const auto code = [&](std::string_view name) {
-        return firstCode([&](auto visit) { textCodes(text(name), visit); });
-    };
-    return fogSignalCode(code("CATFOG"), text("SIGGRP"), text("SIGPER"), code("SIGGEN"));
+    return fogSignalCode(code("CATFOG"), signalGroups(point), trim(get(point, signalPeriod)), code("SIGGEN"));
+}
+
+std::string signalGroups(const EncPoint& point) {
+    if (!point.native_s101) return std::string(trim(get(point, "SIGGRP")));
+    std::string groups;
+    bool several{};
+    for (const auto& [path, value] : point.attributes) {
+        const std::string_view name(path);
+        if (!name.starts_with("signalGroup") && !name.starts_with("rhythmOfLight.signalGroup")) continue;
+        several = several || name.ends_with(']');
+        groups += value.starts_with('(') || !several ? value : '(' + value + ')';
+    }
+    return groups;
 }
 
 } // namespace chart

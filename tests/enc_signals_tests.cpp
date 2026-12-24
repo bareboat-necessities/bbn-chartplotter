@@ -3,6 +3,7 @@
 */
 
 #include "enc/enc_signals.hpp"
+#include "portrayal/scene.hpp"
 
 #include <ogr_feature.h>
 
@@ -124,20 +125,19 @@ void fogSignals() {
     requireEqual("Fog Sig (man)", chart::encFogSignalCode(fog));
 }
 
-void serializedFogSignals() {
-    using Field = std::pair<std::string, std::string>;
-    requireEqual("", chart::encFogSignalCode(std::span<const Field>{}));
-    const std::array<Field, 4> fog{{
-        {"CATFOG", " 10 "}, {"SIGGRP", " (2) "}, {"SIGPER", " 20.0 "}, {"SIGGEN", "(1:3)"}
-    }};
-    requireEqual("Horn(2) 20s (man)", chart::encFogSignalCode(fog));
-    const std::array<Field, 3> morse{{{"CATFOG", "3"}, {"SIGGRP", " (N) "}, {"SIGPER", "60"}}};
-    requireEqual("Siren Mo(N) 60s", chart::encFogSignalCode(morse));
-    const std::array<Field, 4> invalid{{
-        {"CATFOG", "42"}, {"SIGGRP", "(2+)"},
-        {"SIGPER", "Infinity"}, {"SIGGEN", "3bad"}
-    }};
-    requireEqual("", chart::encFogSignalCode(invalid));
+void pointFogSignals() {
+    const auto code = [](std::vector<std::pair<std::string, std::string>> attributes, bool native = false) {
+        chart::EncPoint point{0, 0, "FOGSIG", std::move(attributes)};
+        point.native_s101 = native;
+        return chart::encFogSignalCode(point);
+    };
+    requireEqual("", code({}));
+    requireEqual("Horn(2) 20s (man)",
+                 code({{"CATFOG", " 10 "}, {"SIGGRP", " (2) "}, {"SIGPER", " 20.0 "}, {"SIGGEN", "(1:3)"}}));
+    requireEqual("Siren Mo(N) 60s", code({{"CATFOG", "3"}, {"SIGGRP", " (N) "}, {"SIGPER", "60"}}));
+    requireEqual("", code({{"CATFOG", "42"}, {"SIGGRP", "(2+)"}, {"SIGPER", "Infinity"}, {"SIGGEN", "3bad"}}));
+    requireEqual("Horn(2)(1) 30s", code({{"categoryOfFogSignal", "10"}, {"signalGroup[1]", "2"},
+                                         {"signalGroup[2]", "1"}, {"signalPeriod", "30"}}, true));
 }
 
 } // namespace
@@ -146,7 +146,7 @@ int main() {
     try {
         lights();
         fogSignals();
-        serializedFogSignals();
+        pointFogSignals();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

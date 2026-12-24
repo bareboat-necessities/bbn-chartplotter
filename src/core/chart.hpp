@@ -338,6 +338,8 @@ struct Chart {
     EncSource encSource{}; // Attached by the source loader after cache reads.
     PortrayalRejections rejected{};
     std::string inventoryId{};
+    std::string issueDate{};
+    std::string warning{}; // Limits of an S-101 dataset, in English.
     std::shared_ptr<ResourceReservation> managedMemory{};
     std::shared_ptr<const DatasetGeneration> generation{};
     std::optional<ChartMeshPage> meshPage{};

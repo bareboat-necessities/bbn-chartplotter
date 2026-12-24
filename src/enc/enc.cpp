@@ -189,7 +189,7 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
         });
         if ((topmark || hasEquipment || feature.sourceType.starts_with("BOY")) && feature.bounds &&
             feature.bounds->minX == feature.bounds->maxX && feature.bounds->minY == feature.bounds->maxY) {
-            const auto point = makePortrayalRecord(feature, EncStandard::s57);
+            const auto point = makePortrayalRecord(feature);
             if (topmark || feature.sourceType.starts_with("BOY")) {
                 builder.recordAidAnchor(feature.sourceType, point->GetGeometryRef(), owner);
             }
@@ -204,7 +204,7 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
     records.replaySourceTypes(reliefAidSources, ChartRecordLinks::optional, [&](const ChartFeature& feature, std::size_t) {
         if (!feature.bounds || feature.bounds->minX != feature.bounds->maxX ||
             feature.bounds->minY != feature.bounds->maxY) return;
-        const auto point = makePortrayalRecord(feature, EncStandard::s57);
+        const auto point = makePortrayalRecord(feature);
         builder.recordReliefAid(feature.sourceType, *point);
     }, stop);
     records.replayKind(RecordKind::feature, [&](const ChartFeature& feature, std::size_t ordinal) {
@@ -214,7 +214,7 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
         }
         const auto name = std::string_view(feature.sourceType);
         if (feature.geometry.empty() || (!renderedLayer(name) && name != "M_COVR" && name != "SOUNDG")) return;
-        const auto row = makePortrayalRecord(feature, EncStandard::s57);
+        const auto row = makePortrayalRecord(feature);
         builder.read(name, *row, static_cast<std::uint32_t>(ordinal));
     });
     return builder.finish();

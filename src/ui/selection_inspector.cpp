@@ -8,6 +8,8 @@
 
 #ifdef BBN_HAS_FEATURE_DATABASE
 #include "charts/dataset_generation.hpp"
+#include "enc/osea.hpp"
+#include "enc/s101_text.hpp"
 #endif
 
 #include <algorithm>
@@ -45,10 +47,15 @@ std::string location(GeoPoint point) {
 }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
-std::string featureLabel(const InspectionRecord& record) {
+std::string featureLabel(const InspectionResult& inspection, const InspectionRecord& record) {
     const auto& feature = record.feature;
     auto result = known(feature.type.empty() ? feature.sourceType : feature.type, 80);
-    if (!record.name.empty()) result += " " + known(record.name, 80);
+    std::string_view name = record.name;
+    if (inspection.dataset && isNativeS101(inspection.dataset->metadata)) {
+        const auto translated = preferredText(languageTexts(feature.attributes, "featureName", "name"), inspection.selection.language);
+        if (!translated.empty()) name = translated;
+    }
+    if (!name.empty()) result += " " + known(name, 80);
     return result;
 }
 
@@ -58,6 +65,16 @@ void attributes(std::ostream& out, std::string_view heading, const std::vector<F
     for (const auto& field : fields) {
         if (out.tellp() >= 6400) return;
         out << "  " << known(field.code, 80) << " = " << known(attributeText(field.value())) << '\n';
+    }
+}
+
+void details(std::ostream& out, std::string_view heading, const std::vector<FeatureAttribute>& fields, std::string_view language) {
+    const auto lines = describeRecord(fields, language);
+    if (lines.empty()) return;
+    out << heading << '\n';
+    for (const auto& line : lines) {
+        if (out.tellp() >= 5800) return;
+        out << "  " << known(line, 1000) << '\n';
     }
 }
 
@@ -82,10 +99,17 @@ std::string formatInspection(const InspectionResult& result, bool profile) {
     if (result.record && result.dataset) {
         const auto& feature = result.record->feature;
         const auto& dataset = result.dataset->metadata;
-        out << featureLabel(*result.record) << "\n  Chart = " << known(dataset.cell) << " | Producer = " << known(dataset.producer)
+        out << featureLabel(result, *result.record) << "\n  Chart = " << known(dataset.cell) << " | Producer = " << known(dataset.producer)
             << "\n  Source = " << known(generation.source) << " | Member = " << known(generation.member)
             << "\n  Edition = " << known(dataset.edition) << " | Update = " << known(dataset.update)
-            << "\n  Fingerprint = " << known(generation.fingerprint)
+            << "\n  Fingerprint = " << known(generation.fingerprint);
+        if (isNativeS101(dataset)) {
+            const auto* edition = featureAttribute(dataset.sourceAttributes, "PRODUCT_EDITION");
+            out << "\n  S-101 edition = " << known(edition ? attributeText(*edition) : "")
+                << " | Issue date = " << known(datasetIssueDate(dataset)) << " | Signatures = not checked";
+            if (const auto warning = s101ChartWarning(dataset); !warning.empty()) out << "\n  Warning = " << known(warning, 1000);
+        }
+        out
             << "\n  Source record = " << known(feature.sourceType) << ' ' << known(feature.sourceId)
             << " | Ordinal = " << result.selection.ordinal
             << "\n  Conversion = " << known(feature.conversion)
@@ -130,6 +154,13 @@ std::string formatInspection(const InspectionResult& result, bool profile) {
                 out << '\n';
             }
         }
+        if (isNativeS101(dataset)) {
+            details(out, "Details", feature.attributes, result.selection.language);
+            for (const auto& information : result.information) {
+                details(out, information.record.type.text(), information.record.attributes, result.selection.language);
+                printDocuments(out, information.supportingText);
+            }
+        }
         printDocuments(out, result.supportingText);
         attributes(out, "Normalized attributes", feature.attributes);
         attributes(out, "Source attributes", feature.sourceAttributes);
@@ -148,7 +179,7 @@ std::string formatInspection(const InspectionResult& result, bool profile) {
             out << '\n';
             if (item.record.target) {
                 const auto& feature = item.record.target->feature;
-                out << "  " << featureLabel(*item.record.target) << '\n';
+                out << "  " << featureLabel(result, *item.record.target) << '\n';
                 printDocuments(out, item.supportingText);
                 attributes(out, "  Normalized attributes", feature.attributes);
                 attributes(out, "  Source attributes", feature.sourceAttributes);
@@ -188,8 +219,20 @@ SelectionInspector::SelectionInspector(double tolerance, std::shared_ptr<Resourc
 #endif
 }
 
-void SelectionInspector::select(Renderer& renderer, Point logical) {
-    auto selected = renderer.pick(logical, tolerance_);
+void SelectionInspector::select(Renderer& renderer, Point logical, bool finger) {
+    constexpr double fingerReach = 16;
+    // Repeated taps land a few pixels apart, but mean the same objects.
+    if (finger && previousPosition_ &&
+        std::hypot(logical.x - previousPosition_->x, logical.y - previousPosition_->y) <= fingerReach) {
+        logical = *previousPosition_;
+    }
+    auto selected = renderer.pick(logical, finger ? std::max(tolerance_, fingerReach) : tolerance_);
+    if (finger && selected.chartPlane) {
+        // Lines and areas report the probe itself. They keep the paint order, after the symbols.
+        std::ranges::stable_sort(selected.chartFeatures, {}, [&](const ChartFeaturePick& hit) {
+            return hit.position == *selected.chartPlane ? std::numeric_limits<double>::infinity() : hit.distancePixels;
+        });
+    }
     const auto count = selected.overlays.size() + selected.chartFeatures.size();
     const bool samePlace = previousPosition_ &&
         std::hypot(logical.x - previousPosition_->x, logical.y - previousPosition_->y) <= 5;
@@ -219,6 +262,8 @@ bool SelectionInspector::track(Renderer& renderer, Point logical) {
     describe(renderer, false);
     return true;
 }
+
+void SelectionInspector::viewMoved() { previousPosition_.reset(); }
 
 void SelectionInspector::inspect(Renderer& renderer) { describe(renderer); }
 
@@ -316,7 +361,7 @@ bool SelectionInspector::update(Renderer& renderer) {
         return true;
     }
     if (result->record) {
-        featureLabel_ = featureLabel(*result->record) + selectionPosition_;
+        featureLabel_ = featureLabel(*result, *result->record) + selectionPosition_;
         if (result->status == InspectionStatus::partial) featureLabel_ += " | Inspection incomplete";
         label_ = featureLabel_;
         if (!result->highlightPaths.empty()) highlight(renderer, OverlayPaths{result->highlightPaths});
@@ -385,7 +430,8 @@ void SelectionInspector::describe(Renderer& renderer, bool full) {
     if (inspection_) {
         std::optional<InspectionSounding> sounding;
         if (hit.sounding) sounding = InspectionSounding{hit.sounding->position, hit.sounding->encodedDepth, {}};
-        requested_ = inspection_->select({hit.generation, hit.ordinal, hit.position, std::move(sounding), {}, !full});
+        requested_ = inspection_->select({hit.generation, hit.ordinal, hit.position, std::move(sounding), {}, !full,
+                                           s101Language(ui::language())});
     }
 #endif
 }

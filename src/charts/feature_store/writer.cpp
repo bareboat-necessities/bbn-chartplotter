@@ -103,7 +103,7 @@ struct RecordEncoder {
             hashPart(order, link.role.text());
         }
         const bool edge = record.sourceType == "osea:boundary";
-        const bool searchable = record.kind == RecordKind::feature && (!edge || record.type == "Coastline");
+        const bool searchable = record.kind != RecordKind::spatial && (!edge || record.type == "Coastline");
         const bool shared = edge && parent && previous == payload.data();
         const auto compressed = packed_geometry::pack(record.geometry, packed, forms.packCollections);
         // Held until the referenced row is written and its buffers trimmed.

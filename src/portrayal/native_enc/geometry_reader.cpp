@@ -39,9 +39,9 @@ GeometryReader::GeometryReader(Projection projection, EncCellLayout* layout,
     }
 }
 
-void GeometryReader::indexDepthAreas(const OGRFeature& feature) {
+void GeometryReader::indexDepthAreas(const ChartRow& feature) {
     const auto minimum = number(feature, "DRVAL1");
-    const auto* geometry = feature.GetGeometryRef();
+    const auto* geometry = feature.geometry();
     if (minimum && geometry && !geometry->IsEmpty()) addDepthArea(*geometry, *minimum);
 }
 
@@ -49,32 +49,25 @@ void GeometryReader::read_buoyage_systems(OGRLayer& layer) {
     layer.ResetReading();
     for (Feature feature(layer.GetNextFeature(), OGRFeature::DestroyFeature); feature;
          feature.reset(layer.GetNextFeature())) {
-        read_buoyage_system(*feature);
+        std::unique_ptr<OGRGeometry> area(feature->StealGeometry());
+        if (!area || area->IsEmpty() || area->getDimension() != 2) continue;
+        const auto system = feature->GetFieldIndex("MARSYS");
+        buoyage_systems_.emplace_back(system < 0 ? 0 : feature->GetFieldAsInteger(system), std::move(area));
     }
     layer.ResetReading();
 }
 
-void GeometryReader::read_buoyage_system(const OGRFeature& feature) {
-    const auto* geometry = feature.GetGeometryRef();
-    if (geometry && !geometry->IsEmpty() && geometry->getDimension() == 2) {
-        auto copy = std::unique_ptr<OGRGeometry>(geometry->clone());
-        const auto system = static_cast<int>(number(feature, "MARSYS").value_or(0));
-        if (copy) buoyage_systems_.emplace_back(system, std::move(copy));
-    }
-}
-
-void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, const ChartFeature& object, EncStandard standard,
-          std::uint32_t source_record) {
-    current_feature_ = &object;
+void GeometryReader::read(std::string_view acronym, const ChartRow& feature, std::uint32_t source_record) {
+    const auto& object = feature.source();
+    current_geometry_ = object.geometry;
     areaDigest_.reset();
     polygonComponent_ = 0;
-    current_standard_ = standard;
     source_record_ = source_record;
-    const auto* geometry = feature.GetGeometryRef();
+    const auto* geometry = feature.geometry();
     if (!geometry || geometry->IsEmpty()) {
         return;
     }
-    const auto primitive = static_cast<int>(number(feature, "PRIM").value_or(0));
+    const auto primitive = feature.primitive();
     community_ = object.sourceType.starts_with("osea:");
     const auto communityAnchor = [&]() -> std::optional<XY> {
         if (object.sourceType == "osea:boundary") return std::nullopt;
@@ -104,7 +97,8 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
         const auto* placeTag = primitive == 1 && acronym == "LNDRGN"
             ? featureAttribute(object.sourceAttributes, "place") : nullptr;
         const auto place = placeTag ? attributeText(*placeTag) : std::string{};
-        const bool cave = primitive == 1 && acronym == "LNDRGN" && osea_cave(text_field(feature, "CATLND"));
+        const auto* regions = feature.value("CATLND");
+        const bool cave = primitive == 1 && acronym == "LNDRGN" && regions && osea_cave(portrayalText(*regions));
         const bool localName = !cave && (place == "locality" || place == "neighbourhood" || place == "quarter");
         const bool labelOnly = localName || acronym == "IslandGroup" ||
             (acronym == "LAKARE" && primitive < 3 && object.sourceType != "osea:boundary") ||
@@ -119,7 +113,7 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
             if (lockPoint) {
                 add_chart_instruction(*position, feature, "SY(POSGEN04,0)", false, 0, {}, acronym);
             }
-            const auto name = encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
+            const auto name = feature_name(feature, settings_.language);
             if (!name.empty()) {
                 const PositionedText text{.label = name, .offset_y = lockPoint ? -3.51 : 0};
                 add_chart_instruction(*position, feature, catalogue_text_instruction(text),
@@ -133,7 +127,7 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
             if (const auto position = communityAnchor()) {
                 add_chart_instruction(*position, feature, "SY(OSMCAVE,0)", false, 0, {}, acronym);
                 const auto label = osea_cave_label(
-                    encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM")));
+                    feature_name(feature, settings_.language));
                 const PositionedText text{.label = label, .offset_y = -3.51};
                 add_chart_instruction(*position, feature, catalogue_text_instruction(text), true, 0, label, acronym);
             }
@@ -161,11 +155,7 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
         bufferPoints_ = false;
         const auto end = scene_.points.size();
         if (end != first) {
-            Feature source(feature.Clone(), OGRFeature::DestroyFeature);
-            if (!source) {
-                throw std::runtime_error("Could not retain S-57 hazard geometry");
-            }
-            deferred_hazards_.push_back({std::move(source), first, end, primitive});
+            deferred_hazards_.push_back({consumer_ ? feature : feature.retained(), first, end, primitive});
         }
         if (consumer_) {
             surrounding_depths_.apply(scene_.points);
@@ -303,6 +293,9 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
             style.approximate_boundary = approximate.strokes.empty() ? nullptr : &approximate;
         }
     }
+    std::set<SourceSegment> masked;
+    if (feature.native() && topology_) masked = topology_->maskedSegments(feature);
+    if (!masked.empty()) style.masked = &masked;
     if (community_ && patterns_ && primitive == 3 && (acronym == "DEPARE" || acronym == "DRGARE")) {
         style.fill = oseaDepthFill(patterns_->palette, style.fill);
     }
@@ -322,10 +315,11 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
     }
     const bool coastalName = community_ && (acronym == "MooringArea" || acronym == "FORSTC" ||
         acronym == "AIRARE" || acronym == "Tideway" || acronym == "RUNWAY" || acronym == "LOKBSN");
-    const auto name = !settings_.chart_one && primitive >= 2 && primitive <= 3 &&
+    auto name = !settings_.chart_one && primitive >= 2 && primitive <= 3 &&
                               (geographic_name_class(acronym) || coastalName)
-        ? encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"))
+        ? feature_name(feature, settings_.language)
         : std::string{};
+    if (placed_text(style, feature, acronym, name)) name.clear();
     // PositionedText borrows its label through geometry processing and
     // instruction generation, including any repeated placement anchors.
     const auto berth_name = acronym == "ACHBRT" ? "Nr " + name : std::string{};
@@ -403,15 +397,28 @@ void GeometryReader::read(std::string_view acronym, const OGRFeature& feature, c
     }
 }
 
+bool GeometryReader::placed_text(Style& style, const ChartRow& feature, std::string_view acronym, std::string_view name) {
+    bool named = false;
+    std::erase_if(style.catalogue_text, [&](const PositionedText& text) {
+        if (!text.anchor) return false;
+        const bool matches = !name.empty() && encoded_feature_name(text.label) == name;
+        add_chart_instruction(*text.anchor, feature, catalogue_text_instruction(text), true, text.max_scale,
+                              matches ? name : std::string_view{}, acronym, text.depth_unit);
+        named |= matches;
+        return true;
+    });
+    return named;
+}
+
 void GeometryReader::add_safety_boundary(const OGRLineString& source, bool dashed) {
     source_record_ = 0; // Derived from the boundary of several depth areas.
     auto stroke = simple_stroke(dashed ? "dash,0.64,DEPSC" : "solid,0.64,DEPSC");
     line_stroke(source, stroke, 0);
 }
 
-void GeometryReader::inspect(std::string_view source_cell, std::string_view acronym, const OGRFeature& feature,
+void GeometryReader::inspect(std::string_view source_cell, std::string_view acronym, const ChartRow& feature,
              bool include_extent) {
-    const auto* geometry = feature.GetGeometryRef();
+    const auto* geometry = feature.geometry();
     if (!geometry || geometry->IsEmpty()) {
         return;
     }
@@ -437,21 +444,12 @@ void GeometryReader::inspect(std::string_view source_cell, std::string_view acro
     info.dimension = static_cast<std::uint8_t>(std::clamp(projected->getDimension(), 0, 2));
     info.acronym = acronym;
     info.source_cell = source_cell;
-    if (const auto name = feature.GetFieldIndex("OBJNAM"); name >= 0 && feature.IsFieldSetAndNotNull(name)) {
-        info.name = feature.GetFieldAsString(name);
-    }
+    info.name = text_field(feature, "OBJNAM");
     constexpr std::size_t attribute_limit = 32 * 1024;
-    for (int i = 0; i < feature.GetFieldCount(); ++i) {
-        if (!feature.IsFieldSetAndNotNull(i) || empty_number(feature, i)) {
-            continue;
-        }
-        const std::string_view name = feature.GetFieldDefnRef(i)->GetNameRef();
-        if (name == "RCID" || name == "GRUP" || name == "OBJL" || name == "PRIM" ||
-            name == "RVER" || name == "AGEN" || name == "FIDN" || name == "FIDS" || name == "FFPT_RIND" ||
-            name == "NAME_RCNM" || name == "NAME_RCID" || name == "ORNT" || name == "USAG" || name == "MASK") {
-            continue;
-        }
-        const auto value = legacy_text(feature, i);
+    for (const auto& field : feature.attributes()) {
+        const std::string_view name = field.code;
+        if (name == "PRIM" || record_field(name)) continue;
+        const auto value = portrayalText(field.value());
         if (!value.empty() && value.size() + info.attributes.size() + 128 <= attribute_limit) {
             info.attributes += feature_attribute(name, value);
             info.attributes += '\n';
@@ -496,7 +494,7 @@ EncScene GeometryReader::finish(std::stop_token stop) && {
     std::move(waterwayNames_).finish([&](EncPoint point, float scale) {
         checkPortrayalStop(stop);
         point.attributes.emplace_back("PORTRAYAL_RULE_SCALE", std::to_string(scale));
-        point.attributes.emplace_back("SCAMIN", std::to_string(scale));
+        add(point, "SCAMIN", std::to_string(scale));
         emitPoint(std::move(point));
     });
     if (!consumer_) {

@@ -3,6 +3,7 @@
 */
 
 #include "render/renderer_impl.hpp"
+#include "render/window_scale.hpp"
 
 namespace chart {
 namespace {
@@ -420,8 +421,8 @@ bool Renderer::Impl::draw(View view) {
         !std::isfinite(view.rotation) || !std::isfinite(view.tilt)) {
         throw std::invalid_argument("Invalid chart view");
     }
-    int width{}, height{};
-    SDL_GetWindowSize(window_, &width, &height);
+    const auto logical = windowSize(window_);
+    const int width = static_cast<int>(logical.x), height = static_cast<int>(logical.y);
     int drawableWidth{}, drawableHeight{};
     SDL_Vulkan_GetDrawableSize(window_, &drawableWidth, &drawableHeight);
     if (width <= 0 || height <= 0 || drawableWidth <= 0 || drawableHeight <= 0 ||

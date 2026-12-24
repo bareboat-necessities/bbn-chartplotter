@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <format>
 #include <iostream>
 #include <limits>
 #include <syncstream>
@@ -16,9 +17,11 @@
 namespace chart::app {
 
 ViewerUi::ViewerUi(Renderer& renderer, SelectionInspector& inspector, bool touchCrosshair,
-                   ViewerLayers& layers, LayerMenuOptions options)
+                   ViewerLayers& layers, LayerMenuOptions options, TouchMode touchMode)
     : renderer_(renderer), inspector_(inspector), layers_(layers), options_(options), crosshair_(touchCrosshair),
-      packs_(options.offline) {
+      packs_(options.offline), touchMode_(touchMode) {
+    for (int i = 0; i < SDL_GetNumTouchDevices(); ++i)
+        touchscreen_ |= SDL_GetTouchDeviceType(SDL_GetTouchDevice(i)) == SDL_TOUCH_DEVICE_DIRECT;
     traceStatus_ = std::getenv("BBN_STATUS_TRACE") != nullptr;
     layerMenu_.setEntries(layers_.entries(options_));
 }
@@ -60,6 +63,7 @@ bool ViewerUi::measureInput(const SDL_Event& event, Interaction& interaction) {
 }
 
 ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interaction& interaction) {
+    if (event.type == SDL_FINGERDOWN && event.tfinger.touchId != SDL_MOUSE_TOUCHID) touchscreen_ = true;
     if (event.type == SDL_WINDOWEVENT) measureInput(event, interaction);
     if (packs_.handle(event, size)) {
         if (event.type < SDL_USEREVENT) {
@@ -74,6 +78,12 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
     if (measure_.capturing() && event.type != SDL_KEYDOWN && measureInput(event, interaction)) return Action::redraw;
     const bool joinMap = interaction.navigating() &&
         (event.type == SDL_FINGERDOWN || event.type == SDL_MOUSEBUTTONDOWN);
+    if (touch_.handle(event, joinMap)) {
+        interaction.cancelGesture();
+        piano_.cancel();
+        crosshair_.cancelGesture();
+        return Action::redraw;
+    }
     if (!joinMap && statusBar_.handle(event)) {
         if (statusBar_.takePackRequest()) packs_.show();
         piano_.cancel();
@@ -81,6 +91,7 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
         return Action::redraw;
     }
     const bool menuWasOpen = layerMenu_.open();
+    layerMenu_.setTouch(touchActive());
     layerMenu_.setViewport(size, statusHeight());
     if (layerMenu_.handle(event)) {
         interaction.cancelGesture();
@@ -133,10 +144,10 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
     return Action::redraw;
 }
 
-void ViewerUi::handlePick(Interaction::Action action, Point position) {
+void ViewerUi::handlePick(Interaction::Action action, Point position, bool finger) {
     switch (action) {
     case Interaction::Action::pick:
-        if (!crosshair_.enabled()) inspector_.select(renderer_, position);
+        if (!crosshair_.enabled()) inspector_.select(renderer_, position, finger);
         break;
     case Interaction::Action::nextPick:
         if (!crosshair_.enabled()) inspector_.next(renderer_);
@@ -159,6 +170,7 @@ bool ViewerUi::updateInspection() {
 }
 
 void ViewerUi::invalidate(bool moved) {
+    if (moved) inspector_.viewMoved();
     crosshair_.invalidate(renderer_, inspector_, moved);
 }
 
@@ -202,12 +214,12 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
     const auto size = frame.logical;
     const NavigationLayout box(size.x, layers_.gps, layers_.compass);
     MeasureTool::Frame next{.size = size, .view = frame.view, .palette = frame.palette,
-        .bottom = size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height(),
+        .bottom = chartBottom(size),
         .allow = !frame.batchMode && !menuOpen() && !crosshair_.detailsOpen() && !statusBar_.expanded()};
     // Panels of the geography and tide controls, which can reach the right edge.
     std::vector<Bounds> panels;
-    if (layers_.geoPanel && size.x >= 360) panels.push_back({8, 40, 290, std::min(500., next.bottom)});
-    if (selectedStation && !layers_.geoPanel) panels.push_back({12, 112, 12 + std::min(460., size.x - 24), 370});
+    for (const auto& panel : {geographyPanel(size), stationPanel(size)})
+        if (panel.valid()) panels.push_back(panel);
     std::vector<Bounds> badges;
     if (layers_.display.showsNautical()) {
         if (layers_.showUnits) badges.push_back({box.right - 190, box.unitsTop(), box.right, box.unitsTop() + 36});
@@ -246,13 +258,89 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
     }
 }
 
+double ViewerUi::chartBottom(Point size) const {
+    return size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height();
+}
+
+bool ViewerUi::underTouchButtons(Point size, double east) const {
+    return touchActive() && east > size.x - TouchControls::buttonSize - 10;
+}
+
+bool ViewerUi::touchActive() const {
+    return touchMode_ == TouchMode::automatic ? touchscreen_ : touchMode_ == TouchMode::on;
+}
+
+std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const {
+    using ui::tr;
+    const auto state = [](bool on) { return tr(on ? "Shown" : "Hidden"); };
+    const auto metres = [](double value) { return std::format("{:.6g} m", value); };
+    const auto& display = layers_.display;
+    const bool native = !frame.official;
+    std::vector<TouchControls::Tile> tiles{
+        {SDLK_l, KMOD_LSHIFT, tr("Layers")},
+        {SDLK_k, KMOD_LCTRL, tr("Chart packs")},
+        {SDLK_m, 0, tr("Measure distance")},
+        {.key = SDLK_p, .title = tr("Colors"), .value = tr(frame.palette == ChartPalette::day ? "Day" :
+            frame.palette == ChartPalette::dusk ? "Dusk" : "Night"), .stay = true},
+        {.key = SDLK_d, .title = tr("Detail"), .value = tr(display.visibility.mode == DeclutterMode::standard ? "Standard" :
+            display.visibility.mode == DeclutterMode::full ? "Full" : "Reduced"), .enabled = native, .stay = true},
+        {.key = SDLK_u, .title = tr("Sounding units"), .value = tr(display.soundingUnit == SoundingUnit::feet ? "FEET" :
+            display.soundingUnit == SoundingUnit::fathoms ? "FATHOMS" : "METERS"), .stay = true},
+        {.key = SDLK_F7, .title = tr("Safety contour"), .value = metres(frame.touch.safetyContour),
+            .enabled = frame.touch.safety},
+        {.key = SDLK_F8, .title = tr("Safety depth"), .value = metres(frame.touch.safetyDepth),
+            .enabled = frame.touch.safety},
+        {.key = SDLK_c, .title = tr("Center cursor"), .value = state(crosshair_.enabled())},
+        {SDLK_t, KMOD_LCTRL, tr("Tide stations"), state(layers_.tides)},
+        {SDLK_c, KMOD_LCTRL, tr("Current stations"), state(layers_.currents)},
+#ifdef BBN_HAS_FEATURE_DATABASE
+        {SDLK_g, KMOD_LCTRL, tr("Geographic information"), state(layers_.geoPanel)},
+#endif
+        {SDLK_r, 0, tr("North up")},
+        {SDLK_HOME, 0, tr("Starting view")},
+        {SDLK_b, KMOD_LCTRL, tr("Chart keys"), state(piano_.enabled())},
+        {SDLK_s, KMOD_LCTRL, tr("Status bar"), state(statusBar_.enabled())},
+        {SDLK_F11, 0, tr("Full screen"), tr(frame.touch.fullscreen ? "On" : "Off")},
+    };
+    if (vessel.state.position) tiles.push_back({SDLK_SPACE, 0, tr("Follow vessel"), tr(following() ? "On" : "Off")});
+    if (const auto original = frame.touch.originalRaster)
+        tiles.push_back({SDLK_o, 0, tr("Original sheet"), state(*original)});
+    tiles.push_back({SDLK_UNKNOWN, 0, tr("Exit")});
+    return tiles;
+}
+
+void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
+    const auto size = frame.logical;
+    const bool active = touchActive() && !frame.batchMode;
+    const NavigationLayout box(size.x, layers_.gps, layers_.compass);
+    const auto ruler = measure_.button();
+    TouchControls::Frame next{.size = size, .palette = frame.palette,
+        .top = std::max(box.rulerTop(), ruler.valid() ? ruler.north : 0) + 8,
+        .bottom = chartBottom(size) - (attributionLayout_ ? 18 : 0),
+        .sheetBottom = size.y - statusHeight(),
+        .allow = active && !menuOpen() && !crosshair_.detailsOpen(),
+        .zoom = !measure_.open() && !statusBar_.expanded()};
+    // An open panel can reach under the buttons on a narrow screen.
+    for (const auto& panel : {geographyPanel(size), stationPanel(size)})
+        if (panel.valid() && underTouchButtons(size, panel.east)) next.top = std::max(next.top, panel.north);
+    if (next.allow) {
+        next.tiles = touchMenu(frame);
+        next.editor = std::move(editor);
+    }
+    touch_.layout(std::move(next));
+    if (auto batch = touch_.draw(); batch && !renderer_.applyUiBatch(std::move(*batch)).rejected.empty())
+        renderer_.applyUiBatch(touch_.reject());
+}
+
 void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
+    auto editor = frame.status.editor;
     if (auto batch = statusBar_.draw(frame.logical, frame.palette, frame.batchMode ? StatusContent{} : std::move(frame.status))) {
         if (!renderer_.applyUiBatch(std::move(*batch)).rejected.empty()) {
             renderer_.applyUiBatch(statusBar_.reject());
         }
     }
     crosshair_.setViewport(frame.logical, statusHeight());
+    piano_.setTouch(touchActive());
     piano_.layout(frame.logical, statusHeight() + (crosshair_.visible() ? 96 : 0), frame.palette,
         !frame.batchMode && !frame.worldOverview && !frame.official && layers_.display.showsNautical() &&
         !menuOpen() && !crosshair_.detailsOpen());
@@ -283,12 +371,14 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
                       frame, community, depth);
     indicators(frame, plan);
+    drawTouch(frame, std::move(editor));
     drawHydro(frame);
     drawVessel(frame);
 #ifdef BBN_HAS_FEATURE_DATABASE
     drawGeography(frame);
 #endif
     crosshair_.draw(renderer_, inspector_);
+    layerMenu_.setTouch(touchActive());
     layerMenu_.setViewport(frame.logical, statusHeight());
     layerMenu_.draw(renderer_, !frame.batchMode);
     std::optional<GeoPoint> boat;
@@ -296,6 +386,7 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
             fix == navigation::Fix::enhanced || fix == navigation::Fix::degraded)) {
         boat = GeoPoint{p->longitude, p->latitude};
     }
+    packs_.setTouch(touchActive());
     packs_.draw(renderer_, frame.logical, frame.palette, frame.view, boat);
 }
 
@@ -304,6 +395,7 @@ bool ViewerUi::presented() {
     layerMenu_.presented(renderer_);
     piano_.presented(renderer_.unavailableUi());
     changed |= measure_.presented(renderer_.unavailableUi());
+    touch_.presented(renderer_.unavailableUi());
     statusBar_.presented(renderer_.unavailableUi());
     if (traceStatus_) {
         auto next = statusBar_.content().describe();

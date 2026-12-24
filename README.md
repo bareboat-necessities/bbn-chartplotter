@@ -35,7 +35,7 @@ Press **Shift+L** to open **Layers**, select providers and choose **Apply**. On 
 
 ### NOAA ENC
 
-NOAA vector charts are on by default. Open New York Harbor by area, Boston by cell ID, or a local S-57 exchange set.
+NOAA vector charts are on by default. Open New York Harbor by area, Boston by cell ID, or a local S-57 exchange set. BBN also opens local [S-101 charts](docs/user-guide.md#s-101-charts).
 
 ```sh
 chartplotter --area=-74.04,40.68,-73.99,40.71
@@ -227,6 +227,8 @@ help, technical diagnostics and some detailed notices remain in English.
 | [Geographic details](docs/geographical-queries.md) | `Ctrl+G` opens the panel, `Ctrl+D` expands depth and `Ctrl+L` shows the shoreline line. |
 | [Tides and currents](docs/tides-and-currents.md) | `Ctrl+T` and `Ctrl+C` toggle station markers. Tap a station to see its graph. [Providers](docs/hydrographic-providers.md) |
 | Manage the window | `F11` toggles fullscreen. `Esc` closes the panel, the measuring tool or the viewer. |
+
+On a phone or another touchscreen, nothing needs a keyboard or mouse. The **+** and **−** buttons zoom, and the menu button **☰** opens Layers, Chart packs, colors, safety depths and every other setting above. [Phones and touchscreens](docs/user-guide.md#phones-and-touchscreens)
 
 Turn off **NOAA online tiles** in Layers to use **D**, **F7** and **F8**. If a chart lacks the requested safety contour, BBN uses the next deeper contour it contains. If neither exists, it reports the contour as unavailable. [Depth shading, symbols and display settings](docs/user-guide.md#chart-portrayal)
 

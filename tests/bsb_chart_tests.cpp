@@ -960,7 +960,7 @@ void testBrazilRasterImport() {
     InventoryStore store(cache / "chart-inventory.sqlite");
     const auto active = store.active("installed", "brasil:1501");
     require(active && isImportedBrazilRaster(*active) && active->standard == "BSB/KAP" && active->polygons.size() == 2 &&
-            active->cell.edition == "2" && active->cell.update == "3" && active->issueDate == "01/05/2022" &&
+            active->cell.edition == "2" && active->cell.update == "3" && active->cell.issueDate == "01/05/2022" &&
             active->updateDate == "05/26/2025", "Import lost the published chart's identity, coverage or dates");
 
     const auto again = importBrazilRasterCharts(sheets, cache, report, &resources);

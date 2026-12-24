@@ -32,15 +32,17 @@ PointNames point_names(std::span<const EncPoint> points) {
             light_building = std::ranges::find(functions, 33) != functions.end();
         }
         const bool light_site = light || landmark || beacon || light_building;
-        const bool coastalName = !get(point, "PORTRAYAL_OSEA").empty() &&
+        const bool coastalName = community_mark(point) &&
             (point.acronym == "FORSTC" || point.acronym == "AIRARE" || point.acronym == "LNDELV" ||
              point.acronym == "MooringArea" || point.acronym == "RESARE");
         if (area_name.empty() && !light_site && !coastalName &&
             std::ranges::find(geographic, point.acronym) == geographic.end()) {
             continue;
         }
-        auto name = area_name.empty() ? encoded_feature_name(get(point, "OBJNAM"), get(point, "NOBJNM")) :
-                                       std::string(area_name);
+        const bool native = native_mark(point);
+        auto name = !area_name.empty() ? std::string(area_name) :
+            native ? encoded_feature_name(get(point, "_name")) :
+                     encoded_feature_name(get(point, "OBJNAM"), get(point, "NOBJNM"));
         if (name.empty()) continue;
         const auto item = names.emplace(&point, PointName{std::move(name)}).first;
         // Coincident named records may describe the same navigation aid or area.
@@ -261,9 +263,9 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
         }
         const auto* attachedTopmark = topmarks ? topmarks->mark(point) : nullptr;
         auto topmark = point.resolvedTopmark;
-        const bool community = !get(point, "PORTRAYAL_OSEA").empty();
+        const bool community = community_mark(point);
         if (!topmark && community && (point.acronym.starts_with("BOY") || point.acronym.starts_with("BCN"))) {
-            topmark = number<int>(get(point, "TOPSHP"));
+            topmark = number<int>(get(point, topmarkShape));
         }
         if (attachedTopmark) topmark.emplace(number<int>(get(*attachedTopmark, "TOPSHP")).value_or(0));
         const auto topmarkRecord = attachedTopmark ? attachedTopmark->source_record :
@@ -419,7 +421,8 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             }
             const auto labelScale = visibility_layout ? drawingScale(output.visibility) :
                 (feature_name ? max_scale : placement.max_scale);
-            const bool drawn = label(output, point, command, labelScale);
+            if (placement.text_anchor) command.rotation_degrees = placement.text_anchor->rotation_degrees;
+            const bool drawn = label(output, point, command, labelScale, placement.text_anchor);
             output.visibility = primary;
             if (depth) {
                 for (auto i = first; i < output.layers[text_layer].size(); ++i) {
@@ -437,8 +440,9 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             // Bottom material can share a position with an anchor. Let the
             // label use the next free row while the symbol stays fixed.
             const bool coastalText = community && (point.acronym == "SBDARE" || point.acronym == "LNDELV");
-            const bool movable = feature_name || light_description || inland_chainage || coastalText ||
-                                 (chart1 && point.acronym == "DISMAR");
+            const bool movable = !placement.text_anchor &&
+                (feature_name || light_description || inland_chainage || coastalText ||
+                 (chart1 && point.acronym == "DISMAR"));
             if (!chart1 || !alternateUnit()) {
                 output.label_footprint(text_layer, first, order, -static_cast<float>(priority), movable, obstacles);
             }
@@ -462,7 +466,9 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                 // Geometric sectors and rings follow a bounded primary flare
                 // through collision layout. The flare retains the true anchor.
                 EncPoint flare = point;
-                std::erase_if(flare.attributes, [](const auto& item) { return item.first == "VALNMR"; });
+                std::erase_if(flare.attributes, [&](const auto& item) {
+                    return item.first == Field{"VALNMR"}.in(point.native_s101);
+                });
                 placement = {.max_scale = max_scale, .world_units_per_pixel = point.world_units_per_pixel};
                 rules.point(flare, "LightAllAround", std::nullopt, 1, location->descriptions,
                             emit, [&](std::string_view label, int priority, bool description, bool depth) {

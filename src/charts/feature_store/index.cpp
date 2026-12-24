@@ -3,6 +3,7 @@
 */
 
 #include "charts/feature_store/index.hpp"
+#include "enc/s101_text.hpp"
 #include <cmath>
 #include <type_traits>
 
@@ -84,7 +85,8 @@ std::string_view nameOf(const ChartFeature& feature) {
                 names && !names->empty()) return names->front();
         }
     }
-    return {};
+    // S-101 repeats a name by language.
+    return preferredText(languageTexts(feature.attributes, "featureName", "name"), "eng");
 }
 
 bool validExtent(const FeatureQueryExtent& extent) {

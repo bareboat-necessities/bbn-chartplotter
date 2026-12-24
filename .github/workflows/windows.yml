@@ -29,24 +29,21 @@ jobs:
           init-shell: none
           cache-downloads: true
           post-cleanup: none
+      - uses: ./.github/actions/gdal
+        id: gdal
+        with:
+          conda-env: ${{ steps.micromamba.outputs.environment-path }}
       - name: Build native x64 executables with MSVC
         env:
           CONDA_ENV: ${{ steps.micromamba.outputs.environment-path }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * `
-            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
-          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          . tools/windows_shell.ps1 $env:CONDA_ENV
           "VCToolsRedistDir=$env:VCToolsRedistDir" >> $env:GITHUB_ENV
           "BBN_CDB=${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" >> $env:GITHUB_ENV
-          $library = Join-Path $env:CONDA_ENV 'Library'
-          $env:PATH = "$library\bin;$env:PATH;$env:CONDA_ENV"
-          $env:PKG_CONFIG_PATH = "$library\lib\pkgconfig;$library\share\pkgconfig"
           cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF `
-            -DCMAKE_CXX_COMPILER=cl "-DOPENSSL_ROOT_DIR=$library" `
-            "-DCMAKE_PREFIX_PATH=$library" `
+            "-DBBN_GDAL_ROOT=${{ steps.gdal.outputs.root }}" "-DOPENSSL_ROOT_DIR=$library" `
             "-DPKG_CONFIG_EXECUTABLE=$library\bin\pkg-config.exe" `
             -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
             "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO"
@@ -64,7 +61,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $dist = Join-Path $PWD 'dist/bbn-chartplotter'
           cmake --install build-win --prefix $dist
-          & "$env:CONDA_ENV/python.exe" tools/package_windows.py $env:CONDA_ENV $dist
+          & "$env:CONDA_ENV/python.exe" tools/package_windows.py $env:CONDA_ENV "${{ steps.gdal.outputs.root }}" $dist
           # Ship Japanese chart lettering even on Windows without optional language packs.
           $font = Join-Path $dist 'share/fonts/NotoSansCJKjp-Regular.otf'
           $license = Join-Path $dist 'share/licenses/NotoSansCJKjp/LICENSE'
@@ -161,14 +158,19 @@ jobs:
             $null = Invoke-Bbn $name @('--help')
           }
           $null = Invoke-Bbn 'windows-bundle-tests' @()
+          $s101 = Join-Path $test 'S-101 charts'
+          $null = Invoke-Bbn 'windows-bundle-tests' @('--s101', $s101)
           $null = Invoke-Bbn 'chart-glyph-tests' @()
           $null = Invoke-Bbn 'chartplotter' @('--offline', '--list-chart-providers')
           $null = Invoke-Bbn 'chart-pdf' @('--offline', '--pdf-layout', 'furniture-reference', '--pdf', "$test/furniture.pdf")
           if (!(Test-Path "$test/furniture.pdf")) { throw "PDF smoke test failed" }
           if ((Get-Item "$test/furniture.pdf").Length -lt 1000) { throw "Empty PDF" }
-          foreach ($path in @('share/proj/proj.db', 'share/bbn-chartplotter/gebco-2026-medium.nc', 'share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3', 'share/fonts/DejaVuSans.ttf', 'etc/fonts/fonts.conf', 'lib/gdalplugins/gdal_netCDF.dll')) {
+          foreach ($path in @('share/proj/proj.db', 'share/bbn-chartplotter/gebco-2026-medium.nc', 'share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3', 'share/fonts/DejaVuSans.ttf', 'etc/fonts/fonts.conf', 'share/bbn-chartplotter/101_Feature_Catalogue_2.1.0.xml', 'share/doc/bbn-chartplotter/COPYING.gdal')) {
             if (!(Test-Path "$root/$path")) { throw "Missing runtime asset $path" }
           }
+          # One GDAL in the process: the package's own, with its S-101 driver.
+          $gdal = @(Get-ChildItem $root -Recurse -Filter '*gdal*.dll')
+          if ($gdal.Count -ne 1) { throw "Expected one GDAL, found: $($gdal.FullName -join ', ')" }
           # Use the real default cache path of a fresh profile, including spaces.
           # Do not create the cache directories here: chartplotter must do that.
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'BBN fresh profile'
@@ -225,6 +227,9 @@ jobs:
           if ($verified -notmatch 'NOAA USA \[1/1\] US5BOSCD: cached') {
             throw "The packaged viewer did not verify the cached US ENC"
           }
+          # The chart that the S-101 tests wrote, with the portrayal rules of the IHO.
+          $native = Invoke-Bbn 'chartplotter' @('--offline', '--prepare-only', (Join-Path $s101 '101XX00TEST1.000'))
+          if ($native -notmatch '0 unsupported points, 0 rule errors, 0 missing symbols') { throw "Expected a prepared S-101 chart" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bbn-chartplotter-windows-amd64

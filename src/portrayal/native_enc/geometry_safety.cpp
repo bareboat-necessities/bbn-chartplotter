@@ -28,7 +28,7 @@ void GeometryReader::addDepthArea(const OGRGeometry& geometry, double minimum) {
     surrounding_depths_.area(std::move(shape), minimum);
 }
 
-ApproximateBoundary GeometryReader::approximate_boundary(const OGRFeature& source, const EncPoint& source_attributes,
+ApproximateBoundary GeometryReader::approximate_boundary(const ChartRow& source, const EncPoint& source_attributes,
                                          int primitive, bool safety_line) {
     ApproximateBoundary result;
     result.segments = linked_approximate_segments(source, approximate_edges_, topology_);
@@ -36,9 +36,9 @@ ApproximateBoundary GeometryReader::approximate_boundary(const OGRFeature& sourc
     // One official rule evaluation supplies the stroke for all of the
     // approximate segments. Retain normal placement and fills on the whole feature.
     auto attributes = source_attributes;
-    attributes.attributes.emplace_back("QUAPOS", "4");
-    const auto category = number(source, "CATOBS");
-    if (attributes.acronym == "OBSTRN" && primitive == 3 && category == 7) {
+    add(attributes, spatialQuality, "4");
+    const bool foul = number(source, "CATOBS") == 7 || source.source().type == "FoulGround";
+    if (attributes.acronym == "OBSTRN" && primitive == 3 && foul) {
         if (const auto stroke = patterns_->parsed().lines.find("LOWACC41"); stroke != patterns_->parsed().lines.end()) {
             result.strokes = stroke->second;
         }
@@ -120,7 +120,7 @@ void GeometryReader::resolve_catalogue_style(const EncPoint& feature, int primit
 
 void GeometryReader::paint_deferred_hazards() {
     for (const auto& hazard : deferred_hazards_) {
-        const auto& source = *hazard.feature;
+        const auto& source = hazard.feature;
         const auto acronym = scene_.points[hazard.first_point].acronym;
         source_record_ = scene_.points[hazard.first_point].source_record;
         auto style = style_for(acronym, source, patterns_, settings_, safety_contour_);
@@ -137,7 +137,10 @@ void GeometryReader::paint_deferred_hazards() {
             style.approximate_boundary = approximate.strokes.empty() ? nullptr : &approximate;
         }
         style.surface_symbol = false;
-        read_geometry(*source.GetGeometryRef(), acronym, source, style, false);
+        const auto masked = source.native() && topology_ ? topology_->maskedSegments(source) : std::set<SourceSegment>{};
+        if (!masked.empty()) style.masked = &masked;
+        placed_text(style, source, acronym);
+        read_geometry(*source.geometry(), acronym, source, style, false);
         if (!style.catalogue_symbols.empty() || !style.catalogue_text.empty()) {
             for (auto i = hazard.first_point; i < hazard.end_point; ++i) {
                 scene_.points[i].acronym.clear();

@@ -152,6 +152,7 @@ void showOverlayDemo(const Options& options) {
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, options.width, options.height,
         SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI), SDL_DestroyWindow);
     if (!window) throw std::runtime_error(SDL_GetError());
+    setWindowScale(window.get(), options.uiScale.value_or(1));
     Renderer renderer(window.get(), options.rendering);
     SelectionInspector inspector(options.pickTolerance, options.rendering.resources);
     TouchCrosshair crosshair(options.touchCrosshair);
@@ -189,6 +190,7 @@ void showOverlayDemo(const Options& options) {
     while (true) {
         SDL_Event event{};
         while (SDL_PollEvent(&event)) {
+            toLogicalPixels(event, windowScale(window.get()));
             crosshair.setViewport(windowSize(window.get()));
             if (crosshair.handle(event, renderer, inspector)) {
                 interaction.cancelGesture();

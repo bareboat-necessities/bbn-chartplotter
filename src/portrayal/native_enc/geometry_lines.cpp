@@ -10,27 +10,33 @@ namespace native_enc_detail {
 
 void GeometryReader::line(const OGRLineString& source, const Style& style) {
     const auto* approximate = style.approximate_boundary;
-    if (!approximate || source.getNumPoints() < 2) {
+    if ((!approximate && !style.masked) || source.getNumPoints() < 2) {
         line_run(source, style);
         return;
     }
+    enum class Kind { ordinary, approximate, masked };
+    const auto kind_at = [&](int end) {
+        const auto segment = segment_at(source, end);
+        if (style.masked && style.masked->contains(segment)) return Kind::masked;
+        return approximate && approximate->segments.contains(segment) ? Kind::approximate : Kind::ordinary;
+    };
     OGRLineString run;
     run.addPoint(source.getX(0), source.getY(0));
-    bool is_approximate = approximate->segments.contains(segment_at(source, 1));
+    auto kind = kind_at(1);
     const auto emit_run = [&] {
-        if (is_approximate) {
+        if (kind == Kind::approximate) {
             for (const auto& stroke : approximate->strokes) line_stroke(run, stroke, style.max_scale);
-        } else {
+        } else if (kind == Kind::ordinary) {
             line_run(run, style);
         }
     };
     for (int i = 1; i < source.getNumPoints(); ++i) {
-        const bool next_approximate = approximate->segments.contains(segment_at(source, i));
-        if (next_approximate != is_approximate) {
+        const auto next = kind_at(i);
+        if (next != kind) {
             emit_run();
             run.empty();
             run.addPoint(source.getX(i - 1), source.getY(i - 1));
-            is_approximate = next_approximate;
+            kind = next;
         }
         run.addPoint(source.getX(i), source.getY(i));
     }
@@ -180,7 +186,7 @@ void GeometryReader::line_stroke(const OGRLineString& source, const Chart1Stroke
 }
 
 void GeometryReader::hazard_line(const OGRLineString& source, std::string_view acronym,
-                 const OGRFeature& feature) {
+                 const ChartRow& feature) {
     OGRLineString projected;
     for (int i = 0; i < source.getNumPoints(); ++i) {
         const auto position = project(source, i);

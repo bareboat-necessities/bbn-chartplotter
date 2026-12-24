@@ -20,6 +20,12 @@ omits attributes from its older dictionaries. The index preserves the available
 raw fields and object codes. A fresh cache directory will rebuild old local
 Inland imports with the current interpretation.
 
+## S-101 charts
+
+BBN has no online S-101 provider. It opens local files and S-100 exchange sets, as the [user guide](user-guide.md#s-101-charts) describes. Encryption and the signatures of S-100 Part 15 are not supported.
+
+The IHO publishes [test datasets](https://github.com/iho-ohi/S-101-Test-Datasets) and eight dense French charts in its [S-101 repository](https://github.com/iho-ohi/S-101-Documentation-and-FC). Neither repository had a licence file when checked in December 2026, so BBN does not redistribute their charts. They are test data and not for navigation.
+
 ## Germany ELWIS Inland ENC
 
 ELWIS supplies official Inland ECDIS 2.4 chart packages by waterway under GeoNutzV. A live Atom feed listed 42 packages. Its entry links returned ZIPs and its identifiers described the waterway, package release date, and river chainage. The feed supplies no geographic footprint or cell inventory. [Product information](https://www.elwis.de/DE/Service/Inland-ENC-der-WSV/Inland-ENC-der-WSV-node.html) · [Atom feed](https://www.elwis.de/DE/dynamisch/IENC/enc-dateien/ienc_feed.xml) · [GeoNutzV](https://www.elwis.de/DE/Service/Inland-ENC-der-WSV/GeoNutzV/GeoNutzV-node.html)

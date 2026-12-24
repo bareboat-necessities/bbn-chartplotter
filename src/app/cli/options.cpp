@@ -19,6 +19,7 @@
 #endif
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
+#include "enc/s101_text.hpp"
 #include "downloader/osea_catalog.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal_dates.hpp"
@@ -28,6 +29,7 @@
 #include "relief/relief_loader.hpp"
 #include "relief/world_relief.hpp"
 #include "render/renderer.hpp"
+#include "render/window_scale.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/terrain_canvas.hpp"
@@ -530,6 +532,16 @@ Options parse(int argc, char** argv) {
             options.pruneCache = true;
         } else if (argument == "--touch-crosshair") {
             options.touchCrosshair = true;
+        } else if (argument == "--touch-controls") {
+            const auto mode = next();
+            if (mode != "auto" && mode != "on" && mode != "off") {
+                throw std::invalid_argument("--touch-controls requires auto, on or off");
+            }
+            options.touchMode = mode == "auto" ? TouchMode::automatic : mode == "on" ? TouchMode::on : TouchMode::off;
+        } else if (argument == "--ui-scale") {
+            const auto scale = next();
+            if (scale == "auto") options.uiScale.reset();
+            else options.uiScale = terrainSetting(scale, argument, 0.5F, float(maximumWindowScale));
         } else if (argument == "--overlay-demo") {
             options.overlayDemo = true;
         } else if (argument == "--overlay-benchmark") {
@@ -759,6 +771,7 @@ Options parse(int argc, char** argv) {
     }
     options.sources.allowBasicPortrayal = options.portrayal != Portrayal::native;
     options.sources.profilePreparation = options.rendering.profile;
+    options.sources.textLanguage = chart::s101Language(chart::ui::language());
     if (options.sources.cacheDirectory.empty()) {
         options.sources.cacheDirectory = chart::defaultCacheDirectory();
     }

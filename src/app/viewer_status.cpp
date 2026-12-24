@@ -92,6 +92,11 @@ StatusContent ViewerStatus::content(const StatusContext& context) const {
                 std::format("{} {}", ui::tr("Charts"), plan.charts.size()));
         }
     }
+    if (!worldOverview && !official && display.showsNautical()) {
+        for (const auto& active : plan.charts) {
+            if (!active.chart->warning.empty()) warning(active.chart->name, ui::tr("Chart warning") + " · " + active.chart->name + " · " + active.chart->warning);
+        }
+    }
     const double resolution = groundMetresPerPixel(view);
     add(Icon::resolution, resolution >= 1000 ? std::format("{:.0f} m/px", resolution) :
         std::format("{:.3g} m/px", resolution), Rank::optional);

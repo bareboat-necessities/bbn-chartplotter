@@ -2,7 +2,7 @@
 
 ## Build on Debian 13 Trixie
 
-The project includes an embeddable C++20 chart engine and three applications. From the repository root, install the dependencies and build the applications. The build requires GDAL 3.10 or newer. Trixie supplies the S-57 driver. Reading unencrypted S-101 files requires a GDAL build with the [S101 driver](https://gdal.org/en/latest/drivers/vector/s101.html).
+The project includes an embeddable C++20 chart engine and three applications. From the repository root, install the dependencies and build the applications. The build requires GDAL 3.10 or newer. Trixie's GDAL reads S-57 charts. [S-101 charts](#s-101-charts) need a newer one.
 
 ```sh
 sudo apt update
@@ -21,32 +21,47 @@ ctest --test-dir build --output-on-failure
 
 Run the viewer from X11 or Wayland. To install the executables and data under your home directory, use `cmake --install build --prefix "$HOME/.local"`. The default build includes `chart-query`. Use `-DBBN_FEATURE_DATABASE=OFF` to omit the optional feature database. The viewer embeds compiled shaders.
 
+### S-101 charts
+
+S-101 needs the [S101 driver](https://gdal.org/en/latest/drivers/vector/s101.html) of GDAL 3.14. With an older GDAL, an S-101 file gives an error that says so, and everything else works. To build the GDAL that the packages ship, add its libraries and pass its location to CMake:
+
+```sh
+sudo apt install libdeflate-dev libexpat1-dev libgeotiff-dev libjson-c-dev libopenjp2-7-dev libtiff-dev python3
+tools/build_gdal.sh "$HOME/bbn-gdal"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBBN_GDAL_ROOT="$HOME/bbn-gdal"
+```
+
+`tools/build_gdal.sh` pins the version and has only the drivers that BBN uses: S-57, S-101, GeoTIFF, netCDF, GeoPackage, SQLite, JPEG 2000, BSB, SRTM and the built-in ones. There is no final 3.14 yet, so it pins the commit of 3.14.0beta2. The Debian package installs that library in `lib/bbn-chartplotter`, where only BBN's programs find it. It takes the place of the system GDAL, so a process never has two. The [Windows package](#build-on-windows-x64) has it beside the programs, in place of conda-forge's GDAL 3.13. CI keeps the result until the script changes or, on Windows, until conda-forge updates a library that it uses.
+
+`assets/s101` has the IHO feature catalogue 2.1.0 and its licence. BBN gives it to GDAL, which then downloads nothing. After a new edition, run `python3 tools/s101_vocabulary.py` to regenerate the names and types in `src/enc/s101_vocabulary.inc`. A test fails when that table does not match the catalogue.
+
+`python3 tools/s101_samples.py` downloads the IHO's sample charts and reports how each one opens, updates and draws. The **S-101 samples** workflow runs it weekly, by hand, and when S-101 code changes. The samples have no licence, so do not add them to the repository or a package. The tests in `ctest` write their own small charts.
+
 ## Build on Windows x64
 
-The Windows build is a native MSVC build. It uses Visual Studio 2022 or newer with the **Desktop development with C++** workload, which supplies the compiler, CMake and Ninja. The libraries come from conda-forge, whose Windows packages are also built with MSVC. Install [micromamba](https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html), then create the environment from PowerShell:
+The Windows build is a native MSVC build. It uses Visual Studio 2022 or newer with the **Desktop development with C++** workload, which supplies the compiler, CMake and Ninja. The libraries come from conda-forge, whose Windows packages are also built with MSVC, except GDAL, which `tools/build_gdal.sh` builds with [Git for Windows](https://gitforwindows.org). Install [micromamba](https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html), then create the environment from PowerShell:
 
 ```powershell
 micromamba create -n bbn-chartplotter -f tools/windows-environment.yml
 ```
 
-Build from **Developer PowerShell for VS** (x64):
+Build from PowerShell 7. The first script sets up Visual Studio's x64 tools and the libraries for the session:
 
 ```powershell
 $env:CONDA_ENV = micromamba env list --json | ConvertFrom-Json |
   ForEach-Object envs | Where-Object { $_ -like '*bbn-chartplotter' }
-$library = "$env:CONDA_ENV\Library"
-$env:PATH = "$library\bin;$env:PATH"
-$env:PKG_CONFIG_PATH = "$library\lib\pkgconfig;$library\share\pkgconfig"
+. tools\windows_shell.ps1 $env:CONDA_ENV
+& "$env:ProgramFiles\Git\bin\bash.exe" tools/build_gdal.sh C:/bbn-gdal
 cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF `
-  -DCMAKE_CXX_COMPILER=cl "-DCMAKE_PREFIX_PATH=$library" "-DOPENSSL_ROOT_DIR=$library" `
+  -DBBN_GDAL_ROOT=C:/bbn-gdal "-DOPENSSL_ROOT_DIR=$library" `
   "-DPKG_CONFIG_EXECUTABLE=$library\bin\pkg-config.exe"
 cmake --build build-win --target chartplotter chart-pdf chart-query
 cmake --install build-win --prefix dist\bbn-chartplotter
-& "$env:CONDA_ENV\python.exe" tools\package_windows.py $env:CONDA_ENV dist\bbn-chartplotter
+& "$env:CONDA_ENV\python.exe" tools\package_windows.py $env:CONDA_ENV C:/bbn-gdal dist\bbn-chartplotter
 dist\bbn-chartplotter\bin\chartplotter.exe
 ```
 
-`tools/package_windows.py` copies the DLLs that the executables load, the Visual C++ runtime, and GDAL, PROJ and fontconfig data, fonts and licenses into the install tree. It removes what an earlier run staged. `dependencies.txt` lists the conda packages that supplied files, and any runtime DLL taken from Visual Studio with its version. The result runs without the conda environment. TLS uses the Windows certificate store. The [Windows amd64 workflow](../.github/workflows/windows.yml) uses these steps to build, package and test the ZIP.
+`tools/package_windows.py` copies the DLLs that the executables load, the Visual C++ runtime, and PROJ and fontconfig data, fonts and licenses into the install tree. It removes what an earlier run staged. `dependencies.txt` lists the conda packages that supplied files, and GDAL and any runtime DLL taken from Visual Studio with their versions. The result runs without the conda environment. TLS uses the Windows certificate store. The [Windows amd64 workflow](../.github/workflows/windows.yml) uses these steps to build, package and test the ZIP.
 
 ## Additional checks
 
@@ -146,6 +161,8 @@ Use includes relative to `src`, such as `#include "enc/catalogue.hpp"`.
 | `tests`, `tools` | Fixtures, regression tests, comparisons and benchmarks |
 
 ## Chart loading and inspection
+
+Portrayal reads S-57 and S-101 records through one interface, `ChartRow`. S-57 names are translated once through the crosswalk in `src/enc/s57_crosswalk.hpp`. S-101 attributes, information types and associations go to the IHO rules as they are in the chart. `findLocalCharts` collects the files of an S-101 chart from exchange sets in `s101-charts` in the cache folder, and from there it loads like any other local cell.
 
 The loader reads a base cell and its updates into a feature model. Each installed revision keeps the source, feature index and prepared chart together. The inventory activates a replacement after validation. Existing handles retain their selected revision while the viewer switches to newer data.
 

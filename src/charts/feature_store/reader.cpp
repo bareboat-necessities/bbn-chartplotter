@@ -4,6 +4,7 @@
 
 #include "charts/feature_store/impl.hpp"
 #include "charts/feature_store/query.hpp"
+#include <map>
 #include <numeric>
 #include <tuple>
 #include <unordered_set>
@@ -255,15 +256,42 @@ std::vector<FeatureSearchResult> FeatureStore::search(const FeatureSearch& query
     const auto active = impl_->beginVisibleRead();
     const auto order = query.text.empty() ? " ORDER BY d.cell, f.source_id, f.id" :
                                           " ORDER BY rank, d.cell, f.source_id, f.id";
-    const Statement rows(impl_->database.get(), "SELECT " + std::string(summaries) + (query.text.empty() ? ",0" : ",rank") + matching(query) + order + " LIMIT ?7",
-                         &impl_->statements);
+    const auto condition = query.text.empty() && query.type.empty() ? " AND +f.record_kind=0" : "";
+    const Statement rows(impl_->database.get(), "SELECT " + std::string(summaries) + (query.text.empty() ? ",0" : ",rank") +
+                         ", f.record_kind, f.id" + matching(query) + condition + order + " LIMIT ?7", &impl_->statements);
     bindQuery(rows, query);
     rows.bind(7, static_cast<sqlite3_int64>(std::min<std::size_t>(query.limit, std::numeric_limits<sqlite3_int64>::max())));
     std::vector<FeatureSearchResult> result;
+    std::map<sqlite3_int64, double> information;
     while (rows.row()) {
+        if (recordKind(rows.integer(13)) == RecordKind::information) {
+            information.emplace(rows.integer(14), rows.real(12));
+            continue;
+        }
         result.push_back(summary(rows));
         result.back().rank = rows.real(12);
     }
+    if (information.empty()) return result;
+    // Contacts, hours and notices have no position. Return the features that refer to them.
+    std::string ids;
+    for (const auto& [id, rank] : information) ids += (ids.empty() ? "" : ",") + std::to_string(id);
+    const Statement references(impl_->database.get(), "SELECT " + std::string(summaries) + ", i.id FROM dataset_link l"
+        " CROSS JOIN dataset_record i ON i.dataset_id=l.dataset_id AND i.record_kind=1 AND i.source_id=l.target_id"
+        " CROSS JOIN dataset_record f ON f.dataset_id=l.dataset_id AND f.ordinal=l.record_ordinal"
+        " CROSS JOIN dataset d ON d.id=l.dataset_id"
+        " WHERE l.dataset_id IN (SELECT dataset_id FROM dataset_record WHERE id IN (" + ids + ")) AND l.target_kind=1"
+        " AND i.id IN (" + ids + ") AND f.record_kind=0 AND f.name IS NOT NULL");
+    while (references.row()) {
+        auto item = summary(references);
+        item.rank = information.at(references.integer(12));
+        const auto same = std::ranges::find_if(result, [&](const auto& other) {
+            return std::tie(item.source, item.member, item.sourceId) == std::tie(other.source, other.member, other.sourceId);
+        });
+        if (same == result.end()) result.push_back(std::move(item));
+        else same->rank = std::min(same->rank, item.rank);
+    }
+    std::ranges::stable_sort(result, {}, &FeatureSearchResult::rank);
+    if (result.size() > query.limit) result.resize(query.limit);
     return result;
 }
 

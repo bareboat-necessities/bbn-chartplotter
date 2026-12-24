@@ -9,7 +9,8 @@ namespace chart {
 namespace point_detail {
 
 bool label(SymbolOutput& output, const EncPoint& point, const Chart1PointInstruction& command,
-           float max_scale) {
+           float max_scale, std::optional<TextAnchor> anchor) {
+    const auto at = anchor.value_or(TextAnchor{point.x, point.y});
     const auto& font = chart1_font_metrics();
     // S-52 specifies the height of a capital letter, while the S-101 font
     // size is an em size. Both paths use the same nominal glyph atlas.
@@ -52,11 +53,21 @@ bool label(SymbolOutput& output, const EncPoint& point, const Chart1PointInstruc
         const auto metres_per_mm = number<float>(get(point, "PORTRAYAL_METRES_PER_MM")).value_or(0.0F);
         world_scale = -metres_per_mm / portrayal_pixels_per_mm;
     }
+    const auto turn = command.rotation_degrees * rad_per_degree;
     bool drawn = false;
     for (const auto& glyph : glyphs) {
         if (!glyph.name.empty()) {
-            drawn |= output.emit(glyph.name, point.x, point.y, {.priority = text_layer, .x = left,
-                .y = baseline, .max_scale = max_scale, .scale = scale,
+            float x = left;
+            float y = baseline;
+            if (turn != 0) {
+                // Turn the line of text clockwise about its anchor.
+                const auto dx = left - command.offset_x_mm;
+                const auto dy = baseline - command.offset_y_mm;
+                x = command.offset_x_mm + std::cos(turn) * dx + std::sin(turn) * dy;
+                y = command.offset_y_mm + std::cos(turn) * dy - std::sin(turn) * dx;
+            }
+            drawn |= output.emit(glyph.name, at.x, at.y, {.priority = text_layer, .x = x,
+                .y = y, .rotation_degrees = command.rotation_degrees, .max_scale = max_scale, .scale = scale,
                 .world_units_per_pixel = world_scale});
         }
         left += glyph.advance_mm;

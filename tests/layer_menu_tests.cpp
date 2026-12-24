@@ -342,7 +342,8 @@ void testViewerUiMeasure() {
     Renderer renderer(window.get(), {.samples = 1});
     SelectionInspector inspector(5, {});
     ViewerLayers layers;
-    ViewerUi ui(renderer, inspector, false, layers, {.offline = true});
+    // The first finger would bring up the touch buttons and change the counts below.
+    ViewerUi ui(renderer, inspector, false, layers, {.offline = true}, TouchMode::off);
     const Bounds bounds{-10000, -10000, 10000, 10000};
     Interaction interaction(window.get(), bounds, true, false, {}, 0, 0, false, {});
     UiFrame frame{.logical = windowSize(window.get()), .palette = ChartPalette::day};
@@ -556,6 +557,115 @@ void testNumericPointerAndKeyboard() {
            "Mouse plus and Right did not increment the intended entry twice");
 }
 
+SDL_Event finger(Uint32 type, chart::Point at, chart::Point size) {
+    SDL_Event event{};
+    event.type = type;
+    event.tfinger.touchId = 1;
+    event.tfinger.fingerId = 1;
+    event.tfinger.x = static_cast<float>(at.x / size.x);
+    event.tfinger.y = static_cast<float>(at.y / size.y);
+    return event;
+}
+
+void testLayersOnPhoneInLandscape() {
+    const Video video;
+    constexpr chart::Point size{720, 324};
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("Phone layers test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         int(size.x), int(size.y), SDL_WINDOW_VULKAN), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    chart::Renderer renderer(window.get(), {.samples = 1});
+    const auto layers = overlayLayers();
+    chart::LayerMenu menu;
+    menu.setTouch(true);
+    menu.setViewport(size);
+    menu.setEntries(layers);
+    menu.handle(key(SDLK_l, KMOD_SHIFT));
+    presentMenu(menu, renderer);
+    const auto drag = [&](chart::Point from, chart::Point to) {
+        menu.handle(finger(SDL_FINGERDOWN, from, size));
+        menu.handle(finger(SDL_FINGERMOTION, to, size));
+        menu.handle(finger(SDL_FINGERUP, to, size));
+        presentMenu(menu, renderer);
+    };
+    // Two columns of four layers. The second row of the right one is the sixth.
+    drag({500, 130}, {500, 130});
+    drag({500, 130}, {300, 134});
+    drag({100, 82}, {100, 82});
+    const chart::Point apply{647, 275};
+    drag(apply, apply);
+    expect(!menu.open(), "Apply was out of reach");
+    const auto changes = menu.takeChanges();
+    expect(changes.size() == 2 && changes[0].id == layers[5].id && changes[1].id == layers[8].id,
+           "Fingers changed other layers than they touched");
+}
+
+void testViewerUiByTouch() {
+    using namespace chart;
+    using namespace chart::app;
+    const Video video;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("Phone test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         360, 720, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    Renderer renderer(window.get(), {.samples = 1});
+    SelectionInspector inspector(5, {});
+    ViewerLayers layers;
+    LayerMenuOptions options;
+    options.offline = true;
+    ViewerUi ui(renderer, inspector, false, layers, options, TouchMode::on);
+    const Bounds bounds{-10000, -10000, 10000, 10000};
+    Interaction interaction(window.get(), bounds, true, false, {}, 0, 0, false, {});
+    UiFrame frame{.logical = windowSize(window.get()), .palette = ChartPalette::day};
+    frame.view = interaction.view();
+    const ActivePlan plan;
+    const auto present = [&] {
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            SDL_PumpEvents();
+            ui.draw(frame, plan);
+            if (renderer.draw(interaction.view())) {
+                if (ui.presented()) continue;
+                return;
+            }
+            SDL_Delay(10);
+        }
+        throw std::runtime_error("Phone controls did not settle");
+    };
+    // What the viewer does with each event.
+    const auto tap = [&](Point at) {
+        for (const auto type : {SDL_FINGERDOWN, SDL_FINGERUP}) {
+            ui.handle(finger(type, at, frame.logical), frame.logical, interaction);
+            while (const auto typed = ui.takeInput()) ui.handle(*typed, frame.logical, interaction);
+        }
+        present();
+    };
+    present();
+    const Point menu{326, 720 - ui.statusHeight() - 32};
+    // Two columns of 60 pixel rows end above the status bar.
+    const auto tile = [&](int index, int count) {
+        const auto top = 720 - ui.statusHeight() - 8 - 60. * ((count + 1) / 2);
+        return Point{index % 2 ? 270. : 90., top + 60 * (index / 2) + 30};
+    };
+#ifdef BBN_HAS_FEATURE_DATABASE
+    constexpr int tiles = 18;
+#else
+    constexpr int tiles = 17;
+#endif
+    tap(menu);
+    tap(tile(0, tiles));
+    expect(ui.menuOpen(), "Layers could not be opened by finger");
+    ui.handle(key(SDLK_ESCAPE), frame.logical, interaction);
+    present();
+    tap(menu);
+    tap(tile(1, tiles));
+    expect(ui.menuOpen(), "Chart packs could not be opened by finger");
+    ui.handle(key(SDLK_ESCAPE), frame.logical, interaction);
+    present();
+    tap(menu);
+    tap(tile(2, tiles));
+    expect(ui.measure().open(), "Measuring could not be started by finger");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -565,7 +675,9 @@ int main(int argc, char** argv) {
             testNumericPointerAndKeyboard();
             testViewerUiPresentation();
             testViewerUiMeasure();
-            std::cout << "Layer menu paging, numeric controls, Apply, viewer UI presentation and measuring passed\n";
+            testLayersOnPhoneInLandscape();
+            testViewerUiByTouch();
+            std::cout << "Layer menu paging, numeric controls, Apply, viewer UI presentation, measuring and touch passed\n";
             return 0;
         }
         expect(argc == 1, "Usage: layer-menu-tests [--visual]");

@@ -222,6 +222,8 @@ std::string attributeText(const AttributeValue& value);
 // An Inland ENC remains encoded in S-57. Its independent product profile
 // and edition are carried in DSID_PRSP and DSID_PRED.
 bool isInlandEnc(const DatasetMetadata& metadata);
+// Of the last update that was applied, as the producer wrote it.
+std::string datasetIssueDate(const DatasetMetadata& metadata);
 std::string_view inlandEncProfileVersion(const DatasetMetadata& metadata);
 
 // Format detection uses the ISO 8211 directory, with a filename fallback for

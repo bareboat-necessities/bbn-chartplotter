@@ -1,0 +1,93 @@
+name: S-101 samples
+
+# Prepares the IHO's sample charts, which ordinary tests must not download.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 5 * * 1'
+  pull_request:
+    paths:
+      - '.github/workflows/s101-samples.yml'
+      - '.github/actions/gdal/**'
+      - 'assets/s101/**'
+      - 'src/charts/loading/exchange_sets.cpp'
+      - 'src/enc/s101_*'
+      - 'src/portrayal/native_enc/**'
+      - 'src/portrayal/points/**'
+      - 'tools/build_gdal.sh'
+      - 'tools/s101_samples.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: s101-samples-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Prepare the IHO samples
+    runs-on: ubuntu-latest
+    container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie' || 'public.ecr.aws/docker/library/debian:trixie' }}
+    timeout-minutes: 45 # Only a new GDAL or an empty compiler cache takes more than a few minutes.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get -o Acquire::Retries=3 update
+          apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential ca-certificates ccache cmake fonts-dejavu-core git glslang-tools ninja-build pkg-config python3 \
+            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgeos-dev libgeotiff-dev libhdf5-dev \
+            libjson-c-dev liblua5.4-dev libopenjp2-7-dev libproj-dev libtiff-dev libnetcdf-dev libpng-dev libpango1.0-dev \
+            libfribidi-dev librsvg2-dev libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev \
+            libzstd-dev zlib1g-dev
+
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/gdal
+
+      # The script names the commits. The charts have no licence, so they stay in the cache.
+      - id: samples
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            samples
+            prepared
+          key: s101-samples-${{ hashFiles('tools/s101_samples.py') }}
+
+      # Compiling takes far longer than the check. Pull requests start from the cache of the weekly run.
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ccache
+          key: s101-ccache-${{ github.run_id }}
+          restore-keys: s101-ccache-
+
+      - name: Build the chartplotter
+        run: |
+          export CCACHE_DIR="$PWD/ccache" CCACHE_MAXSIZE=300M
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBBN_GDAL_ROOT=/opt/bbn-gdal \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build --parallel 4 --target chartplotter
+          ccache --show-stats
+
+      - name: Download the charts and the portrayal catalogue
+        run: |
+          python3 tools/s101_samples.py fetch samples
+          build/chartplotter --prepare-catalogue --cache-dir prepared
+
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: steps.samples.outputs.cache-hit != 'true'
+        with:
+          path: |
+            samples
+            prepared
+          key: s101-samples-${{ hashFiles('tools/s101_samples.py') }}
+
+      - name: Prepare every chart
+        run: python3 tools/s101_samples.py check samples build/chartplotter prepared "$GITHUB_STEP_SUMMARY"
