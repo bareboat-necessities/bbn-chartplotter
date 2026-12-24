@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
+#include <ios>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -38,6 +39,10 @@ public:
     StagedFile& operator=(const StagedFile&) = delete;
 
     [[nodiscard]] const std::filesystem::path& path() const { return path_; }
+    // Opens the empty file for a stream without truncating it again. ext4
+    // starts writing a truncated file to the disk when it is closed, so
+    // scratch data would reach an SD card even if removed immediately.
+    static constexpr std::ios::openmode streamMode = std::ios::in | std::ios::out | std::ios::binary;
     void publish();
 
 private:

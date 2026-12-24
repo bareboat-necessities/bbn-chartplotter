@@ -137,6 +137,7 @@ set(BASIC_ENC_SOURCES
     src/enc/basic_enc/styles.cpp)
 
 set(CHART_LOADING_SOURCES
+    src/charts/loading/background_publication.cpp
     src/charts/loading/bulk_preparation.cpp
     src/charts/loading/cell_cancellation.cpp
     src/charts/loading/chart_compiler.cpp

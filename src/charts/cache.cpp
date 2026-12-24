@@ -1368,7 +1368,7 @@ struct ChartCacheWriter::Impl {
         } else {
             if (!directoryFile) {
                 directoryFile.emplace(mesh.path());
-                directory.open(directoryFile->path(), std::ios::binary);
+                directory.open(directoryFile->path(), StagedFile::streamMode);
                 write(directory, std::span(directoryBuffer).first(offset));
             }
             write(directory, asBytes(entry));

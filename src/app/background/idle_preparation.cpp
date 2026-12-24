@@ -119,7 +119,7 @@ void BackgroundLoader::Session::warmNearby(CachedMeshSweep& sweep, std::stop_tok
         return;
     }
     std::vector<std::string> batch;
-    while (!nearbyToWarm.empty() && batch.size() < std::max(1U, sources.downloadJobs) &&
+    while (!nearbyToWarm.empty() && batch.size() < nearbyBatch * std::max(1U, sources.downloadJobs) &&
            !nearbyToWarm.front().archiveOnly && !isCommunityChart(nearbyToWarm.front().id) &&
            !isRasterCell(sources, nearbyToWarm.front().id)) {
         batch.push_back(std::move(nearbyToWarm.front().id));

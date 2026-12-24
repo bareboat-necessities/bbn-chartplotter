@@ -159,7 +159,7 @@ static bool sharesCacheFilesystem(const fs::path& cacheDirectory) {
 void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartInventoryCell* const> local,
                              std::span<const std::string> remote,
                              const std::function<void(const std::string&, std::exception_ptr)>& onFinished,
-                             std::stop_token stop, Priority priority) {
+                             std::stop_token stop, Priority priority, unsigned maximumJobs) {
     if ((local.empty() && remote.empty()) || stop.stop_requested()) return;
     const bool parallelIndexReads = impl_->pool.size() > 1 &&
         ((sources.meshRequest.verifyFrames && priority == Priority::visibleChart) ||
@@ -277,13 +277,13 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
     }
 #endif
 #endif
-    const auto warmRemoteCell = [&](const std::string& id) {
+    const auto warmRemoteCell = [&](const std::string& id, InitialCell* initial = nullptr) {
         std::string failure;
         if (const auto* provider = remoteProviderCell(cached, id); provider &&
             !isRasterProvider(provider->provider) &&
             (fs::is_regular_file(providerPackagePath(compiler.cacheDirectory(), *provider)) ||
              (provider->osea && cachedOseaSlice(providerPackagePath(compiler.cacheDirectory(), *provider), *provider, stop)))) {
-            loadProviderCell(cached, compiler, *provider, stop, true, failure, true);
+            loadProviderCell(cached, compiler, *provider, stop, true, failure, true, {}, initial);
             if (!failure.empty()) throw std::runtime_error(failure);
         } else if (const auto installed = compiler.inventory().active("installed", id, false);
                    installed && !installed->generationManifest.empty() && !isRasterProvider(installed->cell.provider)) {
@@ -293,7 +293,7 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
                 loadPublished(compiler, *installed, stop, cached.meshRequest, true);
             }
         } else {
-            loadNoaa(cached, compiler, normalizeNoaaCell(id), stop, failure, nullptr, true);
+            loadNoaa(cached, compiler, normalizeNoaaCell(id), stop, failure, nullptr, true, false, initial);
         }
     };
     const bool limitDecoders = parallelIndexReads && cached.resources;
@@ -302,7 +302,44 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
     const auto decoder = [&](std::size_t index) {
         return limitDecoders && index >= local.size() ? cachedDecoderBytes(cached, remote[index - local.size()]) : 0;
     };
-    PreparationBatch batch(impl_->pool);
+#ifdef BBN_BACKGROUND_PUBLICATION
+    // Another lane or process holds these cells. Wait for them only after
+    // every cell of this batch is published and unlocked.
+    std::vector<std::string> busy;
+    std::unique_ptr<BackgroundPublication> publication;
+    if (impl_->purpose == Purpose::display && remote.size() > 1 && !cached.meshRequest.verifyFrames) {
+        publication = std::make_unique<BackgroundPublication>(compiler, remote.size());
+    }
+    const auto published = [&](std::size_t index, std::exception_ptr error) { onFinished(remote[index], error); };
+    const auto stageRemoteCell = [&](std::size_t index) {
+        const auto& id = remote[index];
+        const auto* provider = remoteProviderCell(cached, id);
+        // Cells of other providers can share an archive, and so a generation.
+        auto* initial = publication && (!provider || provider->osea) ? publication->stage(index, id) : nullptr;
+        try {
+            warmRemoteCell(id, initial);
+        } catch (const std::exception& failure) {
+            if (!initial) throw;
+            // Also unlocks a cancelled cell. The publication can outlive this batch.
+            const auto unstaged = publication->discard(index, id, failure);
+            if (stop.stop_requested()) throw;
+            switch (unstaged) {
+                case BackgroundPublication::Unstaged::failed: throw;
+                case BackgroundPublication::Unstaged::installed: return PreparationResult{.warmed = true};
+                case BackgroundPublication::Unstaged::busy: return PreparationResult{};
+            }
+        }
+        const bool staged = initial && initial->generation;
+        if (staged) publication->add(index);
+        return PreparationResult{.warmed = true, .staged = staged};
+    };
+#else
+    const auto stageRemoteCell = [&](std::size_t index) {
+        warmRemoteCell(remote[index]);
+        return PreparationResult{.warmed = true};
+    };
+#endif
+    PreparationBatch batch(impl_->pool, 0, maximumJobs);
     batch.run(local.size() + remote.size(), stop, [&](std::size_t index) {
         if (!memory.admit(decoder(index))) return false;
         batch.post(index, priority, [&, index] {
@@ -311,19 +348,43 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
                 const auto& cell = *local[index];
                 loadLocalGeneration(compiler, cell.source, cell.member, cell.archiveIndex, cell.fingerprint,
                                     stop, cached.meshRequest, true);
-            } else {
-                warmRemoteCell(remote[index - local.size()]);
+                return PreparationResult{.warmed = true};
             }
-            return PreparationResult{};
+            return stageRemoteCell(index - local.size());
         });
         return true;
     }, [&](std::size_t index, PreparationResult result) {
         memory.release(decoder(index));
+#ifdef BBN_BACKGROUND_PUBLICATION
+        if (publication) publication->deliver(published);
+        if (result.staged) return true;
+        if (!result.warmed && !result.error) {
+            busy.push_back(remote[index - local.size()]);
+            return true;
+        }
+#endif
         if (!stop.stop_requested()) {
             onFinished(index < local.size() ? local[index]->id() : remote[index - local.size()], result.error);
         }
         return true;
     });
+#ifdef BBN_BACKGROUND_PUBLICATION
+    if (publication) {
+        batch.wait();
+        publication->finish(published, stop);
+        impl_->overtaken.keep(std::move(publication));
+    }
+    for (const auto& id : busy) {
+        if (stop.stop_requested()) break;
+        std::exception_ptr failure;
+        try {
+            impl_->pool.submit(priority, [&] { warmRemoteCell(id); }).get();
+        } catch (const std::exception&) {
+            failure = std::current_exception();
+        }
+        if (!stop.stop_requested()) onFinished(id, failure);
+    }
+#endif
 }
 
 } // namespace chart

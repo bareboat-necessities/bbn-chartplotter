@@ -79,7 +79,10 @@ void BackgroundLoader::CachedMeshSweep::prepareCachedMesh(std::stop_token token,
         auto available = sources.resources
             ? ResourceSnapshot::optionalCapacity(sources.resources->snapshot().budget.temporaryBytes)
             : vectorReadAheadBytes;
-        while (jobs.size() < limit && !cachedMeshJobs.empty()) {
+        // Once the view has settled, share the disk flushes of several cells.
+        // Movement still cancels the cells in preparation at once.
+        const auto batch = limit > 1 ? limit * cachedMeshBatch : limit;
+        while (jobs.size() < batch && !cachedMeshJobs.empty()) {
             auto& job = cachedMeshJobs.front();
             if (job.retryAt > Clock::now()) break;
             const auto prior = preparedMeshSources.find(job.cell);
@@ -114,7 +117,7 @@ void BackgroundLoader::CachedMeshSweep::prepareCachedMesh(std::stop_token token,
     cached.refreshStatus = {};
     cached.resourceLimited = {};
     auto prepare = [cached = std::move(cached), jobs = std::move(jobs), local = std::move(local),
-                    remote = std::move(remote)](ChartLoader& warmer, std::stop_token workStop) mutable {
+                    remote = std::move(remote), limit](ChartLoader& warmer, std::stop_token workStop) mutable {
         const auto done = [&](const std::string& id, std::exception_ptr failure) {
             for (auto& result : jobs) {
                 if (result.job.cell != id) continue;
@@ -126,7 +129,7 @@ void BackgroundLoader::CachedMeshSweep::prepareCachedMesh(std::stop_token token,
         try {
             std::vector<const ChartInventoryCell*> input;
             for (const auto& cell : local) input.push_back(&cell);
-            warmer.warmCached(cached, input, remote, done, workStop);
+            warmer.warmCached(cached, input, remote, done, workStop, Priority::nearbyChart, limit);
         } catch (const std::exception&) {
             if (!workStop.stop_requested()) {
                 for (auto& result : jobs) if (!result.finished) result.failure = std::current_exception();
