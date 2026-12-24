@@ -23,7 +23,9 @@ struct Vertex {
     float offsetY{};
     std::uint32_t rgba{};
     float u{-1}; // -1 for a solid vertex, otherwise normalized atlas coordinates.
-    float v{}; // On a solid vertex, the minimum scale of a display figure or zero.
+    // On a solid vertex, the minimum scale of a display figure or zero. On an
+    // overlay stroke, one: the offsets hold the pen edge that chart.vert reads.
+    float v{};
     // Projected metres per reference pixel. Zero fixes the size in pixels;
     // a negative value limits the size to reference pixels when zooming in.
     float offsetScale{};
