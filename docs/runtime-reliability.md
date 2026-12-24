@@ -67,6 +67,10 @@ TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:suppressions=$PWD/tests/ts
   -R '^(scheduler|feature-store|feature-inspection|chart-inventory|enc-features|normalized-relief|terrain-engine|terrain-source|terrain-store|regional-terrain|pack-install)-tests$'
 ```
 
+Sanitizer builds allow each test four times its normal time limit. TSan tests also run
+with `TZ=UTC`. Without it, glibc reloads the time zone in every `mktime` call, and TSan
+reports a race because it cannot see the lock inside glibc.
+
 The hosted runner uses `setarch` for the instrumented process address layout.
 Leak checking needs an environment in which LeakSanitizer can inspect thread
 stacks. The suppression files identify Fontconfig pattern and configuration allocations

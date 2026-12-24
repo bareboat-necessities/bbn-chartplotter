@@ -746,6 +746,24 @@ if(BUILD_TESTING)
     add_executable(world-coastline-tests tests/world_coastline_tests.cpp)
     target_link_libraries(world-coastline-tests PRIVATE chart-data)
     add_test(NAME world-coastline-tests COMMAND world-coastline-tests)
+
+    if(NOT BBN_SANITIZER STREQUAL "none")
+        get_property(SANITIZED_TESTS DIRECTORY PROPERTY TESTS)
+        foreach(TEST IN LISTS SANITIZED_TESTS)
+            # Instrumented code is several times slower. Scale the limits
+            # instead of removing them, so that a hang still fails.
+            get_test_property(${TEST} TIMEOUT TEST_LIMIT)
+            if(TEST_LIMIT)
+                math(EXPR TEST_LIMIT "4 * ${TEST_LIMIT}")
+                set_tests_properties(${TEST} PROPERTIES TIMEOUT ${TEST_LIMIT})
+            endif()
+            # Without TZ, glibc reloads the time zone in every mktime call.
+            # TSan cannot see the lock inside glibc and reports a race.
+            if(BBN_SANITIZER STREQUAL "thread")
+                set_property(TEST ${TEST} APPEND PROPERTY ENVIRONMENT TZ=UTC)
+            endif()
+        endforeach()
+    endif()
 endif()
 
 add_executable(chart-memory-benchmark EXCLUDE_FROM_ALL tools/benchmark_chart_memory.cpp)

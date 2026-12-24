@@ -143,9 +143,11 @@ public:
     explicit ChartDepth(std::shared_ptr<ResourceManager> resources) : resources_(std::move(resources)) {}
 
     const Observations* read(const Chart& chart, std::stop_token stop) {
-        // A cancelled or memory-limited first read must leave the once flag
-        // unset. TerrainEngine retries it after foreground work releases memory.
-        std::call_once(once_, [&] {
+        // A cancelled or memory-limited first read must be repeated.
+        // TerrainEngine retries it after foreground work releases memory.
+        // ThreadSanitizer hangs if std::call_once is used again after an exception.
+        const std::scoped_lock lock(mutex_);
+        if (!finished_) {
             try {
                 load(chart, stop);
             } catch (const ResourcePressure&) {
@@ -154,7 +156,8 @@ public:
                 if (stop.stop_requested()) throw;
                 terrain_trace::instant("enc_depth_unavailable");
             }
-        });
+            finished_ = true;
+        }
         return data_.get();
     }
 private:
@@ -184,7 +187,8 @@ private:
         data_ = std::move(data);
     }
 
-    std::once_flag once_;
+    std::mutex mutex_;
+    bool finished_{};
     std::shared_ptr<ResourceManager> resources_;
     std::unique_ptr<Observations> data_;
 #endif
