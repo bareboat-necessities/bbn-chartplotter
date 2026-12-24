@@ -213,6 +213,9 @@ void testChartDisplay() {
            close(chart::displaySoundingDepth(-1.8288, SoundingUnit::fathoms), -1) &&
            close(chart::displaySoundingDepth(1.8288, SoundingUnit::metres), 1.8288),
            "Alternate sounding numerals did not preserve source magnitude and sign");
+    expect(chart::depthUnitSuffix(SoundingUnit::metres) == "m" && chart::depthUnitSuffix(SoundingUnit::any) == "m" &&
+           chart::depthUnitSuffix(SoundingUnit::feet) == "ft" && chart::depthUnitSuffix(SoundingUnit::fathoms) == "fm",
+           "Depth unit suffix did not match the converted value");
     expect(display.shows(ChartLayer::soundings, SoundingUnit::metres) &&
            !display.shows(ChartLayer::soundings, SoundingUnit::feet),
            "Default display included alternate sounding numerals");

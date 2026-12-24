@@ -41,6 +41,12 @@ void testDatumNames() {
     require(!VerticalDatum::s57(24, "x").known() && !VerticalDatum::s57(0, "x").known() &&
                 !VerticalDatum::s57(31, "x").known() && VerticalDatum::s57(99, "a") != VerticalDatum::s57(99, "b"),
             "Local, missing and invalid VERDAT codes must be unknown datums of their own source");
+    require(chart::chartDatumName("12") == "MLLW" && chart::chartDatumName("24") == "local datum" &&
+                chart::chartDatumName("30") == "HAT" && chart::chartDatumName("LAT") == "LAT" &&
+                chart::chartDatumName("").empty(),
+            "A charted datum must show its S-57 name or its own text");
+    require(chart::chartDatumName("0") == "datum 0" && chart::chartDatumName("31") == "datum 31",
+            "A datum code outside the S-57 list must stay visible without a guessed name");
 }
 
 void testUsgsCatalogue() {

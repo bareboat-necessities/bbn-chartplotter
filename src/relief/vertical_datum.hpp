@@ -41,4 +41,8 @@ struct VerticalDatum {
     auto operator<=>(const VerticalDatum&) const = default;
 };
 
+// A label for a datum as a chart encodes it. S-57 VERDAT codes give their short
+// name and other codes stay visible as "datum 31". Text is returned unchanged.
+[[nodiscard]] std::string chartDatumName(std::string_view encoded);
+
 } // namespace chart

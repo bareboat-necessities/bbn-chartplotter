@@ -186,7 +186,7 @@ Use `--chart-cell openseamap:b5_247500000_600000000` with `--chart-provider open
 | `--symbol-density PERCENT` | Adjust the scale at which optional symbols become eligible. Range 25–200, default 100. |
 | `--sounding-density PERCENT` | Adjust the selection density of original vector soundings. Range 25–200, default 100. |
 | `--soundings on\|off` | Show depth soundings. Defaults to on. |
-| `--sounding-units meters\|feet\|fathoms` | Set the units for vector chart depth labels. Press `U` to cycle units while the chart is open. Safety thresholds remain in metres. |
+| `--sounding-units meters\|feet\|fathoms` | Set the units for vector chart depth labels, tide levels, current station depths and depths in the `Ctrl+G` information panel. Press `U` to cycle units while the chart is open. Safety thresholds remain in metres. |
 | `--layer NAME` | Use `relief` for terrain alone, `nautical` for charts alone, `all` for every layer, or select an individual layer listed by `chartplotter --help`. |
 | `--boundaries symbolized\|plain` | Select the area boundary style. |
 | `--safety-depth M` and `--safety-contour M` | Set the sounding and contour thresholds. |

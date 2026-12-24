@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
 
 namespace chart {
 
@@ -32,6 +33,16 @@ constexpr double displaySoundingDepth(double metres, SoundingUnit unit) {
     case SoundingUnit::fathoms: return metres / 1.8288;
     }
     return metres;
+}
+
+constexpr std::string_view depthUnitSuffix(SoundingUnit unit) {
+    switch (unit) {
+    case SoundingUnit::any:
+    case SoundingUnit::metres: return "m";
+    case SoundingUnit::feet: return "ft";
+    case SoundingUnit::fathoms: return "fm";
+    }
+    return "m";
 }
 
 struct ChartDisplay {
