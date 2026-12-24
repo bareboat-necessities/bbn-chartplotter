@@ -360,6 +360,9 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     // narrower piano floats over it, so that it does not move the frame.
     renderer_.setGraticule(layers_.graticule ? std::optional{GraticuleStyle{frame.palette,
         statusHeight() + (crosshair_.visible() ? 96 : 0)}} : std::nullopt);
+    nightDrawn_.reset();
+    if (layers_.nightShadow && nightShadowStrength(frame.view, frame.logical) > 0) nightDrawn_ = utcNow();
+    renderer_.setNightShadow(nightDrawn_ ? std::optional{subsolarPoint(*nightDrawn_)} : std::nullopt);
     drawMeasure(frame);
     const bool community = layers_.display.showsNautical() && std::ranges::any_of(plan.charts,
         [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });

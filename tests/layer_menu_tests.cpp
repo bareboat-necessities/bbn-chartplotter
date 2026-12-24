@@ -174,6 +174,12 @@ void testViewerLayers() {
     menu.toggle(row("Coordinate grid"));
     layers.apply(menu.apply(), View{});
     expect(!layers.graticule && layers.showUnits && layers.showZoom, "The coordinate grid switch changed another layer");
+    expect(layers.nightShadow && menu.visible(row("Night shadow")), "The night shadow should start visible");
+    menu.setEntries(layers.entries(options));
+    menu.open();
+    menu.toggle(row("Night shadow"));
+    layers.apply(menu.apply(), View{});
+    expect(!layers.nightShadow && !layers.graticule && layers.showUnits, "The night shadow switch changed another layer");
 
     const auto limited = layers.entries({.initialProviders = {}, .basemapOnly = true, .reliefEnabled = false});
     expect(std::ranges::none_of(limited, [](const LayerMenuEntry& entry) {

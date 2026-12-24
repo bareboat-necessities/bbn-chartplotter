@@ -176,6 +176,10 @@ public:
     // Coordinate lines, labels and the scale frame, in a layer between the chart
     // and its dynamic overlays. An empty style hides them.
     void setGraticule(std::optional<GraticuleStyle> style);
+    // Darken the side of the world turned away from the sun, which stands
+    // overhead at this position. Only world views show it. See
+    // nightShadowStrength(). Without a position there is no shadow.
+    void setNightShadow(std::optional<GeoPoint> sun);
     // Return visible hits from top to bottom, in the last drawn logical view.
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point logicalPixels, double tolerance = 4) const;
     // Uses the last successfully presented view, including layout, scale, exact

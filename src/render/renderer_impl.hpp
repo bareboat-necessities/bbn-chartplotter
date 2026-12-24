@@ -427,6 +427,16 @@ struct MooringChain {
     float padding{};
 };
 
+// Push constants shared with night.vert and night.frag. Mercator positions
+// are in radians, with eastings measured from the sun.
+struct NightShadow {
+    std::array<float, 2> center;
+    std::array<float, 2> right;
+    std::array<float, 2> down;
+    float declination;
+    float opacity;
+};
+
 struct Upload {
     Page* page{};
     const TileVertices* vertices{};
@@ -528,6 +538,7 @@ struct PipelineSet {
     ChartPipelines reliefFill{}, reliefChartFill{};
     VkPipeline terrain{}, terrainShade{};
     VkPipeline mooringChain{};
+    VkPipeline night{};
 };
 
 struct ChartTransform {
@@ -676,10 +687,11 @@ inline std::uint32_t terrainIndexCount(const TerrainDraw& draw) {
     return view.relief.mode == ReliefPresentation::shaded;
 }
 
-enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade, mooringChain };
+enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade, mooringChain, night };
 
 static_assert(sizeof(ChartTransform) == 104);
 static_assert(sizeof(MooringChain) == 64);
+static_assert(sizeof(NightShadow) == 32);
 static_assert(sizeof(RasterTransform) == 52);
 static_assert(sizeof(TerrainTransform) == 128);
 static_assert(offsetof(TerrainTransform, sunDirection) == 64);
@@ -726,6 +738,7 @@ public:
     OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
     OverlayBatchResult applyUiBatch(OverlayBatch batch);
     void setGraticule(std::optional<GraticuleStyle> style) { graticule_.scene.setStyle(style); }
+    void setNightShadow(std::optional<GeoPoint> sun) { sun_ = sun; }
     [[nodiscard]] std::span<const OverlayId> unavailableUi() const { return presentedView_.limitedUi; }
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point point, double tolerance) const {
         auto hits = overlays_.scene.pickPresented(point, tolerance);
@@ -876,6 +889,7 @@ private:
     std::size_t recordRelief(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                              std::span<const VisibleTile> coastline, std::span<const VisibleTile> fills) const;
     std::size_t recordMooringChains(VkCommandBuffer commands) const;
+    std::size_t recordNightShadow(VkCommandBuffer commands, View view, int width, int height) const;
     std::size_t recordRaster(VkCommandBuffer commands, const Texture& texture, Bounds bounds, View view, ViewBasis basis,
                              int width, int height, bool filtered = false) const;
     std::size_t recordNative(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
@@ -953,6 +967,8 @@ private:
     VkPipeline terrainShadePipeline_{};
     VkPipelineLayout mooringChainLayout_{};
     VkPipeline mooringChainPipeline_{};
+    VkPipelineLayout nightLayout_{};
+    VkPipeline nightPipeline_{};
     std::shared_ptr<TextureDescriptorPool> terrainDescriptors_;
     Buffer terrainIndices_;
     std::uint64_t terrainIndicesLastUse_{};
@@ -1025,6 +1041,7 @@ private:
     OverlayLayer overlays_;
     OverlayLayer ui_;
     GraticuleLayer graticule_;
+    std::optional<GeoPoint> sun_;
     Point uiSize_, uiDrawable_;
     bool uiDirty_{};
     std::vector<OverlayTerrainPatch> overlayTerrain_;

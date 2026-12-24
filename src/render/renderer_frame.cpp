@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "core/daylight.hpp"
 #include "render/renderer_impl.hpp"
 #include "render/window_scale.hpp"
 
@@ -169,6 +170,7 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
             if (!activeRaster_) draws += recordNative(commands, view, basis, width, height, chartTiles.subspan(nativeFills));
         }
     }
+    draws += recordNightShadow(commands, view, width, height);
     draws += recordGraticule(commands, frame.graticule, width, height);
     const auto overlayDraws = recordOverlays(commands, overlays_, frame.overlays, width, height);
     // The screen layer always finishes the frame, independent of chart z-order.
@@ -177,6 +179,30 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
     draws += overlayDraws + uiDraws;
     vkCmdEndRenderPass(commands);
     return draws;
+}
+
+std::size_t Renderer::Impl::recordNightShadow(VkCommandBuffer commands, View view, int width, int height) const {
+    const Point size{static_cast<double>(width), static_cast<double>(height)};
+    const auto strength = sun_ ? nightShadowStrength(view, size) : 0.0;
+    if (strength <= 0 || !nightPipeline_) return 0;
+    constexpr double perMetre = 2 * std::numbers::pi / worldWidth;
+    constexpr double perDegree = std::numbers::pi / 180;
+    const auto basis = viewBasis(view);
+    const auto right = projectedAtLogicalPixel(view, basis, size, {size.x, size.y / 2});
+    const auto bottom = projectedAtLogicalPixel(view, basis, size, {size.x / 2, size.y});
+    const auto angles = [&](Point metres) {
+        return std::array{static_cast<float>(metres.x * perMetre), static_cast<float>(metres.y * perMetre)};
+    };
+    auto center = angles(view.center);
+    center[0] = static_cast<float>(view.center.x * perMetre - sun_->longitude * perDegree);
+    const NightShadow shadow{center, angles({right.x - view.center.x, right.y - view.center.y}),
+                             angles({bottom.x - view.center.x, bottom.y - view.center.y}),
+                             static_cast<float>(sun_->latitude * perDegree), static_cast<float>(0.6 * strength)};
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, nightPipeline_);
+    vkCmdPushConstants(commands, nightLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof(shadow), &shadow);
+    vkCmdDraw(commands, 3, 1, 0, 0);
+    return 1;
 }
 
 std::size_t Renderer::Impl::recordBackground(VkCommandBuffer commands, View view, ViewBasis basis,
@@ -518,6 +544,10 @@ bool Renderer::Impl::draw(View view) {
         createDrawPipeline(format_, DrawPass::mooringChain, mooringChainPipeline_);
     }
     prepareMooringChains(view, width, height);
+    if (sun_ && !nightPipeline_ &&
+        nightShadowStrength(view, {static_cast<double>(width), static_cast<double>(height)}) > 0) {
+        createDrawPipeline(format_, DrawPass::night, nightPipeline_);
+    }
     visibilityReport_.terrainTransitionPending = terrainTransitionPending_ || reservationsChanged || fillFallbackChanged;
     visibilityReport_.terrainAwaitingHierarchy = terrainStartup_ == TerrainStartup::staging;
     visibilityReport_.visibleDraftRelief = std::ranges::count(visibleTerrain_, false, &TerrainDraw::outsideClip);

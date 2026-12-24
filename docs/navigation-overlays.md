@@ -23,3 +23,11 @@ The grid starts enabled. To hide it:
 - Export a PDF without it using `chart-pdf --pdf-grid off`.
 
 The S-101 catalogue has scale bar symbols but no graticule, so the grid uses its own muted greys for day, dusk and night.
+
+## Night shadow
+
+Zoom all the way out to see where it is night. A shadow covers the side of the world turned away from the sun, for the current date and time of the computer's clock. It starts at sunset and darkens through twilight until the sun is 18° below the horizon. It moves while you watch and fades out as you zoom in, before the view shows less than half of the world.
+
+The shadow starts enabled. To hide it, clear **Night shadow** in the Layers panel (`Shift+L`) or start with `--night-shadow off`. A snapshot, a `--frames` run and an isolated `--layer` view leave it out, unless you add `--night-shadow on`.
+
+The shadow is not a table of sunrise and sunset. Do not use it to time an arrival.

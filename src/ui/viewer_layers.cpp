@@ -27,6 +27,7 @@ constexpr Switch switches[]{
 constexpr auto unitsId = nauticalLayerId - 1;
 constexpr auto zoomId = nauticalLayerId - 2;
 constexpr auto graticuleId = nauticalLayerId - 3;
+constexpr auto nightShadowId = nauticalLayerId - 4;
 
 struct TerrainSettingOption {
     float chart::ReliefStyle::*value;
@@ -91,6 +92,7 @@ std::vector<LayerMenuEntry> ViewerLayers::entries(const LayerMenuOptions& option
         }
     }
     entries.push_back({.id = graticuleId, .label = "Coordinate grid", .visible = graticule, .notifyWhenHidden = false});
+    entries.push_back({.id = nightShadowId, .label = "Night shadow", .visible = nightShadow, .notifyWhenHidden = false});
     entries.push_back({.id = unitsId, .label = "Sounding units", .visible = showUnits, .notifyWhenHidden = false});
     entries.push_back({.id = zoomId, .label = "Overzoom", .visible = showZoom, .notifyWhenHidden = false});
     for (std::size_t i = 0; i < std::size(switches); ++i)
@@ -108,6 +110,7 @@ void ViewerLayers::apply(std::span<const LayerVisibilityChange> changes, const V
             continue;
         }
         if (change.id == graticuleId) { graticule = change.visible; continue; }
+        if (change.id == nightShadowId) { nightShadow = change.visible; continue; }
         if (change.id == unitsId) { showUnits = change.visible; continue; }
         if (change.id == zoomId) { showZoom = change.visible; continue; }
         if (change.id == noaaTilesLayerId) {

@@ -76,6 +76,8 @@ bool ViewerUi::tick(Interaction& input, const NavigationState* feed, bool& moved
     }
     const auto previous = std::exchange(fix, vessel.fix(now));
     bool changed = controlsChanged || previous != fix || generation != vessel.generation;
+    // The shadow moves a quarter of a degree each minute. The clock can also be set.
+    changed |= nightDrawn_ && std::chrono::abs(utcNow() - *nightDrawn_) >= std::chrono::minutes{1};
     if (inspectFix_ && now - lastInfo_ >= Seconds{1}) {
         lastInfo_ = now;
         vesselLayout_.reset();

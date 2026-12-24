@@ -93,6 +93,9 @@ struct Options {
     bool showSoundings{true};
     // Shown by default, except when --layer isolates part of the chart.
     std::optional<bool> showGraticule;
+    // Shown by default in the interactive viewer. A picture that depends on the
+    // time of day needs an explicit choice.
+    std::optional<bool> showNightShadow;
 
     [[nodiscard]] bool autoInstallBasemap() const {
         return basemapEnabled && basemapAutoDownload && !sources.offline && !frames && snapshot.empty() &&

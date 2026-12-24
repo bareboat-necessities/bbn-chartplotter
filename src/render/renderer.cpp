@@ -33,13 +33,15 @@ Renderer::Impl::~Impl() {
         vkDestroyQueryPool(device_, timestamps_, nullptr);
         destroyImages();
         PipelineSet active{{}, {}, {}, renderPass_, pipeline_, rasterPipeline_, reliefFillPipeline_,
-                           reliefChartFillPipeline_, terrainPipeline_, terrainShadePipeline_, mooringChainPipeline_};
+                           reliefChartFillPipeline_, terrainPipeline_, terrainShadePipeline_, mooringChainPipeline_,
+                           nightPipeline_};
         destroyPipelines(active);
         for (auto& set : pipelineSets_) destroyPipelines(set);
         vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
         vkDestroyPipelineLayout(device_, rasterLayout_, nullptr);
         vkDestroyPipelineLayout(device_, terrainLayout_, nullptr);
         vkDestroyPipelineLayout(device_, mooringChainLayout_, nullptr);
+        vkDestroyPipelineLayout(device_, nightLayout_, nullptr);
         symbolTexture_.reset();
         basemapTexture_.reset();
         pendingRaster_.reset();
@@ -269,6 +271,7 @@ OverlayBatchResult Renderer::applyUiBatch(OverlayBatch batch) {
 }
 
 void Renderer::setGraticule(std::optional<GraticuleStyle> style) { impl_->setGraticule(style); }
+void Renderer::setNightShadow(std::optional<GeoPoint> sun) { impl_->setNightShadow(sun); }
 
 std::span<const OverlayId> Renderer::unavailableUi() const { return impl_->unavailableUi(); }
 

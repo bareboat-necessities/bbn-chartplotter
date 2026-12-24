@@ -15,6 +15,8 @@
 #include "terrain_vert_spv.hpp"
 #include "chain_frag_spv.hpp"
 #include "chain_vert_spv.hpp"
+#include "night_frag_spv.hpp"
+#include "night_vert_spv.hpp"
 
 namespace chart {
 namespace {
@@ -264,6 +266,8 @@ void Renderer::Impl::createTextureResources() {
     layout.pSetLayouts = nullptr;
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &mooringChainLayout_),
           "Vulkan mooring chain pipeline layout creation");
+    pushConstants.size = sizeof(NightShadow);
+    check(vkCreatePipelineLayout(device_, &layout, nullptr, &nightLayout_), "Vulkan night shadow pipeline layout creation");
 
     // Without an atlas, palette tokens map to themselves.
     SymbolAtlas blank;
@@ -314,7 +318,7 @@ void Renderer::Impl::destroyPipelines(PipelineSet& set) const {
     for (const auto* group : {&set.chart, &set.reliefFill, &set.reliefChartFill}) {
         for (auto pipeline : group->formats) vkDestroyPipeline(device_, pipeline, nullptr);
     }
-    for (auto pipeline : {set.raster, set.terrain, set.terrainShade, set.mooringChain}) {
+    for (auto pipeline : {set.raster, set.terrain, set.terrainShade, set.mooringChain, set.night}) {
         vkDestroyPipeline(device_, pipeline, nullptr);
     }
     vkDestroyRenderPass(device_, set.renderPass, nullptr);
@@ -327,7 +331,8 @@ void Renderer::Impl::createPipeline(VkFormat format) {
     if (renderPass_) {
         pipelineSets_.push_back({pipelineFormat_, pipelineSamples_, pipelineDepth_, renderPass_, pipeline_,
                                  rasterPipeline_, reliefFillPipeline_, reliefChartFillPipeline_,
-                                 terrainPipeline_, terrainShadePipeline_, mooringChainPipeline_});
+                                 terrainPipeline_, terrainShadePipeline_, mooringChainPipeline_,
+                                 nightPipeline_});
     }
     pipeline_ = {};
     rasterPipeline_ = {};
@@ -336,6 +341,7 @@ void Renderer::Impl::createPipeline(VkFormat format) {
     terrainPipeline_ = {};
     terrainShadePipeline_ = {};
     mooringChainPipeline_ = {};
+    nightPipeline_ = {};
     renderPass_ = {};
     pipelineFormat_ = format;
     pipelineSamples_ = samples_;
@@ -352,6 +358,7 @@ void Renderer::Impl::createPipeline(VkFormat format) {
         terrainPipeline_ = cached->terrain;
         terrainShadePipeline_ = cached->terrainShade;
         mooringChainPipeline_ = cached->mooringChain;
+        nightPipeline_ = cached->night;
         pipelineSets_.erase(cached);
         if ((pendingRaster_ || activeRaster_) && !rasterPipeline_) {
             createDrawPipeline(format, DrawPass::raster, rasterPipeline_);
@@ -443,11 +450,14 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     const bool terrainShade = pass == DrawPass::terrainShade;
     const bool terrain = pass == DrawPass::terrain || terrainShade;
     const bool chain = pass == DrawPass::mooringChain;
+    const bool night = pass == DrawPass::night;
     const std::array variants{Words(chart_vert_spv), Words(solid_vert_spv), Words(uniform_vert_spv),
                               Words(glyph_vert_spv)};
     const Shader vertex(device_, terrain ? Words(terrain_vert_spv) : chain ? Words(chain_vert_spv) :
+                        night ? Words(night_vert_spv) :
                         rasterOverlay ? Words(raster_vert_spv) : variants[static_cast<unsigned>(vertices)]);
     const Shader fragment(device_, terrain ? Words(terrain_frag_spv) : chain ? Words(chain_frag_spv) :
+                          night ? Words(night_frag_spv) :
                           rasterOverlay ? Words(raster_frag_spv) : Words(chart_frag_spv));
     const VkBool32 srgbTarget = srgbFormat(format);
     const VkSpecializationMapEntry map{0, 0, sizeof(srgbTarget)};
@@ -462,7 +472,7 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     stages[0].module = vertex.module;
     stages[0].pName = "main";
-    stages[0].pSpecializationInfo = rasterOverlay || terrain || chain ? nullptr : &specialization;
+    stages[0].pSpecializationInfo = rasterOverlay || terrain || chain || night ? nullptr : &specialization;
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = fragment.module;
@@ -484,7 +494,7 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     }};
     auto vertexInput = vkInfo<VkPipelineVertexInputStateCreateInfo>(
         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
-    if (!rasterOverlay && !terrain && !chain) {
+    if (!rasterOverlay && !terrain && !chain && !night) {
         vertexInput.vertexBindingDescriptionCount = 1;
         vertexInput.pVertexBindingDescriptions = &binding;
         vertexInput.vertexAttributeDescriptionCount = 5;
@@ -558,7 +568,7 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     pipeline.pDepthStencilState = depthFormat_ != VK_FORMAT_UNDEFINED ? &depth : nullptr;
     pipeline.pColorBlendState = &blend;
     pipeline.pDynamicState = &dynamic;
-    pipeline.layout = terrain ? terrainLayout_ : chain ? mooringChainLayout_ :
+    pipeline.layout = terrain ? terrainLayout_ : chain ? mooringChainLayout_ : night ? nightLayout_ :
                       rasterOverlay ? rasterLayout_ : pipelineLayout_;
     pipeline.renderPass = renderPass_;
     check(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipeline, nullptr, &output),

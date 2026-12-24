@@ -367,6 +367,8 @@ Options parse(int argc, char** argv) {
             options.showSoundings = selection(nativeValue(), argument);
         } else if (argument == "--grid") {
             options.showGraticule = selection(next(), argument);
+        } else if (argument == "--night-shadow") {
+            options.showNightShadow = selection(next(), argument);
         } else if (argument == "--sounding-units") {
             options.display.soundingUnit = soundingUnit(nativeValue());
         } else if (argument == "--layer") {
