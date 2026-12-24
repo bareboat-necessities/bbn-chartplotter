@@ -465,9 +465,33 @@ void testGeographicStrokeAntialiasing(chart::Renderer& renderer) {
         expect(pixel(turn, width / 2 + 38, height / 2) == ink &&
                    pixel(turn, width / 2 + 46, height / 2) == pixel(before, width / 2 + 46, height / 2),
                "A sharp turn lost its corner or grew a spike");
+        // A repeated point where two pieces meet does not break their joint.
+        const std::array<Point, 3> bend{{{-100, 40}, {0, -20}, {100, 40}}};
+        const auto a = geo(bend[0]), b = geo(bend[1]), c = geo(bend[2]);
+        const OverlayStyle style{ink, 0, 15};
+        renderer.applyOverlayBatch({{{805, OverlayPaths{{{a, b, c}}}, style, {.pickable = false}}}, {}});
+        const auto joined = snapshot(renderer, view);
+        renderer.applyOverlayBatch({{{805, OverlayPaths{{{a, b, b}, {b, b, c}}}, style, {.pickable = false}}}, {}});
+        const auto repeated = snapshot(renderer, view);
+        for (std::size_t i = 0; i < joined.rgba.size(); ++i) {
+            expect(std::abs(joined.rgba[i] - repeated.rgba[i]) <= 2, "A repeated point broke a stroke's joint");
+        }
         renderer.applyOverlayBatch({{}, {805}});
         expect(snapshot(renderer, view).rgba == before.rgba, "Removing the stroke did not restore the chart");
     }
+    // In a view of the whole world, the next piece can start at the other side
+    // of the screen. The end of this piece then stays whole.
+    const View world{{}, worldWidth / width};
+    const auto geo = [&](Point pixels) {
+        const auto place = toGeographic({0, (height * .5 - pixels.y) * world.metersPerPixel});
+        return GeoPoint{(pixels.x / width - .5) * 360, place.latitude};
+    };
+    renderer.applyOverlayBatch({{{805, OverlayPaths{{{geo({600, 180}), geo({640, 200})}, {geo({640, 200}), geo({660, 280})}}},
+                                  {ink, 0, 15}, {.pickable = false}}}, {}});
+    const auto split = snapshot(renderer, world);
+    expect(pixel(split, 0, 203) == ink && pixel(split, 636, 204) == ink,
+           "A stroke was trimmed for a piece on the other side of the screen");
+    renderer.applyOverlayBatch({{}, {805}});
 }
 
 void testRoundedBoxAntialiasing(chart::Renderer& renderer) {

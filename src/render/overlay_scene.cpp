@@ -11,6 +11,7 @@
 #include <cmath>
 #include <numbers>
 #include <optional>
+#include <ranges>
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
@@ -850,13 +851,11 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
             }
         } else if (!screenStroke && !screenShape) for (std::size_t i = 0; i < geometry.shapes.size(); ++i) {
             const auto& shape = geometry.shapes[i];
-            const auto neighbor = [&](std::size_t index) -> const std::vector<Point>* {
-                if (index >= geometry.shapes.size()) return nullptr;
-                const auto* line = std::get_if<std::vector<Point>>(&geometry.shapes[index].shape);
-                return line && line->size() > 1 ? line : nullptr;
+            const auto worldShift = [&](Bounds bounds) {
+                const auto centre = bounds.center();
+                return nearestWorldCopy(centre, view.center.x).x - centre.x;
             };
-            const auto centre = shape.bounds.center();
-            paint.worldShift = nearestWorldCopy(centre, view.center.x).x - centre.x;
+            paint.worldShift = worldShift(shape.bounds);
             if (!screenPath && geometry.shapes.size() > 1 && item.policy.depth == OverlayDepth::seaLevel) {
                 Bounds pixels;
                 for (const auto x : {shape.bounds.west, shape.bounds.east}) {
@@ -876,11 +875,22 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
                         return;
                     }
                     // A long path can arrive in pieces, each with its own world copy.
-                    const auto* before = neighbor(i - 1);
-                    const auto* after = neighbor(i + 1);
-                    paint.strokeGeographic(part, false,
-                        before && before->back() == part.front() ? &before->end()[-2] : nullptr,
-                        after && after->front() == part.back() ? &(*after)[1] : nullptr);
+                    // Pieces in the same copy join at their shared end.
+                    const auto line = [&](std::size_t index) -> std::span<const Point> {
+                        if (index >= geometry.shapes.size()) return {};
+                        const auto& other = geometry.shapes[index];
+                        const auto* points = std::get_if<std::vector<Point>>(&other.shape);
+                        if (!points || std::abs(worldShift(other.bounds) - paint.worldShift) > 1) return {};
+                        return *points;
+                    };
+                    // The nearest point that differs from the shared end.
+                    const auto continuation = [](auto points, Point end) -> const Point* {
+                        if (points.empty() || points.front() != end) return nullptr;
+                        const auto next = std::ranges::find_if(points, [&](Point point) { return point != end; });
+                        return next == points.end() ? nullptr : &*next;
+                    };
+                    paint.strokeGeographic(part, false, continuation(line(i - 1) | std::views::reverse, part.front()),
+                                           continuation(line(i + 1), part.back()));
                 } else {
                     const auto ink = tint(item.style.fill, item.style.opacity);
                     if (ink >> 24U) {
