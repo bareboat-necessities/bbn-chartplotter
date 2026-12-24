@@ -2804,7 +2804,9 @@ void testBackgroundPublication(const std::filesystem::path& root) {
     }
 
     // A new viewport cancels the batch without waiting for the disk. Finished
-    // cells are still published, and the rest can be prepared later.
+    // cells are still published, and the rest can be prepared later. The corrupt
+    // cell reports without a publication. No cell starts during its callback, so
+    // waiting there for a first group leaves work to cancel on a slow disk too.
     const auto moved = sourcesFor(root / "moved");
     const InventoryStore after(moved.cacheDirectory / "chart-inventory.sqlite");
     std::set<std::string> kept;
@@ -2813,8 +2815,13 @@ void testBackgroundPublication(const std::filesystem::path& root) {
         std::stop_source stop;
         loader.warmCached(moved, {}, cells, [&](const auto& id, auto error) {
             if (!error) kept.insert(id);
-            if (!kept.empty()) stop.request_stop();
-        }, stop.get_token());
+            if (!kept.empty()) return static_cast<void>(stop.request_stop());
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+            while (std::ranges::none_of(cells, [&](const auto& cell) { return after.active("installed", cell, false).has_value(); })) {
+                require(std::chrono::steady_clock::now() < deadline, "No background group was published");
+                std::this_thread::sleep_for(std::chrono::milliseconds{1});
+            }
+        }, stop.get_token(), Priority::nearbyChart, 2);
     }
     std::size_t published = 0;
     for (const auto& id : cells) {
