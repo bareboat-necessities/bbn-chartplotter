@@ -12,9 +12,9 @@ GPS, orientation, follow, magnification and overzoom use [OpenBridge SVG icons](
 
 ## Coordinate grid
 
-Latitude and longitude lines cross the chart, with a scale frame round its edge. The frame's alternating bars mark a fixed interval, which is one minute at middle zooms. **One minute of latitude is about one nautical mile**, so use the side scales, level with the area you are measuring, to read distances. Do not use the longitude scales for distance.
+Latitude and longitude lines cross the chart, with a scale frame round its edge. The frame's alternating bars mark a fixed interval, which is one minute at middle zooms. **One minute of latitude is about one nautical mile.** On a north-up chart, read distances from the side scales, level with the area you are measuring. Never use a longitude scale for distance, because its minutes shrink toward the poles. On a rotated or tilted chart, use the [measuring tool](user-guide.md#measure-distance) instead.
 
-The spacing follows the zoom, from 180° to 0.01′. Labels show degrees and decimal minutes. On a rotated chart each side of the frame shows whichever coordinate changes most along it. In a 3D view the grid lies at sea level.
+The spacing follows the zoom, from 180° to 0.01′. Labels show degrees and decimal minutes. On a rotated chart each side of the frame shows whichever coordinate changes most along it. In a 3D view the grid lies at sea level. The grid gives way when graphics memory is too short for the chart.
 
 The grid starts enabled. To hide it:
 
