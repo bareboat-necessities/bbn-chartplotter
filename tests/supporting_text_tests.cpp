@@ -147,9 +147,7 @@ void archiveManifest() {
     const auto package = scratch.path / "waterway.zip";
     zip(package, {{"IENC/UPPER.000", "UPPER"}, {"IENC/LOWER.000", "LOWER"},
                   {"IENC/UPPER.001", "UPDATE"}, {"IENC/details/note.TXT", "NOTE"}});
-    localeFailure = LocaleFailure::all;
     const auto asciiManifest = chart::readChartArchiveManifest(package);
-    localeFailure = LocaleFailure::none;
     require(asciiManifest.files.size() == 4 && asciiManifest.expandedBytes == 20,
             "Missing UTF-8 locales prevented opening an ASCII chart archive");
     const chart::ResourceManager resources;
@@ -187,20 +185,19 @@ void archiveManifest() {
         output << "<html>" << std::string(55 * 1024, ' ') << "</html>";
         require(static_cast<bool>(output), "Cannot append the archive fixture footer");
     }
-    localeFailure = LocaleFailure::preferred;
-    const auto withFooter = chart::readChartArchiveManifest(appendedFooter);
-    localeFailure = LocaleFailure::none;
-    require(withFooter.files.size() == 2 && withFooter.expandedBytes == 8 &&
-            withFooter.files[0].path == "Küstenkanal/ENC_ROOT/CELL.000",
-            "Server footer or non-ASCII names hid valid archive members");
-    bool localeDiagnostic{};
-    localeFailure = LocaleFailure::all;
-    try { static_cast<void>(chart::readChartArchiveManifest(appendedFooter)); }
-    catch (const std::runtime_error& error) {
-        localeDiagnostic = std::string_view(error.what()).find("libc-bin") != std::string_view::npos;
+    if (localeFailure == LocaleFailure::all) {
+        bool localeDiagnostic{};
+        try { static_cast<void>(chart::readChartArchiveManifest(appendedFooter)); }
+        catch (const std::runtime_error& error) {
+            localeDiagnostic = std::string_view(error.what()).find("libc-bin") != std::string_view::npos;
+        }
+        require(localeDiagnostic, "A Unicode filename with no UTF-8 locale did not explain how to restore it");
+    } else {
+        const auto withFooter = chart::readChartArchiveManifest(appendedFooter);
+        require(withFooter.files.size() == 2 && withFooter.expandedBytes == 8 &&
+                withFooter.files[0].path == "Küstenkanal/ENC_ROOT/CELL.000",
+                "Server footer or non-ASCII names hid valid archive members");
     }
-    localeFailure = LocaleFailure::none;
-    require(localeDiagnostic, "A Unicode filename with no UTF-8 locale did not explain how to restore it");
     const auto duplicate = scratch.path / "duplicate.zip";
     zip(duplicate, {{"IENC/CELL.000", "first"}, {"IENC/./CELL.000", "second"}});
     require(rejected([&] { chart::validateNoaaCellArchive(duplicate, "CELL", {}); }),
@@ -432,6 +429,16 @@ extern "C" locale_t __wrap_newlocale(int categories, const char* name, locale_t 
 
 int main(int argc, char** argv) {
     try {
+        // Archive readers cache one locale for the process. Each simulated
+        // installation must start before that cache is initialized.
+        if (argc == 2) {
+            const std::string_view mode = argv[1];
+            require(mode == "--locale-fallback" || mode == "--locale-unavailable", "Unknown locale test mode");
+            localeFailure = mode == "--locale-fallback" ? LocaleFailure::preferred : LocaleFailure::all;
+            archiveManifest();
+            std::cout << "Archive locale tests passed\n";
+            return EXIT_SUCCESS;
+        }
         archiveManifest();
         zipCopy();
         rarReaderContention();
