@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "enc/s101_text.hpp"
 #include "portrayal/native_enc/detail.hpp"
 
 namespace chart {
@@ -60,13 +61,31 @@ bool record_field(std::string_view name) {
     return std::ranges::find(fields, name) != std::end(fields);
 }
 
-std::string feature_name(const ChartRow& feature) {
+std::string feature_name(const ChartRow& feature, std::string_view language) {
+    if (feature.native() && !feature.source().sourceType.starts_with("osea:")) {
+        return encoded_feature_name(displayedName(feature.attributes(), language));
+    }
     return encoded_feature_name(text_field(feature, "OBJNAM"), text_field(feature, "NOBJNM"));
 }
 
 bool visible_on_dates(const ChartRow& feature, const std::optional<PortrayalDateRange>& selection) {
-    return !selection || date_portrayal({text_field(feature, "DATSTA"), text_field(feature, "DATEND"),
-                                         text_field(feature, "PERSTA"), text_field(feature, "PEREND")}, selection).visible;
+    if (!selection) return true;
+    FeatureDates dates{text_field(feature, "DATSTA"), text_field(feature, "DATEND"),
+                       text_field(feature, "PERSTA"), text_field(feature, "PEREND")};
+    // An S-101 feature may have several seasons.
+    const auto season = [&](int index, const char* part) -> std::string_view {
+        const auto* value = featureAttribute(feature.attributes(), "periodicDateRange[" + std::to_string(index) + part);
+        const auto* text = value ? std::get_if<std::string>(value) : nullptr;
+        return text ? std::string_view(*text) : std::string_view{};
+    };
+    if (feature.native() && !season(1, "].dateStart").empty()) {
+        for (int i = 1; !(dates.seasonal_start = season(i, "].dateStart")).empty(); ++i) {
+            dates.seasonal_end = season(i, "].dateEnd");
+            if (date_portrayal(dates, selection).visible) return true;
+        }
+        return false;
+    }
+    return date_portrayal(dates, selection).visible;
 }
 
 Color depth_color(const ChartRow& feature, const PortrayalSettings& settings, double safety_contour) {
@@ -141,7 +160,8 @@ std::string catalogue_text_instruction(const PositionedText& text) {
         std::to_string(text.vertical) + ",2,'151" + font_size + "'," +
         std::to_string(text.offset_x / body_mm) + ',' +
         std::to_string(text.offset_y / body_mm) + ',' +
-        (text.magenta ? "CHMGD" : "CHBLK") + ",23)";
+        (text.magenta ? "CHMGD" : "CHBLK") + ",23" +
+        (text.rotation == 0 ? "" : ',' + std::to_string(text.rotation)) + ')';
 }
 
 Color chart_one_color(std::string_view token, const Chart1Patterns* patterns) {
@@ -491,6 +511,14 @@ Style expand_catalogue_commands(const Chart1Patterns& patterns, std::span<const 
                 placement.offset_y = numeric_token(argument).value_or(0);
                 text.offset_x = placement.offset_x;
                 text.offset_y = placement.offset_y;
+            } else if (verb == "TextPlacement") {
+                XY anchor{};
+                anchor.x = numeric_token(take_token(argument, ',')).value_or(0);
+                anchor.y = numeric_token(take_token(argument, ',')).value_or(0);
+                text.anchor = anchor;
+                text.rotation = numeric_token(argument).value_or(0);
+            } else if (verb == "TextVerticalOffset") {
+                text.offset_y = placement.offset_y + numeric_token(argument).value_or(0);
             } else if (verb == "FontSize") {
                 text.font_size = static_cast<int>(std::clamp(numeric_token(argument).value_or(10), 4.0, 30.0));
             } else if (verb == "FontColor") {

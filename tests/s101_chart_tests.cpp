@@ -4,6 +4,11 @@
 
 #include "enc/feature_model.hpp"
 #include "enc/s101_text.hpp"
+#include "enc/s57_crosswalk.hpp"
+#include "portrayal/chart1_patterns.hpp"
+#include "portrayal/enc.hpp"
+#include "portrayal/portrayal.hpp"
+#include "portrayal/portrayal_bundle.hpp"
 #include "s101_dataset.hpp"
 
 #include <gdal_priv.h>
@@ -11,6 +16,8 @@
 #include <array>
 #include <functional>
 #include <iostream>
+#include <map>
+#include <memory>
 #include <stdexcept>
 
 namespace {
@@ -188,6 +195,133 @@ void testRecords(const fs::path& scratch) {
             "The restricted area lost its masked edges or its contacts");
 }
 
+struct Drawing {
+    std::map<std::string, std::vector<std::string>> commands; // By feature type.
+    std::map<std::string, chart::EncPoint> points;
+    std::size_t boundary{}; // Vertices of the restricted area's line.
+};
+
+Drawing draw(const chart::ChartDataset& dataset, const fs::path& workspace, const chart::PortrayalSettings& settings) {
+    auto catalogue = std::make_shared<chart::PreparedCatalogue>();
+    catalogue->rules = {
+        {"S100Scripting", R"(
+            function CreateScaledDecimal(value, scale)
+                return {Value = value, Scale = scale, ToNumber = function(self) return self.Value / 10 ^ self.Scale end}
+            end
+            function contains(items, values)
+                for _, item in ipairs(type(items) == 'table' and items or {items}) do
+                    for _, value in ipairs(values) do if item == value then return true end end
+                end
+                return false
+            end
+            return {}
+        )"},
+        {"SNDFRM04", "return {}"},
+        {"DepthArea", R"(
+            function DepthArea(feature, portrayal, context)
+                local shallow = feature.depthRangeMinimumValue:ToNumber() < context.SafetyContour:ToNumber()
+                portrayal:AddInstructions('ViewingGroup:13030;DrawingPriority:3;ColorFill:' .. (shallow and 'DEPVS' or 'DEPDW'))
+            end
+        )"},
+        {"RestrictedArea", R"(
+            function RestrictedArea(feature, portrayal, context)
+                assert(feature.restriction[1] == 7 and feature.restriction[2] == 1)
+                portrayal:AddInstructions('ViewingGroup:26010;DrawingPriority:9')
+                portrayal:SimpleLineStyle('solid', 0.64, 'CHMGD')
+                portrayal:AddInstructions('LineInstruction:_simple_')
+            end
+        )"},
+        {"LightSectored", R"(
+            function LightSectored(feature, portrayal, context)
+                for _, characteristic in ipairs(feature.sectorCharacteristics) do
+                    for _, sector in ipairs(characteristic.lightSector) do
+                        local limit, direction = sector.sectorLimit, sector.directionalCharacter
+                        if limit then
+                            portrayal:AddInstructions(string.format('Test:%d,%g,%g', sector.colour[1],
+                                limit.sectorLimitOne.sectorBearing:ToNumber(), limit.sectorLimitTwo.sectorBearing:ToNumber()))
+                        elseif direction then
+                            portrayal:AddInstructions(string.format('Test:%d,%g', sector.colour[1], direction.orientation.orientationValue:ToNumber()))
+                        end
+                    end
+                end
+                return 27070
+            end
+        )"},
+        {"LateralBuoy", R"(
+            function LateralBuoy(feature, portrayal, context)
+                portrayal:AddInstructions('ViewingGroup:27010;PointInstruction:BOYLAT' .. feature.colour[1])
+                portrayal:AddTextInstruction(GetFeatureName(feature), 26, 24, 27010, 24)
+                return 27010
+            end
+        )"},
+    };
+    chart::Chart1Patterns patterns;
+    patterns.geometry_portrayal = std::make_shared<chart::S101GeometryPortrayal>(catalogue, settings);
+    chart::S101GeometryPortrayal rules(catalogue, settings);
+    Drawing drawing;
+    const auto record = [&](std::string_view type) {
+        return static_cast<unsigned>(featureOf(dataset, type) - dataset.features.data() + 1);
+    };
+    const auto restricted = record("RestrictedArea");
+    chart::EncCellLayout layout;
+    chart::EncSceneConsumer consumer;
+    consumer.triangles = [&](std::span<const chart::ChartVertex> vertices) {
+        drawing.boundary += static_cast<std::size_t>(std::ranges::count(vertices, restricted, &chart::ChartVertex::source_record));
+    };
+    consumer.lines = [](std::span<const chart::ChartVertex>) {};
+    consumer.sounding = [](chart::Sounding) {};
+    consumer.point = [&](chart::EncPoint point) {
+        if (point.s101_type != "LightSectored" && point.s101_type != "LateralBuoy") return;
+        drawing.commands[point.s101_type] = rules.commands(point, 1);
+        drawing.points.insert_or_assign(point.s101_type, std::move(point));
+    };
+    chart::read_enc_streamed(chartFile, &layout, &patterns, settings, chart::chartRecords(dataset), workspace, consumer);
+    return drawing;
+}
+
+void testDrawing(const fs::path& scratch) {
+    const auto read = [&](const ChartOptions& options, const char* directory) {
+        const auto file = scratch / directory / chartFile;
+        testChart(options).write(file);
+        return chart::readChartDataset(file);
+    };
+    const auto chart = read({}, "drawing");
+    const auto drawing = draw(chart, scratch, {});
+    struct Case { std::string_view type, instruction; };
+    constexpr Case cases[]{
+        {"LightSectored", "Test:3,350,90.5"},
+        {"LightSectored", "Test:4,123"},
+        {"LateralBuoy", "PointInstruction:BOYLAT4"},
+        {"LateralBuoy", "Green buoy"},
+        {"LateralBuoy", "TextPlacement:"},
+        {"LateralBuoy", "LocalOffset:10.000,"},
+        {"LateralBuoy", "TextAlignHorizontal:Start"},
+    };
+    for (const auto& [type, instruction] : cases) {
+        const auto found = drawing.commands.find(std::string(type));
+        require(found != drawing.commands.end(), std::string(type) + " was not drawn");
+        require(std::ranges::any_of(found->second, [&](const auto& command) { return command.find(instruction) != command.npos; }),
+                std::string(type) + ": missing instruction " + std::string(instruction));
+    }
+    const auto visibility = chart::classifyPointVisibility(drawing.points.at("LateralBuoy"), 22'000, 5, false);
+    require(visibility.source == chart::ScaleSource::s101 && visibility.sourceScale == 45'000, "The buoy lost its scale limit");
+    // Native marks at one position may have no link to each other. Only aids still show together.
+    for (const std::string_view type : {"LightAllAround", "RadarReflector", "PhysicalAISAidToNavigation"}) {
+        for (const bool native : {false, true}) {
+            chart::EncPoint mark{0, 0, std::string(chart::s101FeatureAcronym(type)), {}};
+            mark.s101_type = type;
+            mark.native_s101 = native;
+            require(chart::isNavigationAid(chart::classifyPointVisibility(mark, 22'000, 5, false).category) == native,
+                    std::string(type) + " has the wrong class");
+        }
+    }
+
+    // Only the edge between the depth areas stays when the outer ones are masked.
+    const auto complete = draw(read({.masked = {}}, "unmasked"), scratch, {}).boundary;
+    require(drawing.boundary > 0 && complete == 4 * drawing.boundary, "Masked edges changed the restricted area's boundary: " +
+            std::to_string(drawing.boundary) + " of " + std::to_string(complete) + " vertices");
+}
+
 // Names and details in the language of the user, then English, then the first one.
 void testText() {
     using Fields = std::vector<chart::FeatureAttribute>;
@@ -234,6 +368,7 @@ void testS101Charts(const fs::path& scratch) {
     if (driver) {
         testOpening(scratch / "opening");
         testRecords(scratch);
+        testDrawing(scratch);
         drivers->DeregisterDriver(driver);
         delete driver; // The manager no longer owns it.
     } else {

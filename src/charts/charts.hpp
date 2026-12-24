@@ -78,6 +78,7 @@ struct ChartSources {
     ChartMeshRequest meshRequest;
     NativePortrayalOptions portrayal;
     std::uint64_t portrayalRevision{};
+    std::string textLanguage{"eng"}; // ISO 639-2, for S-101 charts that name features in several languages.
     std::filesystem::path catalogue;
     std::filesystem::path featureDatabase;
     bool allowBasicPortrayal{true};

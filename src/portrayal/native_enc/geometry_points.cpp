@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "enc/s101_text.hpp"
 #include "portrayal/osea_water.hpp"
 #include "portrayal/native_enc/detail.hpp"
 
@@ -177,6 +178,8 @@ void GeometryReader::point(const OGRPoint& geometry, std::string_view acronym, c
             }
             if (patterns_) {
                 sounding.vertical_quality = list_flags(feature, "QUASOU");
+                // S-101 has a feature type for what S-57 encodes as a quality.
+                if (feature.source().type == "DepthNoBottomFound") sounding.vertical_quality |= 1U << 5;
                 sounding.vertical_technique = list_flags(feature, "TECSOU");
                 sounding.status = list_flags(feature, "STATUS");
                 sounding.horizontal_quality = linked_node_quality(feature, node_qualities_, topology_);
@@ -226,6 +229,15 @@ EncPoint GeometryReader::feature_point(XY position, std::string_view acronym, co
                 point.attributes.emplace_back("PORTRAYAL_SECTOR_GROUP",
                     record.sourceId.substr(0, record.sourceId.find('/')));
             }
+            // Its records name their one structure themselves.
+            const auto isStructure = [](const FeatureLink& link) {
+                return link.kind == RecordKind::feature && link.association == "StructureEquipment" &&
+                       link.role == "structure" && !link.targetId.empty();
+            };
+            const auto structure = std::ranges::find_if(record.links, isStructure);
+            if (structure != record.links.end() && std::ranges::count_if(record.links, isStructure) == 1) {
+                point.attributes.emplace_back("PORTRAYAL_ASSOCIATED_SUPPORT", structure->targetId);
+            }
         }
         const auto agency = field("producingAgency");
         const auto id = field("featureIdentificationNumber");
@@ -247,18 +259,15 @@ EncPoint GeometryReader::feature_point(XY position, std::string_view acronym, co
             }
             if (nominalRange > 0) point.attributes.emplace_back("PORTRAYAL_NOMINAL_RANGE", std::to_string(nominalRange));
         }
-        const auto isStructure = [](const FeatureLink& link) {
-            return link.kind == RecordKind::feature && link.association == "StructureEquipment" &&
-                   link.role == "structure" && !link.targetId.empty();
-        };
-        const auto structure = std::ranges::find_if(record.links, isStructure);
-        if (structure != record.links.end() && std::ranges::count_if(record.links, isStructure) == 1) {
-            point.attributes.emplace_back("PORTRAYAL_ASSOCIATED_SUPPORT", structure->targetId);
-        }
+        if (associations_) associations_->attach(point, record);
         point.attributes.emplace_back("PRIM", std::to_string(feature.primitive()));
         point.attributes.emplace_back("LNAM", record.sourceId);
         if (record.scaleMinimum > 0) {
             point.attributes.emplace_back("scaleMinimum", portrayalText(record.scaleMinimum));
+        }
+        if (associations_) {
+            const auto name = displayedName(record.attributes, settings_.language);
+            if (!name.empty()) point.attributes.emplace_back("_name", name);
         }
     }
     for (const auto& field : feature.attributes()) {
@@ -273,16 +282,12 @@ EncPoint GeometryReader::feature_point(XY position, std::string_view acronym, co
         }
         if (point.native_s101) {
             if (name == "scaleMinimum" || feature.hides(name)) continue;
-            const bool channels = community_ && name == "communicationChannel";
-            if (const auto* texts = std::get_if<std::vector<std::string>>(&value);
-                texts && texts->size() > 1 && !channels) {
-                for (std::size_t i = 0; i < texts->size(); ++i) {
-                    point.attributes.emplace_back(std::string(name) + '[' + std::to_string(i + 1) + ']', (*texts)[i]);
-                }
-                continue;
+            if (community_ && name == "communicationChannel") {
+                // OSEA captions print the radio channels with their count.
+                point.attributes.emplace_back(name, portrayalText(value));
+            } else {
+                append_native(point.attributes, {}, field);
             }
-            // OSEA captions print the radio channels with their count.
-            point.attributes.emplace_back(name, channels ? portrayalText(value) : attributeText(value));
             continue;
         }
         if (record_field(name)) continue;

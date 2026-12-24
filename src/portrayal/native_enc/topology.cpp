@@ -14,12 +14,6 @@ Geos::Geos() : context(GEOS_init_r()) {
     }
 }
 
-SourceSegment segment_at(const OGRLineString& source, int end) {
-    const SourcePosition first{source.getX(end - 1), source.getY(end - 1)};
-    const SourcePosition second{source.getX(end), source.getY(end)};
-    return first <= second ? SourceSegment{first, second} : SourceSegment{second, first};
-}
-
 ApproximateEdges index_approximate_edges(GDALDataset& dataset) {
     ApproximateEdges edges;
     for_each_approximate_edge(dataset, [&](int id, const OGRLineString& line) {
@@ -47,36 +41,21 @@ NodeQualities index_node_qualities(GDALDataset& dataset) {
 
 std::uint8_t linked_node_quality(const ChartRow& feature, const NodeQualities& qualities,
                                  const EncTopology* topology) {
-    if (!topology && qualities.empty()) return 0;
-    const auto record_ids = feature.integers("NAME_RCID");
-    const auto record_names = feature.integers("NAME_RCNM");
-    constexpr int isolated_node_record = 110;
-    if (record_ids.size() != 1 || record_names.size() != 1 || record_names[0] != isolated_node_record) return 0;
-    const auto id = static_cast<int>(record_ids[0]);
-    if (topology) return topology->nodeQuality(id);
-    const auto found = qualities.find(id);
+    if (topology) return topology->nodeQuality(feature);
+    const auto node = qualities.empty() ? std::nullopt : isolatedNode(feature);
+    const auto found = node ? qualities.find(static_cast<int>(*node)) : qualities.end();
     return found == qualities.end() ? 0 : found->second;
 }
 
 std::set<SourceSegment> linked_approximate_segments(const ChartRow& feature, const ApproximateEdges& edges,
                                                    const EncTopology* topology) {
+    if (topology) return topology->approximateSegments(feature);
     std::set<SourceSegment> segments;
-    if (!topology && edges.empty()) return segments;
-    const auto record_ids = feature.integers("NAME_RCID");
-    const auto record_names = feature.integers("NAME_RCNM");
-    if (record_ids.size() != record_names.size()) return segments;
-    constexpr int edge_record = 130;
-    for (std::size_t index = 0; index < record_ids.size(); ++index) {
-        if (record_names[index] != edge_record) continue;
-        const auto id = static_cast<int>(record_ids[index]);
-        if (topology) {
-            topology->approximateEdge(id, [&](const OGRLineString& line) {
-                for (int i = 1; i < line.getNumPoints(); ++i) segments.insert(segment_at(line, i));
-            });
-        } else if (const auto edge = edges.find(id); edge != edges.end()) {
-            segments.insert(edge->second.begin(), edge->second.end());
-        }
-    }
+    if (edges.empty()) return segments;
+    for_each_edge(feature, [&](std::int64_t id) {
+        const auto edge = edges.find(static_cast<int>(id));
+        if (edge != edges.end()) segments.insert(edge->second.begin(), edge->second.end());
+    });
     return segments;
 }
 

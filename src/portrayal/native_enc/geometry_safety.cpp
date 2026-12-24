@@ -37,8 +37,8 @@ ApproximateBoundary GeometryReader::approximate_boundary(const ChartRow& source,
     // approximate segments. Retain normal placement and fills on the whole feature.
     auto attributes = source_attributes;
     add(attributes, spatialQuality, "4");
-    const auto category = number(source, "CATOBS");
-    if (attributes.acronym == "OBSTRN" && primitive == 3 && category == 7) {
+    const bool foul = number(source, "CATOBS") == 7 || source.source().type == "FoulGround";
+    if (attributes.acronym == "OBSTRN" && primitive == 3 && foul) {
         if (const auto stroke = patterns_->parsed().lines.find("LOWACC41"); stroke != patterns_->parsed().lines.end()) {
             result.strokes = stroke->second;
         }
@@ -137,6 +137,9 @@ void GeometryReader::paint_deferred_hazards() {
             style.approximate_boundary = approximate.strokes.empty() ? nullptr : &approximate;
         }
         style.surface_symbol = false;
+        const auto masked = source.native() && topology_ ? topology_->maskedSegments(source) : std::set<SourceSegment>{};
+        if (!masked.empty()) style.masked = &masked;
+        placed_text(style, source, acronym);
         read_geometry(*source.geometry(), acronym, source, style, false);
         if (!style.catalogue_symbols.empty() || !style.catalogue_text.empty()) {
             for (auto i = hazard.first_point; i < hazard.end_point; ++i) {

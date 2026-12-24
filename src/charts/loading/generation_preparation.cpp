@@ -23,8 +23,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                   installed->generationManifest.empty();
     if (request.preparedOnly && needsPublication) return {};
     const auto baseName = member.empty() ? input.filename() : fs::path(member).filename();
-    const auto configuration = compiler.configurationFor(baseName, stop);
-    const auto configName = CHART_CACHE_VERSION "/" + configuration;
+    std::string configuration, configName;
     bool publishing = needsPublication && !preserveActive;
     // During a headless import this worker holds the cell lock through publication.
     // Commit its lifecycle with the head instead of syncing the WAL at every step.
@@ -60,6 +59,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                                   advertised, syncWithLedger);
         if (publishing) observe({SourceAvailability::local});
         const auto base = member.empty() ? source : fs::path("/vsizip/{" + source.string() + '}') / member;
+        // S-101 charts are copied out of archives, so do not open an archive again for each cached chart.
+        configuration = compiler.configurationFor(base, provider == ChartProvider::local && member.empty() && isS101Cell(base), stop);
+        configName = CHART_CACHE_VERSION "/" + configuration;
         const auto selector = fingerprintSources({}, stop, context.empty() ? std::string_view(member) : context);
         // Polygon triangulation depends on normalized geometry and the cell
         // projection, independently of the active portrayal catalogue and safety profile.

@@ -49,6 +49,8 @@ using s57::geometry_codes;
 // Whether the mark comes from OpenSeaMap tiles instead of an official chart.
 bool community_mark(const EncPoint& point);
 
+// Whether the mark comes from a real S-101 chart.
+bool native_mark(const EncPoint& point);
 
 std::string_view trimmed(std::string_view value);
 
@@ -351,6 +353,13 @@ float drawingScale(const VisibilityMetadata& visibility);
 
 VisibilityMetadata annotationVisibility(VisibilityMetadata feature, bool lightDescription, bool name);
 
+// Where an S-101 producer placed the text of a feature.
+struct TextAnchor {
+    float x{};
+    float y{};
+    float rotation_degrees{};
+};
+
 struct Placement {
     int priority{12};
     float x{};
@@ -368,6 +377,7 @@ struct Placement {
     bool display_base{};
     bool ignores_source_scale{};
     bool enforceSourceScale{};
+    std::optional<TextAnchor> text_anchor{};
 };
 
 VisibilityMetadata instructionVisibility(VisibilityMetadata feature, const Placement& placement);
@@ -404,6 +414,12 @@ inline void instructions(std::string_view list, Placement& placement, float feat
                 placement.text_horizontal = argument == "Start" ? 3 : argument == "End" ? 2 : 1;
             } else if (verb == "TextAlignVertical") {
                 placement.text_vertical = argument == "Top" ? 3 : argument == "Bottom" ? 1 : 2;
+            } else if (verb == "TextPlacement" && comma != std::string_view::npos) {
+                auto rest = argument.substr(comma + 1);
+                const auto next = std::min(rest.find(','), rest.size());
+                placement.text_anchor = TextAnchor{number<float>(argument.substr(0, comma)).value_or(0),
+                    number<float>(rest.substr(0, next)).value_or(0),
+                    number<float>(rest.substr(std::min(next + 1, rest.size()))).value_or(0)};
             } else if (verb == "TextVerticalOffset") {
                 placement.text_vertical_offset = number<float>(argument).value_or(0);
             } else if (verb == "FontSize") {
@@ -671,8 +687,8 @@ private:
     std::unordered_set<const EncPoint*> attached_;
 };
 
-bool label(SymbolOutput& output, const EncPoint& point, const Chart1PointInstruction& command,
-           float max_scale);
+bool label(SymbolOutput& output, const EncPoint& point, const Chart1PointInstruction& command, float max_scale,
+           std::optional<TextAnchor> anchor = {});
 
 void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, float max_scale, bool chart1,
                     bool inland);

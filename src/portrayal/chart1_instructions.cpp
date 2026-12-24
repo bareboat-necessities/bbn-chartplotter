@@ -114,7 +114,8 @@ std::optional<Chart1PointInstruction> parse_symbol(const std::vector<std::string
 }
 
 std::optional<Chart1PointInstruction> parse_text(const std::vector<std::string_view>& fields, bool s52_text) {
-    if (fields.size() != 9 || (fields[7] != "CHBLK" && fields[7] != "CHMGD")) {
+    // A tenth field, the rotation, comes only from text that an S-101 producer placed.
+    if (fields.size() < 9 || fields.size() > 10 || (fields[7] != "CHBLK" && fields[7] != "CHMGD")) {
         return std::nullopt;
     }
     auto label = text_literal(fields[0]);
@@ -128,7 +129,8 @@ std::optional<Chart1PointInstruction> parse_text(const std::vector<std::string_v
     const auto pica = number<unsigned>(std::string_view(*font).substr(3));
     const auto offset_x = number<float>(fields[5]);
     const auto offset_y = number<float>(fields[6]);
-    if (!pica || *pica == 0 || !offset_x || !offset_y) {
+    const auto rotation = fields.size() == 10 ? number<float>(fields[9]) : std::optional(0.0F);
+    if (!pica || *pica == 0 || !offset_x || !offset_y || !rotation) {
         return std::nullopt;
     }
 
@@ -140,6 +142,7 @@ std::optional<Chart1PointInstruction> parse_text(const std::vector<std::string_v
     result.offset_x_mm = *offset_x * result.text_body_mm;
     // S-52 YOFFS is downwards. The renderer's portrayal offsets are upwards.
     result.offset_y_mm = (s52_text ? -*offset_y : *offset_y) * result.text_body_mm;
+    result.rotation_degrees = *rotation;
     result.magenta = fields[7] == "CHMGD";
     result.s52_text = s52_text;
     if (!std::isfinite(result.offset_x_mm) || !std::isfinite(result.offset_y_mm)) {

@@ -30,7 +30,7 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
         root / "features.sqlite", stop, true);
     const auto manifest = readGenerationManifest(root, revision);
     const auto base = manifest.member.empty() ? manifest.source.filename() : fs::path(manifest.member).filename();
-    const auto config = compiler.configurationFor(base, stop);
+    const auto config = compiler.configurationFor(base, false, stop);
     const auto selector = fingerprintSources({}, stop, community ? oseaNormalization : std::string_view(manifest.member));
     const auto digest = fingerprintSources({}, stop, config + ":" + selector);
     const auto family = manifest.mesh.parent_path();

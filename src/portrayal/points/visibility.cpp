@@ -70,17 +70,19 @@ SemanticLimit classify(const EncPoint& point, unsigned usageBand, bool inland) {
     const auto placeClass = get(point, "ENC_PLACE_CLASS");
     const auto acronym = placeClass.empty() ? std::string_view{point.acronym} : placeClass;
     const bool offshore = !inland && usageBand >= 1 && usageBand <= 3;
+    // S-101 marks at one position often have no link to each other. Marks of the aid classes still show together.
+    const auto minorAid = placeClass.empty() && native_mark(point) ? channelAid : localMark;
     if (acronym == "LIGHTS") {
         const auto range = nominalRange(point);
         const auto characteristic = number<int>(get(point, "LITCHR")).value_or(0);
         if (hasCategory(point, "CATLIT", {5, 6, 7, 8, 9, 11}) || hasCategory(point, "STATUS", {4, 8, 11})) {
-            return {localMark, 3};
+            return {minorAid, 3};
         }
         if (hasCategory(point, "CATLIT", {1, 4, 12, 13, 14, 15, 16})) return {channelAid, inland ? 10.F : 20.F};
         if (offshore && range >= 20 && range <= 100 && characteristic != 12) return {landfall, 500, 32};
         if (!inland && range >= 10 && range <= 100) return {offshoreAid, 150, 20};
         if (!inland && (offshore || range >= 4)) return {channelAid, 10};
-        return {localMark, 3};
+        return {minorAid, 3};
     }
     if (acronym == "LITVES" || acronym == "LITFLT" || acronym == "RTPBCN") {
         return {offshoreAid, offshore ? 150.F : 25.F, 16};
@@ -102,7 +104,7 @@ SemanticLimit classify(const EncPoint& point, unsigned usageBand, bool inland) {
         if ((type && std::string_view{type} == "EmergencyWreckMarkingBuoy") ||
             hasCategory(point, "CATSPM", {1, 15, 19, 27, 32, 45})) return {offshoreAid, offshore ? 50.F : 20.F};
         if (hasCategory(point, "CATSPM", {16, 41})) return {channelAid, 20};
-        return {localMark, inland ? 5.F : 10.F};
+        return {minorAid, inland ? 5.F : 10.F};
     }
     if (acronym == "WRECKS" || acronym == "UWTROC" || acronym == "OBSTRN") {
         const auto depth = number<double>(get(point, "VALSOU"));
@@ -137,8 +139,9 @@ SemanticLimit classify(const EncPoint& point, unsigned usageBand, bool inland) {
     if (acronym == "BRIDGE") return {infrastructure, inland ? 20.F : 10.F};
     if (acronym == "TOPMAR" || acronym == "DAYMAR" || acronym == "FOGSIG" || acronym == "RADRFL" ||
         acronym == "RETRFL" || acronym.starts_with("BCN") || acronym.starts_with("BOY")) {
-        return {localMark, 5};
+        return {minorAid, 5};
     }
+    if (point.s101_type == "PhysicalAISAidToNavigation") return {minorAid, 15};
     return {annotation, inland ? 5.F : 15.F};
 }
 

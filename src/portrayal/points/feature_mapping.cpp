@@ -12,6 +12,8 @@ bool community_mark(const EncPoint& point) {
     return !get(point, "PORTRAYAL_OSEA").empty();
 }
 
+bool native_mark(const EncPoint& point) { return point.native_s101 && !community_mark(point); }
+
 std::string_view trimmed(std::string_view value) {
     const auto first = value.find_first_not_of(" \r\n\t");
     if (first == std::string_view::npos) {
@@ -290,7 +292,7 @@ const Attribute* s101Attribute(std::string_view target) {
 
 std::string_view s101FeatureAcronym(std::string_view type) {
     static constexpr std::pair<std::string_view, std::string_view> native_types[]{
-        {"Sounding", "SOUNDG"}, {"DataCoverage", "M_COVR"}, {"NavigationalSystemOfMarks", "M_NSYS"},
+        {"Sounding", "SOUNDG"}, {"DepthNoBottomFound", "SOUNDG"}, {"DataCoverage", "M_COVR"}, {"NavigationalSystemOfMarks", "M_NSYS"},
         {"LightAllAround", "LIGHTS"}, {"LightSectored", "LIGHTS"}, {"LightAirObstruction", "LIGHTS"},
         {"LightFogDetector", "LIGHTS"}, {"EmergencyWreckMarkingBuoy", "BOYSPP"}, {"MooringBuoy", "MORFAC"},
         {"Landmark", "LNDMRK"}, {"WindTurbine", "LNDMRK"}, {"FoulGround", "OBSTRN"},

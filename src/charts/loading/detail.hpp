@@ -327,7 +327,7 @@ public:
     void updateSafety(const ChartSources& sources, std::stop_token stop, bool needsVector);
 
     std::uint64_t portrayalRevision() const { return portrayalRevision_; }
-    std::string configurationFor(const fs::path& base, std::stop_token stop) const;
+    std::string configurationFor(const fs::path& base, bool s101, std::stop_token stop) const;
     std::string defaultConfiguration(std::stop_token stop) const { return meshConfiguration({}, stop); }
 
     const fs::path& cacheDirectory() const { return cacheDirectory_; }
@@ -379,6 +379,7 @@ private:
 
     WorkerPool& workers_;
     NativePortrayalOptions portrayal_;
+    std::string textLanguage_;
     fs::path cacheDirectory_;
     std::shared_ptr<ResourceManager> resources_;
     mutable InventoryStore inventory_;

@@ -19,6 +19,7 @@
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/chart_projection.hpp"
 #include "portrayal/enc.hpp"
+#include "portrayal/native_enc/detail.hpp"
 #include "portrayal/point_fields.hpp"
 #include "portrayal/portrayal.hpp"
 #include "portrayal/portrayal_bundle.hpp"
@@ -2124,6 +2125,53 @@ void testCoverageSubdivision(const std::filesystem::path& scratch) {
             "Coverage subdivision must preserve the union of inclusions minus all exclusions");
 }
 
+// Large depth areas are scanned instead of prepared. Both ways must agree with GEOS.
+void testSurroundingDepth(const std::filesystem::path& scratch) {
+    using namespace chart::native_enc_detail;
+    const std::unique_ptr<std::remove_pointer_t<GEOSContextHandle_t>, decltype(&GEOS_finish_r)>
+        context(GEOS_init_r(), GEOS_finish_r);
+    // A square with a square hole, and a deeper triangle beside it. More points on the edges make them large.
+    const auto shapes = [](int pointsPerEdge) {
+        const auto ring = [&](std::initializer_list<std::pair<double, double>> corners) {
+            std::ostringstream text;
+            text << std::setprecision(17) << '(' << corners.begin()->first << ' ' << corners.begin()->second;
+            for (auto corner = corners.begin(); std::next(corner) != corners.end(); ++corner) {
+                for (int i = 1; i <= pointsPerEdge; ++i) {
+                    const auto part = static_cast<double>(i) / pointsPerEdge;
+                    text << ',' << std::lerp(corner->first, std::next(corner)->first, part) << ' '
+                         << std::lerp(corner->second, std::next(corner)->second, part);
+                }
+            }
+            text << ')';
+            return text.str();
+        };
+        return std::array{
+            "MULTIPOLYGON((" + ring({{0, 0}, {8, 0}, {8, 8}, {0, 8}, {0, 0}}) + ',' + ring({{2, 2}, {2, 4}, {4, 4}, {4, 2}, {2, 2}}) + "))",
+            "POLYGON(" + ring({{8, 0}, {16, 0}, {8, 8}, {8, 0}}) + ')'};
+    };
+    struct Case { double x, y; std::optional<double> depth; };
+    constexpr Case cases[]{
+        {1, 1, 5}, {3, 3, {}}, {3, 5, 5}, {5, 2, 5}, // Inside, in the hole, and level with its edges.
+        {0, 0, 5}, {3, 8, 5}, {0, 3, 5}, {2, 3, 5}, {3, 4, 5}, {4, 4, 5}, // On the edges and corners.
+        {-1, 0, {}}, {-1, 3, {}}, {-1, 4, {}}, {9, 8, {}}, {3, 9, {}}, // Outside.
+        {8, 3, 10}, {10, 3, 10}, {12, 4, 10}, {12, 4.5, {}}, {16, 0, 10}, {17, 0, {}}};
+    for (const int pointsPerEdge : {1, 1024}) {
+        DepthSpool spool(scratch / ("depths" + std::to_string(pointsPerEdge)), context.get(), {});
+        double depth = 0;
+        for (const auto& wkt : shapes(pointsPerEdge)) {
+            const GeosGeometry shape(GEOSGeomFromWKT_r(context.get(), wkt.c_str()), GeosDeleter{context.get()});
+            require(shape != nullptr, "Invalid depth area");
+            spool.add(shape.get(), depth += 5);
+        }
+        for (const auto& [x, y, expected] : cases) {
+            const GeosGeometry point(GEOSGeom_createPointFromXY_r(context.get(), x, y), GeosDeleter{context.get()});
+            const auto problem = "Wrong surrounding depth at " + std::to_string(x) + ", " + std::to_string(y) + " with " +
+                                 std::to_string(pointsPerEdge) + " points per edge";
+            require(spool.deepest(point.get()) == expected, problem.c_str());
+        }
+    }
+}
+
 void testChartOneLabelSpool(const std::filesystem::path& scratch) {
     const auto workspace = scratch / "chart-one-label-layout";
     std::filesystem::create_directory(workspace);
@@ -2316,6 +2364,7 @@ void testColdPreparation(int zonesPerSide, bool benchmark = false) {
     testBasicAidAssociations(scratch.path);
     testCoverageSubdivision(scratch.path);
     testChartOneLabelSpool(scratch.path);
+    testSurroundingDepth(scratch.path);
 }
 
 } // namespace

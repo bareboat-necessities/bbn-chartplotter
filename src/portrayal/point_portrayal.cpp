@@ -39,8 +39,10 @@ PointNames point_names(std::span<const EncPoint> points) {
             std::ranges::find(geographic, point.acronym) == geographic.end()) {
             continue;
         }
-        auto name = area_name.empty() ? encoded_feature_name(get(point, "OBJNAM"), get(point, "NOBJNM")) :
-                                       std::string(area_name);
+        const bool native = native_mark(point);
+        auto name = !area_name.empty() ? std::string(area_name) :
+            native ? encoded_feature_name(get(point, "_name")) :
+                     encoded_feature_name(get(point, "OBJNAM"), get(point, "NOBJNM"));
         if (name.empty()) continue;
         const auto item = names.emplace(&point, PointName{std::move(name)}).first;
         // Coincident named records may describe the same navigation aid or area.
@@ -419,7 +421,8 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             }
             const auto labelScale = visibility_layout ? drawingScale(output.visibility) :
                 (feature_name ? max_scale : placement.max_scale);
-            const bool drawn = label(output, point, command, labelScale);
+            if (placement.text_anchor) command.rotation_degrees = placement.text_anchor->rotation_degrees;
+            const bool drawn = label(output, point, command, labelScale, placement.text_anchor);
             output.visibility = primary;
             if (depth) {
                 for (auto i = first; i < output.layers[text_layer].size(); ++i) {
@@ -437,8 +440,9 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
             // Bottom material can share a position with an anchor. Let the
             // label use the next free row while the symbol stays fixed.
             const bool coastalText = community && (point.acronym == "SBDARE" || point.acronym == "LNDELV");
-            const bool movable = feature_name || light_description || inland_chainage || coastalText ||
-                                 (chart1 && point.acronym == "DISMAR");
+            const bool movable = !placement.text_anchor &&
+                (feature_name || light_description || inland_chainage || coastalText ||
+                 (chart1 && point.acronym == "DISMAR"));
             if (!chart1 || !alternateUnit()) {
                 output.label_footprint(text_layer, first, order, -static_cast<float>(priority), movable, obstacles);
             }

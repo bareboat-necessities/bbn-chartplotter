@@ -23,6 +23,18 @@ local emptyIterator = function() return nil end
 local function spatialAssociation(feature)
     return {GetInformationAssociation = function() return feature._spatialQuality end}
 end
+-- The records that an association of an S-101 feature names.
+local function associations(feature, name, role, code)
+    local found = {}
+    for _, record in ipairs(feature['@' .. name] or {}) do
+        record.Code = record._code
+        if (not role or role == '' or record._role == role) and (not code or record.Code == code) then
+            found[#found + 1] = record
+        end
+    end
+    return found
+end
+local function association(...) return associations(...)[1] end
 local pointMethods = {
     GetFlattenedSpatialAssociations = function(feature)
         local association
@@ -44,19 +56,91 @@ local pointMethods = {
     GetSpatialAssociation = spatialAssociation,
     GetSpatialAssociations = function() return {} end,
     FlattenSpatialAssociation = function() return {} end,
-    GetFeatureAssociations = function() return {} end,
-    GetInformationAssociations = function() return {} end,
-    GetFeatureAssociation = emptyIterator,
-    GetInformationAssociation = emptyIterator,
+    GetFeatureAssociations = associations,
+    GetInformationAssociations = associations,
+    GetFeatureAssociation = association,
+    GetInformationAssociation = association,
 }
+-- The host has already chosen the name to display.
 function GetFeatureName(feature)
     feature._nameRead = true
-    local primary = feature.featureName[1]
-    return primary and primary.name or nil
+    return feature._name
+end
+
+-- The first text in the mariner's language, then in English, then in any.
+function GetInformationText(record, context)
+    local english, first
+    for _, item in ipairs(record.information or {}) do
+        if item.text and item.text ~= '' then
+            if item.language == context.PreferredLanguage then return item.text end
+            if item.language == 'eng' then english = english or item.text end
+            first = first or item.text
+        end
+    end
+    return english or first
+end
+
+-- Text that an S-101 producer placed. This follows AddTextInstruction in the
+-- catalogue's PortrayalModel.lua and its TextPlacement rule, which need a host
+-- that keeps all features. The kinds are a name, characteristics and a light.
+local function placeText(placements, item, output, nameRead)
+    local kind = item[3] and 3 or 2
+    if kind == 2 and nameRead and not placements.named then
+        kind, placements.named = 1, true
+    end
+    local target
+    for _, candidate in ipairs(placements) do
+        if contains(kind == 1 and 1 or 2, candidate.textType or {}) then
+            target = candidate
+            break
+        end
+    end
+    if not target and kind == 1 then target = placements[1] end
+    if not target then return false end
+    -- Keep the font that the rule has chosen so far.
+    local font = {}
+    for _, instruction in ipairs(output) do
+        if type(instruction) == 'string' then
+            for verb, value in instruction:gmatch('(Font%a+):([^;]+)') do font[verb] = value end
+        end
+    end
+    local texts = rawget(target, kind) or {}
+    texts[#texts + 1] = {item, 'FontSize:' .. (font.FontSize or 10) .. ';FontColor:' .. (font.FontColor or 'CHBLK')}
+    rawset(target, kind, texts)
+    return true
+end
+
+local function emitPlacedText(placements, output)
+    for _, placement in ipairs(placements) do
+        local length, bearing = placement.textOffsetDistance or 0, placement.textOffsetBearing or 0
+        local rotation, horizontal, vertical = 0, 'Center', 'Center'
+        if placement.textRotation then
+            -- The text runs along the bearing and stays upright.
+            rotation, horizontal = bearing - 90, 'Start'
+            if bearing > 180 then rotation, horizontal = bearing - 270, 'End' end
+        elseif length ~= 0 then
+            horizontal = bearing >= 5 and bearing < 175 and 'Start' or bearing >= 185 and bearing < 355 and 'End' or 'Center'
+            vertical = (bearing < 85 or bearing >= 275) and 'Bottom' or bearing >= 95 and bearing < 265 and 'Top' or 'Center'
+        end
+        local state = ('TextPlacement:%s,%s,%d;LocalOffset:%.3f,%.3f;TextAlignHorizontal:%s;TextAlignVertical:%s;ScaleMinimum:%d')
+            :format(placement._x, placement._y, rotation, length * math.sin(math.rad(bearing)),
+                    length * math.cos(math.rad(bearing)), horizontal, vertical, placement.scaleMinimum or 0)
+        local row = tonumber(placement._rows) or 0
+        for kind = 1, 3 do
+            for _, text in ipairs(rawget(placement, kind) or {}) do
+                output[#output + 1] = state .. ';TextVerticalOffset:' .. row * -3.51 .. ';' .. text[2]
+                output[#output + 1] = text[1]
+                row = row + 1
+            end
+        end
+    end
 end
 
 function ChartViewerRun(rule, feature, context, colocatedText, dateHighlight)
-    local output = {}
+    local native = rawget(feature, '_native')
+    -- S-100 Part 9a starts text here. Charts with S-57 names keep their centred labels.
+    local output = {native and 'LocalOffset:0,0;TextAlignHorizontal:Start;TextAlignVertical:Bottom' or nil}
+    local placements = native and associations(feature, 'TextAssociation') or {}
     local portrayal = {
         DrawingInstructions = output,
         AddInstructions = function(_, value) output[#output + 1] = value end,
@@ -66,7 +150,10 @@ function ChartViewerRun(rule, feature, context, colocatedText, dateHighlight)
             end
             if text and #text > 0 then
                 local caption, depths = text:gsub('\1', '')
-                output[#output + 1] = {caption, textPriority or 23, lightDescription or false, depths > 0}
+                local item = {caption, textPriority or 23, lightDescription or false, depths > 0}
+                if not placements[1] or not placeText(placements, item, output, rawget(feature, '_nameRead')) then
+                    output[#output + 1] = item
+                end
             end
         end,
         GetColocatedTextCount = function() return colocatedText end,
@@ -87,19 +174,21 @@ function ChartViewerRun(rule, feature, context, colocatedText, dateHighlight)
         portrayal:AddInstructions('LocalOffset:' .. offset .. ',-3.51;TextAlignHorizontal:Start;TextAlignVertical:Center;FontSize:10;FontColor:CHMGD')
         portrayal:AddTextInstruction('H', 21, 24, viewingGroup)
     end
-    if context.ChartOne and viewingGroup then
-        if not feature._nameRead then
-            local name = GetFeatureName(feature)
-            local dredged = feature.Code == 'DredgedArea'
-            if name and not (dredged and string.lower(name) == 'dredged area') then
-                local offset = dredged and '-7.02' or '-3.51'
-                portrayal:AddInstructions('TextAlignHorizontal:Center;TextAlignVertical:Top;LocalOffset:0,' .. offset .. ';FontColor:CHBLK')
-                portrayal:AddTextInstruction(name)
-            end
+    -- An S-101 producer states which names to draw. Others follow the needs of the chart.
+    if (context.ChartOne or native) and viewingGroup and not rawget(feature, '_nameRead') then
+        local name = GetFeatureName(feature)
+        local dredged = feature.Code == 'DredgedArea'
+        if name and not (dredged and string.lower(name) == 'dredged area') then
+            local offset = dredged and '-7.02' or '-3.51'
+            portrayal:AddInstructions('TextAlignHorizontal:Center;TextAlignVertical:Top;LocalOffset:0,' .. offset .. ';FontColor:CHBLK')
+            portrayal:AddTextInstruction(name)
         end
+    end
+    if context.ChartOne and viewingGroup then
         ProcessNauticalInformation(feature, portrayal, context, viewingGroup)
         if dateHighlight then AddDateDependentSymbol(feature, portrayal, context, viewingGroup) end
     end
+    if placements[1] then emitPlacedText(placements, output) end
     return output
 end
 
@@ -314,8 +403,14 @@ bool push_value(lua_State* state, const RuleAttribute& attribute, AttributeType 
     }
 }
 
-// The complex attribute that owns a path such as "sectorCharacteristics[1].".
-std::string_view container_of(std::string_view parent) {
+// What binds the attributes of a table: the type of a feature or of an associated
+// record, or the complex attribute that owns a path such as "sectorCharacteristics[1].".
+// The view lasts while the table does.
+std::string_view container_of(lua_State* state, int table, std::string_view parent) {
+    lua_pushliteral(state, "Code");
+    const auto* type = lua_rawget(state, table) == LUA_TSTRING ? lua_tostring(state, -1) : nullptr;
+    lua_pop(state, 1);
+    if (type) return type;
     parent.remove_suffix(1);
     if (parent.ends_with(']')) parent = parent.substr(0, parent.rfind('['));
     const auto dot = parent.rfind('.');
@@ -338,8 +433,9 @@ int feature_index(lua_State* state) {
     }
     if (*name == '!' || *name == '@') {
         // The catalogue's marks for "may be unbound" and "keep unknown values".
-        lua_pushstring(state, ++name);
+        lua_pushstring(state, name + 1);
         lua_replace(state, key);
+        name = lua_tostring(state, key);
         lua_pushvalue(state, key);
         if (lua_rawget(state, self) != LUA_TNIL) return 1;
         lua_pop(state, 1);
@@ -377,7 +473,7 @@ int feature_index(lua_State* state) {
     const auto* known = catalogueAttribute(name);
     const auto type = first && first->type ? *first->type : known ? known->type : AttributeType::text;
     const bool repeats = first && first->type && !part.nested ? first->repeats :
-        known ? attributeRepeats(*known, nested ? container_of(parent) : feature.type()) : part.index > 0;
+        known ? attributeRepeats(*known, container_of(state, self, parent)) : part.index > 0;
     if (!repeats) {
         if (!first || !push_part(*first, part, type)) return 0;
     } else {
@@ -434,6 +530,10 @@ void Rules::push_feature() {
     lua_setfield(state, -2, "Code");
     lua_pushinteger(state, feature_.primitive());
     lua_setfield(state, -2, "PrimitiveType");
+    if (feature_.native()) {
+        lua_pushboolean(state, true);
+        lua_setfield(state, -2, "_native");
+    }
     lua_rawgeti(state, LUA_REGISTRYINDEX, feature_metatable_);
     lua_setmetatable(state, -2);
 }
@@ -483,7 +583,7 @@ void Rules::configure(const PortrayalSettings& settings) {
     if (context_ != LUA_NOREF) {
         luaL_unref(state, LUA_REGISTRYINDEX, context_);
     }
-    lua_createtable(state, 0, 11);
+    lua_createtable(state, 0, 13);
     const auto context = lua_absindex(state, -1);
     scale_field(state, context, "SafetyDepth", settings.safety_depth);
     scale_field(state, context, "SafetyContour", safety_contour_);
@@ -504,6 +604,8 @@ void Rules::configure(const PortrayalSettings& settings) {
     lua_setfield(state, context, "ShallowWaterDangers");
     lua_pushboolean(state, settings.paper_annotations);
     lua_setfield(state, context, "PaperAnnotations");
+    lua_pushlstring(state, settings.language.data(), settings.language.size());
+    lua_setfield(state, context, "PreferredLanguage");
     context_ = luaL_ref(state, LUA_REGISTRYINDEX);
 }
 
@@ -568,9 +670,15 @@ void Rules::load_module(const std::string& name) {
         return;
     }
     auto* state = state_.get();
+    const bool known = catalogue_->rules.contains(name);
     lua_getglobal(state, "require");
-    lua_pushlstring(state, name.data(), name.size());
+    lua_pushstring(state, known ? name.c_str() : "Default");
     call(state, 1, 0);
+    if (!known) {
+        // The catalogue marks features of types that it does not know.
+        lua_getglobal(state, "Default");
+        lua_setglobal(state, name.c_str());
+    }
     loaded_.insert(name);
 }
 

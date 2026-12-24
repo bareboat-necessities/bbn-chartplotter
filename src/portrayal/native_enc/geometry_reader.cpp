@@ -113,7 +113,7 @@ void GeometryReader::read(std::string_view acronym, const ChartRow& feature, std
             if (lockPoint) {
                 add_chart_instruction(*position, feature, "SY(POSGEN04,0)", false, 0, {}, acronym);
             }
-            const auto name = feature_name(feature);
+            const auto name = feature_name(feature, settings_.language);
             if (!name.empty()) {
                 const PositionedText text{.label = name, .offset_y = lockPoint ? -3.51 : 0};
                 add_chart_instruction(*position, feature, catalogue_text_instruction(text),
@@ -127,7 +127,7 @@ void GeometryReader::read(std::string_view acronym, const ChartRow& feature, std
             if (const auto position = communityAnchor()) {
                 add_chart_instruction(*position, feature, "SY(OSMCAVE,0)", false, 0, {}, acronym);
                 const auto label = osea_cave_label(
-                    feature_name(feature));
+                    feature_name(feature, settings_.language));
                 const PositionedText text{.label = label, .offset_y = -3.51};
                 add_chart_instruction(*position, feature, catalogue_text_instruction(text), true, 0, label, acronym);
             }
@@ -293,6 +293,9 @@ void GeometryReader::read(std::string_view acronym, const ChartRow& feature, std
             style.approximate_boundary = approximate.strokes.empty() ? nullptr : &approximate;
         }
     }
+    std::set<SourceSegment> masked;
+    if (feature.native() && topology_) masked = topology_->maskedSegments(feature);
+    if (!masked.empty()) style.masked = &masked;
     if (community_ && patterns_ && primitive == 3 && (acronym == "DEPARE" || acronym == "DRGARE")) {
         style.fill = oseaDepthFill(patterns_->palette, style.fill);
     }
@@ -312,10 +315,11 @@ void GeometryReader::read(std::string_view acronym, const ChartRow& feature, std
     }
     const bool coastalName = community_ && (acronym == "MooringArea" || acronym == "FORSTC" ||
         acronym == "AIRARE" || acronym == "Tideway" || acronym == "RUNWAY" || acronym == "LOKBSN");
-    const auto name = !settings_.chart_one && primitive >= 2 && primitive <= 3 &&
+    auto name = !settings_.chart_one && primitive >= 2 && primitive <= 3 &&
                               (geographic_name_class(acronym) || coastalName)
-        ? feature_name(feature)
+        ? feature_name(feature, settings_.language)
         : std::string{};
+    if (placed_text(style, feature, acronym, name)) name.clear();
     // PositionedText borrows its label through geometry processing and
     // instruction generation, including any repeated placement anchors.
     const auto berth_name = acronym == "ACHBRT" ? "Nr " + name : std::string{};
@@ -391,6 +395,19 @@ void GeometryReader::read(std::string_view acronym, const ChartRow& feature, std
             add_chart_instruction(anchor, feature, instruction, true, name_text.max_scale, name, acronym);
         }
     }
+}
+
+bool GeometryReader::placed_text(Style& style, const ChartRow& feature, std::string_view acronym, std::string_view name) {
+    bool named = false;
+    std::erase_if(style.catalogue_text, [&](const PositionedText& text) {
+        if (!text.anchor) return false;
+        const bool matches = !name.empty() && encoded_feature_name(text.label) == name;
+        add_chart_instruction(*text.anchor, feature, catalogue_text_instruction(text), true, text.max_scale,
+                              matches ? name : std::string_view{}, acronym, text.depth_unit);
+        named |= matches;
+        return true;
+    });
+    return named;
 }
 
 void GeometryReader::add_safety_boundary(const OGRLineString& source, bool dashed) {

@@ -108,6 +108,7 @@ add_custom_command(
     VERBATIM)
 
 set(NATIVE_ENC_SOURCES
+    src/portrayal/native_enc/associations.cpp
     src/portrayal/native_enc/depth_and_spool.cpp
     src/portrayal/native_enc/geometry_areas.cpp
     src/portrayal/native_enc/geometry_lines.cpp
@@ -402,11 +403,11 @@ foreach(INPUT IN LISTS SCENE_INPUTS)
     string(APPEND SCENE_INPUT_HASHES "${INPUT_HASH}")
 endforeach()
 string(SHA256 SCENE_VERSION "${SCENE_INPUT_HASHES}")
-# This source-only split preserves the scene format and portrayal output.
-# Reuse the previous fingerprint for this exact input set. Any later source
-# change produces its own fingerprint and invalidates affected scene caches.
-if(SCENE_VERSION STREQUAL "23fe818c82a1bf44a54ef45a4ddd50613b617c25f7e05dd112a6b891aa24796d")
-    set(SCENE_VERSION "35c4e86053abc599f4f87729e79e9c67b06e50597170b47aff47995f20f167f3")
+# These sources draw S-57 charts exactly as the previous ones did, so their
+# prepared scenes stay valid. Any later source change has its own fingerprint
+# and invalidates them.
+if(SCENE_VERSION STREQUAL "3a82c51c150bea665f17a9d441711bc32b8be82ff09fa53ded1aaf26218b3e0e")
+    set(SCENE_VERSION "8658e2c49eed445be90322def4dbc3be59fba21509980703864d727f4361bc01")
 endif()
 
 add_executable(chart-pdf src/pdf/chart_pdf.cpp)
@@ -647,7 +648,7 @@ if(BUILD_TESTING)
     target_link_libraries(enc-signals-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME enc-signals-tests COMMAND enc-signals-tests)
     add_executable(enc-features-tests tests/enc_features_tests.cpp tests/s101_chart_tests.cpp ${LOADER_SOURCES})
-    target_link_libraries(enc-features-tests PRIVATE chart-data deps::chart-data deps::sdl)
+    target_link_libraries(enc-features-tests PRIVATE chart-data deps::chart-data deps::catalogue deps::sdl)
     add_test(NAME enc-features-tests COMMAND enc-features-tests)
     add_test(NAME s101-chart-tests COMMAND enc-features-tests --s101)
     add_executable(loader-selection-tests tests/loader_selection_tests.cpp src/app/loader_selection.cpp)

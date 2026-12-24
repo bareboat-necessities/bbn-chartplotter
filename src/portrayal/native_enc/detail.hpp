@@ -104,6 +104,11 @@ private:
     const Projection& projection_;
 };
 
+using MarkAttributes = decltype(EncPoint::attributes);
+
+// Adds an S-101 attribute as the rules expect it. Repeated texts are numbered.
+void append_native(MarkAttributes& output, std::string_view prefix, const FeatureAttribute& field);
+
 inline std::optional<double> number(const ChartRow& feature, Field field) { return feature.number(field); }
 
 inline std::string_view text_field(const ChartRow& feature, Field field) { return feature.text(field); }
@@ -117,7 +122,7 @@ float feature_scale_limit(const ChartRow& feature);
 bool record_field(std::string_view name);
 
 // The feature's name in the letters that the chart font draws.
-std::string feature_name(const ChartRow& feature);
+std::string feature_name(const ChartRow& feature, std::string_view language);
 
 bool visible_on_dates(const ChartRow& feature, const std::optional<PortrayalDateRange>& selection);
 
@@ -148,6 +153,8 @@ struct PositionedText {
     bool magenta{};
     float max_scale{};
     SoundingUnit depth_unit{SoundingUnit::any};
+    std::optional<XY> anchor{}; // Of text that the producer placed away from its feature.
+    double rotation{};
 };
 
 struct PositionedFill {
@@ -177,9 +184,6 @@ bool geographic_name_class(std::string_view acronym);
 
 std::string catalogue_text_instruction(const PositionedText& text);
 
-using SourcePosition = std::pair<double, double>;
-using SourceSegment = std::array<SourcePosition, 2>;
-
 struct ApproximateBoundary {
     std::set<SourceSegment> segments;
     std::vector<Chart1Stroke> strokes;
@@ -199,6 +203,7 @@ struct Style {
     std::vector<PositionedSymbol> catalogue_symbols{};
     std::vector<PositionedText> catalogue_text{};
     const ApproximateBoundary* approximate_boundary{};
+    const std::set<SourceSegment>* masked{};
     PlaceName* place_name{};
     const OseaBankDensity* banks{};
     float max_scale{};
@@ -248,11 +253,9 @@ using Feature = std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature
 
 using ApproximateEdges = std::unordered_map<int, std::vector<SourceSegment>>;
 
-SourceSegment segment_at(const OGRLineString& source, int end);
-
 ApproximateEdges index_approximate_edges(GDALDataset& dataset);
 
-// S-57 keeps QUAPOS on spatial records. Each sounding feature references one isolated node.
+// The standards keep positional quality on spatial records. Each point feature references one.
 using NodeQualities = std::unordered_map<int, std::uint8_t>;
 
 NodeQualities index_node_qualities(GDALDataset& dataset);
@@ -362,10 +365,7 @@ public:
         indexed_ = true;
     }
 
-    void annotateSpilled(EncPoint& point, const GEOSGeometry* shape) {
-        if (!spool_) return;
-        if (const auto depth = spool_->deepest(shape)) annotate(point, *depth);
-    }
+    void annotateSpilled(EncPoint& point, const GEOSGeometry* shape);
 
     void hazard(GeosGeometry shape, std::size_t symbol) {
         hazards_.push_back({std::move(shape), symbol});
@@ -374,6 +374,7 @@ public:
     void apply(std::vector<EncPoint>& points);
 
 private:
+    static bool stated(const EncPoint& point);
     static void annotate(EncPoint& point, double minimum);
 
     struct Hazard { GeosGeometry shape; std::size_t symbol; };
@@ -391,6 +392,27 @@ private:
     bool indexed_{};
 };
 
+// What an S-101 feature's associations add to its mark: the text that the
+// producer placed, the structure that carries it, and the information types
+// that the rules read. The mark then no longer needs the rest of the cell.
+class NativeAssociations {
+public:
+    NativeAssociations(const ChartRecordSource& records, const Projection& projection, std::string_view language,
+                       std::stop_token stop);
+
+    void attach(EncPoint& point, const ChartFeature& feature) const;
+
+private:
+    // Null when unknown or ambiguous.
+    [[nodiscard]] const std::string* structure(const std::string& equipment) const;
+
+    std::unordered_map<std::string, MarkAttributes> information_;
+    std::unordered_map<std::string, MarkAttributes> placements_;
+    std::unordered_map<std::string, std::vector<std::string>> texts_; // The placements of each feature.
+    std::unordered_map<std::string, std::string> structures_;         // By their equipment. Empty when ambiguous.
+    std::unordered_set<std::string> belowName_; // Equipment whose text follows the name of its structure.
+};
+
 class GeometryReader {
 public:
     explicit GeometryReader(Projection projection, EncCellLayout* layout,
@@ -401,6 +423,8 @@ public:
                             const std::filesystem::path& workspace = {}, const EncTopology* topology = nullptr,
                             std::stop_token stop = {}, AreaGeometryCache* areaGeometry = nullptr,
                             EncOrigin origin = {});
+
+    void associate(const NativeAssociations* associations) { associations_ = associations; }
 
     void indexDepthAreas(const ChartRow& feature);
 
@@ -438,6 +462,10 @@ private:
                                  Style& style, bool safety_line = false);
 
     void paint_deferred_hazards();
+
+    // Draws the text that an S-101 producer placed, once for all parts of the
+    // geometry. Returns whether it includes the given name.
+    bool placed_text(Style& style, const ChartRow& feature, std::string_view acronym, std::string_view name = {});
 
     void record_coverage(const OGRPolygon& source, bool included);
 
@@ -595,6 +623,7 @@ private:
     const EncSceneConsumer* consumer_;
     std::size_t remainingBatchBytes_{};
     const EncTopology* topology_;
+    const NativeAssociations* associations_{};
     std::stop_token stop_;
     AreaGeometryCache* areaGeometry_{};
     EncOrigin origin_{};

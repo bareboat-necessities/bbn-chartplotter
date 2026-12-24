@@ -184,8 +184,12 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
     const auto approximate_edges = input && s57 && patterns && patterns->geometry_portrayal
         ? index_approximate_edges(*input) : ApproximateEdges{};
     const auto node_qualities = input && s57 && patterns ? index_node_qualities(*input) : NodeQualities{};
+    const auto native = isNativeS101(records.metadata);
+    const Projection projection(origin.longitude, origin.latitude);
     std::unique_ptr<EncTopology> topology;
-    if (output && s57) topology = std::make_unique<EncTopology>(records, workspace, safety_contour, stop);
+    if (native || (output && s57)) topology = std::make_unique<EncTopology>(records, workspace, safety_contour, stop);
+    std::optional<NativeAssociations> associations;
+    if (native) associations.emplace(records, projection, settings.language, stop);
     SectorLightRelationships light_relationships(topology.get());
     std::optional<EncSceneConsumer> stream;
     if (output) {
@@ -201,9 +205,10 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
             };
         }
     }
-    GeometryReader reader(Projection(origin.longitude, origin.latitude), layout, patterns, metres_per_mm, line_metres_per_mm,
+    GeometryReader reader(projection, layout, patterns, metres_per_mm, line_metres_per_mm,
                           settings, safety_contour, approximate_edges, node_qualities,
                           stream ? &*stream : nullptr, workspace, topology.get(), stop, areaGeometry, origin);
+    if (associations) reader.associate(&*associations);
     if (input && s57 && input->GetLayerByName("NEWOBJ")) {
         if (auto* systems = input->GetLayerByName("M_NSYS")) {
             reader.read_buoyage_systems(*systems);
@@ -249,6 +254,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
         }
         const auto sourceRecord = static_cast<std::uint32_t>(ordinal);
         if (object.sourceType == "osea:QualityOfSurvey") return; // Inspection and spatial metadata only.
+        if (native && object.type == "TextPlacement") return; // Drawn with the feature it belongs to.
         const auto acronym = portrayalAcronym(object, standard, inland24);
         if (acronym != "M_COVR" && acronym != "M_QUAL" && !drawable_layer(acronym) &&
             !(chart1Metadata && acronym == "M_NSYS")) {
@@ -283,7 +289,7 @@ EncScene readEncodedRecords(GDALDataset* input, EncCellLayout* layout, const Cha
             else reader.read(acronym, feature, sourceRecord);
         }
     }, select);
-    if (s57 && patterns) {
+    if ((s57 || native) && patterns) {
         const auto emit = [&](const OGRLineString& edge, bool dashed) {
             if (stop.stop_requested()) throw std::runtime_error("ENC portrayal canceled");
             reader.add_safety_boundary(edge, dashed);

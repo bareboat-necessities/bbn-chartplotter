@@ -45,8 +45,16 @@ void RuleFeature::read(const EncPoint& point, const char* type, int primitive, s
     primitive_ = primitive;
     attributes_.clear();
     owned_.clear();
-    if (point.native_s101 && !community_mark(point)) {
+    native_ = native_mark(point);
+    if (native_) {
         for (const auto& [path, value] : point.attributes) add(path, value);
+        // The span rules expect these mandatory attributes, also when a producer left them out.
+        const std::string_view rule(type);
+        if (rule == "SpanFixed") complex("verticalClearanceFixed");
+        if (rule == "SpanOpening") {
+            complex("verticalClearanceClosed");
+            complex("verticalClearanceOpen");
+        }
         return;
     }
     convert(point, topmark, members);
@@ -238,6 +246,7 @@ void RuleFeature::convert(const EncPoint& point, std::optional<int> topmark, std
             add("measuredDistanceValue.waterwayDistance", own(std::move(label)), AttributeType::text);
         }
     }
+    text("_name", get(point, "OBJNAM"));
     text("featureName.name", get(point, "OBJNAM"));
     const auto information = get(point, "INFORM");
     text("information.text", information.empty() ? get(point, "NINFOM") : information);

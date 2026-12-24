@@ -39,6 +39,8 @@ public:
 
     [[nodiscard]] const char* type() const { return type_; }
     [[nodiscard]] int primitive() const { return primitive_; }
+    // Whether the attributes passed through unconverted.
+    [[nodiscard]] bool native() const { return native_; }
     [[nodiscard]] std::span<const RuleAttribute> attributes() const { return attributes_; }
 
 private:
@@ -68,6 +70,7 @@ private:
 
     const char* type_{};
     int primitive_{};
+    bool native_{};
     std::vector<RuleAttribute> attributes_;
     std::deque<std::string> owned_;
 };

@@ -228,15 +228,18 @@ void SymbolOutput::label_footprint(std::size_t layer, std::size_t first, LabelOr
     if (first == instances.size()) {
         return;
     }
+    const auto bounds = [](const SymbolInstance& glyph) {
+        return glyph.rotation != 0 ? rotated_symbol_bounds(glyph)
+            : ChartBounds{-glyph.anchor_x, -glyph.anchor_y, glyph.width - glyph.anchor_x, glyph.height - glyph.anchor_y};
+    };
     const auto& head = instances[first];
-    ChartBounds offsets{-head.anchor_x, -head.anchor_y,
-                        head.width - head.anchor_x, head.height - head.anchor_y};
+    auto offsets = bounds(head);
     for (auto i = first + 1; i < instances.size(); ++i) {
-        const auto& glyph = instances[i];
-        offsets.min_x = std::min(offsets.min_x, -glyph.anchor_x);
-        offsets.min_y = std::min(offsets.min_y, -glyph.anchor_y);
-        offsets.max_x = std::max(offsets.max_x, glyph.width - glyph.anchor_x);
-        offsets.max_y = std::max(offsets.max_y, glyph.height - glyph.anchor_y);
+        const auto glyph = bounds(instances[i]);
+        offsets.min_x = std::min(offsets.min_x, glyph.min_x);
+        offsets.min_y = std::min(offsets.min_y, glyph.min_y);
+        offsets.max_x = std::max(offsets.max_x, glyph.max_x);
+        offsets.max_y = std::max(offsets.max_y, glyph.max_y);
     }
     labels.push_back({offsets, head.x, head.y, head.world_units_per_pixel, head.max_scale,
                       layer, first, instances.size(), order, rank, movable, light, paperCaption});
