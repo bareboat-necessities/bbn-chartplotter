@@ -97,7 +97,7 @@ void testLayout() {
     const auto turned = layout({center, 300, 90, 0});
     expect(turned.sides[Graticule::left].axis == GraticuleAxis::longitude &&
            turned.sides[Graticule::top].axis == GraticuleAxis::latitude, "A rotated frame kept its north-up scales");
-    for (const auto view : {View{center, 300, 33, 0}, View{center, 300, -140, 55}}) {
+    for (const auto& view : {View{center, 300, 33, 0}, View{center, 300, -140, 55}}) {
         const auto slanted = layout(view);
         const ChartCoordinates camera(view, window, window);
         expect(!slanted.lines.empty() && !slanted.sides[Graticule::bottom].divisions.empty(), "A rotated view lost its grid");
