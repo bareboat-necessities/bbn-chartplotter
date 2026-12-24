@@ -695,6 +695,29 @@ void testUndrawnGrip() {
     expect(bench.touch(SDL_FINGERDOWN, center) && bench.touch(SDL_FINGERUP, center), "A drawn grip missed a press");
 }
 
+void testGpsDetails() {
+    constexpr double geographyEast = 290;
+    for (const Point size : {Point{320, 240}, Point{540, 320}, Point{800, 240}, Point{800, 480}, Point{1280, 800}}) {
+        const app::NavigationLayout box(size.x, true, true);
+        const Bounds ruler{box.right - 48, box.rulerTop(), box.right, box.rulerTop() + 48};
+        const auto place = box.details(ruler, size.y - 36 - 56 - 16, 2); // Above the status bar and piano.
+        for (std::size_t row = 0; row < 2; ++row) {
+            const auto y = place.y + app::NavigationLayout::Details::spacing * double(row);
+            const Bounds area{place.x - 3, y - app::NavigationLayout::Details::halfHeight, place.x + place.width,
+                              y + app::NavigationLayout::Details::halfHeight};
+            expect(!area.intersects(ruler) && !area.intersects({box.left, box.top, box.right, box.top + 70}) &&
+                   !area.intersects({box.right - 190, box.unitsTop(), box.right, box.unitsTop() + 36}),
+                   "GPS details cover another control");
+            expect(size.x < 540 || area.west >= geographyEast, "GPS details reach under the geography panel");
+            expect(area.west >= 0 && place.width >= 150, "GPS details are cut off");
+        }
+    }
+    // Without a button in the way they keep their usual place.
+    const app::NavigationLayout box(800, true, true);
+    expect(box.details({}, 700, 5).y == box.unitsTop() + 50 && box.details({}, 700, 5).width == 220,
+           "GPS details moved without a ruler button");
+}
+
 void testRejectedLine() {
     Bench bench({1280, 800});
     bench.open();
@@ -767,6 +790,7 @@ int main() {
         testAntimeridian();
         testRejectedLine();
         testUndrawnGrip();
+        testGpsDetails();
         std::cout << "Measuring grips, panel, legs, navigation and antimeridian passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -153,21 +153,10 @@ void ViewerUi::drawVessel(const UiFrame& f) {
         if (s.speedMetresPerSecond) line(std::format("SOG {:.2f} m/s", *s.speedMetresPerSecond));
         if (s.courseTrue) line(std::format("COG {:.1f} T", *s.courseTrue));
         if (s.heading()) line(std::format("HDG {:.1f} T", *s.heading()));
-        constexpr double spacing = 19;
-        Point at{size.x - 228, NavigationLayout(size.x, l.gps, l.compass).unitsTop() + 50};
-        double width = 220;
-        if (ruler.valid() && ruler.east > at.x && ruler.north > at.y - 9) {
-            // Below the ruler button, or beside it in a short window.
-            const auto below = ruler.north + 16;
-            if (below + spacing * (double(lines.size()) - 1) < bottom) at.y = below;
-            else {
-                at.x = std::max(8., ruler.west - 8 - width);
-                width = ruler.west - 8 - at.x;
-            }
-        }
+        auto place = NavigationLayout(size.x, l.gps, l.compass).details(ruler, bottom, lines.size());
         for (auto& value : lines) {
-            if (at.y < bottom) text(at, std::move(value), width);
-            at.y += spacing;
+            if (place.y < bottom) text({place.x, place.y}, std::move(value), place.width);
+            place.y += NavigationLayout::Details::spacing;
         }
     }
     if (visible && l.ownship && s.position && std::abs(s.position->latitude) <= 85.05112878) {
