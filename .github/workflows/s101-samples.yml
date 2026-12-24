@@ -28,7 +28,7 @@ jobs:
   prepare:
     name: Prepare the IHO samples
     runs-on: ubuntu-latest
-    container: public.ecr.aws/docker/library/debian:trixie
+    container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie' || 'public.ecr.aws/docker/library/debian:trixie' }}
     timeout-minutes: 45 # Only a new GDAL or an empty compiler cache takes more than a few minutes.
     defaults:
       run:

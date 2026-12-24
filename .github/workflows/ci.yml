@@ -23,7 +23,7 @@ jobs:
   gdal:
     name: GDAL ${{ matrix.architecture }}
     runs-on: ${{ matrix.runner }}
-    container: public.ecr.aws/docker/library/debian:trixie
+    container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie' || 'public.ecr.aws/docker/library/debian:trixie' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
