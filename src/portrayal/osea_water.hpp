@@ -49,8 +49,7 @@ constexpr float oseaContourLabelScale(double spanMetres, double labelMetres = .0
 inline std::string oseaContourLabel(double metres, SoundingUnit unit, std::string_view reference = {}) {
     const double scale = unit == SoundingUnit::feet ? 1 : 10;
     const auto depth = std::floor(displaySoundingDepth(metres, unit) * scale + 1.e-6) / scale;
-    return std::format("{} {}{}", depth == 0 ? 0. : depth,
-                       unit == SoundingUnit::feet ? "ft" : unit == SoundingUnit::fathoms ? "fm" : "m", reference);
+    return std::format("{} {}{}", depth == 0 ? 0. : depth, depthUnitSuffix(unit), reference);
 }
 
 constexpr float oseaContourScale(double spanMetres) {

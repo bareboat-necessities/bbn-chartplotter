@@ -174,7 +174,7 @@ Portrayal and inspection
   --symbol-density PERCENT        Set symbol density (25-200, default 100).
   --sounding-density PERCENT      Set sounding density (25-200, default 100).
   --soundings on|off              Toggle depth soundings (default on).
-  --sounding-units UNIT           Use meters, feet or fathoms for vector depths.
+  --sounding-units UNIT           Use meters, feet or fathoms for depths and tide levels.
   --layer NAME                    Isolate relief, nautical, areas, contours,
                                   symbols, soundings, coverage, coastline, basemap-water,
                                   basemap-land, basemap-inland-water or

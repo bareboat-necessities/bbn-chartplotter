@@ -88,6 +88,10 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         label({10,76},"CHS IWLS · NOT FOR NAVIGATION",std::min(264.,size.x-12));
     const auto now = floor<seconds>(system_clock::now());
     const auto when = now + minutes(timeMinutes);
+    // Stored heights stay metres. Show them in the selected sounding unit.
+    const auto unit = layers_.display.soundingUnit;
+    const auto suffix = depthUnitSuffix(unit);
+    const auto height = [unit](double metres) { return displaySoundingDepth(metres, unit); };
     const hydro::Series* selected{};
     const ChartCoordinates camera(f.view,size,size);
     auto draw = [&](const hydro::Series& s) {
@@ -116,7 +120,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
             add(OverlayScreenPath{{{p.x-6,p.y-14},{p.x+6,p.y-14},{p.x+6,p.y+14},{p.x-6,p.y+14}},true},
                 {ink,dark,1});
             add(OverlayScreenPath{{{p.x,p.y+12},{p.x,p.y-level}},false},{sea,0,8});
-            if (detail) label({p.x+10,p.y},std::format("{:.2f} m {}",v->value,
+            if (detail) label({p.x+10,p.y},std::format("{:.2f} {} {}",height(v->value),suffix,
                 !next ? "" : next->value>v->value ? "UP" : "DN"),100);
         } else {
             const double speed = std::hypot(v->value,v->north);
@@ -155,16 +159,16 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         const bool norway = s.station.provider == hydro::Provider::norway;
         label({23,131},(canada ? "CHS IWLS  " : norway ? "Kartverket  " : s.station.provider == hydro::Provider::xtide ? "TCD  " : "NOAA  ") + s.station.name,width-60,96);
         label({width-20,131},"X",24,96);
-        auto value = [tide](hydro::Sample v) { return tide ? double(v.value) : std::hypot(double(v.value),double(v.north))*3600/1852; };
+        auto value = [&](hydro::Sample v) { return tide ? height(v.value) : std::hypot(double(v.value),double(v.north))*3600/1852; };
         auto v = s.at(when);
-        auto unit = tide ? std::string(canada ? "m station datum" : norway ? "m CD" : "m MLLW") : std::format("kn bin {}",s.station.bin);
+        auto units = tide ? std::format("{} {}",suffix,canada ? "station datum" : norway ? "CD" : "MLLW") : std::format("kn bin {}",s.station.bin);
         if (s.kind==hydro::Kind::events) {
-            label({23,155},std::format("Events only   {}   {}",clock(when),unit),width-20,96);
+            label({23,155},std::format("Events only   {}   {}",clock(when),units),width-20,96);
             double y=184;
             for (const auto& e : s.events) {
                 if (e.utc<=when || e.utc>now+hours(hoursShown)) continue;
                 auto amount=e.type==hydro::EventType::slack ? std::string{} :
-                    std::format("{:.2f}",tide ? double(e.value) : std::abs(double(e.value))*3600/1852);
+                    std::format("{:.2f}",tide ? height(e.value) : std::abs(double(e.value))*3600/1852);
                 label({23,y},std::format("{}   {}   {}",clock(e.utc),eventName(e.type),amount),width-20,96);
                 if ((y+=20)>265) break;
             }
@@ -173,7 +177,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
             label({23,306},"NOAA subordinate station",width-20,96);
         } else {
             label({23,155},std::format("{} {}  {}",ui::tr("Prediction"),clock(when),
-                v ? std::format("{:.2f} {}",value(*v),unit) : (ui::language() == "en" ? "unavailable" : ui::tr("Unavailable"))),width-20,96);
+                v ? std::format("{:.2f} {}",value(*v),units) : (ui::language() == "en" ? "unavailable" : ui::tr("Unavailable"))),width-20,96);
             std::vector<Point> curve;
             double low = 0, high = .01;
             for (int m=0;m<=60*hoursShown;m+=10) {
@@ -203,13 +207,13 @@ void ViewerUi::drawHydro(const UiFrame& f) {
                 else if (norway) label({23,326},"Kartverket, Hydrographic Service · CC BY 4.0",width-20,96);
                 else if (tide && s.observed && s.observed->recent(now)) {
                     const auto& o = *s.observed;
-                    label({23,326},std::format("Observed {:.2f} m {} {} [{}]",o.metres,clock(o.utc),
+                    label({23,326},std::format("Observed {:.2f} {} {} {} [{}]",height(o.metres),suffix,clock(o.utc),
                         o.quality=="v" ? "verified" : "preliminary",o.flags),width-20,96);
                 } else if (!tide && v) {
                     const auto speed = std::hypot(v->value,v->north);
                     const auto bearing = std::fmod(std::atan2(v->value,v->north)*180/std::numbers::pi+360.,360.);
                     label({23,326},std::format("{}   {}",speed<.025 ? std::string("Slack") : std::format("Flow {:.0f} T",bearing),
-                        s.station.depthMetres ? std::format("Depth {:.1f} m",*s.station.depthMetres) : "Depth unknown"),width-20,96);
+                        s.station.depthMetres ? std::format("Depth {:.1f} {}",height(*s.station.depthMetres),suffix) : "Depth unknown"),width-20,96);
                 }
             }
         }

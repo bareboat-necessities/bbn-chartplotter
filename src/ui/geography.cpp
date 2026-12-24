@@ -97,7 +97,9 @@ void ViewerUi::drawGeography(const UiFrame& f) {
                     const auto& ref = *w->applicable;
                     line(std::format("{} {:.2f} NM",ref.series->station.name,ref.fromQuery.distanceMetres/1852));
                     const auto& t = *w->prediction;
-                    line(std::format("Station {:.2f} m {}{}",t.now.value,t.rising ? "rising" : "falling",
+                    const auto unit = layers_.display.soundingUnit;
+                    line(std::format("Station {:.2f} {} {}{}",displaySoundingDepth(t.now.value,unit),
+                        depthUnitSuffix(unit),t.rising ? "rising" : "falling",
                         ref.connection==Connection::unknown ? " (?)" : ""));
                     if (t.nextHigh && t.nextLow)
                         line(std::format("H {:%H:%M}   L {:%H:%M} UTC",t.nextHigh->utc,t.nextLow->utc));
