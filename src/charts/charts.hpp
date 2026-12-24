@@ -205,16 +205,18 @@ public:
     // Decode installed bitmap tiles into the viewer's own cache. Never
     // activate a new generation, transfer data or replace a displayed page.
     void warmRasterTiles(std::span<const std::string> cells, ChartMeshRequest request, std::stop_token stop);
+    // Prepares at most `downloadJobs` cells at once, however many are listed.
     void warmRemote(const ChartSources& sources, const std::vector<std::string>& cells,
                   const std::function<void(const std::string&)>& onWarmed, std::stop_token stop,
                   CellCancellation* cancellation = nullptr);
     // Prepare full ENC meshes from installed generations or existing packages.
     // No ENC transfers or viewport pages are created. Results are delivered on
     // the calling thread, with an empty exception pointer for a reusable mesh.
+    // `maximumJobs` limits the cells in preparation, by default to the workers.
     void warmCached(const ChartSources& sources, std::span<const ChartInventoryCell* const> local,
                     std::span<const std::string> remote,
                     const std::function<void(const std::string&, std::exception_ptr)>& onFinished,
-                    std::stop_token stop, Priority priority = Priority::nearbyChart);
+                    std::stop_token stop, Priority priority = Priority::nearbyChart, unsigned maximumJobs = 0);
     // Validate a prepared chart against the installation head on the loading thread.
     [[nodiscard]] bool isCurrentGeneration(const Chart& chart) const;
 

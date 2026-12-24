@@ -16,6 +16,7 @@
 
 #include <gdal_priv.h>
 #include <ogr_spatialref.h>
+#include <sqlite3.h>
 
 #include <algorithm>
 #include <array>
@@ -23,6 +24,7 @@
 #include <chrono>
 #include <cmath>
 #include <future>
+#include <latch>
 #include <thread>
 #include <cstdlib>
 #include <filesystem>
@@ -998,6 +1000,66 @@ void persistentRegionalInventory(const FixtureDirectory& fixture) {
     expect(std::ranges::any_of(revised.rasters, [&](const auto& source) {
         return source.raster().identity == coarse.rasters.front().raster().identity;
     }) && reader.refresh().empty(), "A refreshed source inventory published an obsolete generation");
+
+    // A viewer tries again later. An export has to wait, or its pack would
+    // silently lack the source.
+    sqlite3* connection{};
+    const auto catalog = cache / "relief-v1" / "source-catalog.sqlite3";
+    expect(sqlite3_open(catalog.string().c_str(), &connection) == SQLITE_OK, "Cannot open the source catalog");
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> other(connection, sqlite3_close);
+    expect(sqlite3_exec(other.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK, "Cannot hold the catalog");
+    coarse = rasterFixture(etopo.id, path, -1900, etopo);
+    expect(!writer.registerSources(std::span(&coarse, 1)).empty() && writer.refresh().empty() &&
+           reader.refresh().empty(), "A held source catalog accepted a registration");
+    auto release = std::async(std::launch::async, [&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        return sqlite3_exec(other.get(), "COMMIT", nullptr, nullptr, nullptr);
+    });
+    writer.save();
+    expect(release.get() == SQLITE_OK && !reader.refresh().empty(), "An export did not wait for the source catalog");
+}
+
+void parallelRegionalExports(const FixtureDirectory& fixture) {
+    const SourceFixture etopo;
+    const auto selection = parseReliefProviders("etopo");
+    const auto cache = fixture.path / "exports";
+    fs::create_directories(cache);
+    std::vector<RegionalReliefInputs> sources;
+    for (int i = 0; i < 8; ++i) {
+        const TerrainTileId tile{etopo.id.zoom, etopo.id.x + 3 * i, etopo.id.y};
+        sources.push_back(rasterFixture(tile, cache / (std::to_string(i) + ".tif"), -1500, etopo));
+    }
+    for (int round = 0; round < 20; ++round) {
+        // Creating the catalog together is the case that SQLite can refuse.
+        fs::remove_all(cache / "relief-v1");
+        std::latch start(std::ssize(sources));
+        std::vector<std::future<void>> tasks;
+        for (const auto& source : sources) {
+            tasks.push_back(std::async(std::launch::async, [&] {
+                RegionalTerrainInventory inventory(cache, selection);
+                (void)inventory.registerSources(std::span(&source, 1));
+                start.arrive_and_wait();
+                inventory.save();
+            }));
+        }
+        for (auto& task : tasks) task.get();
+        RegionalTerrainInventory reader(cache, selection);
+        (void)reader.refresh();
+        for (const auto& source : sources) {
+            const auto& tile = source.tile;
+            expect(reader.sources({tile.zoom, tile.x, tile.y}).rasters.size() == 1, "Parallel exports lost a registered source");
+        }
+    }
+    const auto blocked = fixture.path / "blocked";
+    fs::create_directories(blocked);
+    std::ofstream(blocked / "relief-v1") << "not a directory";
+    const auto source = rasterFixture(etopo.id, blocked / "0.tif", -1500, etopo);
+    RegionalTerrainInventory inventory(blocked, selection);
+    (void)inventory.registerSources(std::span(&source, 1));
+    bool failed{};
+    try { inventory.save(); }
+    catch (const std::runtime_error&) { failed = true; }
+    expect(failed, "An export ignored an unusable source catalog");
 }
 
 void copernicusRefinesLandIndependently(const FixtureDirectory& fixture) {
@@ -1159,6 +1221,7 @@ int main() {
         mixedProviderSharedEdge(fixture);
         mixedResolutionSparseCorner(fixture);
         persistentRegionalInventory(fixture);
+        parallelRegionalExports(fixture);
         sparseRegionalSources(fixture);
         copernicusRefinesLandIndependently(fixture);
         testBackgroundRelief(fixture);

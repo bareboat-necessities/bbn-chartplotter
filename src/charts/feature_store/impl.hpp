@@ -60,6 +60,15 @@ struct FeatureStore::Impl {
     // While deferred, commits skip the WAL sync and cells queued on the writer
     // can share one transaction. Each cell writes inside its own savepoint.
     bool deferred{}, shared{};
+    // While relaxed, commits skip the WAL sync but never share a transaction.
+    unsigned relaxed{};
+    bool unsynced{};
+    // Taken before mutex, and held until the WAL is durable. A second caller
+    // must not return while the flush that covers its rows is still running.
+    std::mutex syncing;
+    // Pages this connection wrote before the last checkpoint().
+    unsigned checkpointPages{};
+    int checkpointed{};
     sqlite3_int64 autocheckpoint{};
     std::chrono::steady_clock::time_point sharedSince;
     std::exception_ptr sharedFailure;
@@ -72,6 +81,7 @@ struct FeatureStore::Impl {
     ~Impl();
 
     void commitShared();
+    void syncWal();
     void settle() noexcept;
     void reserveInventoryCache();
     bool loadBinding();

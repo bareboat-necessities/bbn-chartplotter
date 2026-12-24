@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "cache/cache_lock.hpp"
 #include "cache/cache_paths.hpp"
 #include "cache/preparation_profile.hpp"
 #include "charts/feature_store.hpp"
@@ -27,13 +28,18 @@
 #include <algorithm>
 #include <set>
 #include <array>
+#include <barrier>
+#include <chrono>
+#include <condition_variable>
 #include <fstream>
 #include <future>
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 
 namespace {
@@ -2424,7 +2430,8 @@ void testManagedAdoption(const std::filesystem::path& root) {
             "collection missed the adopted row or deleted an unrelated legacy row");
 }
 
-void writeArchiveCell(const std::filesystem::path& path, double longitude, const char* update = "S57_UPDN=0", int nodes = 1) {
+void writeArchiveCell(const std::filesystem::path& path, double longitude, const char* update = "S57_UPDN=0", int nodes = 1,
+                      int coverageParts = 0) {
     auto* driver = GetGDALDriverManager()->GetDriverByName("S57");
     require(driver, "S-57 fixture driver is unavailable");
     const char* const options[]{"S57_CSCL=14000", update, nullptr};
@@ -2453,8 +2460,43 @@ void writeArchiveCell(const std::filesystem::path& path, double longitude, const
     for (int id = 1; id <= nodes; ++id) {
         write("IsolatedNode", {{"RCNM", 110}, {"RCID", id}, {"RVER", 1}, {"RUIN", 1}}, &position);
     }
+    // Separate squares, each bounded by one closed edge.
+    const auto add = [&](const char* layerName, std::initializer_list<std::pair<const char*, int>> fields,
+                         const OGRGeometry* geometry, int edge = 0) {
+        auto* layer = dataset->GetLayerByName(layerName);
+        require(layer, "missing coverage fixture layer");
+        const std::unique_ptr<OGRFeature, decltype(&OGRFeature::DestroyFeature)> record(
+            OGRFeature::CreateFeature(layer->GetLayerDefn()), OGRFeature::DestroyFeature);
+        for (const auto& [field, value] : fields) record->SetField(field, value);
+        for (const auto& [field, value] : std::initializer_list<std::pair<const char*, int>>{
+                 {"NAME_RCNM", 130}, {"NAME_RCID", edge}, {"ORNT", 1}, {"USAG", 1}, {"MASK", 2}}) {
+            if (edge) record->SetField(field, 1, &value);
+        }
+        require(!geometry || record->SetGeometry(geometry) == OGRERR_NONE, "could not set coverage fixture geometry");
+        require(layer->CreateFeature(record.get()) == OGRERR_NONE, "could not write coverage fixture record");
+    };
+    const auto corner = [&](int part) { return OGRPoint(longitude + 0.01 * part, 40.5); };
+    for (int part = 1; part <= coverageParts; ++part) {
+        const auto start = corner(part);
+        add("ConnectedNode", {{"RCNM", 120}, {"RCID", part}, {"RVER", 1}, {"RUIN", 1}}, &start);
+    }
+    for (int part = 1; part <= coverageParts; ++part) {
+        const auto start = corner(part);
+        OGRLineString square;
+        for (const auto& [x, y] : std::initializer_list<std::pair<double, double>>{
+                 {0, 0}, {0.005, 0}, {0.005, 0.005}, {0, 0.005}, {0, 0}})
+            square.addPoint(start.getX() + x, start.getY() + y);
+        add("Edge", {{"RCNM", 130}, {"RCID", part}, {"RVER", 1}, {"RUIN", 1},
+                     {"NAME_RCNM_0", 120}, {"NAME_RCID_0", part}, {"ORNT_0", 255}, {"USAG_0", 255},
+                     {"TOPI_0", 1}, {"MASK_0", 255}, {"NAME_RCNM_1", 120}, {"NAME_RCID_1", part},
+                     {"ORNT_1", 255}, {"USAG_1", 255}, {"TOPI_1", 2}, {"MASK_1", 255}}, &square);
+    }
     write("BOYLAT", {{"RCID", 1}, {"PRIM", 1}, {"GRUP", 2}, {"OBJL", 17}, {"RVER", 1}, {"FIDN", 1},
                      {"FIDS", 1}, {"AGEN", 540}, {"BOYSHP", 1}, {"CATLAM", 1}});
+    for (int part = 1; part <= coverageParts; ++part) {
+        add("M_COVR", {{"RCID", 1 + part}, {"PRIM", 3}, {"GRUP", 2}, {"OBJL", 302}, {"RVER", 1}, {"FIDN", 1 + part},
+                       {"FIDS", 1}, {"AGEN", 540}, {"CATCOV", 1}}, nullptr, part);
+    }
 }
 
 void testRecordOverflow(const std::filesystem::path& root) {
@@ -2487,6 +2529,18 @@ void testRecordOverflow(const std::filesystem::path& root) {
     require(rejected, "Truncated record spill was accepted");
 }
 
+void writeNoaaArchive(const std::filesystem::path& root, const std::string& id, int coverageParts = 0) {
+    const auto base = root / (id + ".000");
+    writeArchiveCell(base, -72, "S57_UPDN=0", 1, coverageParts);
+    std::ifstream input(base, std::ios::binary);
+    const std::string bytes(std::istreambuf_iterator<char>(input), {});
+    const auto path = root / "noaa" / (id + ".zip");
+    std::unique_ptr<void, decltype(&CPLCloseZip)> zip(CPLCreateZip(path.c_str(), nullptr), CPLCloseZip);
+    require(zip && !bytes.empty() && CPLCreateFileInZip(zip.get(), base.filename().c_str(), nullptr) == CE_None &&
+            CPLWriteFileInZip(zip.get(), bytes.data(), static_cast<int>(bytes.size())) == CE_None &&
+            CPLCloseFileInZip(zip.get()) == CE_None && CPLCloseZip(zip.release()) == CE_None, "Create NOAA fixture");
+}
+
 void testNoaaInitialImport(const std::filesystem::path& root) {
     using namespace chart;
     namespace fs = std::filesystem;
@@ -2506,15 +2560,7 @@ void testNoaaInitialImport(const std::filesystem::path& root) {
     for (int i = 0; i < 128; ++i) {
         const auto& id = cells.emplace_back("US5A" + std::to_string(1000 + i));
         if (i == 96) continue;
-        const auto base = root / (id + ".000");
-        writeArchiveCell(base, -72);
-        std::ifstream input(base, std::ios::binary);
-        const std::string bytes(std::istreambuf_iterator<char>(input), {});
-        const auto path = root / "noaa" / (id + ".zip");
-        std::unique_ptr<void, decltype(&CPLCloseZip)> zip(CPLCreateZip(path.c_str(), nullptr), CPLCloseZip);
-        require(zip && !bytes.empty() && CPLCreateFileInZip(zip.get(), base.filename().c_str(), nullptr) == CE_None &&
-                CPLWriteFileInZip(zip.get(), bytes.data(), static_cast<int>(bytes.size())) == CE_None &&
-                CPLCloseFileInZip(zip.get()) == CE_None && CPLCloseZip(zip.release()) == CE_None, "Create NOAA fixture");
+        writeNoaaArchive(root, id);
     }
     InventoryStore inventory(root / "chart-inventory.sqlite");
     WorkerPool pool(2, sources.resources, WorkerPool::CountPolicy::headless);
@@ -2591,20 +2637,12 @@ void testNoaaBatchedImport(const std::filesystem::path& root) {
     std::vector<std::string> cells;
     for (int i = 0; i < 194; ++i) {
         const auto& id = cells.emplace_back("US5B" + std::to_string(1000 + i));
-        const auto path = root / "noaa" / (id + ".zip");
         if (i == 5) continue;
         if (i == 70) {
-            std::ofstream(path, std::ios::binary) << "not a zip archive";
+            std::ofstream(root / "noaa" / (id + ".zip"), std::ios::binary) << "not a zip archive";
             continue;
         }
-        const auto base = root / (id + ".000");
-        writeArchiveCell(base, -72);
-        std::ifstream input(base, std::ios::binary);
-        const std::string bytes(std::istreambuf_iterator<char>(input), {});
-        std::unique_ptr<void, decltype(&CPLCloseZip)> zip(CPLCreateZip(path.c_str(), nullptr), CPLCloseZip);
-        require(zip && !bytes.empty() && CPLCreateFileInZip(zip.get(), base.filename().c_str(), nullptr) == CE_None &&
-                CPLWriteFileInZip(zip.get(), bytes.data(), static_cast<int>(bytes.size())) == CE_None &&
-                CPLCloseFileInZip(zip.get()) == CE_None && CPLCloseZip(zip.release()) == CE_None, "Create NOAA fixture");
+        writeNoaaArchive(root, id);
     }
     InventoryStore inventory(root / "chart-inventory.sqlite");
     WorkerPool pool(2, sources.resources, WorkerPool::CountPolicy::headless);
@@ -2653,6 +2691,318 @@ void testNoaaBatchedImport(const std::filesystem::path& root) {
             {datasetSourceRecord(root, portablePathText(head->cell.source)), {}, head->cell.fingerprint}),
                           "Batched NOAA generation not reachable after reopening");
     }
+}
+
+// The viewer publishes cells it prepares in the background a few at a time.
+// Results must match cells prepared one by one, and a cell that is installed,
+// corrupt, in use or rejected must not affect the others.
+void testBackgroundPublication(const std::filesystem::path& root) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    registerGdalDrivers();
+    constexpr std::size_t installed = 2, corrupt = 4, busy = 6, rejected = 9;
+    std::vector<std::string> cells;
+    for (int i = 0; i < 14; ++i) cells.push_back("US5C" + std::to_string(1000 + i));
+    // The archives record their time of creation, so every cache needs copies.
+    fs::create_directories(root / "noaa");
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        if (i != corrupt) writeNoaaArchive(root, cells[i]);
+        else std::ofstream(root / "noaa" / (cells[i] + ".zip"), std::ios::binary) << "not a zip archive";
+    }
+    const auto sourcesFor = [&](const fs::path& cache) {
+        fs::create_directories(cache);
+        fs::copy(root / "noaa", cache / "noaa");
+        ChartSources sources;
+        sources.offline = true;
+        sources.cacheDirectory = cache;
+        sources.resources = std::make_shared<ResourceManager>();
+        return sources;
+    };
+    const auto rows = [&](const fs::path& cache, const InventoryRevision& head) {
+        const FeatureStore reader(cache / "features.sqlite", FeatureStore::Mode::readOnly);
+        const DatasetVersionRef version{datasetSourceRecord(cache, portablePathText(head.cell.source)), {},
+                                        head.cell.fingerprint};
+        require(reader.containsManaged(version), "Published a chart without its feature rows");
+        return reader.dataset(version).value();
+    };
+    const auto mesh = [&](const fs::path& cache, const InventoryRevision& head) {
+        auto path = cache / head.generationManifest;
+        path.replace_extension(".mesh");
+        std::ifstream input(path, std::ios::binary);
+        const std::string bytes(std::istreambuf_iterator<char>(input), {});
+        require(!bytes.empty(), "Published a chart without its mesh");
+        return bytes;
+    };
+    const auto directories = [](const fs::path& cache) {
+        std::set<std::string> names;
+        for (const auto& entry : fs::directory_iterator(cache))
+            if (entry.is_directory()) names.insert(entry.path().filename().string());
+        return names;
+    };
+
+    const auto separate = sourcesFor(root / "separate");
+    {
+        WorkerPool pool(2, separate.resources, WorkerPool::CountPolicy::headless);
+        ChartLoader loader(pool);
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            loader.warmCached(separate, {}, std::span(cells).subspan(i, 1), [&](const auto&, auto error) {
+                require(static_cast<bool>(error) == (i == corrupt), "Unexpected result of a separate cell");
+            }, {});
+        }
+    }
+    const InventoryStore expected(separate.cacheDirectory / "chart-inventory.sqlite");
+
+    auto sources = sourcesFor(root / "grouped");
+    sources.profilePreparation = true;
+    InventoryStore inventory(sources.cacheDirectory / "chart-inventory.sqlite");
+    WorkerPool pool(3, sources.resources, WorkerPool::CountPolicy::headless);
+    {
+        ChartLoader loader(pool);
+        loader.warmCached(sources, {}, std::span(cells).subspan(installed, 1), [&](const auto&, auto error) {
+            require(!error, "Could not install the first cell");
+        }, {});
+    }
+    {
+        auto db = sqlite::open((sources.cacheDirectory / "chart-inventory.sqlite").string().c_str(), SQLITE_OPEN_READWRITE);
+        const auto trigger = "CREATE TRIGGER reject_head BEFORE INSERT ON head WHEN new.identity='" + cells[rejected] +
+            "' BEGIN SELECT RAISE(ABORT,'test publication failure'); END";
+        sqlite::check(db.get(), sqlite3_exec(db.get(), trigger.c_str(), nullptr, nullptr, nullptr), "Reject one head");
+    }
+    std::vector<std::string> completed;
+    {
+        std::optional<CacheLock> held(std::in_place, sources.cacheDirectory / "noaa" / (cells[busy] + ".zip.lock"),
+                                      std::stop_token{});
+        prep::Session session(true);
+        ChartLoader loader(pool);
+        loader.warmCached(sources, {}, cells, [&](const auto& id, auto error) {
+            require(static_cast<bool>(error) == (id == cells[corrupt] || id == cells[rejected]),
+                    "Unexpected result in a published group for " + id);
+            require(static_cast<bool>(inventory.active("installed", id, false)) == !error,
+                    "Reported a cell before its publication: " + id);
+            completed.push_back(id);
+            // Waiting for this cell with others unpublished would never end.
+            if (completed.size() + 1 == cells.size()) {
+                require(held && std::ranges::find(completed, cells[busy]) == completed.end(), "Prepared a cell in use");
+                held.reset();
+            }
+        }, {}, Priority::nearbyChart, 2);
+#ifdef __linux__
+        // The rejected cell undoes one group, whose cells then publish alone.
+        require(prep::activate.calls < cells.size(), "Background cells were not published in groups");
+#endif
+    }
+    std::ranges::sort(completed);
+    require(completed == cells, "Missing or repeated completion of background cells");
+    require(directories(sources.cacheDirectory) == directories(separate.cacheDirectory),
+            "Background publication left its staging directory");
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        if (i == corrupt || i == rejected) continue;
+        const auto one = expected.active("installed", cells[i], false), other = inventory.active("installed", cells[i], false);
+        require(one && other && one->cell.fingerprint == other->cell.fingerprint, "Different published revision");
+        require(mesh(separate.cacheDirectory, *one) == mesh(sources.cacheDirectory, *other), "Different background mesh");
+        requireSameDataset(rows(separate.cacheDirectory, *one), rows(sources.cacheDirectory, *other));
+    }
+
+    // A new viewport cancels the batch without waiting for the disk. Finished
+    // cells are still published, and the rest can be prepared later.
+    const auto moved = sourcesFor(root / "moved");
+    const InventoryStore after(moved.cacheDirectory / "chart-inventory.sqlite");
+    std::set<std::string> kept;
+    {
+        ChartLoader loader(pool);
+        std::stop_source stop;
+        loader.warmCached(moved, {}, cells, [&](const auto& id, auto error) {
+            if (!error) kept.insert(id);
+            if (!kept.empty()) stop.request_stop();
+        }, stop.get_token());
+    }
+    std::size_t published = 0;
+    for (const auto& id : cells) {
+        const bool active = after.active("installed", id, false).has_value();
+        require(active || !kept.contains(id), "A cancelled batch reported a cell that it did not publish");
+        published += active;
+    }
+    require(!kept.empty() && published + 1 < cells.size(), "A cancelled batch did not stop");
+    require(directories(moved.cacheDirectory) == directories(separate.cacheDirectory),
+            "A cancelled batch left its staging directory");
+    ChartLoader loader(pool);
+    std::size_t remaining = 0;
+    loader.warmCached(moved, {}, cells, [&](const auto& id, auto error) {
+        require(static_cast<bool>(error) == (id == cells[corrupt]), "Could not resume a cancelled batch");
+        ++remaining;
+    }, {});
+    require(remaining == cells.size(), "Resuming omitted a completion");
+}
+
+#ifdef __linux__
+// The view moves on while a group waits for the inventory. Its cells still
+// become active, although their coverage no longer fits in memory. Cells that
+// were cancelled in the middle of their preparation are free for the next view.
+void testOvertakenPublication(const std::filesystem::path& root) {
+    using namespace chart;
+    namespace fs = std::filesystem;
+    registerGdalDrivers();
+    ChartSources sources;
+    sources.offline = true;
+    sources.cacheDirectory = root;
+    sources.resources = std::make_shared<ResourceManager>();
+    fs::create_directories(root / "noaa");
+    std::vector<std::string> cells;
+    for (int i = 0; i < 16; ++i) writeNoaaArchive(root, cells.emplace_back("US5D" + std::to_string(1000 + i)), 20);
+    const InventoryStore inventory(root / "chart-inventory.sqlite");
+    const auto bundles = [&] {
+        std::error_code missing;
+        std::size_t count = 0;
+        for (const auto& entry : fs::directory_iterator(root / generationDirectory, missing)) count += entry.is_directory();
+        return count;
+    };
+    WorkerPool pool(3, sources.resources, WorkerPool::CountPolicy::headless);
+    std::size_t renamed = 0;
+    {
+        ChartLoader loader(pool);
+        std::stop_source moved;
+        std::jthread view([&](std::stop_token test) {
+            const auto db = sqlite::open((root / "chart-inventory.sqlite").string().c_str(), SQLITE_OPEN_READWRITE);
+            sqlite::check(db.get(), sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr), "Hold inventory");
+            // A group enters the shared directory just before its activation.
+            while (!test.stop_requested() && bundles() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            renamed = bundles();
+            moved.request_stop();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            sqlite::check(db.get(), sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr), "Release inventory");
+        });
+        loader.warmCached(sources, {}, cells, [](const auto&, auto) {}, moved.get_token());
+        view.request_stop();
+        view.join();
+        const auto active = [&] {
+            return static_cast<std::size_t>(std::ranges::count_if(cells, [&](const auto& id) {
+                return inventory.active("installed", id, false).has_value();
+            }));
+        };
+        for (int i = 0; i < 2000 && active() < renamed; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        require(renamed > 0 && active() >= renamed, "A new view failed the activation of finished cells");
+        // One by one, as a batch would release what an earlier batch still holds.
+        std::stop_source late;
+        std::mutex mutex;
+        std::condition_variable_any finished;
+        std::jthread watchdog([&](std::stop_token test) {
+            std::unique_lock lock(mutex);
+            if (!finished.wait_for(lock, test, std::chrono::seconds(60), [] { return false; }) && !test.stop_requested())
+                late.request_stop();
+        });
+        for (std::size_t i = cells.size(); i-- > 0;) {
+            loader.warmCached(sources, {}, std::span(cells).subspan(i, 1), [&](const auto& id, auto error) {
+                require(!error, "Could not prepare a cancelled cell again: " + id);
+            }, late.get_token());
+        }
+        require(!late.stop_requested(), "A cancelled cell stayed locked");
+    }
+    for (const auto& id : cells) {
+        const auto head = inventory.active("installed", id);
+        require(head && head->polygons.size() == 20, "Lost the coverage of an overtaken cell");
+    }
+}
+#endif
+
+// Relaxed commits are visible at once. A sync covers them all, and also rows
+// that another process may have left unsynced.
+void testRelaxedCommits(const std::filesystem::path& root) {
+    using namespace chart;
+    std::filesystem::create_directories(root);
+    const auto authority = root / "chart-inventory.sqlite";
+    InventoryStore inventory(authority);
+    const DatasetVersionRef a{"pack", "a", std::string(64, 'a')};
+    const DatasetVersionRef b{"pack", "b", std::string(64, 'b')};
+    const auto data = completeDataset();
+    prep::Session session(true);
+    for (const unsigned shards : {1U, 4U}) {
+        const auto file = root / ("relaxed-" + std::to_string(shards) + ".sqlite");
+        FeatureStore writer(file, FeatureStore::Mode::readWrite,
+                            {.inventory = authority, .parallelEncoding = true, .checkpointPages = 8, .shards = shards});
+        writer.bindInventory(authority);
+        // The cells that the databases hold without their WAL.
+        const auto checkpointed = [&] {
+            std::int64_t cells = 0;
+            for (const auto& entry : std::filesystem::directory_iterator(root)) {
+                const auto name = entry.path().filename().string();
+                if (!name.starts_with(file.filename().string()) || entry.path().extension() != ".sqlite") continue;
+                const auto copy = root / "without-wal";
+                std::filesystem::copy_file(entry.path(), copy, std::filesystem::copy_options::overwrite_existing);
+                const auto db = sqlite::open(copy.string().c_str(), SQLITE_OPEN_READWRITE);
+                const sqlite::Statement table(db.get(), "SELECT 1 FROM sqlite_schema WHERE name='dataset'");
+                if (!table.row()) continue;
+                const sqlite::Statement count(db.get(), "SELECT count(*) FROM dataset");
+                if (count.row()) cells += count.integer(0);
+            }
+            return cells;
+        };
+        const auto synced = [&](const auto& use) {
+            const auto before = prep::fileSync.calls.load();
+            use();
+            return prep::fileSync.calls.load() - before;
+        };
+        writer.relaxCommitSync(true);
+        require(writer.stage(a, chartRecords(data)) == FeatureStore::StageResult::written, "Stage relaxed cell");
+        const FeatureStore reader(file, FeatureStore::Mode::readOnly);
+        require(reader.containsManaged(a), "A relaxed commit was not visible to another connection");
+        // The rows of one shard, and the route to it.
+        const std::size_t logs = shards > 1 ? 2 : 1;
+        require(synced([&] { writer.syncCommits(); }) == logs, "Relaxed commits were not synced");
+        require(synced([&] { writer.syncCommits(); }) == 0, "Synced durable commits again");
+        require(synced([&] {
+            require(writer.stage(a, chartRecords(data)) == FeatureStore::StageResult::retained, "Restage relaxed cell");
+            writer.syncCommits();
+        }) == logs, "Retained rows were not synced");
+        require(synced([&] {
+            writer.retainVersion(a);
+            writer.syncCommits();
+        }) == logs, "A retained version was not synced");
+        require(writer.stage(b, chartRecords(data)) == FeatureStore::StageResult::written, "Stage second relaxed cell");
+        const auto before = checkpointed();
+        writer.checkpoint();
+        require(before < 2 && checkpointed() == 2, "Relaxed commits were not checkpointed separately");
+        writer.relaxCommitSync(false);
+        require(synced([&] { writer.syncCommits(); }) == logs, "Leaving relaxed mode forgot an unsynced commit");
+        require(reader.containsManaged(b), "Second relaxed cell is not visible");
+    }
+    // An initial load keeps a rollback journal, so there is no log to sync.
+    FeatureStore initial(root / "initial.sqlite", FeatureStore::Mode::readWrite, {.inventory = authority});
+    initial.bindInventory(authority);
+    require(initial.beginInitialImport() && initial.stage(a, chartRecords(data)) == FeatureStore::StageResult::written,
+            "Stage a cell of an initial load");
+    initial.retainVersion(a);
+    initial.syncCommits();
+    initial.endInitialImport();
+    require(initial.containsManaged(a), "Lost the cell of an initial load");
+}
+
+// Two publications can rely on the same flush. Neither may continue before it
+// is complete.
+void testConcurrentCommitSync(const std::filesystem::path& root) {
+    using namespace chart;
+    std::filesystem::create_directories(root);
+    const auto authority = root / "chart-inventory.sqlite";
+    InventoryStore inventory(authority);
+    FeatureStore writer(root / "features.sqlite", FeatureStore::Mode::readWrite, {.inventory = authority});
+    writer.bindInventory(authority);
+    const auto data = completeDataset();
+    prep::Session session(true);
+    writer.relaxCommitSync(true);
+    for (int i = 0; i < 100; ++i) {
+        const auto name = std::to_string(i);
+        writer.stage({"pack", name, std::string(64 - name.size(), 'a') + name}, chartRecords(data));
+        const auto before = prep::fileSync.calls.load();
+        std::barrier start(2);
+        const auto sync = [&] {
+            start.arrive_and_wait();
+            writer.syncCommits();
+            return prep::fileSync.calls.load() > before;
+        };
+        auto other = std::async(std::launch::async, sync);
+        const bool durable = sync();
+        require(other.get() && durable, "Returned before another caller had synced the rows");
+    }
+    writer.relaxCommitSync(false);
 }
 
 // Deferred cells share a transaction, but one failing cell must not roll back
@@ -3107,6 +3457,12 @@ int main(int argc, char** argv) {
         testNoaaInitialImport(root / "noaa-initial");
         testNoaaBatchedImport(root / "noaa-batched");
         testSharedDeferredCommits(root / "shared-deferred");
+        testBackgroundPublication(root / "background-publication");
+#ifdef __linux__
+        testOvertakenPublication(root / "overtaken-publication");
+#endif
+        testRelaxedCommits(root / "relaxed-commits");
+        testConcurrentCommitSync(root / "concurrent-sync");
         testParallelIndexFailure(root / "parallel-index-failure");
         testReissuedPickReplay(root / "reissued-pick-replay");
         testArchiveReconciliation(root / "archive-reconciliation");

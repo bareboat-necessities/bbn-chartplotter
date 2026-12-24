@@ -43,6 +43,8 @@ inline constexpr std::string_view generationDirectory = "dataset-generations";
 // Keep the same short relative paths on every platform, including Windows
 // profiles without long paths. Hex encodes the full 64-bit record order.
 inline constexpr std::string_view preparedMeshDirectory = "p";
+// Reusable triangulations. Never synced: a later portrayal can rebuild them.
+inline constexpr std::string_view areaGeometryDirectory = "geometry";
 inline constexpr std::string_view preparedOrderDigits = "0123456789abcdef";
 
 [[nodiscard]] inline std::string preparedOrderPrefix(std::string_view version) {

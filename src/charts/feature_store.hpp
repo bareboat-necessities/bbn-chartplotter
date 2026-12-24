@@ -171,6 +171,9 @@ public:
         // Only enable for immutable, replayable chart spools. A cell that
         // exceeds the queue allowance is replayed via the streaming path.
         bool parallelEncoding{};
+        // WAL pages between checkpoints, or 0 for a default that suits the
+        // page cache.
+        unsigned checkpointPages{};
         bool profile{};
         unsigned writerLimit{};
         unsigned shards{1};
@@ -214,6 +217,19 @@ public:
     // Commits cells that share a deferred transaction. Throws if a shared
     // commit failed since the last call, after those cells reported success.
     void commitDeferred();
+    // While relaxed, every cell still commits by itself and is visible to
+    // other connections at once, but its WAL commit is not synced. Call
+    // syncCommits before publishing an inventory head that refers to it.
+    // Each call with true needs one with false.
+    void relaxCommitSync(bool relaxed);
+    // Meanwhile a commit only checkpoints a very long WAL. checkpoint() does it
+    // without blocking commits, once there are Options::checkpointPages.
+    void checkpoint();
+    // Syncs the WAL of every shard with commits that are not durable yet.
+    void syncCommits();
+    // The caller will publish a version staged earlier. An interrupted
+    // process can have left its commit unsynced, so syncCommits covers it.
+    void retainVersion(const DatasetVersionRef& version);
 
     // Staged rows are durable and addressable by version. Unversioned reads
     // see them only after the inventory publishes the corresponding revision.

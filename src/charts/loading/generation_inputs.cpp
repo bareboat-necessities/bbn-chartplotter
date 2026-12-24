@@ -35,6 +35,12 @@ bool ChartIndex::write(const ChartRecordSource& dataset, std::stop_token stop,
 #endif
 }
 
+void ChartIndex::retain() const {
+#ifdef BBN_HAS_FEATURE_DATABASE
+    compiler.featureStore()->retainVersion({source, member, fingerprint});
+#endif
+}
+
 std::optional<ChartRecordSource> ChartIndex::read(std::stop_token stop) const {
 #ifdef BBN_HAS_FEATURE_DATABASE
     // Nearby jobs must leave a quarter of the resident budget for the

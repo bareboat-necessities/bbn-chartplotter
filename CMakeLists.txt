@@ -137,6 +137,7 @@ set(BASIC_ENC_SOURCES
     src/enc/basic_enc/styles.cpp)
 
 set(CHART_LOADING_SOURCES
+    src/charts/loading/background_publication.cpp
     src/charts/loading/bulk_preparation.cpp
     src/charts/loading/cell_cancellation.cpp
     src/charts/loading/chart_compiler.cpp
@@ -533,7 +534,7 @@ if(BUILD_TESTING)
     add_executable(regional-terrain-tests tests/regional_terrain_tests.cpp)
     target_link_libraries(regional-terrain-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME regional-terrain-tests COMMAND regional-terrain-tests)
-    set_tests_properties(regional-terrain-tests PROPERTIES TIMEOUT 15)
+    set_tests_properties(regional-terrain-tests PROPERTIES TIMEOUT 30)
 
     foreach(suite sources mesh runtime)
         add_executable(basemap-${suite}-tests tests/basemap_${suite}_tests.cpp)

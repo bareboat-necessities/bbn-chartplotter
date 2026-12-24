@@ -216,15 +216,21 @@ void ChartCompiler::prepareVector(const ChartSources& sources, std::stop_token s
     }
     // Keep more R-tree and FTS pages resident while loading a regional collection.
     // The manager charges the entire cache up front. Leave small budgets alone.
-    if (parallelIndexReads && resources_) {
+    const bool bulk = purpose == ChartLoader::Purpose::preparation;
+    if ((parallelIndexReads || !bulk) && resources_) {
         const auto budget = resources_->snapshot().budget;
-        const bool bulk = purpose == ChartLoader::Purpose::preparation;
         // Idle builds use the smaller in-memory portrayal buffer. Their
         // reservations still compete at optional priority and can spill.
-        if (budget.temporaryBytes >= (128ULL << 20)) vector->scratchLimit = (bulk ? 28ULL : 12ULL) << 20;
-        if (bulk && budget.cpuBytes > budget.temporaryBytes &&
+        if (parallelIndexReads && budget.temporaryBytes >= (128ULL << 20)) {
+            vector->scratchLimit = (bulk ? 28ULL : 12ULL) << 20;
+        }
+        if (budget.cpuBytes > budget.temporaryBytes &&
             budget.cpuBytes - budget.temporaryBytes >= (256ULL << 20)) {
-            writer.pageCacheKiB = 32 * 1024;
+            // Cells rewrite the same index pages. The viewer keeps fewer of
+            // them, but still copies them from the WAL less often than by
+            // default. Each copy is a random write on an SD card.
+            writer.pageCacheKiB = (bulk ? 32 : 8) * 1024;
+            if (!bulk) writer.checkpointPages = 4096;
         }
     }
     try {

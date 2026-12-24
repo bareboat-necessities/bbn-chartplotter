@@ -80,12 +80,16 @@ void VertexBatch::flush() {
             vertices_.clear();
             return;
         }
+        auto mode = std::ios::binary | std::ios::trunc;
         if (spill_) {
+            // An earlier, larger area may leave bytes after this one's.
+            // replay() reads only as many blocks as were written.
             if (!*spill_) spill_->emplace(path_);
             path_ = (*spill_)->path();
+            mode = StagedFile::streamMode;
         }
         stream_.exceptions(std::ios::badbit | std::ios::failbit);
-        stream_.open(path_, std::ios::binary | std::ios::trunc);
+        stream_.open(path_, mode);
     }
     // Only full batches reach disk. Store a raw block if compression
     // cannot shrink it. The bounded in-memory prefix needs no encoding.
