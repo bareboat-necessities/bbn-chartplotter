@@ -165,7 +165,6 @@ void publishCatalogue(const ProviderDescriptor& provider, const fs::path& path, 
             revision.providerFingerprint = cell.version();
             revision.cell.fingerprint = fingerprintSources({}, stop, id + '\n' + revision.providerFingerprint);
             revision.producer = cell.producer;
-            revision.issueDate = cell.issueDate;
             revision.standard = provider.product;
             revision.sourceBytes = cell.downloadBytes();
             revisions.push_back(std::move(revision));
@@ -364,6 +363,7 @@ ChartInventoryCell ProviderCell::inventoryCell(const fs::path& cache) const {
     result.cell = cell;
     result.edition = edition;
     result.update = update;
+    result.issueDate = issueDate;
     result.usageBand = compilationScale ? chartBandForScale(compilationScale) : 6;
     result.compilationScale = compilationScale;
     result.coverage = coverage;
@@ -470,7 +470,7 @@ static std::shared_ptr<ProviderCatalogue> openInstalledProviderCatalogue(ChartPr
             if (!safeIdentifier(cell.cell) || !safeIdentifier(cell.archiveId())) continue;
             cell.edition = std::move(revision.cell.edition);
             cell.update = std::move(revision.cell.update);
-            cell.issueDate = std::move(revision.issueDate);
+            cell.issueDate = std::move(revision.cell.issueDate);
             cell.producer = std::move(revision.producer);
             cell.packageVersion = std::move(revision.providerFingerprint);
             cell.coverage = std::move(revision.cell.coverage);

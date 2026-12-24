@@ -109,7 +109,7 @@ void print(const chart::InventoryLifecycle& entry) {
         field("edition", cell.edition);
         field("update", cell.update);
         field("producer", revision->producer);
-        field("publicationDate", revision->issueDate);
+        field("publicationDate", revision->cell.issueDate);
         field("updateDate", revision->updateDate);
         field("qualitySummary", revision->qualitySummary);
         field("providerFingerprint", revision->providerFingerprint);

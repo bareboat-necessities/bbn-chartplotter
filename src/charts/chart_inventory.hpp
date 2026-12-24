@@ -47,6 +47,7 @@ struct ChartInventoryCell {
     std::string cell;
     std::string edition;
     std::string update;
+    std::string issueDate; // Of the last update that was applied.
     std::string fingerprint;
     std::uint32_t compilationScale{};
     std::uint32_t usageBand{};
@@ -88,8 +89,19 @@ struct ChartInventory {
 std::optional<std::size_t> stockS57Cost(const std::filesystem::path& base, std::size_t budget,
                                         std::stop_token stop);
 
-std::vector<std::filesystem::path> listLocalChartInputs(const std::filesystem::path& input,
-                                                        std::stop_token stop = {});
+struct LocalCharts {
+    std::vector<std::filesystem::path> sources; // Base cells and ZIPs, sorted.
+    std::vector<std::string> errors;            // Files that give no chart.
+    std::vector<std::string> warnings;          // Files left out of a chart in use.
+};
+
+bool chartArchiveInput(const std::filesystem::path& path);
+
+// Find the charts in cell files, ZIPs and folders. S-101 charts and their
+// updates can be spread over several exchange sets. Each is collected in the
+// cache directory, which keeps its last good state for later update sets.
+LocalCharts findLocalCharts(std::span<const std::filesystem::path> inputs, const std::filesystem::path& cacheDirectory,
+                            std::stop_token stop = {});
 
 // Discover loose .000 cells and ZIP members, including archives in directories.
 // Invalid sources are reported alongside available cells. Cells temporarily

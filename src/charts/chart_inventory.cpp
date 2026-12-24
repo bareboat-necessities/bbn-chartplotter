@@ -7,6 +7,7 @@
 #include "charts/chart_inventory.hpp"
 #include "downloader/chart_provider.hpp"
 #include "charts/charts.hpp"
+#include "charts/loading/detail.hpp"
 #include "downloader/enc_archive.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "enc/s57_slices.hpp"
@@ -19,7 +20,6 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
-#include <set>
 #include <stdexcept>
 #include <tuple>
 
@@ -27,16 +27,6 @@ namespace chart {
 namespace {
 
 namespace fs = std::filesystem;
-
-void checkStop(std::stop_token stop) {
-    if (stop.stop_requested()) throw std::runtime_error("Chart inventory discovery canceled");
-}
-
-bool archiveInput(const fs::path& path) {
-    auto extension = path.extension().string();
-    std::ranges::transform(extension, extension.begin(), [](unsigned char byte) { return std::tolower(byte); });
-    return extension == ".zip";
-}
 
 class CoverageBounds : public OGRDefaultConstGeometryVisitor {
 public:
@@ -79,6 +69,7 @@ ChartInventoryCell inventoryCell(const DatasetMetadata& metadata) {
     cell.cell = metadata.cell;
     cell.edition = metadata.edition;
     cell.update = metadata.update;
+    cell.issueDate = datasetIssueDate(metadata);
     cell.compilationScale = metadata.compilationScale;
     cell.usageBand = metadata.usageBand;
     return cell;
@@ -169,7 +160,6 @@ namespace {
 ChartInventoryCell probe(const fs::path& base, const fs::path& cacheDirectory, std::stop_token stop,
                          const ResourceManager* resources, std::chrono::milliseconds admissionTimeout) {
     checkStop(stop);
-    if (isS101Cell(base)) return probeStock(base, EncStandard::s101, stop);
     constexpr std::size_t defaultBudget = 24 * mebibyte;
     auto budget = defaultBudget;
     if (resources) {
@@ -177,8 +167,12 @@ ChartInventoryCell probe(const fs::path& base, const fs::path& cacheDirectory, s
         budget = std::min(available.temporaryBytes, available.cpuBytes);
         if (available.sharedBytes) budget = std::min(budget, available.sharedBytes);
     }
-    const auto stock = stockS57Cost(base, budget, stop);
+    // GDAL indexes a whole S-101 chart. There is no reader for parts of one.
+    const bool s101 = isS101Cell(base);
+    const auto stock = s101 ? chart_loading::driverPreparationBytes(base, updateNumbers(base), stop)
+                            : stockS57Cost(base, budget, stop);
     constexpr std::size_t indexBytes = 2 * mebibyte;
+    if (s101 && resources && *stock > budget) throw ResourcePressure("S-101 chart exceeds the preparation budget: " + base.string());
     if (!stock && budget <= indexBytes) throw ResourcePressure("S-57 inventory preparation budget is too small");
     std::optional<ResourceReservation> reservation;
     if (resources) {
@@ -187,9 +181,9 @@ ChartInventoryCell probe(const fs::path& base, const fs::path& cacheDirectory, s
         reservation = resources->reserve(ResourceKind::preparation, stock.value_or(budget), stop,
                                          Priority::visibleChart, admissionTimeout);
         checkStop(stop);
-        if (!reservation) throw InventoryAdmissionDeferred("Cannot reserve S-57 inventory preparation memory");
+        if (!reservation) throw InventoryAdmissionDeferred("Cannot reserve inventory preparation memory");
     }
-    if (stock) return probeStock(base, EncStandard::s57, stop);
+    if (stock) return probeStock(base, s101 ? EncStandard::s101 : EncStandard::s57, stop);
 
     registerGdalDrivers();
     const auto workspace = cacheDirectory.empty() ? fs::temp_directory_path() : cacheDirectory;
@@ -284,19 +278,10 @@ Bounds ChartInventory::projectedBounds() const {
     return bounds;
 }
 
-std::vector<fs::path> listLocalChartInputs(const fs::path& input, std::stop_token stop) {
-    const auto path = fs::canonical(input);
-    const auto accepted = [](const fs::path& candidate) { return candidate.extension() == ".000" || archiveInput(candidate); };
-    if (fs::is_regular_file(path) && accepted(path)) return {path};
-    if (!fs::is_directory(path)) throw std::runtime_error("Expected an ENC .000 file, ZIP, or directory: " + path.string());
-
-    std::set<fs::path> found;
-    for (const auto& item : fs::recursive_directory_iterator(path)) {
-        checkStop(stop);
-        if (item.is_regular_file() && accepted(item.path())) found.insert(fs::canonical(item.path()));
-    }
-    if (found.empty()) throw std::runtime_error("No ENC .000 files or ZIPs in " + path.string());
-    return {found.begin(), found.end()};
+bool chartArchiveInput(const fs::path& path) {
+    auto extension = path.extension().string();
+    std::ranges::transform(extension, extension.begin(), [](unsigned char byte) { return std::tolower(byte); });
+    return extension == ".zip";
 }
 
 ChartInventory discoverLocalChartInventory(std::span<const fs::path> inputs, const fs::path& cacheDirectory,
@@ -310,16 +295,11 @@ ChartInventory discoverLocalChartInventory(std::span<const fs::path> inputs, con
             result.errors.emplace_back(failure.what());
         }
     };
-    std::set<fs::path> sources;
-    for (const auto& input : inputs) {
+    auto found = findLocalCharts(inputs, cacheDirectory, stop);
+    result.errors = std::move(found.errors);
+    for (const auto& source : found.sources) {
         attempt([&] {
-            const auto found = listLocalChartInputs(input, stop);
-            sources.insert(found.begin(), found.end());
-        });
-    }
-    for (const auto& source : sources) {
-        attempt([&] {
-            const auto archive = archiveInput(source);
+            const auto archive = chartArchiveInput(source);
             const auto bases = archive ? listEncArchiveCells(source, stop) : std::vector<fs::path>{source};
             const auto fingerprint = sourceFingerprint(source, cacheDirectory, stop);
             const auto root = fs::path("/vsizip/{" + source.string() + '}');

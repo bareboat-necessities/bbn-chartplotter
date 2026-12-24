@@ -145,7 +145,7 @@ set(CHART_LOADING_SOURCES
     src/charts/loading/chart_loading.cpp
     src/charts/loading/generation_inputs.cpp
     src/charts/loading/generation_preparation.cpp
-    src/charts/loading/local_loading.cpp
+    src/charts/loading/exchange_sets.cpp src/charts/loading/local_loading.cpp
     src/charts/loading/provider_catalogues.cpp
     src/charts/loading/provider_loading.cpp
     src/charts/loading/remote_downloads.cpp)

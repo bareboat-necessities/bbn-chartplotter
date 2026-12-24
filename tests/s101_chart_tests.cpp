@@ -2,8 +2,10 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/chart_inventory.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/s101_text.hpp"
+#include "enc/s101_updates.hpp"
 #include "enc/s57_crosswalk.hpp"
 #include "portrayal/chart1_patterns.hpp"
 #include "portrayal/enc.hpp"
@@ -11,6 +13,7 @@
 #include "portrayal/portrayal_bundle.hpp"
 #include "s101_dataset.hpp"
 
+#include <cpl_vsi.h>
 #include <gdal_priv.h>
 
 #include <array>
@@ -24,6 +27,7 @@ namespace {
 
 namespace fs = std::filesystem;
 using s101_test::Attribute;
+using s101_test::Change;
 using s101_test::Dataset;
 
 constexpr auto chartFile = "101XX00TEST1.000";
@@ -95,6 +99,19 @@ Dataset testChart(const ChartOptions& options = {}) {
     chart.feature({.id = 8, .type = "Sounding", .spatial = {Dataset::multiPointRecord, 1}});
     if (!options.extraType.empty()) chart.feature({.id = 9, .type = options.extraType, .spatial = {Dataset::surfaceRecord, 1}});
     return chart;
+}
+
+// Each update paints the buoy in its own colour.
+Dataset testUpdate(unsigned number, std::string edition, std::string issued) {
+    Dataset update;
+    update.update = true;
+    update.edition = std::move(edition);
+    update.issued = std::move(issued);
+    if (update.edition != "0") {
+        update.feature({.id = 5, .type = "LateralBuoy", .attributes = {{"colour", std::to_string(4 + number), 0, 1, Change::modify}},
+                        .change = Change::modify, .version = number + 1});
+    }
+    return update;
 }
 
 const chart::ChartFeature* featureOf(const chart::ChartDataset& chart, std::string_view type) {
@@ -357,6 +374,94 @@ void testText() {
     }
 }
 
+struct SetFile {
+    std::string name;
+    std::string bytes;
+};
+
+// An exchange set as a folder, or as a ZIP when its path ends so.
+void writeExchangeSet(const fs::path& path, const std::vector<SetFile>& files, bool encrypted = false) {
+    std::string catalogue = R"(<?xml version="1.0"?><S100XC:S100_ExchangeCatalogue xmlns:S100XC="http://www.iho.int/s100/xc/5.2"><S100XC:datasetDiscoveryMetadata>)";
+    for (const auto& file : files) {
+        catalogue += "<S100XC:S100_DatasetDiscoveryMetadata><S100XC:fileName>file:/S-101/DATASET_FILES/" + file.name +
+                     "</S100XC:fileName><S100XC:compressionFlag>false</S100XC:compressionFlag><S100XC:dataProtection>" +
+                     (encrypted ? "true" : "false") + "</S100XC:dataProtection></S100XC:S100_DatasetDiscoveryMetadata>";
+    }
+    catalogue += "</S100XC:datasetDiscoveryMetadata></S100XC:S100_ExchangeCatalogue>";
+    const bool zip = path.extension() == ".zip";
+    const auto root = (zip ? "/vsizip/" : "") + path.string() + "/S100_ROOT/";
+    const auto write = [&](const std::string& name, const std::string& bytes) {
+        if (!zip) fs::create_directories(fs::path(root + name).parent_path());
+        const std::unique_ptr<VSILFILE, decltype(&VSIFCloseL)> file(VSIFOpenL((root + name).c_str(), "wb"), VSIFCloseL);
+        require(file && VSIFWriteL(bytes.data(), 1, bytes.size(), file.get()) == bytes.size(), "Cannot write " + root + name + ": " + CPLGetLastErrorMsg());
+    };
+    write("CATALOG.XML", catalogue);
+    for (const auto& file : files) write("S-101/DATASET_FILES/" + file.name, file.bytes);
+}
+
+void testUpdates(const fs::path& scratch) {
+    const auto base = [](std::string edition, std::string issued) {
+        return SetFile{chartFile, testChart({.edition = std::move(edition), .issued = std::move(issued)}).bytes()};
+    };
+    const auto update = [](unsigned number, std::string edition, std::string issued) {
+        return SetFile{"101XX00TEST1.00" + std::to_string(number), testUpdate(number, std::move(edition), std::move(issued)).bytes()};
+    };
+    // Cut near the start, the file does not even say what it is.
+    const auto cut = [](SetFile file, std::size_t fortieths) {
+        file.bytes.resize(file.bytes.size() * fortieths / 41);
+        return file;
+    };
+    struct Step {
+        std::string name;
+        std::vector<SetFile> files;
+        std::string edition;  // Of the chart in use. Empty when there is none.
+        std::string colour;   // Of the buoy, which every update changes.
+        std::string problem{};
+        bool encrypted{};
+    };
+    // All steps share one cache, like a chart table over several weeks.
+    const std::vector<Step> steps{
+        {"update without base", {update(1, "1.1", "20260102")}, "", "", "101XX00TEST1"},
+        {"base", {base("1.0", "20260101")}, "1.0", "4"},
+        {"first update", {update(1, "1.1", "20260102")}, "1.1", "5"},
+        {"gap", {update(3, "1.3", "20260104")}, "1.1", "5", "Update 2 is missing"},
+        {"gap closed", {update(2, "1.2", "20260103")}, "1.3", "7"},
+        {"corrupt update", {cut(update(4, "1.4", "20260105"), 40)}, "1.3", "7", "damaged"},
+        {"old update", {update(4, "1.4", "20250101")}, "1.3", "7", "older than the chart"},
+        {"encrypted update", {update(4, "1.4", "20260105")}, "1.3", "7", "Encrypted charts are not supported", true},
+        {"reissue", {base("1.4", "20260105")}, "1.4", "4"},
+        {"old edition", {base("1.0", "20260101")}, "1.4", "4"},
+        {"new edition", {base("2.0", "20260201")}, "2.0", "4"},
+        {"unreadable edition", {cut(base("3.0", "20260301"), 2)}, "2.0", "4", "base file is damaged"},
+        {"incomplete edition", {cut(base("3.0", "20260301"), 40)}, "2.0", "4", "base file is damaged"},
+        {"cancellation", {update(1, "0", "20260401")}, "", "", "cancelled by its producer on 2026-04-01"},
+    };
+    int number = 0;
+    for (const auto& step : steps) {
+        ++number;
+        const auto set = scratch / ("set" + std::to_string(number) + (number % 2 ? "" : ".zip"));
+        writeExchangeSet(set, step.files, step.encrypted);
+        const auto found = chart::findLocalCharts(std::array{set}, scratch / "cache");
+        std::string messages;
+        for (const auto& list : {found.errors, found.warnings}) {
+            for (const auto& message : list) messages += message + '\n';
+        }
+        if (step.edition.empty()) {
+            require(found.sources.empty(), step.name + ": a chart is in use");
+        } else {
+            require(found.sources.size() == 1, step.name + ": no chart. " + messages);
+            const auto chart = chart::readChartDataset(found.sources.front());
+            const auto edition = chart.metadata.edition + '.' + chart.metadata.update;
+            const auto colour = valueOf(featureOf(chart, "LateralBuoy"), "colour");
+            require(edition == step.edition && colour == step.colour,
+                    step.name + ": expected " + step.edition + " with colour " + step.colour + ", got " + edition + " with " + colour +
+                    ". " + messages + chart::s101ChartWarning(chart.metadata));
+            messages += chart::s101ChartWarning(chart.metadata);
+        }
+        requireText(step.name, messages, step.problem);
+    }
+}
+
 } // namespace
 
 void testS101Charts(const fs::path& scratch) {
@@ -369,6 +474,7 @@ void testS101Charts(const fs::path& scratch) {
         testOpening(scratch / "opening");
         testRecords(scratch);
         testDrawing(scratch);
+        testUpdates(scratch / "updates");
         drivers->DeregisterDriver(driver);
         delete driver; // The manager no longer owns it.
     } else {

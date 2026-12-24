@@ -80,6 +80,7 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
     }
     if (warmOnly) return {};
     page->encSource = {manifest.source, cell.archiveIndex, cell.fingerprint, updateNumber(cell.update)};
+    page->issueDate = cell.issueDate;
     page->generation = std::move(generation);
     page->portrayalRevision = compiler.portrayalRevision();
     if (community) {

@@ -175,6 +175,32 @@ void controls() {
            "Compact piano menu escaped the window or covered its keys");
 }
 
+// The keys of a cell in two standards name them, and a tap changes the chart in use.
+void editions() {
+    const Point size{800, 480};
+    ChartPiano piano;
+    std::vector<ChartStackEntry> keys{{"FR571260", 10000, 5, {-1, -1, 1, 1}}, {"101FR00571260", 10000, 5, {-1, -1, 1, 1}}};
+    for (auto& key : keys) key.sharedCell = "FR571260";
+    keys[1].s101 = true;
+    const auto choose = [&](std::size_t replaced) {
+        keys[0].replaced = replaced == 0;
+        keys[1].replaced = replaced == 1;
+        piano.setStack(keys, {});
+        piano.layout(size, 0, ChartPalette::day, true);
+        auto drawing = piano.draw();
+        expect(drawing.has_value(), "A new edition choice left the old keys on screen");
+        piano.presented({});
+        expect(label(drawing->ui, replaced ? "S-101 · Replaced" : "S-57 · Replaced") &&
+               label(drawing->ui, replaced ? "S-57 · 1:10000" : "S-101 · 1:10000"), "The keys do not name the chart in use");
+        const auto key = position(drawing->ui, keys[replaced].id);
+        piano.handle(finger(SDL_FINGERDOWN, key, size, 100));
+        piano.handle(finger(SDL_FINGERUP, key, size, 110));
+        expect(piano.quilt()->editions == std::set<std::string, std::less<>>{keys[replaced].id}, "A tap did not choose the replaced chart");
+    };
+    choose(0);
+    choose(1);
+}
+
 void movingView() {
     const Point size{800, 480};
     const Point moved{700, 200};
@@ -280,6 +306,7 @@ void gestures() {
 int main() {
     try {
         controls();
+        editions();
         movingView();
         gestures();
         ui::selectLanguage("ja");

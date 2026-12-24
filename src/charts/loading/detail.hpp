@@ -25,6 +25,7 @@
 #include "enc/s57_slices.hpp"
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
+#include "enc/iso8211.hpp"
 #include "enc/osea.hpp"
 #include "enc/portrayal_sqlite.hpp"
 #include "noaa/catalogue_refresh.hpp"
@@ -284,8 +285,6 @@ bool chartOneCell(const fs::path& path);
 
 PortrayalSettings settingsFor(const NativePortrayalOptions& options, const fs::path& path);
 
-std::string updateExtension(unsigned number);
-
 std::size_t driverPreparationBytes(const fs::path& base, const std::vector<unsigned>& updates,
                                   std::stop_token stop);
 
@@ -474,8 +473,6 @@ fs::path stageGenerationInputs(const ChartCompiler& compiler, const DatasetGener
                                const fs::path& bundle, ChartProvider provider,
                                const fs::path& input, std::span<const fs::path> files, std::string_view context,
                                std::stop_token stop, const ProviderCell* advertised, bool syncWithLedger);
-
-std::optional<unsigned> updateNumber(std::string_view text);
 
 std::vector<unsigned> updateFiles(const fs::path& base);
 

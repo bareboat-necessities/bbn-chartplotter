@@ -4,6 +4,7 @@
 
 #include "platform/files.hpp"
 #include "downloader/enc_archive.hpp"
+#include "enc/s101_updates.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -390,7 +391,8 @@ ChartArchiveManifest readManifest(const fs::path& package, std::stop_token stop,
 std::vector<fs::path> baseMembers(const ChartArchiveManifest& manifest) {
     std::vector<fs::path> result;
     for (const auto& file : manifest.files) {
-        if (file.path.extension() == ".000") result.push_back(file.path);
+        // S-101 charts leave their archive to join updates from other sets.
+        if (file.path.extension() == ".000" && !isS101FileName(file.path.stem().string())) result.push_back(file.path);
     }
     if (result.empty()) throw std::runtime_error("Chart archive contains no .000 base cells");
     return result;

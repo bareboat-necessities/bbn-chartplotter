@@ -4,6 +4,7 @@
 
 #include "platform/files.hpp"
 #include "charts/chart_plan.hpp"
+#include "enc/s101_updates.hpp"
 #include "core/coordinates.hpp"
 #include "core/raster_sampling.hpp"
 #include "downloader/chart_provider.hpp"
@@ -350,6 +351,43 @@ bool rasterIdentity(std::string_view cell) {
     return provider && isRasterProvider(*provider);
 }
 
+namespace {
+
+void showEdition(ChartStackEntry& key, const EditionChoice* edition) {
+    if (!edition || edition->sharedCell.empty()) return;
+    key.sharedCell = edition->sharedCell;
+    key.s101 = edition->s101;
+    key.replaced = edition->replaced;
+}
+
+} // namespace
+
+std::vector<EditionChoice> chooseEditions(std::span<const CellEdition> charts, const ChartQuilt& quilt) {
+    std::vector<EditionChoice> choices;
+    if (std::ranges::none_of(charts, isS101FileName, &CellEdition::cell)) return choices;
+    choices.resize(charts.size());
+    const auto competes = [&](const CellEdition& chart) { return chart.usable && !quilt.hidden.contains(chart.id); };
+    // The choice of the mariner, then the date, then the standard.
+    const auto rank = [&](std::size_t index) {
+        std::string date(charts[index].issueDate);
+        std::erase(date, '-');
+        return std::tuple(quilt.editions.contains(charts[index].id), std::move(date), choices[index].s101);
+    };
+    for (std::size_t index = 0; index < charts.size(); ++index) {
+        choices[index].s101 = isS101FileName(charts[index].cell);
+        if (!choices[index].s101) continue;
+        const auto cell = s57CellName(charts[index].cell);
+        for (std::size_t other = 0; other < charts.size(); ++other) {
+            if (charts[other].cell != cell || !overlapsArea(charts[index].bounds, charts[other].bounds)) continue;
+            choices[index].sharedCell = choices[other].sharedCell = cell;
+            if (competes(charts[index]) && competes(charts[other])) {
+                choices[rank(index) < rank(other) ? index : other].replaced = true;
+            }
+        }
+    }
+    return choices;
+}
+
 CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const CoverageCandidate> candidates,
                                  std::stop_token stop) {
     CoverageSelection result;
@@ -363,8 +401,18 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
     }
     std::map<const CoverageCandidate*, PolygonGaps::Geometry> exactFootprints;
     ordered.reserve(candidates.size());
+    std::vector<CellEdition> cells;
+    if (std::ranges::any_of(candidates, isS101FileName, &CoverageCandidate::cell)) {
+        for (const auto& candidate : candidates) {
+            Bounds bounds;
+            for (const auto box : candidate.footprints) bounds.merge(box);
+            cells.push_back({candidate.id, candidate.cell, candidate.issueDate, bounds, candidate.usable});
+        }
+    }
+    const auto editions = chooseEditions(cells, request.quilt ? *request.quilt : ChartQuilt{});
     for (const auto& candidate : candidates) {
         checkStop(stop);
+        const auto* edition = editions.empty() ? nullptr : &editions[static_cast<std::size_t>(&candidate - candidates.data())];
         if (exact) {
             auto shape = exact->footprint(candidate);
             if (!shape) continue;
@@ -385,6 +433,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
                 ChartStackEntry key{candidate.id, candidate.compilationScale, candidate.band, *box};
                 key.name = candidate.name;
                 key.available = candidate.usable;
+                showEdition(key, edition);
                 if (!candidate.polygons.empty()) key.polygon = exact->preview(exactFootprints.at(&candidate).get());
                 result.stack.push_back(std::move(key));
                 if (candidate.usable && candidate.id == request.quilt->reference &&
@@ -394,7 +443,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
             }
         }
         if (request.quilt && request.quilt->hidden.contains(candidate.id)) continue;
-        if (!candidate.pianoOnly) ordered.push_back(&candidate);
+        if (!candidate.pianoOnly && !(edition && edition->replaced)) ordered.push_back(&candidate);
     }
     const bool raster = request.rasterDisplayScale > 0;
     std::ranges::sort(ordered, {}, [&](const CoverageCandidate* candidate) {
@@ -537,6 +586,13 @@ void ChartActivation::markResourceLimited(const std::string& cell, std::uint64_t
     stamp = std::max(stamp, generation);
 }
 
+static std::vector<CellEdition> cellEditions(std::span<const Chart* const> charts) {
+    std::vector<CellEdition> editions;
+    editions.reserve(charts.size());
+    for (const auto* chart : charts) editions.push_back({chart->id(), chart->name, chart->issueDate, chart->bounds});
+    return editions;
+}
+
 bool ChartActivation::update(ChartProviderSelection providers, const ChartQuilt& quilt) {
     const auto enabled = [&](const std::string& id) {
         return providers.includesCell(id) && !quilt.hidden.contains(id);
@@ -652,6 +708,12 @@ bool ChartActivation::update(ChartProviderSelection providers, const ChartQuilt&
             }
         }
     }
+    std::vector<const Chart*> drawn;
+    for (const auto& entry : next.charts) drawn.push_back(entry.chart);
+    if (const auto editions = chooseEditions(cellEditions(drawn), quilt); !editions.empty()) {
+        std::size_t index = 0;
+        std::erase_if(next.charts, [&](const auto&) { return editions[index++].replaced; });
+    }
     std::ranges::sort(next.charts, paintsBelow);
     // A tap can zoom out. Keep the previous selection until the loader has
     // planned the new viewport, so a small resident page cannot flash over
@@ -683,10 +745,15 @@ bool ChartActivation::update(ChartProviderSelection providers, const ChartQuilt&
     return changed;
 }
 
-std::vector<ChartStackEntry> ChartActivation::centerStack(Point center, ChartProviderSelection providers) const {
+std::vector<ChartStackEntry> ChartActivation::centerStack(Point center, ChartProviderSelection providers,
+                                                          const ChartQuilt& quilt) const {
     auto stack = desired_ ? desired_->stack : std::vector<ChartStackEntry>{};
     std::erase_if(stack, [&](const auto& key) { return !providers.includesCell(key.id); });
-    for (const auto* chart : residents_) {
+    auto residents = residents_;
+    std::erase_if(residents, [&](const auto* chart) { return !providers.includesCell(chart->id()); });
+    const auto editions = chooseEditions(cellEditions(residents), quilt);
+    for (std::size_t index = 0; index < residents.size(); ++index) {
+        const auto* chart = residents[index];
         const auto& id = chart->id();
         auto key = std::ranges::find(stack, id, &ChartStackEntry::id);
         if (key != stack.end()) {
@@ -695,7 +762,6 @@ std::vector<ChartStackEntry> ChartActivation::centerStack(Point center, ChartPro
             continue;
         }
         if (desired_ && std::ranges::find(desired_->pinned, id) == desired_->pinned.end()) continue;
-        if (!providers.includesCell(id)) continue;
         if (const auto& page = chart->rasterPage) {
             if (!rasterCovers(page->raster, page->raster.bounds, center) &&
                 !std::ranges::any_of(page->tiles, [&](const auto& tile) {
@@ -705,7 +771,9 @@ std::vector<ChartStackEntry> ChartActivation::centerStack(Point center, ChartPro
         const auto& b = chart->bounds;
         const Bounds geographic{b.west / metersPerDegree, toGeographic({0, b.south}).latitude,
                                 b.east / metersPerDegree, toGeographic({0, b.north}).latitude};
-        stack.push_back({id, chart->compilationScale, chart->usageBand, geographic, {}, chart->name});
+        showEdition(stack.emplace_back(id, chart->compilationScale, chart->usageBand, geographic,
+                                       std::vector<std::uint8_t>{}, chart->name),
+                    editions.empty() ? nullptr : &editions[index]);
     }
     return stack;
 }

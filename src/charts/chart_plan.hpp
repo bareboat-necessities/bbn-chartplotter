@@ -65,7 +65,29 @@ struct CoverageCandidate {
     std::uint32_t compilationScale{};
     std::string name{}; // Short cell name for path-qualified local files.
     bool pianoOnly{}; // Other OSEA scales at the center, excluded from automatic coverage.
+    std::string cell{}; // S-57 or S-101 cell name and issue date.
+    std::string issueDate{};
 };
+
+// The S-57 and S-101 charts of one cell are never drawn together.
+struct CellEdition {
+    std::string_view id;
+    std::string_view cell;
+    std::string_view issueDate; // With or without hyphens.
+    Bounds bounds;
+    bool usable{true};
+};
+
+struct EditionChoice {
+    std::string sharedCell; // Empty when the cell has no chart in the other standard.
+    bool s101{};
+    bool replaced{};
+};
+
+// Use the newer issue, S-101 on a tie, unless the mariner has chosen the
+// other chart or hidden this one. One result per input, or none at all
+// when no S-101 chart is present.
+[[nodiscard]] std::vector<EditionChoice> chooseEditions(std::span<const CellEdition> charts, const ChartQuilt& quilt);
 
 struct CoverageRequest {
     // Longitude and latitude in degrees. East exceeds 180 across the antimeridian.
@@ -188,7 +210,8 @@ public:
 
     [[nodiscard]] const ActivePlan& plan() const { return plan_; }
     // Includes explicit inputs even if the offline catalog is missing.
-    [[nodiscard]] std::vector<ChartStackEntry> centerStack(Point center, ChartProviderSelection providers) const;
+    [[nodiscard]] std::vector<ChartStackEntry> centerStack(Point center, ChartProviderSelection providers,
+                                                           const ChartQuilt& quilt = {}) const;
     [[nodiscard]] bool following() const { return desired_.has_value(); }
 
 private:

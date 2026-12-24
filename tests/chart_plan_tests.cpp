@@ -839,6 +839,72 @@ void testChartPiano(const fs::path& root) {
     expect(activation.plan().charts.size() == 2, "Reset waited for the loader to release the reference");
 }
 
+// Of an S-57 and an S-101 chart of one cell only one is drawn.
+void testChartEditions() {
+    using namespace chart;
+    const Bounds area{-1, -1, 1, 1};
+    const std::string s57 = "FR571260", s101 = "101FR00571260";
+    struct Case {
+        const char* name;
+        std::string s57Date, s101Date, drawn;
+        std::set<std::string, std::less<>> chosen{}, hidden{};
+        bool s101Usable{true};
+        Bounds s101Bounds{-1, -1, 1, 1};
+    };
+    const std::vector<Case> cases{
+        {"newer S-101", "20250101", "2025-01-02", s101},
+        {"newer S-57", "2025-01-03", "20250102", s57},
+        {"same date", "20250102", "20250102", s101},
+        {"unknown S-57 date", "", "20250102", s101},
+        {"user keeps S-57", "20250101", "20250102", s57, {s57}},
+        {"user keeps S-101", "20250103", "20250102", s101, {s101}},
+        {"hidden S-101", "20250101", "20250102", s57, {}, {s101}},
+        {"hidden S-57", "20250103", "20250102", s101, {}, {s57}},
+        {"unavailable S-101", "20250101", "20250102", s57, {}, {}, false},
+        {"elsewhere", "20250101", "20250102", s57 + ' ' + s101, {}, {}, true, {2, -1, 3, 1}},
+    };
+    for (const auto& test : cases) {
+        ChartQuilt quilt;
+        quilt.editions = test.chosen;
+        quilt.hidden = test.hidden;
+        CoverageRequest request{{-1, -1, 3, 1}, 5, 0};
+        request.quilt = &quilt;
+        request.center = Point{0, 0};
+        std::array candidates{CoverageCandidate{s57, 5, {area}}, CoverageCandidate{s101, 5, {test.s101Bounds}, 0, test.s101Usable}};
+        candidates[0].cell = s57;
+        candidates[0].issueDate = test.s57Date;
+        candidates[1].cell = s101;
+        candidates[1].issueDate = test.s101Date;
+        auto charts = selectCoverage(request, candidates).charts;
+        std::ranges::sort(charts, std::ranges::greater{});
+        std::string drawn;
+        for (const auto& chart : charts) drawn += (drawn.empty() ? "" : " ") + chart;
+        expect(drawn == test.drawn, (std::string("Wrong chart of a cell in two standards: ") + test.name + " drew " + drawn).c_str());
+    }
+    expect(chooseEditions(std::array{CellEdition{"a", s57, "", area}, CellEdition{"b", s57, "", area}}, {}).empty(),
+           "Charts of one standard need no choice");
+
+    // Resident charts follow the same rule, and both keep their piano keys.
+    auto older = makeChart(s57, {-1, -1, 1, 1});
+    older.issueDate = "20250101";
+    auto newer = makeChart(s101, {-1, -1, 1, 1});
+    newer.issueDate = "20250102";
+    ChartActivation activation;
+    activation.addResident(older);
+    activation.addResident(newer);
+    ChartQuilt quilt;
+    for (const bool override : {false, true}) {
+        if (override) quilt.editions = {s57};
+        activation.update({}, quilt);
+        const auto* drawn = override ? &older : &newer;
+        expect(activation.plan().charts.size() == 1 && activation.plan().charts.front().chart == drawn, "Both charts of a cell are drawn");
+        const auto stack = activation.centerStack({}, {}, quilt);
+        expect(stack.size() == 2 && std::ranges::all_of(stack, [&](const auto& key) {
+            return key.sharedCell == s57 && key.s101 == (key.id == s101) && key.replaced == (key.id != drawn->id());
+        }), "The piano does not show which chart of a cell is drawn");
+    }
+}
+
 void testRasterPanCoverage() {
     using namespace chart;
     auto old = makeChart("US5RASTA", {-47, -25, -45, -23});
@@ -1317,6 +1383,7 @@ int main() {
         testInlandOverCommunity();
         testProviderLayers();
         testChartPiano(root / "piano");
+        testChartEditions();
         testRasterPanCoverage();
         testPeruRasterOrder();
         testVectorPagePan();

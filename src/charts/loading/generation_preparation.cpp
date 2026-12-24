@@ -3,6 +3,7 @@
 */
 
 #include "charts/loading/detail.hpp"
+#include "enc/s101_text.hpp"
 
 namespace chart {
 
@@ -121,11 +122,11 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             // Mesh pick IDs refer to the record order of the exact managed generation.
             if (!needsIndex) dataset = index.read(stop);
             indexedRecords = dataset.has_value();
-            const auto updates = updateFiles(base);
+            const bool community = provider == ChartProvider::openseamap;
+            const bool s101 = !community && isS101Cell(base);
+            const auto updates = s101 ? updateNumbers(base) : updateFiles(base);
             const auto estimate = driverPreparationBytes(base, updates, stop);
             workspaceBytes = std::min(preparationWorkspaceBytes, estimate);
-            const bool community = provider == ChartProvider::openseamap;
-            const bool s101 = !dataset && !community && isS101Cell(base);
             const auto decoderBytes = dataset ? 0 : community ? oseaPreparationReservation(base, estimate, stop)
                                                                : compiler.decoderBudget(estimate, s101);
             work = compiler.reservePreparation(base, std::max(workspaceBytes, decoderBytes), stop);
@@ -289,6 +290,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         }
         portraying = false;
         const auto update = dataset ? updateNumber(dataset->metadata.update) : updateNumber(installed->cell.update);
+        auto issueDate = dataset ? datasetIssueDate(dataset->metadata) : installed->cell.issueDate;
+        auto warning = dataset ? s101ChartWarning(dataset->metadata) : provider == ChartProvider::local ? installed->statusDetail : std::string{};
         std::optional<InventoryRevision> revision;
         // Preserve order and exclusions until activation. Keep common small
         // coverage sets inline and spill the rest outside the decoder workspace.
@@ -339,6 +342,8 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         }
         if (!warmOnly) {
             result.encSource = {source, archiveIndex, key, update};
+            result.issueDate = std::move(issueDate);
+            result.warning = std::move(warning);
             result.generation = generation;
             result.portrayalRevision = compiler.portrayalRevision();
             if (provider == ChartProvider::local) {

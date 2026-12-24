@@ -135,11 +135,6 @@ PortrayalSettings settingsFor(const NativePortrayalOptions& options, const fs::p
     return settings;
 }
 
-std::string updateExtension(unsigned number) {
-    auto text = std::to_string(number);
-    return "." + std::string(3 - text.size(), '0') + text;
-}
-
 std::size_t driverPreparationBytes(const fs::path& base, const std::vector<unsigned>& updates,
                                   std::stop_token stop) {
     constexpr std::uint64_t maximumSourceBytes = 512ULL << 20;

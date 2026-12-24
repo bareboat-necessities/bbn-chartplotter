@@ -437,7 +437,7 @@ std::vector<InventoryRevision> inventoryRecords(const std::vector<Record>& recor
             revision.identity = record.cell;
             revision.producer = ChartProducer::noaa;
             revision.standard = InventoryStandard::s57;
-            revision.issueDate = record.issueDate;
+            revision.cell.issueDate = record.issueDate;
             revision.statusDetail = record.status;
             revision.providerFingerprint = fingerprint;
             revision.status = withdrawn(record.status) ? InventoryStatus::withdrawn : InventoryStatus::advertised;
@@ -602,17 +602,15 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
     if (viewport.view && viewport.view->rotation != 0 && viewport.logicalSize) {
         orientedFootprint.emplace(*viewport.view, *viewport.logicalSize, chartSymbolMarginPixels);
     }
-    const auto add = [&](std::string id, unsigned band, bool available, std::span<const Bounds> coverage,
-                         const std::vector<CoveragePolygon>& polygons, bool symbolReachOnly = false,
-                         std::uint32_t compilationScale = 0, std::string_view name = {}, bool pianoOnly = false) {
+    const auto add = [&](std::string id, unsigned band, bool available, const ChartInventoryCell& source,
+                         const std::vector<CoveragePolygon>& polygons) -> CoverageCandidate* {
         checkStop(stop);
         CoverageCandidate candidate;
         candidate.id = std::move(id);
-        candidate.symbolReachOnly = symbolReachOnly;
-        candidate.compilationScale = compilationScale;
+        candidate.compilationScale = source.compilationScale;
         candidate.band = band;
         candidate.distance = std::numeric_limits<double>::infinity();
-        for (const auto box : coverage) {
+        for (const auto box : source.coverage) {
             if (orientedFootprint) {
                 const auto lower = mercator(box.west, box.south);
                 const auto upper = mercator(box.east, box.north);
@@ -632,12 +630,12 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
                 candidate.footprints.push_back(clipped);
             }
         }
-        if (candidate.footprints.empty()) return;
+        if (candidate.footprints.empty()) return nullptr;
         candidate.polygons = polygons;
-        candidate.name = name;
-        candidate.pianoOnly = pianoOnly;
+        candidate.cell = source.cell;
+        candidate.issueDate = source.issueDate;
         candidate.usable = available && std::ranges::find(unavailable, candidate.id) == unavailable.end();
-        ordered.push_back(std::move(candidate));
+        return &ordered.emplace_back(std::move(candidate));
     };
     for (const auto& record : advertised) {
         if (record.status == InventoryStatus::withdrawn) continue;
@@ -649,10 +647,10 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         // actual coverage when it can be opened through the published manifest.
         const auto* prepared = active && active->quality == CoverageQuality::cellPolygon &&
             (manifestAvailable || active->cell.edition == record.cell.edition) ? active : nullptr;
-        add(record.cell.cell, record.cell.usageBand,
+        auto* candidate = add(record.cell.cell, record.cell.usageBand,
             !offline || manifestAvailable || fs::is_regular_file(downloadDir / (record.cell.cell + ".zip")),
-            prepared ? prepared->cell.coverage : record.cell.coverage, prepared ? prepared->polygons : record.polygons,
-            false, prepared && prepared->cell.compilationScale ? prepared->cell.compilationScale : record.cell.compilationScale);
+            prepared ? prepared->cell : record.cell, prepared ? prepared->polygons : record.polygons);
+        if (candidate && !candidate->compilationScale) candidate->compilationScale = record.cell.compilationScale;
     }
     const std::vector<CoveragePolygon> noPolygons;
     for (const auto& cell : local) {
@@ -675,10 +673,11 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         const bool available = localCell || !offline || hasManifest || cell.cachedParts ||
             fs::is_regular_file(cell.source) ||
             (cell.symbolReachOnly && cell.provider == ChartProvider::openseamap && packedChart(id).has_value());
-        add(id, band, available, prepared ? prepared->cell.coverage : cell.coverage,
-            prepared ? prepared->polygons : noPolygons, cell.symbolReachOnly,
-            prepared ? prepared->cell.compilationScale : cell.compilationScale,
-            localCell ? std::string_view(cell.cell) : std::string_view{}, cell.pianoOnly);
+        if (auto* candidate = add(id, band, available, prepared ? prepared->cell : cell, prepared ? prepared->polygons : noPolygons)) {
+            candidate->symbolReachOnly = cell.symbolReachOnly;
+            candidate->pianoOnly = cell.pianoOnly;
+            if (localCell) candidate->name = cell.cell;
+        }
     }
     CoverageRequest request{bounds, viewport.maxUsageBand, minimumGapArea(viewport, bounds)};
     request.quilt = viewport.quilt.get();
