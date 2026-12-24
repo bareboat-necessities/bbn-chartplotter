@@ -33,14 +33,35 @@ chartplotter /path/to/US5BOSCD.000
 chartplotter /path/to/ENC_ROOT
 ```
 
-Debian 13 supports S-57. To open an unencrypted S-101 cell with `chartplotter FILE.000`, use a GDAL build with the [S101 vector driver](https://gdal.org/en/latest/drivers/vector/s101.html) and prepare the native portrayal catalogue.
-
 For NOAA ENC Viewer imagery, switch on **NOAA online tiles** or use `--portrayal noaa`. Zooming requests an image at the new scale. Reopen the same extent and window size to reuse a cached image. The composite covers the charts selected in the piano. Turn it off to see individual charts.
 
 ```sh
 chartplotter --cell US5BOSCD --portrayal noaa --size 1280x800 --prepare-only
 chartplotter --cell US5BOSCD --portrayal noaa --size 1280x800 --offline
 ```
+
+### S-101 charts
+
+The Debian package opens unencrypted S-101 charts: one `.000` file, a folder, or an S-100 exchange set with its `CATALOG.XML`, as a folder or a ZIP. The Windows package does not have the reader yet and says so when you open one.
+
+```sh
+chartplotter /path/to/S100_ROOT
+chartplotter /path/to/exchange-set.zip
+```
+
+![A made-up S-101 chart by day and at night](s101/harbour.png)
+
+*A made-up chart. The names, light sectors and restricted area are drawn by the rules of the IHO.*
+
+BBN keeps each S-101 chart in the cache folder. An update set can hold only the new files, so open it the same way when it arrives.
+
+- Updates are applied in order. When one is missing, damaged or too old, the chart stays at its last good update and BBN names the problem. A later update waits until the missing one arrives.
+- A new edition or a reissue replaces the chart. A cancellation removes it.
+- When you have the S-57 and the S-101 chart of the same cell, BBN draws the one with the later issue date, or the S-101 chart if the dates are equal. The [chart piano](../README.md#chart-piano) shows both and marks the other one **Replaced**. Tap that key to draw it instead. **Reset** returns to the automatic choice.
+
+The details panel shows restrictions, contacts, service hours, nautical information and quality, along with the edition and issue date. Text appears in the interface language where the chart has it, then in English, then in the first language it has. `chart-query` prints the same details with its `search` and `point` commands. Choose the language with `--language`, for example `--language fr`.
+
+Read the warnings in the [status bar](#status-bar) and the details panel. BBN draws a chart that has names from outside the IHO feature catalogue 2.1.0, and lists those names. Charts of the 1.x editions are test data. **BBN does not check signatures**, so it cannot tell whether a chart is genuine. Encrypted charts do not open.
 
 ### Raster sheets
 
