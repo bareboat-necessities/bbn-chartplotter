@@ -383,6 +383,117 @@ void testScreenOverlayAntialiasing(chart::Renderer& renderer) {
     expect(snapshot(renderer, view).rgba == before.rgba, "Removing UI masks did not restore the chart");
 }
 
+void testGeographicStrokeAntialiasing(chart::Renderer& renderer) {
+    using namespace chart;
+    // This renderer has one Vulkan sample, so the stroke must smooth itself.
+    constexpr auto ink = color(255, 222, 43);
+    constexpr double strokeWidth = 7;
+    for (const double longitude : {0., 180.}) {
+        const View view{mercator(longitude, 0), 2};
+        const auto before = snapshot(renderer, view);
+        const auto geo = [&](Point pixels) {
+            const auto place = toGeographic({pixels.x * view.metersPerPixel, -pixels.y * view.metersPerPixel});
+            return GeoPoint{longitude + place.longitude, place.latitude};
+        };
+        const auto distance = [](std::span<const Point> path, bool closed, Point point) {
+            auto nearest = std::numeric_limits<double>::infinity();
+            for (std::size_t i = closed ? 0 : 1; i < path.size(); ++i) {
+                const auto a = path[i ? i - 1 : path.size() - 1], b = path[i];
+                const Point along{b.x - a.x, b.y - a.y};
+                const auto part = std::clamp(((point.x - a.x) * along.x + (point.y - a.y) * along.y) /
+                                                 (along.x * along.x + along.y * along.y), 0., 1.);
+                nearest = std::min(nearest, std::hypot(point.x - a.x - part * along.x, point.y - a.y - part * along.y));
+            }
+            return nearest;
+        };
+        const auto check = [&](const Raster& image, std::span<const Point> path, bool closed, double opacity) {
+            int solid{}, blended{};
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    const Point center{x + .5 - width * .5, y + .5 - height * .5};
+                    // The ends are cut square.
+                    if (!closed && (center.x < path.front().x + 5 || center.x > path.back().x - 5)) continue;
+                    const auto coverage = std::clamp(strokeWidth / 2 + .5 - distance(path, closed, center), 0., 1.);
+                    // The outside of a corner is sharp instead of round.
+                    if (closed && coverage < 1 && std::ranges::any_of(path, [&](Point corner) {
+                            return std::hypot(center.x - corner.x, center.y - corner.y) < 6;
+                        })) continue;
+                    const auto below = pixel(before, x, y), drawn = pixel(image, x, y);
+                    for (const int shift : {0, 8, 16}) {
+                        const double from = (below >> shift) & 255U, to = (ink >> shift) & 255U;
+                        const auto expected = std::lerp(from, to, coverage * opacity);
+                        const auto tolerance = coverage > 0 && coverage < 1 ? 25 : 2;
+                        expect(std::abs(((drawn >> shift) & 255U) - expected) <= tolerance,
+                               "A chart overlay stroke has a stepped edge, a gap or a doubled joint");
+                    }
+                    solid += coverage == 1;
+                    blended += coverage > .2 && coverage < .8 && drawn != below && drawn != ink;
+                }
+            }
+            expect(solid > 500 && blended > 100, "A chart overlay stroke lost its core or its smooth edge");
+        };
+        const std::vector<Point> path{{-180, 40}, {-90, 12}, {0, 3}, {70, 9}, {150, 41}};
+        std::vector<GeoPoint> whole;
+        for (const auto point : path) whole.push_back(geo(point));
+        const OverlayPaths pieces{{{whole[0], whole[1], whole[2]}, {whole[2], whole[3]}, {whole[3], whole[4]}}};
+        for (const double opacity : {1., .5}) {
+            const OverlayStyle style{ink, 0, strokeWidth, 14, opacity};
+            renderer.applyOverlayBatch({{{805, OverlayPaths{{whole}}, style, {.pickable = false}}}, {}});
+            const auto single = snapshot(renderer, view);
+            check(single, path, false, opacity);
+            // Pieces of one path must join as if the path were whole.
+            renderer.applyOverlayBatch({{{805, pieces, style, {.pickable = false}}}, {}});
+            check(snapshot(renderer, view), path, false, opacity);
+        }
+        std::vector<Point> hexagon;
+        std::vector<GeoPoint> ring;
+        for (int i = 0; i < 6; ++i) {
+            const auto angle = (i + .2) * std::numbers::pi / 3;
+            hexagon.push_back({90 * std::cos(angle), 90 * std::sin(angle)});
+            ring.push_back(geo(hexagon.back()));
+        }
+        for (const bool repeated : {false, true}) {
+            if (repeated) ring.push_back(ring.front());
+            renderer.applyOverlayBatch({{{805, OverlayPolygon{{ring}}, {ink, 0, strokeWidth}, {.pickable = false}}}, {}});
+            check(snapshot(renderer, view), hexagon, true, 1);
+        }
+        // A sharp turn has a filled corner and no long spike.
+        const std::array<Point, 3> sharp{{{-100, -30}, {40, 0}, {-100, 30}}};
+        renderer.applyOverlayBatch({{{805, OverlayPaths{{{geo(sharp[0]), geo(sharp[1]), geo(sharp[2])}}},
+                                      {ink, 0, strokeWidth}, {.pickable = false}}}, {}});
+        const auto turn = snapshot(renderer, view);
+        expect(pixel(turn, width / 2 + 38, height / 2) == ink &&
+                   pixel(turn, width / 2 + 46, height / 2) == pixel(before, width / 2 + 46, height / 2),
+               "A sharp turn lost its corner or grew a spike");
+        // A repeated point where two pieces meet does not break their joint.
+        const std::array<Point, 3> bend{{{-100, 40}, {0, -20}, {100, 40}}};
+        const auto a = geo(bend[0]), b = geo(bend[1]), c = geo(bend[2]);
+        const OverlayStyle style{ink, 0, 15};
+        renderer.applyOverlayBatch({{{805, OverlayPaths{{{a, b, c}}}, style, {.pickable = false}}}, {}});
+        const auto joined = snapshot(renderer, view);
+        renderer.applyOverlayBatch({{{805, OverlayPaths{{{a, b, b}, {b, b, c}}}, style, {.pickable = false}}}, {}});
+        const auto repeated = snapshot(renderer, view);
+        for (std::size_t i = 0; i < joined.rgba.size(); ++i) {
+            expect(std::abs(joined.rgba[i] - repeated.rgba[i]) <= 2, "A repeated point broke a stroke's joint");
+        }
+        renderer.applyOverlayBatch({{}, {805}});
+        expect(snapshot(renderer, view).rgba == before.rgba, "Removing the stroke did not restore the chart");
+    }
+    // In a view of the whole world, the next piece can start at the other side
+    // of the screen. The end of this piece then stays whole.
+    const View world{{}, worldWidth / width};
+    const auto geo = [&](Point pixels) {
+        const auto place = toGeographic({0, (height * .5 - pixels.y) * world.metersPerPixel});
+        return GeoPoint{(pixels.x / width - .5) * 360, place.latitude};
+    };
+    renderer.applyOverlayBatch({{{805, OverlayPaths{{{geo({600, 180}), geo({640, 200})}, {geo({640, 200}), geo({660, 280})}}},
+                                  {ink, 0, 15}, {.pickable = false}}}, {}});
+    const auto split = snapshot(renderer, world);
+    expect(pixel(split, 0, 203) == ink && pixel(split, 636, 204) == ink,
+           "A stroke was trimmed for a piece on the other side of the screen");
+    renderer.applyOverlayBatch({{}, {805}});
+}
+
 void testRoundedBoxAntialiasing(chart::Renderer& renderer) {
     using namespace chart;
     const View view{{0, 0}, 2};
@@ -4073,6 +4184,7 @@ int main(int argc, char** argv) {
         testMultipartHighlightAtDateline(renderer);
         testCriticalRasterAdmission(renderer, *resources);
         testScreenOverlayAntialiasing(renderer);
+        testGeographicStrokeAntialiasing(renderer);
         testRoundedBoxAntialiasing(renderer);
         testUiIsolation(renderer, *resources);
         testOverlayReplacementUnderPressure(renderer, *resources);

@@ -24,7 +24,7 @@ layout(location = 0) out vec4 color;
 layout(location = 1) out vec2 texturePosition;
 layout(location = 2) flat out uint usesAtlas;
 layout(location = 3) out vec2 pagePosition;
-// Distance from the middle of a figure's pen and half its width, in pixels.
+// Distance from the middle of a pen and half its width, in pixels.
 layout(location = 4) out vec2 penEdge;
 
 layout(constant_id = 0) const bool srgbTarget = false;
@@ -130,6 +130,10 @@ void main() {
         float halfWidth = float(packedPen & 2047u) / 64.0 * max(scale * transform.glyphScale, 0.6);
         penEdge = vec2((packedPen & 2048u) != 0u ? halfWidth + 1.0 : -halfWidth - 1.0, halfWidth);
         offset += normal * penEdge.x;
+    } else if ((transform.flags & 2u) != 0u && uv.x < 0.0 && uv.y > 0.0) {
+        // An overlay stroke arrives at its final corners. See OverlayPaint::pen.
+        penEdge = pixelOffset;
+        offset = vec2(0);
     }
 #ifndef FORMAT_UNIFORM
     vec4 display = (transform.flags & 2u) != 0u ? rgba : displayColor(rgba);

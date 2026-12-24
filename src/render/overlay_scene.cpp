@@ -10,6 +10,8 @@
 
 #include <cmath>
 #include <numbers>
+#include <optional>
+#include <ranges>
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
@@ -227,23 +229,90 @@ struct OverlayPaint {
         }
     }
 
-    void strokeGeographic(std::span<const Point> points, bool closed = false) {
+    // A stroke's outline follows its middle at this distance. The extra half
+    // pixel leaves room for the edge that the shader fades. See chart.vert.
+    [[nodiscard]] double penReach() const { return style.lineWidthPixels * 0.5 + 0.5; }
+
+    void penVertex(Point middle, Point across, double side) {
+        const auto distance = side * penReach();
+        vertex({middle.x + across.x * distance, middle.y + across.y * distance}, tint(style.stroke, style.opacity), -1, 1);
+        vertices.back().offsetX = static_cast<float>(distance);
+        vertices.back().offsetY = static_cast<float>(style.lineWidthPixels * 0.5);
+    }
+
+    // One segment of a stroke. Neighbors share mitred corners, so that a bend
+    // has no notch or overlap. Very sharp or short turns get a bevel instead.
+    void pen(const std::optional<Point>& previous, Point a, Point b, const std::optional<Point>& next) {
+        if (!(tint(style.stroke, style.opacity) >> 24U) || !(style.lineWidthPixels > 0) ||
+            !(std::hypot(b.x - a.x, b.y - a.y) > 0)) return;
+        const auto normal = [](Point from, Point to) {
+            const auto length = std::hypot(to.x - from.x, to.y - from.y);
+            return Point{(from.y - to.y) / length, (to.x - from.x) / length};
+        };
+        const auto across = normal(a, b);
+        const auto miter = [&](Point from, Point corner, Point to) -> std::optional<Point> {
+            const auto in = normal(from, corner), out = normal(corner, to);
+            const auto cosine = in.x * out.x + in.y * out.y;
+            if (!(cosine > 0)) return {};
+            const auto overshoot = penReach() * std::sqrt(std::max(0., 1 - cosine) / (1 + cosine));
+            // The other end of a segment can need as much of its length.
+            if (2 * overshoot > std::min(std::hypot(corner.x - from.x, corner.y - from.y),
+                                         std::hypot(to.x - corner.x, to.y - corner.y))) return {};
+            return Point{(in.x + out.x) / (1 + cosine), (in.y + out.y) / (1 + cosine)};
+        };
+        const bool turns = next && *next != b;
+        const auto first = previous && *previous != a ? miter(*previous, a, b).value_or(across) : across;
+        const auto joint = turns ? miter(a, b, *next) : std::nullopt;
+        const auto last = joint.value_or(across);
+        penVertex(a, first, 1);
+        penVertex(a, first, -1);
+        penVertex(b, last, 1);
+        penVertex(b, last, 1);
+        penVertex(a, first, -1);
+        penVertex(b, last, -1);
+        if (!turns || joint) return;
+        // Fill the open side of the turn.
+        const auto out = normal(b, *next);
+        const auto side = across.x * out.y - across.y * out.x > 0 ? -1. : 1.;
+        penVertex(b, {}, 0);
+        penVertex(b, across, side);
+        penVertex(b, out, side);
+    }
+
+    // The points before and after belong to neighbors that continue this path.
+    void strokeGeographic(std::span<const Point> points, bool closed = false, const Point* before = nullptr,
+                          const Point* after = nullptr) {
         if (points.size() < 2) return;
         const auto first = projected(points.front());
         auto last = first;
-        const auto ink = tint(style.stroke, style.opacity);
         // Keep all turns on safety-critical paths. At display scale a recorded
         // track can omit vertices closer than a fraction of a logical pixel.
         const double step = !closed && !policy.safetyCritical && points.size() > 128 ? 0.4 : 0;
+        std::optional<Point> previous, start;
+        if (before) previous = projected(*before);
+        if (closed) {
+            const auto end = std::ranges::find_if(points.rbegin(), points.rend(), [&](Point p) { return p != points.front(); });
+            if (end != points.rend()) previous = projected(*end);
+        }
+        // Each segment waits for the next one, which shapes the corner between them.
+        const auto advance = [&](Point next) {
+            if (next == last) return;
+            if (start) pen(previous, *start, last, next);
+            if (start) previous = start;
+            start = last;
+            last = next;
+        };
+        std::optional<Point> second;
         for (std::size_t i = 1; i < points.size(); ++i) {
             const auto next = projected(points[i]);
             const auto dx = next.x - last.x, dy = next.y - last.y;
             if (i + 1 == points.size() || dx * dx + dy * dy > step * step) {
-                segment(last, next, ink, style.lineWidthPixels);
-                last = next;
+                advance(next);
+                if (!second && start) second = next;
             }
         }
-        if (closed) segment(last, first, ink, style.lineWidthPixels);
+        if (closed) advance(first);
+        if (start) pen(previous, *start, last, closed ? second : after ? std::optional{projected(*after)} : std::nullopt);
     }
 
     void dot(Point center) {
@@ -780,9 +849,13 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
             for (const auto& shape : geometry.shapes) {
                 paint.roundedBox(shape.bounds, path.cornerRadius, path.cornerMark, pixelsPerLogical);
             }
-        } else if (!screenStroke && !screenShape) for (const auto& shape : geometry.shapes) {
-            const auto centre = shape.bounds.center();
-            paint.worldShift = nearestWorldCopy(centre, view.center.x).x - centre.x;
+        } else if (!screenStroke && !screenShape) for (std::size_t i = 0; i < geometry.shapes.size(); ++i) {
+            const auto& shape = geometry.shapes[i];
+            const auto worldShift = [&](Bounds bounds) {
+                const auto centre = bounds.center();
+                return nearestWorldCopy(centre, view.center.x).x - centre.x;
+            };
+            paint.worldShift = worldShift(shape.bounds);
             if (!screenPath && geometry.shapes.size() > 1 && item.policy.depth == OverlayDepth::seaLevel) {
                 Bounds pixels;
                 for (const auto x : {shape.bounds.west, shape.bounds.east}) {
@@ -797,8 +870,27 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
                 if constexpr (std::is_same_v<T, Point>) {
                     paint.dot(paint.projected(part));
                 } else if constexpr (std::is_same_v<T, std::vector<Point>>) {
-                    if (screenPath) paint.stroke(part);
-                    else paint.strokeGeographic(part);
+                    if (screenPath) {
+                        paint.stroke(part);
+                        return;
+                    }
+                    // A long path can arrive in pieces, each with its own world copy.
+                    // Pieces in the same copy join at their shared end.
+                    const auto line = [&](std::size_t index) -> std::span<const Point> {
+                        if (index >= geometry.shapes.size()) return {};
+                        const auto& other = geometry.shapes[index];
+                        const auto* points = std::get_if<std::vector<Point>>(&other.shape);
+                        if (!points || std::abs(worldShift(other.bounds) - paint.worldShift) > 1) return {};
+                        return *points;
+                    };
+                    // The nearest point that differs from the shared end.
+                    const auto continuation = [](auto points, Point end) -> const Point* {
+                        if (points.empty() || points.front() != end) return nullptr;
+                        const auto next = std::ranges::find_if(points, [&](Point point) { return point != end; });
+                        return next == points.end() ? nullptr : &*next;
+                    };
+                    paint.strokeGeographic(part, false, continuation(line(i - 1) | std::views::reverse, part.front()),
+                                           continuation(line(i + 1), part.back()));
                 } else {
                     const auto ink = tint(item.style.fill, item.style.opacity);
                     if (ink >> 24U) {
