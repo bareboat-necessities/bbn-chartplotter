@@ -156,6 +156,7 @@ struct PackManager::Panel {
     std::optional<GeoPoint> boat;
     View view{};
     std::size_t page{}, previousCount{};
+    bool touch{};
     std::string selected, status, local;
     Catalogue catalogue;
     Arguments previous;
@@ -374,6 +375,10 @@ bool PackManager::Panel::input(const SDL_Event& e, Point logical) {
     return true;
 }
 
+void PackManager::setTouch(bool touch) {
+    if (std::exchange(panel_->touch, touch) != touch) panel_->dirty = true;
+}
+
 void PackManager::draw(Renderer& renderer, Point size, ChartPalette palette, const View& view,
                        std::optional<GeoPoint> boat) {
     auto& p = *panel_;
@@ -461,7 +466,7 @@ void PackManager::Panel::paint(Renderer& renderer) {
         else if (retry) button(area(0,3,4), status == "Paused" ? "Resume" : "Retry", [this]{ launch(previous); }, true);
         else button(area(0,3,4), "Refresh", [this]{ launch(); });
         const auto footer = h - unit;
-        label(area(footer),status.empty() ? bytes(catalogue.available) + " free · Drop a pack here to install" : status,
+        label(area(footer),status.empty() ? bytes(catalogue.available) + (touch ? " free" : " free · Drop a pack here to install") : status,
               accent,font-1);
         const auto found = std::ranges::find(catalogue.items, selected, &Item::id);
         if (!local.empty()) {

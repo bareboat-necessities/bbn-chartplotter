@@ -29,6 +29,7 @@
 #include "relief/relief_loader.hpp"
 #include "relief/world_relief.hpp"
 #include "render/renderer.hpp"
+#include "render/window_scale.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/terrain_canvas.hpp"
@@ -529,6 +530,16 @@ Options parse(int argc, char** argv) {
             options.pruneCache = true;
         } else if (argument == "--touch-crosshair") {
             options.touchCrosshair = true;
+        } else if (argument == "--touch-controls") {
+            const auto mode = next();
+            if (mode != "auto" && mode != "on" && mode != "off") {
+                throw std::invalid_argument("--touch-controls requires auto, on or off");
+            }
+            options.touchMode = mode == "auto" ? TouchMode::automatic : mode == "on" ? TouchMode::on : TouchMode::off;
+        } else if (argument == "--ui-scale") {
+            const auto scale = next();
+            if (scale == "auto") options.uiScale.reset();
+            else options.uiScale = terrainSetting(scale, argument, 0.5F, float(maximumWindowScale));
         } else if (argument == "--overlay-demo") {
             options.overlayDemo = true;
         } else if (argument == "--overlay-benchmark") {
