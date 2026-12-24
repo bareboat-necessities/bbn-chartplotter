@@ -564,8 +564,31 @@ enum class PublishResult { written, full, deferred };
 
 struct EncodedTile {
     const TerrainCacheEntry* entry{};
-    std::vector<std::uint8_t> samples;
+    std::vector<std::uint8_t> owned; // Empty if the producer encoded the samples.
+    std::span<const std::uint8_t> samples;
 };
+
+Compressor sampleCompressor() {
+    Compressor result(ZSTD_createCCtx(), ZSTD_freeCCtx);
+    if (!result || ZSTD_isError(ZSTD_CCtx_setParameter(result.get(), ZSTD_c_checksumFlag, 1))) {
+        throw std::runtime_error("Cannot allocate normalized terrain compressor");
+    }
+    return result;
+}
+
+std::vector<std::uint8_t> encodeSamples(const HeightTile& tile, ZSTD_CCtx* compressor, std::vector<std::uint8_t>& scratch) {
+    const auto started = terrain_trace::now();
+    if (!validMetadata(tile) || !validContributions(tile) || tile.landRefinement > TerrainLandRefinement::copernicus90) {
+        throw std::invalid_argument("Invalid normalized terrain tile metadata");
+    }
+    packSamples(tile, scratch);
+    std::vector<std::uint8_t> samples(ZSTD_compressBound(scratch.size()));
+    const auto size = ZSTD_compress2(compressor, samples.data(), samples.size(), scratch.data(), scratch.size());
+    if (ZSTD_isError(size)) throw std::runtime_error("Cannot compress normalized terrain tile");
+    samples.resize(size);
+    terrain_trace::duration("normalized_cache_compression", started, tile.id, size);
+    return samples;
+}
 
 std::string evictionOrder(bool useFocus) {
     // Bounded bonuses keep valuable tiles longer while old activity ages out.
@@ -591,12 +614,9 @@ std::string evictionOrder(bool useFocus) {
 struct TerrainStore::Impl {
     NameDictionary names;
     explicit Impl(const std::filesystem::path& path, std::uint64_t maximumBytes)
-        : db(openStore(path)), walPath(path.string() + "-wal"), compressor(ZSTD_createCCtx(), ZSTD_freeCCtx) {
+        : db(openStore(path)), walPath(path.string() + "-wal"), compressor(sampleCompressor()) {
         const terrain_trace::Scope setup("normalized_cache_setup");
         writable = configureStore(db.get(), maximumBytes);
-        if (!compressor || ZSTD_isError(ZSTD_CCtx_setParameter(compressor.get(), ZSTD_c_checksumFlag, 1))) {
-            throw std::runtime_error("Cannot allocate normalized terrain compressor");
-        }
         const auto selector = std::string("SELECT ") + tileFields + ", id, revision "
             "FROM terrain_tiles WHERE generation = ?1 AND zoom = ?2 AND x = ?3 AND y = ?4";
         select = prepare(db.get(), selector.c_str());
@@ -697,25 +717,15 @@ struct TerrainStore::Impl {
     }
 
     EncodedTile encode(const TerrainCacheEntry& entry) {
-        const auto& tile = entry.tile;
-        const auto started = terrain_trace::now();
-        if (!validKey(tile.id, entry.generation)) throw std::invalid_argument("Invalid normalized terrain tile key");
-        if (!validMetadata(tile) || !validContributions(tile) ||
-            tile.landRefinement > TerrainLandRefinement::copernicus90) {
-            throw std::invalid_argument("Invalid normalized terrain tile metadata");
-        }
-        packSamples(tile, scratch);
-        EncodedTile encoded{&entry, std::vector<std::uint8_t>(ZSTD_compressBound(scratch.size()))};
-        const auto size = ZSTD_compress2(compressor.get(), encoded.samples.data(), encoded.samples.size(),
-            scratch.data(), scratch.size());
-        if (ZSTD_isError(size)) throw std::runtime_error("Cannot compress normalized terrain tile");
-        encoded.samples.resize(size);
-        terrain_trace::duration("normalized_cache_compression", started, tile.id, size);
-        return encoded;
+        if (!validKey(entry.tile.id, entry.generation)) throw std::invalid_argument("Invalid normalized terrain tile key");
+        if (entry.samples) return {&entry, {}, entry.samples->bytes_};
+        auto samples = encodeSamples(entry.tile, compressor.get(), scratch);
+        const std::span<const std::uint8_t> view(samples);
+        return {&entry, std::move(samples), view}; // Moving the vector keeps its storage.
     }
 
     bool writeTile(const EncodedTile& encoded, sqlite3_int64 now) {
-        const auto& [generation, tile, retention] = *encoded.entry;
+        const auto& [generation, tile, retention, prepared] = *encoded.entry;
         sqlite3_int64 id{};
         {
             const StatementUse use(publish.get());
@@ -827,6 +837,12 @@ struct TerrainStore::Impl {
     std::vector<std::uint8_t> scratch;
     bool writable{};
 };
+
+TerrainSamples::TerrainSamples(const HeightTile& tile) {
+    thread_local const Compressor compressor = sampleCompressor();
+    thread_local std::vector<std::uint8_t> scratch;
+    bytes_ = encodeSamples(tile, compressor.get(), scratch);
+}
 
 TerrainStore::TerrainStore(const std::filesystem::path& path, std::uint64_t maximumBytes)
     : impl_(std::make_unique<Impl>(path, maximumBytes)) {}

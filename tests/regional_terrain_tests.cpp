@@ -29,8 +29,10 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -465,20 +467,20 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
            "Composition copied common regional source metadata");
     expect(regionalTerrainRaster(inputs) && charted && *charted == *composed &&
            regionalTerrainGeneration(world, inputs) == key, "Chart coverage changed a normalized heightfield");
-    std::async(std::launch::async, [&] {
-        RegionalTerrainNames vocabulary;
+    {
+        PackTerrainComposer composer;
         for (int i = 0; i < 2; ++i) {
             bool complete{};
-            auto packed = composePackTerrain(world, inputs, complete, vocabulary);
-            expect(complete && packed && *packed == *charted, "Reusing an export reader changed terrain");
+            const auto packed = composer.compose(world, inputs, complete);
+            expect(complete && packed && *packed == *charted, "Sharing a decoded raster changed terrain");
         }
         auto stale = inputs;
         auto record = inputs.rasters.front().raster();
         record.identity += "-stale";
         stale.rasters.front() = {source.provider, std::move(record)};
         bool complete{};
-        expect(!composePackTerrain(world, stale, complete, vocabulary), "Export used a stale raster generation");
-    }).get();
+        expect(!composer.compose(world, stale, complete), "Export used a stale raster generation");
+    }
     inputs.charted = false;
     const auto replacement = rasterFixture(world.id, path, -2800, source);
     bool replaced{};
@@ -556,6 +558,149 @@ void regionalTileIsContinuous(const FixtureDirectory& fixture, const char* filen
     std::stop_source stop;
     stop.request_stop();
     expect(!composeRegionalTerrain(world, replacement, stop.get_token()), "Cancelled regional work published a tile");
+}
+
+struct IrregularRaster {
+    const char* name;
+    ReliefProvider provider{ReliefProvider::noaaCrm};
+    int epsg{4326};
+    bool noData{}, mask{}, alpha{};
+    double rotation{};
+    TerrainTileId id{10, 163, 395};
+};
+
+// Noise around sea level with gaps, over only a part of the tile, so that
+// sampling meets coastlines, missing pixels and every edge of the raster.
+RegionalReliefInputs irregularFixture(const FixtureDirectory& fixture, const IrregularRaster& kind) {
+    registerGdalDrivers();
+    constexpr int columns = 70, rows = 53;
+    const auto bounds = terrainTileBounds(kind.id);
+    OGRSpatialReference mercator, reference;
+    expect(mercator.importFromEPSG(3857) == OGRERR_NONE && reference.importFromEPSG(kind.epsg) == OGRERR_NONE,
+           "Missing coordinate system of an irregular fixture");
+    mercator.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+    reference.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+    const std::unique_ptr<OGRCoordinateTransformation, decltype(&OGRCoordinateTransformation::DestroyCT)> project(
+        OGRCreateCoordinateTransformation(&mercator, &reference), OGRCoordinateTransformation::DestroyCT);
+    const auto side = bounds.east - bounds.west;
+    // A raster at the antimeridian starts in the previous world copy.
+    const bool wraps = kind.id.x == 0;
+    std::array x{bounds.west + (wraps ? 0.0 : 0.13) * side, bounds.west + 0.91 * side};
+    std::array y{bounds.north + 0.2 * side, bounds.south + 0.07 * side};
+    expect(project && project->Transform(2, x.data(), y.data()), "Cannot place an irregular fixture");
+    if (wraps) x[0] -= 0.4 * (x[1] - x[0]);
+    const auto width = (x[1] - x[0]) / columns;
+    const auto height = (y[1] - y[0]) / rows;
+    const std::array transform{x[0], width, kind.rotation * width, y[0], kind.rotation * height, height};
+    const int bands = kind.alpha ? 2 : 1;
+    auto* manager = GetGDALDriverManager();
+    const Dataset source(manager->GetDriverByName("MEM")->Create("", columns, rows, bands, GDT_Float32, nullptr), GDALClose);
+    expect(source && source->SetSpatialRef(&reference) == CE_None &&
+           source->SetGeoTransform(const_cast<double*>(transform.data())) == CE_None, "Cannot create an irregular fixture");
+    std::mt19937 random(4711);
+    std::uniform_real_distribution<float> noise(-9.0F, 9.0F);
+    std::vector<float> samples(columns * rows), opacity(columns * rows, 255);
+    std::vector<std::uint8_t> mask(columns * rows, 255);
+    for (int i = 0; i < columns * rows; ++i) {
+        samples[i] = 14.0F * std::sin(static_cast<float>(i % columns) * 0.21F) +
+                     11.0F * std::cos(static_cast<float>(i / columns) * 0.17F) + noise(random);
+        const auto chance = random() % 60;
+        if (chance == 0) samples[i] = std::numeric_limits<float>::quiet_NaN();
+        if (chance == 1) samples[i] = 20'000; // Outside any elevation on Earth.
+        if (chance == 2 && kind.noData) samples[i] = -32768;
+        if (chance == 3) mask[i] = 0;
+        if (chance == 4) opacity[i] = 0;
+    }
+    const auto write = [&](GDALRasterBand* band, void* data, GDALDataType type) {
+        expect(band && band->RasterIO(GF_Write, 0, 0, columns, rows, data, columns, rows, type, 0, 0, nullptr) == CE_None,
+               "Cannot fill an irregular fixture");
+    };
+    write(source->GetRasterBand(1), samples.data(), GDT_Float32);
+    if (kind.noData) source->GetRasterBand(1)->SetNoDataValue(-32768);
+    if (kind.mask) {
+        expect(source->CreateMaskBand(GMF_PER_DATASET) == CE_None, "Cannot mask an irregular fixture");
+        write(source->GetRasterBand(1)->GetMaskBand(), mask.data(), GDT_Byte);
+    }
+    if (kind.alpha) {
+        write(source->GetRasterBand(2), opacity.data(), GDT_Float32);
+        source->GetRasterBand(2)->SetColorInterpretation(GCI_AlphaBand);
+    }
+    const auto path = fixture.path / (std::string("irregular-") + kind.name + ".tif");
+    Dataset copy(manager->GetDriverByName("GTiff")->CreateCopy(path.c_str(), source.get(), false, nullptr, nullptr, nullptr),
+                 GDALClose);
+    expect(bool(copy), "Cannot save an irregular fixture");
+    copy.reset();
+    const auto& provider = reliefProviderInfo(kind.provider);
+    return {{kind.id.zoom, kind.id.x, kind.id.y},
+            {{kind.provider, {.path = path, .landOnly = provider.landOnly,
+              .kind = provider.landOnly ? ReliefRasterKind::landDem : ReliefRasterKind::regional,
+              .datum = VerticalDatum::egm2008(), .source = std::string(provider.name),
+              .identity = rasterIdentity(path), .coverage = ReliefRasterCoverage::unchecked,
+              .nativePreview = provider.landOnly ? ReliefNativePreview::none : ReliefNativePreview::combined}}},
+            false};
+}
+
+// The export decodes whole rasters and samples a tile row by row. The viewer
+// reads blocks and samples one point at a time. They must agree exactly.
+void exportMatchesViewer(const FixtureDirectory& fixture) {
+    const std::array kinds{
+        IrregularRaster{.name = "geographic"},
+        IrregularRaster{.name = "nodata", .noData = true},
+        IrregularRaster{.name = "masked", .mask = true},
+        IrregularRaster{.name = "alpha", .alpha = true},
+        IrregularRaster{.name = "land", .provider = ReliefProvider::copernicus30, .noData = true},
+        IrregularRaster{.name = "coarse-land", .provider = ReliefProvider::copernicus90},
+        IrregularRaster{.name = "mercator", .epsg = 3857, .noData = true},
+        IrregularRaster{.name = "nad83", .epsg = 4269, .noData = true},
+        IrregularRaster{.name = "utm", .epsg = 32610, .noData = true},
+        IrregularRaster{.name = "rotated", .noData = true, .rotation = 0.09},
+        IrregularRaster{.name = "antimeridian", .noData = true, .id = {10, 0, 454}},
+    };
+    PackTerrainComposer composer;
+    PackTerrainComposer forgetful(1); // Keeps no raster beyond its current users.
+    std::vector<RegionalReliefInputs> inputs;
+    for (const auto& kind : kinds) inputs.push_back(irregularFixture(fixture, kind));
+    // Overlapping sources also exercise the blending between them.
+    auto mixed = inputs.front();
+    for (std::size_t i = 1; i < inputs.size(); ++i) {
+        if (kinds[i].id == kinds.front().id) mixed.rasters.push_back(inputs[i].rasters.front());
+    }
+    inputs.push_back(std::move(mixed));
+    // Last, so that a failure waits for the other checks before their inputs go.
+    std::vector<std::future<int>> checks;
+    for (const auto& item : inputs) {
+        checks.push_back(std::async(std::launch::async, [&] {
+            int changed{};
+            for (int zoom = 8; zoom <= 13; ++zoom) {
+                const auto shift = zoom - 10;
+                const int count = shift > 0 ? 1 << shift : 1;
+                for (int row = 0; row < count; ++row) {
+                    for (int column = 0; column < count; ++column) {
+                        HeightTile world;
+                        world.id = shift > 0 ? TerrainTileId{zoom, (item.tile.x << shift) + column, (item.tile.y << shift) + row}
+                                             : TerrainTileId{zoom, item.tile.x >> -shift, item.tile.y >> -shift};
+                        world.provenance = {"GEBCO", "2026", "Approximate mean sea level", 450.0F};
+                        for (std::size_t i = 0; i < world.elevations.size(); ++i) {
+                            world.elevations[i] = static_cast<std::int16_t>(i % 3 ? -7 : 6);
+                            world.classification[i] = i % 3 ? TerrainSurface::water : TerrainSurface::land;
+                        }
+                        const auto expected = composeRegionalTerrain(world, item);
+                        for (auto* packs : {&composer, &forgetful}) {
+                            bool complete{};
+                            const auto packed = packs->compose(world, item, complete);
+                            expect(complete && bool(packed) == bool(expected) && (!packed || *packed == *expected),
+                                   "The export and the viewer sampled an irregular raster differently");
+                        }
+                        changed += bool(expected);
+                    }
+                }
+            }
+            return changed;
+        }));
+    }
+    for (auto& check : checks) {
+        expect(check.get() > 20, "An irregular raster did not contribute to its tiles");
+    }
 }
 
 void sparseRegionalSources(const FixtureDirectory& fixture) {
@@ -1009,6 +1154,7 @@ int main() {
             ReliefProvider::noaaCrm, VerticalDatum::regional("NOAA:CRM:PUERTO_RICO_MSL"),
             "NOAA_CRM_PUERTO_RICO_MSL", fixtureTile(-66.05, 18.52),
         });
+        exportMatchesViewer(fixture);
         sharedNativeGebcoBorders(fixture);
         mixedProviderSharedEdge(fixture);
         mixedResolutionSparseCorner(fixture);
