@@ -49,7 +49,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/bbn-charts-packs
-          ref: e4f69ebc7425933531c59dbfe9add0ba22991e15
+          ref: 0efe9f91a97cb1bb53b507e2c11821538b0ce8bb
           path: writer
           persist-credentials: false
       - name: Compile four synthetic packs once on Linux amd64
@@ -61,9 +61,10 @@ jobs:
           build/terrain-store-tests --pack-reference noaa-east-3d
           build/hydro-tests --pack-reference tides-currents
           build/basemap-mesh-tests --pack-reference world-shapes
-          test "$(git -c safe.directory='*' -C writer rev-parse HEAD)" = "e4f69ebc7425933531c59dbfe9add0ba22991e15"
+          test "$(git -c safe.directory='*' -C writer rev-parse HEAD)" = "0efe9f91a97cb1bb53b507e2c11821538b0ce8bb"
           echo "Reference pack writer $(git -c safe.directory='*' -C writer rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
-          cmake -S writer -B writer-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          # bbn-pack does not use libtcd, but the configuration asks for it.
+          cmake -S writer -B writer-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTCD_LIBRARY=tcd
           cmake --build writer-build -j "$(nproc)" --target bbn-pack
           c++ -std=c++20 -O2 -Isrc/third_party tests/pack_reference/generate.cpp src/third_party/osea/reader.cpp -lcrypto -lzstd -o build/reference
           for id in noaa-east noaa-east-3d tides-currents world-shapes; do

@@ -15,6 +15,10 @@ namespace chart {
 
 class InventoryStore;
 
+// Version of the pack manifests, release tags and catalogue of bbn-charts-packs.
+// Packs of any other version are neither installed nor drawn.
+inline constexpr int packVersion = 2;
+
 // One snapshot per activation. Readers never walk staging directories or
 // resolve stored absolute paths. A registry moved with its parent still works.
 namespace pack_roots_detail {
@@ -40,7 +44,8 @@ inline void setPackRoot(const std::filesystem::path& directory) {
         sqlite::Statement rows(registry.get(),
             "SELECT a.id,a.revision,e.w,e.e,e.s,e.north FROM active a "
             "LEFT JOIN footprints f ON a.id=f.id LEFT JOIN extent e ON f.n=e.n "
-            "ORDER BY a.revision DESC,a.id");
+            "WHERE json_extract(a.manifest,'$.version')=? ORDER BY a.revision DESC,a.id");
+        rows.bind(1, packVersion);
         const auto safe = [](const std::string& value) {
             return !value.empty() && value != "." && value != ".." && value.size() <= 160 &&
                 value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") ==

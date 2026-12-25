@@ -535,10 +535,10 @@ int main(int argc, char** argv) {
     {
         const auto name = (packs / "registry.sqlite").u8string();
         auto db = sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
-        sqlite::execute(db.get(),"CREATE TABLE active(id TEXT,revision TEXT);"
+        sqlite::execute(db.get(),"CREATE TABLE active(id TEXT,revision TEXT,manifest TEXT);"
            "CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);"
            "CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);"
-                                "INSERT INTO active VALUES('tides-currents','20261221')");
+                                "INSERT INTO active VALUES('tides-currents','20261221','{\"version\":2}')");
     }
     {
         const auto file=(root/"hydro/hydro.sqlite").u8string();

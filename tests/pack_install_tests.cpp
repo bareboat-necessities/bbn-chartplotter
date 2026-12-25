@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
 // Installs small generated packs from a directory and through a simulated
 // transfer that breaks off, damages bytes or is paused.
+#include "charts/pack_roots.hpp"
 #include "downloader/http_fetch.hpp"
 #include "packs/manager.hpp"
 #include "packs/unpack.hpp"
@@ -113,7 +114,7 @@ struct Pack {
         }
         manifest = {{"id", pack}, {"name", "Fixture"}, {"revision", revision}, {"type", "hydro"},
             {"provider", "hydro"}, {"region", "world"}, {"collection", "world"}, {"format", "bbn-pack"},
-            {"version", 1}, {"portable", true}, {"byte_order", "little"}, {"feature_shards", 4}, {"depth_shades", 4},
+            {"version", chart::packVersion}, {"portable", true}, {"byte_order", "little"}, {"feature_shards", 4}, {"depth_shades", 4},
             {"compatibility", "bbn-cache-1"}, {"dependencies", json::array()}, {"generator", std::string(40, 'a')},
             {"sources", {{"fixture", "generated"}}}, {"attribution", "Generated"},
             {"coverage", {{"type", "MultiPolygon"},
@@ -173,8 +174,8 @@ void expectAbsent(const fs::path& root, const Pack& rejected) {
 namespace chart {
 void fetchHttps(const std::string& url, const fs::path& path, std::uint64_t limit, std::stop_token, long,
                 const char*) {
-    expect(url == std::string(origin) + "catalog-v1/catalog.json", "Unexpected catalogue address");
-    const auto text = json{{"version", 1}, {"packs", json::array({served->manifest})}}.dump();
+    expect(url == std::string(origin) + "catalog-v2/catalog.json", "Unexpected catalogue address");
+    const auto text = json{{"version", chart::packVersion}, {"packs", json::array({served->manifest})}}.dump();
     expect(text.size() < limit, "Oversize catalogue");
     writeFile(path, text);
 }
@@ -186,6 +187,7 @@ void fetchHttps(const std::string& url, const fs::path& path, std::uint64_t limi
         result.rangeRefused = true;
         throw RetryableDownloadError("Range refused");
     }
+    expect(url.starts_with(std::string(origin) + std::string(pack) + "-v2-"), "Unexpected volume address");
     const auto index = static_cast<std::size_t>(std::stoi(url.substr(url.size() - 3))) - 1;
     const auto& volume = served->volumes.at(index);
     expect(limit == volume.size() && options.resumeFrom < volume.size(), "Unexpected range");
@@ -384,7 +386,43 @@ int main() {
                "Pack paused while saving was downloaded again");
         expectTree(root, good, files);
 
-        std::cout << "Pack installation, damage, interruption and pause passed\n";
+        // Packs of version 1 cannot be installed. Those of an earlier release are
+        // not drawn, but can be listed, updated and removed.
+        {
+            auto old = good;
+            old.manifest["version"] = 1;
+            rejected(old, "has version 1, but this release reads version 2");
+            const Pack next("r2", files);
+            const auto downgraded = [&] {
+                served = &good;
+                root = fresh();
+                run(download);
+                expect(chart::packRoots().size() == 1, "Installed pack is not in use");
+                const auto name = (root / "registry.sqlite").u8string();
+                const auto db = sqlite::open(reinterpret_cast<const char*>(name.c_str()), SQLITE_OPEN_READWRITE);
+                sqlite::execute(db.get(), "UPDATE active SET manifest=json_set(manifest,'$.version',1)");
+                bbn::packs::configure(root, nullptr);
+                expect(chart::packRoots().empty(), "Outdated pack is still in use");
+            };
+            downgraded();
+            const auto listed = json::parse(run({"--list-installed-packs", "--json", "--offline"})).at("packs");
+            expect(listed.size() == 1 && listed[0].at("outdated") == true && listed[0].at("installed_revision") == "r1",
+                   "Outdated pack is not reported");
+            expect(run({"--verify-packs", "--offline"}).find("Skipped outdated") != std::string::npos,
+                   "Outdated pack was verified");
+            run({"--verify-pack", std::string(pack), "--offline"}, false);
+            served = &next;
+            run({"--update-packs"});
+            expect(chart::packRoots() == std::vector{fs::canonical(installed(root, next))}, "Updated pack is not in use");
+            expectTree(root, next, files);
+            run({"--prune-packs"});
+            expect(!fs::exists(installed(root, good)), "Outdated files were not pruned");
+            downgraded();
+            run({"--remove-pack", std::string(pack), "--offline"});
+            expectAbsent(root, good);
+        }
+
+        std::cout << "Pack installation, damage, interruption, pause and update passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         status = 1;
