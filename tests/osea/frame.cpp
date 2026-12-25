@@ -217,13 +217,16 @@ struct PointWriter {
     for (auto &p : paths) path(p);
   }
 };
-__extension__ typedef __int128 Wide;
-Wide twiceArea(const std::vector<Point> &ring) {
-  Wide area = 0;
+// Partial sums may wrap. The result cannot, since twice the area of half the
+// globe still fits.
+int64_t twiceArea(const std::vector<Point> &ring) {
+  uint64_t area = 0;
+  auto product = [&](const Point &a, const Point &b) {
+    return uint64_t(int64_t(a.lonE7) - ring[0].lonE7) * uint64_t(int64_t(b.latE7) - ring[0].latE7);
+  };
   for (size_t i = 1; i < ring.size(); ++i)
-    area += Wide(int64_t(ring[i - 1].lonE7) - ring[0].lonE7) * (int64_t(ring[i].latE7) - ring[0].latE7) -
-            Wide(int64_t(ring[i].lonE7) - ring[0].lonE7) * (int64_t(ring[i - 1].latE7) - ring[0].latE7);
-  return area;
+    area += product(ring[i - 1], ring[i]) - product(ring[i], ring[i - 1]);
+  return int64_t(area);
 }
 Point onGrid(Point p, int32_t grid) {
   return {int32_t(gridCell(p.lonE7, grid) * grid), int32_t(gridCell(p.latE7, grid) * grid)};

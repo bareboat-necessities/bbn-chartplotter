@@ -264,7 +264,7 @@ std::vector<Asset> Catalog::assets(std::string_view kind, Bounds area) const {
   const auto query = windows(area, false);
   std::vector<Asset> result;
   for (const auto &[name, a] : metadata.at("assets").items())
-    if (a.at("kind") == kind && reaches(squareBounds(a.at("square")), query))
+    if (a.at("kind").get_ref<const std::string &>() == kind && reaches(squareBounds(a.at("square")), query))
       result.push_back({directory_ / name, a.at("url"), a.at("sha256"), a.at("bytes")});
   return result;
 }
