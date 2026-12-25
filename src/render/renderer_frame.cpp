@@ -197,7 +197,7 @@ std::size_t Renderer::Impl::recordNightShadow(VkCommandBuffer commands, View vie
     center[0] = static_cast<float>(view.center.x * perMetre - sun_->longitude * perDegree);
     const NightShadow shadow{center, angles({right.x - view.center.x, right.y - view.center.y}),
                              angles({bottom.x - view.center.x, bottom.y - view.center.y}),
-                             static_cast<float>(sun_->latitude * perDegree), static_cast<float>(0.6 * strength)};
+                             static_cast<float>(sun_->latitude * perDegree), static_cast<float>(0.45 * strength)};
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, nightPipeline_);
     vkCmdPushConstants(commands, nightLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof(shadow), &shadow);
