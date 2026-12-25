@@ -290,7 +290,7 @@ alone does not indicate the number of valid or physically allocated bytes.
 
 ## Depth supplements
 
-When opening a standalone `.osea` file, BBN treats a sibling `.oh6` file as part of the same input. Overview, General and Coastal accept only modeled contours and areas, with a 4 MiB companion limit. A malformed or incompatible companion fails preparation. To open geography alone, place the geographic file in a directory without that companion. For regional downloads, BBN also checks each modeled companion’s digest, source identity and attribution against the catalog.
+When opening a standalone `.osea` file, BBN treats a sibling `.oh7` file as part of the same input. Overview, General and Coastal accept only modeled contours and areas, with a 4 MiB companion limit. A malformed or incompatible companion fails preparation. To open geography alone, place the geographic file in a directory without that companion. For regional downloads, BBN also checks each modeled companion’s digest, source identity and attribution against the catalog.
 
 Prepared features use the current chart vocabulary. If reverting to an older build, use a fresh cache or restore its matching feature database, inventory and meshes together. Replacing the catalog alone leaves the newer prepared features installed.
 
@@ -493,7 +493,7 @@ These figures exclude source downloads and do not measure SD card wear.
 
 ## Pacific evaluation layers
 
-The same OSEA provider, pack cache and OH6 decoder serve all regions.
+The same OSEA provider, pack cache and OH7 decoder serve all regions.
 The geographic SHA-256 stays the generation identity until a depth pack
 is present. The combined identity hashes the slice and supplement digests.
 A changed depth pack affects only the attached views. The existing

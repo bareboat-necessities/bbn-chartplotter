@@ -92,7 +92,7 @@ inline void validatePath(const Path& p, bool polygon) {
     }
 }
 inline Bytes encode(const Block& block) {
-    Bytes raw{'O','H',6};
+    Bytes raw{'O','H',7};
     auto meta = [&](const Json& j) {
         auto b = Json::to_cbor(j);
         check(j.is_object() && b.size() <= 65536);
@@ -168,7 +168,7 @@ inline Block decode(const Bytes& data) {
           ZSTD_findFrameCompressedSize(data.data(),data.size())==data.size());
     Bytes raw(size);
     check(ZSTD_decompress(raw.data(),size,data.data(),data.size())==size &&
-          raw[0]=='O' && raw[1]=='H' && raw[2]==6);
+          raw[0]=='O' && raw[1]=='H' && raw[2]==7);
     Cursor c{raw,3};
     Block b;
     b.source=c.metadata();

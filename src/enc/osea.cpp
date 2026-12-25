@@ -556,7 +556,7 @@ std::size_t oseaDepthReservation(const std::filesystem::path& depth, std::stop_t
 std::size_t oseaPreparationReservation(const std::filesystem::path& tile, std::size_t estimate,
                                        std::stop_token stop) {
     auto depth = tile;
-    depth.replace_extension(".oh6");
+    depth.replace_extension(".oh7");
     const auto geography = oseaDecoderReservation(estimate);
     if (!std::filesystem::is_regular_file(depth)) return geography;
     return std::max(geography, oseaDepthReservation(depth, stop));
@@ -607,7 +607,7 @@ DatasetMetadata readOseaRecords(const std::filesystem::path& path, const ChartRe
     }
     Classes classes;
     auto depth = path;
-    depth.replace_extension(".oh6");
+    depth.replace_extension(".oh7");
     const bool supplemented = std::filesystem::is_regular_file(depth);
     WaterMask water;
     const ChartRecordConsumer collect = [&](const ChartFeature& record) {

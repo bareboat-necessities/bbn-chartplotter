@@ -661,7 +661,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         const std::string raw(payload.begin(),payload.end());
         {
             auto companion = output;
-            companion.replace_extension(".oh6");
+            companion.replace_extension(".oh7");
             require(oseaPreparationReservation(output, mib, {}) == mib, "Geography-only budget changed");
             std::ofstream(companion, std::ios::binary) << raw << raw;
             const auto expected = hydroFrameBudget(block.size(), ZSTD_getFrameContentSize(block.data(), block.size()));
@@ -765,7 +765,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             const auto original = std::exchange(slice->pack, declared);
             rejects([&]{ cacheOseaDepth(layered, true, {}); });
             rejects([&]{ extractOseaTile(path, layered, output, {}); });
-            require(!fs::exists(fs::path(output).replace_extension(".oh6")),
+            require(!fs::exists(fs::path(output).replace_extension(".oh7")),
                     "Rejected source left a staged companion");
             slice->pack = original;
             // Attribution validation accounts for the whole pack and the
@@ -812,7 +812,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 require(bool(busy), "Could not simulate concurrent preparation");
                 const auto geography = extractOseaTile(path, modeledCell, output, {}, &resources);
                 require(geography.version() == digest(data) &&
-                        !fs::exists(fs::path(output).replace_extension(".oh6")),
+                        !fs::exists(fs::path(output).replace_extension(".oh7")),
                         "Decoder contention blocked or mislabeled the geographic tile");
                 bool denied = false;
                 try { cacheOseaDepth(modeledCell, false, {}, &resources); }
@@ -946,7 +946,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 h::Bytes frame;
                 h::varint(frame,encoded.size());
                 frame.insert(frame.end(),encoded.begin(),encoded.end());
-                std::ofstream(fs::path(output).replace_extension(".oh6"),std::ios::binary)
+                std::ofstream(fs::path(output).replace_extension(".oh7"),std::ios::binary)
                     .write(reinterpret_cast<const char*>(frame.data()),frame.size());
             };
             stage();
@@ -1002,9 +1002,9 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             // Direct-file opens bypass Catalog::open. Even a well-formed charted
             // frame following a valid model must not inject coarse soundings.
             const auto coastal = cache / "b3_0_500000000.osea";
-            const auto sidecar = fs::path(coastal).replace_extension(".oh6");
+            const auto sidecar = fs::path(coastal).replace_extension(".oh7");
             std::ofstream(coastal, std::ios::binary) << tile("B42", osea::bandBit(3));
-            fs::copy_file(fs::path(output).replace_extension(".oh6"), sidecar);
+            fs::copy_file(fs::path(output).replace_extension(".oh7"), sidecar);
             int models = 0, soundings = 0, limited = 0;
             auto inspect = [&](const ChartFeature& f) {
                 if (std::string_view(f.conversion) == Conversion::modeledDepth) ++models;
@@ -1036,7 +1036,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         payload.clear();
         h::varint(payload,block.size());
         payload.insert(payload.end(),block.begin(),block.end());
-        std::ofstream(fs::path(output).replace_extension(".oh6"),std::ios::binary)
+        std::ofstream(fs::path(output).replace_extension(".oh7"),std::ios::binary)
             .write(reinterpret_cast<const char*>(payload.data()),payload.size());
         groups=0;
         const auto survey = readOseaRecords(output,[&](const ChartFeature& f) {
@@ -1053,10 +1053,10 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 "Disabled Sylt sidecar restored cached depths");
 #endif
         extractOseaTile(path, cell, output, {});
-        require(!fs::exists(fs::path(output).replace_extension(".oh6")), "Stale depth survived geography extraction");
+        require(!fs::exists(fs::path(output).replace_extension(".oh7")), "Stale depth survived geography extraction");
         std::ofstream(depth, std::ios::binary) << std::string(raw.size(), 'x');
         rejects([&]{extractOseaTile(path,views.back(),output,{});});
-        require(!fs::exists(fs::path(output).replace_extension(".oh6")), "Corrupt depth staged");
+        require(!fs::exists(fs::path(output).replace_extension(".oh7")), "Corrupt depth staged");
         fs::resize_file(depth,raw.size()-1);
         rejects([&]{extractOseaTile(path,views.back(),output,{});});
         fs::remove(depth);

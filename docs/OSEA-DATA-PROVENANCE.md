@@ -39,7 +39,7 @@ The list describes the reviewed source configuration, not a promise that every s
 | [RV Littorina L13-20](https://doi.org/10.1594/PANGAEA.938628) | Narrow Fehmarn Belt research strip | CC BY 4.0 | Unknown vertical reference. No soundings or safety assessment; do not extend past the raster footprint. |
 | [SOCIB coastal topobathymetries](https://doi.org/10.5281/zenodo.20379067) | Cala Millor, Muro and Son Bou 10 m grids, selected pinned 2024 survey times | CC BY 4.0 | Credit researchers and SOCIB, preserve geoid reference and QC status. Gridded values are interpolated, not charted soundings. |
 
-CC BY sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unless explicitly noted. The source-specific citations, dates and transformation records are packaged in [OSEA-NOTICES.md](OSEA-NOTICES.md) and catalog headers. The ODbL geography and separately licensed OH6 attachments are independently encoded; the MIT software license does not relicense the data. Combining layers for display does not eliminate the original obligations.
+CC BY sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) unless explicitly noted. The source-specific citations, dates and transformation records are packaged in [OSEA-NOTICES.md](OSEA-NOTICES.md) and catalog headers. The ODbL geography and separately licensed OH7 attachments are independently encoded; the MIT software license does not relicense the data. Combining layers for display does not eliminate the original obligations.
 
 ## What is not redistributed
 

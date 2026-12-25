@@ -482,7 +482,7 @@ ProviderCell extractOseaTile(const fs::path& pack, const ProviderCell& cell, con
     directory.features = directory.surfaces = false;
     osea::read(tile, directory, {}, {}, stop);
     auto companion = target;
-    companion.replace_extension(".oh6");
+    companion.replace_extension(".oh7");
     // Never keep a companion from a previous use of this staging path.
     if (companion == target) throw std::runtime_error("Invalid OSEA staging path");
     fs::remove(companion);
