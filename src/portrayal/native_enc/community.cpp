@@ -213,9 +213,10 @@ CommunityMark communityMark(std::string_view type, const ChartFeature& feature) 
         mark.symbols = {"OSM_OBJECT"};
         mark.stroke = plainLine;
         mark.onStructure = false;
-        auto label = kind(feature);
-        if (label.empty()) label = type.starts_with("osea:Unknown-") ? "unknown object" : readableType(type);
-        caption(mark.caption, std::move(label));
+        // The first label short enough for the chart: its tags, then its class.
+        caption(mark.caption, kind(feature));
+        if (mark.caption.empty() && !type.starts_with("osea:Unknown-")) caption(mark.caption, readableType(type));
+        if (mark.caption.empty()) mark.caption = "unknown object";
         return mark;
     }
     if (!row->symbol.empty()) mark.symbols = {row->symbol};

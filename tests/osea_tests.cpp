@@ -1712,6 +1712,10 @@ void communityObjects(const fs::path& cache) {
             communityMark("osea:Unknown-250", later).caption == "unknown object", "A new class has no label");
     later.sourceAttributes = {{"man_made", "wave_power"}};
     require(communityMark("osea:Unknown-250", later).caption == "wave power", "A new class hides what its tags say");
+    later.sourceAttributes = {{"man_made", "offshore_platform_support_structure"}};
+    require(communityMark("osea:TidalPool", later).caption == "Tidal pool" &&
+            communityMark("osea:OffshorePlatformSupportStructure", later).caption == "unknown object",
+            "A label too long for the chart leaves an object without one");
     test::OseaBlock block{{}, 7999};
     const auto expected = [](const std::string& type) { return "way/" + type; };
     std::int32_t x = 100000;
