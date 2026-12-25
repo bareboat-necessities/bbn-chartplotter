@@ -133,7 +133,8 @@ void readDepth(Tile &t, const Json &depth, const Json &headers, const Json &asse
   for (const auto &[id, datum] : sources) {
     if (headers.contains(id)) {
       const auto &header = headers.at(id);
-      require(header.at("dataset") == id && header.at("units") == "m" && header.at("datum") == datum,
+      // The key names the source. Survey headers do not repeat it.
+      require(header.value("dataset", id) == id && header.at("units") == "m" && header.at("datum") == datum,
               "invalid depth source");
       surveyed |= header.at("kind") != "modeled";
     } else {

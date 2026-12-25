@@ -494,6 +494,16 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             rejects([&] { readOseaCatalogue(au, {}); });
         }
         {
+            // The published survey headers have no field for their own ID.
+            auto surveyed = sample;
+            const std::string id = "PANGAEA.972152";
+            surveyed["hydrography"][id] = {{"datum","MSL"},{"kind","interpolated"},{"units","m"}};
+            surveyed["tiles"][0]["depth"] = {{"bytes",64},{"sha256",digest("depth")},{"source",id},{"datum","MSL"}};
+            std::ofstream(au) << surveyed;
+            const auto cells = readOseaCatalogue(au, {});
+            require(cells.size() == 2 && cells[0].osea->depthSource == id, "Survey header without an ID rejected");
+        }
+        {
             // A datum can be a sentence. The reference must repeat it exactly.
             auto imas = sample;
             const std::string id = "au-imas-sydney-shallow",
