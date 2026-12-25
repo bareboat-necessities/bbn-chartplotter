@@ -26,6 +26,11 @@ namespace chart::widgets {
 class TouchControls {
 public:
     static constexpr double buttonSize = 48;
+    // Side of a round button at another scale, in a window of this size.
+    [[nodiscard]] static double buttonSide(Point size, double scale);
+    // Room of the three buttons between these edges, a column or else a row.
+    // Empty without room for either.
+    [[nodiscard]] static Bounds buttonArea(Point size, double top, double bottom, double scale);
 
     struct Tile {
         // SDLK_UNKNOWN asks the application to quit.
@@ -51,6 +56,10 @@ public:
         double top{}, bottom{};
         // The lower edge of the menu and keypad. Only the status bar stays visible below it.
         double sheetBottom{};
+        // Size of the buttons, relative to the text on them.
+        double buttonScale{1};
+        // A new magnification changes the size without a new window, and keeps the menu.
+        double magnification{1};
         bool allow{}; // False hides every control.
         bool zoom{};  // False leaves only what is already open.
         std::vector<Tile> tiles{};

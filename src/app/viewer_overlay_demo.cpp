@@ -4,6 +4,7 @@
 
 #include "app/viewer.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "ui/magnification.hpp"
 #include "ui/selection_inspector.hpp"
 #include "ui/touch_crosshair.hpp"
 #include "ui/viewer_interaction.hpp"
@@ -152,7 +153,8 @@ void showOverlayDemo(const Options& options) {
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, options.width, options.height,
         SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI), SDL_DestroyWindow);
     if (!window) throw std::runtime_error(SDL_GetError());
-    setWindowScale(window.get(), options.uiScale.value_or(1));
+    setWindowScale(window.get(), fitMagnification({options.magnify.value_or(1)}, options.uiScale.value_or(1),
+                                                  {double(options.width), double(options.height)}).window);
     Renderer renderer(window.get(), options.rendering);
     SelectionInspector inspector(options.pickTolerance, options.rendering.resources);
     TouchCrosshair crosshair(options.touchCrosshair);

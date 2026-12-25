@@ -40,12 +40,13 @@ struct NumberControls {
 };
 
 struct Layout {
-    Layout(Point size, std::size_t page, std::size_t layerCount, bool touch) {
+    Layout(Point size, std::size_t page, std::size_t layerCount, bool touch, double buttonScale) {
         const auto inset = std::min({8., size.x / 24, size.y / 24});
         const auto available = size.y - 2 * inset;
         const auto scale = std::clamp(available / 150, 0.1, 1.0);
         const auto header = (touch ? 50 : 46) * scale;
-        rowHeight = (touch ? 48 : 36) * scale;
+        // Rows for a mouse have no margin to spare around their text.
+        rowHeight = (touch ? std::clamp(48 * buttonScale, 36., 72.) : 36) * scale;
         const auto footer = (touch ? 54 : 40) * scale;
         const auto slots = std::max<std::size_t>(1, layerCount);
         const bool paged = slots > maximumPageRows || available < header + slots * rowHeight + footer;
@@ -242,7 +243,7 @@ void LayerMenu::setEntries(std::span<const LayerMenuEntry> entries) {
     } else {
         focus_ = current.size() + control;
     }
-    const Layout layout(size_, page_, current.size(), touch_);
+    const Layout layout(size_, page_, current.size(), touch_, buttonScale_);
     page_ = focus_ < current.size() ? focus_ / layout.rows : std::min(page_, layout.pageCount - 1);
     changeControls();
 }
@@ -254,7 +255,7 @@ void LayerMenu::setViewport(Point size, double bottomInset) {
     if (size == size_) return;
     size_ = size;
     const auto count = model_.entries().size();
-    const Layout layout(size_, page_, count, touch_);
+    const Layout layout(size_, page_, count, touch_, buttonScale_);
     page_ = focus_ < count ? focus_ / layout.rows : std::min(page_, layout.pageCount - 1);
     changeControls();
 }
@@ -263,7 +264,16 @@ void LayerMenu::setTouch(bool touch) {
     if (touch_ == touch) return;
     touch_ = touch;
     const auto count = model_.entries().size();
-    const Layout layout(size_, page_, count, touch_);
+    const Layout layout(size_, page_, count, touch_, buttonScale_);
+    page_ = focus_ < count ? focus_ / layout.rows : std::min(page_, layout.pageCount - 1);
+    changeControls();
+}
+
+void LayerMenu::setButtonScale(double scale) {
+    if (buttonScale_ == scale) return;
+    buttonScale_ = scale;
+    const auto count = model_.entries().size();
+    const Layout layout(size_, page_, count, touch_, buttonScale_);
     page_ = focus_ < count ? focus_ / layout.rows : std::min(page_, layout.pageCount - 1);
     changeControls();
 }
@@ -287,7 +297,7 @@ void LayerMenu::select(std::size_t control) {
     focus_ = control;
     const auto count = model_.entries().size();
     if (control < count) {
-        const auto page = control / Layout(size_, page_, count, touch_).rows;
+        const auto page = control / Layout(size_, page_, count, touch_, buttonScale_).rows;
         if (page != page_) changeControls();
         page_ = page;
     }
@@ -295,7 +305,7 @@ void LayerMenu::select(std::size_t control) {
 }
 
 void LayerMenu::turnPage(int direction) {
-    const Layout layout(size_, page_, model_.entries().size(), touch_);
+    const Layout layout(size_, page_, model_.entries().size(), touch_, buttonScale_);
     if (direction < 0 && page_ > 0) select((page_ - 1) * layout.rows);
     if (direction > 0 && page_ + 1 < layout.pageCount) select((page_ + 1) * layout.rows);
 }
@@ -332,7 +342,7 @@ void LayerMenu::activate(Target target) {
 std::optional<LayerMenu::Target> LayerMenu::hit(Point position) const {
     if (!ready_) return {};
     const auto count = model_.entries().size();
-    const Layout layout(size_, page_, count, touch_);
+    const Layout layout(size_, page_, count, touch_, buttonScale_);
     const Controls actions(count);
     if (!open()) return statusVisible_ && contains(layout.badge, position) ? std::optional{Target{actions.status}} : std::nullopt;
     if (contains(layout.packs(), position)) return Target{actions.packs};
@@ -453,7 +463,7 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
     const auto shownColour = color(162, 227, 195);
     const auto hiddenColour = color(251, 203, 136);
     const auto count = entries.size();
-    const Layout layout(size_, page_, count, touch_);
+    const Layout layout(size_, page_, count, touch_, buttonScale_);
     const Controls actions(count);
     const auto scaling = layout.textScale;
     auto label = [&](Point at, std::string value, double width, double fontSize, bool left = false,

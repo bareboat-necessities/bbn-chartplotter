@@ -3,6 +3,7 @@
 */
 
 #include "render/renderer_impl.hpp"
+#include "render/window_scale.hpp"
 
 namespace chart {
 namespace {
@@ -76,6 +77,12 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
         !std::isfinite(tolerance) || tolerance < 0) return result;
     tolerance = std::min(tolerance, 32.0);
     const auto& frame = presentedView_;
+    if (space == PixelSpace::logical) {
+        // The window can have a new scale that is not on screen yet.
+        const auto scale = windowScale(window_) / frame.windowScale;
+        pixel = {pixel.x * scale, pixel.y * scale};
+        tolerance *= scale;
+    }
     const ChartCoordinates coordinates(frame.camera, frame.logical, frame.framebuffer);
     const auto logical = space == PixelSpace::framebuffer ? coordinates.framebufferToLogical(pixel) : pixel;
     if (logical.x < 0 || logical.x >= frame.logical.x || logical.y < 0 || logical.y >= frame.logical.y) return result;
@@ -144,7 +151,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
         if (chart.meshPage && !chartPageIntersects(*chart.meshPage,
                 {projected.x, projected.y, projected.x, projected.y})) continue;
         const auto& tile = *draw.tile;
-        const ViewFootprint nearProbe(probeView, {0, 0}, tolerance + chartSymbolMarginPixels +
+        const ViewFootprint nearProbe(probeView, {0, 0}, tolerance + symbolMargin(frame.symbolScale) +
             std::max(std::abs(draw.layoutOffset.x), std::abs(draw.layoutOffset.y)));
         if (!nearProbe.intersects(tile.bounds, draw.shift)) continue;
         const auto origin = Point{tile.origin.x + draw.shift, tile.origin.y};

@@ -507,10 +507,11 @@ OverlayBatch MeasureTool::drawControls() {
         paint.box(button_, {open_ ? ink.line : ink.edge, held(Action::toggle) ? ink.pressed : ink.base,
                             open_ ? 2. : 1.}, 96, 8);
         const auto tint = open_ ? ink.line : ink.ink;
-        paint.box({center.x - 17, center.y - 8, center.x + 17, center.y + 8}, {tint, 0, 2}, 97, 2);
+        const auto s = (button_.east - button_.west) / buttonSize;
+        paint.box({center.x - 17 * s, center.y - 8 * s, center.x + 17 * s, center.y + 8 * s}, {tint, 0, 2 * s}, 97, 2 * s);
         for (int i = -2; i <= 2; ++i) {
-            const auto x = center.x + i * 6;
-            paint.box({x - 1, center.y - 7, x + 1, center.y + (i % 2 ? -2. : 1.)}, {tint, tint, 0}, 97);
+            const auto x = center.x + i * 6 * s;
+            paint.box({x - s, center.y - 7 * s, x + s, center.y + (i % 2 ? -2. : 1.) * s}, {tint, tint, 0}, 97);
         }
     }
     if (panel_.valid()) {

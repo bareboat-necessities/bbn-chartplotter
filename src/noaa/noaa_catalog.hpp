@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "core/navigation.hpp"
 #include "charts/chart_viewport.hpp"
 #include "charts/chart_inventory.hpp"
 #include "charts/inventory_store.hpp"
@@ -27,7 +28,8 @@ using NoaaMotion = ChartMotion;
 NoaaArea parseNoaaArea(std::string_view coordinates, std::string_view option = "--area");
 std::vector<std::string> noaaCellsForArea(const NoaaArea& area, const std::filesystem::path& cacheDir,
                                          bool refresh, bool offline, std::stop_token stop = {});
-NoaaViewport noaaViewport(View view, Point logicalSize);
+// Charts are read this far beyond the view, for symbols that reach into it.
+NoaaViewport noaaViewport(View view, Point logicalSize, double symbolMargin = chartSymbolMarginPixels);
 // Charts by display scale and coverage, the same way online and offline:
 // every chart of the preferred bands, then finer charts where those leave a
 // visible gap. Offline, only cached charts are candidates.

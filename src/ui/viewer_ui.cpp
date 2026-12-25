@@ -63,7 +63,29 @@ bool ViewerUi::measureInput(const SDL_Event& event, Interaction& interaction) {
     return consumed;
 }
 
+bool ViewerUi::magnify(const SDL_Event& event) {
+    if (event.type != SDL_KEYDOWN) return false;
+    const auto [key, mod] = std::pair{event.key.keysym.sym, event.key.keysym.mod};
+    if (!(mod & KMOD_CTRL) || (mod & (KMOD_GUI | KMOD_ALT))) return false;
+    // Drop separate sizes, so that everything visibly follows the key.
+    auto& size = layers_.magnification;
+    switch (key) {
+    case SDLK_EQUALS:
+    case SDLK_PLUS:
+    case SDLK_KP_PLUS: size = {stepMagnification(size.factor, true)}; break;
+    case SDLK_MINUS:
+    case SDLK_KP_MINUS: size = {stepMagnification(size.factor, false)}; break;
+    case SDLK_0:
+    case SDLK_KP_0: size = {}; break;
+    case SDLK_m: size = {cycleMagnification(size.factor)}; break; // The tile of the touch menu.
+    default: return false;
+    }
+    layerMenu_.setEntries(layers_.entries(options_));
+    return true;
+}
+
 ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interaction& interaction) {
+    if (magnify(event)) return Action::magnified;
     if (event.type == SDL_FINGERDOWN && event.tfinger.touchId != SDL_MOUSE_TOUCHID) touchscreen_ = true;
     if (event.type == SDL_WINDOWEVENT) measureInput(event, interaction);
     if (packs_.handle(event, size)) {
@@ -93,6 +115,7 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
     }
     const bool menuWasOpen = layerMenu_.open();
     layerMenu_.setTouch(touchActive());
+    layerMenu_.setButtonScale(buttonScale_);
     layerMenu_.setViewport(size, statusHeight());
     if (layerMenu_.handle(event)) {
         interaction.cancelGesture();
@@ -231,7 +254,7 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
         return area.west >= 4 && area.north + 4 <= next.bottom &&
             std::ranges::none_of(panels, covers) && std::ranges::none_of(badges, covers);
     };
-    constexpr auto side = MeasureTool::buttonSize;
+    const auto side = buttonSide(size);
     const Bounds below{box.right - side, box.rulerTop(), box.right, box.rulerTop() + side};
     const Bounds beside{box.left - 8 - side, box.top, box.left - 8, box.top + side};
     // The scale badge can reach the place beside the compass.
@@ -263,8 +286,16 @@ double ViewerUi::chartBottom(Point size) const {
     return size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height();
 }
 
+Bounds ViewerUi::touchButtons(Point size) const {
+    if (!buttonsActive()) return {};
+    const NavigationLayout box(size.x, layers_.gps, layers_.compass);
+    return TouchControls::buttonArea(size, box.rulerTop() + buttonSide(size) + 8,
+                                     chartBottom(size) - (attributionLayout_ ? 18 : 0), buttonScale_);
+}
+
 bool ViewerUi::underTouchButtons(Point size, double east) const {
-    return buttonsActive() && east > size.x - TouchControls::buttonSize - 10;
+    const auto buttons = touchButtons(size);
+    return buttons.valid() && east > buttons.west;
 }
 
 bool ViewerUi::touchActive() const {
@@ -285,6 +316,8 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
         {SDLK_l, KMOD_LSHIFT, tr("Layers")},
         {SDLK_k, KMOD_LCTRL, tr("Chart packs")},
         {SDLK_m, 0, tr("Measure distance")},
+        {.key = SDLK_m, .modifiers = KMOD_LCTRL, .title = tr("Magnification"),
+            .value = std::format("{:.0f}%", layers_.magnification.factor * 100), .stay = true},
         {.key = SDLK_p, .title = tr("Colors"), .value = tr(frame.palette == ChartPalette::day ? "Day" :
             frame.palette == ChartPalette::dusk ? "Dusk" : "Night"), .stay = true},
         {.key = SDLK_d, .title = tr("Detail"), .value = tr(display.visibility.mode == DeclutterMode::standard ? "Standard" :
@@ -325,6 +358,8 @@ void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
         .top = std::max(box.rulerTop(), ruler.valid() ? ruler.north : 0) + 8,
         .bottom = chartBottom(size) - (attributionLayout_ ? 18 : 0),
         .sheetBottom = size.y - statusHeight(),
+        .buttonScale = buttonScale_,
+        .magnification = layers_.magnification.factor,
         .allow = active && !menuOpen() && !crosshair_.detailsOpen(),
         .zoom = !measure_.open() && !statusBar_.expanded(),
         .labels = {ui::tr("Menu"), ui::tr("Cancel"), ui::tr("Apply")}};
@@ -390,6 +425,7 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
 #endif
     crosshair_.draw(renderer_, inspector_);
     layerMenu_.setTouch(touchActive());
+    layerMenu_.setButtonScale(buttonScale_);
     layerMenu_.setViewport(frame.logical, statusHeight());
     layerMenu_.draw(renderer_, !frame.batchMode);
     std::optional<GeoPoint> boat;

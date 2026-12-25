@@ -101,13 +101,16 @@ public:
     bool following() const { return layers_.follow; }
     void suspendFollow();
     bool tick(Interaction&, const navigation::NavigationState*, bool& moved);
-    enum class Action { none, redraw, providersChanged, quiltChanged };
+    // magnified is a key that sets every size, even if nothing changes for this run.
+    enum class Action { none, redraw, magnified, providersChanged, quiltChanged };
     [[nodiscard]] Action handle(const SDL_Event& event, Point size, Interaction& interaction);
     void handlePick(Interaction::Action action, Point position, bool finger = false);
     // The next key pressed on the touch controls.
     [[nodiscard]] std::optional<SDL_Event> takeInput() { return touch_.takeInput(); }
     [[nodiscard]] bool updateInspection();
     void invalidate(bool moved);
+    // Size of the buttons without small text, in logical pixels of the magnified window.
+    void setButtonScale(double scale) { buttonScale_ = scale; }
     void draw(UiFrame frame, const ActivePlan& plan);
     [[nodiscard]] bool presented();
     void reportVisibility(const VisibilityReport& report, Point center) const;
@@ -120,10 +123,16 @@ private:
     [[nodiscard]] bool touchActive() const;
     // The zoom and menu buttons, which a mouse needs as well.
     [[nodiscard]] bool buttonsActive() const;
+    bool magnify(const SDL_Event& event);
+    [[nodiscard]] double buttonSide(Point size) const {
+        return widgets::TouchControls::buttonSide(size, buttonScale_);
+    }
+    // Where the touch buttons go while no panel is under them. Empty without them.
+    [[nodiscard]] Bounds touchButtons(Point size) const;
     // A panel that reaches this far east leaves a strip below it for a row of touch
     // buttons and the attribution.
     [[nodiscard]] bool underTouchButtons(Point size, double east) const;
-    static constexpr double touchRowHeight = 82;
+    [[nodiscard]] double touchRowHeight(Point size) const { return buttonSide(size) + 34; }
     // Top of the lower controls.
     [[nodiscard]] double chartBottom(Point size) const;
     [[nodiscard]] std::vector<widgets::TouchControls::Tile> touchMenu(const UiFrame& frame) const;
@@ -143,7 +152,7 @@ private:
     void indicators(const UiFrame&, const ActivePlan&);
     navigation::ZoomLevel zoom_{};
     std::string reference_;
-    std::optional<std::tuple<Point, ChartPalette, std::string, std::string, unsigned, double>> indicators_;
+    std::optional<std::tuple<Point, ChartPalette, std::string, std::string, unsigned, double, double>> indicators_;
     widgets::OverlayBlock indicatorOverlays_{std::numeric_limits<OverlayId>::max() - 5000};
     void updateAttribution(bool visible, const UiFrame& frame, bool community, unsigned depth);
 
@@ -159,6 +168,7 @@ private:
     widgets::TouchControls touch_;
     const TouchMode touchMode_;
     bool touchscreen_{};
+    double buttonScale_{1};
     StatusBar statusBar_;
     bool traceStatus_{};
     std::string lastStatus_;

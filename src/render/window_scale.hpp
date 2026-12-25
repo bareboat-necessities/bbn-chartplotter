@@ -19,10 +19,12 @@ namespace chart {
 // without desktop scaling, such as a phone display driven through X11. The
 // window carries the extra factor, so the renderer and the input agree on it.
 inline constexpr double maximumWindowScale = 4;
+// The scale of the display and the user's magnification multiply.
+inline constexpr double maximumMagnifiedScale = 4 * maximumWindowScale;
 inline constexpr const char* windowScaleKey = "bbn-window-scale";
 
 inline void setWindowScale(SDL_Window* window, double scale) {
-    const auto thousandths = std::lround(std::clamp(scale, 0.5, maximumWindowScale) * 1000);
+    const auto thousandths = std::lround(std::clamp(scale, 0.5, maximumMagnifiedScale) * 1000);
     SDL_SetWindowData(window, windowScaleKey, reinterpret_cast<void*>(static_cast<std::intptr_t>(thousandths)));
 }
 

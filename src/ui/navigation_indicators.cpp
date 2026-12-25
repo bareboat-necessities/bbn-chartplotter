@@ -51,7 +51,7 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
     auto layout = std::tuple{size, frame.palette,
                              box.unitsTop()+32 <= size.y-statusHeight()-piano_.height() ?
                                  ui::tr(units.label()) : std::string{}, warning, flags,
-                             compass ? frame.view.rotation : 0.};
+                             compass ? frame.view.rotation : 0., buttonScale_};
     if (indicators_ == layout) return;
     auto paint = indicatorOverlays_.painter();
     const bool night = frame.palette == ChartPalette::night;
@@ -124,7 +124,8 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
             label({box.right-w/2,y},text,w-16,16,amber);
         } else {
             const auto light = night ? color(237,137,108) : dusk ? color(250,225,194) : color(255,255,255);
-            const double height = size.x < 490 ? 29. : 36.;
+            // These letters are large already, like the buttons.
+            const double height = (size.x < 490 ? 29. : 36.) * std::clamp(buttonScale_, .5, 1.);
             paint.add(OverlayAnnotation{{box.right-95,y},text,false,186,OverlayAnnotation::Style::embossed},
                       {light,0,1,height}, 96);
         }

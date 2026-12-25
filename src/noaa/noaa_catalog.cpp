@@ -889,7 +889,7 @@ std::vector<std::string> noaaCellsForArea(const NoaaArea& area, const fs::path& 
     return cellsForArea(bounds, openCatalog(cacheDir / "noaa", refresh, offline, stop)->records, stop);
 }
 
-NoaaViewport noaaViewport(View view, Point logicalSize) {
+NoaaViewport noaaViewport(View view, Point logicalSize, double symbolMargin) {
     // Cells that relief lifts partly into view are visible too.
     const auto visibleSize = displayedSize(view, logicalSize);
     const auto bounds = viewportBounds(view, visibleSize);
@@ -907,9 +907,9 @@ NoaaViewport noaaViewport(View view, Point logicalSize) {
     // Promote progressively from overview to berthing as display scale approaches
     // each NOAA usage band, using ground distance and the ENC display pixel size.
     const double scale = displayedScale(view);
-    const auto margin = chartSymbolMarginPixels + 0.25 * std::min(logicalSize.x, logicalSize.y);
+    const auto margin = symbolMargin + 0.25 * std::min(logicalSize.x, logicalSize.y);
     return {area, chartBandForScale(scale), std::pair{longitude(view.center.x), latitude(view.center.y)}, view,
-            ChartPageRequest{viewportBounds(view, logicalSize, chartSymbolMarginPixels),
+            ChartPageRequest{viewportBounds(view, logicalSize, symbolMargin),
                              viewportBounds(view, logicalSize, margin), view.metersPerPixel,
                              viewportBounds(view, logicalSize)}, visibleSize};
 }

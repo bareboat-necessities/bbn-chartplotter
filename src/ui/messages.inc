@@ -600,6 +600,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Bóják és világítótornyok"sv, // hu
     },
     {
+        "Button size"sv, // en
+        "Tamaño de botones"sv, // es
+        "Taille des boutons"sv, // fr
+        "Размер кнопок"sv, // ru
+        "Größe der Tasten"sv, // de
+        "Tamanho dos botões"sv, // pt
+        "Dimensione pulsanti"sv, // it
+        "Knopgrootte"sv, // nl
+        "Knappstørrelse"sv, // nb
+        "Knappstorlek"sv, // sv
+        "Painikkeiden koko"sv, // fi
+        "ボタンの大きさ"sv, // ja
+        "버튼 크기"sv, // ko
+        "Rozmiar przycisków"sv, // pl
+        "Розмір кнопок"sv, // uk
+        "Düğme boyutu"sv, // tr
+        "حجم الأزرار"sv, // ar
+        "Μέγεθος κουμπιών"sv, // el
+        "按钮大小"sv, // zh
+        "اندازه دکمه‌ها"sv, // fa
+        "Величина дугмади"sv, // sr
+        "Velikost tlačítek"sv, // cs
+        "Mărimea butoanelor"sv, // ro
+        "Gombok mérete"sv, // hu
+    },
+    {
         "Cache over quota"sv, // en
         "Caché por encima de la cuota"sv, // es
         "Quota de cache dépassé"sv, // fr
@@ -1040,6 +1066,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Rovina mapy"sv, // cs
         "Planul hărții"sv, // ro
         "Térképsík"sv, // hu
+    },
+    {
+        "Chart symbol size"sv, // en
+        "Tamaño de símbolos"sv, // es
+        "Taille des symboles"sv, // fr
+        "Размер знаков карты"sv, // ru
+        "Größe der Kartensymbole"sv, // de
+        "Tamanho dos símbolos"sv, // pt
+        "Dimensione simboli"sv, // it
+        "Grootte kaartsymbolen"sv, // nl
+        "Størrelse på kartsymboler"sv, // nb
+        "Storlek på kartsymboler"sv, // sv
+        "Karttamerkkien koko"sv, // fi
+        "海図記号の大きさ"sv, // ja
+        "해도 기호 크기"sv, // ko
+        "Rozmiar symboli"sv, // pl
+        "Розмір знаків карти"sv, // uk
+        "Harita simgesi boyutu"sv, // tr
+        "حجم رموز الخريطة"sv, // ar
+        "Μέγεθος συμβόλων"sv, // el
+        "海图符号大小"sv, // zh
+        "اندازه نمادهای نقشه"sv, // fa
+        "Величина симбола карте"sv, // sr
+        "Velikost značek mapy"sv, // cs
+        "Mărimea simbolurilor"sv, // ro
+        "Térképjelek mérete"sv, // hu
     },
     {
         "Chart symbols"sv, // en
@@ -2756,6 +2808,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "RŮZNÉ JEDN."sv, // cs
         "UNITĂȚI MIXTE"sv, // ro
         "VEGYES"sv, // hu
+    },
+    {
+        "Magnification"sv, // en
+        "Ampliación"sv, // es
+        "Agrandissement"sv, // fr
+        "Увеличение"sv, // ru
+        "Vergrößerung"sv, // de
+        "Ampliação"sv, // pt
+        "Ingrandimento"sv, // it
+        "Vergroting"sv, // nl
+        "Forstørrelse"sv, // nb
+        "Förstoring"sv, // sv
+        "Suurennus"sv, // fi
+        "拡大率"sv, // ja
+        "확대"sv, // ko
+        "Powiększenie"sv, // pl
+        "Збільшення"sv, // uk
+        "Büyütme"sv, // tr
+        "التكبير"sv, // ar
+        "Μεγέθυνση"sv, // el
+        "放大"sv, // zh
+        "بزرگ‌نمایی"sv, // fa
+        "Увећање"sv, // sr
+        "Zvětšení"sv, // cs
+        "Mărire"sv, // ro
+        "Nagyítás"sv, // hu
     },
     {
         "Measure distance"sv, // en
