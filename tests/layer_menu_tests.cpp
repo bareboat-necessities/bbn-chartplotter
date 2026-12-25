@@ -422,6 +422,88 @@ void testViewerUiPresentation() {
     expect(!ui.statusHeight(), "Status appeared on a batch render");
 }
 
+void testViewerUiOverzoom() {
+    using namespace chart;
+    using namespace chart::app;
+    const Video video;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("Overzoom test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         800, 480, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    Renderer renderer(window.get(), {.samples = 1});
+    SelectionInspector inspector(5, {});
+    ViewerLayers layers;
+    ViewerUi ui(renderer, inspector, false, layers, {.offline = true});
+    const Bounds bounds{-10000, -10000, 10000, 10000};
+    const std::vector<ChartStackEntry> stack{{"US5PORT1", 10000, 5, bounds}};
+    Chart chart{.name = "US5PORT1", .bounds = bounds};
+    ActivePlan plan;
+    plan.charts.push_back({&chart});
+    // The chart fits 2.8 m/px, so this magnifies it five times.
+    UiFrame frame{.logical = windowSize(window.get()), .view = {{0, 0}, 0.56, 0, 0}, .palette = ChartPalette::day};
+    const auto present = [&] {
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            SDL_PumpEvents();
+            ui.draw(frame, plan);
+            if (renderer.draw(frame.view)) {
+                if (ui.presented()) continue;
+                return renderer.visibilityReport();
+            }
+            SDL_Delay(10);
+        }
+        throw std::runtime_error("Overzoom label did not settle");
+    };
+    ui.piano().setStack(stack, plan, frame.view.center);
+    const auto shown = present();
+    layers.showZoom = false;
+    const auto without = present().uiElements;
+    expect(without < shown.uiElements, "The overzoom label was not shown");
+    layers.showZoom = true;
+    const auto settled = present();
+    expect(settled.uiElements == shown.uiElements, "The overzoom label did not return");
+
+    for (int step = 1; step <= 3; ++step) {
+        frame.view.center.x = 40 * step;
+        expect(!ui.piano().centerChart(frame.view.center), "The camera did not leave the stack center");
+        expect(present().uiGeneration == settled.uiGeneration, "Panning redrew the overzoom label");
+    }
+    frame.view.metersPerPixel = 0.5;
+    expect(present().uiElements == settled.uiElements, "Zooming hid the overzoom label");
+    frame.view.metersPerPixel = 2.8;
+    expect(present().uiElements == without, "Zooming out kept the overzoom label");
+    frame.view.metersPerPixel = 0.56;
+    expect(present().uiElements == settled.uiElements, "Zooming back in did not restore the overzoom label");
+
+    // Another chart reaches the center while the controls are hidden. It is not magnified.
+    const Chart fine{.name = "US5PORT2", .bounds = bounds};
+    ActivePlan next;
+    next.charts.push_back({&fine});
+    std::swap(plan, next);
+    frame.batchMode = true;
+    ui.piano().setStack({{"US5PORT2", 2000, 5, bounds}}, plan, frame.view.center);
+    present();
+    frame.batchMode = false;
+    frame.view.center.x += 40;
+    const auto moved = present().uiElements;
+    layers.showZoom = false;
+    expect(present().uiElements == moved, "The overzoom label compared with a chart from before it was hidden");
+    layers.showZoom = true;
+    std::swap(plan, next);
+
+    // The chart leaves the plan while its page is replaced.
+    ui.piano().setStack(stack, plan, frame.view.center);
+    expect(present().uiElements == settled.uiElements, "The overzoom label did not follow the center chart");
+    plan.charts.clear();
+    plan.pending = {"US5PORT1"};
+    ui.piano().setStack(stack, plan, frame.view.center);
+    expect(present().uiElements == settled.uiElements, "Replacing a page hid the overzoom label");
+    plan.pending.clear();
+    ui.piano().setStack(stack, plan, frame.view.center);
+    const auto empty = present().uiElements;
+    layers.showZoom = false;
+    expect(present().uiElements == empty, "The overzoom label outlived its chart");
+}
+
 void testViewerUiMeasure() {
     using namespace chart;
     using namespace chart::app;
@@ -837,11 +919,12 @@ int main(int argc, char** argv) {
             testPagingThroughRuntimeLayers();
             testNumericPointerAndKeyboard();
             testViewerUiPresentation();
+            testViewerUiOverzoom();
             testViewerUiMeasure();
             testLayersOnPhoneInLandscape();
             testViewerUiByTouch();
             testViewerUiByMouse();
-            std::cout << "Layer menu paging, numeric controls, Apply, viewer UI presentation, measuring, touch and mouse passed\n";
+            std::cout << "Layer menu paging, numeric controls, Apply, viewer UI presentation, overzoom, measuring, touch and mouse passed\n";
             return 0;
         }
         expect(argc == 1, "Usage: layer-menu-tests [--visual]");

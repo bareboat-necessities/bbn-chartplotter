@@ -13,34 +13,41 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
     const bool controls = !frame.batchMode && !(layers_.geoPanel && size.x < 510) &&
         !menuOpen() && !crosshair_.detailsOpen() && !statusBar_.expanded() &&
         size.x >= 240 && size.y >= 160;
-    const bool visible = controls && !frame.worldOverview && !frame.official && layers_.display.showsNautical();
+    const bool charted = !frame.worldOverview && !frame.official && layers_.display.showsNautical();
+    const bool visible = controls && charted;
     Units units;
     std::string warning;
-    // The center chart lookup lags the camera while it pans or zooms. Only
-    // magnification needs it: the units follow the drawn charts, so the
-    // label must not disappear on every frame of a camera move.
-    if (visible) {
-        if (key && reference_ != key->id) {
+    // The center chart lookup lags the camera while it pans or zooms. Until it
+    // catches up, keep comparing with the last center chart, so that the labels
+    // do not blink on every frame of a camera move. Follow it while the labels
+    // are hidden too, so that they do not return with an older chart.
+    if (!charted) {
+        scaleReference_ = {};
+    } else {
+        const bool settled = piano_.current(frame.view.center);
+        if (settled && scaleReference_.id != (key ? key->id : std::string{})) {
             zoom_ = ZoomLevel::normal;
-            reference_ = key->id;
+            scaleReference_ = {.id = key ? key->id : std::string{}};
         }
         for (const auto& active : plan.charts) {
             const auto& chart = *active.chart;
             const auto& page = chart.rasterPage;
-            if (layers_.showUnits) {
+            if (visible && layers_.showUnits) {
                 if (page) units.add(printedUnit(page->depthUnits));
                 else if (layers_.display.shows(ChartLayer::soundings) &&
                          std::ranges::any_of(chart.tiles, [](const Tile& t) { return t.layer == ChartLayer::soundings; }))
                     units.add(layers_.display.soundingUnit);
             }
-            if (!key || !layers_.showZoom || chart.id() != key->id) continue;
-            const auto native = page && page->panelScale ? page->panelScale :
+            if (!key || chart.id() != key->id) continue;
+            scaleReference_.native = page && page->panelScale ? page->panelScale :
                 chart.compilationScale ? chart.compilationScale : key->scale;
-            const auto ratio = magnification(native, displayedScale(frame.view), zoom_);
+            scaleReference_.approximate = page || isCommunityChart(chart.id()) || !chart.compilationScale;
+        }
+        if (visible && layers_.showZoom) {
+            const auto ratio = magnification(scaleReference_.native, displayedScale(frame.view), zoom_);
             zoom_ = ratio ? ratio->level : ZoomLevel::normal;
-            if (zoom_ == ZoomLevel::normal) continue;
-            const bool approximate = page || isCommunityChart(chart.id()) || !chart.compilationScale;
-            warning = std::format("{}{:.1f}x", approximate ? "~" : "", ratio->factor);
+            if (zoom_ != ZoomLevel::normal)
+                warning = std::format("{}{}x", scaleReference_.approximate ? "~" : "", magnificationText(ratio->factor));
         }
     }
     const bool compass = controls && layers_.compass;

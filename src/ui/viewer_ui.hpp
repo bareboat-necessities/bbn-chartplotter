@@ -151,7 +151,12 @@ private:
     widgets::OverlayBlock vesselOverlays_{std::numeric_limits<OverlayId>::max() - 6000};
     void indicators(const UiFrame&, const ActivePlan&);
     navigation::ZoomLevel zoom_{};
-    std::string reference_;
+    // The last known center chart. It stands in while a camera move awaits the next stack.
+    struct ScaleReference {
+        std::string id;
+        double native{};
+        bool approximate{};
+    } scaleReference_;
     std::optional<std::tuple<Point, ChartPalette, std::string, std::string, unsigned, double, double>> indicators_;
     widgets::OverlayBlock indicatorOverlays_{std::numeric_limits<OverlayId>::max() - 5000};
     void updateAttribution(bool visible, const UiFrame& frame, bool community, unsigned depth);

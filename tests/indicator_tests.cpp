@@ -15,6 +15,8 @@ int main() {
     check(magnification(380, 100, ZoomLevel::warning)->level == ZoomLevel::enlarged);
     check(magnification(979, 100, ZoomLevel::extreme)->level == ZoomLevel::extreme);
     check(magnification(969, 100, ZoomLevel::extreme)->level == ZoomLevel::warning);
+    check(magnificationText(2.04) == "2.0" && magnificationText(9.94) == "9.9");
+    check(magnificationText(9.96) == "10" && magnificationText(45.3) == "45");
     using Layout = chart::app::NavigationLayout;
     for (double width : {240., 480., 490., 800., 1280., 2560.}) {
         for (bool gps : {false,true}) for (bool compass : {false,true}) {
