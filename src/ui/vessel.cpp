@@ -100,9 +100,10 @@ bool ViewerUi::tick(Interaction& input, const NavigationState* feed, bool& moved
             point = geodesicDirect(point, *s.courseTrue, *s.speedMetresPerSecond * lookAheadSeconds_);
         view.center = nearestWorldCopy(toProjected(point), view.center.x);
     }
+    if (following()) mobFramed_ = false;
     // While somebody aims at the chart it must not slip away under the finger.
-    if (following() || mob_.placing()) mobFramed_ = false;
-    if (mobFramed_ && mob_.panel().valid())
+    if (mob_.placing()) mobShown_ = false;
+    else if (mobFramed_ && mob_.panel().valid())
         view = mob_.framed(view, input.viewport(), freeChart(input.viewport()), std::exchange(mobShown_, false));
     if (view != input.view()) {
         input.track(view);

@@ -197,6 +197,15 @@ void testAccidents() {
     quiet("A press survived the loss of the window");
     expect(!bench.touch(SDL_FINGERDOWN, {200, 200}) && !bench.press(SDLK_SPACE) &&
            !bench.press(SDLK_SPACE, KMOD_LCTRL | KMOD_LSHIFT) && !bench.press(SDLK_ESCAPE), "Took input of the chart");
+    // A finger that slips off in a seaway and comes back still counts.
+    {
+        Bench slipped;
+        slipped.touch(SDL_FINGERDOWN, center);
+        slipped.touch(SDL_FINGERMOTION, {center.x + 120, center.y});
+        slipped.touch(SDL_FINGERMOTION, center);
+        slipped.touch(SDL_FINGERUP, center);
+        expect(slipped.mob.active(), "A finger that came back was ignored");
+    }
     // The palm of the hand must not stop the finger.
     bench.touch(SDL_FINGERDOWN, center, 1);
     expect(bench.touch(SDL_FINGERDOWN, {200, 200}, 2) && bench.touch(SDL_FINGERUP, {200, 200}, 2), "Another finger went to the chart");
@@ -380,6 +389,17 @@ void testFraming() {
         expect(widgets::contains(area, mark) && widgets::contains(area, boat), "The mark or the boat is out of view " + name);
         expect(bench.mob.framed(view, size, area, false) == view, "The chart moves without need " + name);
     };
+    {
+        // A mark set by hand without a boat stays where it was tapped, at any scale.
+        Bench bench({360, 640}, false);
+        bench.press(SDLK_PAUSE);
+        bench.frame.view.metersPerPixel = 500;
+        bench.update();
+        bench.mob.place({200, 250});
+        bench.update();
+        expect(bench.mob.framed(bench.frame.view, bench.frame.size, {12, 130, 300, 400}, false) == bench.frame.view,
+               "The chart jumped after a tap");
+    }
     for (const auto size : screens) for (const auto rotation : {0., 130.}) for (const auto away : {0., 60., 5000.}) {
         Bench bench(size);
         const Bounds area{12, 90, size.x - 70, size.y - 120};
@@ -429,8 +449,12 @@ void testStorage() {
                bench.mob.takeShow() == mark.position.has_value(),
                "A restart lost the mark");
     }
-    writeManOverboard(directory, {});
-    writeManOverboard(directory, {});
+    // Another viewer may have started its own mark in the meantime.
+    const ManOverboardMark ours{pressedAt, harbor, 0s}, theirs{pressedAt + 1min, harbor, 0s};
+    writeManOverboard(directory, theirs);
+    removeManOverboard(directory, ours);
+    expect(readManOverboard(directory).has_value(), "Ending one mark removed another");
+    for (int again = 0; again < 2; ++again) removeManOverboard(directory, theirs);
     expect(!readManOverboard(directory), "An ended mark came back");
     for (const auto* damaged : {"", "MAN-OVERBOARD-1", "MAN-OVERBOARD-2\n1 0 0\n", "MAN-OVERBOARD-1\n1 0 1 40.5\n",
                                 "MAN-OVERBOARD-1\n1 0 1 91 0\n", "MAN-OVERBOARD-1\n1 0 1 nan 0\n", "MAN-OVERBOARD-1\n-1 0 0\n",

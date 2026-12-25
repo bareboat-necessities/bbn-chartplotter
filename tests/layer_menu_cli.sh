@@ -176,6 +176,8 @@ start_plotter() {
     xdotool windowfocus --sync "$window"
     wait_for 'a settled view' settled_view
 }
+# Something in the way of the file stands for a full disk, which gets another chance.
+mkdir -p "$mark/obstacle"
 start_plotter
 xdotool key ctrl+space
 wait_for 'a mark without a position' grep -q '^Man overboard | .* UTC | no position$' "$log"
@@ -183,6 +185,8 @@ xdotool mousemove --window "$window" 300 200 click 1
 wait_for 'a mark on the chart' grep -Eq '^Man overboard \| .* UTC \| [0-9]+°[0-9.]+′N  [0-9]+°[0-9.]+′W$' "$log"
 xdotool key --delay 150 Escape Escape ctrl+s
 wait_for 'a viewer that stays open' status_equals 'Viewer status | Hidden'
+rm -r "$mark"
+wait_for 'the retried mark' test -f "$mark"
 cp "$mark" "$work/marked"
 kill -KILL "$plotter_pid"
 wait "$plotter_pid" 2>/dev/null || true

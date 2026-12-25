@@ -119,7 +119,8 @@ struct ViewerState {
     int presented = 0;
     Activity chartActivity{Activity::idle};
     std::optional<chart::NoaaSession> lastSaved = startup.saved;
-    std::optional<ManOverboardMark> savedMark{};
+    std::optional<ManOverboardMark> loggedMark{}, savedMark{};
+    std::chrono::steady_clock::time_point nextMarkSave{};
     bool reportedSaveError = false;
     bool discoveredInventory = false;
     // Chart vertices hold palette tokens, so a palette change only swaps the
@@ -233,6 +234,13 @@ struct ViewerState {
         return true;
     }
 
+    void closeSafetyInput() {
+        if (!status.safetyInput) return;
+        status.safetyInput.reset();
+        SDL_StopTextInput();
+        dirty = true;
+    }
+
     bool handleSafetyInput(const SDL_Event& event) {
         const auto key = event.type == SDL_KEYDOWN ? event.key.keysym.sym : SDLK_UNKNOWN;
         if (initialReady && followViewport && !status.official &&
@@ -251,8 +259,7 @@ struct ViewerState {
             }
             status.safetyError.clear();
         } else if (key == SDLK_ESCAPE) {
-            status.safetyInput.reset();
-            SDL_StopTextInput();
+            closeSafetyInput();
         } else if (key == SDLK_BACKSPACE) {
             if (!status.safetyText.empty()) status.safetyText.pop_back();
             status.safetyError.clear();
@@ -274,8 +281,7 @@ struct ViewerState {
                                     0, 0, {}, {}, {}};
                     loader.requestSafety(status.requestedSafety, chartViewport(interaction.view(), windowSize(window.get())));
                 }
-                status.safetyInput.reset();
-                SDL_StopTextInput();
+                closeSafetyInput();
             } catch (const std::invalid_argument& failure) {
                 status.safetyError = failure.what();
             }
@@ -316,25 +322,32 @@ struct ViewerState {
         }
     }
 
-    // The mark outlives a crash or a power cut.
-    void keepManOverboard() {
+    // The mark outlives a crash or a power cut. A slow disk must not hold up its
+    // panel, so this comes after the frame. A full disk gets another chance.
+    void keepManOverboard(bool closing = false) {
+        if (startup.batchMode) return;
         const auto& mark = ui.manOverboard().mark();
-        if (startup.batchMode || mark == savedMark) return;
-        if (mark && !savedMark && status.safetyInput) {
-            status.safetyInput.reset();
-            SDL_StopTextInput();
+        const bool changed = mark != loggedMark;
+        if (changed) {
+            if (!loggedMark) closeSafetyInput();
+            loggedMark = mark;
+            std::clog << "Man overboard | " << (mark ? describe(*mark) : "ended") << std::endl;
         }
-        savedMark = mark;
-        std::clog << "Man overboard | " << (mark ? describe(*mark) : "ended") << std::endl;
+        const auto now = std::chrono::steady_clock::now();
+        if (mark == savedMark || (!changed && !closing && now < nextMarkSave)) return;
+        const auto& directory = options.sources.cacheDirectory;
         try {
-            writeManOverboard(options.sources.cacheDirectory, mark);
+            if (mark) writeManOverboard(directory, *mark);
+            else removeManOverboard(directory, *savedMark);
+            savedMark = mark;
         } catch (const std::exception& failure) {
-            std::cerr << "Could not save the man overboard mark: " << failure.what() << '\n';
+            if (changed) std::cerr << "Could not save the man overboard mark: " << failure.what() << '\n';
+            nextMarkSave = now + std::chrono::seconds{2};
         }
     }
 
     void restoreManOverboard() {
-        savedMark = readManOverboard(options.sources.cacheDirectory);
+        savedMark = loggedMark = readManOverboard(options.sources.cacheDirectory);
         if (savedMark) ui.restoreManOverboard(*savedMark);
     }
 
@@ -367,7 +380,8 @@ struct ViewerState {
             }
         }
 #endif
-        if (!ui.menuOpen() && !ManOverboard::shortcut(event) && handleSafetyInput(event)) return;
+        if (ManOverboard::shortcut(event)) closeSafetyInput();
+        else if (!ui.menuOpen() && handleSafetyInput(event)) return;
         if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) dirty = true;
         const auto magnification = status.layers.magnification;
         const auto input = ui.handle(event, size, interaction);
@@ -1060,12 +1074,12 @@ struct ViewerState {
 
     void run() {
         while (running) {
+            keepManOverboard();
             const chart::terrain_trace::Frame traceFrame(terrainTraceFrame);
             const auto uploads = pumpEvents();
             if (!running) break;
             dirty |= ui.updateInspection();
             if (!startup.batchMode) dirty |= ui.tick(interaction, feed, moved);
-            keepManOverboard();
             if (auto update = loader.take()) applyLoadUpdate(*update);
             updatePalette();
             if (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) continue;
@@ -1106,7 +1120,7 @@ struct ViewerState {
 
     void shutdown() {
         SDL_HideWindow(window.get());
-        keepManOverboard();
+        keepManOverboard(true);
         loader.cancel();
         if (terrain) terrain->cancel();
         if (noaa) noaa->cancel();

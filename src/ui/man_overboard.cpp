@@ -4,6 +4,7 @@
 
 #include "cache/cache_file.hpp"
 #include "core/graticule.hpp"
+#include "platform/files.hpp"
 #include "ui/language.hpp"
 #include "ui/man_overboard.hpp"
 #include "ui/measure_tool.hpp"
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <format>
 #include <fstream>
 #include <locale>
@@ -292,7 +294,9 @@ View ManOverboard::framed(View view, Point size, const Bounds& area, bool force)
         std::max(std::abs(a.x - b.x) / width, std::abs(a.y - b.y) / height) / 0.65);
     const Bounds inner{area.west + width * 0.06, area.south + height * 0.06,
                        area.east - width * 0.06, area.north - height * 0.06};
-    if (!force && contains(inner, a) && contains(inner, b) && view.metersPerPixel <= wanted * 3) return view;
+    // Only a boat that comes back calls for a closer look.
+    const bool close = !way_ || view.metersPerPixel <= wanted * 3;
+    if (!force && close && contains(inner, a) && contains(inner, b)) return view;
     view.metersPerPixel = wanted;
     view.center = middle;
     const auto center = camera().projectedAtScreen({size.x * 0.5, size.y * 0.5});
@@ -523,22 +527,18 @@ std::optional<ManOverboardMark> readManOverboard(const std::filesystem::path& ca
                             positions ? std::optional{point} : std::nullopt, std::chrono::seconds{age}};
 }
 
-void writeManOverboard(const std::filesystem::path& cacheDirectory, const std::optional<ManOverboardMark>& mark) {
-    const auto path = cacheDirectory / fileName;
-    if (!mark) {
-        std::filesystem::remove(path);
-        return;
-    }
-    StagedFile publication(path);
-    std::ofstream output(publication.path());
-    output.imbue(std::locale::classic());
-    output.exceptions(std::ios::badbit | std::ios::failbit);
-    output << format << '\n' << mark->pressed.time_since_epoch().count() << ' ' << mark->fixAge.count() << ' '
-           << (mark->position ? 1 : 0);
-    if (mark->position) output << std::format(" {:.9f} {:.9f}", mark->position->latitude, mark->position->longitude);
-    output << '\n';
-    output.close();
-    publication.publish();
+void writeManOverboard(const std::filesystem::path& cacheDirectory, const ManOverboardMark& mark) {
+    auto text = std::format("{}\n{} {} {}", format, mark.pressed.time_since_epoch().count(), mark.fixAge.count(),
+                            mark.position ? 1 : 0);
+    if (mark.position) text += std::format(" {:.9f} {:.9f}", mark.position->latitude, mark.position->longitude);
+    text += '\n';
+    publishFile(cacheDirectory / fileName, {{reinterpret_cast<const std::uint8_t*>(text.data()), text.size()}}, true);
+    platform::syncDirectory(cacheDirectory);
+}
+
+void removeManOverboard(const std::filesystem::path& cacheDirectory, const ManOverboardMark& ended) {
+    if (const auto stored = readManOverboard(cacheDirectory); stored && stored->pressed != ended.pressed) return;
+    if (std::filesystem::remove(cacheDirectory / fileName)) platform::syncDirectory(cacheDirectory);
 }
 
 std::string describe(const ManOverboardMark& mark) {

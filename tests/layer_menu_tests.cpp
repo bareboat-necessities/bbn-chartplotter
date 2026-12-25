@@ -854,6 +854,14 @@ void testViewerUiManOverboard() {
     expect(interaction.view().center != framed.center, "The chart does not stay where the user moves it");
     tap(mob.control(Mob::show).center());
     expect(std::abs(interaction.view().center.x - framed.center.x) < 1, "Show did not bring the mark back");
+    // Moving the mark holds the chart still. Giving that up follows the boat again.
+    tap(mob.control(Mob::move).center());
+    const auto still = interaction.view();
+    sail(geodesicDirect(boat, 40, 9000));
+    present();
+    expect(mob.placing() && interaction.view() == still, "The chart slipped away while placing the mark");
+    tap(mob.control(Mob::back).center());
+    expect(interaction.view().metersPerPixel > still.metersPerPixel, "The chart lost the boat after Move mark");
     // Esc asks to end. It must not close the viewer.
     expect(press(SDLK_ESCAPE) == ViewerUi::Action::redraw && mob.control(Mob::remove).valid(), "Esc closed the viewer");
     expect(press(SDLK_ESCAPE) == ViewerUi::Action::redraw && !mob.control(Mob::remove).valid(), "Esc did not go back");
@@ -872,6 +880,19 @@ void testViewerUiManOverboard() {
                "The key does not work under panel " + std::to_string(i));
         end();
     }
+
+    // The keypad of the viewer goes away with the key. Nothing else asks for a second frame.
+    frame.status.editor = "Safety contour (m) 5_";
+    present();
+    expect(ui.touchControls().keypadOpen() && !mob.button().valid(), "The keypad did not open");
+    frame.status.editor.clear();
+    bool ignored{};
+    (void)ui.handle(key(SDLK_PAUSE), frame.logical, interaction);
+    ui.tick(interaction, &feed, ignored);
+    ui.draw(frame, plan);
+    expect(mob.panel().valid(), "The panel waits for another frame after the keypad");
+    present();
+    end();
 
     // Without a position the next tap on the chart sets the mark, instead of inspecting there.
     feed.clear();

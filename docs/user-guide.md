@@ -311,7 +311,9 @@ The details panel also displays supporting text from the selected ENC, including
 
 > The mark is where the boat was, not where the person is now. Wind and current move them, so keep somebody watching. The line back ignores land, depth and hazards.
 
-The red **MOB** button stays at the lower left of the chart in every window. Tap it once, or hold it like on other plotters. **Ctrl+Space** and **Pause** do the same from the keyboard, under every menu and panel. The mark is the boat's position when your finger came down, not when it lifted. If you touched the button by accident, slide off it before you lift.
+The red **MOB** button is at the lower left of the chart in every window, or beside a panel that is open there. The menu **☰** covers it and has a **Man overboard** tile instead. Tap the button once, or hold it for a second like on other plotters. **Ctrl+Space** and **Pause** do the same from the keyboard, under every menu and panel.
+
+The mark is the boat's position when your finger came down, not when it lifted. If you touched the button by accident, slide off it and lift within that second. After that, use **End**.
 
 The viewer closes whatever covers the chart, turns off **Follow vessel** and brings the boat and the mark into view. It keeps both there until you move the chart. The panel shows:
 

@@ -64,7 +64,7 @@ bool ViewerUi::measureInput(const SDL_Event& event, Interaction& interaction) {
 }
 
 bool ViewerUi::chartCovered() const {
-    return menuOpen() || crosshair_.detailsOpen() || statusBar_.expanded() || touch_.menuOpen() || touch_.keypadOpen();
+    return menuOpen() || crosshair_.detailsOpen() || statusBar_.expanded() || touch_.menuOpen();
 }
 
 void ViewerUi::uncoverChart(Interaction& interaction) {
@@ -89,7 +89,7 @@ void ViewerUi::uncoverChart(Interaction& interaction) {
 
 bool ViewerUi::mobInput(const SDL_Event& event, Interaction& interaction) {
     // The menu may have opened after the last frame, over the button.
-    if (!ManOverboard::shortcut(event) && !mob_.capturing() && chartCovered()) return false;
+    if (!ManOverboard::shortcut(event) && !mob_.capturing() && (chartCovered() || touch_.keypadOpen())) return false;
     if (!mob_.handle(event)) return false;
     interaction.cancelGesture();
     piano_.cancel();
@@ -323,10 +323,10 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
     }
 }
 
-void ViewerUi::layoutMob(const UiFrame& frame) {
+void ViewerUi::layoutMob(const UiFrame& frame, bool keypad) {
     mob_.layout({.size = frame.logical, .view = frame.view, .palette = frame.palette,
                  .bottom = chartBottom(frame.logical) + mob_.height(), .buttonScale = buttonScale_,
-                 .allow = !frame.batchMode && !chartCovered()});
+                 .allow = !frame.batchMode && !keypad && !chartCovered()});
 }
 
 void ViewerUi::drawMob(const UiFrame& frame) {
@@ -489,7 +489,7 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
             }
         }
     }
-    layoutMob(frame);
+    layoutMob(frame, !editor.empty() && touchActive());
     // The frame ends above the bars that fill the width of the window. The
     // narrower piano floats over it, so that it does not move the frame.
     renderer_.setGraticule(layers_.graticule ? std::optional{GraticuleStyle{frame.palette,

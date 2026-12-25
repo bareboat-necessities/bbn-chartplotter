@@ -129,9 +129,10 @@ private:
     bool mobInput(const SDL_Event& event, Interaction& interaction);
     // Closes everything that covers the chart, like Esc in each panel.
     void uncoverChart(Interaction& interaction);
-    // A menu, a keypad or a full page of details is over the chart.
+    // A menu or a full page of details is over the chart. The keypad covers it too, but
+    // opens and closes only as a frame is drawn.
     [[nodiscard]] bool chartCovered() const;
-    void layoutMob(const UiFrame& frame);
+    void layoutMob(const UiFrame& frame, bool keypad);
     void drawMob(const UiFrame& frame);
     // The part of the window without panels, for the boat and the mark.
     [[nodiscard]] Bounds freeChart(Point size) const;

@@ -183,9 +183,12 @@ private:
     std::optional<std::tuple<GeoPoint, GeoPoint, double, ChartPalette>> line_;
 };
 
-// The mark of the last session, kept beside its last view until it is ended.
+// The mark of the last session, kept beside its last view until it is ended. Once
+// they return, a write and a removal survive a power cut.
 [[nodiscard]] std::optional<ManOverboardMark> readManOverboard(const std::filesystem::path& cacheDirectory);
-void writeManOverboard(const std::filesystem::path& cacheDirectory, const std::optional<ManOverboardMark>& mark);
+void writeManOverboard(const std::filesystem::path& cacheDirectory, const ManOverboardMark& mark);
+// Leaves a mark that another viewer has started since.
+void removeManOverboard(const std::filesystem::path& cacheDirectory, const ManOverboardMark& ended);
 // For the log: time, position and where it came from.
 [[nodiscard]] std::string describe(const ManOverboardMark& mark);
 
