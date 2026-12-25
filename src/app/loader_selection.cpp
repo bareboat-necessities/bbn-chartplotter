@@ -22,7 +22,7 @@ bool overlapsWrapped(Bounds area, Bounds other, double period) {
 
 bool navigationVector(std::string_view id) {
     // NOAA IDs are unqualified. A local file with the same name has a prefix.
-    return id.find(':') == id.npos || isCommunityChart(id);
+    return id.find(':') == id.npos || isCommunityChart(id) || isLegacyChart(id);
 }
 
 unsigned idleMeshJobs(unsigned workers, std::chrono::steady_clock::duration quiet) {

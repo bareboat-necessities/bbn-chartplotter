@@ -20,9 +20,9 @@ namespace chart {
 // The delivery service and the chart producer can be different organizations.
 enum class ChartProducer : std::uint8_t {
     empty, noaa, usace, armyCorps, elwis, bsh, hamburg, unknown, brazil, peru,
-    agency550, agency553, agency7984, count
+    agency550, agency553, agency7984, cm93, count
 };
-enum class InventoryStandard : std::uint8_t { empty, s57, s101, bsbKap, marine, inland, bsb, count };
+enum class InventoryStandard : std::uint8_t { empty, s57, s101, bsbKap, marine, inland, bsb, cm93, count };
 enum class HorizontalCrs : std::uint8_t { empty, epsg4326, count };
 enum class MeasurementUnit : std::uint8_t { empty, metres, feet, fathoms, count };
 
@@ -32,12 +32,12 @@ inline constexpr std::array<std::string_view, static_cast<unsigned>(ChartProduce
     "Bundesamt für Seeschifffahrt und Hydrographie", "Hamburg Port Authority", "Unknown chart producer",
     "Diretoria de Hidrografia e Navegação (DHN) / Centro de Hidrografia da Marinha (CHM)",
     "Dirección de Hidrografía y Navegación (DIHIDRONAV)",
-    "550", "553", "7984"
+    "550", "553", "7984", "C-MAP (CM93 v2)"
 };
 inline constexpr auto& spellings(ChartProducer) { return producerNames; }
 inline constexpr auto spellings(InventoryStandard) {
     return std::array<std::string_view, static_cast<unsigned>(InventoryStandard::count)>{
-        "", "S-57", "S-101", "BSB/KAP", "marine-s57", "ienc-2.4", "bsb-kap"};
+        "", "S-57", "S-101", "BSB/KAP", "marine-s57", "ienc-2.4", "bsb-kap", "cm93-v2"};
 }
 inline constexpr auto spellings(HorizontalCrs) {
     return std::array<std::string_view, static_cast<unsigned>(HorizontalCrs::count)>{"", "EPSG:4326"};

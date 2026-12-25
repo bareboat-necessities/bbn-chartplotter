@@ -230,6 +230,9 @@ add_library(chart-data STATIC
     src/downloader/downloads.cpp src/downloader/noaa_bulk.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
     src/downloader/http_fetch.cpp src/downloader/osea_catalog.cpp
     src/third_party/osea/reader.cpp src/enc/osea.cpp
+    src/legacy_cm93v2/attributes.cpp src/legacy_cm93v2/catalogue.cpp src/legacy_cm93v2/cell_reader.cpp
+    src/legacy_cm93v2/conversion.cpp src/legacy_cm93v2/dataset.cpp src/legacy_cm93v2/dictionary.cpp
+    src/legacy_cm93v2/grid.cpp src/legacy_cm93v2/import.cpp src/legacy_cm93v2/package.cpp
     src/downloader/chart_provider.cpp src/downloader/usace_catalog.cpp src/downloader/elwis_catalog.cpp
     src/downloader/brazil_raster_catalog.cpp src/downloader/peru_raster_catalog.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
@@ -412,7 +415,7 @@ string(SHA256 SCENE_VERSION "${SCENE_INPUT_HASHES}")
 # These sources draw S-57 charts exactly as the previous ones did, so their
 # prepared scenes stay valid. Any later source change has its own fingerprint
 # and invalidates them.
-if(SCENE_VERSION STREQUAL "325093bcc473c09b1e4b0311d6341ca17cd792656ba8e7b0b812311bf74d92d2")
+if(SCENE_VERSION STREQUAL "e23fabb56387f8e5b6c5cf67ae562ddf3b244bb949eda9f8b4beb93d2336dc57")
     set(SCENE_VERSION "5ba5f9b661611db7f00f2961a7b15fb92201fad80911c225980cbc0c2c5bb2e1")
 endif()
 
@@ -433,6 +436,7 @@ if(TARGET chart-feature-store)
 endif()
 install(FILES src/third_party/osea/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.osea)
 install(FILES docs/OSEA-NOTICES.md docs/OSEA-DATA-PROVENANCE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+install(FILES src/legacy_cm93v2/NOTICE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME CM93-NOTICE.md)
 install(FILES src/third_party/mapbox/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME COPYING.mapbox-earcut)
 
 if(BBN_GDAL_ROOT)
@@ -789,6 +793,11 @@ if(BUILD_TESTING)
     set_property(TARGET osea-tests PROPERTY EXCLUDE_FROM_ALL FALSE)
     add_test(NAME osea-tests COMMAND osea-tests)
     set_tests_properties(osea-tests PROPERTIES TIMEOUT 15)
+
+    add_executable(cm93-tests tests/cm93_tests.cpp)
+    target_link_libraries(cm93-tests PRIVATE chart-data deps::chart-data LibLZMA::LibLZMA)
+    add_test(NAME cm93-tests COMMAND cm93-tests)
+    set_tests_properties(cm93-tests PROPERTIES TIMEOUT 30)
 
     add_executable(provider-catalog-tests tests/provider_catalog_tests.cpp)
     target_link_libraries(provider-catalog-tests PRIVATE chart-data deps::chart-data)

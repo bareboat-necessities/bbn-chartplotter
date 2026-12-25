@@ -662,13 +662,36 @@ void testInlandOverCommunity() {
     expect(chartAt(activation.plan().charts, channel) == &background, "Hiding ELWIS must expose OSEA");
 }
 
+void testOfficialOverLegacy() {
+    using namespace chart;
+    // The same band and area. The old chart has the finer scale and a later name.
+    auto legacy = makeChart("US4XXXXX", {-1, -1, 1, 1});
+    legacy.inventoryId = "cm93:D03900858";
+    legacy.compilationScale = 50'000;
+    auto official = makeChart("US4APPRA", {-1, -1, 0, 1});
+    auto finer = makeChart("US5LEGAC", {-0.5, -0.5, 0.5, 0.5});
+    finer.inventoryId = "cm93:F03900858";
+    for (const bool officialFirst : {false, true}) {
+        ChartActivation activation;
+        activation.setDesired(wanted(1, 5, {-1, -1, 1, 1}, {legacy.id(), official.id(), finer.id()}));
+        for (const auto* chart : officialFirst ? std::array{&official, &legacy, &finer} : std::array{&finer, &legacy, &official}) {
+            activation.addResident(*chart);
+        }
+        activation.update();
+        const auto& charts = activation.plan().charts;
+        expect(chartAt(charts, mercator(-0.8, 0)) == &official && chartAt(charts, mercator(0.8, 0)) == &legacy &&
+               chartAt(charts, mercator(-0.2, 0)) == &finer,
+               "An official chart lies above CM93 of its band and below finer CM93 charts");
+    }
+}
+
 void testProviderLayers() {
     using namespace chart;
     const NoaaArea area{-1, -1, 1, 1};
     const std::array sources{
         std::pair{ChartProvider::noaa, "US5TEST1"}, std::pair{ChartProvider::local, "file:8:/US5TEST"},
         std::pair{ChartProvider::usace, "usace:TEST"}, std::pair{ChartProvider::elwis, "elwis:TEST"},
-        std::pair{ChartProvider::openseamap, "openseamap:TEST"},
+        std::pair{ChartProvider::openseamap, "openseamap:TEST"}, std::pair{ChartProvider::cm93, "cm93:F03900858"},
         std::pair{ChartProvider::brasil, "brasil:123"}, std::pair{ChartProvider::peru, "peru:123"}};
     std::list<Chart> residents;
     ChartActivation activation;
@@ -1421,6 +1444,7 @@ int main() {
         testScaleTransitions();
         testCoveragePolygons();
         testInlandOverCommunity();
+        testOfficialOverLegacy();
         testProviderLayers();
         testCommunityGapFill();
         testChartPiano(root / "piano");

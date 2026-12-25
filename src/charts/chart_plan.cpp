@@ -297,6 +297,7 @@ bool paintsBelow(const ActiveChart& left, const ActiveChart& right) {
                           chart.encSource.archiveIndex.value_or(std::numeric_limits<std::size_t>::max()),
                           std::string_view(chart.encSource.fingerprint)};
     };
+    if (a.usageBand == b.usageBand && isLegacyChart(a.id()) != isLegacyChart(b.id())) return isLegacyChart(a.id());
     if (a.usageBand != b.usageBand || a.compilationScale != b.compilationScale) {
         if (left.role == ChartRole::fill) {
             return std::pair{b.usageBand, a.compilationScale} < std::pair{a.usageBand, b.compilationScale};
@@ -459,7 +460,9 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
         // Community charts only fill gaps, so the finest one claims a place first.
         const bool community = isCommunityChart(candidate->id);
         if (community) rank = std::numeric_limits<unsigned>::max() - rank;
-        return std::tuple{community, fill, rank, candidate->distance, std::string_view(candidate->id)};
+        // Within a band official charts go before old commercial data.
+        return std::tuple{community, fill, rank, isLegacyChart(candidate->id), candidate->distance,
+                          std::string_view(candidate->id)};
     });
 
     unsigned coarsest = std::numeric_limits<unsigned>::max();

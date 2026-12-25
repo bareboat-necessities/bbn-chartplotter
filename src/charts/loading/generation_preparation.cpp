@@ -46,7 +46,9 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         if (publishing) observe({ActivationState::staged});
         auto files = encSourceFiles({input, archiveIndex, key});
         if (files.empty()) throw std::runtime_error("Missing chart inputs for " + origin.string());
-        const auto context = provider == ChartProvider::openseamap ? oseaNormalization : std::string_view{};
+        const bool community = provider == ChartProvider::openseamap;
+        const bool cm93 = provider == ChartProvider::cm93;
+        const auto context = community ? oseaNormalization : cm93 ? cm93ConversionVersion() : std::string_view{};
         const bool syncWithLedger = needsPublication && !generation->featureDatabase().empty();
         if (initial && fs::exists(generation->bundle())) initial->stagingRoot.clear();
         const bool deferred = initial && !initial->stagingRoot.empty();
@@ -86,7 +88,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         // Bind the canonical portrayal and archive member to one SHA-256
         // filename, leaving room for the lock suffix in Windows profiles.
         const auto digest = fingerprintSources({}, stop, configuration + ":" + selector);
-        const auto family = context.empty() ? std::string_view("m") : oseaMeshFamily;
+        const auto family = community ? oseaMeshFamily : std::string_view("m");
         const auto selectMesh = [&](const std::optional<std::string>& committed) {
             if (!committed) throw std::runtime_error("Missing committed chart index for " + origin.string());
             mesh = bundle / preparedMeshDirectory / *committed / family / (digest + ".mesh");
@@ -128,13 +130,13 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             // Mesh pick IDs refer to the record order of the exact managed generation.
             if (!needsIndex) dataset = index.read(stop);
             indexedRecords = dataset.has_value();
-            const bool community = provider == ChartProvider::openseamap;
-            const bool s101 = !community && isS101Cell(base);
+            const bool s101 = !community && !cm93 && isS101Cell(base);
             const auto updates = s101 ? updateNumbers(base) : updateFiles(base);
             const auto estimate = driverPreparationBytes(base, updates, stop);
             workspaceBytes = std::min(preparationWorkspaceBytes, estimate);
+            // The CM93 reader keeps the whole cell in memory, like the S-101 driver.
             const auto decoderBytes = dataset ? 0 : community ? oseaPreparationReservation(base, estimate, stop)
-                                                               : compiler.decoderBudget(estimate, s101);
+                                                               : compiler.decoderBudget(estimate, s101 || cm93);
             work = compiler.reservePreparation(base, std::max(workspaceBytes, decoderBytes), stop);
             if (ingesting) observe({IngestionState::running});
             workspace.emplace(bundle);
@@ -151,6 +153,13 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 overlapIndex = needsIndex && !generation->featureDatabase().empty() && compiler.workers().size() > 1;
                 work.shrink(workspaceBytes);
                 if (decoderFinished) decoderFinished(workspaceBytes);
+            }
+            if (!dataset && cm93) {
+                recordBuffer = compiler.bulkScratch(recordBufferBytes);
+                if (!recordBuffer.bytes()) recordBuffer = compiler.bulkScratch(4ULL << 20);
+                prep::Timer decodeTimer(prep::decode);
+                dataset = spoolCm93Dataset(base, workspace->path(), stop, recordBuffer.bytes());
+                work.shrink(workspaceBytes);
             }
             if (!dataset) {
                 prep::Timer decodeTimer(prep::decode);
@@ -365,7 +374,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 result.inventoryId = identity;
                 result.sourcePackageVersion = advertised ? advertised->version() :
                     installed ? installed->providerFingerprint : std::string{};
-                result.usageBand = chartBandForScale(result.compilationScale);
+                if (!cm93) result.usageBand = chartBandForScale(result.compilationScale);
             }
             compiler.display(result);
             compiler.retain(result, request);

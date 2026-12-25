@@ -239,10 +239,11 @@ void selectStartupCharts(StartupPlan& plan, const Options& options, View camera,
              !visibleProviders.empty())) {
             // A fitted rectangle can be narrower than the display. Include
             // adjacent scale-band sheets reaching the actual screen edges.
-            const bool community = std::ranges::find(visibleProviders, chart::ChartProvider::openseamap) !=
-                                   visibleProviders.end();
+            const bool gridCells = std::ranges::any_of(visibleProviders, [](auto provider) {
+                return provider == chart::ChartProvider::openseamap || provider == chart::ChartProvider::cm93;
+            });
             const bool raster = std::ranges::any_of(visibleProviders, chart::isRasterProvider);
-            startupSources.area = viewportNoaa || localTerrain || community || raster ? startupView->area : *plan.requestedView;
+            startupSources.area = viewportNoaa || localTerrain || gridCells || raster ? startupView->area : *plan.requestedView;
         } else if (startupSources.enableNoaa && (!plan.requestedView || options.portrayal == Portrayal::noaa ||
                                                  (plan.batchMode && !plan.optionalNauticalCoverage))) {
             auto cell = defaultCell(startupSources, plan.resume);

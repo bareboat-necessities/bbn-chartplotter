@@ -48,6 +48,7 @@ struct Options {
     std::optional<double> tilt;
     std::filesystem::path snapshot;
     std::filesystem::path brazilRasterDirectory;
+    std::filesystem::path cm93Directory;
     std::filesystem::path basemapImport;
     std::optional<chart::BasemapResolution> basemapInstall;
     int width{1280};
@@ -102,7 +103,7 @@ struct Options {
         return basemapEnabled && basemapAutoDownload && !sources.offline && !frames && snapshot.empty() &&
                !prepareOnly && !prepareCached && !prepareCachedRelief && !reliefCommand && !downloadRadius && downloadProviders.empty() &&
                !basemapInstall && basemapImport.empty() && !prepareBasemap && !overlayDemo &&
-               !downloadBrazilRasterSnapshot && brazilRasterDirectory.empty();
+               !downloadBrazilRasterSnapshot && brazilRasterDirectory.empty() && cm93Directory.empty();
     }
 };
 

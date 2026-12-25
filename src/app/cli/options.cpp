@@ -531,6 +531,9 @@ Options parse(int argc, char** argv) {
                 throw std::invalid_argument("--import-brazil-raster takes one folder");
             }
             options.brazilRasterDirectory = next();
+        } else if (argument == "--import-cm93") {
+            if (!options.cm93Directory.empty()) throw std::invalid_argument("--import-cm93 takes one folder");
+            options.cm93Directory = next();
         } else if (argument == "--prune-cache") {
             options.pruneCache = true;
         } else if (argument == "--touch-crosshair") {
@@ -617,6 +620,8 @@ Options parse(int argc, char** argv) {
             options.sources.catalogueRefresh.manualSince = chart::refreshNow();
         }
     }
+    const bool chartImport = options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() ||
+        !options.cm93Directory.empty();
     if (options.worldResolution && options.reliefCommand != ReliefCommand::world &&
         options.reliefCommand != ReliefCommand::importWorld) {
         throw std::invalid_argument("--relief-resolution requires a world relief install or import");
@@ -624,8 +629,8 @@ Options parse(int argc, char** argv) {
     if (options.reliefCommand && (hasSources(options.sources) || options.view || options.downloadRadius ||
         options.prepareCached || options.prepareCachedRelief || options.prepareOnly || options.prepareCatalogue ||
         options.pruneCache || options.listChartProviders || options.overlayDemo || options.basemapOnly ||
-        options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() || basemapCommands ||
-        options.explicitSize || options.rotation || options.tilt || options.frames || !options.snapshot.empty() ||
+        chartImport || basemapCommands || options.explicitSize || options.rotation || options.tilt ||
+        options.frames || !options.snapshot.empty() ||
         options.portrayal == Portrayal::noaa || (options.sources.refresh && options.reliefCommand != ReliefCommand::world))) {
         throw std::invalid_argument("Relief maintenance commands run without chart inputs or view selections");
     }
@@ -633,21 +638,20 @@ Options parse(int argc, char** argv) {
         (basemapCommands && (hasSources(options.sources) || options.view || options.downloadRadius ||
          options.prepareCached || options.prepareCachedRelief || options.prepareOnly || options.prepareCatalogue ||
          options.pruneCache || options.listChartProviders || options.overlayDemo || options.basemapOnly ||
-         options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() ||
-         options.explicitSize || options.rotation || options.tilt || options.frames || !options.snapshot.empty() ||
+         chartImport || options.explicitSize || options.rotation || options.tilt || options.frames || !options.snapshot.empty() ||
          options.portrayal == Portrayal::noaa || (options.sources.refresh && !options.basemapInstall)))) {
         throw std::invalid_argument("Run one basemap maintenance command at a time, without chart or view selections");
     }
     if (options.basemapOnly && (hasSources(options.sources) || explicitProviders ||
         options.portrayal == Portrayal::noaa || options.downloadRadius || options.prepareOnly ||
         options.prepareCached || options.prepareCachedRelief || options.prepareCatalogue ||
-        options.pruneCache || options.listChartProviders || options.overlayDemo ||
-        options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty())) {
+        options.pruneCache || options.listChartProviders || options.overlayDemo || chartImport)) {
         throw std::invalid_argument("--basemap-only is a viewer mode without nautical chart selections");
     }
     if (!options.sources.enableNoaa && !options.sources.noaaCells.empty()) {
         throw std::invalid_argument("--cell requires the NOAA provider");
     }
+    if (options.sources.cacheDirectory.empty()) options.sources.cacheDirectory = chart::defaultCacheDirectory();
     if (!options.downloadProviders.empty()) {
         options.sources.enableNoaa = false;
         for (const auto& [provider, region] : options.downloadProviders) {
@@ -657,14 +661,18 @@ Options parse(int argc, char** argv) {
         }
     } else if (!explicitProviders && options.downloadRadius) {
         options.sources.automaticRegionalProviders = true;
-        std::ranges::copy_if(chart::activeChartProviders, std::back_inserter(options.sources.providers),
-            [](auto provider) { return provider != chart::ChartProvider::noaa; });
+        options.sources.providers.assign(chart::automaticChartProviders.begin(), chart::automaticChartProviders.end());
     } else if (!explicitProviders && (options.prepareCached || options.prepareCachedRelief)) {
         std::ranges::copy_if(chart::activeChartProviders, std::back_inserter(options.sources.providers),
             [](auto provider) { return provider != chart::ChartProvider::noaa && !chart::isRasterProvider(provider); });
     } else if (!explicitProviders && options.sources.localInputs.empty() && options.portrayal != Portrayal::noaa) {
         options.sources.automaticRegionalProviders = true;
         options.sources.providers.assign(chart::automaticChartProviders.begin(), chart::automaticChartProviders.end());
+        std::error_code ignored;
+        if (std::filesystem::is_regular_file(chart::providerCataloguePath(options.sources.cacheDirectory,
+                                                                          chart::ChartProvider::cm93), ignored)) {
+            options.sources.providers.push_back(chart::ChartProvider::cm93);
+        }
     }
     for (const std::string_view id : options.sources.remoteCells) {
         const auto colon = id.find(':');
@@ -683,14 +691,16 @@ Options parse(int argc, char** argv) {
     if ((options.downloadRadius || !options.downloadProviders.empty()) &&
         (hasSources(options.sources) || options.view || options.prepareOnly ||
         options.prepareCached || options.prepareCachedRelief || options.prepareCatalogue || options.pruneCache || options.listChartProviders ||
-        options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() || options.overlayDemo ||
-        options.portrayal == Portrayal::noaa || options.frames || !options.snapshot.empty())) {
+        chartImport || options.overlayDemo || options.portrayal == Portrayal::noaa || options.frames || !options.snapshot.empty())) {
         throw std::invalid_argument("Chart downloads are headless commands without chart inputs, view selections, or preparation");
+    }
+    if (options.downloadRadius && std::ranges::find(options.sources.providers, chart::ChartProvider::cm93) !=
+                                      options.sources.providers.end()) {
+        throw std::invalid_argument("CM93 charts cannot be downloaded. Import local files with --import-cm93");
     }
     if (options.prepareCachedRelief && (hasSources(options.sources) || options.view || options.prepareOnly ||
         options.prepareCached || options.sources.refresh || options.prepareCatalogue || options.pruneCache ||
-        options.listChartProviders || options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() ||
-        options.overlayDemo || options.portrayal == Portrayal::noaa || !options.reliefEnabled || options.tilt ||
+        options.listChartProviders || chartImport || options.overlayDemo || options.portrayal == Portrayal::noaa || !options.reliefEnabled || options.tilt ||
         options.rotation || options.explicitSize || options.frames || !options.snapshot.empty())) {
         throw std::invalid_argument("--prepare-cached-relief is a headless offline command for cached relief without chart or view selections");
     }
@@ -700,17 +710,19 @@ Options parse(int argc, char** argv) {
     if (options.prepareCached && (hasSources(options.sources) || options.view || options.prepareOnly ||
         options.portrayal == Portrayal::noaa || options.sources.refresh || options.prepareCatalogue ||
         options.pruneCache || options.listChartProviders || options.overlayDemo || options.frames ||
-        !options.snapshot.empty() || options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty())) {
+        !options.snapshot.empty() || chartImport)) {
         throw std::invalid_argument("--prepare-cached is a headless native ENC command for the cache without chart or view selections");
     }
     if (options.downloadBrazilRasterSnapshot && (options.sources.offline || !options.brazilRasterDirectory.empty())) {
         throw std::invalid_argument("--download-brazil-raster-snapshot requires online access and its own command");
     }
-    if ((options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty()) &&
-        (hasSources(options.sources) || options.prepareCatalogue || options.prepareOnly ||
+    if (!options.cm93Directory.empty() && (options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty())) {
+        throw std::invalid_argument("Import one kind of chart at a time");
+    }
+    if (chartImport && (hasSources(options.sources) || options.prepareCatalogue || options.prepareOnly ||
          options.pruneCache || options.listChartProviders || options.sources.refresh ||
          options.overlayDemo || options.frames || !options.snapshot.empty())) {
-        throw std::invalid_argument("Brazil raster installation is a separate headless command");
+        throw std::invalid_argument("Chart import is a separate headless command");
     }
     if (options.listChartProviders && (options.prepareCatalogue || options.prepareOnly || options.pruneCache ||
                                        options.overlayDemo)) {
@@ -775,9 +787,6 @@ Options parse(int argc, char** argv) {
     options.sources.allowBasicPortrayal = options.portrayal != Portrayal::native;
     options.sources.profilePreparation = options.rendering.profile;
     options.sources.textLanguage = chart::s101Language(chart::ui::language());
-    if (options.sources.cacheDirectory.empty()) {
-        options.sources.cacheDirectory = chart::defaultCacheDirectory();
-    }
     return options;
 }
 

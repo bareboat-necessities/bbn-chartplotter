@@ -62,6 +62,12 @@ The plotter validates ZIP or RAR members and publishes immutable raster generati
 
 Use the [raster comparison tool](../tools/compare_raster_portrayal.py) for local review of both publisher products. The chart catalogs reserve publisher rights, and the public downloads carry product-specific commercial reuse restrictions. Comparison images and chart packages are kept out of the public repository and release assets.
 
+## CM93 version 2 files
+
+CM93 version 2 was a commercial product of C-MAP and is no longer updated. BBN neither offers nor downloads it. `--import-cm93` reads files that the user already has, and the terms under which the user received them continue to apply. The importer stores the cells only in the local cache. They are not part of chart packs. The tests write their own cells and contain no C-MAP data. [Import instructions](user-guide.md#cm93-files)
+
+The format is not published. The reader relies on the findings of OpenCPN. See the [credits](../src/legacy_cm93v2/NOTICE.md).
+
 ## New Zealand LINZ ENC
 
 The NZ ENC Service provides official S-57 charts protected by IHO S-63 at no cost to registered subscribers. Registration requires the navigation system's manufacturer-issued S-63 UserPermit. The user subscribes to regional packs and retrieves matching cell permits through the signed-in account. LINZ issues six-monthly base collections and fortnightly cumulative updates against the current base. The service guide specifies twelve-month subscriptions and explains how expired permits prevent installation of updates. [NZ ENC Service](https://www.linz.govt.nz/products-services/charts/nz-enc-service) · [Registration](https://encservice.linz.govt.nz/registration) · [Downloads](https://encservice.linz.govt.nz/download) · [Service guide](https://encservice.linz.govt.nz/about)

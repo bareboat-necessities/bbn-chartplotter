@@ -101,6 +101,35 @@ chartplotter --chart-provider peru --offline --view=-74.51,-8.42,-74.49,-8.40
 
 For both countries, `--raster-scaling detail` is the default. Use `smooth` for plain area averaging when zooming out or `original` to disable filtering. **O** compares original and filtered marks. Printed depths are part of the image. Object searches and depth queries need vector data. See [raster scaling](raster-scaling.md) and [provider coverage and reuse terms](chart-provider-access.md#brazil-and-peru-raster-charts).
 
+### CM93 files
+
+BBN opens CM93 version 2 cells from local files. It has no download or chart pack for them. Point `--import-cm93` at a folder that contains the cells, plain or compressed with `.xz`, in any depth of subfolders. The import also needs `CM93OBJ.DIC` and either `ATTRLUT.DIC` or `CM93ATTR.DIC`. It looks for them in the folder and in the folders above it.
+
+```sh
+chartplotter --import-cm93 /path/to/CM93v2
+chartplotter --offline --import-cm93 /path/to/CM93v2 --view=-74.2,40.4,-73.7,40.9
+chartplotter --offline --chart-provider cm93 --prepare-cached
+```
+
+The import copies each cell with the dictionary entries it uses into the cache, so the original folder may go away afterwards. A repeated import keeps unchanged cells and replaces changed ones. Cells that cannot be read are listed and left out. The viewer prepares a cell when you first look at it and continues with the other imported cells while it is idle. Add `--view` to the import to prepare one view, or run `--prepare-cached` for all cells. A worldwide set takes a long time and a lot of disk space.
+
+Each scale letter has a fixed usage band:
+
+| CM93 scale | Compilation scale | Usage band |
+| --- | --- | --- |
+| Z, A | 1:20,000,000, 1:3,000,000 | 1 Overview |
+| B | 1:1,000,000 | 2 General |
+| C | 1:200,000 | 3 Coastal |
+| D | 1:100,000 | 4 Approach |
+| E, F | 1:50,000, 1:20,000 | 5 Harbor |
+| G | 1:7,500 | 6 Berthing |
+
+BBN converts the objects to the S-101 feature model, as it does with S-57 cells, so depth shading, safety contours, light sectors, object details and `chart-query` work the same way. An object class that S-57 does not have becomes the closest S-57 class and keeps its CM93 name in the source attribute `CM93_CLASS`. Notes, traffic lines and other objects without an S-101 class are stored but not drawn.
+
+After the first import these charts belong to the default providers. **C-MAP CM93** in **Layers** switches them on and off. Within a usage band official charts go first and lie on top. **Do not use CM93 for navigation.** The data has not been updated for many years, and some cells have position offsets that BBN does not correct. The chart index keeps the stated offsets as `_wgsox` and `_wgsoy` on the coverage objects.
+
+The file format is known from [OpenCPN](https://opencpn.org), whose CM93 support was written by David S. Register. See the [credits](../src/legacy_cm93v2/NOTICE.md).
+
 ## Prepare for offline use
 
 For the [New York example](../README.md#prepare-an-area-for-offline-use), `--download-radius` takes longitude, latitude and nautical miles, up to 500 NM. It downloads packages that intersect the area and available terrain data. Use `--no-relief` for charts alone, or repeat `--chart-provider` to limit sources.

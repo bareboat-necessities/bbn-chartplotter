@@ -309,7 +309,8 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
         !(cell.osea && installed && installed->providerFingerprint != cell.version() &&
           cachedOseaSlice(saved, cell, stop));
     if (!useCachedArchive && installed && !installed->generationManifest.empty() &&
-        (cell.installedOnly() || (sources.offline && !cell.osea) || !refreshFailure.empty() || localGenerationOnly)) {
+        (cell.installedOnly() || (sources.offline && !cell.osea && cell.provider != ChartProvider::cm93) ||
+         !refreshFailure.empty() || localGenerationOnly)) {
         return loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly);
     }
     std::optional<CacheLock> packageLock;
@@ -374,6 +375,16 @@ std::optional<Chart> loadProviderCell(const ChartSources& sources, const ChartCo
             }
             return prepareGeneration(compiler, cell.provider, cell.id(), saved, tile, {}, {}, key,
                                      installed, stop, sources.meshRequest, warmOnly, false, &stagedCell, decoderFinished, initial);
+        }
+        if (cell.provider == ChartProvider::cm93) {
+            // A new import or a new version of the reader replaces the prepared chart.
+            const auto key = fingerprintSources({saved}, stop, cm93ConversionVersion(), compiler.cacheDirectory());
+            const bool current = installed && !installed->generationManifest.empty() && installed->cell.fingerprint == key;
+            auto result = current ? loadPublished(compiler, *installed, stop, sources.meshRequest, warmOnly)
+                                  : prepareGeneration(compiler, cell.provider, cell.id(), saved, saved, {}, {}, key, installed,
+                                                      stop, sources.meshRequest, warmOnly, false, &cell, decoderFinished, initial);
+            if (result) result->sourcePackageVersion = cell.version();
+            return result;
         }
         const auto key = fingerprintSources({saved}, stop, {}, compiler.cacheDirectory());
         auto available = cell;

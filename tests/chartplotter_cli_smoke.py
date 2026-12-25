@@ -65,7 +65,7 @@ def run_suite(args, work):
         for argument in map(str, arguments):
             if argument.startswith("-"):
                 option = argument.split("=", 1)[0]
-                if re.fullmatch(r"--[a-z][a-z-]+|-h|--", option):
+                if re.fullmatch(r"--[a-z][a-z0-9-]+|-h|--", option):
                     exercised.add(option)
                 if option == "--":
                     break
@@ -227,6 +227,23 @@ def run_suite(args, work):
         raise AssertionError("The initial KAP display needed additional tiles after preparation")
     if default_kap != kap_snapshot("detail") or default_kap == kap_snapshot("original"):
         raise AssertionError("KAP rendering must default to detail and support an unfiltered override")
+
+    cm93 = work / "cm93"
+    run("generate CM93 cells", assets / "cm93-tests", "--write", cm93)
+    cli("report a folder without CM93 cells", *cache, "--import-cm93", work / "brazil", status=1, expect="No CM93 cells")
+    cli("import one kind of chart at a time", *cache, "--import-cm93", cm93, "--import-brazil-raster", charts,
+        status=1, expect="one kind of chart")
+    cli("no CM93 provider without an import", *cache, "--list-chart-providers", expect="cm93-v2  disabled")
+    cli("CM93 is never downloaded", *cache, "--chart-provider", "cm93", "--download-radius=-73.9,40.1,5",
+        status=1, expect="--import-cm93")
+    cli("import CM93 cells", *cache, *offline, "--import-cm93", cm93, expect="imported 4 | retained 0 | rejected 0")
+    cm93_view = ["--view=-73.95,40.05,-73.75,40.25", "--size", "320x200"]
+    cli("prepare a CM93 view", *cache, *offline, "--import-cm93", cm93, *cm93_view, "--no-relief",
+        expect="Ready with")
+    cm93_picture = work / "cm93.png"
+    cli("render CM93 cells", *cache, *offline, "--chart-provider", "cm93", *cm93_view, "--no-relief", "--prefetch-nm", "0",
+        "--msaa", "1", "--frames", "2", "--snapshot", cm93_picture, expect="Presented 2 frame(s)", headless=False)
+    png(cm93_picture)
 
     cli("Brazil snapshot requires network", *offline, "--download-brazil-raster-snapshot",
         status=1, expect="requires online access")
@@ -411,7 +428,7 @@ def run_suite(args, work):
         cli(f"reject invalid {option}", option, bad_value, status=1, expect=option)
 
     parser_options = set(re.findall(r'\bargument == "(-{1,2}[^"]+)"', args.main.read_text()))
-    help_options = set(re.findall(r"(?m)^\s+(--[a-z][a-z-]+|-h)\b", help_text))
+    help_options = set(re.findall(r"(?m)^\s+(--[a-z][a-z0-9-]+|-h)\b", help_text))
     if re.search(r"(?m)^\s+-h,\s+--help\b", help_text):
         help_options.add("--help")
     if re.search(r"(?m)^\s+--help,?\s+-h\b", help_text):
