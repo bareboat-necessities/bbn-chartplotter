@@ -1848,7 +1848,9 @@ void testManySectors(const fs::path& cache) {
     }
     fs::remove_all(directory);
     fs::remove(file);
-    require(bearings.size() == count, "A sector of the light is missing");
+    std::set<std::pair<int, int>> expected;
+    for (int i = 0; i < count; ++i) expected.emplace(i * 10, (i + 1) * 10);
+    require(bearings == expected, "A sector of the light is missing or has other bearings");
 }
 
 } // namespace
