@@ -67,7 +67,7 @@ void dutchDepth(const fs::path& dir) {
                 {"source","Synthetic CI"}, {"survey","None"}, {"quality","Synthetic"}, {"factor",1},
                 {"navigationSuitable",false}, {"restrictions","Test only"}};
         h::Shape line;
-        line.attributes = {{"layer","DEPCNT"},{"VALDCO",10}};
+        line.attributes = {{"layer","DEPCNT"},{"VALDCO","10"}};
         line.paths = {{{40000001,520000001},{40000002,520000002}}};
         const auto bytes = h::encode({meta, {}, {line}});
         h::varint(payload,bytes.size());

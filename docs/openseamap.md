@@ -157,19 +157,19 @@ under it. Inspect an object for its tags and for limits such as the maximum stay
 
 | Objects | Drawn as |
 | --- | --- |
-| Notice marks | The CEVNI board, up to three side by side, with its limit below. BBN has marks for all 77 categories |
+| Notice marks | The CEVNI board, up to four side by side, with its limit below. BBN has marks for all 77 categories |
 | Groceries, pharmacy, doctor, hospital, laundry, showers, toilets, water, bottled gas, waste and transport | Framed mark for each |
 | Life ring, throw line, rescue equipment, defibrillator, first aid and emergency phone | Green mark for each |
 | Webcams, water level gauges and weather stations | Framed mark. Inspection shows the address of the feed. BBN does not open it |
-| Moorings, fuel, dive sites, fishing, campsites, paddle access, portages | Framed mark and a dashed outline or route |
+| Moorings, fuel, dive sites, fishing, campsites, paddle access, portages | Mark and a dashed outline or route |
 | Kitesurfing, windsurfing, surfing, rowing, water ski, jet ski, paddling and sailing areas | Mark for the sport and a dashed outline |
 | Turning basins | Mark with the maximum length |
 | Whitewater, fords, ice roads, cable crossings | Mark along the line. Whitewater shows its grade |
 | Shoals and coastal rocks without a depth | Rock or shoal mark with a dotted edge. Never evidence of a depth |
 | Waterways, tidal flats, shore sediment, other water | Fine line in the matching colour |
 
-A class that a later tile version adds is drawn with a small diamond and the
-class name until BBN has a mark for it.
+An object of a class that BBN does not know yet is drawn with a small diamond
+and its name or kind.
 
 These captures use synthetic objects. The labels name each category.
 
