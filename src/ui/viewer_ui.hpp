@@ -12,6 +12,7 @@
 #include "hydro/worker.hpp"
 #include "navigation/indicators.hpp"
 #include "ui/chart_piano.hpp"
+#include "ui/man_overboard.hpp"
 #include "ui/measure_tool.hpp"
 #include "ui/pack_manager.hpp"
 #include "ui/selection_inspector.hpp"
@@ -59,6 +60,12 @@ public:
     // The viewer supplies the active chart stack and consumes the resulting quilt.
     [[nodiscard]] ChartPiano& piano() { return piano_; }
     [[nodiscard]] const MeasureTool& measure() const { return measure_; }
+    [[nodiscard]] const ManOverboard& manOverboard() const { return mob_; }
+    [[nodiscard]] const widgets::TouchControls& touchControls() const { return touch_; }
+    // Continues with the mark of an earlier session.
+    void restoreManOverboard(const ManOverboardMark& mark) { mob_.restore(mark); }
+    // The user moved the chart, which then no longer follows the boat and the mark.
+    void releaseManOverboard() { mobFramed_ = false; }
     [[nodiscard]] bool wantsStatus() const { return statusBar_.enabled() || traceStatus_; }
     [[nodiscard]] double statusHeight() const { return statusBar_.height(); }
     [[nodiscard]] bool menuOpen() const { return layerMenu_.open() || packs_.open(); }
@@ -119,6 +126,15 @@ private:
     Action applyLayers(Interaction& interaction);
     bool measureInput(const SDL_Event& event, Interaction& interaction);
     void drawMeasure(const UiFrame& frame);
+    bool mobInput(const SDL_Event& event, Interaction& interaction);
+    // Closes everything that covers the chart, like Esc in each panel.
+    void uncoverChart(Interaction& interaction);
+    // A menu, a keypad or a full page of details is over the chart.
+    [[nodiscard]] bool chartCovered() const;
+    void layoutMob(const UiFrame& frame);
+    void drawMob(const UiFrame& frame);
+    // The part of the window without panels, for the boat and the mark.
+    [[nodiscard]] Bounds freeChart(Point size) const;
     // Finger-sized panels and the keypad.
     [[nodiscard]] bool touchActive() const;
     // The zoom and menu buttons, which a mouse needs as well.
@@ -165,6 +181,8 @@ private:
     PackManager packs_;
     ChartPiano piano_;
     MeasureTool measure_;
+    ManOverboard mob_;
+    bool mobFramed_{}, mobShown_{}; // The view follows the boat and the mark, and has yet to start.
     widgets::TouchControls touch_;
     const TouchMode touchMode_;
     bool touchscreen_{};

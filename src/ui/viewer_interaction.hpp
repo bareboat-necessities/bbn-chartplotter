@@ -134,6 +134,7 @@ public:
     void rescale() { navigation_.setViewport(windowSize(window_)); }
     void track(View view) { navigation_.restore(view, navigation_.viewport()); }
     chart::View view() const { return navigation_.view(); }
+    [[nodiscard]] Point viewport() const { return navigation_.viewport(); }
     void useChartScale(std::uint32_t denominator) {
         if (denominator == 0) return;
         const auto viewport = navigation_.viewport();

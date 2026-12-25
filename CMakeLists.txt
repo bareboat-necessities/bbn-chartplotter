@@ -345,7 +345,7 @@ add_library(chart-ui-widgets STATIC
 target_link_libraries(chart-ui-widgets PUBLIC chart-renderer)
 
 add_library(chart-ui STATIC
-    src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/measure_tool.cpp src/ui/layer_menu.cpp src/ui/magnification.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
+    src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/man_overboard.cpp src/ui/measure_tool.cpp src/ui/layer_menu.cpp src/ui/magnification.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
     src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
 target_sources(chart-ui PRIVATE src/ui/pack_manager.cpp)
 target_include_directories(chart-ui PRIVATE "${NLOHMANN_INCLUDE_DIR}")
@@ -479,6 +479,8 @@ include(CPack)
 if(BUILD_TESTING OR WIN32)
     add_executable(chart-glyph-tests tests/chart_glyph_tests.cpp)
     target_link_libraries(chart-glyph-tests PRIVATE chart-data)
+    add_executable(man-overboard-tests tests/man_overboard_tests.cpp)
+    target_link_libraries(man-overboard-tests PRIVATE chart-ui)
     # The frame encoder comes from the chart generator, like the reader.
     add_executable(osea-tests EXCLUDE_FROM_ALL tests/osea_tests.cpp tests/osea/frame.cpp tests/osea/slice.cpp
                    ${LOADER_SOURCES})
@@ -769,6 +771,8 @@ if(BUILD_TESTING)
     target_link_libraries(status-bar-tests PRIVATE chart-ui)
     add_test(NAME status-bar-tests COMMAND status-bar-tests)
     set_tests_properties(status-bar-tests PROPERTIES TIMEOUT 10)
+    add_test(NAME man-overboard-tests COMMAND man-overboard-tests)
+    set_tests_properties(man-overboard-tests PROPERTIES TIMEOUT 5)
     add_executable(measure-tool-tests tests/measure_tool_tests.cpp)
     target_link_libraries(measure-tool-tests PRIVATE chart-ui)
     add_test(NAME measure-tool-tests COMMAND measure-tool-tests)

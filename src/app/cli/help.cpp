@@ -238,6 +238,8 @@ Viewer controls
   Click or tap to inspect. Tab cycles picks, A loads more, Delete clears.
   C toggles the center cursor. Enter inspects at the cursor.
   G shows or hides the latitude and longitude grid and its scale frame.
+  Ctrl+Space, Pause or the MOB button marks where a person went overboard and
+  leads back there. It needs a position feed, or a tap on the chart.
   M or the ruler button measures the shortest distance. Drag the round grips.
   The line ignores land, depth and hazards. It is not a safe route.
   F7/F8 edit safety contour/depth. P cycles palettes, D decluttering, U units.

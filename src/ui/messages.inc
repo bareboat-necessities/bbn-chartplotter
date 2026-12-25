@@ -1770,6 +1770,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Érvényes"sv, // hu
     },
     {
+        "End"sv, // en
+        "Terminar"sv, // es
+        "Terminer"sv, // fr
+        "Завершить"sv, // ru
+        "Beenden"sv, // de
+        "Terminar"sv, // pt
+        "Termina"sv, // it
+        "Beëindigen"sv, // nl
+        "Avslutt"sv, // nb
+        "Avsluta"sv, // sv
+        "Lopeta"sv, // fi
+        "終了"sv, // ja
+        "종료"sv, // ko
+        "Zakończ"sv, // pl
+        "Завершити"sv, // uk
+        "Bitir"sv, // tr
+        "إنهاء"sv, // ar
+        "Τέλος"sv, // el
+        "结束"sv, // zh
+        "پایان"sv, // fa
+        "Заврши"sv, // sr
+        "Ukončit"sv, // cs
+        "Încheie"sv, // ro
+        "Befejezés"sv, // hu
+    },
+    {
+        "End and delete the mark?"sv, // en
+        "¿Terminar y borrar la marca?"sv, // es
+        "Terminer et effacer la marque ?"sv, // fr
+        "Завершить и удалить метку?"sv, // ru
+        "Beenden und Marke löschen?"sv, // de
+        "Terminar e apagar a marca?"sv, // pt
+        "Terminare ed eliminare il segno?"sv, // it
+        "Beëindigen en markering wissen?"sv, // nl
+        "Avslutte og slette merket?"sv, // nb
+        "Avsluta och ta bort märket?"sv, // sv
+        "Lopeta ja poista merkki?"sv, // fi
+        "終了してマークを削除しますか？"sv, // ja
+        "종료하고 표시를 삭제할까요?"sv, // ko
+        "Zakończyć i usunąć znak?"sv, // pl
+        "Завершити й видалити мітку?"sv, // uk
+        "Bitirip işaret silinsin mi?"sv, // tr
+        "إنهاء وحذف العلامة؟"sv, // ar
+        "Τέλος και διαγραφή σημείου;"sv, // el
+        "结束并删除标记？"sv, // zh
+        "پایان و حذف نشانه؟"sv, // fa
+        "Завршити и обрисати ознаку?"sv, // sr
+        "Ukončit a smazat značku?"sv, // cs
+        "Încheiați și ștergeți marcajul?"sv, // ro
+        "Befejezi és törli a jelet?"sv, // hu
+    },
+    {
         "Exit"sv, // en
         "Salir"sv, // es
         "Quitter"sv, // fr
@@ -2472,6 +2524,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Szárazföld"sv, // hu
     },
     {
+        "Last GPS position"sv, // en
+        "Última posición GPS"sv, // es
+        "Dernière position GPS"sv, // fr
+        "Последняя позиция GPS"sv, // ru
+        "Letzte GPS-Position"sv, // de
+        "Última posição GPS"sv, // pt
+        "Ultima posizione GPS"sv, // it
+        "Laatste GPS-positie"sv, // nl
+        "Siste GPS-posisjon"sv, // nb
+        "Senaste GPS-position"sv, // sv
+        "Viimeisin GPS-sijainti"sv, // fi
+        "最後のGPS位置"sv, // ja
+        "마지막 GPS 위치"sv, // ko
+        "Ostatnia pozycja GPS"sv, // pl
+        "Остання позиція GPS"sv, // uk
+        "Son GPS konumu"sv, // tr
+        "آخر موقع GPS"sv, // ar
+        "Τελευταία θέση GPS"sv, // el
+        "最后的 GPS 位置"sv, // zh
+        "آخرین موقعیت GPS"sv, // fa
+        "Последња GPS позиција"sv, // sr
+        "Poslední poloha GPS"sv, // cs
+        "Ultima poziție GPS"sv, // ro
+        "Utolsó GPS-pozíció"sv, // hu
+    },
+    {
         "Layers"sv, // en
         "Capas"sv, // es
         "Calques"sv, // fr
@@ -2836,6 +2914,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Nagyítás"sv, // hu
     },
     {
+        "Man overboard"sv, // en
+        "Hombre al agua"sv, // es
+        "Homme à la mer"sv, // fr
+        "Человек за бортом"sv, // ru
+        "Mann über Bord"sv, // de
+        "Homem ao mar"sv, // pt
+        "Uomo in mare"sv, // it
+        "Man overboord"sv, // nl
+        "Mann over bord"sv, // nb
+        "Man överbord"sv, // sv
+        "Mies yli laidan"sv, // fi
+        "落水者"sv, // ja
+        "익수자"sv, // ko
+        "Człowiek za burtą"sv, // pl
+        "Людина за бортом"sv, // uk
+        "Denize adam düştü"sv, // tr
+        "رجل في البحر"sv, // ar
+        "Άνθρωπος στη θάλασσα"sv, // el
+        "人员落水"sv, // zh
+        "سقوط به دریا"sv, // fa
+        "Човек у мору"sv, // sr
+        "Muž přes palubu"sv, // cs
+        "Om la apă"sv, // ro
+        "Ember a vízben"sv, // hu
+    },
+    {
         "Measure distance"sv, // en
         "Medir distancia"sv, // es
         "Mesurer la distance"sv, // fr
@@ -2938,6 +3042,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Další"sv, // cs
         "Mai mult"sv, // ro
         "Tovább"sv, // hu
+    },
+    {
+        "Move mark"sv, // en
+        "Mover marca"sv, // es
+        "Déplacer"sv, // fr
+        "Переместить"sv, // ru
+        "Verschieben"sv, // de
+        "Mover marca"sv, // pt
+        "Sposta segno"sv, // it
+        "Verplaatsen"sv, // nl
+        "Flytt merket"sv, // nb
+        "Flytta märket"sv, // sv
+        "Siirrä merkki"sv, // fi
+        "マーク移動"sv, // ja
+        "표시 이동"sv, // ko
+        "Przesuń znak"sv, // pl
+        "Перемістити"sv, // uk
+        "İşareti taşı"sv, // tr
+        "نقل العلامة"sv, // ar
+        "Μετακίνηση"sv, // el
+        "移动标记"sv, // zh
+        "جابه‌جایی نشانه"sv, // fa
+        "Помери ознаку"sv, // sr
+        "Přesunout"sv, // cs
+        "Mută marcajul"sv, // ro
+        "Áthelyezés"sv, // hu
     },
     {
         "NOAA online tiles"sv, // en
@@ -4446,6 +4576,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Stavový řádek"sv, // cs
         "Bară de stare"sv, // ro
         "Állapotsor"sv, // hu
+    },
+    {
+        "Tap the chart to set the mark"sv, // en
+        "Toque la carta para situar la marca"sv, // es
+        "Touchez la carte pour placer la marque"sv, // fr
+        "Коснитесь карты, чтобы поставить метку"sv, // ru
+        "Karte antippen, um die Marke zu setzen"sv, // de
+        "Toque na carta para colocar a marca"sv, // pt
+        "Tocca la carta per mettere il segno"sv, // it
+        "Tik op de kaart om te markeren"sv, // nl
+        "Trykk på kartet for å sette merket"sv, // nb
+        "Tryck på sjökortet för att sätta märket"sv, // sv
+        "Aseta merkki napauttamalla karttaa"sv, // fi
+        "海図をタップしてマークを置く"sv, // ja
+        "해도를 눌러 위치를 표시하세요"sv, // ko
+        "Dotknij mapy, aby ustawić znak"sv, // pl
+        "Торкніться карти, щоб поставити мітку"sv, // uk
+        "İşaret koymak için haritaya dokunun"sv, // tr
+        "المس الخريطة لوضع العلامة"sv, // ar
+        "Πατήστε τον χάρτη για το σημείο"sv, // el
+        "点按海图设置标记"sv, // zh
+        "برای گذاشتن نشانه نقشه را لمس کنید"sv, // fa
+        "Додирните карту да поставите ознаку"sv, // sr
+        "Klepnutím na mapu umístěte značku"sv, // cs
+        "Atingeți harta pentru a pune marcajul"sv, // ro
+        "Koppintson a térképre a jelöléshez"sv, // hu
     },
     {
         "Terrain follows tilt"sv, // en

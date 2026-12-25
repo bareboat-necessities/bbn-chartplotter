@@ -226,6 +226,7 @@ help, technical diagnostics and some detailed notices remain in English.
 | Reset the view | `R` returns to level north-up. `Home` restores the starting view. |
 | Inspect an object | Tap or click. Repeat or press `Tab` to cycle overlapping objects. `A` shows more. `Delete` clears the selection. |
 | Inspect at the center | Press `C`, pan to the crosshair, then tap **Inspect** or **Next**. |
+| [Man overboard](docs/user-guide.md#man-overboard) | Tap the red **MOB** button, or press `Ctrl+Space` or `Pause`. It marks the boat's position at that moment and leads back to it. Without a position feed, tap the chart to set the mark. |
 | [Measure distance](docs/user-guide.md#measure-distance) | Tap the ruler button or press `M`, then drag the round grips. The line ignores land, depth and hazards. It is not a safe route. |
 | Change layers | `Shift+L` opens Layers. Tap a row or use arrows and `Space`. Choose **Apply** or press `Esc` to cancel. |
 | Adjust the display | `P` cycles day, dusk and night. `D` changes detail. `U` changes sounding units. |
@@ -239,7 +240,7 @@ help, technical diagnostics and some detailed notices remain in English.
 | [Vessel display](docs/navigation-api.md) | With an external position feed, press `Space` to follow and `N` to change orientation. |
 | [Geographic details](docs/geographical-queries.md) | `Ctrl+G` opens the panel, `Ctrl+D` expands depth and `Ctrl+L` shows the shoreline line. |
 | [Tides and currents](docs/tides-and-currents.md) | `Ctrl+T` and `Ctrl+C` toggle station markers. Tap a station to see its graph. [Providers](docs/hydrographic-providers.md) |
-| Manage the window | `F11` toggles fullscreen. `Esc` closes the panel, the measuring tool or the viewer. |
+| Manage the window | `F11` toggles fullscreen. `Esc` closes the panel, the measuring tool or the viewer. It never closes the viewer while a man overboard mark is active. |
 
 The **+** and **−** buttons zoom, and the menu button **☰** opens Layers, Chart packs, colors, safety depths and every other setting above. On a phone or another touchscreen, nothing needs a keyboard or mouse. [Phones and touchscreens](docs/user-guide.md#phones-and-touchscreens)
 
