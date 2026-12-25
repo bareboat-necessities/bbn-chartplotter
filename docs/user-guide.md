@@ -249,12 +249,30 @@ Use `--chart-cell openseamap:b5_247500000_600000000` with `--chart-provider open
 
 Each cell uses the requested safety contour or its next deeper encoded contour. If neither exists, the viewer reports the contour as unavailable and applies the requested threshold to depth areas. The safety depth controls sounding emphasis separately. Changing display units leaves both thresholds in metres. See [IHO S-52 §3.2.2](https://iho.int/uploads/user/pubs/standards/s-52/S-52%20Edition%206.1.1%20-%20June%202015.pdf#page=40) and [IHO S-98 §11.6.1](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf#page=29).
 
+### Larger text and symbols
+
+If letters and symbols are too small to read, or the screen is large and far away, press **Ctrl** with **+**. **Ctrl** with **−** goes back a step and **Ctrl+0** returns to normal. You can also choose **Magnification** in the menu **☰**. The same settings are in Layers, in steps of 25%.
+
+| In Layers | Option | Effect |
+| --- | --- | --- |
+| **Magnification** | `--magnify FACTOR` | Enlarge text, panels and the chart together. |
+| **Chart symbol size** | `--symbol-scale FACTOR` | Set the size of chart symbols, soundings and names. It follows the magnification unless you change it. |
+| **Button size** | `--button-scale FACTOR` | Set the size of buttons and touch rows. They grow half as much as the text unless you change it, because they start out large and cover the chart. |
+
+Factors run from 1 to 4. `--magnify 2` is 200% in Layers, with buttons at 150%. Changing the magnification makes the other two follow it again.
+
+- Panels need at least 320 logical pixels on the short side of the window. In a small window they stop growing there, while chart symbols continue to the size you chose.
+- Magnification enlarges what is in view, so less of the chart fits. Zoom out to see more. A start with a fixed `--view` keeps the whole area, with the detail of a smaller window. Soundings may then appear only after you zoom in. Larger symbols alone keep the same area in view, but crowded names and soundings give way to each other.
+- Symbols printed on raster charts are part of the picture. They grow with the magnification or when you zoom in, not with the symbol size.
+
+The viewer remembers a change made with the keys, the menu or Layers for the next start. Options take priority for that run, and are not remembered themselves. Snapshots and batch renders use only the options.
+
 ### Phones and touchscreens
 
 The chart has zoom and menu buttons at the lower right on every screen, for a mouse as well as a finger. A touchscreen, or a display under 500 logical pixels on its short side, adds the keypad and larger rows. The layout adapts to upright and sideways phones from 320 pixels across.
 
 - **+** and **−** zoom. You can also pinch. Drag with one finger to pan and with three to rotate and tilt.
-- **☰** opens the menu. Tiles with a green value show the current setting. Colors, detail and sounding units change with each tap. The others close the menu. Tap ✕ or the chart to go back.
+- **☰** opens the menu. Tiles with a green value show the current setting. Magnification, colors, detail and sounding units change with each tap. The others close the menu. Tap ✕ or the chart to go back.
 - **Safety contour** and **Safety depth** open a keypad. Enter metres and tap **Apply**. Without a touchscreen, type the number and press **Enter**.
 - Tap near a symbol to inspect it. Tap the same place again for the next object there. For small or crowded objects, turn on **Center cursor** and move the chart under it.
 - Swipe sideways in Layers to change pages. Hold a chart key for its options.
@@ -262,7 +280,7 @@ The chart has zoom and menu buttons at the lower right on every screen, for a mo
 | Option | Effect |
 | --- | --- |
 | `--touch-controls auto`, `on` or `off` | Show the zoom and menu buttons, with the keypad and larger rows once a touchscreen is found or first used (default), show all of them, or show none. |
-| `--ui-scale auto` or `0.5`-`4` | Enlarge the controls, texts and chart symbols together. Automatic scaling enlarges them only on phones with dense displays, to about 160 logical pixels per inch. Set it yourself if they look too small or too large. |
+| `--ui-scale auto` or `0.5`-`4` | Enlarge the controls, texts and chart symbols together. Automatic scaling enlarges them only on phones with dense displays, to about 160 logical pixels per inch. Set it yourself if they look too small or too large. [Magnification](#larger-text-and-symbols) comes on top of it. |
 
 ### Status bar
 

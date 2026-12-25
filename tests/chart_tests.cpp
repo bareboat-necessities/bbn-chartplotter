@@ -454,6 +454,12 @@ void testOrientation() {
                latitude >= noaa.area.south - tolerance && latitude <= noaa.area.north + tolerance,
                "The oriented NOAA viewport omitted a visible corner");
     }
+    navigation.restore({{0, 0}, 1, 0, 0}, viewport);
+    const auto usual = chart::noaaViewport(navigation.view(), viewport);
+    const auto enlarged = chart::noaaViewport(navigation.view(), viewport, 4 * chart::chartSymbolMarginPixels);
+    expect(close(usual.meshViewport->required.west - enlarged.meshViewport->required.west, 3 * chart::chartSymbolMarginPixels) &&
+           enlarged.area.west == usual.area.west && enlarged.meshViewport->rasterRequired == usual.meshViewport->rasterRequired,
+           "Chart pages leave out enlarged symbols beyond the edge");
 }
 
 void testReliefTiltHysteresis() {

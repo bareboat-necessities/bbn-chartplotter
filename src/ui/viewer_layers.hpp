@@ -7,6 +7,7 @@
 #include "core/chart_layers.hpp"
 #include "downloader/chart_provider.hpp"
 #include "ui/layer_menu.hpp"
+#include "ui/magnification.hpp"
 
 #include <array>
 #include <cstdint>
@@ -125,6 +126,7 @@ struct ViewerLayers {
     bool geoPanel{}, landLine{}, depths{};
     bool compass{true}, gps{true}, ownship{true}, follow{}, predictor{}, headingLine{}, accuracy{}, outline{}, lookAhead{};
     bool measure{};
+    Magnification magnification{};
 
     [[nodiscard]] std::vector<LayerMenuEntry> entries(const LayerMenuOptions& options) const;
     void apply(std::span<const LayerVisibilityChange> changes, const View& view);

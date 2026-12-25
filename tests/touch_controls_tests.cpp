@@ -29,10 +29,10 @@ struct Screen {
     TouchControls::Frame frame;
     std::map<std::string, Point> texts;
 
-    explicit Screen(Point size) {
+    explicit Screen(Point size, double buttonScale = 1) {
         const bool narrow = size.x < 490;
         frame = {.size = size, .top = narrow ? 236. : 186., .bottom = size.y - statusBar - piano,
-                 .sheetBottom = size.y - statusBar, .allow = true, .zoom = true};
+                 .sheetBottom = size.y - statusBar, .buttonScale = buttonScale, .allow = true, .zoom = true};
         for (int i = 0; i < 20; ++i)
             frame.tiles.push_back({.key = SDL_Keycode(SDLK_a + i), .modifiers = Uint16(i % 2 ? KMOD_LCTRL : 0),
                                    .title = "Tile " + std::to_string(i), .value = i % 3 ? "Shown" : "",
@@ -101,6 +101,64 @@ void chartButtons() {
         }
         expect(!screen.tap(Point{size.x / 4, screen.frame.top}), "Touch controls took a tap on the chart");
     }
+}
+
+void buttonScale() {
+    for (const auto size : phones) {
+        for (const auto scale : {.5, 1., 1.5, 4.}) {
+            Screen screen(size, scale);
+            const auto side = TouchControls::buttonSide(size, scale);
+            expect(scale > 1 ? side >= TouchControls::buttonSize && side <= TouchControls::buttonSize * scale :
+                   side == TouchControls::buttonSize * scale, "Wrong size of the touch buttons");
+            const auto area = screen.controls.buttons();
+            // The shortest windows have them beside the ruler instead of below it.
+            const bool below = screen.frame.bottom - screen.frame.top >= side + 8;
+            expect(area.west >= 0 && area.north <= screen.frame.bottom && area.east <= size.x &&
+                   area.south >= (below ? screen.frame.top : 0), "Large touch buttons leave the chart");
+            const Point last{area.east - side / 2, area.north - side / 2};
+            expect(screen.tap(last) && screen.controls.menuOpen(), "The scaled menu button did not open");
+            for (const auto& tile : screen.frame.tiles)
+                expect(screen.texts.contains(tile.title), "A menu tile is missing with scaled buttons");
+        }
+    }
+}
+
+void buttonRows() {
+    // Fractional sizes must not turn a row into a column.
+    int rows = 0;
+    for (double height = 240; height < 420; height += 3) {
+        const Point size{560, height};
+        for (const auto scale : {.7, .9, 1.05, 1.15, 1.3}) {
+            const Screen screen(size, scale);
+            const auto area = screen.controls.buttons();
+            if (!area.valid() || area.east - area.west <= area.north - area.south) continue;
+            ++rows;
+            const auto side = TouchControls::buttonSide(size, scale);
+            for (int i = 0; i < 3; ++i) {
+                Screen other(size, scale);
+                const Point at{area.east - side / 2 - i * (side + 8), area.north - side / 2};
+                expect(other.tap(at) && (i == 0 ? other.controls.menuOpen() : other.controls.takeInput().has_value()),
+                       "A row of touch buttons is not where the panels expect it");
+            }
+        }
+    }
+    expect(rows > 100, "Too few rows of touch buttons");
+}
+
+void magnifiedMenu() {
+    Screen screen({844, 390});
+    expect(screen.tap(screen.menu()) && screen.controls.menuOpen(), "The menu did not open");
+    screen.frame.size = {563, 260};
+    screen.frame.bottom = 260 - statusBar - piano;
+    screen.frame.sheetBottom = 260 - statusBar;
+    screen.frame.magnification = 1.5;
+    screen.paint();
+    expect(screen.controls.menuOpen(), "A new magnification closed the menu");
+    screen.tap("Tile 5");
+    expect(screen.controls.takeInput() && screen.controls.menuOpen(), "The magnified menu ignores a tap");
+    screen.frame.size = {600, 260};
+    screen.paint();
+    expect(!screen.controls.menuOpen(), "The menu survived a new window size");
 }
 
 void menu() {
@@ -218,6 +276,9 @@ void scale() {
 int main(int, char**) {
     try {
         chartButtons();
+        buttonScale();
+        buttonRows();
+        magnifiedMenu();
         menu();
         cancelledTaps();
         keypad();

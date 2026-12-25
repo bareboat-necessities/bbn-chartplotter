@@ -16,7 +16,7 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
     reliefMoorings_.clear();
     visibilityReport_ = {};
     visibilityFindings_.clear();
-    const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)}, chartSymbolMarginPixels);
+    const ViewFootprint footprint(view, {static_cast<double>(width), static_cast<double>(height)}, symbolMargin(symbolScale_));
     if (display_.shows(ChartLayer::coastline)) {
         const std::array base{&coastline_};
         forEachVisibleTile(base, footprint, [&](std::size_t, const Tile& tile, double shift) {
