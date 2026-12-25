@@ -1,6 +1,6 @@
 {
-  "revision": "ea613523442fd911de2b4c80a013d46b5b6f62f6",
-  "plotter_sha256": "8eaae6814a17c98c8c4f651279aef6d74a1bb7fa78ab702ab677abffa68f45c2",
+  "revision": "a20ba327e11a9a9e246d3b19e8bf229821168e6d",
+  "plotter_sha256": "9956e940ccca96c53fb5f37d970507857da6551ac119a0a7a7ebd7404b512198",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-25T07:19:26.709615+00:00",
+      "retrieved_utc": "2026-12-25T07:42:17.867969+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "f4c0ea16690d82e35c94788519eba85deebda7db2e140626a11584e20ed25531"
@@ -102,7 +102,7 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-25T07:19:32.413077+00:00",
+      "retrieved_utc": "2026-12-25T07:42:22.335096+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
         "sha256": "5b860ef0305929f18e7f86aecd0e20e0ba45bad7a6cbcb7a93bf9f241268328f"
@@ -178,7 +178,7 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-25T07:19:52.983870+00:00",
+      "retrieved_utc": "2026-12-25T07:42:36.913867+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
         "sha256": "90a911aeeadb3c9b78a8e031efc3ec748e6dddd85d5d9ff7215fc007626613c3"
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-25T07:19:57.758899+00:00",
+      "retrieved_utc": "2026-12-25T07:42:40.007815+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "481f38872aeb878f39ef6ace4b259423e43f8d68c305de32751b4ed27d4878b8"
