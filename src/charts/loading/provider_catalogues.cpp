@@ -11,7 +11,7 @@ std::vector<fs::path> encSourceFiles(const EncSource& source) {
     if (source.path.extension() == ".000") return localCellUpdates(source.path);
     if (source.path.extension() == ".osea") {
         auto depth = source.path;
-        depth.replace_extension(".oh6");
+        depth.replace_extension(".oh7");
         if (fs::is_regular_file(depth)) return {source.path, depth};
     }
     return {source.path};

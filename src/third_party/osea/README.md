@@ -1,6 +1,6 @@
 The MIT-licensed OSEA 7 reader is copied unchanged from
-[osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles/tree/049f54870929dd0bc6e429b4b10a62f79a934843)
-at revision 049f54870929dd0bc6e429b4b10a62f79a934843.
+[osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles/tree/ba812db4b49bc4435f496c48a3ee8dd82d0a86d1)
+at revision ba812db4b49bc4435f496c48a3ee8dd82d0a86d1.
 
 Update these files together:
 

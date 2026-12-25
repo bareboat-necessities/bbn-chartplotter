@@ -1,4 +1,4 @@
-"""Capture the same offline chart views before and after attaching OH6."""
+"""Capture the same offline chart views before and after attaching OH7."""
 import argparse
 from pathlib import Path
 import subprocess
