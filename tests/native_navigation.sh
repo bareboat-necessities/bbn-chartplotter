@@ -128,8 +128,8 @@ xdotool windowfocus --sync "$window"
 
 # Drag east until the viewport straddles the -70.950 seam.
 for (( drag=0; drag<3; ++drag )); do
-    xdotool mousemove --sync --window "$window" 580 200 mousedown 1
-    xdotool mousemove --sync --window "$window" 100 200 mouseup 1
+    xdotool mousemove --sync --window "$window" 560 200 mousedown 1
+    xdotool mousemove --sync --window "$window" 80 200 mouseup 1
 done
 wait_for_chart 'Ready with 2 ENC cell(s)'
 cell_prepared US5BOSCE

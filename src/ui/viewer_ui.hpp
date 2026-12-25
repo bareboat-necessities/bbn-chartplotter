@@ -119,15 +119,18 @@ private:
     Action applyLayers(Interaction& interaction);
     bool measureInput(const SDL_Event& event, Interaction& interaction);
     void drawMeasure(const UiFrame& frame);
+    // Finger-sized panels and the keypad.
     [[nodiscard]] bool touchActive() const;
+    // The zoom and menu buttons, which a mouse needs as well.
+    [[nodiscard]] bool buttonsActive() const;
     bool magnify(const SDL_Event& event);
     [[nodiscard]] double buttonSide(Point size) const {
         return widgets::TouchControls::buttonSide(size, buttonScale_);
     }
-    // A panel that reaches this far east leaves a strip below it for a row of touch
-    // buttons and the attribution.
     // Where the touch buttons go while no panel is under them. Empty without them.
     [[nodiscard]] Bounds touchButtons(Point size) const;
+    // A panel that reaches this far east leaves a strip below it for a row of touch
+    // buttons and the attribution.
     [[nodiscard]] bool underTouchButtons(Point size, double east) const;
     [[nodiscard]] double touchRowHeight(Point size) const { return buttonSide(size) + 34; }
     // Top of the lower controls.

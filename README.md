@@ -230,7 +230,7 @@ help, technical diagnostics and some detailed notices remain in English.
 | [Tides and currents](docs/tides-and-currents.md) | `Ctrl+T` and `Ctrl+C` toggle station markers. Tap a station to see its graph. [Providers](docs/hydrographic-providers.md) |
 | Manage the window | `F11` toggles fullscreen. `Esc` closes the panel, the measuring tool or the viewer. |
 
-On a phone or another touchscreen, nothing needs a keyboard or mouse. The **+** and **−** buttons zoom, and the menu button **☰** opens Layers, Chart packs, colors, safety depths and every other setting above. [Phones and touchscreens](docs/user-guide.md#phones-and-touchscreens)
+The **+** and **−** buttons zoom, and the menu button **☰** opens Layers, Chart packs, colors, safety depths and every other setting above. On a phone or another touchscreen, nothing needs a keyboard or mouse. [Phones and touchscreens](docs/user-guide.md#phones-and-touchscreens)
 
 Turn off **NOAA online tiles** in Layers to use **D**, **F7** and **F8**. If a chart lacks the requested safety contour, BBN uses the next deeper contour it contains. If neither exists, it reports the contour as unavailable. [Depth shading, symbols and display settings](docs/user-guide.md#chart-portrayal)
 
