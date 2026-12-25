@@ -31,6 +31,18 @@ struct PointerEvent {
     [[nodiscard]] bool primary() const;
 };
 
+// The finger or mouse button that began a press. Nothing else can end it.
+struct PointerOwner {
+    std::optional<Finger> finger{};
+    std::uint8_t button{};
+
+    explicit PointerOwner(const PointerEvent& down) : finger(down.finger), button(down.button) {}
+
+    // Lost means that the release never arrived. The caller then starts over with this event.
+    enum class Step { other, move, up, lost };
+    [[nodiscard]] Step follow(const PointerEvent& event) const;
+};
+
 [[nodiscard]] bool isPointerEvent(const SDL_Event& event);
 
 // Empty for other events, for those that SDL makes up from the other device

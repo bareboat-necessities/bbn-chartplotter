@@ -17,6 +17,7 @@
 
 namespace chart {
 namespace {
+using ui::isolate;
 using widgets::contains;
 
 constexpr double tapSlop = 4;
@@ -57,41 +58,9 @@ constexpr std::array directions{
     Point{0, 1}, Point{0, -1}, Point{1, 0}, Point{-1, 0},
     Point{0.7071, 0.7071}, Point{-0.7071, 0.7071}, Point{0.7071, -0.7071}, Point{-0.7071, -0.7071}};
 
-// Keeps a number, its sign and its unit in reading order inside Arabic or Persian text.
-std::string value(std::string text) {
-    const auto language = ui::language();
-    if (language != "ar" && language != "fa") return text;
-    return "\u2066" + std::move(text) + "\u2069"; // Left-to-right isolate.
-}
-
 Point gripCenter(Point position, std::size_t direction) {
     return {position.x + directions[direction].x * MeasureTool::stemLength,
             position.y + directions[direction].y * MeasureTool::stemLength};
-}
-
-// An overlay path is drawn in the one world copy nearest the view, but each of
-// its parts chooses that copy alone. Neighbours share a vertex, so a route that
-// leaves one side of a world chart continues on the other.
-std::vector<std::vector<GeoPoint>> worldPieces(const std::vector<GeoPoint>& path, double width) {
-    std::vector<std::vector<GeoPoint>> pieces;
-    std::vector<GeoPoint> piece;
-    const auto finish = [&] {
-        if (piece.size() > 1) pieces.push_back(std::move(piece));
-        piece.clear();
-    };
-    const auto offChart = [](GeoPoint point) { return std::abs(point.latitude) >= maximumLatitude; };
-    for (std::size_t i = 1; i < path.size(); ++i) {
-        // Mercator has nowhere to draw a leg that passes close to a pole.
-        if (offChart(path[i - 1]) && offChart(path[i])) {
-            finish();
-            continue;
-        }
-        if (!piece.empty() && std::abs(path[i].longitude - piece.front().longitude) * metersPerDegree > width) finish();
-        if (piece.empty()) piece.push_back(path[i - 1]);
-        piece.push_back(path[i]);
-    }
-    finish();
-    return pieces;
 }
 
 } // namespace
@@ -235,15 +204,15 @@ void MeasureTool::updateRows() {
     const auto length = leg.route.distanceMetres;
     if (legs_.size() == 1) rows_.push_back(distanceText(length));
     else {
-        rows_.push_back(ui::tr("Total") + "  " + value(distanceText(totalMetres())));
+        rows_.push_back(ui::tr("Total") + "  " + isolate(distanceText(totalMetres())));
         rows_.push_back(pointName(end - 1) + "–" + pointName(end) + "  " + distanceText(length));
     }
     if (length >= nearlyIdentical) {
-        rows_.push_back(ui::tr("Initial") + " " + value(bearingText(leg.route.initialBearingDegrees) + "T") + "  ·  " +
-                        ui::tr("Arriving") + " " + value(bearingText(leg.route.finalBearingDegrees) + "T"));
+        rows_.push_back(ui::tr("Initial") + " " + isolate(bearingText(leg.route.initialBearingDegrees) + "T") + "  ·  " +
+                        ui::tr("Arriving") + " " + isolate(bearingText(leg.route.finalBearingDegrees) + "T"));
         const auto extra = leg.constantHeadingMetres - length;
         if (extra > length * 0.01) rows_.push_back(ui::tr("Constant heading") + "  " +
-            value(std::format("+{}  (+{:.1f}%)", distanceText(extra), extra / length * 100)));
+            isolate(std::format("+{}  (+{:.1f}%)", distanceText(extra), extra / length * 100)));
     }
 }
 
@@ -412,16 +381,13 @@ bool MeasureTool::handle(const SDL_Event& event, const View& view) {
     const auto input = widgets::pointerEvent(event, frame_.size);
     if (!input) return false;
     if (press_) {
-        const bool owner = press_->finger == input->finger && input->phase != Phase::wheel &&
-            (input->finger || input->phase == Phase::move || press_->button == input->button);
-        if (!owner) return true;
-        const bool lost = input->phase == Phase::down ||
-            (input->phase == Phase::move && !input->finger &&
-                !(press_->button && (input->held & SDL_BUTTON(press_->button))));
-        if (!lost) {
+        using Step = widgets::PointerOwner::Step;
+        const auto step = press_->owner.follow(*input);
+        if (step == Step::other) return true;
+        if (step != Step::lost) {
             press_->position = input->position;
             if (distance(press_->start, press_->position) > tapSlop) press_->moved = true;
-            if (input->phase == Phase::move) return true;
+            if (step == Step::move) return true;
             if (press_->target.action == Action::grip) {
                 if (press_->moved) drag(view);
             } else if (ready_ && press_->target.action != Action::none && hit(input->position) == press_->target) {
@@ -441,7 +407,7 @@ bool MeasureTool::handle(const SDL_Event& event, const View& view) {
     const bool primary = input->primary();
     // The other buttons still turn the chart from a grip.
     if (!primary && over.action == Action::grip) return false;
-    press_ = Press{primary ? over : Target{}, input->finger, input->button, input->position, input->position, {}};
+    press_ = Press{primary ? over : Target{}, widgets::PointerOwner(*input), input->position, input->position, {}};
     if (press_->target.action == Action::grip) {
         active_ = over.point;
         press_->gripped = std::ranges::find(grips_, over.point, &Grip::point)->position;
@@ -478,7 +444,7 @@ OverlayBatch MeasureTool::drawChart() {
         paths_[i].ends = ends;
         // 0.35 px at this scale stays below half a pixel until the next refinement.
         const GeodesicPathOptions options{.tolerance = 0.35 * refinedScale_, .focus = refined_};
-        const auto pieces = worldPieces(geodesicPath(leg.from, leg.to, options), options.maximumStep);
+        const auto pieces = geodesicPieces(leg.from, leg.to, options);
         if (pieces.empty()) {
             remove(i);
             continue;

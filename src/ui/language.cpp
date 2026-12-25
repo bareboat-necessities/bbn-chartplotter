@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdlib>
 #include <stdexcept>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -61,5 +62,11 @@ std::string tr(std::string_view english) {
     if (!selected || english.empty()) return std::string(english);
     const auto it = std::ranges::lower_bound(messages, english, {}, [](const auto& row) { return row.front(); });
     return std::string(it != std::end(messages) && it->front() == english ? (*it)[selected] : english);
+}
+
+std::string isolate(std::string text) {
+    const auto code = language();
+    if (code != "ar" && code != "fa") return text;
+    return "\u2066" + std::move(text) + "\u2069"; // Left-to-right isolate.
 }
 } // namespace chart::ui

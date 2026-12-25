@@ -13,6 +13,15 @@ namespace chart::widgets {
 
 bool PointerEvent::primary() const { return finger || button == SDL_BUTTON_LEFT; }
 
+PointerOwner::Step PointerOwner::follow(const PointerEvent& event) const {
+    using Phase = PointerEvent::Phase;
+    if (event.finger != finger || event.phase == Phase::wheel ||
+        (!event.finger && event.phase != Phase::move && event.button != button)) return Step::other;
+    if (event.phase == Phase::down) return Step::lost;
+    if (event.phase == Phase::up) return Step::up;
+    return event.finger || (button && (event.held & SDL_BUTTON(button))) ? Step::move : Step::lost;
+}
+
 bool isPointerEvent(const SDL_Event& event) {
     switch (event.type) {
     case SDL_FINGERDOWN:
