@@ -164,19 +164,21 @@ private:
 
 enum Class : std::uint8_t {
     coverage = 1, land, intertidal, depthArea, coastline, zeroContour, contour, soundingGroup, lateralBuoy,
-    light, wreck, note, church, trafficLine, unlisted, waterwayMark, obstruction,
+    light, wreck, note, church, trafficLine, unlisted, waterwayMark, obstruction, annotation, unknownClass,
+    soundingDatum,
 };
 
 enum Attribute : std::uint8_t {
     objectName = 1, information, minimumDepth, maximumDepth, contourDepth, markColour, lateralCategory, buoyShape,
     colour, lightCharacter, period, soundedDepth, wreckCategory, recordDate, noteText, soundingQuality, range, height,
-    positionQuality, periodStart, markDescription,
+    positionQuality, periodStart, markDescription, offsetEast, offsetNorth, annotationText, verticalDatum,
 };
 
 inline constexpr std::string_view classes =
     "; name|number|geometry\r\n_m_sor|1|A\r\nLNDARE|2|A\r\nITDARE|3|A\r\nDEPARE|4|A\r\nCOALNE|5|L\r\n"
     "ZEMCNT|6|L\r\nDEPCNT|7|L\r\nSOUNDG|8|P\r\nBOYLAT|9|P\r\nLIGHTS|10|P\r\nWRECKS|11|P\r\n_texto|12|P\r\n"
-    "BUIREL|13|P\r\nTRFLNE|14|L\r\n_slgto|16|P\r\nOBSTRN|17|P\r\n";
+    "BUIREL|13|P\r\nTRFLNE|14|L\r\n_slgto|16|P\r\nOBSTRN|17|P\r\n"
+    "ANNOTA|18|P\r\n_extra|19|P\r\nM_SDAT|20|A\r\n";
 
 inline constexpr std::string_view attributes =
     "OBJNAM|1|0|0|0|aSTRING\r\nINFORM|2|0|0|0|aCMPLX\r\nDRVAL1|3|0|0|0|aFLOAT\r\nDRVAL2|4|0|0|0|aFLOAT\r\n"
@@ -184,11 +186,12 @@ inline constexpr std::string_view attributes =
     "COLOUR|9|0|0|0|aLIST\r\nLITCHR|10|0|0|0|aBYTE\r\nSIGPER|11|0|0|0|aFLOAT\r\nVALSOU|12|0|0|0|aFLOAT\r\n"
     "CATWRK|13|0|0|0|aBYTE\r\nRECDAT|14|0|0|0|aLONG\r\n_texta|15|0|0|0|aSTRING\r\nQUASOU|16|0|0|0|aLIST\r\n"
     "VALNMR|17|0|0|0|aFLOAT\r\nHEIGHT|18|0|0|0|aWORD10\r\nQUAPOS|19|0|0|0|aBYTE\r\nPERSTA|20|0|0|0|aLONG\r\n"
-    "_slgta|21|0|0|0|aSTRING\r\n";
+    "_slgta|21|0|0|0|aSTRING\r\n_wgsox|22|0|0|0|aFLOAT\r\n_wgsoy|23|0|0|0|aFLOAT\r\nANTXT1|24|0|0|0|aSTRING\r\n"
+    "VERDAT|25|0|0|0|aBYTE\r\n";
 
 // Land in the west, then an intertidal strip, shallow water and deep water
-// with an island. The regions share their edges.
-inline CellWriter coast(double west, double south, double size) {
+// with an island. The regions share their edges. The offsets are metres.
+inline CellWriter coast(double west, double south, double size, float east = 0, float north = 0) {
     CellWriter cell{west, south, west + size, south + size, {}, {}, {}, 0, {}};
     constexpr std::uint16_t top = 65535;
     constexpr std::uint16_t boundary[]{0, 20000, 22000, 35000, top};
@@ -213,7 +216,7 @@ inline CellWriter coast(double west, double south, double size) {
             static_cast<std::uint16_t>((9 + i) | reversed), static_cast<std::uint16_t>(i | reversed)};
     };
     cell.object(coverage, 4, {5, 6, 7, 8, 4, 12 | reversed, 11 | reversed, 10 | reversed, 9 | reversed, 0 | reversed},
-                Values{}.integer(recordDate, 20050412));
+                Values{}.integer(recordDate, 20050412).real(offsetEast, east).real(offsetNorth, north));
     cell.object(land, 4, region(0), Values{}.text(objectName, "Testland "));
     cell.object(intertidal, 4, region(1));
     cell.object(depthArea, 4, region(2), Values{}.real(minimumDepth, 0).real(maximumDepth, 5));
@@ -237,12 +240,16 @@ inline CellWriter coast(double west, double south, double size) {
     cell.object(light, 1, {0}, Values{}.list(colour, {4}).byte(lightCharacter, 2).real(period, 3).real(range, 4.5F)
         .tenths(height, 35), {}, buoy);
     cell.object(wreck, 1, {1}, Values{}.byte(wreckCategory, 2).real(soundedDepth, 2.4F));
-    cell.object(note, 1, {2}, Values{}.text(noteText, "SOURCE: SURVEY 1960"));
+    cell.object(note, 1, {2}, Values{}.text(noteText, "PILOT'S SURVEY 1960"));
     cell.object(church, 1, {3}, Values{}.text(objectName, "St. Test"));
     cell.object(trafficLine, 2, {14});
     cell.object(unlisted, 1, {4});
     cell.object(waterwayMark, 1, {4}, Values{}.text(markDescription, "12|x|R SPAR|"));
     cell.object(obstruction, 1, {5}, Values{}.real(soundedDepth, 1.5F));
+    cell.object(annotation, 1, {3}, Values{}.text(annotationText, "TESTLAND"));
+    cell.object(annotation, 1, {1}, Values{}.text(annotationText, "Test Bay"));
+    cell.object(unknownClass, 1, {4});
+    cell.object(soundingDatum, 4, region(3), Values{}.byte(verticalDatum, 23));
     return cell;
 }
 

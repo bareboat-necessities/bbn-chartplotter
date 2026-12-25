@@ -30,6 +30,12 @@ struct GridPoint {
     bool operator==(const GridPoint&) const = default;
 };
 
+// Projected metres to take off a position.
+struct GridOffset {
+    double east{}, north{};
+    bool operator==(const GridOffset&) const = default;
+};
+
 struct GridSounding {
     GridPoint position;
     double depth{}; // Metres.
@@ -83,8 +89,13 @@ public:
 
     // Geographic extent. The east longitude can exceed 180 degrees.
     [[nodiscard]] const Bounds& extent() const { return extent_; }
-    // Longitude and latitude in WGS 84 degrees.
-    [[nodiscard]] Point position(GridPoint point) const;
+    // Longitude and latitude in degrees. The longitude continues beyond 180
+    // degrees like the extent.
+    [[nodiscard]] Point position(GridPoint point, GridOffset offset = {}) const;
+    // The grid points of a line or an area in drawing order. Neighbouring edges
+    // share a point, which is kept once. A line has one ring. An area has one
+    // for each closed run of edges, the outer boundary first.
+    [[nodiscard]] std::vector<std::vector<GridPoint>> rings(const CellObject& object) const;
 
 private:
     class Loader;

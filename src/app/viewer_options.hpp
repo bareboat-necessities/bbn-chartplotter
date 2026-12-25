@@ -49,6 +49,7 @@ struct Options {
     std::filesystem::path snapshot;
     std::filesystem::path brazilRasterDirectory;
     std::filesystem::path cm93Directory;
+    bool cm93Offsets{};
     std::filesystem::path basemapImport;
     std::optional<chart::BasemapResolution> basemapInstall;
     int width{1280};

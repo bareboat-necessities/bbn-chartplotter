@@ -14,6 +14,7 @@
 #include <bit>
 #include <cmath>
 #include <numbers>
+#include <ranges>
 
 namespace chart::cm93 {
 namespace {
@@ -279,9 +280,28 @@ Cell::Cell(std::vector<std::uint8_t> encoded, std::stop_token stop) : bytes_(std
     }
 }
 
-Point Cell::position(GridPoint point) const {
-    return {std::clamp((point.x * eastingStep_ + easting_) / earthRadius / degree + longitudeShift_, extent_.west, extent_.east),
-            latitude(point.y * northingStep_ + northing_)};
+Point Cell::position(GridPoint point, GridOffset offset) const {
+    const auto longitude = (point.x * eastingStep_ + easting_) / earthRadius / degree + longitudeShift_;
+    return {std::clamp(longitude, extent_.west, extent_.east) - offset.east / earthRadius / degree,
+            latitude(point.y * northingStep_ + northing_ - offset.north)};
+}
+
+std::vector<std::vector<GridPoint>> Cell::rings(const CellObject& object) const {
+    const bool closed = object.shape == Shape::area;
+    std::vector<std::vector<GridPoint>> result(1);
+    for (const auto use : object.edges) {
+        const auto edge = edges[use.edge];
+        auto& ring = result.back();
+        const auto append = [&](GridPoint next) {
+            if (ring.empty() || ring.back() != next) ring.push_back(next);
+        };
+        if (use.reversed) std::ranges::for_each(edge | std::views::reverse, append);
+        else std::ranges::for_each(edge, append);
+        if (closed && ring.size() > 1 && ring.front() == ring.back()) result.emplace_back();
+    }
+    // An open rest cannot bound an area.
+    if (closed) result.pop_back();
+    return result;
 }
 
 } // namespace chart::cm93

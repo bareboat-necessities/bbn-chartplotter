@@ -67,7 +67,10 @@ std::vector<LayerMenuEntry> ViewerLayers::entries(const LayerMenuOptions& option
                     .visible = providers.charts.contains(provider),
                     .notifyWhenHidden = options.initialProviders.charts.contains(provider)});
             };
-            for (const auto provider : activeChartProviders) addProvider(provider);
+            for (const auto provider : activeChartProviders) {
+                // Nothing can be downloaded for CM93, so its switch needs an import.
+                if (provider != ChartProvider::cm93 || options.importedCm93) addProvider(provider);
+            }
             if (options.localInputs) addProvider(ChartProvider::local);
             entries.push_back({.id = noaaTilesLayerId, .label = "NOAA online tiles",
                 .visible = providers.noaaTiles, .notifyWhenHidden = options.initialProviders.noaaTiles});

@@ -18,6 +18,10 @@ struct Attribute {
     ValueKind kind;
 };
 
+// The class name (CLSNAM) of a NEWOBJ record that only places text on a chart.
+// The text itself is in OBJNAM. Mostly it names a place.
+inline constexpr std::string_view chartTextClass = "Chart text";
+
 const char* s57FeatureType(const EncPoint& feature, int primitive);
 const Attribute* s57Attribute(std::string_view source);
 const Attribute* s101Attribute(std::string_view target);

@@ -22,6 +22,7 @@ struct Package {
     };
 
     std::string cell;
+    bool applyOffsets{}; // Take off the position offsets that the files state.
     Dictionary dictionary;
     std::vector<Part> parts;
 };

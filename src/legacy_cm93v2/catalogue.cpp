@@ -83,7 +83,7 @@ void writeCatalogue(const std::filesystem::path& path, const Catalogue& catalogu
 std::vector<ProviderCell> readCm93Catalogue(const std::filesystem::path& path, std::stop_token stop) try {
     const auto bytes = readWholeFile(path, chartProvider(ChartProvider::cm93).catalogLimit);
     const auto document = cm93::Json::parse(bytes);
-    if (document.at("format") != cm93::format) throw std::runtime_error("unknown format");
+    if (document.at("format").get<std::string>() != cm93::format) throw std::runtime_error("unknown format");
     std::vector<ProviderCell> cells;
     for (const auto& entry : document.at("cells")) {
         if (stop.stop_requested()) throw std::runtime_error("canceled");

@@ -14,6 +14,9 @@
 
 namespace chart::cm93 {
 
+// The class of the areas in which a cell has data.
+inline constexpr std::string_view coverageClass = "_m_sor";
+
 // How a cell stores the value of an attribute. The codes are the ones that
 // OpenCPN uses. An unlisted attribute has no value that can be skipped.
 enum class ValueType : char {

@@ -17,7 +17,7 @@
 namespace chart::cm93 {
 namespace {
 
-constexpr std::string_view signature{"BBNCM93\1", 8};
+constexpr std::string_view signature{"BBNCM93\2", 8};
 constexpr std::size_t maxPayloadBytes = 256U << 20;
 constexpr std::size_t maxPackageBytes = signature.size() + sizeof(std::uint32_t) + maxPayloadBytes;
 
@@ -26,6 +26,7 @@ constexpr std::size_t maxPackageBytes = signature.size() + sizeof(std::uint32_t)
 void writePackage(const std::filesystem::path& path, const Package& package) {
     serde::Writer payload(maxPayloadBytes);
     payload.text(package.cell);
+    payload.byte(package.applyOffsets);
     const auto& [classes, attributes] = package.dictionary;
     payload.count(static_cast<std::uint64_t>(std::ranges::count_if(classes, [](const auto& name) { return !name.empty(); })));
     for (std::size_t number = 0; number < classes.size(); ++number) {
@@ -63,6 +64,7 @@ Package readPackage(const std::filesystem::path& path) try {
     Package package;
     package.cell = input.text();
     if (!cellScale(package.cell)) serde::invalid();
+    package.applyOffsets = input.byte() != 0;
     for (auto left = input.count(); left != 0; --left) {
         const auto number = input.byte();
         package.dictionary.classes[number] = input.text();

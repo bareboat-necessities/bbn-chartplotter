@@ -23,15 +23,27 @@ namespace chart {
 // cells are prepared, indexed and drawn like those of any other provider, but
 // nothing is ever downloaded.
 
+struct Cm93ImportOptions {
+    // Take off the position offsets that some cells state. See cm93::Offsets.
+    bool applyOffsets{};
+    unsigned workers{}; // Zero uses all available CPUs.
+};
+
 struct Cm93ImportSummary {
     std::size_t imported{}, retained{}, rejected{};
+    std::size_t withOffsets{}; // Imported cells that state a position offset.
+    double largestOffset{};    // Metres.
 };
 
 // Finds the cells and the dictionaries in a folder. Cells from earlier imports
-// stay installed unless this folder has another version of them. Zero workers
-// uses all available CPUs. Throws std::runtime_error if there is nothing to import.
+// stay installed unless this folder has another version of them or the offsets
+// are treated otherwise. Throws std::runtime_error if there is nothing to import.
 Cm93ImportSummary importCm93Charts(const std::filesystem::path& folder, const std::filesystem::path& cache,
-                                   std::ostream& report, unsigned workers = 0, std::stop_token stop = {});
+                                   std::ostream& report, const Cm93ImportOptions& options = {},
+                                   std::stop_token stop = {});
+
+// Whether an import has installed any cells.
+[[nodiscard]] bool hasCm93Charts(const std::filesystem::path& cache);
 
 // The list of imported cells.
 std::vector<ProviderCell> readCm93Catalogue(const std::filesystem::path& path, std::stop_token stop);

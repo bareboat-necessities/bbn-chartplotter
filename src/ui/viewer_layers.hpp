@@ -109,6 +109,7 @@ struct LayerMenuOptions {
     ProviderLayers initialProviders;
     bool basemapOnly{};
     bool localInputs{};
+    bool importedCm93{};
     bool reliefEnabled{true};
     bool offline{};
 };

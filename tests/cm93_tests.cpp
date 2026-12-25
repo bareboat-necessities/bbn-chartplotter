@@ -6,6 +6,7 @@
 
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
+#include "charts/feature_store.hpp"
 #include "charts/inventory_store.hpp"
 #include "downloader/provider_viewport.hpp"
 #include "enc/feature_model_gdal.hpp"
@@ -14,6 +15,7 @@
 #include "legacy_cm93v2/conversion.hpp"
 #include "legacy_cm93v2/dictionary.hpp"
 #include "legacy_cm93v2/grid.hpp"
+#include "legacy_cm93v2/offsets.hpp"
 #include "legacy_cm93v2/package.hpp"
 #include "scheduler/worker_pool.hpp"
 
@@ -172,6 +174,7 @@ void testConversion() {
     converter.convert('0', cell);
     require(converter.result().rejected == 1 && converter.result().partAttributes == 0 &&
             converter.result().objects == cell.objects.size() - 1U, "Only the class without a name is left out");
+    require(converter.result().undrawn == std::map<std::string, std::size_t>{{"_extra", 1}}, "Classes that are not drawn");
     std::set<std::string> ids;
     for (const auto& record : records.all) require(ids.insert(record.sourceId).second, "Duplicate record " + record.sourceId);
 
@@ -198,9 +201,20 @@ void testConversion() {
     require(source(records.feature(12), "HEIGHT") == "3.5" && value(records.feature(12), "height") == "3.5", "Light height");
     const auto& spar = records.feature(18);
     require(spar.sourceType == "BOYSPP" && source(spar, "COLOUR") == "3" && source(spar, "BOYSHP") == "5", "Waterway mark");
+
+    // Classes that S-57 does not have bring their own drawing instructions.
     const auto& note = records.feature(14);
-    require(note.type.empty() && note.sourceType == "$_texto" && source(note, "_texta") == "SOURCE: SURVEY 1960",
-            "A note without an S-101 class keeps its text");
+    require(note.type.empty() && note.sourceType == "NEWOBJ" && source(note, "CM93_CLASS") == "_texto" &&
+            source(note, "OBJNAM") == "PILOT'S SURVEY 1960" && source(note, "CLSNAM") == "Chart text" &&
+            source(note, "SYMINS") == "TX('PILOT''S SURVEY 1960',3,1,2,'15110',0,0,CHBLK,26)", "Text on the chart");
+    const auto& traffic = records.feature(16);
+    require(traffic.sourceType == "NEWOBJ" && source(traffic, "CLSNAM") == "Traffic line" &&
+            source(traffic, "SYMINS") == "LS(DASH,2,CHMGD)", "Traffic line");
+    require(records.feature(20).sourceType == "$ANNOTA" && source(records.feature(20), "ANTXT1") == "TESTLAND" &&
+            source(records.feature(21), "OBJNAM") == "Test Bay", "Text repeats the name of an area");
+    require(records.feature(22).sourceType == "$_extra" && records.feature(22).type.empty(), "Unknown class");
+    // Queries look up S-57 classes without an S-101 type by their name.
+    require(records.feature(23).sourceType == "M_SDAT" && source(records.feature(23), "VERDAT") == "23", "Sounding datum");
 
     // Neighbouring areas refer to the same edge in opposite directions.
     require(records.count("Edge") == cell.edges.size() && records.count("ConnectedNode") == 13, "Edges and their nodes");
@@ -235,6 +249,63 @@ void testConversion() {
     require(records.count("M_COVR") == 1 && featureGeometry(records.all.back())->getGeometryType() == wkbPolygon, "Coverage of a bare cell");
 }
 
+// The east and north shift in metres of each object against the unshifted cell.
+std::map<std::string, std::pair<int, int>> shifts(const CellWriter& writer) {
+    const auto dictionary = ::dictionary();
+    const cm93::Cell cell(writer.encoded(), {});
+    const auto convert = [&](bool apply) {
+        std::map<std::string, OGREnvelope> result;
+        const ChartRecordConsumer consume = [&](const ChartFeature& record) {
+            if (const auto geometry = featureGeometry(record)) geometry->getEnvelope(&result[record.sourceId]);
+        };
+        cm93::Converter("C03840852", dictionary, consume, {}, apply).convert('0', cell);
+        return result;
+    };
+    const auto before = convert(false), after = convert(true);
+    std::map<std::string, std::pair<int, int>> result;
+    for (const auto& [id, box] : before) {
+        const auto& moved = after.at(id);
+        const auto from = mercator(box.MinX, box.MinY), to = mercator(moved.MinX, moved.MinY);
+        constexpr double sphere = 6378388. / 6378137; // Of CM93 and of the projection above.
+        result[id] = {static_cast<int>(std::lround((to.x - from.x) * sphere)), static_cast<int>(std::lround((to.y - from.y) * sphere))};
+    }
+    return result;
+}
+
+void testOffsets() {
+    const auto dictionary = ::dictionary();
+    const auto largest = [&](const CellWriter& writer) {
+        return cm93::Offsets(cm93::Cell(writer.encoded(), {}), dictionary).largest();
+    };
+    require(largest(coast(284, 38, 4)) == 0 && largest(coast(284, 38, 4, 0.5F, 0.5F)) == 0 &&
+            near(largest(coast(284, 38, 4, 300, -400)), 500), "Largest offset of a cell");
+    // One offset moves the whole cell, against its sign.
+    for (const auto& [id, shift] : shifts(coast(284, 38, 4, 300, -400))) {
+        require(shift == std::pair{-300, 400}, id + " has another shift");
+    }
+    for (const auto broken : {std::numeric_limits<float>::infinity(), 2e6F}) {
+        require(largest(coast(284, 38, 4, broken, 0)) == 0, "Damaged offset");
+        for (const auto& [id, shift] : shifts(coast(284, 38, 4, broken, 0))) require(shift == std::pair{0, 0}, id);
+    }
+    const cm93::Cell cell(coast(284, 38, 4, 5000, 0).encoded(), {});
+    require(near(cm93::describe(cell, dictionary).coverage.at(0).west, -76) &&
+            near(cm93::describe(cell, dictionary, true).coverage.at(0).west, -76.0449, 1e-3), "Shifted coverage");
+
+    // Each of two areas moves what lies in it.
+    CellWriter two{284, 38, 288, 42, {}, {}, {{10000, 30000}, {50000, 30000}, {33000, 30000}}, 0, {}};
+    const auto square = [&](std::uint16_t west, std::uint16_t east) {
+        two.edges.push_back({{west, 1000}, {east, 1000}, {east, 60000}, {west, 60000}, {west, 1000}});
+        return std::vector<std::uint16_t>{static_cast<std::uint16_t>(two.edges.size() - 1)};
+    };
+    two.object(coverage, 4, square(1000, 32000), Values{}.real(offsetEast, 100));
+    two.object(coverage, 4, square(34000, 64000), Values{}.real(offsetNorth, -200));
+    for (const std::uint16_t point : {0, 1, 2}) two.object(obstruction, 1, {point});
+    const auto moved = shifts(two);
+    const auto shift = [&](int index) { return moved.at("C03840852.0." + std::to_string(index)); };
+    require(near(largest(two), 200) && shift(0) == std::pair{-100, 0} && shift(1) == std::pair{0, 200} && shift(2) == shift(0) &&
+            shift(3) == shift(1) && shift(4) == std::pair{0, 0}, "Offsets of two areas");
+}
+
 Bytes compress(const Bytes& bytes) {
     Bytes result(lzma_stream_buffer_bound(bytes.size()));
     std::size_t size{};
@@ -254,17 +325,32 @@ void testImport(const fs::path& directory) {
     write(charts / "README.TXT", "No chart");
 
     std::ostringstream report;
-    const auto first = importCm93Charts(charts, cache, report, 2);
+    const auto first = importCm93Charts(charts, cache, report, {.workers = 2});
     require(first.imported == 5 && first.retained == 0 && first.rejected == 1 && report.str().find("C03840864") != std::string::npos,
             "First import: " + report.str());
-    const auto again = importCm93Charts(charts, cache, report, 2);
+    const auto again = importCm93Charts(charts, cache, report, {.workers = 2});
     require(again.imported == 0 && again.retained == 5, "Unchanged cells are retained");
     auto changed = coast(284, 38, 4);
     changed.points[1].x += 100;
     write(charts / "03840852" / "C" / "03840852.C", changed.encoded());
     // Part of the collection finds the dictionaries above it and keeps the other cells.
     const auto partial = importCm93Charts(charts / "03840852", cache, report);
-    require(partial.imported == 1 && partial.retained == 0, "Changed cell");
+    require(partial.imported == 1 && partial.retained == 0 && partial.withOffsets == 0, "Changed cell");
+    // Another treatment of offsets replaces the cells.
+    const auto installed = [&] { return readCm93Catalogue(providerCataloguePath(cache, ChartProvider::cm93), {}); };
+    const auto versionOf = [&] {
+        for (const auto& cell : installed()) if (cell.id() == "cm93:F03900858") return cell.packageVersion;
+        throw std::runtime_error("Installed cell");
+    };
+    const auto harbour = charts / "03900858" / "F";
+    write(harbour / "03900858.F", coast(286, 40, 1. / 3, 30, 40).encoded());
+    const auto stated = importCm93Charts(harbour, cache, report);
+    const auto unshifted = versionOf();
+    const auto applied = importCm93Charts(harbour, cache, report, {.applyOffsets = true});
+    require(stated.withOffsets == 1 && near(stated.largestOffset, 50) && applied.imported == 1 && applied.withOffsets == 1 &&
+            versionOf() != unshifted, "Import with offsets");
+    require(importCm93Charts(harbour, cache, report, {.applyOffsets = true}).retained == 1, "Shifted cells are retained");
+    require(importCm93Charts(harbour, cache, report).imported == 1 && versionOf() == unshifted, "Import without offsets again");
 
     const auto path = providerCataloguePath(cache, ChartProvider::cm93);
     require(readCm93Catalogue(path, {}).size() == 5, "Catalogue of all imports");
@@ -382,6 +468,23 @@ void testAntimeridian(const fs::path& directory) {
     };
     require(found({170, -30, 171, -29}) && found({-171, -30, -170, -29}) && !found({-159, -30, -158, -29}),
             "Both sides of the antimeridian");
+    // The index finds the objects on either side.
+    const FeatureStore index(cache / "features.sqlite");
+    const auto indexed = [&](std::string type, FeatureQueryExtent area) { return index.search({{}, std::move(type), area}).size(); };
+    require(indexed("WRECKS", {-175, -40, -170, 0}) == 1 && indexed("WRECKS", {170, -40, 180, 0}) == 0 &&
+            indexed("LNDARE", {160, -40, 170, 0}) == 1 && indexed("LNDARE", {-180, -40, -168, 0}) == 1, "Objects on one side");
+    // The shallow water lies across, from 173 E to 179 W. Navigation compares its exact shape.
+    const auto version = index.search({{}, "WRECKS", {}}).at(0).datasetVersion();
+    const auto shallow = [&](FeatureQueryExtent area) {
+        constexpr std::string_view types[]{"DEPARE"};
+        bool found{};
+        require(index.visitVersionSpatialRecords(version, area, types, [&](std::size_t, const ChartFeature& record) {
+            found |= source(record, "DRVAL2") == "5";
+        }), "Indexed cell");
+        return found;
+    };
+    require(shallow({175, -30, 176, -29}) && shallow({-179.8, -30, -179.7, -29}) && shallow({179, -30, -179, -29}) &&
+            !shallow({-165, -30, -164, -29}) && !shallow({0, -30, 10, -29}), "Area across the antimeridian");
 }
 
 void testPriority() {
@@ -417,6 +520,7 @@ int main(int argc, char** argv) {
         testDictionary();
         testCell();
         testConversion();
+        testOffsets();
         testPriority();
         testImport(directory);
         testBands(directory / "cache");

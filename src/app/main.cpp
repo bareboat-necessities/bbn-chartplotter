@@ -302,9 +302,15 @@ int main(int argc, char** argv) {
         }
         if (!options.cm93Directory.empty()) {
             const auto imported = chart::importCm93Charts(options.cm93Directory, options.sources.cacheDirectory,
-                                                          std::cout, options.preparationJobs.value_or(0));
+                                                          std::cout, {.applyOffsets = options.cm93Offsets,
+                                                                      .workers = options.preparationJobs.value_or(0)});
             std::cout << "CM93 cells | imported " << imported.imported << " | retained " << imported.retained
                       << " | rejected " << imported.rejected << '\n';
+            if (imported.withOffsets) {
+                std::cout << "CM93 position offsets | stated by " << imported.withOffsets << " imported cells | largest "
+                          << std::lround(imported.largestOffset) << " m | "
+                          << (options.cm93Offsets ? "applied" : "not applied, see --apply-cm93-offsets") << '\n';
+            }
             if (!imported.imported && !imported.retained) return 1;
             if (!options.view) return 0;
             const auto cm93 = chart::ChartProvider::cm93;

@@ -124,9 +124,17 @@ Each scale letter has a fixed usage band:
 | E, F | 1:50,000, 1:20,000 | 5 Harbor |
 | G | 1:7,500 | 6 Berthing |
 
-BBN converts the objects to the S-101 feature model, as it does with S-57 cells, so depth shading, safety contours, light sectors, object details and `chart-query` work the same way. An object class that S-57 does not have becomes the closest S-57 class and keeps its CM93 name in the source attribute `CM93_CLASS`. Notes, traffic lines and other objects without an S-101 class are stored but not drawn.
+BBN converts the objects to the S-101 feature model, as it does with S-57 cells, so depth shading, safety contours, light sectors, object details and `chart-query` work the same way. An object class that S-57 does not have becomes the closest S-57 class and keeps its CM93 name in the source attribute `CM93_CLASS`. Text on the chart, traffic lines and boundaries have no such class. BBN draws them the way OpenCPN does and leaves out text that repeats the name of an area. It stores objects of any other class without drawing them and lists these classes when it prepares a cell.
 
-After the first import these charts belong to the default providers. **C-MAP CM93** in **Layers** switches them on and off. Within a usage band official charts go first and lie on top. **Do not use CM93 for navigation.** The data has not been updated for many years, and some cells have position offsets that BBN does not correct. The chart index keeps the stated offsets as `_wgsox` and `_wgsoy` on the coverage objects.
+After the first import these charts belong to the default providers. **C-MAP CM93** in **Layers** switches them on and off. Within a usage band official charts go first and lie on top. **Do not use CM93 for navigation.** The data has not been updated for many years.
+
+Some cells state how far their positions are from WGS 84. The import counts these cells and prints the largest offset. By default BBN shows the charts as they are, like OpenCPN, which stopped using the stated offsets in 2011. To shift the cells by them, repeat the import with `--apply-cm93-offsets`:
+
+```sh
+chartplotter --import-cm93 /path/to/CM93v2 --apply-cm93-offsets
+```
+
+Compare the result with an official chart or your GPS track, because the stated offsets can be wrong. Import again without the option to go back. The chart index keeps the offsets as `_wgsox` and `_wgsoy` on the coverage objects.
 
 The file format is known from [OpenCPN](https://opencpn.org), whose CM93 support was written by David S. Register. See the [credits](../src/legacy_cm93v2/NOTICE.md).
 

@@ -93,6 +93,8 @@ Headless chart and cache commands
   --import-cm93 DIR               Install local CM93 version 2 charts, .xz cells included.
                                   Add --view to prepare that view, or run
                                   --prepare-cached to prepare all cells.
+  --apply-cm93-offsets            Shift the imported cells by the position offsets
+                                  that they state. Compare with official charts.
 
 Basemap
   --install-basemap LEVEL         Download and prepare OSM levels through LEVEL.

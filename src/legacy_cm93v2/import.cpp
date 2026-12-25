@@ -26,6 +26,7 @@
 #include <ostream>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 
 namespace chart {
 namespace cm93 {
@@ -132,17 +133,19 @@ Dictionary readDictionary(const DictionaryFiles& files) {
 
 class Importer {
 public:
-    Importer(Discovery discovery, const fs::path& cache, std::ostream& report, std::stop_token stop)
+    Importer(Discovery discovery, const fs::path& cache, std::ostream& report, const Cm93ImportOptions& options,
+             std::stop_token stop)
         : discovery_(std::move(discovery)), dictionary_(readDictionary(discovery_.dictionary)),
-          context_("cm93-package-1\n" + fingerprintSources(discovery_.dictionary.files(), stop)), cache_(cache),
+          options_(options), context_((options.applyOffsets ? "cm93-package-2 offsets\n" : "cm93-package-2\n") +
+                                      fingerprintSources(discovery_.dictionary.files(), stop)), cache_(cache),
           catalogue_(providerCataloguePath(cache, ChartProvider::cm93)), report_(report), stop_(std::move(stop)),
           installed_(openCatalogue(catalogue_, stop_)) {}
 
-    Cm93ImportSummary run(unsigned workers) {
+    Cm93ImportSummary run() {
         std::vector<const std::pair<const std::string, CellFiles>*> queue;
         for (const auto& cell : discovery_.cells) queue.push_back(&cell);
         fs::create_directories(catalogue_.parent_path() / "packages");
-        if (!workers) workers = std::max(1U, std::thread::hardware_concurrency());
+        auto workers = options_.workers ? options_.workers : std::max(1U, std::thread::hardware_concurrency());
         workers = std::min<unsigned>({workers, 16U, static_cast<unsigned>(queue.size())});
 
         std::atomic<std::size_t> next{};
@@ -194,6 +197,7 @@ private:
 
         Package package;
         package.cell = name;
+        package.applyOffsets = options_.applyOffsets;
         CellDescription description;
         std::size_t objects{};
         for (const auto& [part, path] : files) {
@@ -201,7 +205,8 @@ private:
                 auto bytes = readWholeFile(path, maxCellFileBytes);
                 if (cellFile(path)->compressed) bytes = decompress(bytes);
                 const Cell cell(bytes, stop_);
-                auto found = describe(cell, dictionary_);
+                auto found = describe(cell, dictionary_, options_.applyOffsets);
+                description.offset = std::max(description.offset, found.offset);
                 description.coverage.insert(description.coverage.end(), found.coverage.begin(), found.coverage.end());
                 description.issueDate = std::max(description.issueDate, found.issueDate);
                 objects += cell.objects.size();
@@ -217,6 +222,7 @@ private:
         if (package.parts.empty()) return reject(name, "no readable file");
         if (!objects) return reject(name, "no chart objects");
 
+        const auto offset = description.offset;
         auto cell = catalogueCell(name, std::move(description), std::move(version), 0);
         const auto target = providerPackagePath(cache_, cell);
         {
@@ -226,6 +232,11 @@ private:
             writePackage(target, package);
         }
         cell.packageBytes = fs::file_size(target);
+        if (offset > 0) {
+            const std::scoped_lock lock(mutex_);
+            ++summary_.withOffsets;
+            summary_.largestOffset = std::max(summary_.largestOffset, offset);
+        }
         finish(std::move(cell), summary_.imported);
     }
 
@@ -263,6 +274,7 @@ private:
 
     const Discovery discovery_;
     const Dictionary dictionary_;
+    const Cm93ImportOptions options_;
     const std::string context_;
     const fs::path cache_, catalogue_;
     std::ostream& report_;
@@ -279,12 +291,17 @@ private:
 } // namespace cm93
 
 Cm93ImportSummary importCm93Charts(const std::filesystem::path& folder, const std::filesystem::path& cache,
-                                   std::ostream& report, unsigned workers, std::stop_token stop) {
+                                   std::ostream& report, const Cm93ImportOptions& options, std::stop_token stop) {
     const auto root = std::filesystem::canonical(folder);
     if (!std::filesystem::is_directory(root)) throw std::runtime_error("Expected a CM93 folder: " + root.string());
     auto discovery = cm93::discover(root, stop);
     if (discovery.cells.empty()) throw std::runtime_error("No CM93 cells in " + root.string());
-    return cm93::Importer(std::move(discovery), cache, report, std::move(stop)).run(workers);
+    return cm93::Importer(std::move(discovery), cache, report, options, std::move(stop)).run();
+}
+
+bool hasCm93Charts(const std::filesystem::path& cache) {
+    std::error_code ignored;
+    return std::filesystem::is_regular_file(providerCataloguePath(cache, ChartProvider::cm93), ignored);
 }
 
 } // namespace chart

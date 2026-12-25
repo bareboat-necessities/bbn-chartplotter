@@ -20,7 +20,7 @@ DatasetMetadata readCm93Records(const std::filesystem::path& path, const ChartRe
     const FeatureVocabulary vocabulary;
     auto package = cm93::readPackage(path);
     const auto& scale = *cm93::cellScale(package.cell);
-    cm93::Converter converter(package.cell, package.dictionary, consume, stop);
+    cm93::Converter converter(package.cell, package.dictionary, consume, stop, package.applyOffsets);
     std::string issueDate;
     for (auto& part : package.parts) {
         const cm93::Cell cell(std::move(part.bytes), stop);
@@ -31,6 +31,13 @@ DatasetMetadata readCm93Records(const std::filesystem::path& path, const ChartRe
     if (result.rejected || result.partAttributes) {
         std::clog << "CM93 " << package.cell << " | " << result.objects << " objects, " << result.rejected
                   << " without usable geometry or class, " << result.partAttributes << " with unreadable attributes\n";
+    }
+    if (!result.undrawn.empty()) {
+        std::string classes;
+        for (const auto& [name, count] : result.undrawn) {
+            classes += (classes.empty() ? "" : ", ") + name + ' ' + std::to_string(count);
+        }
+        std::clog << "CM93 " << package.cell << " | stored but not drawn: " << classes << '\n';
     }
 
     DatasetMetadata metadata;
@@ -49,6 +56,7 @@ DatasetMetadata readCm93Records(const std::filesystem::path& path, const ChartRe
         {"DSID_ISDT", issueDate},
         {"DSPM_CSCL", std::int64_t{scale.denominator}},
         {"CM93_SCALE", std::string(1, scale.letter)},
+        {"CM93_OFFSETS", std::string(package.applyOffsets ? "applied" : "not applied")},
     };
     return metadata;
 }

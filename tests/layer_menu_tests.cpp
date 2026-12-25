@@ -185,6 +185,13 @@ void testViewerLayers() {
     layers.apply(menu.apply(), View{});
     expect(!layers.nightShadow && !layers.graticule && layers.showUnits, "The night shadow switch changed another layer");
 
+    // CM93 has a switch only after an import, since nothing can be downloaded.
+    const auto offers = [&](bool imported) {
+        const auto entries = layers.entries({.importedCm93 = imported});
+        return std::ranges::find(entries, providerLayerId(ChartProvider::cm93), &LayerMenuEntry::id) != entries.end();
+    };
+    expect(offers(true) && !offers(false), "The CM93 switch does not follow the imported charts");
+
     const auto limited = layers.entries({.initialProviders = {}, .basemapOnly = true, .reliefEnabled = false});
     expect(std::ranges::none_of(limited, [](const LayerMenuEntry& entry) {
         return providerForLayer(entry.id) || entry.id == noaaTilesLayerId || entry.id >= terrainModeStart ||

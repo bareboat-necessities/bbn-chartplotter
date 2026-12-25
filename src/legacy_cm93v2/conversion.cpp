@@ -10,6 +10,7 @@
 #include "enc/feature_model_gdal.hpp"
 #include "enc/s57_crosswalk.hpp"
 #include "legacy_cm93v2/attributes.hpp"
+#include "legacy_cm93v2/offsets.hpp"
 
 #include <ogr_geometry.h>
 
@@ -20,6 +21,7 @@
 #include <optional>
 #include <ranges>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace chart::cm93 {
@@ -27,8 +29,6 @@ namespace {
 
 // S-57 record names.
 constexpr std::int64_t isolatedNode = 110, connectedNode = 120, edgeRecord = 130;
-
-constexpr std::string_view coverageClass = "_m_sor";
 
 // The S-57 class of an object that CM93 names differently. An attribute that
 // the class of CM93 implied is added unless the object has its own value.
@@ -42,6 +42,9 @@ constexpr ClassRule classRules[]{
     {coverageClass, "M_COVR", "CATCOV", 1},
     {"ITDARE", "DEPARE", "DRVAL2", 0}, // Falls dry between the tides.
     {"ZEMCNT", "DEPCNT", "VALDCO", 0},
+    {"LAKSHR", "COALNE"}, // S-57 has one class for every shore.
+    {"RIVBNK", "COALNE"},
+    {"CANBNK", "COALNE"},
     {"SPOGRD", "DMPGRD", "CATDPG", 5}, // Spoil ground.
     {"FSHHAV", "OBSTRN", "CATOBS", 5}, // Fish haven.
     {"OFSPRD", "OSPARE"},
@@ -55,6 +58,23 @@ constexpr ClassRule classRules[]{
     {"_bcngn", "BCNSPP"},
     {"_slgto", "BCNSPP"},
     {"GENNAV", "BCNSPP"},
+};
+
+// How to draw a class that S-57 does not have and that is like no S-57 class.
+// S-57 has the class NEWOBJ for this purpose. Its attribute SYMINS holds S-52
+// instructions, here the ones that OpenCPN uses.
+struct DrawingRule {
+    std::string_view source, name;
+    std::string_view line{}; // The instruction for a line.
+    std::string_view text{}; // The attribute with the text at a point.
+};
+
+constexpr DrawingRule drawingRules[]{
+    {"TRFLNE", "Traffic line", "LS(DASH,2,CHMGD)"},
+    {"RESTRC", "Boundary", "LS(DASH,1,CHMGD)"},
+    {"_cmapl", "Chart line", "LS(SOLD,1,CHMGD)"},
+    {"_texto", chartTextClass, {}, "_texta"},
+    {"ANNOTA", chartTextClass, {}, "ANTXT1"},
 };
 
 // COLMAR counts colours and their combinations in one list.
@@ -81,6 +101,21 @@ std::optional<double> number(const AttributeValue& value) {
     if (const auto* integer = std::get_if<std::int64_t>(&value)) return static_cast<double>(*integer);
     if (const auto* real = std::get_if<double>(&value)) return *real;
     return std::nullopt;
+}
+
+// CM93 writes many names twice, in the named area and as text on the chart.
+bool labelledArea(std::string_view name) {
+    return contains({"BUAARE", "LNDARE", "LNDRGN", "SEAARE"}, name);
+}
+
+// The classes of S-57 have six capitals or underscores, like M_COVR.
+bool s57Class(std::string_view name) {
+    return !name.starts_with('_') && std::ranges::all_of(name, [](char c) { return (c >= 'A' && c <= 'Z') || c == '_'; });
+}
+
+std::string capitals(std::string text) {
+    for (auto& c : text) if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    return text;
 }
 
 // S-57 writes 1 May of every year as --0501.
@@ -140,69 +175,113 @@ void addWaterwayMark(Fields fields, const std::string& description) {
     if (colour.starts_with("W/O")) fields.addMissing("COLPAT", std::string("1"));
 }
 
-const ClassRule* classRule(std::string_view name) {
-    const auto rule = std::ranges::find(classRules, name, &ClassRule::source);
-    return rule == std::end(classRules) ? nullptr : &*rule;
+template<class Rules>
+auto ruleOf(const Rules& rules, std::string_view name) {
+    const auto rule = std::ranges::find_if(rules, [&](const auto& item) { return item.source == name; });
+    return rule == std::end(rules) ? nullptr : &*rule;
+}
+
+std::string textInstruction(std::string_view text) {
+    std::string result = "TX('";
+    for (const auto c : text) {
+        if (c == '\'') result += c; // Doubled within a literal.
+        result += static_cast<unsigned char>(c) < ' ' ? ' ' : c;
+    }
+    return result + "',3,1,2,'15110',0,0,CHBLK,26)";
+}
+
+// Keeps longitudes within 180 degrees as other charts do. The next point of a
+// line across the antimeridian then lies on the other side.
+void wrapLongitudes(OGRGeometry& geometry) {
+    OGREnvelope extent;
+    geometry.getEnvelope(&extent);
+    if (extent.MinX >= -180 && extent.MaxX <= 180) return;
+    class Wrap : public OGRDefaultGeometryVisitor {
+    public:
+        explicit Wrap(double turn) : turn_(turn) {}
+        using OGRDefaultGeometryVisitor::visit;
+        void visit(OGRPoint* point) override {
+            const auto longitude = point->getX() + turn_;
+            point->setX(longitude > 180 ? longitude - 360 : longitude < -180 ? longitude + 360 : longitude);
+        }
+
+    private:
+        double turn_;
+    };
+    // An object on the far side only does not start with the longitude 180.
+    Wrap wrap(extent.MinX >= 180 ? -360 : extent.MaxX <= -180 ? 360 : 0);
+    geometry.accept(&wrap);
+}
+
+void setGeometry(ChartFeature& record, OGRGeometry& geometry) {
+    wrapLongitudes(geometry);
+    setFeatureGeometry(record, geometry);
 }
 
 class GeometryBuilder {
 public:
-    explicit GeometryBuilder(const Cell& cell) : cell_(cell) {}
+    GeometryBuilder(const Cell& cell, const Dictionary& dictionary, bool applyOffsets) : cell_(cell) {
+        if (applyOffsets) offsets_.emplace(cell, dictionary);
+    }
 
     [[nodiscard]] std::unique_ptr<OGRGeometry> build(const CellObject& object) const {
         switch (object.shape) {
         case Shape::point: return std::make_unique<OGRPoint>(point(cell_.points[object.element]));
         case Shape::line: return line(object);
         case Shape::area: return area(object);
-        case Shape::soundings: return soundings(cell_.soundings[object.element]);
+        case Shape::soundings: return soundings(object);
         case Shape::none: break;
         }
         return nullptr;
     }
 
     [[nodiscard]] OGRPoint point(GridPoint position) const {
-        const auto [longitude, latitude] = cell_.position(position);
+        const auto [longitude, latitude] = cell_.position(position, offsets_ ? offsets_->at(position) : GridOffset{});
         return {longitude, latitude};
     }
 
-    // The grid points of the edges in their drawing order. Neighbouring edges
-    // share a point, which is kept once.
-    [[nodiscard]] std::vector<std::vector<GridPoint>> rings(const CellObject& object, bool closed) const {
-        std::vector<std::vector<GridPoint>> result(1);
-        for (const auto use : object.edges) {
-            const auto edge = cell_.edges[use.edge];
-            auto& ring = result.back();
-            const auto append = [&](GridPoint next) {
-                if (ring.empty() || ring.back() != next) ring.push_back(next);
-            };
-            if (use.reversed) std::ranges::for_each(edge | std::views::reverse, append);
-            else std::ranges::for_each(edge, append);
-            if (closed && ring.size() > 1 && ring.front() == ring.back()) result.emplace_back();
-        }
-        // An open rest cannot bound an area.
-        if (closed) result.pop_back();
+    [[nodiscard]] OGRLineString edge(std::span<const GridPoint> points) const {
+        const std::vector<std::vector<GridPoint>> run{{points.begin(), points.end()}};
+        OGRLineString result;
+        fill(result, run.front(), offsets_ ? offsets_->at(centreOf(run)) : GridOffset{});
+        return result;
+    }
+
+    // The outer rectangle of an area, which can continue beyond 180 degrees.
+    [[nodiscard]] Bounds bounds(const CellObject& object) const {
+        const auto rings = cell_.rings(object);
+        Bounds result;
+        if (rings.empty()) return result;
+        const auto offset = offsetOf(object, rings);
+        for (const auto position : rings.front()) result.include(cell_.position(position, offset));
         return result;
     }
 
 private:
+    [[nodiscard]] GridOffset offsetOf(const CellObject& object, const std::vector<std::vector<GridPoint>>& rings) const {
+        return offsets_ ? offsets_->of(object, centreOf(rings)) : GridOffset{};
+    }
+
     [[nodiscard]] std::unique_ptr<OGRGeometry> line(const CellObject& object) const {
-        const auto points = rings(object, false).front();
-        if (points.size() < 2) return nullptr;
+        const auto rings = cell_.rings(object);
+        if (rings.front().size() < 2) return nullptr;
         auto result = std::make_unique<OGRLineString>();
-        fill(*result, points);
+        fill(*result, rings.front(), offsetOf(object, rings));
         return result;
     }
 
     [[nodiscard]] std::unique_ptr<OGRGeometry> area(const CellObject& object) const {
+        const auto rings = cell_.rings(object);
+        const auto offset = offsetOf(object, rings);
         auto result = std::make_unique<OGRPolygon>();
-        for (const auto& points : rings(object, true)) {
+        for (const auto& points : rings) {
             constexpr std::size_t triangle = 4; // With its first corner repeated.
             if (points.size() < triangle) {
                 if (result->IsEmpty()) return nullptr;
                 continue;
             }
             auto ring = std::make_unique<OGRLinearRing>();
-            fill(*ring, points);
+            fill(*ring, points, offset);
             if (result->addRingDirectly(ring.get()) != OGRERR_NONE) return nullptr;
             static_cast<void>(ring.release());
         }
@@ -210,33 +289,32 @@ private:
         return result;
     }
 
-    [[nodiscard]] std::unique_ptr<OGRGeometry> soundings(std::span<const GridSounding> group) const {
+    [[nodiscard]] std::unique_ptr<OGRGeometry> soundings(const CellObject& object) const {
+        const auto group = cell_.soundings[object.element];
         if (group.empty()) return nullptr;
+        std::vector<std::vector<GridPoint>> positions(1);
+        for (const auto& sounding : group) positions.front().push_back(sounding.position);
+        const auto offset = offsetOf(object, positions);
         auto result = std::make_unique<OGRMultiPoint>();
         for (const auto& [position, depth] : group) {
-            const auto [longitude, latitude] = cell_.position(position);
+            const auto [longitude, latitude] = cell_.position(position, offset);
             const OGRPoint sounding(longitude, latitude, depth);
             if (result->addGeometry(&sounding) != OGRERR_NONE) return nullptr;
         }
         return result;
     }
 
-    void fill(OGRSimpleCurve& curve, const std::vector<GridPoint>& points) const {
+    void fill(OGRSimpleCurve& curve, const std::vector<GridPoint>& points, GridOffset offset) const {
         curve.setNumPoints(static_cast<int>(points.size()), FALSE);
         for (std::size_t i = 0; i < points.size(); ++i) {
-            const auto [longitude, latitude] = cell_.position(points[i]);
+            const auto [longitude, latitude] = cell_.position(points[i], offset);
             curve.setPoint(static_cast<int>(i), longitude, latitude);
         }
     }
 
     const Cell& cell_;
+    std::optional<Offsets> offsets_;
 };
-
-Bounds boundsOf(const Cell& cell, const std::vector<GridPoint>& points) {
-    Bounds bounds;
-    for (const auto point : points) bounds.include(cell.position(point));
-    return bounds;
-}
 
 // S-57 states the quality of a position on edges and nodes, CM93 on objects.
 int positionQuality(const CellObject& object, const Dictionary& dictionary) {
@@ -249,14 +327,13 @@ int positionQuality(const CellObject& object, const Dictionary& dictionary) {
 
 } // namespace
 
-CellDescription describe(const Cell& cell, const Dictionary& dictionary) {
+CellDescription describe(const Cell& cell, const Dictionary& dictionary, bool applyOffsets) {
     CellDescription result;
-    const GeometryBuilder geometry(cell);
+    result.offset = Offsets(cell, dictionary).largest();
+    const GeometryBuilder geometry(cell, dictionary, applyOffsets);
     for (const auto& object : cell.objects) {
         if (object.shape != Shape::area || dictionary.classes[object.classNumber] != coverageClass) continue;
-        const auto rings = geometry.rings(object, true);
-        if (rings.empty()) continue;
-        if (const auto bounds = boundsOf(cell, rings.front()); bounds.west < bounds.east && bounds.south < bounds.north) {
+        if (const auto bounds = geometry.bounds(object); bounds.west < bounds.east && bounds.south < bounds.north) {
             result.coverage.push_back(bounds);
         }
         readAttributes(object, dictionary, [&](std::uint8_t code, const AttributeValue& value) {
@@ -275,9 +352,11 @@ CellDescription describe(const Cell& cell, const Dictionary& dictionary) {
 class Converter::Part {
 public:
     Part(Converter& owner, char name, const Cell& cell)
-        : owner_(owner), prefix_(owner.cell_ + '.' + name + '.'), cell_(cell), geometry_(cell) {}
+        : owner_(owner), prefix_(owner.cell_ + '.' + name + '.'), cell_(cell),
+          geometry_(cell, owner.dictionary_, owner.applyOffsets_) {}
 
     void convert() {
+        collectAreaNames();
         emitEdges();
         emitIsolatedNodes();
         bool covered{};
@@ -296,6 +375,15 @@ private:
 
     [[nodiscard]] const std::string& className(const CellObject& object) const {
         return owner_.dictionary_.classes[object.classNumber];
+    }
+
+    void collectAreaNames() {
+        for (const auto& object : cell_.objects) {
+            if (!labelledArea(className(object))) continue;
+            readAttributes(object, owner_.dictionary_, [&](std::uint8_t code, const AttributeValue& value) {
+                if (owner_.dictionary_.attributes[code].name == "OBJNAM") areaNames_.insert(capitals(attributeText(value)));
+            });
+        }
     }
 
     static ChartFeature spatialRecord(const char* layer, std::int64_t kind, std::int64_t id) {
@@ -323,7 +411,8 @@ private:
             if (added) {
                 ++owner_.nodes_;
                 auto record = spatialRecord("ConnectedNode", connectedNode, found->second);
-                setFeatureGeometry(record, geometry_.point(position));
+                auto point = geometry_.point(position);
+                setGeometry(record, point);
                 owner_.consume_(record);
             }
             return found->second;
@@ -343,13 +432,8 @@ private:
             fields.add("NAME_RCNM_1", connectedNode);
             fields.add("NAME_RCID_1", end);
             fields.add("TOPI_1", std::int64_t{2}); // End node.
-            OGRLineString line;
-            line.setNumPoints(static_cast<int>(points.size()), FALSE);
-            for (std::size_t i = 0; i < points.size(); ++i) {
-                const auto [longitude, latitude] = cell_.position(points[i]);
-                line.setPoint(static_cast<int>(i), longitude, latitude);
-            }
-            setFeatureGeometry(record, line);
+            auto line = geometry_.edge(points);
+            setGeometry(record, line);
             linkS57Record(record);
             owner_.consume_(record);
         }
@@ -368,7 +452,8 @@ private:
             if (const auto quality = positionQuality(object, owner_.dictionary_)) {
                 Fields(record.sourceAttributes).add("QUAPOS", std::int64_t{quality});
             }
-            setFeatureGeometry(record, geometry_.point(position));
+            auto point = geometry_.point(position);
+            setGeometry(record, point);
             owner_.consume_(record);
         }
     }
@@ -398,7 +483,8 @@ private:
         })) ++owner_.result_.partAttributes;
 
         std::string_view name = original;
-        if (const auto* rule = classRule(original)) {
+        const auto* drawing = ruleOf(drawingRules, original);
+        if (const auto* rule = ruleOf(classRules, original)) {
             name = rule->target;
             fields.add("CM93_CLASS", original);
             if (const auto* mark = fields.find("_slgta")) addWaterwayMark(fields, attributeText(*mark));
@@ -410,23 +496,43 @@ private:
                 fields.addMissing(rule->attribute, list ? AttributeValue(std::to_string(rule->value))
                     : AttributeValue(std::int64_t{rule->value}));
             }
+        } else if (drawing) {
+            if (const auto instruction = drawingInstruction(*drawing, object.shape, fields); !instruction.empty()) {
+                name = "NEWOBJ";
+                fields.add("CM93_CLASS", original);
+                fields.add("CLSNAM", std::string(drawing->name));
+                fields.add("SYMINS", instruction);
+            }
         }
         if (primitive == 1 && aidToNavigation(original)) {
             // Many aids have their name in the free text.
             if (const auto* text = fields.find("INFORM"); text && !fields.find("OBJNAM")) fields.add("OBJNAM", *text);
         }
         fields.add("GRUP", std::int64_t{primitive == 3 && skinOfTheEarth(name) ? 1 : 2});
-        record.sourceType = name;
+        // Portrayal marks a class that S-57 does not have as unknown. The prefix
+        // of the S-57 cartographic objects keeps it in the index undrawn.
+        const bool drawable = name == "NEWOBJ" || (s57Class(name) && !drawing);
+        record.sourceType = drawable ? std::string(name) : '$' + std::string(name);
+        if (geometry && !drawable && !drawing) ++owner_.result_.undrawn[original];
         addTopology(object, fields);
         addChildren(object, fields);
-        if (geometry) setFeatureGeometry(record, *geometry);
+        if (geometry) setGeometry(record, *geometry);
         normalizeS57Record(record);
-        // Portrayal has no rule for a class without an S-101 type. The prefix
-        // of the S-57 cartographic objects keeps it in the index undrawn.
-        if (record.type.empty()) record.sourceType = '$' + std::string(name);
         owner_.consume_(record);
         ++owner_.result_.objects;
         return name == "M_COVR" && geometry;
+    }
+
+    // Returns nothing for an object that has nothing to draw. Text is also the
+    // name of its object, by which it can be found.
+    std::string drawingInstruction(const DrawingRule& rule, Shape shape, Fields& fields) const {
+        if (shape == Shape::line) return std::string(rule.line);
+        if (shape != Shape::point || rule.text.empty()) return {};
+        const auto* value = fields.find(rule.text);
+        const auto text = value ? attributeText(*value) : std::string{};
+        if (text.empty() || areaNames_.contains(capitals(text))) return {};
+        fields.addMissing("OBJNAM", text);
+        return textInstruction(text);
     }
 
     void addTopology(const CellObject& object, Fields& fields) const {
@@ -475,7 +581,7 @@ private:
         fields.add("PRIM", std::int64_t{3});
         fields.add("LNAM", record.sourceId);
         fields.add("CATCOV", std::int64_t{1});
-        setFeatureGeometry(record, polygon);
+        setGeometry(record, polygon);
         normalizeS57Record(record);
         owner_.consume_(record);
     }
@@ -488,6 +594,7 @@ private:
     GeometryBuilder geometry_;
     std::int64_t firstEdge_{};
     std::unordered_map<std::uint32_t, std::int64_t> isolated_;
+    std::unordered_set<std::string> areaNames_;
 };
 
 void Converter::convert(char part, const Cell& cell) {

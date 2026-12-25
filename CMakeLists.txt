@@ -232,7 +232,8 @@ add_library(chart-data STATIC
     src/third_party/osea/reader.cpp src/enc/osea.cpp
     src/legacy_cm93v2/attributes.cpp src/legacy_cm93v2/catalogue.cpp src/legacy_cm93v2/cell_reader.cpp
     src/legacy_cm93v2/conversion.cpp src/legacy_cm93v2/dataset.cpp src/legacy_cm93v2/dictionary.cpp
-    src/legacy_cm93v2/grid.cpp src/legacy_cm93v2/import.cpp src/legacy_cm93v2/package.cpp
+    src/legacy_cm93v2/grid.cpp src/legacy_cm93v2/import.cpp src/legacy_cm93v2/offsets.cpp
+    src/legacy_cm93v2/package.cpp
     src/downloader/chart_provider.cpp src/downloader/usace_catalog.cpp src/downloader/elwis_catalog.cpp
     src/downloader/brazil_raster_catalog.cpp src/downloader/peru_raster_catalog.cpp
     src/noaa/noaa_catalog.cpp src/noaa/noaa_cell.cpp src/noaa/noaa_raster.cpp
@@ -415,7 +416,7 @@ string(SHA256 SCENE_VERSION "${SCENE_INPUT_HASHES}")
 # These sources draw S-57 charts exactly as the previous ones did, so their
 # prepared scenes stay valid. Any later source change has its own fingerprint
 # and invalidates them.
-if(SCENE_VERSION STREQUAL "e23fabb56387f8e5b6c5cf67ae562ddf3b244bb949eda9f8b4beb93d2336dc57")
+if(SCENE_VERSION STREQUAL "818391ae401ca922b654927414822fc48a77bf18621d2088b6b5fa4f45da785f")
     set(SCENE_VERSION "5ba5f9b661611db7f00f2961a7b15fb92201fad80911c225980cbc0c2c5bb2e1")
 endif()
 

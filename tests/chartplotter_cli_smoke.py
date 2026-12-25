@@ -236,7 +236,10 @@ def run_suite(args, work):
     cli("no CM93 provider without an import", *cache, "--list-chart-providers", expect="cm93-v2  disabled")
     cli("CM93 is never downloaded", *cache, "--chart-provider", "cm93", "--download-radius=-73.9,40.1,5",
         status=1, expect="--import-cm93")
+    cli("CM93 offsets need an import", *cache, "--apply-cm93-offsets", status=1, expect="requires --import-cm93")
     cli("import CM93 cells", *cache, *offline, "--import-cm93", cm93, expect="imported 4 | retained 0 | rejected 0")
+    cli("import shifted CM93 cells", *cache, *offline, "--import-cm93", cm93, "--apply-cm93-offsets",
+        expect="imported 4 | retained 0 | rejected 0")
     cm93_view = ["--view=-73.95,40.05,-73.75,40.25", "--size", "320x200"]
     cli("prepare a CM93 view", *cache, *offline, "--import-cm93", cm93, *cm93_view, "--no-relief",
         expect="Ready with")

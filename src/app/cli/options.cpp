@@ -22,6 +22,7 @@
 #include "enc/catalogue.hpp"
 #include "enc/s101_text.hpp"
 #include "downloader/osea_catalog.hpp"
+#include "legacy_cm93v2/cm93.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal_dates.hpp"
 #include "raster/brazil_chart_import.hpp"
@@ -535,6 +536,8 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--import-cm93") {
             if (!options.cm93Directory.empty()) throw std::invalid_argument("--import-cm93 takes one folder");
             options.cm93Directory = next();
+        } else if (argument == "--apply-cm93-offsets") {
+            options.cm93Offsets = true;
         } else if (argument == "--prune-cache") {
             options.pruneCache = true;
         } else if (argument == "--touch-crosshair") {
@@ -675,9 +678,7 @@ Options parse(int argc, char** argv) {
     } else if (!explicitProviders && options.sources.localInputs.empty() && options.portrayal != Portrayal::noaa) {
         options.sources.automaticRegionalProviders = true;
         options.sources.providers.assign(chart::automaticChartProviders.begin(), chart::automaticChartProviders.end());
-        std::error_code ignored;
-        if (std::filesystem::is_regular_file(chart::providerCataloguePath(options.sources.cacheDirectory,
-                                                                          chart::ChartProvider::cm93), ignored)) {
+        if (chart::hasCm93Charts(options.sources.cacheDirectory)) {
             options.sources.providers.push_back(chart::ChartProvider::cm93);
         }
     }
@@ -722,6 +723,9 @@ Options parse(int argc, char** argv) {
     }
     if (options.downloadBrazilRasterSnapshot && (options.sources.offline || !options.brazilRasterDirectory.empty())) {
         throw std::invalid_argument("--download-brazil-raster-snapshot requires online access and its own command");
+    }
+    if (options.cm93Offsets && options.cm93Directory.empty()) {
+        throw std::invalid_argument("--apply-cm93-offsets requires --import-cm93");
     }
     if (!options.cm93Directory.empty() && (options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty())) {
         throw std::invalid_argument("Import one kind of chart at a time");
