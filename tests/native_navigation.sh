@@ -146,8 +146,14 @@ wait_for_chart 'Ready with 3 ENC cell(s)'
 cell_prepared US5BOSCF
 test ! -e "$cache/noaa-raster-v1"
 
-zoom_changed() { read_view_scale && [[ $view_scale != "$before_zoom_scale" ]]; }
-wait_for 'the settled zoomed view' zoom_changed
+# A slow frame can report an earlier wheel step while later ones are queued.
+# Each step zooms by a quarter octave, so wait for the scale of all nine.
+zoomed_out() {
+    read_view_scale || return 1
+    LC_ALL=C awk -v before="$before_zoom_scale" -v after="$view_scale" \
+        'BEGIN { ratio = after / before / 2 ^ (9 / 4); exit !(ratio > 0.98 && ratio < 1.02) }'
+}
+wait_for 'the settled zoomed view' zoomed_out
 saved_view_scale=$view_scale
 close_plotter
 cache_fingerprints > "$work/before-restart"
