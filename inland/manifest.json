@@ -1,5 +1,5 @@
 {
-  "revision": "4228aa8f7991155df2438bbc6f1dc3feb09e4821",
+  "revision": "1507c788ee6c4d475512612268c876e4603658d7",
   "plotter_sha256": "122890ebf4d4013a96a2766843877c57ef8d2b886d51fc39d83552ca826258d0",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-25T16:02:23.462353+00:00",
+      "retrieved_utc": "2026-12-25T17:07:38.237751+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "6d2052bc732b40bd9eeb34e7201bc8052d4f38119136772c0c6828aa58a2e637"
@@ -102,7 +102,7 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-25T16:02:27.667374+00:00",
+      "retrieved_utc": "2026-12-25T17:07:44.300096+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
         "sha256": "5d8d256e06262bc9ea9aced75b334b551a80155cfc7e01f300b6508cd45b98d7"
@@ -178,7 +178,7 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-25T16:02:49.486902+00:00",
+      "retrieved_utc": "2026-12-25T17:08:05.133831+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
         "sha256": "4e30db5db763306359b2e514b9e2c2d10aa537fa1a620fc9a91938ab5659c5bf"
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-25T16:02:54.421035+00:00",
+      "retrieved_utc": "2026-12-25T17:08:10.420201+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "b645b1f10b23d93b5350f6851a038bfdbcf3583ff571254760fd6ab5b2025fc9"
