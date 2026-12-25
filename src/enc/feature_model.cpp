@@ -889,6 +889,17 @@ void normalizeOseaSoundingCodes(ChartFeature& feature) {
     }
 }
 
+void normalizeS57Record(ChartFeature& feature) {
+    normalizeS57(feature, false, false);
+    s57Links(feature);
+    feature.scaleMinimum = scalar(featureAttribute(feature.attributes, "scaleMinimum"));
+    feature.scaleMaximum = scalar(featureAttribute(feature.attributes, "scaleMaximum"));
+}
+
+void linkS57Record(ChartFeature& record) { s57Links(record); }
+
+void setFeatureGeometry(ChartFeature& feature, const OGRGeometry& geometry) { readGeometry(feature, geometry); }
+
 GdalChart openChartDataset(const std::filesystem::path& path, EncStandard standard) {
     registerGdalDrivers();
     const auto* name = standard == EncStandard::s101 ? "S101" : "S57";
@@ -935,6 +946,13 @@ ChartRecordSource spoolOseaDataset(const std::filesystem::path& path, const std:
         return readOseaRecords(path, append, stop, window, depthTile);
     });
     if (largestGeometry) *largestGeometry = spool->largestGeometry();
+    return spoolSource(std::move(metadata), std::move(spool), stop);
+}
+
+ChartRecordSource spoolChartRecords(const ChartRecordReader& read, const std::filesystem::path& workspace,
+                                   std::stop_token stop, std::size_t recordBufferBytes) {
+    auto spool = std::make_shared<NormalizedSpool>(workspace, recordBufferBytes);
+    auto metadata = spool->write([&](const auto& append) { return read(append); });
     return spoolSource(std::move(metadata), std::move(spool), stop);
 }
 

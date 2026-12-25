@@ -29,7 +29,7 @@ The default Windows chart cache is `%LOCALAPPDATA%\bbn-chartplotter\cache`. Char
 
 ## Charts and examples
 
-[NOAA ENC](#noaa-enc) · [Brasil](#brasil) · [Perú](#perú) · [USA inland](#inland-enc-in-the-usa) · [Germany inland](#inland-enc-in-germany) · [OSEA](#openseamap-community-tiles)
+[NOAA ENC](#noaa-enc) · [Brasil](#brasil) · [Perú](#perú) · [USA inland](#inland-enc-in-the-usa) · [Germany inland](#inland-enc-in-germany) · [OSEA](#openseamap-community-tiles) · [CM93](#cm93-files)
 
 Press **Shift+L** to open **Layers**, select providers and choose **Apply**. On the command line, `--chart-provider` replaces the defaults. Repeat it to combine sources. Both `--area` and `--view` take **west, south, east, north** in decimal degrees. Use `--view` to frame the box without a margin.
 
@@ -153,6 +153,17 @@ chartplotter --chart-provider openseamap --size 1200x800 --view=2.612,39.54,2.67
 ```
 
 [Cache Helsinki offline](docs/user-guide.md#cache-european-openseamap-tiles) · [Coverage and zoom bands](docs/openseamap.md) · Maps and adapted database © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), with [OpenSeaMap](https://www.openseamap.org/) seamarks.
+
+### CM93 files
+
+BBN reads CM93 version 2 cells that you already have on disk. Import the folder with the scales and the dictionary files once, then view the charts like any others.
+
+```sh
+chartplotter --import-cm93 /path/to/CM93v2
+chartplotter --chart-provider cm93 --view=-74.2,40.4,-73.7,40.9
+```
+
+**CM93 data has not been updated for many years. Do not use it for navigation.** Official charts go first within a usage band. BBN never downloads CM93 cells. The reader is based on the CM93 support of [OpenCPN](https://opencpn.org) by David S. Register and the OpenCPN developers. [Import, scales and limits](docs/user-guide.md#cm93-files) · [Credits](src/legacy_cm93v2/NOTICE.md)
 
 ## Prepare an area for offline use
 

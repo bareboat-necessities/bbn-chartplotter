@@ -28,6 +28,7 @@
 #include "enc/iso8211.hpp"
 #include "enc/osea.hpp"
 #include "enc/portrayal_sqlite.hpp"
+#include "legacy_cm93v2/cm93.hpp"
 #include "noaa/catalogue_refresh.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "portrayal/area_geometry_cache.hpp"

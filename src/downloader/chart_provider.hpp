@@ -19,7 +19,7 @@ namespace chart {
 enum class OseaRegion { europe, australia, japan };
 inline constexpr std::array oseaRegions{OseaRegion::europe, OseaRegion::australia, OseaRegion::japan};
 
-enum class ProductProfile { marineS57, inlandEnc24, rasterBsb, osea };
+enum class ProductProfile { marineS57, inlandEnc24, rasterBsb, osea, cm93 };
 enum class DeliveryProtection { none, s63 };
 enum class PackageSource { provider, brazilSnapshot, brazilBlocks, cachedArchive };
 
@@ -79,7 +79,8 @@ struct CachedEncSources {
 };
 
 inline constexpr std::array activeChartProviders{ChartProvider::noaa, ChartProvider::usace,
-    ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru, ChartProvider::openseamap};
+    ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru, ChartProvider::openseamap, ChartProvider::cm93};
+// CM93 joins them once cells were imported.
 inline constexpr std::array automaticChartProviders{ChartProvider::usace, ChartProvider::elwis,
     ChartProvider::brasil, ChartProvider::peru, ChartProvider::openseamap};
 
@@ -89,6 +90,12 @@ inline constexpr std::array automaticChartProviders{ChartProvider::usace, ChartP
 
 [[nodiscard]] inline bool isCommunityChart(std::string_view id) {
     return id.starts_with("openseamap:");
+}
+
+// Old commercial data that the user imported. It is never downloaded, and
+// official charts of the same usage band go first.
+[[nodiscard]] inline bool isLegacyChart(std::string_view id) {
+    return id.starts_with("cm93:");
 }
 
 // Use a generalized waterway network instead of a country full of river meshes.
@@ -134,6 +141,9 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
     OseaRegion region, const std::filesystem::path& cache, RefreshPolicy policy, bool offline,
     std::stop_token stop, const ResourceManager* resources);
 [[nodiscard]] std::filesystem::path providerCataloguePath(const std::filesystem::path& cache, ChartProvider provider);
+
+// Makes the catalogue file of an imported provider known to the chart inventory.
+void indexProviderCatalogue(ChartProvider provider, const std::filesystem::path& cache, std::stop_token stop);
 
 // Discover local archives and installed generations without opening any network sources.
 [[nodiscard]] CachedEncSources discoverCachedEncSources(const std::filesystem::path& cache, bool includeNoaa,

@@ -22,6 +22,7 @@
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
 #include "downloader/osea_catalog.hpp"
+#include "legacy_cm93v2/cm93.hpp"
 #include "noaa/noaa_raster.hpp"
 #include "portrayal/portrayal_dates.hpp"
 #include "raster/brazil_chart_import.hpp"
@@ -85,6 +86,31 @@ void configurePacks(const std::filesystem::path& root, const std::filesystem::pa
             chart::prepareCatalogue(cache,catalogue,offline,stop);
         });
 }
+}
+
+// Prepares only the requested camera from the charts that were just installed.
+// An import must never start another provider or transfer.
+void prepareInstalledView(chart::app::Options& options, chart::ChartProvider provider,
+                          std::shared_ptr<const chart::ProviderCatalogue> catalogue) {
+    options.prepareOnly = true;
+    auto& sources = options.sources;
+    sources.offline = true;
+    sources.enableNoaa = false;
+    sources.automaticRegionalProviders = false;
+    sources.providers = {provider};
+    const auto& area = *options.view;
+    chart::Bounds view{area.west, area.south, area.east, area.north};
+    if (view.east < view.west) view.east += 360;
+    for (const auto& [id, cell] : *catalogue) {
+        if (std::ranges::any_of(cell.coverage, [&](auto footprint) {
+            return chart::providerCoverageIntersects(footprint, view);
+        })) sources.remoteCells.push_back(id);
+    }
+    if (sources.remoteCells.empty()) {
+        throw std::runtime_error("No installed " + std::string(chart::chartProvider(provider).title) +
+                                 " charts overlap the requested view");
+    }
+    sources.providerCatalogue = std::move(catalogue);
 }
 
 int main(int argc, char** argv) {
@@ -271,25 +297,25 @@ int main(int argc, char** argv) {
                       << " | retained " << installed.retained << " | rejected " << installed.rejected << '\n';
             if (!installed.imported && !installed.retained) return 1;
             if (!options.view) return 0;
-            // Prepare only the requested camera from the installed sheets.
-            // An import must never start another provider or transfer.
-            options.prepareOnly = true;
-            options.sources.offline = true;
-            options.sources.enableNoaa = false;
-            options.sources.automaticRegionalProviders = false;
-            options.sources.providers = {chart::ChartProvider::brasil};
-            options.sources.providerCatalogue = chart::openInstalledBrazilRasterCatalogue(options.sources.cacheDirectory);
-            const auto& area = *options.view;
-            chart::Bounds view{area.west, area.south, area.east, area.north};
-            if (view.east < view.west) view.east += 360;
-            for (const auto& [id, cell] : *options.sources.providerCatalogue) {
-                if (std::ranges::any_of(cell.coverage, [&](auto footprint) {
-                    return chart::providerCoverageIntersects(footprint, view);
-                })) options.sources.remoteCells.push_back(id);
+            prepareInstalledView(options, chart::ChartProvider::brasil,
+                                 chart::openInstalledBrazilRasterCatalogue(options.sources.cacheDirectory));
+        }
+        if (!options.cm93Directory.empty()) {
+            const auto imported = chart::importCm93Charts(options.cm93Directory, options.sources.cacheDirectory,
+                                                          std::cout, {.applyOffsets = options.cm93Offsets,
+                                                                      .workers = options.preparationJobs.value_or(0)});
+            std::cout << "CM93 cells | imported " << imported.imported << " | retained " << imported.retained
+                      << " | rejected " << imported.rejected << '\n';
+            if (imported.withOffsets) {
+                std::cout << "CM93 position offsets | stated by " << imported.withOffsets << " imported cells | largest "
+                          << std::lround(imported.largestOffset) << " m | "
+                          << (options.cm93Offsets ? "applied" : "not applied, see --apply-cm93-offsets") << '\n';
             }
-            if (options.sources.remoteCells.empty()) {
-                throw std::runtime_error("No installed Brazil raster sheets overlap the requested view");
-            }
+            if (!imported.imported && !imported.retained) return 1;
+            if (!options.view) return 0;
+            const auto cm93 = chart::ChartProvider::cm93;
+            prepareInstalledView(options, cm93, chart::openProviderCatalogue(cm93, options.sources.cacheDirectory, {},
+                                                                             /*offline=*/true, {}));
         }
         options.rendering.resources = options.sources.resources;
         if (options.overlayDemo) {

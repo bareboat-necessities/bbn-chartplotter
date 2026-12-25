@@ -237,5 +237,9 @@ ChartRecordSource spoolChartDataset(const std::filesystem::path& path, const std
                                    std::stop_token stop = {}, std::size_t recordBufferBytes = 0);
 ChartRecordSource spoolS57ChartDataset(const std::filesystem::path& path, const std::filesystem::path& workspace,
                                       std::size_t workingBytes, std::stop_token stop = {}, std::size_t recordBufferBytes = 0);
+// The same spool for a format that GDAL does not read.
+using ChartRecordReader = std::function<DatasetMetadata(const ChartRecordConsumer&)>;
+ChartRecordSource spoolChartRecords(const ChartRecordReader& read, const std::filesystem::path& workspace,
+                                   std::stop_token stop = {}, std::size_t recordBufferBytes = 0);
 
 } // namespace chart

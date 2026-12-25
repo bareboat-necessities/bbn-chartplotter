@@ -437,6 +437,9 @@ void testRegionalDiscovery() {
     automatic.automaticRegionalProviders = true;
     expect(noaaCatalogueForView(automatic, usa) && !noaaCatalogueForView(automatic, germany),
            "USACE must keep a cold NOAA catalogue eligible without fetching NOAA in Germany");
+    const ChartProvider imported[]{ChartProvider::cm93};
+    expect(noaaCatalogueForView(automatic, chartProvidersForView(imported, {{-74.1, 40.5, -73.9, 40.7}, 5})),
+           "Imported CM93 cells must not hold back a cold NOAA catalogue");
     automatic.enableNoaa = false;
     expect(!noaaCatalogueForView(automatic, usa), "Inland discovery must respect the NOAA switch");
     expect(discover({-32, 27, 74, 83}, 1) == std::vector{ChartProvider::openseamap} &&

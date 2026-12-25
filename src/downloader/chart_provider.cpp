@@ -16,6 +16,8 @@
 #include "downloader/osea_catalog.hpp"
 #include <osea/reader.hpp>
 #include "downloader/usace_catalog.hpp"
+#include "legacy_cm93v2/cm93.hpp"
+#include "legacy_cm93v2/grid.hpp"
 #include "noaa/noaa_cell.hpp"
 #include "raster/brazil_chart_inputs.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -89,6 +91,11 @@ constexpr ProviderDescriptor openseamap{ChartProvider::openseamap, "openseamap",
     "OpenSeaMap community tiles (evaluation only)", spelling(osea::Producer::OpenStreetMap),
     "https://www.openstreetmap.org/copyright", oseaCatalogUrl, ProductProfile::osea, DeliveryProtection::none,
     32ULL << 20, 128ULL << 20, 2, readOseaCatalogue, "europe-catalog-v6-shared.json", ".pack", oseaRegion};
+
+// Only cells that the user imported. There is no publisher to ask.
+constexpr ProviderDescriptor legacyCm93{ChartProvider::cm93, "cm93", spelling(InventoryStandard::cm93),
+    "CM93 v2 (imported files)", spelling(ChartProducer::cm93), "", "", ProductProfile::cm93, DeliveryProtection::none,
+    128ULL << 20, 0, 1, readCm93Catalogue, "catalog-v1.json", ".cm93"};
 
 bool safeIdentifier(std::string_view value) {
     return !value.empty() && value.size() < 128 && value.find_first_not_of(
@@ -183,6 +190,7 @@ const ProviderDescriptor& chartProvider(ChartProvider provider) {
     case ChartProvider::brasil: return brasil;
     case ChartProvider::peru: return peru;
     case ChartProvider::openseamap: return openseamap;
+    case ChartProvider::cm93: return legacyCm93;
     default: throw std::invalid_argument("Unsupported chart provider");
     }
 }
@@ -245,6 +253,28 @@ bool usesInlandOverview(const ChartViewport& viewport) {
     return viewport.maxUsageBand <= 1 || area.north - area.south > 5 || width > 12;
 }
 
+// CM93 can cover the world at eight scales. Keep the bands of the view, and
+// finer cells only while a few of them fill it. They cover gaps in the others.
+enum class Cm93Use { none, chart, pianoOnly };
+
+static Cm93Use cm93Use(const ProviderCell& cell, const ChartViewport& viewport, Bounds view, Bounds vicinity) {
+    const auto reaches = [&](Bounds area) {
+        return std::ranges::any_of(cell.coverage, [&](Bounds box) { return providerCoverageIntersects(box, area); });
+    };
+    const auto* scale = cm93::cellScale(cell.cell);
+    if (!scale) return Cm93Use::none;
+    const auto width = view.east - view.west;
+    if (cell.usage <= viewport.maxUsageBand) {
+        constexpr double smallestShare = 1.0 / 16;
+        return scale->cellSize >= width * smallestShare && reaches(vicinity) ? Cm93Use::chart : Cm93Use::none;
+    }
+    constexpr double gapShare = 1.0 / 8;
+    if (scale->cellSize >= width * gapShare && reaches(view)) return Cm93Use::chart;
+    if (!viewport.quilt || !viewport.center) return Cm93Use::none;
+    const auto [longitude, latitude] = *viewport.center;
+    return reaches({longitude - 1e-6, latitude - 1e-6, longitude + 1e-6, latitude + 1e-6}) ? Cm93Use::pianoOnly : Cm93Use::none;
+}
+
 static void appendCandidates(std::vector<ChartInventoryCell>& cells, const auto& candidates,
                              const fs::path& cache, const ChartViewport& viewport,
                              ChartProviderSelection providers) {
@@ -258,6 +288,11 @@ static void appendCandidates(std::vector<ChartInventoryCell>& cells, const auto&
     const Bounds vicinity{view.west - width, view.south - height, view.east + width, view.north + height};
     for (const auto& cell : candidates) {
         if (!providers.contains(cell.provider)) continue;
+        if (cell.provider == ChartProvider::cm93) {
+            const auto use = cm93Use(cell, viewport, view, vicinity);
+            if (use != Cm93Use::none) cells.emplace_back(cell.inventoryCell(cache)).pianoOnly = use == Cm93Use::pianoOnly;
+            continue;
+        }
         // A 200 NM prefetch circle can contain thousands of quarter-degree
         // tiles. Limit community work to the view and symbols reaching it.
         if (cell.provider == ChartProvider::openseamap) {
@@ -382,7 +417,7 @@ ChartInventoryCell ProviderCell::inventoryCell(const fs::path& cache) const {
     result.edition = edition;
     result.update = update;
     result.issueDate = issueDate;
-    result.usageBand = compilationScale ? chartBandForScale(compilationScale) : 6;
+    result.usageBand = provider == ChartProvider::cm93 ? usage : compilationScale ? chartBandForScale(compilationScale) : 6;
     result.compilationScale = compilationScale;
     result.coverage = coverage;
     return result;
@@ -563,6 +598,18 @@ static std::shared_ptr<ProviderCatalogue> openPeruCatalogue(const fs::path& cach
     return result;
 }
 
+static std::shared_ptr<ProviderCatalogue> openImportedCatalogue(ChartProvider provider, const fs::path& cache,
+                                                                std::stop_token stop) {
+    const auto path = providerCataloguePath(cache, provider);
+    if (!fs::is_regular_file(path)) return std::make_shared<ProviderCatalogue>();
+    return readCatalogue(chartProvider(provider), path, stop);
+}
+
+void indexProviderCatalogue(ChartProvider provider, const fs::path& cache, std::stop_token stop) {
+    const auto path = providerCataloguePath(cache, provider);
+    publishCatalogue(chartProvider(provider), path, cache, *openImportedCatalogue(provider, cache, stop), stop);
+}
+
 ProviderDescriptor oseaProvider(OseaRegion region) {
     auto descriptor = openseamap;
     switch (region) {
@@ -644,6 +691,7 @@ std::shared_ptr<ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider p
     }
     if (provider == ChartProvider::openseamap) return openOseaRegions(cache, policy, offline, stop, resources);
     if (provider == ChartProvider::peru) return openPeruCatalogue(cache, policy, offline, stop, resources, true);
+    if (provider == ChartProvider::cm93) return openImportedCatalogue(provider, cache, stop);
     return openRemoteProviderCatalogue(chartProvider(provider), cache, policy, offline, stop, resources, false);
 }
 
@@ -656,6 +704,7 @@ std::shared_ptr<ProviderCatalogue> openProviderCatalogue(ChartProvider provider,
         return installed;
     }
     if (provider == ChartProvider::peru) return openPeruCatalogue(cache, policy, offline, stop, resources, false);
+    if (provider == ChartProvider::cm93) return openImportedCatalogue(provider, cache, stop);
     if (provider == ChartProvider::openseamap) return openOseaRegions(cache, policy, offline, stop, resources);
     const bool installedFallback = chartProvider(provider).profile == ProductProfile::inlandEnc24;
     if (!installedFallback) {
@@ -750,6 +799,7 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
             unmatchedOseaPacks = describedPackages.empty();
             continue;
         }
+        if (provider == ChartProvider::cm93) continue; // The import lists all of its packages.
         for (const auto& [package, path] : packages) {
             checkCacheDiscoveryStop(stop);
             // USACE packages named by the catalogue contain one cell. A waterway

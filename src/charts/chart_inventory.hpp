@@ -19,7 +19,7 @@ namespace chart {
 
 class ResourceManager;
 
-enum class ChartProvider { noaa, local, usace, elwis, euris, brasil, peru, openseamap };
+enum class ChartProvider { noaa, local, usace, elwis, euris, brasil, peru, openseamap, cm93 };
 
 // Provider visibility is independent of the feature layers within each chart.
 struct ChartProviderSelection {
@@ -57,7 +57,7 @@ struct ChartInventoryCell {
     bool symbolReachOnly{};
     // A split source can be readable without a monolithic package file.
     bool cachedParts{};
-    bool pianoOnly{}; // Finer OSEA scales at the center, excluded from automatic coverage.
+    bool pianoOnly{}; // Finer scales at the center, excluded from automatic coverage.
 
     [[nodiscard]] std::string id() const;
 };

@@ -39,10 +39,12 @@ Chart selection and access
   --area WEST,SOUTH,EAST,NORTH    Select charts intersecting a box in degrees.
   --cell CELL                     Select a NOAA ENC cell. Repeat for more cells.
   --chart-cell PROVIDER:CELL      Select a cell from an enabled non-NOAA source.
-  --chart-provider ID             Enable noaa, usace, elwis, brasil, peru or openseamap.
+  --chart-provider ID             Enable noaa, usace, elwis, brasil, peru, openseamap or cm93.
                                   Repeat to enable multiple. Replaces defaults.
                                   Defaults are NOAA, USACE, ELWIS, Brazil, Peru and OpenSeaMap.
                                   OpenSeaMap covers Europe, Australia and Japan.
+                                  cm93 shows cells from --import-cm93 and joins the
+                                  defaults after an import.
   --list-chart-providers          List providers and cached access status.
   --language CODE                 Viewer language (auto or ISO 639-1 code).
   --cache-dir DIR                 Store charts, terrain and settings in DIR.
@@ -88,6 +90,11 @@ Headless chart and cache commands
                                   Install the OpenCPN Brazil BSB/KAP snapshot.
   --import-brazil-raster DIR      Install local Brazil BSB/KAP charts.
                                   Add --view and --size to prepare that view.
+  --import-cm93 DIR               Install local CM93 version 2 charts, .xz cells included.
+                                  Add --view to prepare that view, or run
+                                  --prepare-cached to prepare all cells.
+  --apply-cm93-offsets            Shift the imported cells by the position offsets
+                                  that they state. Compare with official charts.
 
 Basemap
   --install-basemap LEVEL         Download and prepare OSM levels through LEVEL.

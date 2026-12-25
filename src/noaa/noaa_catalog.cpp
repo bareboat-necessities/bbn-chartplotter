@@ -70,8 +70,10 @@ bool withdrawn(std::string_view status) {
 }
 
 unsigned localBand(const ChartInventoryCell& cell) {
-    // Use the provider's published band for OSEA read-ahead.
-    if (cell.provider != ChartProvider::local && cell.provider != ChartProvider::openseamap) {
+    // Use the provider's published band for OSEA read-ahead. CM93 has its own
+    // scales, which do not follow the limits of the usage bands.
+    if (cell.provider != ChartProvider::local && cell.provider != ChartProvider::openseamap &&
+        cell.provider != ChartProvider::cm93) {
         return cell.compilationScale ? chartBandForScale(cell.compilationScale) : 6;
     }
     return cell.usageBand >= 1 && cell.usageBand <= 6 ? cell.usageBand : chartBandForScale(cell.compilationScale);

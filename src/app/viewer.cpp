@@ -8,6 +8,7 @@
 #include "app/palette_loader.hpp"
 #include "app/viewer_status.hpp"
 #include "charts/basemap_runtime.hpp"
+#include "legacy_cm93v2/cm93.hpp"
 #include "render/screen_layout.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -1213,7 +1214,10 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     status.layers.magnification = magnification;
     ViewerUi ui(renderer, inspector, options.touchCrosshair, status.layers,
                 {.initialProviders = status.initialProviders, .basemapOnly = options.basemapOnly,
-                 .localInputs = !options.sources.localInputs.empty(), .reliefEnabled = options.reliefEnabled,
+                 .localInputs = !options.sources.localInputs.empty(),
+                 .importedCm93 = status.initialProviders.charts.contains(ChartProvider::cm93) ||
+                                 hasCm93Charts(options.sources.cacheDirectory),
+                 .reliefEnabled = options.reliefEnabled,
                  .offline = options.sources.offline}, touchModeOn(window.get(), scale, options.touchMode));
     ui.setButtonScale(fitted.buttons);
     renderer.setSymbolScale(fitted.symbols);

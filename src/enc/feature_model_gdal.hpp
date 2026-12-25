@@ -27,6 +27,12 @@ std::string_view portrayalAcronym(const ChartFeature& feature, EncStandard stand
 
 std::unique_ptr<OGRGeometry> featureGeometry(const ChartFeature& feature);
 
+// For readers that build S-57 records without GDAL. The first two complete a
+// feature or a spatial record from its source attributes.
+void normalizeS57Record(ChartFeature& feature);
+void linkS57Record(ChartFeature& record);
+void setFeatureGeometry(ChartFeature& feature, const OGRGeometry& geometry);
+
 // Rebuilds GDAL's S-57 row for the basic portrayal, which reads its fields directly.
 PortrayalRecord makePortrayalRecord(const ChartFeature& feature);
 

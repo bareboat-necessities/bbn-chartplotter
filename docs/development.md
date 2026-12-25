@@ -155,6 +155,7 @@ Use includes relative to `src`, such as `#include "enc/catalogue.hpp"`. `src/ui_
 | `src/cache`, `src/scheduler` | File checks, locking, refresh policies, work scheduling and resource budgets |
 | `src/charts`, `src/sqlite`, `src/serde` | Inventory, coverage, selection, feature store, database helpers and binary encoding |
 | `src/enc`, `src/portrayal` | S-57 and S-101 data, portrayal catalogue, symbols, palettes and Chart 1 |
+| `src/legacy_cm93v2` | CM93 version 2 files: import, cell reader and conversion to the S-101 feature model |
 | `src/raster` | BSB/KAP import, calibration, scaling and tiles |
 | `src/relief`, `src/terrain` | Elevation sources, datums, terrain sampling and streaming |
 | `src/render`, `shaders` | Label placement, Vulkan rendering and GLSL shaders |

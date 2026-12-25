@@ -307,7 +307,7 @@ std::optional<Chart> ChartLoader::readPreparedPage(const ChartSources& sources, 
             if (auto packed = packedChart(id)) return loadPacked(compiler, *packed, stop, request, false);
             return {};
         }
-        if (head->cell.provider == ChartProvider::openseamap) {
+        if (head->cell.provider == ChartProvider::openseamap || head->cell.provider == ChartProvider::cm93) {
             const auto* cell = remoteProviderCell(sources, id);
             if (!cell || head->providerFingerprint != cell->version()) return {};
         } else if (head->cell.provider != ChartProvider::noaa) {

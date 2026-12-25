@@ -33,6 +33,7 @@ inline std::string_view providerLabel(ChartProvider provider) {
     case ChartProvider::brasil: return "Brazil raster";
     case ChartProvider::peru: return "Peru raster";
     case ChartProvider::openseamap: return "OpenSeaMap (OSEA)";
+    case ChartProvider::cm93: return "C-MAP CM93";
     default: return chartProvider(provider).title;
     }
 }
@@ -108,6 +109,7 @@ struct LayerMenuOptions {
     ProviderLayers initialProviders;
     bool basemapOnly{};
     bool localInputs{};
+    bool importedCm93{};
     bool reliefEnabled{true};
     bool offline{};
 };

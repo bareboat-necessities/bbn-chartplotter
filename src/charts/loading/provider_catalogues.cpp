@@ -45,7 +45,9 @@ bool noaaCatalogueForView(const ChartSources& sources, std::span<const ChartProv
     if (!sources.enableNoaa) return false;
     // Inland US and marine NOAA coverage overlap. A USACE discovery hit
     // must not suppress a cold NOAA catalogue, including on initial load.
-    if (!sources.offline && (!sources.automaticRegionalProviders || regional.empty() ||
+    // Imported CM93 cells can lie anywhere and say nothing about the region.
+    if (!sources.offline && (!sources.automaticRegionalProviders ||
+        std::ranges::all_of(regional, [](auto provider) { return provider == ChartProvider::cm93; }) ||
         std::ranges::find(regional, ChartProvider::usace) != regional.end())) return true;
     std::error_code ignored;
     return (sources.offline && hasNoaaPacks()) || fs::is_regular_file(sources.cacheDirectory / "noaa" / "catalog-v1.txt", ignored);
