@@ -31,7 +31,7 @@ check_depth() {
         printf '%s  %s\n' "${name%.depth.pack}" "$pack" | sha256sum -c -
     done
     chart-query "$cache/chart-inventory.sqlite" inventory installed "$cell" > "$root/depth.jsonl"
-    grep -Eq '"providerFingerprint":"hydro6-[a-f0-9]{64}'"${2:-}"'"' "$root/depth.jsonl"
+    grep -Eq '"providerFingerprint":"hydro-[a-f0-9]{64}'"${2:-}"'"' "$root/depth.jsonl"
 }
 
 # A cold viewport must acquire the supplements automatically.
@@ -44,14 +44,14 @@ check_depth "$root/cold"
 provider=providers/openseamap
 mkdir -p "$root/upgrade/$provider/packages"
 cp -a "$root/cold/portrayal" "$root/upgrade/"
-cp -a "$root/cold/$provider/"*-catalog-v6-shared.json* "$root/upgrade/$provider/"
+cp -a "$root/cold/$provider/"*-catalog-v7.json.zst* "$root/upgrade/$provider/"
 for pack in "$root/cold/$provider/packages/"*.pack; do
     if [[ $pack != *.depth.pack ]]; then ln "$pack" "$root/upgrade/$provider/packages/"; fi
 done
 render "$root/upgrade" plain --offline
 chart-query "$root/upgrade/chart-inventory.sqlite" inventory installed "$cell" > "$root/plain.jsonl"
 grep -Fq '"providerFingerprint":"' "$root/plain.jsonl"
-if grep -Fq '"providerFingerprint":"hydro6-' "$root/plain.jsonl"; then
+if grep -Fq '"providerFingerprint":"hydro-' "$root/plain.jsonl"; then
     echo 'Unexpected modeled depth before going online' >&2
     exit 1
 fi
@@ -67,7 +67,7 @@ trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :' EXIT
 for ((i=0; i<120; ++i)); do
     kill -0 "$pid"
     if chart-query "$cache/chart-inventory.sqlite" inventory installed "$cell" 2>/dev/null |
-        grep -E '"providerFingerprint":"hydro6-[a-f0-9]{64}"' >/dev/null; then
+        grep -E '"providerFingerprint":"hydro-[a-f0-9]{64}"' >/dev/null; then
         exit 0
     fi
     sleep 1

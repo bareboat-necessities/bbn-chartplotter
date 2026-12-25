@@ -50,7 +50,7 @@ jobs:
             build-essential ca-certificates cmake fonts-dejavu-core fonts-noto-cjk git glslang-tools ninja-build pkg-config time python3 \
             libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev liblua5.4-dev \
             libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev \
-            libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev zlib1g-dev
+            libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev zlib1g-dev zstd
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false

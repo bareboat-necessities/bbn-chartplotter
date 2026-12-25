@@ -5,7 +5,9 @@ from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
+import re
 
+from osea_catalog import FILE, load
 from prepare import CELLS
 
 
@@ -14,8 +16,6 @@ def physical(name):
 
 
 def benchmark_tiles(catalog):
-    if catalog.get('format') != 6 or catalog.get('schema') != 6:
-        raise ValueError('the benchmark requires an OSEA 6 catalog')
     ids = {physical(name) for name in CELLS}
     selected = [row for row in catalog['tiles'] if row['id'] in ids]
     if len(selected) != len(ids) or {row['id'] for row in selected} != ids:
@@ -67,7 +67,7 @@ def main():
         cli.error('--check-catalog takes only a catalog')
     if not args.check_catalog and not (args.slices and args.inputs):
         cli.error('both the slices and inputs directories are required for repacking')
-    catalog = json.loads(args.catalog.read_text())
+    catalog = load(args.catalog)
     selected = benchmark_tiles(catalog)
     if args.check_catalog:
         return
@@ -93,10 +93,15 @@ def main():
         assets[name] = dict(asset, bytes=len(data), sha256=digest, url=asset['url'].rsplit('/', 1)[0] + '/' + name)
         for tile in group:
             tile['pack'] = name
-    # This reduced catalogue is only for --offline tests. No pack is published.
+    # This reduced catalogue is only for --offline tests. No pack is published,
+    # and it leaves out depths, which would need their source headers.
+    for tile in selected:
+        tile.pop('depth', None)
     subset = {k: catalog[k] for k in ('format', 'schema', 'coveragePolicy', 'bands', 'attribution', 'generation')}
-    subset.update(tiles=selected, assets=assets)
-    (args.inputs / 'europe-catalog-v6-shared.json').write_text(json.dumps(subset, separators=(',', ':')) + '\n')
+    charts = re.fullmatch(r'(https://.*-v7-)[ns]\d+-[ew]\d+/[^/]+', next(iter(assets.values()))['url'])[1]
+    subset.update(tiles=selected, assets=assets,
+                  releases={'charts': charts, 'catalog': charts.removesuffix('-v7-') + '-catalog-v7/'})
+    (args.inputs / FILE.format('europe')).write_text(json.dumps(subset, separators=(',', ':')) + '\n')
 
 
 if __name__ == '__main__':

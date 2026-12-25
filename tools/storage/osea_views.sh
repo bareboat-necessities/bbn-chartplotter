@@ -12,29 +12,35 @@ mkdir -m 700 "$XDG_RUNTIME_DIR"
 export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
 test -r "$VK_DRIVER_FILES"
 dir=providers/openseamap
-index=$dir/$region-catalog-v6-shared.json
+index=$dir/$region-catalog-v7.json.zst
+store=$root/store
 mkdir -p evidence
 chartplotter --cache-dir "$root/after" --prepare-catalogue
 chartplotter --cache-dir "$root/after" "--download-osea-$region"
 mkdir -p "$root/before/$dir"
 cp -al "$root/after/$dir/packages" "$root/before/$dir/"
 cp -a "$root/after/portrayal" "$root/before/"
-jq -cS 'del(.generation,.hydrography,.tiles[].depth)' "$root/after/$index" > "$root/body"
+zstd -dcq "$root/after/$index" > "$root/client.json"
+jq -cS 'del(.generation,.hydrography,.tiles[].depth) | .assets |= with_entries(select(.value.kind != "depth"))' \
+    "$root/client.json" > "$root/body"
 jq -cS --arg sha "$(sha256sum "$root/body"|cut -d' ' -f1)" '.generation=$sha' "$root/body" > "$root/before/$index"
 render() {
     xvfb-run -a -s '-screen 0 1440x960x24 -noreset' python3 tools/storage/osea_views.py "$region" "$1" "$root/$1" evidence
 }
 render before
 # Preserve the existing HE622 survey cells, then process uncovered cells.
+# The published build record has the fields that clients do not need.
+mkdir "$store"
+curl -fLsS --proto '=https' --retry 3 --max-filesize 33554432 -o "$store/catalog.json" \
+    "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-$region-catalog-v7/catalog.json"
+test "$(jq -r .generation "$store/catalog.json")" = "$(jq -r .generation "$root/client.json")"
+ln "$root/after/$dir/packages/"*.pack "$store/"
 shopt -s nullglob
-for file in "$root/after/$dir/packages/"*.depth.pack; do
-    ln "$file" "$root/after/$dir/"
-done
 # A live catalog can have earlier models but lack a newly reviewed group.
 # Keep its verified tiles and fetch only the missing source groups. A masked
 # addition also rebuilds its overlapping co-owners. Never replace survey cells.
 missing_models() {
-    jq -ce --arg region "$region" --slurpfile live "$root/after/$index" '
+    jq -ce --arg region "$region" --slurpfile live "$store/catalog.json" '
         ($live[0].hydrography // {}) as $used |
         [.[] | select(.region==$region and .redistribution=="approved" and
                       .navigationSuitable==false and (.localOnly|not))] |
@@ -44,7 +50,7 @@ missing_models() {
                     ($used[$row.dataset] | del(.processingSha256)) != $row) | .dataset)}) | from_entries
         end' tiles/config/bathymetry.json
 }
-cp "$root/after/$index" "$root/live.json"
+cp "$store/catalog.json" "$root/live.json"
 groups=$(missing_models)
 if jq -e 'any(.[]; length>0)' <<< "$groups" >/dev/null; then
     if [[ $region == japan && -n $cache_token ]]; then
@@ -52,7 +58,7 @@ if jq -e 'any(.[]; length>0)' <<< "$groups" >/dev/null; then
         echo "153ea61e73ae3349f7e767eefb684b442f291e39ffa99e3482ef15db076df4d0  $helper" | sha256sum -c --status
         NIED_CACHE_TOKEN="$cache_token" bash "$helper" "$root/rasters" || echo 'Using upstream NIED sources'
     fi
-    python3 tiles/tools/bathymetry.py "$region" --update-models "$root/after/$index" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
+    python3 tiles/tools/bathymetry.py "$region" --update-models "$store/catalog.json" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
 fi
 # Better grids can supersede a source completely. List it, and require every
 # cell with live depth to keep some.
@@ -60,8 +66,12 @@ unattached=$(missing_models | jq -r '.[][]')
 if [[ -n $unattached ]]; then
     printf 'Reviewed %s models without a tile of their own:\n%s\n' "$region" "$unattached"
 fi
-python3 tiles/tools/check-depth.py "$region" "$root/after/$index" --files --coverage-floor "$root/live.json"
-for file in "$root/after/$dir/"*.depth.pack; do
+python3 tiles/tools/check-depth.py "$region" "$store/catalog.json" --files --coverage-floor "$root/live.json"
+config=tiles/config
+if [[ $region != europe ]]; then config+=/$region; fi
+OSEA_CONFIG=$config tiles/build/generator/osea-translate client-catalog "$store/catalog.json" "$store"
+cp "$store/charts.json.zst" "$root/after/$index"
+for file in "$store/"*.depth.pack; do
     target="$root/after/$dir/packages/${file##*/}"
     if [[ ! $file -ef $target ]]; then mv "$file" "$target"; fi
 done

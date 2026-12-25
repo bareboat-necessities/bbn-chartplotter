@@ -1,4 +1,4 @@
-# OSEA v6 data provenance, licenses, and use boundaries
+# OSEA v7 data provenance, licenses, and use boundaries
 
 Reviewed 2026-12-21. OSEA is an unofficial community geographic database with independent supplementary depth layers. **For reference and evaluation only. Not for navigation, route-clearance decisions, or safety at sea.** The absence of a depth, reef, obstruction, or hazard is not evidence that it is absent in the real world.
 

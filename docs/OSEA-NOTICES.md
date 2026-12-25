@@ -1,4 +1,4 @@
-# OSEA 6 chart data
+# OSEA 7 chart data
 
 **Not for navigation.** Unofficial, incomplete community data for reference and evaluation. No warranty of accuracy, fitness, currency or completeness. Absence of a hazard or depth does not indicate safe water. Consult current official charts and notices. No agency or contributor endorses this product.
 

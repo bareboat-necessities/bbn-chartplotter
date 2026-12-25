@@ -5,18 +5,18 @@ mark water with unknown depth. Community coverage cannot establish hydrographic 
 navigation query. Optional charted depths are experimental and do not constitute an official ENC. The source model
 uses S-101 feature names and has provisional mappings.
 
-The `openseamap` provider reads three independent OSEA v6 catalogs. Choose a region for a full download, or combine the options. Add `--offline` to check the saved catalogs and packs.
+The `openseamap` provider reads three independent OSEA v7 catalogs. Choose a region for a full download, or combine the options. Add `--offline` to check the saved catalogs and packs.
 
 | Catalog | Download option |
 | --- | --- |
-| [Europe](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v6/catalog.json) | `--download-osea-europe` |
-| [Australia](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-australia-catalog-v6/catalog.json) | `--download-osea-australia` |
-| [Japan](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-japan-catalog-v6/catalog.json) | `--download-osea-japan` |
+| [Europe](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v7/charts.json.zst) | `--download-osea-europe` |
+| [Australia](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-australia-catalog-v7/charts.json.zst) | `--download-osea-australia` |
+| [Japan](https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-japan-catalog-v7/charts.json.zst) | `--download-osea-japan` |
 
 The viewer combines available regions. Each catalog has independent refresh state.
-Each pack belongs to one 15° by 15° area. The downloader checks its release
-tag against the tile location and its filename against the pack digest. For
-example, Amsterdam uses `tiles-europe-v6-n45-e0`. Sydney uses `tiles-australia-v6-s45-e150` and Tokyo uses `tiles-japan-v6-n30-e135`.
+Each pack belongs to one 15° by 15° area. The downloader builds its address
+from the release name, the tile location and the pack digest. For
+example, Amsterdam uses `tiles-europe-v7-n45-e0`. Sydney uses `tiles-australia-v7-s45-e150` and Tokyo uses `tiles-japan-v7-n30-e135`.
 The catalog determines coverage. The European coastal plan includes areas that
 may have no published tiles yet. Even a complete shoreline in a tile does not
 guarantee complete nautical data.
@@ -33,7 +33,7 @@ With the default providers, pan or zoom into a covered area. The viewer selects 
 | 4 Approach | > 65,000 to 200,000 | 0.25° |
 | 5 Harbor | ≤ 65,000 | 0.25° |
 
-Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/414b445febb914e1e4f19b8208d13aecf7f68ba4/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 1 GB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps full E7 geometry.
+Overview and General include continuous OSMSHP coverage across the European envelope. Coastal covers 1.25° cells with published detail. Approach and Harbor concentrate on the coast and selected lower rivers, including the Thames, Rhine delta, Neva and lower Danube. Detailed inland coverage includes Lakes Ladoga, Onega, Peipus and Pskov, selected British and French canal sections and city waterfronts including Paris, Prague, Geneva and Zurich. Elsewhere inland, coverage generally stops at General. A mapped connection to the sea does not establish navigability. The [detail mask](https://github.com/bareboat-necessities/osm-chart-tiles/blob/414b445febb914e1e4f19b8208d13aecf7f68ba4/config/detail-exclusions.json) defines the exclusions from bands 4 and 5. The European catalog and unique packs together are limited to 1 GB. Disk usage can be higher after chart preparation or when older packs remain cached. Harbor includes port, marina, dock and slip detail and stays active at closer zoom. Approach uses a checked subset of the surface vertices. Harbor keeps every surface vertex. Approach and Harbor round coordinates to 0.11 m, Coastal to 1.1 m, General to 2.8 m and Overview to 11 m.
 
 Each quarter-degree cell shares one compressed slice across its available detail views. Changing between those views can reuse one download. The logical cell ID keeps a distinct band number for selection, feature search and prepared meshes. Official vector coverage takes
 priority, including more detailed cells that fill gaps. Community tiles draw
@@ -82,23 +82,21 @@ The first command verifies the cached packs by length and SHA-256. The second
 checks the catalog and can replace a damaged download. Use `--cache-dir DIR`
 consistently on all commands to select a separate cache. The catalog and
 packages are under `providers/openseamap` in that directory. The regional
-catalog uses `europe-catalog-v6-shared.json` with its own refresh state. Download
+catalog uses `europe-catalog-v7.json.zst` with its own refresh state. Download
 the required areas once online before using this layout offline.
 
-BBN validates each selected tile's SHA-256 and uses the upstream OSEA 6
+BBN validates each selected tile's SHA-256 and uses the upstream OSEA 7
 reader to stream its band-specific surface and thematic records into the feature
 store and prepared mesh. This avoids raw OSM imports and a second shoreline
-download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain nautical tags and UTC Unix timestamps. Each tile carries its own shared shoreline coordinates. Overview, General and Coastal use OpenCPN Low, Medium and High respectively. Scale limits are numeric and object details omit the generator’s visibility explanations. Minor roads and small isolated lakes may be omitted. The five-band OSEA 6 catalog requires a fresh download of each area. Earlier catalog files,
+download. Each band has its own cached chart identity. On filesystems supporting hard links, prepared views share the verified source bytes. BBN reads the inspection stream as well as the core geometry so object queries retain nautical tags and UTC Unix timestamps. Each tile carries its own shared shoreline coordinates. Overview, General and Coastal use OpenCPN Low, Medium and High respectively. Scale limits are numeric and object details omit the generator’s visibility explanations. Minor roads and small isolated lakes may be omitted. OSEA 7 requires a fresh download of each area. Earlier catalog files,
 tile packs and installed generations cannot supply offline selection,
 search results or rendering. For an incompatible feature index or inventory, follow the [fresh database instructions](feature-storage.md#format-and-rebuild).
 
-Stop older Chartplotter processes before using this cache with OSEA 6.
+Stop older Chartplotter processes before using this cache with OSEA 7.
 Installed tile identities share one inventory across versions. If you run
 an older binary again, give it a separate `--cache-dir` so it cannot
-replace the active charts in the OSEA 6 cache. The live URL now serves
-shared-shoreline tiles. Earlier OSEA 6 builds need a matching archived
-catalog and its packs to work offline. An empty cache cannot restore
-the earlier data from the live URL.
+replace the active charts in the OSEA 7 cache. This version does not read
+OSEA 6 catalogs, packs or `.osea` files.
 
 When only incompatible
 installations or unmatched packs remain, `--prepare-cached` reports a
@@ -149,6 +147,36 @@ edges. Unexploded ordnance is a CautionArea with a dashed edge. Marsh, sand and
 reeds have a fine dashed edge, since OSM gives no surveyed limit. A cave has an
 arch mark and its name, or the word Cave when it has none.
 
+## Community objects
+
+OpenStreetMap holds objects that S-101 has no class for. OSEA 7 gives them their
+own classes, and BBN draws every one. Framed magenta marks show services and
+leisure, green marks show safety equipment, and waterway signs keep the colours
+of the board. The name is below the mark, and a value such as a speed limit is
+under it. Inspect an object for its tags and for limits such as the maximum stay.
+
+| Objects | Drawn as |
+| --- | --- |
+| Notice marks | The CEVNI board, up to three side by side, with its limit below. BBN has marks for all 77 categories |
+| Groceries, pharmacy, doctor, hospital, laundry, showers, toilets, water, bottled gas, waste and transport | Framed mark for each |
+| Life ring, throw line, rescue equipment, defibrillator, first aid and emergency phone | Green mark for each |
+| Webcams, water level gauges and weather stations | Framed mark. Inspection shows the address of the feed. BBN does not open it |
+| Moorings, fuel, dive sites, fishing, campsites, paddle access, portages | Framed mark and a dashed outline or route |
+| Kitesurfing, windsurfing, surfing, rowing, water ski, jet ski, paddling and sailing areas | Mark for the sport and a dashed outline |
+| Turning basins | Mark with the maximum length |
+| Whitewater, fords, ice roads, cable crossings | Mark along the line. Whitewater shows its grade |
+| Shoals and coastal rocks without a depth | Rock or shoal mark with a dotted edge. Never evidence of a depth |
+| Waterways, tidal flats, shore sediment, other water | Fine line in the matching colour |
+
+A class that a later tile version adds is drawn with a small diamond and the
+class name until BBN has a mark for it.
+
+These captures use synthetic objects. The labels name each category.
+
+![Waterway signs drawn as CEVNI boards](openseamap/notice-marks.png)
+
+![Services, safety equipment, sports and other community objects](openseamap/object-marks.png)
+
 ## Incompletely surveyed water
 
 BBN applies the S-101 `PRTSUR01` incompletely surveyed area pattern to every
@@ -172,7 +200,7 @@ contours, and one on each names the reference, such as MSL or model. Inspection
 retains the original geometry at all scales. Land, the separate OSM basemap and official chart fills keep their
 own portrayal rules.
 
-## German OSEA v6 contour comparisons
+## German contour comparisons
 
 Open each image for a 1200 × 800 Vulkan capture. Both columns use
 the same Harbor view and camera. German sounding points are disabled.
@@ -266,7 +294,7 @@ When opening a standalone `.osea` file, BBN treats a sibling `.oh6` file as part
 
 Prepared features use the current chart vocabulary. If reverting to an older build, use a fresh cache or restore its matching feature database, inventory and meshes together. Replacing the catalog alone leaves the newer prepared features installed.
 
-Each physical tile may reference a depth pack named by its SHA-256 digest. Approach and Harbor share one physical tile.
+Each physical tile may reference a range of a depth pack. Tiles of one 15° area share these packs, so BBN requests only the range it needs. Approach and Harbor share one physical tile.
 The reader verifies its size and digest, retains the source as a companion to
 the geographic input and includes both files in the prepared generation fingerprint.
 The entry is optional. Previews can display geographic data before the refinement
@@ -274,7 +302,7 @@ worker obtains depths. The bulk region command processes each depth digest once.
 Local evaluation catalogs have no public supplement download path.
 
 For local validation, copy a private candidate catalog into the provider cache
-as europe-catalog-v6-shared.json and its geographic and depth packs into packages.
+as europe-catalog-v7.json.zst and its geographic and depth packs into packages.
 Keep the cache separate from production. Run the product checker directly on
 the original catalog with the packs alongside it. For a three-cell offline sample use
 
@@ -324,7 +352,7 @@ received HTTP 206 for bytes 15005150–15219020 of 33470175. It checked the
 This saved 99.36% of body bytes relative to fetching that complete asset.
 One cold run took 7.276 s. Three immediate cachedOseaSlice checks took
 0.412, 0.167 and 0.137 ms with a warm filesystem cache. These timings
-exclude preparation, rendering and catalog retrieval. Live v6 regional
+exclude preparation, rendering and catalog retrieval. Live regional
 checks remain dependent on production publication.
 
 ### Three-cell write audit
@@ -609,7 +637,7 @@ bytes available on disk and excludes those transfer effects.
 
 The same OSEA reader accepts selected Norwegian grid derivatives, Finnish inland contours, EMODnet contextual grid derivatives, TrilaWatt 10 m Wadden Sea derivatives, and the reviewed Fehmarn and SOCIB surveys. All are non-navigational supplements; partial-survey portrayal remains. Inspect a modeled feature for its dataset, edition, quality and nominal resolution in metres where available. The source record retains unverified vertical references. Never infer safe water from these contours. The [European source review](https://github.com/bareboat-necessities/osm-chart-tiles/blob/414b445febb914e1e4f19b8208d13aecf7f68ba4/docs/europe-bathymetry.md) distinguishes regional models from individual surveys and local evaluations.
 
-Run `bash tools/storage/osea_views.sh europe` in the rendering workflow environment for paired offline captures. It requires a complete released v6 geography catalog. The before cache omits depth references. The after cache keeps existing survey supplements and uses the pinned generator for uncovered cells. Compare all views, including the night, rotated and tilted examples, against land and survey boundaries before release.
+Run `bash tools/storage/osea_views.sh europe` in the rendering workflow environment for paired offline captures. It requires a complete released geography catalog. The before cache omits depth references. The after cache keeps existing survey supplements and uses the pinned generator for uncovered cells. Compare all views, including the night, rotated and tilted examples, against land and survey boundaries before release.
 
 ### Dutch channel elevations
 

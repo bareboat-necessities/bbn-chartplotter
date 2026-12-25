@@ -43,7 +43,7 @@ cache="$work/japan"
 "$plotter" --prepare-catalogue --cache-dir "$cache"
 "$plotter" --download-osea-japan --cache-dir "$cache"
 "$plotter" --prepare-cached --offline --prepare-jobs 4 --cache-dir "$cache" > "$out/prepare.log" 2>&1
-python3 tools/storage/feature_regions.py "$cache/providers/openseamap/japan-catalog-v6-shared.json" > "$work/japan.tsv"
+python3 tools/storage/feature_regions.py "$cache/providers/openseamap/japan-catalog-v7.json.zst" > "$work/japan.tsv"
 python3 - "$cache" <<'PY'
 from pathlib import Path
 import sqlite3, sys
