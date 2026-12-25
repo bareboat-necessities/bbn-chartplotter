@@ -1,4 +1,4 @@
-name: Verify the European OSEA 6 product
+name: Verify the OSEA 7 products
 on:
   workflow_dispatch:
   pull_request:
@@ -9,6 +9,7 @@ on:
       - tools/storage/osea_europe.sh
       - src/downloader/osea_catalog.hpp
       - src/third_party/osea/**
+      - tests/osea/**
       - tools/storage/osea_verify.cpp
 concurrency:
   group: bbn-osea-verification-${{ github.ref }}
@@ -32,7 +33,7 @@ jobs:
         run: |
           apt-get -o Acquire::Retries=3 update -qq
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl git glslang-tools jq ninja-build pkg-config python3 xz-utils \
+            build-essential ca-certificates cmake curl git glslang-tools jq ninja-build pkg-config python3 xz-utils zstd \
             libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev \
             libhdf5-dev liblua5.4-dev libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev \
             libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev \
@@ -43,17 +44,8 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/osm-chart-tiles
-          ref: 05b6af4ff13a4ae9d7c5ab6c8c390b363e9ee727
+          ref: 049f54870929dd0bc6e429b4b10a62f79a934843
           path: tiles
-          persist-credentials: false
-      # The reader must be released before the generator. Verify the
-      # currently published catalog with its immutable prior source policy
-      # when its metadata legitimately predates the candidate registry.
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          repository: bareboat-necessities/osm-chart-tiles
-          ref: 22eeb2cf73e50d8077c4bbee47e89324933c7adf
-          path: tiles-live
           persist-credentials: false
       - name: Match the upstream reader, vocabulary and license
         run: bash tools/storage/osea_europe.sh check-pin
@@ -66,7 +58,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.body, '[osea-full-verification]')
         with:
-          name: osea-v6
+          name: osea-v7
           path: report/
           if-no-files-found: error
           retention-days: 7

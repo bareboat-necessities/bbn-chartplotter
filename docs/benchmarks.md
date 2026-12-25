@@ -172,7 +172,7 @@ To measure indexing, start with a fully prepared idle Japan cache. Use a new out
 
 ```sh
 cmake --build build --target feature-writers
-python3 tools/storage/feature_regions.py "$cache"/providers/openseamap/japan-catalog-v6-shared.json > japan.tsv
+python3 tools/storage/feature_regions.py "$cache"/providers/openseamap/japan-catalog-v7.json.zst > japan.tsv
 for shards in 1 2 4 8; do
     build/feature-writers "$cache/features.sqlite" "out-$shards" "$shards" 8 parallel japan.tsv
 done

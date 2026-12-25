@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run from a directory with room for a complete collection and its prepared data.
 set -euo pipefail
+tools=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 plotter=$1
 region=$2
 storage=${3:-}
@@ -37,7 +38,7 @@ if [[ -n $snapshot ]]; then
     provider=providers/openseamap
     mkdir -p "$cache/$provider"
     cp -a "$snapshot/portrayal" "$cache/"
-    cp "$snapshot/$provider/europe-catalog-v6-shared.json" "$cache/$provider/"
+    cp "$snapshot/$provider/europe-catalog-v7.json.zst" "$cache/$provider/"
     # The snapshot can be on the container's temporary filesystem while
     # the benchmark cache lives on a separate workspace mount.
     packages="$snapshot/$provider/packages"
@@ -119,12 +120,13 @@ with sqlite3.connect((cache / "chart-inventory.sqlite").as_uri() + "?mode=ro", u
         print(cell)
 PYTHON
 done
-python3 - "$cache" "$report" "$region" "$radius" "$storage" <<'PYTHON'
-import json
+PYTHONPATH="$tools" python3 - "$cache" "$report" "$region" "$radius" "$storage" <<'PYTHON'
 import os
 from pathlib import Path
 import re
 import sys
+
+from osea_catalog import FILE, load
 
 cache, report = map(Path, sys.argv[1:3])
 region = sys.argv[3]
@@ -138,9 +140,7 @@ if radius:
 
 if region.startswith("osea-"):
     name = region.removeprefix("osea-").removesuffix("-full")
-    catalog = json.loads((cache / "providers/openseamap" / f"{name}-catalog-v6-shared.json").read_bytes())
-    if not catalog.get("progress", {}).get("complete", True):
-        sys.exit("Incomplete OSEA release")
+    catalog = load(cache / "providers/openseamap" / FILE.format(name))
     # A radius selects entire packs. Normal --prepare-cached imports every
     # active band in each downloaded pack, including neighbouring slices.
     downloaded = {p.name for p in (cache / "providers/openseamap/packages").glob("*.pack")}

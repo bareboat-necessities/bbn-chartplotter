@@ -1,9 +1,9 @@
 """Capture the same offline chart views before and after attaching OH6."""
 import argparse
-import json
 from pathlib import Path
 import subprocess
 
+from osea_catalog import FILE, load
 from osgeo import gdal
 
 # Geographic bounds in west, south, east, north order.
@@ -144,8 +144,7 @@ def main():
     parser.add_argument("output",type=Path)
     args=parser.parse_args()
     args.output.mkdir(parents=True,exist_ok=True)
-    index=args.cache/"providers/openseamap"/(args.region+"-catalog-v6-shared.json")
-    rows=json.loads(index.read_text())["tiles"]
+    rows=load(args.cache/"providers/openseamap"/FILE.format(args.region))["tiles"]
     if any("depth" in row for row in rows) != (args.phase=="after"):
         raise ValueError("Wrong depth state for comparison")
     for name,box in VIEWS[args.region].items():

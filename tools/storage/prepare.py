@@ -11,6 +11,8 @@ import sqlite3
 import subprocess
 import time
 
+from osea_catalog import FILE
+
 CELLS = (Path(__file__).parent / 'osea-cells.txt').read_text().split()
 
 
@@ -97,7 +99,7 @@ def run(binary, inputs, directory, group):
     if group == 'osea':
         provider = cache / 'providers/openseamap'
         provider.mkdir(parents=True)
-        shutil.copyfile(inputs / 'europe-catalog-v6-shared.json', provider / 'europe-catalog-v6-shared.json')
+        shutil.copyfile(inputs / FILE.format('europe'), provider / FILE.format('europe'))
         (provider / 'packages').symlink_to((inputs / 'packages').resolve(), target_is_directory=True)
         args += ['--chart-provider', 'openseamap']
         for cell in CELLS:

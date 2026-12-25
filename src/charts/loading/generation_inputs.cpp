@@ -201,7 +201,7 @@ bool linkCachedArchive(const fs::path& file, const fs::path& output, const fs::p
 
 bool currentOseaGeneration(const InventoryRevision& revision) {
 #ifndef OSEA_GERMAN_SOUNDINGS
-    if (revision.providerFingerprint.starts_with("points6-")) return false;
+    if (revision.providerFingerprint.starts_with("points-")) return false;
 #endif
     return revision.generationManifest.parent_path().filename() == oseaMeshFamily;
 }

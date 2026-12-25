@@ -193,7 +193,7 @@ int main() try {
     expect(dutch.tiles.size() == 2 && dutch.tiles[0].band == 4 && dutch.tiles[1].band == 5 &&
            dutch.tiles[0].depthDatum == "mixed" && dutch.tiles[1].depthSha256 == dutch.tiles[0].depthSha256 &&
            dutch.metadata.at("hydrography").size() == 5, "Lost Dutch depth sources or shared views");
-    dutch.verifyModeledDepths();
+    dutch.verifyDepths();
     std::cout << "Verified five synthetic Dutch OSEA sources with NAP and LAT datums\n";
     unsigned portrayalChecks = 0;
     auto run = [&](const fs::path& root, const std::vector<std::string>& args) {

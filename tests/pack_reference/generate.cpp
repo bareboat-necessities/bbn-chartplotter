@@ -67,7 +67,7 @@ void dutchDepth(const fs::path& dir) {
                 {"source","Synthetic CI"}, {"survey","None"}, {"quality","Synthetic"}, {"factor",1},
                 {"navigationSuitable",false}, {"restrictions","Test only"}};
         h::Shape line;
-        line.attributes = {{"layer","DEPCNT"},{"VALDCO",10}};
+        line.attributes = {{"layer","DEPCNT"},{"VALDCO","10"}};
         line.paths = {{{40000001,520000001},{40000002,520000002}}};
         const auto bytes = h::encode({meta, {}, {line}});
         h::varint(payload,bytes.size());
@@ -83,11 +83,13 @@ void dutchDepth(const fs::path& dir) {
     fs::rename(temp,dir/(hash+".depth.pack"));
     const std::string placeholder(64,'0');
     const auto name = placeholder+".pack";
-    const Json asset = {{"band",4},{"bytes",64},{"sha256",placeholder},{"url",osea::packUrl(tile.bounds,name)}};
+    const std::string releases = "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/";
+    const Json asset = {{"band",4},{"bytes",64},{"sha256",placeholder}};
     const Json depth = {{"bytes",payload.size()},{"sha256",hash},{"sources",origins}};
     const Json row = {{"id",tile.id},{"pack",name},{"length",64},{"offset",0},{"display",tile.bounds},
                       {"sha256",placeholder},{"features",{0,0}},{"depth",depth}};
-    const Json catalog = {{"format",6},{"schema",6},{"coveragePolicy",3},{"bands",osea::bandTable()},
+    const Json catalog = {{"format",7},{"schema",7},{"coveragePolicy",3},{"bands",osea::bandTable()},
+                          {"releases",{{"charts",releases+"tiles-europe-v7-"},{"catalog",releases+"tiles-europe-catalog-v7/"}}},
                           {"assets",{{name,asset}}},{"tiles",Json::array({row})},{"hydrography",registry}};
     output.open(dir/"catalog.json");
     output << catalog;

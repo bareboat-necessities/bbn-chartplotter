@@ -44,7 +44,7 @@ std::string location(GeoPoint point) {
 #ifdef BBN_HAS_FEATURE_DATABASE
 std::string featureLabel(const InspectionResult& inspection, const InspectionRecord& record) {
     const auto& feature = record.feature;
-    auto result = known(feature.type.empty() ? feature.sourceType : feature.type, 80);
+    auto result = known(readableType(feature.type.empty() ? feature.sourceType : feature.type), 80);
     std::string_view name = record.name;
     if (inspection.dataset && isNativeS101(inspection.dataset->metadata)) {
         const auto translated = preferredText(languageTexts(feature.attributes, "featureName", "name"), inspection.selection.language);

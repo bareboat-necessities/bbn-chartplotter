@@ -14,7 +14,7 @@ namespace chart {
 unsigned oseaViewportBand(unsigned usage);
 
 inline constexpr std::string_view oseaCatalogUrl =
-    "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v6/catalog.json";
+    "https://github.com/bareboat-necessities/osm-chart-tiles/releases/download/tiles-europe-catalog-v7/charts.json.zst";
 
 struct OseaPack {
     std::string id, url;
@@ -35,8 +35,11 @@ struct OseaSlice {
     std::filesystem::path depthPath{};
     bool localEvaluation{};
     std::string depthSource{}, depthDatum{};
+    // A published companion is one range of a larger regional file.
+    std::shared_ptr<const OseaPack> depthPack{};
+    std::uint64_t depthOffset{};
     // Only for a modeled companion borrowed from the enclosing chart.
-    std::string depthTile{}, depthBaseUrl{};
+    std::string depthTile{};
 };
 
 // Installed generations can be re-portrayed without the remote catalog.
@@ -52,14 +55,15 @@ struct OseaReadAhead {
 OseaReadAhead oseaReadAhead(const ProviderCatalogue&, const std::filesystem::path& cache,
                             const ChartViewport&, unsigned prefetchNm, std::stop_token,
                             ChartMotion motion = {}, bool online = false);
-void cacheOseaDepth(const ProviderCell&, bool offline, std::stop_token,
-                    const ResourceManager* resources = nullptr, Priority priority = currentJobPriority());
 bool cachedOseaSlice(const std::filesystem::path&, const ProviderCell&, std::stop_token);
 bool validOseaRange(const HttpFetchResult&, std::uint64_t, std::uint64_t, std::uint64_t);
 using OseaTransfer = std::function<void(const std::string&, const std::filesystem::path&, std::uint64_t,
                                         std::stop_token, const HttpFetchOptions&, HttpFetchResult&)>;
 bool fetchOseaRange(const std::filesystem::path&, const std::filesystem::path&, const ProviderCell&,
                     std::vector<const ProviderCell*>, std::stop_token, const OseaTransfer& transfer = {});
+void cacheOseaDepth(const ProviderCell&, bool offline, std::stop_token,
+                    const ResourceManager* resources = nullptr, Priority priority = currentJobPriority(),
+                    const OseaTransfer& transfer = {});
 void validateOseaPack(const std::filesystem::path&, const ProviderCell&, std::stop_token);
 // Use the returned descriptor while preparing this tile. Its version follows
 // the verified staging directory, independent of subsequent cache downloads.

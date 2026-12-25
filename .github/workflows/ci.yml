@@ -413,7 +413,7 @@ jobs:
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends ./packages/*.deb \
             ca-certificates curl jq libarchive-tools time python3-gdal xauth xvfb mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk \
             build-essential cmake pkg-config libgdal-dev libgeos-dev libxml2-dev libosmium2-dev libprotozero-dev \
-            libssl-dev libsqlite3-dev libcairo2-dev libexpat1-dev libzstd-dev nlohmann-json3-dev zlib1g-dev
+            libssl-dev libsqlite3-dev libcairo2-dev libexpat1-dev libzstd-dev nlohmann-json3-dev zlib1g-dev zstd
           echo "pin=$(sed -n 's/^ *ref: \([0-9a-f]\{40\}\)$/\1/p' .github/workflows/osea-europe.yml | head -1)" >> "$GITHUB_ENV"
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -425,7 +425,7 @@ jobs:
         run: |
           bash tools/storage/osea_europe.sh check-pin
           cmake -S tiles -B tiles/build -DOSEA_GENERATOR=ON -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
-          cmake --build tiles/build --target osea-bathymetry --parallel 3
+          cmake --build tiles/build --target osea-bathymetry osea-translate --parallel 3
       - name: Capture paired offline Vulkan frames and time European preparation
         env:
           OSEA_COMPARE_PREPARATION: "1"

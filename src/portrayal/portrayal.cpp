@@ -6,6 +6,7 @@
 #include "portrayal/portrayal.hpp"
 #include "downloader/downloads.hpp"
 #include "portrayal/chart1_instructions.hpp"
+#include "portrayal/community_symbols.hpp"
 #include "portrayal/portrayal_bundle.hpp"
 #include "cache/cache_file.hpp"
 #include "util/zstd_codec.hpp"
@@ -46,7 +47,7 @@ constexpr std::size_t pixel_limit = atlas_width * atlas_height_limit * 4U;
 constexpr std::size_t archive_limit = 4U * 1024U * 1024U;
 constexpr std::size_t sha256_bytes = 32;
 constexpr std::size_t official_symbol_count = 725;
-constexpr std::size_t supplemental_symbol_count = 7;
+constexpr std::size_t supplemental_symbol_count = 7 + communitySymbols.size();
 constexpr std::size_t atlas_entry_count = official_symbol_count + supplemental_symbol_count + chart1_glyph_count;
 constexpr std::string_view bundle_name = "Signed101_PC_2.1.0.zip";
 constexpr std::string_view inner_archive = "S-101/CATALOGUES/101_PC_2.1.0.zip";
@@ -319,7 +320,7 @@ CatalogueSymbols read_symbols(std::span<const std::uint8_t> archive, ChartPalett
 
     CatalogueSymbols symbols;
     symbols.stylesheet = std::move(css->second);
-    symbols.svg.reserve(official_symbol_count + 2U);
+    symbols.svg.reserve(official_symbol_count + supplemental_symbol_count);
     for (auto& [path, source] : entries) {
         if (path.ends_with(".svg")) {
             if (!symbols.svg.emplace(std::filesystem::path(path).stem().string(), std::move(source)).second) {
@@ -362,6 +363,7 @@ CatalogueSymbols read_symbols(std::span<const std::uint8_t> archive, ChartPalett
     notice("NOTMRK01", red_board, R"svg(<path class="fCHWHT" d="M-3.5,2.5 2.5,-3.5 H3.5 V-2.5 L-2.5,3.5 H-3.5Z"/>)svg");
     notice("NOTMRK02", red_board, R"svg(<rect x="-3.5" y="-3.5" width="7" height="7" class="fCHWHT"/>)svg");
     notice("NOTMRK03", R"svg(<rect x="-5.5" y="-5.5" width="11" height="11" class="fRESBL"/>)svg");
+    for (const auto& symbol : communitySymbols) symbols.svg.emplace(symbol.name, communitySvg(symbol));
     return symbols;
 }
 

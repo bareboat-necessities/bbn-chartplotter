@@ -117,6 +117,7 @@ set(NATIVE_ENC_SOURCES
     src/portrayal/native_enc/geometry_safety.cpp
     src/portrayal/native_enc/record_reader.cpp
     src/portrayal/native_enc/styles.cpp
+    src/portrayal/native_enc/community.cpp
     src/portrayal/native_enc/topology.cpp)
 
 set(POINT_PORTRAYAL_SOURCES
@@ -478,8 +479,10 @@ include(CPack)
 if(BUILD_TESTING OR WIN32)
     add_executable(chart-glyph-tests tests/chart_glyph_tests.cpp)
     target_link_libraries(chart-glyph-tests PRIVATE chart-data)
-    add_executable(osea-tests EXCLUDE_FROM_ALL tests/osea_tests.cpp ${LOADER_SOURCES})
-    target_include_directories(osea-tests PRIVATE "${NLOHMANN_INCLUDE_DIR}")
+    # The frame encoder comes from the chart generator, like the reader.
+    add_executable(osea-tests EXCLUDE_FROM_ALL tests/osea_tests.cpp tests/osea/frame.cpp tests/osea/slice.cpp
+                   ${LOADER_SOURCES})
+    target_include_directories(osea-tests PRIVATE tests src/third_party "${NLOHMANN_INCLUDE_DIR}")
     target_link_libraries(osea-tests PRIVATE chart-data deps::sdl deps::chart-data deps::zstd OpenSSL::Crypto)
 endif()
 

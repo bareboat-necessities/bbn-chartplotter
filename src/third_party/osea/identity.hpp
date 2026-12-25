@@ -8,5 +8,5 @@ namespace osea {
 enum class Producer : std::uint8_t { OpenStreetMap = 1 };
 enum class Product : std::uint8_t { EuropeanCharts = 1 };
 inline constexpr std::string_view producerName = "© OpenStreetMap contributors";
-inline constexpr std::string_view productName = "osea-v6";
+inline constexpr std::string_view productName = "osea-v7";
 } // namespace osea

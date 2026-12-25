@@ -447,7 +447,7 @@ void emitFeature(osea::Feature& f, Classes& classes, const osea::Bounds& bounds,
     // Keep each component in the tile containing the assembly anchor. The
     // primary component supplies the name, lights retain their own sectors.
     const bool localComponent = f.anchor &&
-        (oseaPointEquipment(f.type) || f.classCode == Class::KSeabedArea || f.classCode == Class::KRestrictedArea ||
+        (oseaPointEquipment(f.type) || f.type.starts_with("osea:") || f.classCode == Class::KSeabedArea || f.classCode == Class::KRestrictedArea ||
          f.classCode == Class::KMooringArea || f.classCode == Class::KLandElevation) &&
         f.anchor->lonE7 / 1e7 >= bounds[0] && f.anchor->lonE7 / 1e7 < bounds[2] &&
         f.anchor->latE7 / 1e7 >= bounds[1] && f.anchor->latE7 / 1e7 < bounds[3];
