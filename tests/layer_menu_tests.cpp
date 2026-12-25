@@ -474,7 +474,25 @@ void testViewerUiOverzoom() {
     frame.view.metersPerPixel = 0.56;
     expect(present().uiElements == settled.uiElements, "Zooming back in did not restore the overzoom label");
 
+    // Another chart reaches the center while the controls are hidden. It is not magnified.
+    const Chart fine{.name = "US5PORT2", .bounds = bounds};
+    ActivePlan next;
+    next.charts.push_back({&fine});
+    std::swap(plan, next);
+    frame.batchMode = true;
+    ui.piano().setStack({{"US5PORT2", 2000, 5, bounds}}, plan, frame.view.center);
+    present();
+    frame.batchMode = false;
+    frame.view.center.x += 40;
+    const auto moved = present().uiElements;
+    layers.showZoom = false;
+    expect(present().uiElements == moved, "The overzoom label compared with a chart from before it was hidden");
+    layers.showZoom = true;
+    std::swap(plan, next);
+
     // The chart leaves the plan while its page is replaced.
+    ui.piano().setStack(stack, plan, frame.view.center);
+    expect(present().uiElements == settled.uiElements, "The overzoom label did not follow the center chart");
     plan.charts.clear();
     plan.pending = {"US5PORT1"};
     ui.piano().setStack(stack, plan, frame.view.center);

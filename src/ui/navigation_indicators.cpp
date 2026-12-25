@@ -13,14 +13,17 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
     const bool controls = !frame.batchMode && !(layers_.geoPanel && size.x < 510) &&
         !menuOpen() && !crosshair_.detailsOpen() && !statusBar_.expanded() &&
         size.x >= 240 && size.y >= 160;
-    const bool visible = controls && !frame.worldOverview && !frame.official && layers_.display.showsNautical();
+    const bool charted = !frame.worldOverview && !frame.official && layers_.display.showsNautical();
+    const bool visible = controls && charted;
     Units units;
     std::string warning;
     // The center chart lookup lags the camera while it pans or zooms. Until it
     // catches up, keep comparing with the last center chart, so that the labels
-    // do not blink on every frame of a camera move.
-    if (frame.worldOverview || frame.official || !layers_.display.showsNautical()) scaleReference_ = {};
-    if (visible) {
+    // do not blink on every frame of a camera move. Follow it while the labels
+    // are hidden too, so that they do not return with an older chart.
+    if (!charted) {
+        scaleReference_ = {};
+    } else {
         const bool settled = piano_.current(frame.view.center);
         if (settled && scaleReference_.id != (key ? key->id : std::string{})) {
             zoom_ = ZoomLevel::normal;
@@ -29,7 +32,7 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
         for (const auto& active : plan.charts) {
             const auto& chart = *active.chart;
             const auto& page = chart.rasterPage;
-            if (layers_.showUnits) {
+            if (visible && layers_.showUnits) {
                 if (page) units.add(printedUnit(page->depthUnits));
                 else if (layers_.display.shows(ChartLayer::soundings) &&
                          std::ranges::any_of(chart.tiles, [](const Tile& t) { return t.layer == ChartLayer::soundings; }))
@@ -40,7 +43,7 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
                 chart.compilationScale ? chart.compilationScale : key->scale;
             scaleReference_.approximate = page || isCommunityChart(chart.id()) || !chart.compilationScale;
         }
-        if (layers_.showZoom) {
+        if (visible && layers_.showZoom) {
             const auto ratio = magnification(scaleReference_.native, displayedScale(frame.view), zoom_);
             zoom_ = ratio ? ratio->level : ZoomLevel::normal;
             if (zoom_ != ZoomLevel::normal)
