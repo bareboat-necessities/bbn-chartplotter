@@ -32,5 +32,7 @@ inline constexpr std::size_t maxCellFileBytes = 64U << 20;
 void writePackage(const std::filesystem::path& path, const Package& package);
 // Throws std::runtime_error unless the file is a complete package.
 [[nodiscard]] Package readPackage(const std::filesystem::path& path);
+// The size of the uncompressed contents, or zero unless the file is a package.
+[[nodiscard]] std::size_t packageContentBytes(const std::filesystem::path& path);
 
 } // namespace chart::cm93

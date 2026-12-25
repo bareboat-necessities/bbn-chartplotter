@@ -15,6 +15,13 @@ namespace chart {
 
 std::string_view cm93ConversionVersion() { return cm93::conversionVersion; }
 
+std::size_t cm93PreparationBytes(const std::filesystem::path& package) {
+    // The contents twice while a package is taken apart, then the tables of a
+    // cell, of which soundings and objects take more room than in the file.
+    constexpr std::size_t overhead = 8U << 20, contents = 6;
+    return overhead + contents * cm93::packageContentBytes(package);
+}
+
 DatasetMetadata readCm93Records(const std::filesystem::path& path, const ChartRecordConsumer& consume,
                                 std::stop_token stop) {
     const FeatureVocabulary vocabulary;

@@ -309,7 +309,7 @@ EncPoint GeometryReader::feature_point(XY position, std::string_view acronym, co
             }
         }
     }
-    if (acronym == "NEWOBJ" && text_field(feature, "CLSNAM") == chartTextClass) {
+    if (acronym == "NEWOBJ" && text_field(feature, "CLSNAM") == chartTextClass && !text_field(feature, "CM93_CLASS").empty()) {
         // Show the text at the scales of its chart like the name of a region.
         point.attributes.emplace_back("ENC_PLACE_NAME", text_field(feature, "OBJNAM"));
         point.attributes.emplace_back("ENC_PLACE_CLASS", "LNDRGN");

@@ -26,22 +26,17 @@ public:
 
     // Metres of the largest offset, or zero if none is worth mentioning.
     [[nodiscard]] double largest() const;
-    // The offset of the coverage area around a position.
+    // The offset of the first coverage area with a position. It depends on the
+    // position alone, so objects that share points and edges stay together.
     [[nodiscard]] GridOffset at(GridPoint position) const;
-    // The offset of an object as a whole, so that it keeps its shape.
-    [[nodiscard]] GridOffset of(const CellObject& object, GridPoint centre) const;
 
 private:
     struct Area {
-        std::uint16_t object{};
         GridOffset offset;
         std::vector<GridPoint> boundary;
     };
     std::vector<Area> areas_;
     bool uniform_{};
 };
-
-// The middle of the rectangle around some points.
-[[nodiscard]] GridPoint centreOf(const std::vector<std::vector<GridPoint>>& rings);
 
 } // namespace chart::cm93

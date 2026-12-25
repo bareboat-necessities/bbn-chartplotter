@@ -128,6 +128,7 @@ private:
         auto width = eastingEnd - cell_.easting_;
         if (width < 0) width += 2 * std::numbers::pi * earthRadius; // Across the antimeridian.
         const auto height = northingEnd - cell_.northing_;
+        if (!std::isfinite(width) || !std::isfinite(height)) damaged("Its extent is not a number");
         const Bounds extent{cell_.easting_ / earthRadius / degree, latitude(cell_.northing_),
                             (cell_.easting_ + width) / earthRadius / degree, latitude(northingEnd)};
         if (!extent.valid() || std::abs(extent.west) > 720 || extent.east - extent.west > 360) {
@@ -233,10 +234,14 @@ private:
         case 2:
         case 4:
             object.shape = (description & 0x0f) == 2 ? Shape::line : Shape::area;
-            for (auto left = record.fixed<std::uint16_t>(); left != 0; --left) {
+            // An object uses an edge once in each direction at most. Damage must
+            // not repeat a long edge thousands of times.
+            for (std::size_t points{}, left = record.fixed<std::uint16_t>(); left != 0; --left) {
                 const unsigned reference = record.fixed<std::uint16_t>();
                 const auto edge = reference & ((1U << edgeNumberBits) - 1);
                 if (edge >= cell_.edges.size()) return false;
+                points += cell_.edges[edge].size();
+                if (points > 2 * cell_.edges.items.size()) return false;
                 cell_.edgeUses_.push_back({static_cast<std::uint16_t>(edge),
                                            (reference >> edgeNumberBits & reversedEdge) != 0});
             }

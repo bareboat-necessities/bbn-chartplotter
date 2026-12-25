@@ -51,6 +51,9 @@ std::vector<ProviderCell> readCm93Catalogue(const std::filesystem::path& path, s
 // Part of the identity of a prepared chart, so that it follows the reader.
 [[nodiscard]] std::string_view cm93ConversionVersion();
 
+// The memory to reserve for reading an imported package.
+[[nodiscard]] std::size_t cm93PreparationBytes(const std::filesystem::path& package);
+
 // Converts an imported package to the S-101 feature model.
 DatasetMetadata readCm93Records(const std::filesystem::path& package, const ChartRecordConsumer& consume,
                                 std::stop_token stop = {});

@@ -28,6 +28,7 @@
 #include <random>
 #include <set>
 #include <sstream>
+#include <thread>
 
 namespace {
 
@@ -103,6 +104,21 @@ void testCell() {
     auto encoded = writer.encoded();
     rejects<cm93::DamagedCell>([&] { cm93::Cell({encoded.begin(), encoded.end() - 1}, {}); }, "a truncated cell");
     rejects<cm93::DamagedCell>([] { cm93::Cell({}, {}); }, "an empty cell");
+    auto endless = writer.plain();
+    Bytes northings;
+    put(northings, -1e308);
+    std::ranges::copy(northings, endless.begin() + 10 + 5 * 8);
+    northings.clear();
+    put(northings, 1e308);
+    std::ranges::copy(northings, endless.begin() + 10 + 7 * 8);
+    cm93::encodeBytes(endless);
+    rejects<cm93::DamagedCell>([&] { cm93::Cell(endless, {}); }, "a cell of endless height");
+    // An edge serves an object once in each direction.
+    CellWriter repeated{284, 38, 288, 42, {{{1000, 1000}, {2000, 2000}, {3000, 1000}}}, {}, {}, 0, {}};
+    repeated.object(coastline, 2, {0, 0 | reversed});
+    repeated.object(coastline, 2, std::vector<std::uint16_t>(30'000, 0));
+    const cm93::Cell bounded(repeated.encoded(), {});
+    require(bounded.objects.size() == 1 && bounded.rejectedObjects == 1, "Object that repeats an edge");
     std::mt19937 random(93);
     const auto dictionary = ::dictionary();
     std::size_t accepted{};
@@ -135,6 +151,10 @@ void testDictionary() {
             basic.attributes[4].type == cm93::ValueType::list, "Dictionary with three columns");
     require(cm93::utf8("K\xf8" "benhavn  ") == "K\xc3\xb8" "benhavn" && cm93::utf8("K\xc3\xb8" "benhavn") == "K\xc3\xb8" "benhavn",
             "Text encoding");
+    // Bytes that only look like UTF-8: too long a form, a surrogate and a number beyond Unicode.
+    require(cm93::utf8("\xe0\x80\x80") == "\xc3\xa0\xe2\x82\xac\xe2\x82\xac" && cm93::utf8("\xed\xa0\x80").starts_with("\xc3\xad") &&
+            cm93::utf8("\xf4\x90\x80\x80").starts_with("\xc3\xb4") && cm93::utf8("\xf0\x9f\x9a\xa2") == "\xf0\x9f\x9a\xa2",
+            "Invalid UTF-8 is Windows-1252");
 }
 
 struct Records {
@@ -304,6 +324,33 @@ void testOffsets() {
     const auto shift = [&](int index) { return moved.at("C03840852.0." + std::to_string(index)); };
     require(near(largest(two), 200) && shift(0) == std::pair{-100, 0} && shift(1) == std::pair{0, 200} && shift(2) == shift(0) &&
             shift(3) == shift(1) && shift(4) == std::pair{0, 0}, "Offsets of two areas");
+
+    // Lines and areas across both keep their ends on the nodes of their edges.
+    two.edges.push_back({{20000, 30000}, {33000, 31000}, {40000, 30000}});
+    const auto crossing = static_cast<std::uint16_t>(two.edges.size() - 1);
+    two.object(coastline, 2, {crossing});
+    std::map<std::string, std::unique_ptr<OGRGeometry>> shapes;
+    std::map<std::string, std::pair<std::string, std::string>> nodes;
+    const ChartRecordConsumer consume = [&](const ChartFeature& record) {
+        shapes[record.sourceId] = featureGeometry(record);
+        if (record.sourceType == "Edge") nodes[record.sourceId] = {source(record, "NAME_RCID_0"), source(record, "NAME_RCID_1")};
+    };
+    cm93::Converter("C03840852", dictionary, consume, {}, true).convert('0', cm93::Cell(two.encoded(), {}));
+    const auto same = [](const OGRPoint& a, const OGRPoint& b) { return a.getX() == b.getX() && a.getY() == b.getY(); };
+    const auto ends = [](const OGRGeometry& line) {
+        OGRPoint first, last;
+        line.toLineString()->StartPoint(&first);
+        line.toLineString()->EndPoint(&last);
+        return std::pair{first, last};
+    };
+    for (const auto& [id, node] : nodes) {
+        const auto [first, last] = ends(*shapes.at(id));
+        require(same(first, *shapes.at("ConnectedNode:" + node.first)->toPoint()) &&
+                same(last, *shapes.at("ConnectedNode:" + node.second)->toPoint()), "A shifted edge leaves its nodes");
+    }
+    const auto edge = shapes.find("Edge:" + std::to_string(crossing + 1));
+    require(nodes.size() == 3 && edge != shapes.end() && shapes.at("C03840852.0.5")->Equals(edge->second.get()),
+            "A shifted line leaves its edge");
 }
 
 Bytes compress(const Bytes& bytes) {
@@ -361,6 +408,45 @@ void testImport(const fs::path& directory) {
     const auto package = cm93::readPackage(providerPackagePath(cache, catalogue->at("cm93:C03840840")));
     require(package.parts.size() == 2 && package.parts[0].name == '0' && package.parts[1].name == 'A' &&
             package.dictionary.classes[unlisted].empty(), "Package with two parts");
+
+    // A name in capitals is a compressed copy too, which the plain file precedes.
+    const auto copies = directory / "copies", copiesCache = directory / "copies-cache";
+    write(copies / "CM93OBJ.DIC", classes);
+    write(copies / "ATTRLUT.DIC", attributes);
+    write(copies / "03840852.C.XZ", Bytes(400, 7));
+    CellWriter small{284, 38, 288, 42, {}, {}, {{100, 100}}, 0, {}};
+    small.object(wreck, 1, {0}, Values{}.real(soundedDepth, std::numeric_limits<float>::infinity()).byte(wreckCategory, 2));
+    write(copies / "03840852.c", small.encoded());
+    require(importCm93Charts(copies, copiesCache, report).imported == 1, "Plain file next to a compressed copy");
+    const auto packedCells = [&] { return readCm93Catalogue(providerCataloguePath(copiesCache, ChartProvider::cm93), {}); };
+    const auto packagePath = providerPackagePath(copiesCache, packedCells().at(0));
+    require(cm93::readPackage(packagePath).dictionary.attributes[soundedDepth].type == cm93::ValueType::real,
+            "Type of a value that is not finite");
+    require(cm93::packageContentBytes(packagePath) > small.encoded().size() && cm93::packageContentBytes(copies / "CM93OBJ.DIC") == 0 &&
+            cm93PreparationBytes(packagePath) > 6 * small.encoded().size(), "Memory to read a package");
+    // A cell with an unreadable part is imported again until the part can be read.
+    write(copies / "A3840852.C", Bytes(400, 7));
+    const auto incomplete = importCm93Charts(copies, copiesCache, report);
+    const auto partVersion = packedCells().at(0).packageVersion;
+    require(incomplete.imported == 1 && importCm93Charts(copies, copiesCache, report).imported == 1 &&
+            packedCells().at(0).packageVersion == partVersion, "Cell with an unreadable part");
+    write(copies / "A3840852.C", small.encoded());
+    require(importCm93Charts(copies, copiesCache, report).imported == 1 && packedCells().at(0).packageVersion != partVersion &&
+            importCm93Charts(copies, copiesCache, report).retained == 1, "Repaired part of a cell");
+    // Imports at the same time leave a catalogue that describes the packages.
+    for (int round = 0; round < 5; ++round) {
+        {
+            std::vector<std::jthread> imports;
+            for (const bool apply : {false, true}) {
+                imports.emplace_back([&, apply] {
+                    std::ostringstream ignored;
+                    importCm93Charts(copies, copiesCache, ignored, {.applyOffsets = apply});
+                });
+            }
+        }
+        const bool applied = cm93::readPackage(packagePath).applyOffsets;
+        require(importCm93Charts(copies, copiesCache, report, {.applyOffsets = applied}).retained == 1, "Imports at the same time");
+    }
 
     // The spatial inventory lists what the catalogue has.
     const InventoryStore inventory(cache / "chart-inventory.sqlite");

@@ -191,6 +191,26 @@ chart::BasemapResolution basemapInstallLevel(std::string_view value) {
     throw std::invalid_argument("--install-basemap requires low, medium, high, full or all");
 }
 
+// Options for charts from local files. The chain in parse() cannot grow, as
+// Visual C++ limits the depth of nested blocks.
+template<class Next>
+bool importOption(std::string_view argument, const Next& next, Options& options) {
+    if (argument == "--download-brazil-raster-snapshot") {
+        options.downloadBrazilRasterSnapshot = true;
+    } else if (argument == "--import-brazil-raster") {
+        if (!options.brazilRasterDirectory.empty()) throw std::invalid_argument("--import-brazil-raster takes one folder");
+        options.brazilRasterDirectory = next();
+    } else if (argument == "--import-cm93") {
+        if (!options.cm93Directory.empty()) throw std::invalid_argument("--import-cm93 takes one folder");
+        options.cm93Directory = next();
+    } else if (argument == "--apply-cm93-offsets") {
+        options.cm93Offsets = true;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 Options parse(int argc, char** argv) {
     Options options;
     const auto chooseReliefCommand = [&](ReliefCommand command) {
@@ -232,6 +252,7 @@ Options parse(int argc, char** argv) {
             options.sources.localInputs.emplace_back(argument);
         } else if (argument == "--") {
             positional = true;
+        } else if (importOption(argument, next, options)) {
         } else if (argument == "--help" || argument == "-h") {
             options.help = true;
         } else if (argument == "--language") {
@@ -526,18 +547,6 @@ Options parse(int argc, char** argv) {
             options.prepareRelief = true;
         } else if (argument == "--prepare-catalogue") {
             options.prepareCatalogue = true;
-        } else if (argument == "--download-brazil-raster-snapshot") {
-            options.downloadBrazilRasterSnapshot = true;
-        } else if (argument == "--import-brazil-raster") {
-            if (!options.brazilRasterDirectory.empty()) {
-                throw std::invalid_argument("--import-brazil-raster takes one folder");
-            }
-            options.brazilRasterDirectory = next();
-        } else if (argument == "--import-cm93") {
-            if (!options.cm93Directory.empty()) throw std::invalid_argument("--import-cm93 takes one folder");
-            options.cm93Directory = next();
-        } else if (argument == "--apply-cm93-offsets") {
-            options.cm93Offsets = true;
         } else if (argument == "--prune-cache") {
             options.pruneCache = true;
         } else if (argument == "--touch-crosshair") {

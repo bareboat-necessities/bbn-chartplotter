@@ -15,9 +15,9 @@
 
 namespace chart::cm93 {
 
-// Calls visit(number, value) for the attributes of an object. A value whose
-// type the dictionary does not know hides the ones after it. Returns false if
-// not all of them could be read.
+// Calls visit(number, value) for the attributes of an object. The value is
+// empty for a number that is not finite. A value whose type the dictionary does
+// not know hides the ones after it. Returns false if not all could be read.
 bool readAttributes(const CellObject& object, const Dictionary& dictionary,
                     const std::function<void(std::uint8_t, AttributeValue)>& visit);
 

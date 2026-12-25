@@ -132,7 +132,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             indexedRecords = dataset.has_value();
             const bool s101 = !community && !cm93 && isS101Cell(base);
             const auto updates = s101 ? updateNumbers(base) : updateFiles(base);
-            const auto estimate = driverPreparationBytes(base, updates, stop);
+            const auto estimate = cm93 ? cm93PreparationBytes(base) : driverPreparationBytes(base, updates, stop);
             workspaceBytes = std::min(preparationWorkspaceBytes, estimate);
             // The CM93 reader keeps the whole cell in memory, like the S-101 driver.
             const auto decoderBytes = dataset ? 0 : community ? oseaPreparationReservation(base, estimate, stop)

@@ -77,7 +77,8 @@ Discovery discover(const fs::path& root, std::stop_token stop) {
     }
     // The file closest to the root wins, and a plain file over its .xz copy.
     std::ranges::sort(files, {}, [](const fs::path& path) {
-        return std::tuple(std::distance(path.begin(), path.end()), path.extension() == ".xz", path);
+        const auto file = cellFile(path);
+        return std::tuple(std::distance(path.begin(), path.end()), file && file->compressed, path);
     });
     Discovery result;
     for (const auto& path : files) {
@@ -136,10 +137,10 @@ public:
     Importer(Discovery discovery, const fs::path& cache, std::ostream& report, const Cm93ImportOptions& options,
              std::stop_token stop)
         : discovery_(std::move(discovery)), dictionary_(readDictionary(discovery_.dictionary)),
-          options_(options), context_((options.applyOffsets ? "cm93-package-2 offsets\n" : "cm93-package-2\n") +
+          options_(options), context_((options.applyOffsets ? "cm93-package-3 offsets\n" : "cm93-package-3\n") +
                                       fingerprintSources(discovery_.dictionary.files(), stop)), cache_(cache),
           catalogue_(providerCataloguePath(cache, ChartProvider::cm93)), report_(report), stop_(std::move(stop)),
-          installed_(openCatalogue(catalogue_, stop_)) {}
+          running_(catalogue_.parent_path() / "import.lock", stop_), installed_(openCatalogue(catalogue_, stop_)) {}
 
     Cm93ImportSummary run() {
         std::vector<const std::pair<const std::string, CellFiles>*> queue;
@@ -200,6 +201,7 @@ private:
         package.applyOffsets = options_.applyOffsets;
         CellDescription description;
         std::size_t objects{};
+        std::string unreadable;
         for (const auto& [part, path] : files) {
             try {
                 auto bytes = readWholeFile(path, maxCellFileBytes);
@@ -215,12 +217,15 @@ private:
             } catch (const std::exception& error) {
                 checkStop(stop_);
                 // Other files of the cell can still be used.
+                unreadable += part;
                 const std::scoped_lock lock(mutex_);
                 report_ << path.string() << " | " << error.what() << std::endl;
             }
         }
         if (package.parts.empty()) return reject(name, "no readable file");
         if (!objects) return reject(name, "no chart objects");
+        // The next import has to try the unreadable files again.
+        if (!unreadable.empty()) version = fingerprintSources({}, stop_, version + " without " + unreadable);
 
         const auto offset = description.offset;
         auto cell = catalogueCell(name, std::move(description), std::move(version), 0);
@@ -264,9 +269,7 @@ private:
     }
 
     void publish() {
-        const CacheLock lock(catalogue_.string() + ".lock", {});
-        // Another import may have finished meanwhile.
-        auto merged = openCatalogue(catalogue_, {});
+        auto merged = installed_;
         for (auto& [name, cell] : current_) merged.insert_or_assign(name, std::move(cell));
         writeCatalogue(catalogue_, merged);
         indexProviderCatalogue(ChartProvider::cm93, cache_, {});
@@ -279,6 +282,8 @@ private:
     const fs::path cache_, catalogue_;
     std::ostream& report_;
     const std::stop_token stop_;
+    // One import at a time, so that the catalogue describes the stored packages.
+    const CacheLock running_;
     const Catalogue installed_;
 
     std::mutex mutex_; // For everything below and the report.

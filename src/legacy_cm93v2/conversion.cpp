@@ -229,21 +229,20 @@ public:
         case Shape::point: return std::make_unique<OGRPoint>(point(cell_.points[object.element]));
         case Shape::line: return line(object);
         case Shape::area: return area(object);
-        case Shape::soundings: return soundings(object);
+        case Shape::soundings: return soundings(cell_.soundings[object.element]);
         case Shape::none: break;
         }
         return nullptr;
     }
 
-    [[nodiscard]] OGRPoint point(GridPoint position) const {
-        const auto [longitude, latitude] = cell_.position(position, offsets_ ? offsets_->at(position) : GridOffset{});
+    [[nodiscard]] OGRPoint point(GridPoint grid) const {
+        const auto [longitude, latitude] = position(grid);
         return {longitude, latitude};
     }
 
     [[nodiscard]] OGRLineString edge(std::span<const GridPoint> points) const {
-        const std::vector<std::vector<GridPoint>> run{{points.begin(), points.end()}};
         OGRLineString result;
-        fill(result, run.front(), offsets_ ? offsets_->at(centreOf(run)) : GridOffset{});
+        fill(result, points);
         return result;
     }
 
@@ -251,37 +250,33 @@ public:
     [[nodiscard]] Bounds bounds(const CellObject& object) const {
         const auto rings = cell_.rings(object);
         Bounds result;
-        if (rings.empty()) return result;
-        const auto offset = offsetOf(object, rings);
-        for (const auto position : rings.front()) result.include(cell_.position(position, offset));
+        if (!rings.empty()) for (const auto grid : rings.front()) result.include(position(grid));
         return result;
     }
 
 private:
-    [[nodiscard]] GridOffset offsetOf(const CellObject& object, const std::vector<std::vector<GridPoint>>& rings) const {
-        return offsets_ ? offsets_->of(object, centreOf(rings)) : GridOffset{};
+    [[nodiscard]] Point position(GridPoint grid) const {
+        return cell_.position(grid, offsets_ ? offsets_->at(grid) : GridOffset{});
     }
 
     [[nodiscard]] std::unique_ptr<OGRGeometry> line(const CellObject& object) const {
-        const auto rings = cell_.rings(object);
-        if (rings.front().size() < 2) return nullptr;
+        const auto points = cell_.rings(object).front();
+        if (points.size() < 2) return nullptr;
         auto result = std::make_unique<OGRLineString>();
-        fill(*result, rings.front(), offsetOf(object, rings));
+        fill(*result, points);
         return result;
     }
 
     [[nodiscard]] std::unique_ptr<OGRGeometry> area(const CellObject& object) const {
-        const auto rings = cell_.rings(object);
-        const auto offset = offsetOf(object, rings);
         auto result = std::make_unique<OGRPolygon>();
-        for (const auto& points : rings) {
+        for (const auto& points : cell_.rings(object)) {
             constexpr std::size_t triangle = 4; // With its first corner repeated.
             if (points.size() < triangle) {
                 if (result->IsEmpty()) return nullptr;
                 continue;
             }
             auto ring = std::make_unique<OGRLinearRing>();
-            fill(*ring, points, offset);
+            fill(*ring, points);
             if (result->addRingDirectly(ring.get()) != OGRERR_NONE) return nullptr;
             static_cast<void>(ring.release());
         }
@@ -289,25 +284,21 @@ private:
         return result;
     }
 
-    [[nodiscard]] std::unique_ptr<OGRGeometry> soundings(const CellObject& object) const {
-        const auto group = cell_.soundings[object.element];
+    [[nodiscard]] std::unique_ptr<OGRGeometry> soundings(std::span<const GridSounding> group) const {
         if (group.empty()) return nullptr;
-        std::vector<std::vector<GridPoint>> positions(1);
-        for (const auto& sounding : group) positions.front().push_back(sounding.position);
-        const auto offset = offsetOf(object, positions);
         auto result = std::make_unique<OGRMultiPoint>();
-        for (const auto& [position, depth] : group) {
-            const auto [longitude, latitude] = cell_.position(position, offset);
+        for (const auto& [grid, depth] : group) {
+            const auto [longitude, latitude] = position(grid);
             const OGRPoint sounding(longitude, latitude, depth);
             if (result->addGeometry(&sounding) != OGRERR_NONE) return nullptr;
         }
         return result;
     }
 
-    void fill(OGRSimpleCurve& curve, const std::vector<GridPoint>& points, GridOffset offset) const {
+    void fill(OGRSimpleCurve& curve, std::span<const GridPoint> points) const {
         curve.setNumPoints(static_cast<int>(points.size()), FALSE);
         for (std::size_t i = 0; i < points.size(); ++i) {
-            const auto [longitude, latitude] = cell_.position(points[i], offset);
+            const auto [longitude, latitude] = position(points[i]);
             curve.setPoint(static_cast<int>(i), longitude, latitude);
         }
     }
@@ -479,6 +470,7 @@ private:
         fields.add("PRIM", std::int64_t{primitive});
         fields.add("LNAM", record.sourceId);
         if (!readAttributes(object, owner_.dictionary_, [&](std::uint8_t code, AttributeValue value) {
+            if (std::holds_alternative<std::monostate>(value)) return;
             if (const auto& name = owner_.dictionary_.attributes[code].name; !name.empty()) fields.addDecoded(name, std::move(value));
         })) ++owner_.result_.partAttributes;
 

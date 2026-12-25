@@ -10,6 +10,8 @@
 #include "util/zstd_codec.hpp"
 
 #include <algorithm>
+#include <array>
+#include <fstream>
 #include <ranges>
 #include <stdexcept>
 #include <string_view>
@@ -19,7 +21,18 @@ namespace {
 
 constexpr std::string_view signature{"BBNCM93\2", 8};
 constexpr std::size_t maxPayloadBytes = 256U << 20;
-constexpr std::size_t maxPackageBytes = signature.size() + sizeof(std::uint32_t) + maxPayloadBytes;
+constexpr std::size_t headBytes = signature.size() + sizeof(std::uint32_t);
+constexpr std::size_t maxPackageBytes = headBytes + maxPayloadBytes;
+
+// Returns the size of the payload behind the signature.
+std::uint32_t readHead(serde::Reader& input) {
+    if (!std::ranges::equal(input.take(signature.size()), signature | std::views::transform([](char c) {
+        return static_cast<std::uint8_t>(c);
+    }))) serde::invalid();
+    const auto size = input.fixed<std::uint32_t>();
+    if (size > maxPayloadBytes) serde::invalid();
+    return size;
+}
 
 } // namespace
 
@@ -54,11 +67,7 @@ void writePackage(const std::filesystem::path& path, const Package& package) {
 Package readPackage(const std::filesystem::path& path) try {
     const auto file = readWholeFile(path, maxPackageBytes);
     serde::Reader container(file);
-    if (!std::ranges::equal(container.take(signature.size()), signature | std::views::transform([](char c) {
-        return static_cast<std::uint8_t>(c);
-    }))) serde::invalid();
-    const auto size = container.fixed<std::uint32_t>();
-    if (size > maxPayloadBytes) serde::invalid();
+    const auto size = readHead(container);
     const auto payload = zstdDecompress(container.remaining(), size);
     serde::Reader input(payload);
     Package package;
@@ -85,6 +94,16 @@ Package readPackage(const std::filesystem::path& path) try {
     return package;
 } catch (const std::runtime_error& error) {
     throw std::runtime_error("Cannot read CM93 package " + path.string() + " (" + error.what() + ')');
+}
+
+std::size_t packageContentBytes(const std::filesystem::path& path) try {
+    std::array<std::uint8_t, headBytes> head{};
+    std::ifstream file(path, std::ios::binary);
+    if (!file.read(reinterpret_cast<char*>(head.data()), head.size())) return 0;
+    serde::Reader input(head);
+    return readHead(input);
+} catch (const std::runtime_error&) {
+    return 0; // Reading the whole package reports what is wrong.
 }
 
 } // namespace chart::cm93

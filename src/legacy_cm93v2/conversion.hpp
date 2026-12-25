@@ -20,7 +20,7 @@ namespace chart::cm93 {
 
 // One value for all cells that this reader converts in the same way. Raise it
 // with any change that a prepared chart should pick up.
-inline constexpr std::string_view conversionVersion = "cm93-s101-2";
+inline constexpr std::string_view conversionVersion = "cm93-s101-3";
 
 // What the catalogue and the dataset metadata say about a file.
 struct CellDescription {

@@ -73,6 +73,10 @@ bool validUtf8(std::string_view text) {
         for (std::size_t next = 1; next < length; ++next) {
             if ((static_cast<unsigned char>(text[i + next]) & 0xc0U) != 0x80) return false;
         }
+        // Not a longer form than needed, a surrogate or beyond U+10FFFF.
+        const auto second = length > 1 ? static_cast<unsigned char>(text[i + 1]) : 0;
+        if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second >= 0xa0) ||
+            (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second >= 0x90)) return false;
         i += length;
     }
     return true;
@@ -101,7 +105,7 @@ bool readAttributes(const CellObject& object, const Dictionary& dictionary,
         try {
             const auto number = input.byte();
             auto value = readValue(dictionary.attributes[number].type, input);
-            if (!std::holds_alternative<std::monostate>(value)) visit(number, std::move(value));
+            visit(number, std::move(value));
         } catch (const std::runtime_error&) {
             return false;
         }
