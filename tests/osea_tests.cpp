@@ -13,6 +13,7 @@
 #include "charts/charts.hpp"
 #include "downloader/osea_catalog.hpp"
 #include "downloader/provider_viewport.hpp"
+#include "enc/catalogue_mark_spool.hpp"
 #include "enc/chart_row.hpp"
 #include "enc/feature_model_gdal.hpp"
 #include "enc/osea.hpp"
@@ -41,6 +42,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <set>
 
 namespace {
 
@@ -1803,6 +1806,53 @@ void communityObjects(const fs::path& cache) {
             lines[2].starts_with("contact details: "), "Extension attributes are not readable");
 }
 
+// The portrayal holds the marks of one position together. A lighthouse with
+// many sectors has to fit, with every sector on its own bearings.
+void testManySectors(const fs::path& cache) {
+    constexpr int count = 36;
+    Json rhythms = Json::array();
+    for (int i = 0; i < count; ++i) {
+        rhythms.push_back({{"lightCharacteristic", 2}, {"signalPeriod", 2}, {"lightSector", Json::array({Json{
+            {"colour", {i % 2 ? 1 : 3}}, {"valueOfNominalRange", 8},
+            {"sectorLimit", {{"sectorLimitOne", {{"sectorBearing", i * 10}}},
+                             {"sectorLimitTwo", {{"sectorBearing", (i + 1) * 10}}}}}}})}});
+    }
+    const test::OseaBlock block{{mark("w1/LightSectored/sectors", "LightSectored",
+        {{"scaleMinimum", 7999U}, {"sectorCharacteristics", rhythms}}, {1200000, 501250000})}, 7999};
+    const auto water = row("water", "UnsurveyedArea", Json::object(), {{osea::Path::exterior,
+        {{0, 500000000}, {2500000, 500000000}, {2500000, 502500000}, {0, 502500000}, {0, 500000000}}}});
+    const auto file = cache / "b5_0_500000000.osea";
+    std::ofstream(file, std::ios::binary) << test::oseaSlice({{{water}}, block}, {0, 50, .25, 50.25}, osea::detailViews);
+    ChartDataset dataset;
+    dataset.metadata = readOseaRecords(file, [&](const ChartFeature& f) { dataset.features.push_back(f); }, {});
+    const auto directory = cache / "sectors";
+    fs::create_directories(directory);
+    std::set<std::pair<int, int>> bearings;
+    {
+        CatalogueMarkSpool spool(directory, {});
+        EncCellLayout layout;
+        EncSceneConsumer consumer;
+        consumer.point = [&](EncPoint point) { spool.append(std::move(point)); };
+        consumer.sounding = [](Sounding) {};
+        consumer.triangles = consumer.lines = [](std::span<const ChartVertex>) {};
+        read_enc_streamed(file, &layout, nullptr, {}, chartRecords(dataset), cache, consumer);
+        spool.forEachBatch(22000, [&](EncScene& batch) {
+            require(batch.points.empty() || batch.points.size() == count, "The sectors of one light were separated");
+            for (const auto& point : batch.points) {
+                std::map<std::string, std::string> fields;
+                for (const auto& [name, value] : point.attributes) fields.emplace(name, value);
+                bearings.emplace(std::stoi(fields.at("sectorLimit.sectorLimitOne")),
+                                 std::stoi(fields.at("sectorLimit.sectorLimitTwo")));
+            }
+        }, {});
+    }
+    fs::remove_all(directory);
+    fs::remove(file);
+    std::set<std::pair<int, int>> expected;
+    for (int i = 0; i < count; ++i) expected.emplace(i * 10, (i + 1) * 10);
+    require(bearings == expected, "A sector of the light is missing or has other bearings");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1816,6 +1866,7 @@ int main(int argc, char** argv) {
         caves();
         maritimeLimits();
         communityObjects(pattern);
+        testManySectors(pattern);
         run(pattern, argc == 2 ? argv[1] : "");
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
