@@ -359,6 +359,7 @@ struct PresentedView {
     View camera;
     Point logical;
     Point framebuffer;
+    double windowScale{1};
     bool relief{};
     std::optional<Bounds> raster;
     std::shared_ptr<const PickAlpha> rasterAlpha;

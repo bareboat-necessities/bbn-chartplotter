@@ -123,6 +123,22 @@ void buttonScale() {
     }
 }
 
+void magnifiedMenu() {
+    Screen screen({844, 390});
+    expect(screen.tap(screen.menu()) && screen.controls.menuOpen(), "The menu did not open");
+    screen.frame.size = {563, 260};
+    screen.frame.bottom = 260 - statusBar - piano;
+    screen.frame.sheetBottom = 260 - statusBar;
+    screen.frame.magnification = 1.5;
+    screen.paint();
+    expect(screen.controls.menuOpen(), "A new magnification closed the menu");
+    screen.tap("Tile 3");
+    expect(screen.controls.takeInput().has_value(), "The magnified menu ignores a tap");
+    screen.frame.size = {600, 260};
+    screen.paint();
+    expect(!screen.controls.menuOpen(), "The menu survived a new window size");
+}
+
 void menu() {
     for (const auto size : phones) {
         Screen screen(size);
@@ -239,6 +255,7 @@ int main(int, char**) {
     try {
         chartButtons();
         buttonScale();
+        magnifiedMenu();
         menu();
         cancelledTaps();
         keypad();

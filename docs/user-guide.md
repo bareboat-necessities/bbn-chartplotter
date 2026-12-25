@@ -236,7 +236,7 @@ Factors run from 1 to 4. `--magnify 2` is 200% in Layers, with buttons at 150%. 
 - Magnification enlarges what is in view, so less of the chart fits. Zoom out to see more. A start with a fixed `--view` keeps the whole area, with the detail of a smaller window. Soundings may then appear only after you zoom in. Larger symbols alone keep the same area in view, but crowded names and soundings give way to each other.
 - Symbols printed on raster charts are part of the picture. They grow with the magnification or when you zoom in, not with the symbol size.
 
-The viewer remembers a change made with the keys, the menu or Layers for the next start. Options take priority for that run. Snapshots and batch renders use only the options.
+The viewer remembers a change made with the keys, the menu or Layers for the next start. Options take priority for that run, and are not remembered themselves. Snapshots and batch renders use only the options.
 
 ### Phones and touchscreens
 

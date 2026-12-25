@@ -15,7 +15,7 @@ namespace {
 
 // A fingertip rolls while it presses.
 constexpr double tapSlop = 16;
-constexpr double margin = 8;
+constexpr double margin = 8, buttonGap = 8;
 constexpr double headerHeight = 48;
 
 struct Colors {
@@ -51,9 +51,10 @@ void TouchControls::setMenu(bool open) {
 void TouchControls::layout(Frame frame) {
     if (frame == frame_) return;
     const bool resized = frame.size != frame_.size;
+    const bool magnified = frame.magnification != frame_.magnification;
     frame_ = std::move(frame);
     visible_ = frame_.allow && frame_.size.x >= 200 && frame_.size.y >= 200;
-    if (!visible_ || resized || !frame_.editor.empty()) menu_ = false;
+    if (!visible_ || (resized && !magnified) || !frame_.editor.empty()) menu_ = false;
     if ((!visible_ || resized) && press_) press_->control.reset();
     arrange();
 }
@@ -75,29 +76,33 @@ void TouchControls::arrange() {
     redraw_ = true;
 }
 
-void TouchControls::arrangeButtons() {
-    constexpr double gap = 8;
-    const auto side = buttonSide(frame_.size, frame_.buttonScale);
-    const auto bottom = frame_.bottom - margin;
-    const auto east = frame_.size.x - 10;
-    const auto add = [&](Bounds area, Icon icon, SDL_Keycode key) {
-        controls_.push_back({.kind = icon == Icon::menu ? Control::Kind::toggleMenu : Control::Kind::key,
-                             .area = area, .icon = icon, .key = key});
-        buttons_.merge(area);
-    };
+Bounds TouchControls::buttonArea(Point size, double top, double bottom, double scale) {
     // The menu stays nearest to the thumb. Short windows use a row, moved beside
     // the ruler where the two would meet.
-    const auto room = bottom - frame_.top;
+    const auto side = buttonSide(size, scale), length = 3 * side + 2 * buttonGap;
+    const auto south = bottom - margin, room = south - top;
+    if (south < side) return {};
+    const auto shift = room < side && size.x >= 5 * (side + buttonGap) ? side + buttonGap : 0;
+    const auto east = size.x - 10 - shift;
+    if (room >= length) return {east - side, south - length, east, south};
+    return {std::max(margin, east - length), south - side, east, south};
+}
+
+void TouchControls::arrangeButtons() {
+    const auto side = buttonSide(frame_.size, frame_.buttonScale);
+    const auto area = buttonArea(frame_.size, frame_.top, frame_.bottom, frame_.buttonScale);
+    if (!area.valid()) return;
+    const bool column = area.north - area.south > side;
     const std::array keys{std::pair{Icon::menu, SDL_Keycode{}}, std::pair{Icon::minus, SDL_Keycode{SDLK_MINUS}},
                           std::pair{Icon::plus, SDL_Keycode{SDLK_PLUS}}};
-    const bool column = room >= 3 * side + 2 * gap;
-    const auto right = east - (room < side && frame_.size.x >= 5 * (side + gap) ? side + gap : 0);
-    if (bottom < side) return;
     for (std::size_t i = 0; i < keys.size(); ++i) {
-        const auto offset = (side + gap) * double(i);
-        const auto x = right - side - (column ? 0 : offset), y = bottom - side - (column ? offset : 0);
-        if (x >= margin) add({x, y, x + side, y + side}, keys[i].first, keys[i].second);
+        const auto offset = (side + buttonGap) * double(i);
+        const auto x = area.east - side - (column ? 0 : offset), y = area.north - side - (column ? offset : 0);
+        const auto [icon, key] = keys[i];
+        controls_.push_back({.kind = icon == Icon::menu ? Control::Kind::toggleMenu : Control::Kind::key,
+                             .area = {x, y, x + side, y + side}, .icon = icon, .key = key});
     }
+    buttons_ = area;
 }
 
 void TouchControls::arrangeMenu() {

@@ -125,6 +125,8 @@ private:
     }
     // A panel that reaches this far east leaves a strip below it for a row of touch
     // buttons and the attribution.
+    // Where the touch buttons go while no panel is under them. Empty without them.
+    [[nodiscard]] Bounds touchButtons(Point size) const;
     [[nodiscard]] bool underTouchButtons(Point size, double east) const;
     [[nodiscard]] double touchRowHeight(Point size) const { return buttonSide(size) + 34; }
     // Top of the lower controls.

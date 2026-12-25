@@ -237,6 +237,11 @@ void testMagnification() {
     expect(cycleMagnification(1) == 1.5 && cycleMagnification(2.5) == 3 && cycleMagnification(4) == 1,
            "The menu tile does not go around");
 
+    const Magnification saved{1.5}, run{3, {}, 2.};
+    expect(rememberedMagnification(saved, run, {3, 2., 2.}) == Magnification{1.5, 2.},
+           "A size from the command line was saved with another change");
+    expect(rememberedMagnification(saved, run, {2}) == Magnification{2}, "A new magnification was not saved whole");
+
     const auto directory = std::filesystem::temp_directory_path() /
         ("bbn-magnification-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     expect(!readMagnification(directory), "Read a magnification that was never saved");

@@ -692,6 +692,7 @@ bool Renderer::Impl::draw(View view) {
     presentedView_.camera = view;
     presentedView_.logical = {static_cast<double>(width), static_cast<double>(height)};
     presentedView_.framebuffer = {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)};
+    presentedView_.windowScale = windowScale(window_);
     presentedView_.relief = needRelief;
     presentedView_.symbolScale = symbolScale_;
     presentedView_.atlasAlpha = symbolTexture_->pickAlpha;

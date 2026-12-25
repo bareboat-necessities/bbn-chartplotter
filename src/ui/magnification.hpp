@@ -66,6 +66,16 @@ inline constexpr double minimumLogicalSide = 320;
     return {displayScale * factor, wanted.symbolSize() / factor, wanted.buttonSize() / factor};
 }
 
+// What to save after the user changed the magnification of this run. Sizes that
+// the user left alone can come from the command line, which is for one run only.
+[[nodiscard]] inline Magnification rememberedMagnification(Magnification saved, const Magnification& before,
+                                                            const Magnification& after) {
+    if (after.factor != before.factor) return after;
+    if (after.symbols != before.symbols) saved.symbols = after.symbols;
+    if (after.buttons != before.buttons) saved.buttons = after.buttons;
+    return saved;
+}
+
 // The choice of the last session, kept beside its last view.
 [[nodiscard]] std::optional<Magnification> readMagnification(const std::filesystem::path& cacheDirectory);
 void writeMagnification(const std::filesystem::path& cacheDirectory, const Magnification& magnification);

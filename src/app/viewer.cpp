@@ -8,6 +8,7 @@
 #include "app/palette_loader.hpp"
 #include "app/viewer_status.hpp"
 #include "charts/basemap_runtime.hpp"
+#include "render/screen_layout.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/terrain_canvas.hpp"
@@ -90,6 +91,8 @@ struct ViewerState {
 
     navigation::NavigationState* feed{};
     double displayScale{1};
+    double symbolScale{1};
+    Magnification saved{};
     std::optional<Point> stackCenter{};
     bool rasterKeys{true};
     bool running = true;
@@ -127,7 +130,7 @@ struct ViewerState {
     std::uint64_t terrainTraceFrame{}, capturedFrames{};
 
     ChartViewport chartViewport(View view, Point logical) const {
-        auto result = noaaViewport(view, logical);
+        auto result = noaaViewport(view, logical, symbolMargin(symbolScale));
         if (result.meshViewport) result.meshViewport->metresPerPixel = metresPerDrawablePixel(window.get(), view, logical);
         result.quilt = ui.piano().quilt();
         return result;
@@ -288,16 +291,22 @@ struct ViewerState {
         const auto fitted = applyMagnification(window.get(), status.layers.magnification, displayScale);
         renderer.setSymbolScale(fitted.symbols);
         ui.setButtonScale(fitted.buttons);
-        if (windowScale(window.get()) == before) return;
-        interaction.rescale();
+        const bool rescaled = windowScale(window.get()) != before;
+        if (std::exchange(symbolScale, fitted.symbols) == fitted.symbols && !rescaled) return;
+        if (rescaled) {
+            // Positions of a drag are in the old logical pixels.
+            interaction.cancelGesture();
+            interaction.rescale();
+        }
         ui.invalidate(true);
         dirty = true;
     }
 
-    void saveMagnification() {
+    void saveMagnification(const Magnification& before) {
         if (startup.batchMode) return;
+        saved = rememberedMagnification(saved, before, status.layers.magnification);
         try {
-            writeMagnification(options.sources.cacheDirectory, status.layers.magnification);
+            writeMagnification(options.sources.cacheDirectory, saved);
         } catch (const std::exception& failure) {
             std::cerr << "Could not save the magnification: " << failure.what() << '\n';
         }
@@ -338,7 +347,7 @@ struct ViewerState {
         const auto input = ui.handle(event, size, interaction);
         if (status.layers.magnification != magnification) {
             magnify();
-            saveMagnification();
+            saveMagnification(magnification);
         }
         if (input != ViewerUi::Action::none) {
             if (input == ViewerUi::Action::providersChanged) {
@@ -1102,10 +1111,8 @@ double displayScale(SDL_Window* window) {
     return automaticWindowScale({double(bounds.w), double(bounds.h)}, reportedDensity(display) * width / drawable);
 }
 
-Magnification startupMagnification(const Options& options, bool batchMode) {
-    Magnification result;
-    if (options.magnify) result.factor = *options.magnify;
-    else if (!batchMode) result = readMagnification(options.sources.cacheDirectory).value_or(result);
+Magnification startupMagnification(const Options& options, const Magnification& saved) {
+    auto result = options.magnify ? Magnification{*options.magnify} : saved;
     if (options.symbolScale) result.symbols = options.symbolScale;
     if (options.buttonScale) result.buttons = options.buttonScale;
     return result;
@@ -1147,7 +1154,9 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     }
     const bool batchMode = options.frames != 0 || !options.snapshot.empty();
     const auto scale = options.uiScale.value_or(batchMode ? 1 : displayScale(window.get()));
-    const auto magnification = startupMagnification(options, batchMode);
+    const auto saved = batchMode ? Magnification{} :
+        readMagnification(options.sources.cacheDirectory).value_or(Magnification{});
+    const auto magnification = startupMagnification(options, saved);
     const auto fitted = applyMagnification(window.get(), magnification, scale);
     SDL_SetWindowMinimumSize(window.get(), 160, 160);
     std::filesystem::path frameCaptureDirectory;
@@ -1257,7 +1266,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                            0, 0, {}, {}, {}};
     ViewerState state{options, preparation, window, frameCaptureDirectory, startup, interaction, charts,
                       activation, bounds, renderer, basemapEnabled, basemap, ui, status,
-                      loader, cacheCoverage, terrain, noaa, feed, scale};
+                      loader, cacheCoverage, terrain, noaa, feed, scale, fitted.symbols, saved};
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (!startup.batchMode) {
         ui.geoEvent = SDL_RegisterEvents(1);

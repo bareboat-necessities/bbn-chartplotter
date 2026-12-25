@@ -286,8 +286,16 @@ double ViewerUi::chartBottom(Point size) const {
     return size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height();
 }
 
+Bounds ViewerUi::touchButtons(Point size) const {
+    if (!touchActive()) return {};
+    const NavigationLayout box(size.x, layers_.gps, layers_.compass);
+    return TouchControls::buttonArea(size, box.rulerTop() + buttonSide(size) + 8,
+                                     chartBottom(size) - (attributionLayout_ ? 18 : 0), buttonScale_);
+}
+
 bool ViewerUi::underTouchButtons(Point size, double east) const {
-    return touchActive() && east > size.x - buttonSide(size) - 10;
+    const auto buttons = touchButtons(size);
+    return buttons.valid() && east > buttons.west;
 }
 
 bool ViewerUi::touchActive() const {
@@ -345,6 +353,7 @@ void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
         .bottom = chartBottom(size) - (attributionLayout_ ? 18 : 0),
         .sheetBottom = size.y - statusHeight(),
         .buttonScale = buttonScale_,
+        .magnification = layers_.magnification.factor,
         .allow = active && !menuOpen() && !crosshair_.detailsOpen(),
         .zoom = !measure_.open() && !statusBar_.expanded(),
         .labels = {ui::tr("Menu"), ui::tr("Cancel"), ui::tr("Apply")}};
