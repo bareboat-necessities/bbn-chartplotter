@@ -1,7 +1,10 @@
 #pragma once
 
 #include "core/chart_layers.hpp"
+#include <cmath>
+#include <format>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace chart::navigation {
@@ -22,6 +25,12 @@ inline std::optional<Magnification> magnification(double native, double displaye
     else if (f >= 4 || (previous >= ZoomLevel::warning && f >= 3.88)) level = ZoomLevel::warning;
     else if (f > 2 || (previous >= ZoomLevel::enlarged && f >= 1.94)) level = ZoomLevel::enlarged;
     return Magnification{f, level};
+}
+
+// Tenths matter only near the thresholds. Above them they would change on
+// every frame of a zoom.
+inline std::string magnificationText(double factor) {
+    return factor < 9.95 ? std::format("{:.1f}", factor) : std::format("{:.0f}", factor);
 }
 
 inline SoundingUnit printedUnit(std::string_view value) {
