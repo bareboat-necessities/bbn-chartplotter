@@ -116,7 +116,10 @@ private:
     Action applyLayers(Interaction& interaction);
     bool measureInput(const SDL_Event& event, Interaction& interaction);
     void drawMeasure(const UiFrame& frame);
+    // Finger-sized panels and the keypad.
     [[nodiscard]] bool touchActive() const;
+    // The zoom and menu buttons, which a mouse needs as well.
+    [[nodiscard]] bool buttonsActive() const;
     // A panel that reaches this far east leaves a strip below it for a row of touch
     // buttons and the attribution.
     [[nodiscard]] bool underTouchButtons(Point size, double east) const;

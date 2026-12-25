@@ -222,17 +222,17 @@ Each cell uses the requested safety contour or its next deeper encoded contour. 
 
 ### Phones and touchscreens
 
-A touchscreen, or a display under 500 logical pixels on its short side, adds touch buttons to the chart. The layout adapts to upright and sideways phones from 320 pixels across.
+The chart has zoom and menu buttons at the lower right on every screen, for a mouse as well as a finger. A touchscreen, or a display under 500 logical pixels on its short side, adds the keypad and larger rows. The layout adapts to upright and sideways phones from 320 pixels across.
 
 - **+** and **−** zoom. You can also pinch. Drag with one finger to pan and with three to rotate and tilt.
 - **☰** opens the menu. Tiles with a green value show the current setting. Colors, detail and sounding units change with each tap. The others close the menu. Tap ✕ or the chart to go back.
-- **Safety contour** and **Safety depth** open a keypad. Enter metres and tap **Apply**.
+- **Safety contour** and **Safety depth** open a keypad. Enter metres and tap **Apply**. Without a touchscreen, type the number and press **Enter**.
 - Tap near a symbol to inspect it. Tap the same place again for the next object there. For small or crowded objects, turn on **Center cursor** and move the chart under it.
 - Swipe sideways in Layers to change pages. Hold a chart key for its options.
 
 | Option | Effect |
 | --- | --- |
-| `--touch-controls auto`, `on` or `off` | Show the touch buttons when a touchscreen is found or first used (default), always or never. |
+| `--touch-controls auto`, `on` or `off` | Show the zoom and menu buttons, with the keypad and larger rows once a touchscreen is found or first used (default), show all of them, or show none. |
 | `--ui-scale auto` or `0.5`-`4` | Enlarge the controls, texts and chart symbols together. Automatic scaling enlarges them only on phones with dense displays, to about 160 logical pixels per inch. Set it yourself if they look too small or too large. |
 
 ### Status bar

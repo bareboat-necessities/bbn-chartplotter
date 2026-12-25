@@ -192,8 +192,9 @@ Viewer and diagnostics
   --size WIDTHxHEIGHT             Set the window size (default 1280x800).
   --frames COUNT                  Exit after presenting COUNT frames.
   --snapshot FILE.png             Save a PNG after chart preparation and exit.
-  --touch-controls auto|on|off    Show zoom, menu and keypad buttons (default auto).
-                                  Auto needs a touchscreen or a phone-sized display.
+  --touch-controls auto|on|off    Show the zoom and menu buttons (default auto).
+                                  On, or auto with a touchscreen or phone, adds
+                                  the keypad and larger rows.
   --ui-scale auto|FACTOR          Enlarge controls and symbols (0.5-4, default auto).
   --touch-crosshair               Start with the center cursor.
   --pick-tolerance PX             Pick radius (0-32 logical pixels, default 5).

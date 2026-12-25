@@ -264,11 +264,15 @@ double ViewerUi::chartBottom(Point size) const {
 }
 
 bool ViewerUi::underTouchButtons(Point size, double east) const {
-    return touchActive() && east > size.x - TouchControls::buttonSize - 10;
+    return buttonsActive() && east > size.x - TouchControls::buttonSize - 10;
 }
 
 bool ViewerUi::touchActive() const {
     return touchMode_ == TouchMode::automatic ? touchscreen_ : touchMode_ == TouchMode::on;
+}
+
+bool ViewerUi::buttonsActive() const {
+    return touchMode_ != TouchMode::off;
 }
 
 std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const {
@@ -312,7 +316,9 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
 
 void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
     const auto size = frame.logical;
-    const bool active = touchActive() && !frame.batchMode;
+    // Without a touchscreen, numbers are typed on the keyboard. The buttons would
+    // type into the editor, so they make way for it.
+    const bool active = buttonsActive() && !frame.batchMode && (editor.empty() || touchActive());
     const NavigationLayout box(size.x, layers_.gps, layers_.compass);
     const auto ruler = measure_.button();
     TouchControls::Frame next{.size = size, .palette = frame.palette,
