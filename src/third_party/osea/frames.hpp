@@ -4,10 +4,13 @@
 #include <charconv>
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <numbers>
-#include <openssl/evp.h>
 #include <osea/reader.hpp>
+#include "dictionary.hpp"
+#include "sha256.hpp"
 #include <set>
 #include <stdexcept>
 #include <zstd.h>
@@ -23,8 +26,36 @@ bool valid(Bounds b) {
   return b[0] >= -180 && b[1] >= -90 && b[2] <= 180 && b[3] <= 90 &&
          b[0] <= b[2] && b[1] <= b[3];
 }
+// The reach of a light beside the antimeridian continues past 180 degrees.
+bool validReach(Bounds b) {
+  return b[0] >= -200 && b[1] >= -90 && b[2] <= 200 && b[3] <= 90 &&
+         b[0] <= b[2] && b[1] <= b[3];
+}
+bool validQuery(Bounds b) {
+  return b[0] >= -180 && b[0] <= 180 && b[2] >= -180 && b[2] <= 180 &&
+         b[1] >= -90 && b[3] <= 90 && b[1] <= b[3];
+}
 bool intersects(Bounds a, Bounds b) {
   return a[0] <= b[2] && a[1] <= b[3] && b[0] <= a[2] && b[1] <= a[3];
+}
+// A query whose west edge lies east of its east edge crosses the
+// antimeridian. Split it, and repeat it for extents that pass 180 degrees.
+std::vector<Bounds> windows(Bounds q, bool shifted) {
+  std::vector<Bounds> result;
+  if (q[0] <= q[2]) result = {q};
+  else result = {{q[0], q[1], 180, q[3]}, {-180, q[1], q[2], q[3]}};
+  if (shifted)
+    for (size_t i = 0, n = result.size(); i < n; ++i)
+      for (double turn : {-360., 360.}) {
+        auto b = result[i];
+        b[0] += turn;
+        b[2] += turn;
+        result.push_back(b);
+      }
+  return result;
+}
+bool reaches(Bounds a, const std::vector<Bounds> &query) {
+  return std::ranges::any_of(query, [&](const Bounds &q) { return intersects(a, q); });
 }
 struct Input {
   std::ifstream stream;
@@ -54,6 +85,18 @@ uint32_t le(const uint8_t *p, int n = 4) {
     v |= uint32_t(p[i]) << (i * 8);
   return v;
 }
+using Decoder = std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)>;
+Decoder decoder(unsigned windowLog, bool shared) {
+  Decoder ctx(ZSTD_createDCtx(), ZSTD_freeDCtx);
+  require(ctx && !ZSTD_isError(ZSTD_DCtx_setParameter(ctx.get(), ZSTD_d_windowLogMax, windowLog)),
+          "invalid decoder limits");
+  if (shared) {
+    static const std::unique_ptr<ZSTD_DDict, decltype(&ZSTD_freeDDict)> trained(
+        ZSTD_createDDict(frameDictionary.data(), frameDictionary.size()), ZSTD_freeDDict);
+    require(trained && !ZSTD_isError(ZSTD_DCtx_refDDict(ctx.get(), trained.get())), "invalid frame dictionary");
+  }
+  return ctx;
+}
 Bounds bbox(const uint8_t *p) {
   Bounds b;
   for (int i = 0; i < 4; i++)
@@ -61,68 +104,11 @@ Bounds bbox(const uint8_t *p) {
   require(valid(b), "invalid bounds");
   return b;
 }
-std::string sha(const Bytes &b) {
-  unsigned char out[32];
-  unsigned len{};
-  require(EVP_Digest(b.data(), b.size(), out, &len, EVP_sha256(), nullptr) ==
-                  1 &&
-              len == 32,
-          "SHA256 failed");
-  std::string result;
-  for (auto x : out) {
-    result += "0123456789abcdef"[x >> 4];
-    result += "0123456789abcdef"[x & 15];
-  }
-  return result;
+std::string sha(std::span<const uint8_t> bytes) {
+  Sha256 digest;
+  digest.update(bytes);
+  return digest.hex();
 }
-// Limit definite-length CBOR nesting and item count before building the DOM.
-struct Cursor {
-  const Bytes &b;
-  size_t pos = 0, budget = 1000000, coordinates = 8000000;
-  std::pair<unsigned, uint64_t> header(bool binary = false) {
-    require(pos < b.size(), "short CBOR");
-    unsigned h = b[pos++], kind = h >> 5, ad = h & 31;
-    require(ad < 28 && kind != 6 && (binary || kind != 2), "unsupported CBOR");
-    uint64_t count = ad;
-    if (ad >= 24) {
-      unsigned len = 1u << (ad - 24);
-      require(len <= b.size() - pos, "short CBOR integer");
-      count = 0;
-      while (len--)
-        count = count * 256 + b[pos++];
-    }
-    return {kind, count};
-  }
-  uint64_t array() {
-    require(budget, "CBOR resource limit");
-    --budget;
-    auto [kind, count] = header();
-    require(kind == 4 && count <= b.size() - pos, "bad CBOR array");
-    return count;
-  }
-  int64_t delta() {
-    auto [kind, n] = header();
-    require(kind <= 1 && n <= INT32_MAX, "invalid path integer");
-    return kind ? -1 - int64_t(n) : int64_t(n);
-  }
-  void skip(unsigned depth) {
-    require(depth < 32 && budget, "CBOR resource limit");
-    --budget;
-    auto [kind, count] = header();
-    if (kind == 3) {
-      require(count <= b.size() - pos, "bad CBOR text");
-      pos += count;
-    }
-    if (kind == 4 || kind == 5) {
-      require(count <= budget, "CBOR container limit");
-      for (uint64_t i = 0; i < count; i++) {
-        skip(depth + 1);
-        if (kind == 5)
-          skip(depth + 1);
-      }
-    }
-  }
-};
 Point point(int64_t x, int64_t y) {
   require(x >= -1800000000 && x <= 1800000000 && y >= -900000000 &&
               y <= 900000000,

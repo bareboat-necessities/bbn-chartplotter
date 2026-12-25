@@ -36,6 +36,10 @@ std::vector<FeatureAttribute> inPreferredLanguage(std::span<const FeatureAttribu
 // The attributes of a record in words, one line for each entry of a complex attribute.
 std::vector<std::string> describeRecord(std::span<const FeatureAttribute> attributes, std::string_view language);
 
+// The name of a class for people. An OSEA extension such as osea:NoticeMark
+// becomes "Notice mark". S-101 names stay as the catalogue writes them.
+std::string readableType(std::string_view type);
+
 // The three-letter code of a two-letter interface language, as S-101 uses.
 std::string_view s101Language(std::string_view interfaceLanguage);
 

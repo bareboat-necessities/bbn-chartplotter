@@ -1,6 +1,7 @@
 #pragma once
 #include "identity.hpp"
 #include "vocabulary.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -57,19 +58,27 @@ struct Tile {
   std::optional<uint64_t> featureCount;
   // Zero for a standalone file whose header has not yet been read.
   unsigned viewMask{};
-  std::string depthSha256{};
-  uint64_t depthBytes{};
-  std::string depthSource{}, depthDatum{};
+  // Hydrography that belongs to this chart. Published charts share larger
+  // packs. A locally prepared chart has a file of its own.
+  std::filesystem::path depthFile{};
+  uint64_t depthOffset{}, depthBytes{};
+  std::string depthSha256{}, depthSource{}, depthDatum{};
 };
 struct Query {
+  // West greater than east selects an area across the antimeridian.
   Bounds bounds{-180, -90, 180, 90};
   unsigned scale = 0; // zero bypasses SCAMIN
   std::string id;
   bool features = true, surfaces = true;
   bool inspection = true; // raw OSM context, revision and visibility reason
+  // Combine vocabulary::layerBit values. Blocks without a selected layer
+  // are neither read nor decompressed.
+  uint32_t layers = vocabulary::allLayers;
 };
 struct Stats {
   uint64_t compressed{}, decoded{}, blocks{}, features{};
+  // Fields this reader is too old to name. Objects are still delivered.
+  uint64_t unknown{};
 };
 struct Band {
   const char *name;
@@ -77,14 +86,18 @@ struct Band {
   unsigned floor; // exclusive minimum display denominator
   double step;
   unsigned surface;
+  int32_t grid; // vertex spacing in 1e-7 degree, always a divisor of step
 };
 inline constexpr std::array<Band, 5> bands{{
-    {"Overview", 5000000, 2000000, 15, 0},
-    {"General", 1000000, 700000, 5, 1},
-    {"Coastal", 350000, 200000, 1.25, 2},
-    {"Approach", 90000, 65000, .25, 3},
-    {"Harbor", 22000, 0, .25, 4},
+    {"Overview", 5000000, 2000000, 15, 0, 1000},
+    {"General", 1000000, 700000, 5, 1, 250},
+    {"Coastal", 350000, 200000, 1.25, 2, 100},
+    {"Approach", 90000, 65000, .25, 3, 10},
+    {"Harbor", 22000, 0, .25, 4, 10},
 }};
+static_assert(std::ranges::all_of(bands, [](const Band &b) {
+  return long(b.step * 1e7) % b.grid == 0 && 2500000 % b.grid == 0;
+}));
 inline constexpr unsigned bandForScale(unsigned scale) {
   for (unsigned i = 0; i + 1 < bands.size(); ++i)
     if (scale > bands[i].floor)
@@ -114,20 +127,30 @@ inline constexpr unsigned blockViews(unsigned views, unsigned scale) {
   return mask;
 }
 Json bandTable();
-std::string packUrl(Bounds, const std::string &pack);
+// Name of the 15-degree release square that owns a chart, such as n45-e0.
+std::string packSquare(Bounds);
 Tile tileIdentity(const std::string &id);
-// Check one extracted modeled companion against its catalog's hydrography
-// table. Survey companions follow their separate source-specific rules.
-void verifyModeledDepth(const Tile &, const std::filesystem::path &,
-                        const Json &hydrography, std::stop_token = {});
+// Check the depth companion of one chart against the source headers in its
+// catalog. Tile::depthFile, offset and digest select the bytes.
+void verifyDepth(const Tile &, const Json &hydrography, std::stop_token = {});
+// One file of a release, beside the catalog once it is downloaded.
+struct Asset {
+  std::filesystem::path file;
+  std::string url, sha256;
+  uint64_t bytes{};
+};
 struct Catalog {
+  // Every key of the catalog except its chart rows. Assets always carry url.
   Json metadata;
   std::vector<Tile> tiles;
+  // Accepts plain JSON and the published Zstandard form.
   static Catalog open(const std::filesystem::path &, Limits = {});
   std::vector<Tile> query(Bounds, unsigned scale, bool includeDisplay = true) const;
-  // Check independently staged modeled packs against the reviewed catalog.
-  // Catalog::open remains usable before any packs have been downloaded.
-  void verifyModeledDepths(std::stop_token = {}) const;
+  // Files of one kind that touch an area: charts, depth, names, waterways.
+  std::vector<Asset> assets(std::string_view kind, Bounds = {-180, -90, 180, 90}) const;
+  // Check every referenced depth companion. open() remains usable before
+  // any pack has been downloaded.
+  void verifyDepths(std::stop_token = {}) const;
   // Rebuild after changing tiles in a caller-constructed catalog.
   // Catalogs returned by open() already have an index.
   void rebuildIndex();
@@ -142,6 +165,7 @@ private:
   };
   std::array<std::array<SpatialIndex, bands.size()>, 2> spatial_;
   size_t indexedSize_ = 0;
+  std::filesystem::path directory_;
 };
 using Visitor = std::function<void(Feature &&)>;
 Stats read(const Tile &, const Query &, Visitor, Limits = {},

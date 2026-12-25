@@ -51,7 +51,7 @@ std::string hexDigest(std::span<const std::uint8_t> digest) {
 }
 
 // Verify the pack on transfer and hash just the chosen slice while copying
-// it. CBOR decoding happens once, under the preparation memory reservation.
+// it. Decoding happens once, under the preparation memory reservation.
 void verifyBytes(std::istream& input, std::uint64_t length, std::string_view expected,
                  std::stop_token stop, std::ostream* output = nullptr) {
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash(EVP_MD_CTX_new(), EVP_MD_CTX_free);
@@ -79,7 +79,7 @@ const std::string& ProviderCell::archiveId() const { return osea ? osea->pack->i
 const std::string& ProviderCell::downloadUrl() const { return osea ? osea->pack->url : packageUrl; }
 std::uint64_t ProviderCell::downloadBytes() const { return osea ? osea->pack->bytes : packageBytes; }
 std::string oseaContextFromVersion(std::string_view version) {
-    constexpr std::string_view prefix = "hydro6-";
+    constexpr std::string_view prefix = "hydro-";
     constexpr auto end = prefix.size() + 64;
     if (!version.starts_with(prefix) || version.size() <= end) return {};
     if (version[end] != '@') throw std::runtime_error("Invalid OSEA depth context");
@@ -95,11 +95,11 @@ std::string ProviderCell::version() const {
         throw std::runtime_error("Cannot fingerprint OSEA layers");
     // The immutable frame uses the enclosing tile's coordinates. Preserve
     // this identity with the staged revision even after catalog eviction.
-    if (!osea->depthTile.empty()) return "hydro6-" + hexDigest(result) + "@" + osea->depthTile;
+    if (!osea->depthTile.empty()) return "hydro-" + hexDigest(result) + "@" + osea->depthTile;
     // Persist the same identities used by the cache and the historical soundings opt-out.
-    if (osea->depthSource == "PANGAEA.898407") return "points6-" + hexDigest(result);
-    if (osea->depthSource == "PANGAEA.972153") return "syltgrid6-" + hexDigest(result);
-    return (osea->depthSource == "PANGAEA.972152" ? "grid6-" : "hydro6-") + hexDigest(result);
+    if (osea->depthSource == "PANGAEA.898407") return "points-" + hexDigest(result);
+    if (osea->depthSource == "PANGAEA.972153") return "syltgrid-" + hexDigest(result);
+    return (osea->depthSource == "PANGAEA.972152" ? "grid-" : "hydro-") + hexDigest(result);
 }
 
 static void checkDepthAttribution(const ProviderCell& cell, const fs::path& path, std::stop_token stop,
@@ -107,14 +107,12 @@ static void checkDepthAttribution(const ProviderCell& cell, const fs::path& path
     const auto& slice = *cell.osea;
     if (!slice.pack->hydrography) throw std::runtime_error("Missing OSEA depth registry");
     auto tile = osea::tileIdentity(slice.depthTile.empty() ? cell.cell + ".osea" : slice.depthTile);
+    tile.depthFile = path;
     tile.depthSource = slice.depthSource;
     tile.depthBytes = slice.depthBytes;
     tile.depthSha256 = slice.depthSha256;
     ResourceReservation workspace;
-    // Catalog::open requires a registry entry for every modeled source.
-    // Private charted observations have no modeled attribution to decode.
-    const auto first = slice.depthSource.substr(0, slice.depthSource.find(','));
-    if (resources && slice.pack->hydrography->contains(first)) {
+    if (resources) {
         // The shared verifier holds the complete compressed companion as well
         // as one decoded frame. Account for both before decoding any geometry.
         const auto bytes = fs::file_size(path) + oseaDepthReservation(path, stop);
@@ -124,11 +122,70 @@ static void checkDepthAttribution(const ProviderCell& cell, const fs::path& path
         if (!charge) throw ResourcePressure("OSEA depth validation exceeds the memory budget");
         workspace = std::move(*charge);
     }
-    osea::verifyModeledDepth(tile, path, *slice.pack->hydrography, stop);
+    osea::verifyDepth(tile, *slice.pack->hydrography, stop);
+}
+
+// Request bytes [first, end) of a published file, retrying as the content
+// network recommends. False means that the server refused the range.
+static bool requestRange(const OseaPack& file, const fs::path& incoming, std::uint64_t first, std::uint64_t end,
+                         std::stop_token stop, const OseaTransfer& transfer, HttpFetchResult& response) {
+    HttpFetchOptions options;
+    options.range = std::to_string(first) + "-" + std::to_string(end-1);
+    options.identityEncoding = options.checkPayloadSpace = true;
+    for (int attempt = 0;; ++attempt) {
+        checkStop(stop);
+        try {
+            if (transfer) transfer(file.url, incoming, file.bytes, stop, options, response);
+            else fetchHttps(file.url, incoming, file.bytes, stop, options, response);
+            return true;
+        } catch (const std::runtime_error& e) {
+            checkStop(stop);
+            if (response.status == 416) return false;
+            if (attempt >= 2 || (response.status != 403 && !dynamic_cast<const RetryableDownloadError*>(&e))) throw;
+            for (int i=0; i < (5 << attempt); ++i) {
+                checkStop(stop);
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            response = {};
+        }
+    }
+}
+
+// Store one companion under its own digest. Its neighbours in the regional
+// file belong to other charts and are not needed here.
+static void fetchDepth(const OseaSlice& slice, const fs::path& target, std::stop_token stop,
+                       const OseaTransfer& transfer) {
+    if (!slice.depthPack) throw std::runtime_error("The OSEA catalog does not publish this depth companion");
+    const auto first = slice.depthOffset, end = first + slice.depthBytes, size = slice.depthPack->bytes;
+    auto body = target;
+    body += ".body";
+    HttpFetchResult response;
+    const bool accepted = requestRange(*slice.depthPack, body, first, end, stop, transfer, response);
+    // A server may ignore the range and send the regional file.
+    const bool whole = accepted && response.status == 200 && fs::file_size(body) == size;
+    if (!whole && (!accepted || !validOseaRange(response, first, end, size) || fs::file_size(body) != end - first)) {
+        std::error_code error;
+        fs::remove(body, error);
+        throw std::runtime_error("Invalid OSEA depth range");
+    }
+    try {
+        std::ifstream input(body, std::ios::binary);
+        input.seekg(whole ? static_cast<std::streamoff>(first) : 0);
+        std::ofstream output(target, std::ios::binary | std::ios::trunc);
+        verifyBytes(input, slice.depthBytes, slice.depthSha256, stop, &output);
+        output.close();
+        if (!output) throw std::runtime_error("Cannot cache OSEA depth");
+    } catch (...) {
+        std::error_code error;
+        fs::remove(body, error);
+        fs::remove(target, error);
+        throw;
+    }
+    fs::remove(body);
 }
 
 void cacheOseaDepth(const ProviderCell& cell, bool offline, std::stop_token stop,
-                    const ResourceManager* resources, Priority priority) {
+                    const ResourceManager* resources, Priority priority, const OseaTransfer& transfer) {
     const auto& slice = *cell.osea;
     const auto& path = slice.depthPath;
     if (path.empty()) return;
@@ -161,21 +218,19 @@ void cacheOseaDepth(const ProviderCell& cell, bool offline, std::stop_token stop
             fs::rename(path, bad);
         }
     }
-    const auto& url = slice.depthBaseUrl.empty() ? cell.downloadUrl() : slice.depthBaseUrl;
-    const auto depthUrl = url.substr(0,url.rfind('/')+1) + path.filename().string();
     auto incoming = path;
     incoming += ".incoming";
     // A completed transfer is still private until its source metadata passes.
-    // Keep it across decoder contention, including after a resumed transfer.
+    // Keep it across decoder contention.
     const bool completed = fs::is_regular_file(fs::symlink_status(incoming));
-    if (!completed) downloadChartPackage(depthUrl, incoming, slice.depthBytes, verifyBody, stop);
+    if (!completed) fetchDepth(slice, incoming, stop, transfer);
     try {
         if (completed) verifyBody(incoming);
         checkDepthAttribution(cell, incoming, stop, resources, priority);
     } catch (const ResourcePressure&) {
         throw;
     } catch (...) {
-        discardChartDownload(incoming);
+        fs::remove(incoming);
         throw;
     }
     commitChartDownload(incoming, path);
@@ -197,6 +252,16 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
     // and only split the filename for the first slice of each pack.
     std::unordered_map<std::basic_string_view<fs::path::value_type>, std::shared_ptr<const OseaPack>> packs;
     packs.reserve(assets.size());
+    const auto describe = [&](const fs::path& file) -> const std::shared_ptr<const OseaPack>& {
+        auto& descriptor = packs[file.native()];
+        if (!descriptor) {
+            const auto& asset = assets.at(file.filename().string());
+            descriptor = std::make_shared<const OseaPack>(file.stem().string(), asset.at("url").get<std::string>(),
+                asset.at("bytes").get<std::uint64_t>(), complete, hydrography);
+        }
+        return descriptor;
+    };
+    const bool local = catalogue.metadata.value("localEvaluation", false);
     // Index only native General and Coastal models. Never cascade a fallback
     // or borrow observations, even when a local survey is disabled.
     const auto key = [](unsigned band, const osea::Bounds& b) {
@@ -204,19 +269,13 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
         return std::tuple{band, std::floor(b[0] / step), std::floor(b[1] / step)};
     };
     std::map<std::tuple<unsigned,double,double>, const osea::Tile*> models;
-    if (!catalogue.metadata.value("localEvaluation", false)) {
+    if (!local) {
         for (const auto& tile : catalogue.tiles)
             if ((tile.band == 2 || tile.band == 3) && !tile.depthSha256.empty())
                 models.emplace(key(tile.band, tile.bounds), &tile);
     }
     for (auto& tile : catalogue.tiles) {
         checkStop(stop);
-        auto& descriptor = packs[tile.file.native()];
-        if (!descriptor) {
-            const auto& asset = assets.at(tile.file.filename().string());
-            descriptor = std::make_shared<const OseaPack>(tile.file.stem().string(),
-                asset.at("url").get<std::string>(), asset.at("bytes").get<std::uint64_t>(), complete, hydrography);
-        }
         ProviderCell cell;
         cell.provider = ChartProvider::openseamap;
         cell.producer = osea::Producer::OpenStreetMap;
@@ -245,12 +304,14 @@ std::vector<ProviderCell> readOseaCatalogue(const fs::path& path, std::stop_toke
         const auto& depth = context ? *context : tile;
         auto slice = std::make_shared<OseaSlice>(static_cast<std::uint32_t>(tile.offset),
             static_cast<std::uint32_t>(tile.length), tile.featureCount.value(), binaryDigest(tile.sha256),
-            descriptor, bounds(tile.display), tile.viewMask, depth.depthSha256, depth.depthBytes,
+            describe(tile.file), bounds(tile.display), tile.viewMask, depth.depthSha256, depth.depthBytes,
             depth.depthSha256.empty() ? fs::path{} : path.parent_path() / "packages" / (depth.depthSha256+".depth.pack"),
-            catalogue.metadata.value("localEvaluation",false),depth.depthSource,depth.depthDatum);
-        if (context) {
-            slice->depthTile = context->id;
-            slice->depthBaseUrl = assets.at(context->file.filename().string()).at("url").get<std::string>();
+            local, depth.depthSource, depth.depthDatum);
+        if (context) slice->depthTile = context->id;
+        // A private evaluation keeps each companion in a file of its own.
+        if (!depth.depthSha256.empty() && assets.contains(depth.depthFile.filename().string())) {
+            slice->depthPack = describe(depth.depthFile);
+            slice->depthOffset = depth.depthOffset;
         }
         cell.osea = std::move(slice);
         cells.push_back(std::move(cell));
@@ -374,27 +435,8 @@ bool fetchOseaRange(const fs::path& pack, const fs::path& incoming,
         end = std::uint64_t(offset) + other->osea->length;
     }
     if (end > size || end-first >= size*3/5) return false;
-    HttpFetchOptions options;
-    options.range = std::to_string(first) + "-" + std::to_string(end-1);
-    options.identityEncoding = options.checkPayloadSpace = true;
     HttpFetchResult response;
-    for (int attempt = 0;; ++attempt) {
-        checkStop(stop);
-        try {
-            if (transfer) transfer(cell.downloadUrl(), incoming, size, stop, options, response);
-            else fetchHttps(cell.downloadUrl(), incoming, size, stop, options, response);
-            break;
-        } catch (const std::runtime_error& e) {
-            checkStop(stop);
-            if (response.status == 416) return false;
-            if (attempt >= 2 || (response.status != 403 && !dynamic_cast<const RetryableDownloadError*>(&e))) throw;
-            for (int i=0; i < (5 << attempt); ++i) {
-                checkStop(stop);
-                std::this_thread::sleep_for(std::chrono::milliseconds(25));
-            }
-            response = {};
-        }
-    }
+    if (!requestRange(*cell.osea->pack, incoming, first, end, stop, transfer, response)) return false;
     if (response.status == 200) {
         validateOseaPack(incoming, cell, stop);
         commitChartDownload(incoming, pack);

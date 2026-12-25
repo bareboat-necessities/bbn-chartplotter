@@ -93,7 +93,8 @@ std::optional<std::string> text_literal(std::string_view field) {
 }
 
 std::optional<Chart1PointInstruction> parse_symbol(const std::vector<std::string_view>& fields) {
-    if (fields.empty() || fields.size() > 2 || fields[0].empty()) {
+    // The fields after the rotation offset one of several marks at a position.
+    if (fields.empty() || (fields.size() > 2 && fields.size() != 4) || fields[0].empty()) {
         return std::nullopt;
     }
     if (!std::ranges::all_of(fields[0], [](char code) {
@@ -103,12 +104,18 @@ std::optional<Chart1PointInstruction> parse_symbol(const std::vector<std::string
     }
     Chart1PointInstruction result;
     result.symbol = fields[0];
-    if (fields.size() == 2) {
+    if (fields.size() >= 2) {
         const auto angle = number<float>(fields[1]);
         if (!angle || *angle < 0 || *angle > 360) {
             return std::nullopt;
         }
         result.rotation_degrees = *angle;
+    }
+    if (fields.size() == 4) {
+        const auto x = number<float>(fields[2]), y = number<float>(fields[3]);
+        if (!x || !y || !std::isfinite(*x) || !std::isfinite(*y)) return std::nullopt;
+        result.offset_x_mm = *x;
+        result.offset_y_mm = *y;
     }
     return result;
 }

@@ -501,6 +501,10 @@ private:
 
     void catalogue_marks(XY center, const ChartRow& feature, const Style& style, std::string_view acronym);
 
+    // Draws an OSEA object that has no S-101 class.
+    void community_object(std::string_view type, const ChartRow& feature, const OGRGeometry& geometry,
+                          std::optional<XY> position);
+
     void line(const OGRLineString& source, const Style& style);
 
     void line_run(const OGRLineString& source, const Style& style);

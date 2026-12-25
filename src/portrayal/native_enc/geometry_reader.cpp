@@ -3,7 +3,10 @@
 */
 
 #include "portrayal/osea_water.hpp"
+#include "portrayal/native_enc/community.hpp"
 #include "portrayal/native_enc/detail.hpp"
+
+#include <utility>
 
 namespace chart {
 
@@ -87,7 +90,10 @@ void GeometryReader::read(std::string_view acronym, const ChartRow& feature, std
             read_geometry(*geometry, acronym, feature, {.fill = fill, .pass = land ? Pass::land : Pass::water});
             return;
         }
-        if (acronym.starts_with("osea:")) return; // Extension records remain inspectable.
+        if (acronym.starts_with("osea:")) {
+            community_object(acronym, feature, *geometry, communityAnchor());
+            return;
+        }
         // OSM may supply only a label point or an axis for a feature
         // whose catalogue rule requires a surface. Keep the owner name
         // without drawing a fictitious area or a missing-symbol mark.
@@ -395,6 +401,60 @@ void GeometryReader::read(std::string_view acronym, const ChartRow& feature, std
             add_chart_instruction(anchor, feature, instruction, true, name_text.max_scale, name, acronym);
         }
     }
+}
+
+void GeometryReader::community_object(std::string_view type, const ChartRow& feature, const OGRGeometry& geometry,
+                                      std::optional<XY> position) {
+    const auto& object = feature.source();
+    const auto mark = communityMark(type, object);
+    if (position) {
+        // Millimetres. Text that touches the frame of a mark would be dropped.
+        constexpr double pitch = 4.8, below = -5.6, line = -4.6;
+        const bool component = featureAttribute(object.sourceAttributes, "osea:component");
+        const bool marked = !mark.symbols.empty() && (!component || mark.onStructure);
+        if (marked) {
+            double x = component && mark.beside ? pitch : -pitch / 2 * static_cast<double>(mark.symbols.size() - 1);
+            std::string symbols;
+            for (const auto symbol : mark.symbols) {
+                symbols += "SY(" + std::string(symbol) + ",0," + std::to_string(x) + ",0);";
+                x += pitch;
+            }
+            symbols.pop_back();
+            add_chart_instruction(*position, feature, std::move(symbols), false, 0, {}, type);
+        }
+        PositionedText text{.offset_x = component && mark.beside ? pitch : 0, .offset_y = marked ? below : 0};
+        std::string rows;
+        if (const auto name = feature_name(feature, settings_.language); !name.empty()) {
+            text.label = name;
+            rows = catalogue_text_instruction(text);
+            text.offset_y += line;
+            // Names of places keep the producer's scale, like those of other
+            // geography. The name of a shop or a mooring is a harbour detail.
+            if (mark.geographic) add_chart_instruction(*position, feature, std::exchange(rows, {}), true, 0, name, type);
+        }
+        if (!mark.caption.empty()) {
+            text.label = mark.caption;
+            rows += (rows.empty() ? "" : ";") + catalogue_text_instruction(text);
+        }
+        // Rows of one instruction stay together when labels are thinned out.
+        if (!rows.empty()) add_chart_instruction(*position, feature, std::move(rows), true, 0, {}, type);
+    }
+    Style style{.pass = Pass::boundaries, .max_scale = feature_scale_limit(feature)};
+    switch (feature.primitive()) {
+    case 2: // A line, or the mapped edge of an area without the seams of its tiles
+        if (mark.stroke.empty()) return;
+        style.catalogue_strokes.push_back(simple_stroke(mark.stroke));
+        break;
+    case 3:
+        if (mark.fill.empty()) return;
+        style.pass = Pass::land;
+        style.fill = (chart_one_color(mark.fill, patterns_) & 0x00ff'ffffU) |
+            (static_cast<Color>(std::lround(255.0F * mark.opacity)) << 24U);
+        break;
+    default:
+        return;
+    }
+    read_geometry(geometry, type, feature, style, false);
 }
 
 bool GeometryReader::placed_text(Style& style, const ChartRow& feature, std::string_view acronym, std::string_view name) {

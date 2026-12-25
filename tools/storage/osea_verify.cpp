@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdlib>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <set>
@@ -69,10 +70,32 @@ void verifyCell(const ProviderCell& cell, const fs::path& path) {
     for (auto b : sha) std::cout << std::hex << std::setfill('0') << std::setw(2) << unsigned(b);
     std::cout << '\n';
 }
+
+// Depths of several cells share one file. Copy one range from the local file
+// as the content network would.
+OseaTransfer localRange(const fs::path& directory) {
+    return [directory](const std::string& url, const fs::path& target, std::uint64_t limit, std::stop_token,
+                       const HttpFetchOptions& options, HttpFetchResult& response) {
+        const auto file = directory / url.substr(url.rfind('/') + 1);
+        const auto dash = options.range.find('-');
+        const auto first = std::stoull(options.range.substr(0, dash)), last = std::stoull(options.range.substr(dash + 1));
+        if (fs::file_size(file) != limit) throw std::runtime_error("Incorrect size of " + file.string());
+        std::string bytes(last - first + 1, '\0');
+        std::ifstream input(file, std::ios::binary);
+        input.seekg(static_cast<std::streamoff>(first));
+        input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        std::ofstream output(target, std::ios::binary);
+        output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (!input || !output.flush()) throw std::runtime_error("Cannot copy a range of " + file.string());
+        response.status = 206;
+        response.bytes = bytes.size();
+        response.contentRange = "bytes " + options.range + "/" + std::to_string(limit);
+    };
+}
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 2) throw std::runtime_error("Usage: osea-product-check PATH/TO/catalog.json");
+    if (argc != 2) throw std::runtime_error("Usage: osea-product-check PATH/TO/charts.json.zst");
     const fs::path index(argv[1]);
     const Workspace stage;
     std::set<std::string> packs;
@@ -80,6 +103,10 @@ int main(int argc, char** argv) try {
     for (const auto& cell : readOseaCatalogue(index, {})) {
         const auto pack = index.parent_path() / (cell.archiveId() + ".pack");
         if (packs.insert(cell.archiveId()).second) validateOseaPack(pack, cell, {});
+        cacheOseaDepth(cell, false, {}, nullptr, Priority::nearbyChart, localRange(index.parent_path()));
+        // Extraction looks for depths beside the pack.
+        const auto depth = index.parent_path() / cell.osea->depthPath.filename();
+        if (!cell.osea->depthPath.empty() && !fs::exists(depth)) fs::create_hard_link(cell.osea->depthPath, depth);
         const auto file = stage.root / (cell.cell + ".osea");
         extractOseaTile(pack, cell, file, {});
         if (!cell.osea->depthSha256.empty() && !fs::is_regular_file(fs::path(file).replace_extension(".oh6")))

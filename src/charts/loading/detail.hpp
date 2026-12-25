@@ -528,7 +528,7 @@ bool linkCachedArchive(const fs::path& file, const fs::path& output, const fs::p
 
 // OSEA normalization changes affect stored feature records as well as meshes.
 // Keep the upstream tile checksum independent of this local generation key.
-inline constexpr std::string_view oseaNormalization = "osea-14-v6-shared";
+inline constexpr std::string_view oseaNormalization = "osea-15-v7";
 static_assert(oseaNormalization.starts_with("osea-"));
 inline constexpr auto oseaMeshFamily = oseaNormalization.substr(5);
 

@@ -134,6 +134,16 @@ SemanticLimit classify(const EncPoint& point, unsigned usageBand, bool inland) {
     }
     if (acronym == "OFSPLF") return {offshoreAid, offshore ? 500.F : 80.F, 20};
     if (acronym == "LNDMRK" && hasCategory(point, "CATLMK", {17})) return {offshoreAid, offshore ? 150.F : 40.F, 20};
+    if (acronym.starts_with("osea:")) {
+        // Community objects without an S-101 class. Their producer scale
+        // decides first, and these limits apply when it is missing.
+        const auto type = acronym.substr(5);
+        if (type == "NoticeMark") return {notice, 3};
+        if (type == "Shoal" || type == "CoastalRock") return {hazard, 20, 20};
+        if (type == "IntertidalArea" || type == "Water" || type == "Waterway") return {geographic, 35, 16};
+        if (type == "CrewService" || type == "SafetyEquipment") return {annotation, 3};
+        return {localMark, 8};
+    }
     if (acronym == "NOTMRK" || acronym == "DISMAR") return {notice, acronym == "NOTMRK" ? 3.F : 5.F};
     if (acronym == "MORFAC" || acronym == "BERTHS" || acronym == "ACHBRT") return {infrastructure, 1};
     if (acronym == "BRIDGE") return {infrastructure, inland ? 20.F : 10.F};

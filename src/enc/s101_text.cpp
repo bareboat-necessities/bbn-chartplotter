@@ -82,6 +82,33 @@ std::string inWords(std::string_view path) {
     return words;
 }
 
+constexpr std::string_view extensionPrefix = "osea:";
+
+// OSEA adds attributes that S-101 lacks. Name them without the namespace, the
+// key of an information record or the repeated name of a notice board.
+std::string plainCode(std::string_view code) {
+    constexpr std::string_view information = "osea:information.", inside = ".attributes.";
+    if (const auto body = code.find(inside); code.starts_with(information) && body != std::string_view::npos) {
+        const auto key = code.substr(information.size(), body - information.size());
+        return std::string(key.substr(key.rfind('/') + 1)) + '.' + std::string(code.substr(body + inside.size()));
+    }
+    std::string plain;
+    while (!code.empty()) {
+        const auto end = std::min(code.find('.'), code.size());
+        auto part = code.substr(0, end);
+        code.remove_prefix(std::min(end + 1, code.size()));
+        if (part.starts_with(extensionPrefix)) part.remove_prefix(extensionPrefix.size());
+        if (!plain.empty()) {
+            plain += '.';
+            if (constexpr std::string_view notice = "notice"; part.starts_with(notice) && part.size() > notice.size()) {
+                part.remove_prefix(notice.size());
+            }
+        }
+        plain += part;
+    }
+    return plain;
+}
+
 std::string valueInWords(const FeatureAttribute& field) {
     const std::string_view code = field.code;
     auto name = code.substr(code.rfind('.') + 1);
@@ -97,8 +124,18 @@ std::string valueInWords(const FeatureAttribute& field) {
     };
     if (const auto* value = std::get_if<std::int64_t>(&field.value())) return listed(*value);
     if (const auto* values = std::get_if<std::vector<std::int64_t>>(&field.value())) return join(*values, listed);
-    if (const auto* values = std::get_if<std::vector<std::string>>(&field.value())) return join(*values, std::identity{});
-    return attributeText(field.value());
+    // The words of an extension are identifiers, such as no_anchoring.
+    const bool identifiers = name.starts_with(extensionPrefix);
+    const auto spaced = [&](std::string text) {
+        if (identifiers) std::ranges::replace(text, '_', ' ');
+        return text;
+    };
+    if (const auto* values = std::get_if<std::vector<std::string>>(&field.value())) return join(*values, spaced);
+    return spaced(attributeText(field.value()));
+}
+
+std::string_view unitOf(std::string_view code) {
+    return code.starts_with("osea:maximum") && code != "osea:maximumStay" ? " m" : "";
 }
 
 } // namespace
@@ -138,8 +175,10 @@ std::vector<std::string> describeRecord(std::span<const FeatureAttribute> attrib
     std::vector<std::string> lines;
     std::vector<std::string> entries; // GDAL can interleave the fields of several entries.
     for (const auto& field : inPreferredLanguage(attributes, language)) {
-        const std::string_view code = field.code;
-        const auto value = valueInWords(field);
+        auto value = valueInWords(field);
+        value += value.empty() ? "" : unitOf(field.code.text());
+        const auto plain = plainCode(field.code.text());
+        const std::string_view code = plain;
         if (value.empty() || code.ends_with(".language")) continue;
         const auto entry = entryOf(code);
         auto index = std::ranges::find(entries, entry) - entries.begin();
@@ -155,6 +194,13 @@ std::vector<std::string> describeRecord(std::span<const FeatureAttribute> attrib
         lines[index] += value;
     }
     return lines;
+}
+
+std::string readableType(std::string_view type) {
+    if (!type.starts_with(extensionPrefix)) return std::string(type);
+    auto words = inWords(type.substr(extensionPrefix.size()));
+    if (!words.empty() && words.front() >= 'a' && words.front() <= 'z') words.front() -= 'a' - 'A';
+    return words;
 }
 
 std::string_view s101Language(std::string_view interfaceLanguage) {

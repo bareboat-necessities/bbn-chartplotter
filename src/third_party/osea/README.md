@@ -1,7 +1,13 @@
-The MIT-licensed OSEA 6 reader is copied unchanged from
-[osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles/tree/05b6af4ff13a4ae9d7c5ab6c8c390b363e9ee727)
-at revision 05b6af4ff13a4ae9d7c5ab6c8c390b363e9ee727.
+The MIT-licensed OSEA 7 reader is copied unchanged from
+[osm-chart-tiles](https://github.com/bareboat-necessities/osm-chart-tiles/tree/726ab5faac123e9cf27d548482760aa8e8c2d1d9)
+at revision 726ab5faac123e9cf27d548482760aa8e8c2d1d9.
 
-Update `include/osea/hydro.hpp`, `src/reader.cpp`, `src/frames.hpp`, `src/public.hpp`,
-`include/osea/identity.hpp`, `include/osea/reader.hpp`, `include/osea/vocabulary.hpp` and `LICENSE` together. Also sync `OSEA-NOTICES.md` into `docs/` for installed packages.
-The generator's regional working codec is private to the producer.
+Update these files together:
+
+- `include/osea/hydro.hpp`, `identity.hpp`, `reader.hpp` and `vocabulary.hpp`
+- `src/reader.cpp`, `columns.hpp`, `dictionary.hpp`, `frames.hpp` and `sha256.hpp`
+- `LICENSE`
+
+Also sync `OSEA-NOTICES.md` into `docs/` for installed packages. The tests encode
+their own slices with `generator/frame.cpp` and `frame.hpp`, copied to
+`tests/osea`. Only the path of the `columns.hpp` include differs there.
