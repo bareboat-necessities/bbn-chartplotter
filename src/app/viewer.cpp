@@ -92,7 +92,6 @@ struct ViewerState {
     navigation::NavigationState* feed{};
     double displayScale{1};
     double symbolScale{1};
-    Magnification saved{};
     std::optional<Point> stackCenter{};
     bool rasterKeys{true};
     bool running = true;
@@ -302,11 +301,14 @@ struct ViewerState {
         dirty = true;
     }
 
-    void saveMagnification(const Magnification& before) {
+    void saveMagnification(const Magnification& before, bool everySize) {
         if (startup.batchMode) return;
-        saved = rememberedMagnification(saved, before, status.layers.magnification);
+        const auto& directory = options.sources.cacheDirectory;
+        const auto& after = status.layers.magnification;
         try {
-            writeMagnification(options.sources.cacheDirectory, saved);
+            // Another viewer can have saved since this one started.
+            const auto saved = readMagnification(directory).value_or(Magnification{});
+            writeMagnification(directory, everySize ? after : rememberedMagnification(saved, before, after));
         } catch (const std::exception& failure) {
             std::cerr << "Could not save the magnification: " << failure.what() << '\n';
         }
@@ -345,9 +347,10 @@ struct ViewerState {
         if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) dirty = true;
         const auto magnification = status.layers.magnification;
         const auto input = ui.handle(event, size, interaction);
-        if (status.layers.magnification != magnification) {
+        const bool everySize = input == ViewerUi::Action::magnified;
+        if (everySize || status.layers.magnification != magnification) {
             magnify();
-            saveMagnification(magnification);
+            saveMagnification(magnification, everySize);
         }
         if (input != ViewerUi::Action::none) {
             if (input == ViewerUi::Action::providersChanged) {
@@ -1220,7 +1223,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     const auto logicalSize = windowSize(window.get());
     const auto metres = startup.requestedView || startup.saved
         ? metresPerDrawablePixel(window.get(), camera, logicalSize) : camera.metersPerPixel;
-    selectStartupCharts(startup, options, camera, logicalSize, metres);
+    selectStartupCharts(startup, options, camera, logicalSize, metres, symbolMargin(fitted.symbols));
     // Even an empty offline view can enable a different cached provider later.
     const bool interactiveCharts = !startup.batchMode && !options.basemapOnly;
     // Publish covered keys with the very first selection, even when a
@@ -1266,7 +1269,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                            0, 0, {}, {}, {}};
     ViewerState state{options, preparation, window, frameCaptureDirectory, startup, interaction, charts,
                       activation, bounds, renderer, basemapEnabled, basemap, ui, status,
-                      loader, cacheCoverage, terrain, noaa, feed, scale, fitted.symbols, saved};
+                      loader, cacheCoverage, terrain, noaa, feed, scale, fitted.symbols};
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (!startup.batchMode) {
         ui.geoEvent = SDL_RegisterEvents(1);

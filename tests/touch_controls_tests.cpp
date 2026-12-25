@@ -123,6 +123,28 @@ void buttonScale() {
     }
 }
 
+void buttonRows() {
+    // Fractional sizes must not turn a row into a column.
+    int rows = 0;
+    for (double height = 240; height < 420; height += 3) {
+        const Point size{560, height};
+        for (const auto scale : {.7, .9, 1.05, 1.15, 1.3}) {
+            const Screen screen(size, scale);
+            const auto area = screen.controls.buttons();
+            if (!area.valid() || area.east - area.west <= area.north - area.south) continue;
+            ++rows;
+            const auto side = TouchControls::buttonSide(size, scale);
+            for (int i = 0; i < 3; ++i) {
+                Screen other(size, scale);
+                const Point at{area.east - side / 2 - i * (side + 8), area.north - side / 2};
+                expect(other.tap(at) && (i == 0 ? other.controls.menuOpen() : other.controls.takeInput().has_value()),
+                       "A row of touch buttons is not where the panels expect it");
+            }
+        }
+    }
+    expect(rows > 100, "Too few rows of touch buttons");
+}
+
 void magnifiedMenu() {
     Screen screen({844, 390});
     expect(screen.tap(screen.menu()) && screen.controls.menuOpen(), "The menu did not open");
@@ -132,8 +154,8 @@ void magnifiedMenu() {
     screen.frame.magnification = 1.5;
     screen.paint();
     expect(screen.controls.menuOpen(), "A new magnification closed the menu");
-    screen.tap("Tile 3");
-    expect(screen.controls.takeInput().has_value(), "The magnified menu ignores a tap");
+    screen.tap("Tile 5");
+    expect(screen.controls.takeInput() && screen.controls.menuOpen(), "The magnified menu ignores a tap");
     screen.frame.size = {600, 260};
     screen.paint();
     expect(!screen.controls.menuOpen(), "The menu survived a new window size");
@@ -255,6 +277,7 @@ int main(int, char**) {
     try {
         chartButtons();
         buttonScale();
+        buttonRows();
         magnifiedMenu();
         menu();
         cancelledTaps();

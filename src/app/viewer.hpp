@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "core/navigation.hpp"
 #include "navigation/state.hpp"
 #include "app/viewer_options.hpp"
 #include "charts/cache.hpp"
@@ -79,6 +80,6 @@ struct StartupPlan {
 
 StartupPlan resolveStartup(const Options& options);
 void selectStartupCharts(StartupPlan& plan, const Options& options, View camera, Point logicalSize,
-                         double metresPerDrawablePixel);
+                         double metresPerDrawablePixel, double symbolMargin = chartSymbolMarginPixels);
 
 } // namespace chart::app

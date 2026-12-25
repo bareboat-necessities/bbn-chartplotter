@@ -101,7 +101,8 @@ public:
     bool following() const { return layers_.follow; }
     void suspendFollow();
     bool tick(Interaction&, const navigation::NavigationState*, bool& moved);
-    enum class Action { none, redraw, providersChanged, quiltChanged };
+    // magnified is a key that sets every size, even if nothing changes for this run.
+    enum class Action { none, redraw, magnified, providersChanged, quiltChanged };
     [[nodiscard]] Action handle(const SDL_Event& event, Point size, Interaction& interaction);
     void handlePick(Interaction::Action action, Point position, bool finger = false);
     // The next key pressed on the touch controls.

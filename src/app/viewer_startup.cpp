@@ -199,7 +199,7 @@ StartupPlan resolveStartup(const Options& options) {
 }
 
 void selectStartupCharts(StartupPlan& plan, const Options& options, View camera, Point logicalSize,
-                         double metresPerDrawablePixel) {
+                         double metresPerDrawablePixel, double symbolMargin) {
     // A fitted rectangle can end halfway down a tilted frame. Select cells
     // across the visible chart plane, including the tilt, without adding the
     // terrain displacement margin used by interactive prefetch.
@@ -207,7 +207,7 @@ void selectStartupCharts(StartupPlan& plan, const Options& options, View camera,
     chartPlane.relief.mode = chart::ReliefPresentation::standard;
     std::optional<ChartViewport> startupView;
     if (plan.requestedView || plan.saved) {
-        startupView = chart::noaaViewport(plan.saved ? camera : chartPlane, logicalSize);
+        startupView = chart::noaaViewport(plan.saved ? camera : chartPlane, logicalSize, symbolMargin);
         if (startupView->meshViewport) startupView->meshViewport->metresPerPixel = metresPerDrawablePixel;
     }
     auto& startupSources = plan.sources;

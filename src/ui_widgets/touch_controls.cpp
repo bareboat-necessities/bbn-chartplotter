@@ -92,7 +92,7 @@ void TouchControls::arrangeButtons() {
     const auto side = buttonSide(frame_.size, frame_.buttonScale);
     const auto area = buttonArea(frame_.size, frame_.top, frame_.bottom, frame_.buttonScale);
     if (!area.valid()) return;
-    const bool column = area.north - area.south > side;
+    const bool column = area.north - area.south > area.east - area.west;
     const std::array keys{std::pair{Icon::menu, SDL_Keycode{}}, std::pair{Icon::minus, SDL_Keycode{SDLK_MINUS}},
                           std::pair{Icon::plus, SDL_Keycode{SDLK_PLUS}}};
     for (std::size_t i = 0; i < keys.size(); ++i) {

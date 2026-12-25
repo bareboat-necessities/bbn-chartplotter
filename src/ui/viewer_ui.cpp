@@ -85,7 +85,7 @@ bool ViewerUi::magnify(const SDL_Event& event) {
 }
 
 ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interaction& interaction) {
-    if (magnify(event)) return Action::redraw;
+    if (magnify(event)) return Action::magnified;
     if (event.type == SDL_FINGERDOWN && event.tfinger.touchId != SDL_MOUSE_TOUCHID) touchscreen_ = true;
     if (event.type == SDL_WINDOWEVENT) measureInput(event, interaction);
     if (packs_.handle(event, size)) {
