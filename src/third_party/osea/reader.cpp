@@ -371,6 +371,8 @@ void verifyDepth(const Tile &tile, const Json &hydrography, std::stop_token stop
     auto begin = data.begin() + cursor.pos;
     auto block = hydro::decode(Bytes(begin, begin + n));
     cursor.pos += n;
+    require(modeled || !hydrography.contains(first) || block.source.at("datum") == hydrography.at(first).at("datum"),
+            "depth datum differs from its header");
     if (modeled) {
       const auto id = block.source.at("dataset").get<std::string>();
       require(id > prior && block.source == hydrography.at(id) &&
@@ -468,7 +470,7 @@ Stats readFrames(const Tile &t, const Query &q, const Visitor &visit, Limits lim
     const unsigned kind = i > 0, local = b.scale - b.local;
     const auto mask = blockViews(views, b.scale);
     const Bounds bounds{b.bounds[0] / 1e7, b.bounds[1] / 1e7, b.bounds[2] / 1e7, b.bounds[3] / 1e7};
-    require(validReach(bounds) && mask && b.count && b.local <= b.scale &&
+    require(validReach(bounds) && mask && b.count && b.layers && b.local <= b.scale &&
                 (!kind ? !b.scale && b.count <= 2
                        : b.scale && local && (t.band >= 4 || !b.local)),
             "bad view directory");
@@ -487,7 +489,7 @@ Stats readFrames(const Tile &t, const Query &q, const Visitor &visit, Limits lim
     const auto scale = (mask & selected) ? viewScale(t.band, b.scale, local) : local;
     bool wanted = reaches(bounds, query) && (b.layers & q.layers) &&
                   (kind ? q.features && q.scale <= scale : q.surfaces);
-    if (!wanted && !(!kind && shared && q.features))
+    if (!wanted && !(!kind && shared && q.features && q.layers))
       continue;
     bool inspection = wanted && q.inspection;
     auto charge = inspection ? raw : b.coreRaw;

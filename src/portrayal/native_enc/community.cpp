@@ -4,6 +4,7 @@
 
 #include "portrayal/native_enc/community.hpp"
 
+#include "enc/s101_text.hpp"
 #include "portrayal/community_symbols.hpp"
 
 #include <algorithm>
@@ -212,7 +213,9 @@ CommunityMark communityMark(std::string_view type, const ChartFeature& feature) 
         mark.symbols = {"OSM_OBJECT"};
         mark.stroke = plainLine;
         mark.onStructure = false;
-        caption(mark.caption, kind(feature));
+        auto label = kind(feature);
+        if (label.empty()) label = type.starts_with("osea:Unknown-") ? "unknown object" : readableType(type);
+        caption(mark.caption, std::move(label));
         return mark;
     }
     if (!row->symbol.empty()) mark.symbols = {row->symbol};

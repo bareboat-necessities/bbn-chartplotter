@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run from a directory with room for a complete collection and its prepared data.
 set -euo pipefail
+tools=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 plotter=$1
 region=$2
 storage=${3:-}
@@ -119,7 +120,7 @@ with sqlite3.connect((cache / "chart-inventory.sqlite").as_uri() + "?mode=ro", u
         print(cell)
 PYTHON
 done
-PYTHONPATH=tools/storage python3 - "$cache" "$report" "$region" "$radius" "$storage" <<'PYTHON'
+PYTHONPATH="$tools" python3 - "$cache" "$report" "$region" "$radius" "$storage" <<'PYTHON'
 import os
 from pathlib import Path
 import re

@@ -867,6 +867,17 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 };
                 rejects([&] { fetch(206, true); });
                 require(!fs::exists(target) && !fs::exists(target.string() + ".incoming"), "Kept a corrupt depth range");
+                rejects([&] {
+                    cacheOseaDepth(detail, false, {}, nullptr, Priority::nearbyChart,
+                        [](const std::string&, const fs::path& body, std::uint64_t, std::stop_token,
+                           const HttpFetchOptions&, HttpFetchResult&) {
+                            std::ofstream(body, std::ios::binary) << "partial";
+                            throw std::runtime_error("The connection was lost");
+                        });
+                });
+                require(std::ranges::none_of(fs::directory_iterator(target.parent_path()), [&](const auto& entry) {
+                    return entry.path().string().starts_with(target.string()) && entry.path().extension() != ".lock";
+                }), "Kept a part of an interrupted depth range");
                 for (const long status : {206, 200}) {
                     fetch(status, false);
                     std::ifstream stored(target, std::ios::binary);
@@ -1695,6 +1706,12 @@ void communityObjects(const fs::path& cache) {
     }
     require(classes.size() >= 25, "The vocabulary lost its extension classes");
     classes.emplace_back("osea:Unknown-250");
+    // An object of a class to come says what it is, from its tags or its class.
+    ChartFeature later;
+    require(communityMark("osea:TidalPool", later).caption == "Tidal pool" &&
+            communityMark("osea:Unknown-250", later).caption == "unknown object", "A new class has no label");
+    later.sourceAttributes = {{"man_made", "wave_power"}};
+    require(communityMark("osea:Unknown-250", later).caption == "wave power", "A new class hides what its tags say");
     test::OseaBlock block{{}, 7999};
     const auto expected = [](const std::string& type) { return "way/" + type; };
     std::int32_t x = 100000;

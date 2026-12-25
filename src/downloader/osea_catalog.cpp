@@ -159,16 +159,13 @@ static void fetchDepth(const OseaSlice& slice, const fs::path& target, std::stop
     const auto first = slice.depthOffset, end = first + slice.depthBytes, size = slice.depthPack->bytes;
     auto body = target;
     body += ".body";
-    HttpFetchResult response;
-    const bool accepted = requestRange(*slice.depthPack, body, first, end, stop, transfer, response);
-    // A server may ignore the range and send the regional file.
-    const bool whole = accepted && response.status == 200 && fs::file_size(body) == size;
-    if (!whole && (!accepted || !validOseaRange(response, first, end, size) || fs::file_size(body) != end - first)) {
-        std::error_code error;
-        fs::remove(body, error);
-        throw std::runtime_error("Invalid OSEA depth range");
-    }
     try {
+        HttpFetchResult response;
+        const bool accepted = requestRange(*slice.depthPack, body, first, end, stop, transfer, response);
+        // A server may ignore the range and send the regional file.
+        const bool whole = accepted && response.status == 200 && fs::file_size(body) == size;
+        if (!whole && (!accepted || !validOseaRange(response, first, end, size) || fs::file_size(body) != end - first))
+            throw std::runtime_error("Invalid OSEA depth range");
         std::ifstream input(body, std::ios::binary);
         input.seekg(whole ? static_cast<std::streamoff>(first) : 0);
         std::ofstream output(target, std::ios::binary | std::ios::trunc);

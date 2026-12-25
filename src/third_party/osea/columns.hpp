@@ -21,6 +21,13 @@ constexpr int64_t gridCell(int64_t value, int64_t grid) {
   value += grid / 2;
   return value >= 0 ? value / grid : -((-value + grid - 1) / grid);
 }
+// Numbers of OSM objects are not negative. A sum past the range wraps below
+// zero, so one check covers both ends.
+inline int64_t identity(int64_t base, int64_t step) {
+  const auto n = int64_t(uint64_t(base) + uint64_t(step));
+  require(n >= 0, "invalid OSM identity");
+  return n;
+}
 constexpr int64_t unzigzag(uint64_t n) {
   return n & 1 ? -1 - int64_t(n >> 1) : int64_t(n >> 1);
 }
@@ -87,7 +94,8 @@ struct Columns {
   uint64_t remaining;
   size_t budget = 1000000;
   uint64_t unknown = 0;
-  Columns(std::span<const uint8_t> bytes, uint64_t limit) : remaining(limit) {
+  // An index has fewer columns than a chart frame.
+  Columns(std::span<const uint8_t> bytes, uint64_t limit, unsigned known = ColumnCount) : remaining(limit) {
     Stream in{bytes};
     for (unsigned last = 0; !in.data.empty();) {
       const auto tag = in.number();
@@ -97,7 +105,7 @@ struct Columns {
       auto body = in.take(in.number());
       // A new optional column adds information. A critical one changes the
       // meaning of the frame, so an older reader has to stop.
-      if (id < ColumnCount) column[id].data = body;
+      if (id < known) column[id].data = body;
       else require(!(tag & 1), "column needs a newer reader");
     }
     auto &strings = column[Strings];
@@ -353,8 +361,7 @@ uint64_t decodeCore(std::span<const uint8_t> bytes, std::vector<Feature> &featur
     if (id.kind == 3) {
       f.id = c.copy(c.text(code));
     } else {
-      id.number = previous[id.kind] += c[Numbers].delta(UINT64_MAX >> 1);
-      require(id.number >= 0, "invalid OSM identity");
+      id.number = previous[id.kind] = identity(previous[id.kind], c[Numbers].delta(UINT64_MAX >> 1));
       f.id = spelled(id, code == 0 ? "/" + f.type : code == 1 ? std::string() : std::string(c.text(code - 2)));
     }
     identities.push_back(id);
@@ -387,8 +394,7 @@ uint64_t decodeCore(std::span<const uint8_t> bytes, std::vector<Feature> &featur
           link.target = c.copy(c.text(code));
         } else {
           require(code, "bad link");
-          id.number = identities[row].number + links.delta(UINT64_MAX >> 1);
-          require(id.number >= 0, "invalid OSM identity");
+          id.number = identity(identities[row].number, links.delta(UINT64_MAX >> 1));
           link.target = spelled(id, code == 1 ? std::string_view{} : c.text(code - 2));
         }
       }
