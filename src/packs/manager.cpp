@@ -32,6 +32,7 @@ using sqlite::Statement;
 using namespace std::chrono_literals;
 
 constexpr auto base = "https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/";
+using chart::packVersion;
 fs::path directory;
 Acquire acquireRaster{};
 EnsurePortrayal ensurePortrayal;
@@ -105,8 +106,13 @@ void validateNoaaAgreement(const Json& m) {
                 "Changed NOAA ENC agreement. Update BBN before accessing this pack.");
     }
 }
+// A pack that an earlier release installed stays registered until it is updated
+// or removed. It is not drawn, and only its metadata is read.
+bool outdated(const Json& m) { return m.at("version")!=packVersion; }
 void validate(const Json& m) {
     const auto id = field(m,"id"), rev = field(m,"revision"), type = field(m,"type");
+    require(!outdated(m), "Pack " + id + " has version " + m.at("version").dump() +
+            ", but this release reads version " + std::to_string(packVersion));
     // Regional names belong to the publisher. Only the supported readers
     // and virtual operations are fixed in the application.
     const auto provider=field(m,"provider");
@@ -131,7 +137,7 @@ void validate(const Json& m) {
     }
     safePath(rev);
     require(token(id) && token(rev) && m.at("format")=="bbn-pack" &&
-        m.at("version")==1 && m.at("portable")==true && m.at("byte_order")=="little" &&
+        m.at("portable")==true && m.at("byte_order")=="little" &&
         m.at("feature_shards")==4 && m.at("depth_shades")==4 && m.at("compatibility")=="bbn-cache-1" &&
         !m.contains("architecture") && !m.contains("os") && !m.contains("platform") && !m.contains("gpu"), "Incompatible pack " + id);
     require(m.at("dependencies").is_array() && m.at("dependencies").empty(), "Unsupported dependencies");
@@ -377,7 +383,7 @@ void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop
         for (const auto& part:m.at("volumes")) {
             auto name=field(part,"name");
             out << name << '\n' << std::flush;
-            download(std::string(base)+id+"-v1-"+field(m,"revision")+"/"+name,volume(part),part,stop,out,files,damaged);
+            download(std::string(base)+id+"-v2-"+field(m,"revision")+"/"+name,volume(part),part,stop,out,files,damaged);
             if (!damaged) files.check();
         }
         if (!damaged) finish(files);
@@ -539,8 +545,9 @@ public:
         Statement rows(db.get(),"SELECT id, manifest FROM active");
         while(rows.row()) {
             auto m=Json::parse(rows.text(1));
-            validate(m);
-            require(field(m,"id")==rows.text(0),"Invalid registry entry");
+            if (!outdated(m)) validate(m);
+            require(field(m,"id")==rows.text(0) && token(rows.text(0)) && token(field(m,"revision")),
+                    "Invalid registry entry");
             entries.emplace(rows.text(0),std::move(m));
         }
         return entries;
@@ -765,10 +772,10 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
     else if (operation!="local") {
         require(!offline,"Remote catalogue unavailable in offline mode");
         auto temp=directory/".catalog.tmp";
-        chart::fetchHttps(std::string(base)+"catalog-v1/catalog.json",temp,8<<20,stop);
+        chart::fetchHttps(std::string(base)+"catalog-v2/catalog.json",temp,8<<20,stop);
         auto catalog=read(temp);
         fs::remove(temp);
-        require(number(catalog,"version",1)==1 && catalog.at("packs").is_array() &&
+        require(catalog.at("version")==packVersion && catalog.at("packs").is_array() &&
                 catalog.at("packs").size()<=1024,"Unsupported published catalogue");
         for (auto& m:catalog.at("packs")) {
             validate(m);
@@ -795,6 +802,8 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
             auto old=active.contains(id)?field(active.at(id),"revision"):"";
             m["installed_revision"]=old;
             const bool expired = !old.empty() && expiredForecast(active.at(id));
+            const bool unusable = !old.empty() && outdated(active.at(id));
+            if (unusable) m["outdated"]=true;
             if (id=="tides-currents") {
                 m["predictions_expired"]=expiredForecast(m);
                 m["installed_predictions_expired"]=expired;
@@ -807,6 +816,7 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
                 else out << (operation=="regions"?field(m,"region"):id) << "  " << field(m,"name")
                     << "  " << field(m,"revision") << "  " << m.at("compressed_size") << " bytes  installed "
                     << (old.empty()?"-":old)
+                    << (unusable ? "  outdated, needs an update" : "")
                     << (expired ? "  installed predictions expired" : "")
                     << (expiredForecast(m) && old!=field(m,"revision") ? "  offered predictions expired" : "") << '\n';
             }
@@ -832,6 +842,11 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
         auto old=active.contains(id)?field(active.at(id),"revision"):"";
         require(!updates || !old.empty(),"Not installed: "+id);
         if (operation=="verify") {
+            if (outdated(m)) {
+                require(all,"Outdated pack "+id+", update it first");
+                out << "Skipped outdated " << id << ", update it first\n";
+                continue;
+            }
             verify(m,directory/id/old,stop);
             out << "Verified " << id << '\n';
         } else if (operation=="remove") {

@@ -29,7 +29,7 @@ using Ring = std::vector<Point>;
 struct Item {
     std::string id, name, type, installed, revision, date, terrain;
     std::uint64_t download{}, size{};
-    bool localOnly{}, expired{}, offerExpired{};
+    bool localOnly{}, outdated{}, expired{}, offerExpired{};
     std::vector<std::vector<Ring>> coverage;
 
     explicit Item(const Json& p)
@@ -38,6 +38,7 @@ struct Item {
           date(p.value("generated_utc", "")), terrain(p.value("terrain", "")),
           download(p.value("compressed_size", std::uint64_t{})), size(p.value("installed_size", std::uint64_t{})) {
         localOnly = p.value("installed_only", false);
+        outdated = p.value("outdated", false);
         if (type == "hydro") {
             expired = p.value("installed_predictions_expired", false);
             offerExpired = p.value("predictions_expired", false);
@@ -466,6 +467,7 @@ void PackManager::Panel::paint(Renderer& renderer) {
             label(area(unit), p.name + " · " + p.type, ink, font+1);
             label(area(2*unit), p.revision + "  " + p.date.substr(0,10) +
                   (p.expired ? " · Installed predictions expired" : p.offerExpired ? " · Predictions expired" :
+                   p.outdated ? " · Installed pack needs an update" :
                    p.installed.empty() ? "" : " · Installed " + p.installed), accent,font-1);
             label(area(3*unit), bytes(p.download)+" download · "+bytes(p.size)+" installed · "+
                   bytes(catalogue.available)+" free", ink,font-1);
@@ -528,7 +530,8 @@ void PackManager::Panel::paint(Renderer& renderer) {
             page = std::min(page,pages-1);
             for (auto i=page*rows; i<std::min(matches.size(),(page+1)*rows); ++i) {
                 const auto& p = *matches[i];
-                const auto info = p.expired || p.offerExpired ? "Predictions expired" : p.update() ? "Update" : p.installed.empty() ? bytes(p.download) : "Saved";
+                const auto info = p.expired || p.offerExpired ? "Predictions expired" : p.update() ? "Update" :
+                    p.outdated ? "Needs update" : p.installed.empty() ? bytes(p.download) : "Saved";
                 button(area((2+i%rows)*unit),p.name+" · "+info,[this,id=p.id]{ selected = id; confirm = false; });
             }
             if (matches.empty() && !busy) label(area(2*unit),

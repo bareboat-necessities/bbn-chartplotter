@@ -4,8 +4,9 @@ Use **Ctrl+K**, **Layers → Packs**, or the expanded status bar. The panel show
 
 This feature is under validation. The [pack repository](https://github.com/bareboat-necessities/bbn-charts-packs) lists planned coverage. Only published revisions appear in online discovery. Before first publication the catalogue request can return 404. Ordinary chart downloads and local preparation remain available.
 
-The panel and CLI read the [published v1 catalogue](https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/catalog-v1/catalog.json) from GitHub Releases. New regions for supported NOAA and OSEA readers appear on the next online refresh. Use `--list-pack-regions` for current names. USB installation and offline startup use the same manifest rules without a catalogue request.
+The panel and CLI read the [published v2 catalogue](https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/catalog-v2/catalog.json) from GitHub Releases. New regions for supported NOAA and OSEA readers appear on the next online refresh. Use `--list-pack-regions` for current names. USB installation and offline startup use the same manifest rules without a catalogue request.
 
+Chartplotter reads version 2 packs only. A version 1 pack that an earlier release installed is no longer drawn. The panel marks it, and `--update-packs` replaces it with version 2. Update before you go offline, and run `--prune-packs` afterwards to delete the old files.
 
 ## NOAA agreement
 

@@ -32,11 +32,11 @@ std::string execute(const std::vector<std::string>& args,bool success=true) {
 namespace chart {
 void fetchHttps(const std::string& url,const fs::path& path,std::uint64_t limit,
                 std::stop_token,long,const char*) {
-    check(url==std::string(origin)+"catalog-v1/catalog.json","Unexpected catalogue origin");
+    check(url==std::string(origin)+"catalog-v2/catalog.json","Unexpected catalogue origin");
     ++catalogues;
     auto rows=extras;
     rows.push_back(manifest);
-    const auto data=json{{"version",1},{"packs",rows}}.dump();
+    const auto data=json{{"version",2},{"packs",rows}}.dump();
     check(data.size()<limit,"Catalogue limit");
     std::ofstream(path)<<data;
 }
@@ -45,7 +45,7 @@ void fetchHttps(const std::string& url,const fs::path& path,std::uint64_t limit,
                 std::stop_token,const HttpFetchOptions& options,HttpFetchResult&) {
     ++bodies;
     const auto name=url.substr(url.rfind('/')+1);
-    check(url==std::string(origin)+"noaa-east-v1-ci-1/"+name,"Unexpected volume origin");
+    check(url==std::string(origin)+"noaa-east-v2-ci-1/"+name,"Unexpected volume origin");
     check(name.starts_with("noaa-east.bbnpak.") && name.size()==20,"Invalid part name");
     const auto file=fs::path("reference")/name;
     check(fs::file_size(file)==limit && options.identityEncoding && options.onWrite,"Incorrect transfer bounds");

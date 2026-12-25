@@ -574,10 +574,9 @@ void run(const fs::path& cache, const fs::path& portrayal) {
     const auto cells = readOseaCatalogue(index, {});
     require(cells.size() == 2 && cells.back().id() == "openseamap:b5_0_500000000", "Tile identity lost");
     const auto& cell = cells.back();
-    require(supportedPackMesh("enc-pages-18") && supportedPackMesh("enc-pages-17") && supportedPackMesh("enc-pages-16") &&
-            !supportedPackMesh("enc-pages-15") && supportedPackMeshOrder("18-0f") && supportedPackMeshOrder("17-0f") &&
-            supportedPackMeshOrder("16-0f") && !supportedPackMeshOrder("15-0f") && !supportedPackMeshOrder("160-0f"),
-            "Installed packs must open current meshes and the compatible previous versions");
+    require(supportedPackMesh("enc-pages-18") && !supportedPackMesh("enc-pages-17") &&
+            supportedPackMeshOrder("18-0f") && !supportedPackMeshOrder("17-0f") && !supportedPackMeshOrder("180-0f"),
+            "Installed packs must contain current meshes");
     require(preparedMeshDirectory == "p" && preparedMeshOrder("enc-pages-15", 0xfedcba9876543210ULL) ==
             "15-fedcba9876543210", "Expected a compact mesh directory with the complete record order");
     {
@@ -1168,10 +1167,10 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             const auto registry = (root / "registry.sqlite").u8string();
             auto db = sqlite::open(reinterpret_cast<const char*>(registry.c_str()), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
             sqlite::execute(db.get(), R"(
-                CREATE TABLE active(id,revision);
+                CREATE TABLE active(id,revision,manifest);
                 CREATE TABLE footprints(id,n);
                 CREATE TABLE extent(n,w,e,s,north);
-                INSERT INTO active VALUES('osea-europe-north','cold');
+                INSERT INTO active VALUES('osea-europe-north','cold','{"version":2}');
                 INSERT INTO footprints VALUES('osea-europe-north',1);
                 INSERT INTO extent VALUES(1,0,1,50,51);
             )");
