@@ -606,6 +606,12 @@ void testLayersOnPhoneInLandscape() {
            "Fingers changed other layers than they touched");
 }
 
+#ifdef BBN_HAS_FEATURE_DATABASE
+constexpr int menuTiles = 18;
+#else
+constexpr int menuTiles = 17;
+#endif
+
 void testViewerUiByTouch() {
     using namespace chart;
     using namespace chart::app;
@@ -652,24 +658,74 @@ void testViewerUiByTouch() {
         const auto top = 720 - ui.statusHeight() - 8 - 60. * ((count + 1) / 2);
         return Point{index % 2 ? 270. : 90., top + 60 * (index / 2) + 30};
     };
-#ifdef BBN_HAS_FEATURE_DATABASE
-    constexpr int tiles = 18;
-#else
-    constexpr int tiles = 17;
-#endif
     tap(menu);
-    tap(tile(0, tiles));
+    tap(tile(0, menuTiles));
     expect(ui.menuOpen(), "Layers could not be opened by finger");
     ui.handle(key(SDLK_ESCAPE), frame.logical, interaction);
     present();
     tap(menu);
-    tap(tile(1, tiles));
+    tap(tile(1, menuTiles));
     expect(ui.menuOpen(), "Chart packs could not be opened by finger");
     ui.handle(key(SDLK_ESCAPE), frame.logical, interaction);
     present();
     tap(menu);
-    tap(tile(2, tiles));
+    tap(tile(2, menuTiles));
     expect(ui.measure().open(), "Measuring could not be started by finger");
+}
+
+// A desktop without a touchscreen, or one Windows has not reported yet.
+void testViewerUiByMouse() {
+    using namespace chart;
+    using namespace chart::app;
+    const Video video;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("Desktop test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         1000, 700, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    Renderer renderer(window.get(), {.samples = 1});
+    for (const auto mode : {TouchMode::automatic, TouchMode::off}) {
+        SelectionInspector inspector(5, {});
+        ViewerLayers layers;
+        ViewerUi ui(renderer, inspector, false, layers, {.offline = true}, mode);
+        Interaction interaction(window.get(), {-10000, -10000, 10000, 10000}, true, false, {}, 0, 0, false, {});
+        UiFrame frame{.logical = windowSize(window.get()), .palette = ChartPalette::day};
+        frame.view = interaction.view();
+        const ActivePlan plan;
+        const auto present = [&] {
+            for (int attempt = 0; attempt < 10; ++attempt) {
+                SDL_PumpEvents();
+                ui.draw(frame, plan);
+                if (renderer.draw(interaction.view())) {
+                    if (ui.presented()) continue;
+                    return;
+                }
+                SDL_Delay(10);
+            }
+            throw std::runtime_error("Desktop controls did not settle");
+        };
+        // The key that a click types.
+        const auto click = [&](double x, double y) {
+            for (const auto type : {SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP})
+                ui.handle(mouseButton(type, int(x), int(y)), frame.logical, interaction);
+            const auto typed = ui.takeInput();
+            present();
+            return typed ? typed->key.keysym.sym : SDLK_UNKNOWN;
+        };
+        present();
+        const bool shown = mode == TouchMode::automatic;
+        const auto x = frame.logical.x - 34, bottom = frame.logical.y - ui.statusHeight() - 32;
+        expect(click(x, bottom - 112) == (shown ? SDLK_PLUS : SDLK_UNKNOWN), "Wrong zoom in button for a mouse");
+        expect(click(x, bottom - 56) == (shown ? SDLK_MINUS : SDLK_UNKNOWN), "Wrong zoom out button for a mouse");
+        // The first tile of the menu opens Layers.
+        click(x, bottom);
+        constexpr int columns = 4;
+        const auto top = frame.logical.y - ui.statusHeight() - 8 - 60. * ((menuTiles + columns - 1) / columns);
+        expect(click(200, top + 30) == (shown ? SDLK_l : SDLK_UNKNOWN), "Wrong menu button for a mouse");
+        // Numbers come from the keyboard, so nothing may type into the editor.
+        frame.status.editor = "Safety contour (m) 5_";
+        present();
+        expect(click(x, bottom - 112) == SDLK_UNKNOWN, "The zoom button typed into the editor");
+    }
 }
 
 } // namespace
@@ -683,7 +739,8 @@ int main(int argc, char** argv) {
             testViewerUiMeasure();
             testLayersOnPhoneInLandscape();
             testViewerUiByTouch();
-            std::cout << "Layer menu paging, numeric controls, Apply, viewer UI presentation, measuring and touch passed\n";
+            testViewerUiByMouse();
+            std::cout << "Layer menu paging, numeric controls, Apply, viewer UI presentation, measuring, touch and mouse passed\n";
             return 0;
         }
         expect(argc == 1, "Usage: layer-menu-tests [--visual]");
