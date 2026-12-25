@@ -282,6 +282,10 @@ EncPoint GeometryReader::feature_point(XY position, std::string_view acronym, co
         }
         if (point.native_s101) {
             if (name == "scaleMinimum" || feature.hides(name)) continue;
+            // An OSEA mark shows one sector and has its own values. With the list
+            // of all sectors on each mark, a lighthouse with 18 of them would
+            // not fit in the working set of one position.
+            if (community_ && name.starts_with("sectorCharacteristics")) continue;
             if (community_ && name == "communicationChannel") {
                 // OSEA captions print the radio channels with their count.
                 point.attributes.emplace_back(name, portrayalText(value));
