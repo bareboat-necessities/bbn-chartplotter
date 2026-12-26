@@ -62,6 +62,7 @@ struct VisibilityReport {
     std::size_t submittedTerrainTriangles{};
     bool terrainTransitionPending{}; // Request another frame for terrain morphs or updated overlay reservations.
     bool terrainAwaitingHierarchy{}; // Coarse terrain is shown while staged descendants are being decoded.
+    std::size_t visibleOverlays{};
     std::size_t resourceLimitedOverlays{};
     std::size_t rejectedOverlayUpdates{};
     // Screen UI is composited last and tracked separately from map overlays.

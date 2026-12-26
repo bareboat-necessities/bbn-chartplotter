@@ -2,6 +2,8 @@
 #include "events.hpp"
 #include "operation.hpp"
 #include "options.hpp"
+#include "overlays.hpp"
+#include "navigation.hpp"
 #include "rendering.hpp"
 
 namespace bbn::chart {
@@ -22,6 +24,8 @@ public:
     Engine& operator=(const Engine&) = delete;
     Actions& actions() noexcept;
     Rendering& rendering() noexcept;
+    Navigation& navigation() noexcept;
+    Overlays& overlays() noexcept;
     Layers& layers() noexcept;
     Events& events() noexcept;
     Options& options() noexcept;

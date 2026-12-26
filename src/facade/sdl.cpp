@@ -299,6 +299,11 @@ struct WindowSurface final : detail::Surface {
         }
         session->update(s, renderer);
     }
+    std::vector<OverlayHit> pick(Point p,double tolerance) override {return renderer.pickOverlays(p,tolerance);}
+    void apply(Scene& s,OverlayBatch batch)override{
+        auto result=renderer.applyOverlayBatch(std::move(batch));
+        for(auto id:result.rejected)s.bus->publish(OverlayUnavailable{id});
+    }
     bool present(Scene& s, Image* capture) override {
         renderer.setViewport(s.customRect ? std::optional{s.rect} : std::nullopt);
         if (capture)
@@ -314,6 +319,9 @@ struct WindowSurface final : detail::Surface {
         auto& a = s.available;
         auto old = a;
         a.fill(false);
+        a[unsigned(Layer::ownship)]=old[unsigned(Layer::ownship)];
+        a[unsigned(Layer::rangeRings)]=old[unsigned(Layer::rangeRings)];
+        a[unsigned(Layer::userOverlays)]=report.visibleOverlays!=0;
         a[unsigned(Layer::terrain)] = report.submittedTerrainTriangles != 0;
         for (unsigned i = 0; i < unsigned(Layer::terrain); ++i)
             a[i] = (report.visibleLayers & (1u << i)) != 0;

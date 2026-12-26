@@ -134,6 +134,8 @@ Engine::~Engine() {
 Actions& Engine::actions() noexcept {
     return impl->scene.actions;
 }
+Navigation& Engine::navigation() noexcept{return impl->scene.navigation;}
+Overlays& Engine::overlays() noexcept{return impl->scene.overlays;}
 Layers& Engine::layers() noexcept {
     return impl->scene.layers;
 }

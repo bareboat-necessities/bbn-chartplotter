@@ -1,5 +1,7 @@
 #pragma once
 #include "bus.hpp"
+#include "overlay_state.hpp"
+#include "navigation_state.hpp"
 #include "core/coordinates.hpp"
 #include <atomic>
 #include <deque>
@@ -12,6 +14,8 @@ struct Surface {
     virtual SurfaceSize size() const = 0;
     virtual void resize() = 0;
     virtual void update(Scene&) = 0;
+    virtual std::vector<OverlayHit> pick(Point,double)=0;
+    virtual void apply(Scene&,OverlayBatch)=0;
     virtual bool present(Scene&, Image*) = 0;
     virtual void save(const std::filesystem::path&, Image) = 0;
     virtual std::string name() const = 0;
@@ -28,6 +32,11 @@ struct Transition {
 struct Scene {
     Actions actions{*this};
     Rendering rendering{*this};
+    NavigationData nav;
+    Navigation navigation{*this};
+    void navigate(OverlayBatch&);
+    OverlayState overlayState;
+    Overlays overlays{*this};
     Layers layers{*this};
     std::shared_ptr<Events::Bus> bus;
     Options& options;

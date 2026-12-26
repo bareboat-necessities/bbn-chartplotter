@@ -16,7 +16,7 @@ struct Events::Bus {
         std::variant<EngineStarted, OptionsChanged, OperationCompleted, OperationCancelled, OperationFailed,
                      ViewChanged, ViewSettled, FramePresented, RedrawRequested, RenderingLimited, DeviceLost,
                      ChartLoading, ChartReady, ChartFailed, ChartStackChanged, ActiveChartsChanged, ChartSelected,
-                     LayerChanged, OverzoomChanged, CoverageChanged, DepthAvailabilityChanged, PortrayalChanged>;
+                     LayerChanged, OverzoomChanged, CoverageChanged, DepthAvailabilityChanged, PortrayalChanged, OverlayChanged, OverlayUnavailable, OverlayPicked, NavigationChanged, FixChanged, FixLost, FixRestored, OrientationChanged, FollowModeChanged, CursorChanged, ContextUpdated>;
     std::mutex mutex;
     std::condition_variable idle;
     // Terminal notifications have reserved slots even if chart activity is high.

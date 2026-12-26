@@ -56,7 +56,7 @@ target_include_directories(chart-camera PRIVATE src)
 add_subdirectory(src/facade)
 target_link_libraries(ChartEngine PRIVATE chart-camera)
 if(NOT BBN_BUILD_CHARTPLOTTER)
-    target_compile_definitions(ChartEngine INTERFACE BBN_CHART_CAMERA_ONLY)
+    target_compile_definitions(ChartEngine PUBLIC BBN_CHART_CAMERA_ONLY)
     return()
 endif()
 

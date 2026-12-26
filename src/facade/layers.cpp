@@ -6,7 +6,7 @@ constexpr std::array providerNames{"NOAA ENC",         "Local charts", "USACE In
                                    "ELWIS Inland ENC", "EuRIS",        "Brazil raster",
                                    "Peru raster",      "OpenSeaMap",   "CM93"};
 bool supported(Layer l) {
-    return l <= Layer::underwaterRelief;
+    return l <= Layer::underwaterRelief || l==Layer::userOverlays||l==Layer::ownship||l==Layer::rangeRings;
 }
 } // namespace
 LayerStatus Layers::status(Layer l) const {
