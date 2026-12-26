@@ -21,7 +21,7 @@ empty optional for an unsupported projection or scale.
 ## Prepare a camera during ingest
 
 Use the same cache, chart selection, view, output dimensions, rotation,
-tilt and filter as the viewer. A headless run needs no Vulkan device.
+tilt, filter, `--ui-scale` and `--magnify` as the viewer. A headless run needs no Vulkan device.
 
 ```sh
 # Prepare one view during a Brazil folder import.

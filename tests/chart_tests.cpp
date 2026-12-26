@@ -1723,6 +1723,10 @@ void testNoaaRasterPadding() {
     const auto full = chart::padNoaaRaster(wide, 3840, 2160);
     expect(full.width == 3840 && full.height == 2160 && full.bounds.west == wide.west,
            "NOAA image padding exceeded the size limits");
+
+    expect(chart::noaaRasterDensity(1) == 96 && chart::noaaRasterDensity(2) == 192 && chart::noaaRasterDensity(1.25) == 120,
+           "NOAA image does not follow the scale of the window");
+    expect(chart::noaaRasterDensity(0.7) == 96, "A reduced NOAA image also reduced its text");
 }
 
 void touch(const fs::path& path, std::chrono::hours age) {

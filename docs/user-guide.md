@@ -33,7 +33,7 @@ chartplotter /path/to/US5BOSCD.000
 chartplotter /path/to/ENC_ROOT
 ```
 
-For NOAA ENC Viewer imagery, switch on **NOAA online tiles** or use `--portrayal noaa`. Zooming requests an image at the new scale. Reopen the same extent and window size to reuse a cached image. The composite covers the charts selected in the piano. Turn it off to see individual charts.
+For NOAA ENC Viewer imagery, switch on **NOAA online tiles** or use `--portrayal noaa`. Zooming requests an image at the new scale. Reopen the same extent, window size and [scale](#larger-text-and-symbols) to reuse a cached image. The composite covers the charts selected in the piano. Turn it off to see individual charts.
 
 ```sh
 chartplotter --cell US5BOSCD --portrayal noaa --size 1280x800 --prepare-only
@@ -288,8 +288,10 @@ If letters and symbols are too small to read, or the screen is large and far awa
 Factors run from 1 to 4. `--magnify 2` is 200% in Layers, with buttons at 150%. Changing the magnification makes the other two follow it again.
 
 - Panels need at least 320 logical pixels on the short side of the window. In a small window they stop growing there, while chart symbols continue to the size you chose.
-- Magnification enlarges what is in view, so less of the chart fits. Zoom out to see more. A start with a fixed `--view` keeps the whole area, with the detail of a smaller window. Soundings may then appear only after you zoom in. Larger symbols alone keep the same area in view, but crowded names and soundings give way to each other.
-- Symbols printed on raster charts are part of the picture. They grow with the magnification or when you zoom in, not with the symbol size.
+- Magnification enlarges what is in view, so less of the chart fits. Zoom out to see more. On vector charts, a start with a fixed `--view` keeps the whole area, with the detail of a smaller window. Soundings may then appear only after you zoom in. Larger symbols alone keep the same area in view, but crowded names and soundings give way to each other.
+- Symbols and text printed on raster charts are part of the picture. They grow with the magnification or when you zoom in, not with the symbol size. A start with `--view`, `--area` or a chart ID that shows Brasil or Perú sheets, or uses `--portrayal noaa`, therefore zooms in by `--magnify` and `--ui-scale` and shows the middle of the area. Zoom out to see all of it. Snapshots do the same.
+- In a small window, raster charts stop growing where the panels do. Zoom in to go further.
+- **NOAA online tiles** also grow with the magnification, not with the symbol size. NOAA draws the image again with larger symbols and text, so it stays sharp. Zooming out at a larger size leaves out buoys and soundings sooner, as in a smaller window.
 
 The viewer remembers a change made with the keys, the menu or Layers for the next start. Options take priority for that run, and are not remembered themselves. Snapshots and batch renders use only the options.
 
@@ -307,7 +309,7 @@ The chart has zoom and menu buttons at the lower right on every screen, for a mo
 | Option | Effect |
 | --- | --- |
 | `--touch-controls auto`, `on` or `off` | Show the zoom and menu buttons, with the keypad and larger rows once a touchscreen is found or first used (default), show all of them, or show none. |
-| `--ui-scale auto` or `0.5`-`4` | Enlarge the controls, texts and chart symbols together. Automatic scaling enlarges them only on phones with dense displays, to about 160 logical pixels per inch. Set it yourself if they look too small or too large. [Magnification](#larger-text-and-symbols) comes on top of it. |
+| `--ui-scale auto` or `0.5`-`4` | Enlarge the controls, texts, chart symbols and [raster charts](#larger-text-and-symbols) together. Automatic scaling enlarges them only on phones with dense displays, to about 160 logical pixels per inch. Set it yourself if they look too small or too large. [Magnification](#larger-text-and-symbols) comes on top of it. |
 
 ### Status bar
 

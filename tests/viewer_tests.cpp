@@ -348,6 +348,55 @@ void viewerStatus() {
           " | 1 relief tile(s) limited by GPU memory | 4 chart(s) limited by memory | Chart memory 3/2 MiB");
 }
 
+void rasterScale() {
+    // Two drawable pixels in each logical one, as with --ui-scale 2.
+    const View view{.center = mercator(-77.156, -12.05), .metersPerPixel = 10};
+    const Point size{640, 400};
+    expect(rasterViewport(view, {1280, 800}, 1280, 800).dpi == 96, "An unscaled window changed the NOAA image");
+    const auto scaled = rasterViewport(view, size, 1280, 800, 2);
+    expect(scaled.width == 1280 && scaled.height == 800 && scaled.dpi == 192,
+           "A scaled window needs the same pixels with larger symbols");
+    auto turned = view;
+    turned.rotation = 30;
+    expect(rasterViewport(turned, size, 1280, 800, 2).dpi == 192, "Rotation changed the size of the symbols");
+    expect(rasterViewport(view, size, 1280, 800).dpi == 96,
+           "A dense display must not make NOAA leave out buoys and soundings");
+
+    Options sizes;
+    expect(startupMagnification(sizes, {2}).factor == 2, "The saved magnification was ignored");
+    sizes.magnify = 1.5;
+    expect(startupMagnification(sizes, {2}).factor == 1.5, "The option did not replace the saved magnification");
+
+    Options options;
+    ChartSources sources;
+    const std::optional area{ChartArea{-77.175, -12.062, -77.137, -12.038}};
+    sources.providers = {ChartProvider::peru};
+    expect(startsOnRasterCharts(options, sources, area, view, size), "A view of Peru shows its sheets");
+    expect(!startsOnRasterCharts(options, sources, {}, view, size), "No start area, no sheets");
+    auto relief = view;
+    relief.relief.mode = ReliefPresentation::exploration;
+    relief.tilt = 65;
+    expect(!startsOnRasterCharts(options, sources, area, relief, size), "3D relief does not show sheets");
+    options.display.layers = nauticalChartLayers;
+    relief.relief.mode = ReliefPresentation::automatic;
+    expect(startsOnRasterCharts(options, sources, area, relief, size), "Sheets show in a tilted view without relief");
+    options.display = {};
+    const View boston{.center = mercator(-71, 42.3), .metersPerPixel = 10};
+    expect(!startsOnRasterCharts(options, sources, ChartArea{-71.1, 42.2, -70.9, 42.4}, boston, size),
+           "A view of Boston has no Peru sheets");
+    sources.providers = {ChartProvider::openseamap};
+    expect(!startsOnRasterCharts(options, sources, area, view, size), "Vector charts keep the requested area");
+    sources.remoteCells = {"openseamap:b5_247500000_600000000"};
+    expect(!startsOnRasterCharts(options, sources, {}, view, size), "A vector chart is not a sheet");
+    options.portrayal = Portrayal::noaa;
+    expect(startsOnRasterCharts(options, sources, area, boston, size), "NOAA's image is a raster chart");
+    options.portrayal.reset();
+    sources.remoteCells = {"brasil:1501"};
+    expect(startsOnRasterCharts(options, sources, {}, view, size), "A selected Brazil chart is a sheet");
+    options.display.layers = layerBit(ChartLayer::coastline);
+    expect(!startsOnRasterCharts(options, sources, area, view, size), "A view of the coastline alone has no sheets");
+}
+
 } // namespace
 
 int main() {
@@ -357,6 +406,7 @@ int main() {
         providerLayers();
         coveragePublication();
         viewerStatus();
+        rasterScale();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

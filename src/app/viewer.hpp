@@ -8,6 +8,7 @@
 #include "navigation/state.hpp"
 #include "app/viewer_options.hpp"
 #include "charts/cache.hpp"
+#include "ui/magnification.hpp"
 
 #include <iostream>
 
@@ -53,9 +54,15 @@ struct RasterViewport {
     chart::Bounds bounds;
     std::uint32_t width;
     std::uint32_t height;
+    unsigned dpi;
 };
 
-RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth, int drawableHeight);
+// The enlargement is what the user asked for. A dense display that scales the
+// window by itself must not change the density of NOAA's image, because the view
+// then still covers the same area.
+RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth, int drawableHeight,
+                              double enlargement = 1);
+Magnification startupMagnification(const Options& options, const Magnification& saved);
 chart::Bounds initialBounds(const std::optional<chart::NoaaArea>& area);
 bool hasSources(const chart::ChartSources& sources);
 std::string defaultCell(const chart::ChartSources& sources, bool recoverOffline);
@@ -79,6 +86,12 @@ struct StartupPlan {
 };
 
 StartupPlan resolveStartup(const Options& options);
+// True when the fitted start shows raster charts. The print of a scanned sheet
+// only grows when the sheet is drawn at a larger scale. NOAA's image can have
+// larger symbols, but over the same area its server then leaves out buoys,
+// lights and soundings.
+[[nodiscard]] bool startsOnRasterCharts(const Options& options, const ChartSources& sources,
+                                        const std::optional<NoaaArea>& requestedView, View fitted, Point logicalSize);
 void selectStartupCharts(StartupPlan& plan, const Options& options, View camera, Point logicalSize,
                          double metresPerDrawablePixel, double symbolMargin = chartSymbolMarginPixels);
 
