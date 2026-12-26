@@ -3,7 +3,10 @@
 */
 
 #include "ui/language.hpp"
-#include "ui/selection_inspector.hpp"
+#include "inspection_model.hpp"
+#include "scene.hpp"
+#include <bbn/chart/inspector.hpp>
+#include "scheduler/worker_pool.hpp"
 #include "ui_widgets/text_layout.hpp"
 #include "core/raster.hpp"
 
@@ -195,7 +198,7 @@ std::string formatInspection(const InspectionResult& result, bool profile) {
 
 } // namespace
 
-SelectionInspector::SelectionInspector(double tolerance, std::shared_ptr<ResourceManager> resources,
+InspectorModel::InspectorModel(double tolerance, std::shared_ptr<ResourceManager> resources,
                                        WorkerPool* workers, std::function<void()> wake, bool profile)
     : tolerance_(tolerance) {
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -214,14 +217,14 @@ SelectionInspector::SelectionInspector(double tolerance, std::shared_ptr<Resourc
 #endif
 }
 
-void SelectionInspector::select(Renderer& renderer, Point logical, bool finger) {
+void InspectorModel::select(bbn::chart::Presentation& renderer, Point logical, bool finger) {
     constexpr double fingerReach = 16;
     // Repeated taps land a few pixels apart, but mean the same objects.
     if (finger && previousPosition_ &&
         std::hypot(logical.x - previousPosition_->x, logical.y - previousPosition_->y) <= fingerReach) {
         logical = *previousPosition_;
     }
-    auto selected = renderer.pick(logical, finger ? std::max(tolerance_, fingerReach) : tolerance_);
+    auto selected = dynamic_cast<Renderer&>(renderer).pick(logical, finger ? std::max(tolerance_, fingerReach) : tolerance_);
     if (finger && selected.chartPlane) {
         // Lines and areas report the probe itself. They keep the paint order, after the symbols.
         std::ranges::stable_sort(selected.chartFeatures, {}, [&](const ChartFeaturePick& hit) {
@@ -242,8 +245,8 @@ void SelectionInspector::select(Renderer& renderer, Point logical, bool finger) 
     describe(renderer);
 }
 
-bool SelectionInspector::track(Renderer& renderer, Point logical) {
-    auto selected = renderer.pick(logical, tolerance_);
+bool InspectorModel::track(bbn::chart::Presentation& renderer, Point logical) {
+    auto selected = dynamic_cast<Renderer&>(renderer).pick(logical, tolerance_);
     const bool same = std::ranges::equal(selection_.overlays, selected.overlays, {}, &OverlayHit::id, &OverlayHit::id) &&
         std::ranges::equal(selection_.chartFeatures, selected.chartFeatures, [](const auto& a, const auto& b) {
             return a.generation == b.generation && a.ordinal == b.ordinal && a.sounding == b.sounding;
@@ -258,17 +261,17 @@ bool SelectionInspector::track(Renderer& renderer, Point logical) {
     return true;
 }
 
-void SelectionInspector::viewMoved() { previousPosition_.reset(); }
+void InspectorModel::viewMoved() { previousPosition_.reset(); }
 
-void SelectionInspector::inspect(Renderer& renderer) { describe(renderer); }
+void InspectorModel::inspect(bbn::chart::Presentation& renderer) { describe(renderer); }
 
-void SelectionInspector::next(Renderer& renderer, bool full) {
+void InspectorModel::next(bbn::chart::Presentation& renderer, bool full) {
     if (!count()) return;
     index_ = (index_ + 1) % count();
     describe(renderer, full);
 }
 
-void SelectionInspector::clear(Renderer& renderer) {
+void InspectorModel::clear(bbn::chart::Presentation& renderer) {
     cancelInspection();
     selection_ = {};
     previousPosition_.reset();
@@ -277,7 +280,7 @@ void SelectionInspector::clear(Renderer& renderer) {
     renderer.applyOverlayBatch({{}, {highlightId}});
 }
 
-void SelectionInspector::highlight(Renderer& renderer, OverlayGeometry geometry) {
+void InspectorModel::highlight(bbn::chart::Presentation& renderer, OverlayGeometry geometry) {
     const auto admission = renderer.applyOverlayBatch({{{highlightId, std::move(geometry),
         {color(216, 29, 143), 0, 3, 15},
         {.pickable = false, .zOrder = 50, .depth = OverlayDepth::seaLevel}}}, {}});
@@ -286,7 +289,7 @@ void SelectionInspector::highlight(Renderer& renderer, OverlayGeometry geometry)
     }
 }
 
-void SelectionInspector::cancelInspection() {
+void InspectorModel::cancelInspection() {
     std::string{}.swap(details_);
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (inspection_) inspection_->cancel();
@@ -298,7 +301,7 @@ void SelectionInspector::cancelInspection() {
 #endif
 }
 
-bool SelectionInspector::hasMoreAssociations() const {
+bool InspectorModel::hasMoreAssociations() const {
 #ifdef BBN_HAS_FEATURE_DATABASE
     return associationPage_ && associationPage_->next.has_value();
 #else
@@ -306,7 +309,7 @@ bool SelectionInspector::hasMoreAssociations() const {
 #endif
 }
 
-bool SelectionInspector::moreAssociations() {
+bool InspectorModel::moreAssociations() {
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (hasMoreAssociations() && inspection_->page(*associationPage_, *associationPage_->next)) {
         label_ = featureLabel_ + " | Loading associations…";
@@ -316,7 +319,7 @@ bool SelectionInspector::moreAssociations() {
     return false;
 }
 
-void SelectionInspector::refreshDetails() {
+void InspectorModel::refreshDetails() {
 #ifdef BBN_HAS_FEATURE_DATABASE
     const auto primary = selectedRecord_ ? std::string_view(selectedRecord_->presentation) : std::string_view{};
     const auto linked = associationPage_ ? std::string_view(associationPage_->presentation) : std::string_view{};
@@ -336,7 +339,7 @@ void SelectionInspector::refreshDetails() {
 #endif
 }
 
-bool SelectionInspector::update(Renderer& renderer) {
+bool InspectorModel::update(bbn::chart::Presentation& renderer) {
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (!inspection_) return false;
     auto result = inspection_->take();
@@ -379,7 +382,7 @@ bool SelectionInspector::update(Renderer& renderer) {
 #endif
 }
 
-void SelectionInspector::describe(Renderer& renderer, bool full) {
+void InspectorModel::describe(bbn::chart::Presentation& renderer, bool full) {
 #ifndef BBN_HAS_FEATURE_DATABASE
     static_cast<void>(full);
 #endif
@@ -432,3 +435,31 @@ void SelectionInspector::describe(Renderer& renderer, bool full) {
 }
 
 } // namespace chart
+
+namespace bbn::chart {
+struct Inspector::Impl : ::chart::InspectorModel {
+    using InspectorModel::InspectorModel;
+};
+Inspector::Inspector(double tolerance,std::function<void()> wake)
+    :impl(std::make_unique<Impl>(tolerance,nullptr,nullptr,std::move(wake))){}
+Inspector::Inspector(Rendering& rendering,double tolerance,std::function<void()> wake,bool profile){
+    auto& surface=rendering.scene.surface;
+    if(!surface)throw std::logic_error("Attach a rendering target before requesting inspections");
+    auto workers=surface->inspectionPool();
+    impl=std::make_unique<Impl>(tolerance,surface->inspectionBudget(),workers.get(),std::move(wake),profile);
+    impl->retain(std::move(workers));
+}
+Inspector::~Inspector()=default;
+void Inspector::select(Presentation& r,Point p,bool finger){impl->select(r,p,finger);}
+void Inspector::viewMoved(){impl->viewMoved();}
+bool Inspector::track(Presentation& r,Point p){return impl->track(r,p);}
+void Inspector::inspect(Presentation& r){impl->inspect(r);}
+void Inspector::next(Presentation& r,bool full){impl->next(r,full);}
+void Inspector::clear(Presentation& r){impl->clear(r);}
+bool Inspector::moreAssociations(){return impl->moreAssociations();}
+bool Inspector::hasMoreAssociations() const{return impl->hasMoreAssociations();}
+bool Inspector::update(Presentation& r){return impl->update(r);}
+const std::string& Inspector::label() const{return impl->label();}
+const std::string& Inspector::details() const{return impl->details();}
+std::size_t Inspector::count() const{return impl->count();}
+}

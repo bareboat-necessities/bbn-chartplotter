@@ -2,6 +2,7 @@
 #include "operation.hpp"
 #include "packs.hpp"
 #include <string_view>
+#include <iosfwd>
 
 namespace bbn::chart {
 class Engine;
@@ -92,6 +93,8 @@ class Storage {
 
 public:
     std::string_view noaaAgreement() const;
+    // Synchronous form for callers already on a worker. Use packs() on a UI thread.
+    Result<PackReport> processPacks(const PackRequest&, std::stop_token, std::ostream& log);
     Result<PackTask> packs(PackRequest);
     Result<PackTask> availablePacks();
     Result<PackTask> installedPacks();

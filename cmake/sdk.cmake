@@ -1,7 +1,7 @@
 include(CMakePackageConfigHelpers)
 set(sdk_targets ChartEngine chart-camera chart-cache chart-data chart-feature-attributes
     chart-geodesics chart-platform chart-scheduler chart-serde chart-spatial-partition chart-sqlite)
-foreach(lib chart-feature-store ChartEngineSDL ChartEngineVulkan chart-renderer)
+foreach(lib chart-feature-store ChartEngineSDL ChartEngineVulkan chart-renderer chart-language)
     if(TARGET ${lib})
         list(APPEND sdk_targets ${lib})
     endif()

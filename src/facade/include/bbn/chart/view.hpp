@@ -9,6 +9,7 @@
 #include <limits>
 
 namespace bbn::chart {
+enum class PixelSpace { logical, framebuffer };
 
 struct Point {
     double x{};

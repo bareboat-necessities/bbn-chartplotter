@@ -284,6 +284,16 @@ struct WindowSurface final : detail::Surface {
         reference.reset();
         session.reset();
     }
+    std::shared_ptr<native::WorkerPool> inspectionPool() override {
+        if(session)return session->pool;
+        if(reference)return {&reference->workers,[](native::WorkerPool*){}};
+        return {};
+    }
+    std::shared_ptr<native::ResourceManager> inspectionBudget() override {
+        if(session)return session->options.sources.resources;
+        return reference?reference->options.sources.resources:nullptr;
+    }
+    Presentation& presentation() override {return renderer;}
     SurfaceSize size() const override {
         int width{}, height{};
         SDL_Vulkan_GetDrawableSize(window, &width, &height);

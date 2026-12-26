@@ -393,7 +393,7 @@ struct ViewerState {
             const auto view = chart::presentationView(interaction.view(), status.layers.display);
             if (size.x > 0 && size.y > 0) {
                 const auto p = ChartCoordinates(view, size, size).projectedAtScreen({double(event.motion.x), double(event.motion.y)});
-                ui.contexts->submit(navigation::Context::cursor, std::abs(p.y) <= worldWidth / 2 ?
+                ui.contexts->submit(bbn::chart::Context::cursor, std::abs(p.y) <= worldWidth / 2 ?
                     std::optional{toGeographic(p)} : std::nullopt);
             }
         }
@@ -1189,10 +1189,17 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
         }
     }
     auto startup = resolveStartup(options);
+    bbn::chart::EngineOptions config;
+    config.storage.cacheDirectory = options.sources.cacheDirectory;
+    config.storage.packDirectory = options.packDirectory;
+    config.storage.catalogue = options.sources.catalogue;
+    config.storage.featureDatabase = options.sources.featureDatabase;
+    config.network.offline = options.packsOffline();
+    config.network.packsOnly = options.packsOnly;
     Interaction interaction(window.get(), initialBounds(startup.requestedView), options.view.has_value(),
                             options.view.has_value() && !options.snapshot.empty(), startup.savedHome,
                             options.rotation.value_or(0), options.tilt.value_or(0), options.reliefEnabled,
-                            options.reliefStyle);
+                            options.reliefStyle, std::move(config));
     const bool rasterHome = !startup.savedHome &&
         startsOnRasterCharts(options, startup.sources, startup.requestedView,
                              interaction.view(), windowSize(window.get()));
@@ -1211,7 +1218,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     renderer.setBasemapPalette(options.sources.portrayal.palette);
     const auto inspectEvent = SDL_RegisterEvents(1);
     if (inspectEvent == static_cast<Uint32>(-1)) throw std::runtime_error("Could not register ENC inspection events");
-    chart::SelectionInspector inspector(options.pickTolerance, options.rendering.resources, &preparation,
+    bbn::chart::Inspector inspector(interaction.engine().rendering(),options.pickTolerance,
         [inspectEvent] {
             SDL_Event event{};
             event.type = inspectEvent;
@@ -1223,14 +1230,14 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     status.layers.graticule = options.showGraticule.value_or(!options.display.inspecting());
     status.layers.nightShadow = options.showNightShadow.value_or(!batchMode && !options.isolatedLayer);
     status.layers.magnification = magnification;
-    ViewerUi ui(renderer, inspector, options.touchCrosshair, status.layers,
+    ViewerUi ui(*interaction.engine().rendering().presentation(), inspector, options.touchCrosshair, status.layers,
                 {.initialProviders = status.initialProviders, .basemapOnly = options.basemapOnly,
                  .localInputs = !options.sources.localInputs.empty(),
                  .importedCm93 = status.initialProviders.charts.contains(ChartProvider::cm93) ||
                                  hasCm93Charts(options.sources.cacheDirectory),
                  .reliefEnabled = options.reliefEnabled,
                  .offline = options.packsOffline(),
-                 .customCache = !cacheDirectoryOption(options.sources.cacheDirectory).empty()}, touchModeOn(window.get(), scale, options.touchMode));
+                 .customCache = !cacheDirectoryOption(options.sources.cacheDirectory).empty()}, touchModeOn(window.get(), scale, options.touchMode), &interaction.engine().storage());
     ui.setButtonScale(fitted.buttons);
     renderer.setSymbolScale(fitted.symbols);
     renderer.setChartDisplay(status.layers.display);
@@ -1258,16 +1265,21 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
         ui.geoEvent = SDL_RegisterEvents(1);
         const auto path = options.sources.featureDatabase.empty() ?
             options.sources.cacheDirectory / "features.sqlite" : options.sources.featureDatabase;
-        if (ui.geoEvent != Uint32(-1)) ui.contexts = std::make_unique<navigation::Contexts>(path, [type = ui.geoEvent] {
+        if (ui.geoEvent != Uint32(-1)) {
+            ui.contexts = &interaction.engine().environment();
+            ui.contexts->observeContexts(path, [type = ui.geoEvent] {
             SDL_Event e{};
             e.type = type;
             SDL_PushEvent(&e);
         });
+        }
     }
 #endif
     if (!startup.batchMode && (!options.noTides || !options.noCurrents)) {
         ui.waterEvent = SDL_RegisterEvents(1);
-        if (ui.waterEvent != Uint32(-1)) ui.water = std::make_unique<hydro::Worker>(
+        if (ui.waterEvent != Uint32(-1)) {
+            ui.water = &interaction.engine().environment();
+            ui.water->observeStations(
             options.sources.cacheDirectory, options.sources.offline, options.hydroDays,
             options.hydroProvider == "norway" ? hydro::Provider::norway :
             options.hydroProvider == "xtide" ? hydro::Provider::xtide :
@@ -1276,6 +1288,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                 e.type = type;
                 SDL_PushEvent(&e);
             });
+        }
     }
     if (interaction.view().rotation != 0) ui.orientation.mode = navigation::Mode::manual;
     if (!startup.batchMode) state.restoreManOverboard();

@@ -11,7 +11,7 @@ namespace chart::app {
 // shared with startup jobs. An embedded session owns the same pool itself.
 struct ChartRuntime {
     Options options;
-    std::unique_ptr<WorkerPool> pool;
+    std::shared_ptr<WorkerPool> pool;
     WorkerPool& workers;
     std::function<void()> notify;
     BasemapRuntime basemap;
@@ -29,7 +29,7 @@ struct ChartRuntime {
                  bool coastline = false)
         : options(std::move(value)),
           pool(existing ? nullptr
-                        : std::make_unique<WorkerPool>(options.preparationJobs.value_or(defaultWorkerCount()),
+                        : std::make_shared<WorkerPool>(options.preparationJobs.value_or(defaultWorkerCount()),
                                                        options.sources.resources)),
           workers(existing ? *existing : *pool), notify(std::move(wake)),
           basemap(workers, options.sources.cacheDirectory, options.sources.resources,

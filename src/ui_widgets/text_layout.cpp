@@ -2,8 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui_widgets/text_layout.hpp"
-#include "render/screen_overlay.hpp"
+#include "text_layout.hpp"
+#include <bbn/chart/drawing.hpp>
 
 #include <algorithm>
 

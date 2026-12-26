@@ -3,11 +3,12 @@
 */
 
 #pragma once
+#include <bbn/chart/panels.hpp>
 
-#include "core/chart_layers.hpp"
-#include "downloader/chart_provider.hpp"
-#include "ui/layer_menu.hpp"
-#include "ui/magnification.hpp"
+#include <bbn/chart/display_layers.hpp>
+#include <bbn/chart/chart_stack.hpp>
+#include "layer_menu.hpp"
+#include "magnification.hpp"
 
 #include <array>
 #include <cstdint>
@@ -18,13 +19,6 @@
 
 namespace chart::app {
 
-struct ProviderLayers {
-    ChartProviderSelection charts{0};
-    bool noaaTiles{};
-
-    bool operator==(const ProviderLayers&) const = default;
-};
-
 inline std::string_view providerLabel(ChartProvider provider) {
     switch (provider) {
     case ChartProvider::local: return "Local ENC files";
@@ -34,7 +28,7 @@ inline std::string_view providerLabel(ChartProvider provider) {
     case ChartProvider::peru: return "Peru raster";
     case ChartProvider::openseamap: return "OpenSeaMap (OSEA)";
     case ChartProvider::cm93: return "C-MAP CM93";
-    default: return chartProvider(provider).title;
+    default: return "NOAA ENC";
     }
 }
 

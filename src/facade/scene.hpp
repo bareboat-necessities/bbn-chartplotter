@@ -7,11 +7,15 @@
 #include <atomic>
 #include <deque>
 #include <set>
+namespace chart {class WorkerPool;class ResourceManager;}
 namespace bbn::chart::detail {
 using Clock = std::chrono::steady_clock;
 struct Scene;
 struct Surface {
     virtual ~Surface() = default;
+    virtual std::shared_ptr<::chart::WorkerPool> inspectionPool()=0;
+    virtual std::shared_ptr<::chart::ResourceManager> inspectionBudget()=0;
+    virtual Presentation& presentation() = 0;
     virtual SurfaceSize size() const = 0;
     virtual void resize() = 0;
     virtual void update(Scene&) = 0;

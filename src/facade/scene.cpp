@@ -130,6 +130,9 @@ Result<void> Rendering::attach(RenderTarget target) {
         return Error{ErrorCode::rendering, ex.what()};
     }
 }
+Presentation* Rendering::presentation() const noexcept {
+    return scene.surface ? &scene.surface->presentation() : nullptr;
+}
 void Rendering::detach() {
     scene.surface.reset();
     scene.pending = false;

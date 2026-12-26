@@ -10,6 +10,7 @@
 #include "rendering.hpp"
 #ifndef BBN_CHART_CAMERA_ONLY
 #include "storage.hpp"
+#include "environment.hpp"
 #endif
 
 namespace bbn::chart {
@@ -37,6 +38,7 @@ public:
     Queries& queries() noexcept;
 #endif
 #ifndef BBN_CHART_CAMERA_ONLY
+    Environment& environment() noexcept;
     Storage& storage() noexcept;
 #endif
     Navigation& navigation() noexcept;

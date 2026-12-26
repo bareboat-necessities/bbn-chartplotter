@@ -1,3 +1,4 @@
+#include "charts/chart_plan.hpp"
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
 */

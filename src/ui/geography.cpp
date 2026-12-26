@@ -1,11 +1,12 @@
-#include "ui/language.hpp"
-#include "ui/viewer_ui.hpp"
-#include "hydro/prediction.hpp"
-#include "relief/vertical_datum.hpp"
+#include "language.hpp"
+#include "viewer_ui.hpp"
+#include <bbn/chart/prediction.hpp>
+
 #include <format>
 
 namespace chart::app {
 using namespace navigation;
+using bbn::chart::Context;
 
 namespace {
 // The rest of the heading closes the panel.
@@ -54,8 +55,7 @@ void ViewerUi::drawGeography(const UiFrame& f) {
     const auto size = f.logical;
     const ChartCoordinates camera(f.view, size, size);
     const auto center = toGeographic(f.view.center);
-    if (water && !water->evaluationOnly()) contexts->stations(water->read());
-    contexts->submit(Context::center, center);
+    contexts->submit(Context::screenCenter, center);
     const auto [x, y] = mousePosition();
     std::optional<GeoPoint> cursor;
     if (crosshair_.visible()) cursor = center;
@@ -132,11 +132,11 @@ void ViewerUi::drawGeography(const UiFrame& f) {
                     line(l->inside ? "Inside land" : std::format("Land {:.3f} NM", l->nauticalMiles()));
                     if (l->bearingTrue) line(std::format("Bearing {:.0f} T", *l->bearingTrue));
                     line(std::format("{:.5f}, {:.5f}", l->point.latitude, l->point.longitude));
-                    line(l->source.metadata.cell + (shore->incomplete ? " (partial)" : ""));
+                    line(l->cell + (shore->incomplete ? " (partial)" : ""));
                 } else line("Land unavailable");
             }
             if (result.details) for (const auto& d : result.details->charts) {
-                line(d.chart.metadata.cell);
+                line(d.cell);
                 if (d.nearbyMinimum) {
                     const auto& sample = d.soundings.front();
                     const auto least = displayDepth(*d.nearbyMinimum, sample.units, unit);

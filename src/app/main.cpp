@@ -187,6 +187,7 @@ int main(int argc, char** argv) {
         }
         auto options = parse(argc, argv);
         if (packDirectory.empty()) packDirectory=options.sources.cacheDirectory/"packs";
+        options.packDirectory=packDirectory;
         configurePacks(packDirectory,options.sources.cacheDirectory);
         if (options.help) {
             std::cout << usage;

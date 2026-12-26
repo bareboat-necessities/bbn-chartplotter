@@ -4,10 +4,10 @@
 
 #pragma once
 
-#include "portrayal/palette.hpp"
-#include "render/overlays.hpp"
-#include "ui_widgets/overlay_painter.hpp"
-#include "ui_widgets/pointer.hpp"
+#include <bbn/chart/palette.hpp>
+#include <bbn/chart/drawing.hpp>
+#include "../ui_widgets/overlay_painter.hpp"
+#include "../ui_widgets/pointer.hpp"
 
 #include <SDL.h>
 

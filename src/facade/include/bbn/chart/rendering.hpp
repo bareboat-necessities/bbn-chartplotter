@@ -3,6 +3,7 @@
 #include "layers.hpp"
 #include "target.hpp"
 #include "activity.hpp"
+#include "presentation.hpp"
 namespace bbn::chart {
 struct Image {
     unsigned width, height;
@@ -28,11 +29,11 @@ struct DeviceLost {};
 struct SurfaceSize {
     Point logical, framebuffer;
 };
-enum class PixelSpace { logical, framebuffer };
 class Rendering {
 public:
     Result<void> attach(RenderTarget);
     void detach();
+    Presentation* presentation() const noexcept;
     Result<void> resize(SurfaceSize);
     Result<void> setViewport(Viewport);
     Result<void> update();
@@ -49,6 +50,7 @@ public:
     Pixel geoToScreen(GeoPosition, PixelSpace space = PixelSpace::logical) const;
 
 private:
+    friend class Inspector;
     friend struct detail::Scene;
     explicit Rendering(detail::Scene& s) : scene(s) {}
     detail::Scene& scene;

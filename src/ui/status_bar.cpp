@@ -2,10 +2,10 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui/language.hpp"
-#include "ui/status_bar.hpp"
-#include "ui_widgets/overlay_painter.hpp"
-#include "ui_widgets/text_layout.hpp"
+#include "language.hpp"
+#include "status_bar.hpp"
+#include "../ui_widgets/overlay_painter.hpp"
+#include "../ui_widgets/text_layout.hpp"
 
 #include <SDL.h>
 

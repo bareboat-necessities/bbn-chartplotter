@@ -1,4 +1,4 @@
-#include "ui/language.hpp"
+#include "language.hpp"
 
 #include <algorithm>
 #include <array>
@@ -14,7 +14,7 @@ namespace chart::ui {
 namespace {
 using namespace std::string_view_literals;
 
-#include "ui/messages.inc"
+#include "messages.inc"
 
 constexpr bool validCatalogue() {
     std::string_view previous;

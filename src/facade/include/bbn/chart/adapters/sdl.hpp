@@ -1,5 +1,6 @@
 #pragma once
 #include "../target.hpp"
+#include "../inspector.hpp"
 struct SDL_Window;
 namespace bbn::chart::sdl {
 // Host owns the SDL video subsystem and Vulkan-capable window until detach.

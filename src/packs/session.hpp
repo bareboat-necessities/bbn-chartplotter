@@ -10,5 +10,5 @@ struct Session {
     bool activate{};
 };
 ::bbn::chart::PackReport manage(const Session&, const ::bbn::chart::PackRequest&, bool offline,
-                               std::stop_token, const std::function<void(double)>& progress);
+                               std::stop_token, const std::function<void(double)>& progress, std::ostream* log=nullptr);
 }

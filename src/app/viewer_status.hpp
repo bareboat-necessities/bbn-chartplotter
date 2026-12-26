@@ -16,7 +16,6 @@ inline ProviderLayers initialProviderLayers(const Options& options) {
     return {options.sources.selectedProviders(), options.portrayal == Portrayal::noaa};
 }
 
-enum class SafetyField { contour, depth };
 const char* safetyLabel(SafetyField field);
 std::string_view paletteLabel(chart::ChartPalette palette);
 

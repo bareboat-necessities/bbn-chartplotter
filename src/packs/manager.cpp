@@ -915,7 +915,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             if (report) {
                 auto& p = report->packs.emplace_back();
                 p.id=id;
-                p.name=m.value("name","");
+                p.name=m.value("name",id);
                 p.type=m.value("type","");
                 p.region=m.value("region","");
                 p.collection=m.value("collection","");
@@ -923,10 +923,26 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
                 p.terrain=m.value("terrain","");
                 p.installedRevision=old;
                 p.outdated=unusable;
-                p.expired=expired || expiredForecast(m);
+                p.generatedUtc=m.value("generated_utc","");
+                p.installedExpired=expired;
+                p.offerExpired=expiredForecast(m);
+                p.expired=p.installedExpired || p.offerExpired;
+                if(m.contains("coverage")) for(const auto& polygon:m.at("coverage").at("coordinates")) {
+                    auto& rings=p.coverage.emplace_back();
+                    for(const auto& source:polygon){
+                        auto& ring=rings.emplace_back();
+                        for(const auto& xy:source)ring.push_back({xy.at(0).get<double>(),xy.at(1).get<double>()});
+                    }
+                }
                 p.installedOnly=m.value("installed_only",false);
                 p.compressedBytes=m.value("compressed_size",U64{});
                 p.installedBytes=m.value("disk_usage",m.value("installed_size",U64{}));
+                if(p.type=="virtual"){
+                    if(m.contains("download_bytes") && m.at("download_bytes").is_number_unsigned())
+                        p.compressedBytes=m.at("download_bytes").get<U64>();
+                    for(auto key:{"installed_bytes","disk_usage"})
+                        if(m.contains(key)&&m.at(key).is_number_unsigned())p.installedBytes=m.at(key).get<U64>();
+                }
                 if (!outdated(m)) {
                     p.requiresNoaaAgreement=needsNoaaAgreement(m);
                     for (auto b:bounds(m)) p.bounds.push_back({b.west,b.south,b.east,b.north});
@@ -1112,14 +1128,14 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
 } // namespace
 
 api::PackReport manage(const Session& session,const api::PackRequest& request,bool offline,
-                       std::stop_token stop,const std::function<void(double)>& progress) {
+                       std::stop_token stop,const std::function<void(double)>& progress,std::ostream* log) {
     struct Discard final : std::streambuf {
         int_type overflow(int_type c) override { return traits_type::not_eof(c); }
         std::streamsize xsputn(const char*, std::streamsize n) override {return n;}
     } discard;
     std::ostream out(&discard);
     api::PackReport report;
-    auto code=execute({},out,stop,{},session,&request,&report,progress,offline);
+    auto code=execute({},log?*log:out,stop,{},session,&request,&report,progress,offline);
     if (code==agreementRequired) throw std::invalid_argument(std::string(noaaAgreement));
     require(!code,"Pack operation failed");
     return report;

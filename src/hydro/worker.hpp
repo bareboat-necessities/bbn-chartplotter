@@ -7,10 +7,6 @@
 #include <thread>
 
 namespace chart::hydro {
-struct Scene {
-    Report tides, currents;
-    std::string error;
-};
 class Worker {
 public:
     Worker(std::filesystem::path cache, bool offline, unsigned days, Provider provider, std::function<void()> wake);

@@ -34,6 +34,8 @@ template <class Work> Result<void> perform(std::stop_token stop, Work run) {
         if ((system && system->code() == std::errc::no_space_on_device) ||
             message.find("Not enough space") != message.npos)
             code = ErrorCode::insufficientSpace;
+        else if (message == packs::noaaAgreement)
+            code = ErrorCode::agreementRequired;
         else if (dynamic_cast<const std::invalid_argument*>(&e))
             code = ErrorCode::invalidArgument;
         else if (message.find("offline") != message.npos)
@@ -47,7 +49,32 @@ template <class Work> Result<void> perform(std::stop_token stop, Work run) {
         return Error{code, e.what()};
     }
 }
-} // namespace
+
+PackReport managePacks(const EngineOptions& settings,const PackRequest& request,std::stop_token token,
+                       const std::function<void(double)>& progress,std::ostream* log=nullptr) {
+                auto dir = cache(settings);
+                auto root = settings.storage.packDirectory;
+                if (root.empty())
+                    root = dir / "packs";
+                packs::Session session{root, packs::raster,
+                                       [&](const fs::path& media, bool offline, std::stop_token stop) {
+                                           auto catalogue = settings.storage.catalogue;
+                                           if (!media.empty() && fs::is_regular_file(media / "Signed101_PC_2.1.0.zip"))
+                                               catalogue = media / "Signed101_PC_2.1.0.zip";
+                                           native::prepareCatalogue(dir, catalogue, offline, stop);
+                                       }};
+                session.activate = true;
+                return packs::manage(session, request, settings.network.offline, token, progress,log);
+
+}
+ } // namespace
+Result<PackReport> Storage::processPacks(const PackRequest& request,std::stop_token stop,std::ostream& log){
+    native::PackScope scope(scene.mounts);
+    PackReport result;
+    auto status=perform(stop,[&] {result=managePacks(engine.options().snapshot(), request,stop,{},&log);});
+    if(!status)return status.error();
+    return result;
+}
 std::string_view Storage::noaaAgreement() const {
     return packs::noaaAgreement;
 }
@@ -65,19 +92,7 @@ Result<PackTask> Storage::packs(PackRequest request) {
          mounts = scene.mounts](std::stop_token token, const auto& progress) {
             native::PackScope scope(mounts);
             return perform(token, [&] {
-                auto dir = cache(settings);
-                auto root = settings.storage.packDirectory;
-                if (root.empty())
-                    root = dir / "packs";
-                packs::Session session{root, packs::raster,
-                                       [&](const fs::path& media, bool offline, std::stop_token stop) {
-                                           auto catalogue = settings.storage.catalogue;
-                                           if (!media.empty() && fs::is_regular_file(media / "Signed101_PC_2.1.0.zip"))
-                                               catalogue = media / "Signed101_PC_2.1.0.zip";
-                                           native::prepareCatalogue(dir, catalogue, offline, stop);
-                                       }};
-                session.activate = true;
-                *result = packs::manage(session, request, settings.network.offline, token, progress);
+                *result = managePacks(settings, request,token,progress);
             });
         },
         false, job);

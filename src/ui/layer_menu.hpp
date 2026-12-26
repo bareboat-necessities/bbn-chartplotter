@@ -3,10 +3,12 @@
 */
 
 #pragma once
+#include <bbn/chart/presentation.hpp>
 
-#include "render/overlays.hpp"
-#include "ui_widgets/overlay_painter.hpp"
-#include "ui_widgets/pointer.hpp"
+
+#include <bbn/chart/drawing.hpp>
+#include "../ui_widgets/overlay_painter.hpp"
+#include "../ui_widgets/pointer.hpp"
 
 #include <limits>
 #include <map>
@@ -19,7 +21,7 @@
 
 namespace chart {
 
-class Renderer;
+
 
 struct LayerMenuNumber {
     float value{}, minimum{}, maximum{}, step{};
@@ -87,8 +89,8 @@ public:
     void setButtonScale(double scale);
     bool handle(const SDL_Event& event);
     [[nodiscard]] std::vector<LayerVisibilityChange> takeChanges();
-    void draw(Renderer& renderer, bool showStatus);
-    void presented(Renderer& renderer);
+    void draw(bbn::chart::Presentation& renderer, bool showStatus);
+    void presented(bbn::chart::Presentation& renderer);
 
 private:
     struct Target {

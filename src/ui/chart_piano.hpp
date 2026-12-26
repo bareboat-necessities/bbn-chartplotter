@@ -4,11 +4,11 @@
 
 #pragma once
 
-#include "charts/chart_plan.hpp"
-#include "portrayal/palette.hpp"
-#include "render/overlays.hpp"
-#include "ui_widgets/overlay_painter.hpp"
-#include "ui_widgets/pointer.hpp"
+#include <bbn/chart/chart_stack.hpp>
+#include <bbn/chart/palette.hpp>
+#include <bbn/chart/drawing.hpp>
+#include "../ui_widgets/overlay_painter.hpp"
+#include "../ui_widgets/pointer.hpp"
 
 #include <SDL.h>
 
@@ -29,7 +29,7 @@ public:
     [[nodiscard]] double height() const { return visible_ ? 56 : 0; }
     // A manual zoom or departure from this cell resumes automatic selection.
     bool releaseReference();
-    void setStack(std::vector<ChartStackEntry> stack, const ActivePlan& plan, Point center = {});
+    void setStack(std::vector<ChartStackEntry> stack, const bbn::chart::StackSummary& plan, Point center = {});
     [[nodiscard]] bool current(Point center) const { return center == center_; }
     [[nodiscard]] const ChartStackEntry* centerChart(Point center) const {
         return current(center) && !top_.empty() ? find(top_) : nullptr;

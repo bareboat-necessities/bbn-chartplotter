@@ -1,5 +1,6 @@
 #pragma once
 #include "common.hpp"
+#include "view.hpp"
 #include <filesystem>
 #include <vector>
 namespace bbn::chart {
@@ -35,6 +36,10 @@ struct PackInfo {
     std::uint64_t compressedBytes{}, installedBytes{};
     std::vector<GeoBounds> bounds;
     bool outdated{}, expired{}, requiresNoaaAgreement{}, installedOnly{};
+    std::string generatedUtc;
+    bool installedExpired{}, offerExpired{};
+    // WGS84 MultiPolygon in longitude, latitude order. The first ring is exterior.
+    std::vector<std::vector<std::vector<Point>>> coverage;
 };
 struct PackReport {
     std::vector<PackInfo> packs;

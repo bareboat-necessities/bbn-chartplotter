@@ -4,10 +4,10 @@
 
 #pragma once
 
-#include "core/navigation.hpp"
+#include <bbn/chart/camera.hpp>
 #include <bbn/chart/engine.hpp>
-#include "render/window_scale.hpp"
-#include "ui_widgets/pointer.hpp"
+#include <bbn/chart/adapters/window_scale.hpp>
+#include "../ui_widgets/pointer.hpp"
 
 #include <SDL.h>
 
@@ -52,9 +52,10 @@ class Interaction {
 public:
     Interaction(SDL_Window* window, chart::Bounds home, bool exactView, bool fixedSnapshot,
                 std::optional<chart::View> savedHome, double initialRotation, double initialTilt,
-                bool reliefEnabled, chart::ReliefStyle reliefStyle)
+                bool reliefEnabled, chart::ReliefStyle reliefStyle, bbn::chart::EngineOptions config = {})
         : window_(window), home_(home), savedHome_(savedHome), initialRotation_(initialRotation),
-          initialTilt_(initialTilt), exactView_(exactView), fixedSnapshot_(fixedSnapshot) {
+          initialTilt_(initialTilt), exactView_(exactView), fixedSnapshot_(fixedSnapshot),
+          engine_(bbn::chart::Engine::create(std::move(config)).value()) {
         if (auto result=engine_->start(); !result) throw std::runtime_error(result.error().message);
         navigation_.setReliefStyle(reliefStyle);
         navigation_.setReliefEnabled(reliefEnabled);
@@ -361,7 +362,7 @@ private:
     std::optional<chart::View> savedHome_;
     double initialRotation_, initialTilt_;
     std::function<double(const chart::View&)> homeEnlargement_;
-    std::unique_ptr<bbn::chart::Engine> engine_ = bbn::chart::Engine::create().value();
+    std::unique_ptr<bbn::chart::Engine> engine_;
     bbn::chart::Actions& navigation_ = engine_->actions();
     bool exactView_{};
     bool fixedSnapshot_{};

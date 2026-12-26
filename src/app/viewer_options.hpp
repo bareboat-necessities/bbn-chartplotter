@@ -29,6 +29,7 @@ struct RadiusSelection {
 };
 
 struct Options {
+    std::filesystem::path packDirectory;
     chart::ChartSources sources;
     // The pack manager and the IHO catalogue may use the network. All else is offline.
     bool packsOnly{};

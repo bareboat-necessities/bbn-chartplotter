@@ -1,14 +1,13 @@
-#include "ui/pack_manager.hpp"
+#include "pack_manager.hpp"
 
-#include "packs/manager.hpp"
-#include "packs/noaa_agreement.hpp"
-#include "portrayal/palette.hpp"
-#include "render/renderer.hpp"
-#include "ui_widgets/overlay_painter.hpp"
-#include "ui_widgets/pointer.hpp"
+
+#include <bbn/chart/palette.hpp>
+#include <bbn/chart/drawing.hpp>
+#include "../ui_widgets/overlay_painter.hpp"
+#include "../ui_widgets/pointer.hpp"
 
 #include <SDL.h>
-#include <nlohmann/json.hpp>
+
 
 #include <atomic>
 #include <format>
@@ -22,8 +21,10 @@
 namespace chart::app {
 namespace {
 
-using Arguments = std::vector<std::string>;
-using Json = nlohmann::json;
+namespace api = bbn::chart;
+using api::PackAction;
+using api::PackRequest;
+using Request = std::optional<PackRequest>;
 using Ring = std::vector<Point>;
 
 struct Item {
@@ -32,35 +33,12 @@ struct Item {
     bool localOnly{}, outdated{}, expired{}, offerExpired{};
     std::vector<std::vector<Ring>> coverage;
 
-    explicit Item(const Json& p)
-        : id(p.at("id").get<std::string>()), name(p.value("name", id)), type(p.value("type", "")),
-          installed(p.value("installed_revision", "")), revision(p.value("revision", "")),
-          date(p.value("generated_utc", "")), terrain(p.value("terrain", "")),
-          download(p.value("compressed_size", std::uint64_t{})), size(p.value("installed_size", std::uint64_t{})) {
-        localOnly = p.value("installed_only", false);
-        outdated = p.value("outdated", false);
-        if (type == "hydro") {
-            expired = p.value("installed_predictions_expired", false);
-            offerExpired = p.value("predictions_expired", false);
-        }
-        if (type == "virtual") {
-            if (p.contains("download_bytes") && p.at("download_bytes").is_number_unsigned())
-                download = p.at("download_bytes").get<std::uint64_t>();
-            for (auto key : {"installed_bytes", "disk_usage"}) {
-                if (p.contains(key) && p.at(key).is_number_unsigned())
-                    size = p.at(key).get<std::uint64_t>();
-            }
-        }
-        if (!p.contains("coverage")) return;
-        for (const auto& polygon : p.at("coverage").at("coordinates")) {
-            auto& rings = coverage.emplace_back();
-            for (const auto& source : polygon) {
-                auto& ring = rings.emplace_back();
-                for (const auto& xy : source)
-                    ring.push_back({xy.at(0).get<double>(), xy.at(1).get<double>()});
-            }
-        }
-    }
+    explicit Item(api::PackInfo p)
+        : id(std::move(p.id)), name(std::move(p.name)), type(std::move(p.type)),
+          installed(std::move(p.installedRevision)), revision(std::move(p.revision)),
+          date(std::move(p.generatedUtc)), terrain(std::move(p.terrain)), download(p.compressedBytes),
+          size(p.installedBytes), localOnly(p.installedOnly), outdated(p.outdated),
+          expired(p.installedExpired), offerExpired(p.offerExpired), coverage(std::move(p.coverage)) {}
 
     bool update() const { return !installed.empty() && !revision.empty() && installed != revision; }
 
@@ -148,7 +126,10 @@ enum class Filter { all, installed, viewport, center, boat };
 } // namespace
 
 struct PackManager::Panel {
-    explicit Panel(bool offline) : offline(offline), wake(SDL_RegisterEvents(1)) {}
+    Panel(bool offline, Process handler, std::string_view text)
+        : process(std::move(handler)), notice(text), offline(offline), wake(SDL_RegisterEvents(1)) {}
+    Process process;
+    std::string notice;
     ~Panel() { cancel = true; }
 
     bool offline{}, visible{}, dirty{}, busy{}, confirm{}, retry{};
@@ -164,7 +145,7 @@ struct PackManager::Panel {
     bool touch{};
     std::string selected, status, local;
     Catalogue catalogue;
-    Arguments previous;
+    Request previous;
 
     struct Button { Bounds box; std::string title; std::function<void()> action; };
     std::vector<Button> controls;
@@ -189,9 +170,9 @@ struct PackManager::Panel {
         SDL_PushEvent(&event);
     }
 
-    void launch(Arguments args = {}) {
+    void launch(Request args = {}) {
         if (busy) return;
-        status = args.empty() ? "Reading pack catalogue…" : "Working…";
+        status = !args ? "Reading pack catalogue…" : "Working…";
         previous = args;
         agreement = false;
         retry = cancel = false;
@@ -202,7 +183,7 @@ struct PackManager::Panel {
             status = "Unable to register pack events";
             return;
         }
-        worker = std::jthread([this, args = std::move(args)]() mutable {
+        worker = std::jthread([this, args = std::move(args)](std::stop_token stop) mutable {
             SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
             Result result;
             Progress lines;
@@ -221,32 +202,30 @@ struct PackManager::Panel {
             };
             std::ostream log(&lines);
             try {
-                if (!args.empty()) {
-                    if (offline) args.emplace_back("--offline");
-                    const int code = bbn::packs::run(args, log, &cancel);
-                    if (code == bbn::packs::agreementRequired) {
+                if (args) {
+                    auto report = process(*args, stop, log);
+                    if (!report && report.error().code == api::ErrorCode::agreementRequired) {
                         result.agreement = true;
-                    } else if (code != 0) {
+                    } else if (!report) {
                         result.retry = true;
                         log.flush();
-                        result.message = lines.latest.empty() ? "Operation failed" : lines.latest;
+                        result.message = report.error().message;
                     } else {
-                        result.message = args.front() == "--verify-pack" ? "Verified" :
+                        result.message = args->action == PackAction::verify ? "Verified" :
                             "Done. Reopen the viewer to refresh chart coverage.";
                     }
                 }
                 if (!cancel && !result.retry && !result.agreement) {
                     auto read = [&](bool localOnly) {
-                        Arguments query{localOnly ? "--list-installed-packs" : "--list-packs", "--json"};
-                        if (localOnly) query.emplace_back("--offline");
+                        PackRequest query;
+                        query.action = localOnly ? PackAction::installed : PackAction::available;
                         std::ostringstream out;
-                        if (bbn::packs::run(query, out, &cancel) != 0)
-                            throw std::runtime_error("Catalogue unavailable");
-                        const auto json = Json::parse(out.str());
+                        auto report = process(query, stop, out);
+                        if (!report) throw std::runtime_error(report.error().message);
                         Catalogue data;
-                        data.available = json.value("available_space", std::uint64_t{});
-                        for (const auto& p : json.at("packs")) {
-                            auto& item = data.items.emplace_back(p);
+                        data.available = report.value().availableBytes;
+                        for (auto& p : report.value().packs) {
+                            auto& item = data.items.emplace_back(std::move(p));
                             if (localOnly) {
                                 item.localOnly = true;
                                 if (item.installed.empty()) item.installed = item.revision;
@@ -255,7 +234,7 @@ struct PackManager::Panel {
                         result.catalogue = std::move(data);
                     };
                     try {
-                        read(offline || (!args.empty() && args.front() == "--install-pack"));
+                        read(offline || (args && args->action == PackAction::installMedia));
                     } catch (const std::exception&) {
                         if (offline || cancel) throw;
                         read(true);
@@ -268,7 +247,7 @@ struct PackManager::Panel {
             }
             {
                 std::lock_guard lock(mutex);
-                if (cancel && (args.empty() || result.retry)) {
+                if (cancel && (!args || result.retry)) {
                     result.message = "Paused";
                     result.retry = true;
                 }
@@ -296,7 +275,7 @@ struct PackManager::Panel {
         confirm = false;
         if (agreement) {
             agreement = false;
-            previous.clear();
+            previous.reset();
             status = "NOAA agreement declined. Installation cancelled.";
         } else if (!local.empty()) local.clear();
         else if (!selected.empty()) selected.clear();
@@ -306,10 +285,11 @@ struct PackManager::Panel {
     }
 
     bool input(const SDL_Event&, Point);
-    void paint(Renderer&);
+    void paint(bbn::chart::ScreenCanvas&);
 };
 
-PackManager::PackManager(bool offline) : panel_(std::make_unique<Panel>(offline)) {}
+PackManager::PackManager(bool offline, Process process, std::string_view text)
+    : panel_(std::make_unique<Panel>(offline, std::move(process), text)) {}
 PackManager::~PackManager() = default;
 bool PackManager::open() const { return panel_->visible; }
 
@@ -374,7 +354,7 @@ void PackManager::setTouch(bool touch) {
     if (std::exchange(panel_->touch, touch) != touch) panel_->dirty = true;
 }
 
-void PackManager::draw(Renderer& renderer, Point size, ChartPalette palette, const View& view,
+void PackManager::draw(bbn::chart::ScreenCanvas& renderer, Point size, ChartPalette palette, const View& view,
                        std::optional<GeoPoint> boat) {
     auto& p = *panel_;
     if (!p.visible && p.overlays.empty()) return;
@@ -387,7 +367,7 @@ void PackManager::draw(Renderer& renderer, Point size, ChartPalette palette, con
     if (p.dirty) p.paint(renderer);
 }
 
-void PackManager::Panel::paint(Renderer& renderer) {
+void PackManager::Panel::paint(bbn::chart::ScreenCanvas& renderer) {
     dirty = false;
     controls.clear();
     auto paint = overlays.painter();
@@ -421,7 +401,7 @@ void PackManager::Panel::paint(Renderer& renderer) {
         const auto bodyFont = std::min(font,14.);
         const auto lineHeight = bodyFont * 1.45;
         const auto columns = static_cast<std::size_t>((w-28)/bodyFont);
-        const auto text = bbn::packs::noaaAgreement;
+        const std::string_view text = notice;
         auto pos = offsets.back();
         label(area(0),"NOAA ENC agreement",accent,font);
         for (double y=unit; pos<text.size() && y+lineHeight<=h-unit; y+=lineHeight) {
@@ -442,14 +422,14 @@ void PackManager::Panel::paint(Renderer& renderer) {
             button(area(h-unit,2,3),"Next",[this,pos]{offsets.push_back(pos);},true);
         else button(area(h-unit,2,3),"I agree",[this]{
             auto args=previous;
-            args.emplace_back("--accept-noaa-enc");
+            args->acceptNoaaAgreement = true;
             launch(std::move(args));
         },true);
     } else if (visible && w >= 160 && h >= 120) {
         box({l,t,l+w,t+h},base,accent,250);
         button(area(0,0,4), selected.empty() && local.empty() ? "Close" : "Back", [this]{ back(); });
         label({l+w/4,t,l+3*w/4,t+unit}, offline ? "Offline packs" : "Chart packs", ink, font+2);
-        if (busy) button(area(0,3,4), cancel ? "Pausing…" : "Pause", [this]{ cancel = true; });
+        if (busy) button(area(0,3,4), cancel ? "Pausing…" : "Pause", [this]{ cancel = true; worker.request_stop(); });
         else if (retry) button(area(0,3,4), status == "Paused" ? "Resume" : "Retry", [this]{ launch(previous); }, true);
         else button(area(0,3,4), "Refresh", [this]{ launch(); });
         const auto footer = h - unit;
@@ -460,7 +440,10 @@ void PackManager::Panel::paint(Renderer& renderer) {
             label(area(unit),"Install a local pack from this file?",ink,font);
             label(area(2*unit),local,accent,font);
             if (!busy) button(area(footer-unit),"Install", [this]{
-                launch({"--install-pack", std::exchange(local,{})});
+                PackRequest request;
+                request.action = PackAction::installMedia;
+                request.media.emplace_back(std::filesystem::u8path(std::exchange(local,{})));
+                launch(std::move(request));
             }, true);
         } else if (found != catalogue.items.end()) {
             const Item& p = *found;
@@ -495,18 +478,20 @@ void PackManager::Panel::paint(Renderer& renderer) {
                 if (!offline && !p.localOnly && !p.offerExpired && !p.revision.empty()) {
                     if (p.installed.empty() || p.update())
                         button(area(footer-2*unit,0,2), p.update() ? "Update" : "Download", [this]{
-                            launch({"--download-pack", selected});
+                            launch(PackRequest{PackAction::install, {selected}});
                         },true);
                     if (!p.terrain.empty())
                         button(area(footer-2*unit,1,2),"Charts + 3D",[this]{
-                            launch({"--download-pack", selected, "--with-3d"});
+                            PackRequest request{PackAction::install, {selected}};
+                            request.matchingTerrain = true;
+                            launch(std::move(request));
                         },true);
                 }
                 if (!p.installed.empty()) {
-                    button(area(footer-unit,0,2),"Verify",[this]{ launch({"--verify-pack",selected}); });
+                    button(area(footer-unit,0,2),"Verify",[this]{ launch(PackRequest{PackAction::verify, {selected}}); });
                     button(area(footer-unit,1,2),confirm ? "Confirm removal" : "Remove",[this]{
                         if (confirm) {
-                            launch({"--remove-pack",selected});
+                            launch(PackRequest{PackAction::remove, {selected}});
                             selected.clear();
                         } else confirm = true;
                     },confirm);

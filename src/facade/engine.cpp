@@ -111,6 +111,7 @@ struct Engine::Impl {
     detail::Scene scene{events, options};
 #ifndef BBN_CHART_CAMERA_ONLY
     Storage storage;
+    Environment environment{scene};
 #endif
     std::atomic<EngineState> state{EngineState::created};
     bool dispatching{};
@@ -244,6 +245,7 @@ Queries& Engine::queries() noexcept {
 }
 #endif
 #ifndef BBN_CHART_CAMERA_ONLY
+Environment& Engine::environment() noexcept {return impl->environment;}
 Storage& Engine::storage() noexcept {
     return impl->storage;
 }
@@ -422,6 +424,9 @@ void Engine::shutdown() noexcept {
     impl->scheduler.close();
     if (impl->worker.joinable())
         impl->worker.join();
+#ifndef BBN_CHART_CAMERA_ONLY
+    impl->environment.stop();
+#endif
     impl->scene.close();
     impl->state = EngineState::stopped;
 }

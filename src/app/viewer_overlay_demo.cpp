@@ -155,7 +155,7 @@ void showOverlayDemo(const Options& options) {
     if (!window) throw std::runtime_error(SDL_GetError());
     setWindowScale(window.get(), fitMagnification({options.magnify.value_or(1)}, options.uiScale.value_or(1),
                                                   {double(options.width), double(options.height)}).window);
-    SelectionInspector inspector(options.pickTolerance, options.rendering.resources);
+    bbn::chart::Inspector inspector(options.pickTolerance);
     TouchCrosshair crosshair(options.touchCrosshair);
     const NoaaArea bay{-122.61, 37.72, -122.25, 37.89};
     Interaction interaction(window.get(), initialBounds(options.view.value_or(bay)), options.view.has_value(),

@@ -2,11 +2,11 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui/language.hpp"
-#include "ui/layer_menu.hpp"
-#include "ui_widgets/panel_colors.hpp"
-#include "ui_widgets/shapes.hpp"
-#include "render/renderer.hpp"
+#include "language.hpp"
+#include "layer_menu.hpp"
+#include "../ui_widgets/panel_colors.hpp"
+#include "../ui_widgets/shapes.hpp"
+#include <bbn/chart/drawing.hpp>
 
 #include <SDL.h>
 
@@ -447,7 +447,7 @@ bool LayerMenu::handle(const SDL_Event& event) {
     return pointer(event);
 }
 
-void LayerMenu::draw(Renderer& renderer, bool showStatus) {
+void LayerMenu::draw(bbn::chart::Presentation& renderer, bool showStatus) {
     const auto entries = model_.entries();
     const bool showBadge = showStatus && !open() && hidden_;
     if (!redraw_ && statusVisible_ == showBadge) return;
@@ -548,7 +548,7 @@ void LayerMenu::draw(Renderer& renderer, bool showStatus) {
     }
 }
 
-void LayerMenu::presented(Renderer& renderer) {
+void LayerMenu::presented(bbn::chart::Presentation& renderer) {
     if (overlays_.empty()) return;
     ready_ = !overlays_.missing(renderer.unavailableUi());
     if (!ready_ && press_) press_->target.reset();

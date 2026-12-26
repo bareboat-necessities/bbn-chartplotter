@@ -384,25 +384,31 @@ target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::
     PRIVATE deps::chart-data deps::screen-text deps::catalogue)
 
 endif()
-if(BBN_BUILD_VIEWER_UI)
-add_library(chart-language STATIC src/ui/language.cpp)
-target_include_directories(chart-language PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
+# UI targets use only peer headers and the public SDK. Keep legacy directory
+# link defaults away from their include paths and the SDK adapters.
+get_property(bbn_legacy_links DIRECTORY PROPERTY LINK_LIBRARIES)
+set_property(DIRECTORY PROPERTY LINK_LIBRARIES "")
+if(BBN_BUILD_SDL_ADAPTER OR BBN_BUILD_VIEWER_UI)
+add_library(chart-language STATIC src/ui/language.cpp src/ui_widgets/text_layout.cpp)
+target_include_directories(chart-language PRIVATE src/facade/include)
 
+endif()
+if(BBN_BUILD_VIEWER_UI)
 # Reusable widgets, without charts, navigation or translations.
 add_library(chart-ui-widgets STATIC
-    src/ui_widgets/pointer.cpp src/ui_widgets/text_layout.cpp src/ui_widgets/touch_controls.cpp)
-target_link_libraries(chart-ui-widgets PUBLIC chart-renderer)
+    src/ui_widgets/pointer.cpp src/ui_widgets/touch_controls.cpp)
+target_include_directories(chart-ui-widgets PUBLIC src/facade/include)
+target_link_libraries(chart-ui-widgets PUBLIC deps::sdl chart-language)
 
 add_library(chart-ui STATIC
-    src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/man_overboard.cpp src/ui/measure_tool.cpp src/ui/layer_menu.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
+    src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/man_overboard.cpp src/ui/measure_tool.cpp src/ui/layer_menu.cpp src/ui/status_bar.cpp
     src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
 add_library(BBN::ChartViewerUI ALIAS chart-ui)
 target_sources(chart-ui PRIVATE src/ui/pack_manager.cpp)
-target_include_directories(chart-ui PRIVATE "${NLOHMANN_INCLUDE_DIR}")
-target_link_libraries(chart-ui PUBLIC BBN::ChartEngine chart-renderer chart-language chart-ui-widgets)
+
+target_link_libraries(chart-ui PUBLIC BBN::ChartEngine chart-language chart-ui-widgets)
 if(TARGET chart-feature-store)
     # SelectionInspector's public header depends on the same feature configuration in every consumer.
-    target_link_libraries(chart-ui PUBLIC chart-feature-store)
     target_sources(chart-ui PRIVATE src/ui/geography.cpp)
     target_compile_definitions(chart-ui PUBLIC BBN_HAS_FEATURE_DATABASE)
 endif()
@@ -428,9 +434,9 @@ set(CLI_SOURCES
     src/app/cli/resources.cpp)
 set(LOADER_SOURCES src/app/background_loader.cpp src/app/loader_selection.cpp ${BACKGROUND_LOADER_SOURCES})
 set(VIEWER_MODEL_SOURCES src/app/viewer_startup.cpp src/app/viewer_status.cpp)
-target_sources(ChartEngine PRIVATE src/facade/storage.cpp src/facade/runtime.cpp src/app/viewer_startup.cpp
+target_sources(ChartEngine PRIVATE src/facade/storage.cpp src/facade/environment.cpp src/facade/runtime.cpp src/app/viewer_startup.cpp
     src/app/cli/cached_preparation.cpp src/app/cli/chart_commands.cpp src/app/cli/relief_commands.cpp
-    src/ui/magnification.cpp)
+    src/facade/magnification.cpp src/facade/marks.cpp)
 target_link_libraries(ChartEngine PRIVATE chart-data deps::chart-data deps::sdl)
 if(TARGET chart-feature-store)
     target_compile_definitions(ChartEngine PRIVATE BBN_HAS_FEATURE_DATABASE)
@@ -443,9 +449,12 @@ if(BUILD_TESTING)
     set_tests_properties(facade-storage PROPERTIES TIMEOUT 30)
 endif()
 if(BBN_BUILD_SDL_ADAPTER)
-add_library(ChartEngineSDL STATIC src/facade/sdl.cpp src/app/palette_loader.cpp src/app/noaa_view_loader.cpp ${LOADER_SOURCES})
+add_library(ChartEngineSDL STATIC src/facade/sdl.cpp src/facade/inspection.cpp src/app/palette_loader.cpp src/app/noaa_view_loader.cpp ${LOADER_SOURCES})
 add_library(BBN::ChartEngineSDL ALIAS ChartEngineSDL)
-target_link_libraries(ChartEngineSDL PUBLIC BBN::ChartEngine deps::sdl PRIVATE chart-renderer deps::chart-data)
+if(TARGET chart-ui)
+    target_link_libraries(chart-ui PUBLIC ChartEngineSDL)
+endif()
+target_link_libraries(ChartEngineSDL PUBLIC BBN::ChartEngine deps::sdl PRIVATE chart-renderer chart-language deps::chart-data)
 if(TARGET chart-feature-store)
     target_link_libraries(ChartEngineSDL PRIVATE chart-feature-store)
     target_compile_definitions(ChartEngineSDL PRIVATE BBN_HAS_FEATURE_DATABASE)
@@ -456,6 +465,7 @@ add_library(BBN::ChartEngineVulkan ALIAS ChartEngineVulkan)
 target_link_libraries(ChartEngineVulkan INTERFACE BBN::ChartEngineSDL Vulkan::Vulkan)
 endif()
 endif()
+set_property(DIRECTORY PROPERTY LINK_LIBRARIES "${bbn_legacy_links}")
 if(BBN_INSTALL_SDK)
     include(cmake/sdk.cmake)
 endif()
@@ -604,7 +614,7 @@ if(BUILD_TESTING)
     # Drive the touch panel without a live network, window or Vulkan device.
     add_executable(pack-ui-tests tests/pack_ui_tests.cpp src/ui/pack_manager.cpp src/ui_widgets/pointer.cpp
                    src/core/coordinates.cpp src/core/navigation.cpp)
-    target_include_directories(pack-ui-tests PRIVATE src "${NLOHMANN_INCLUDE_DIR}")
+    target_include_directories(pack-ui-tests PRIVATE src src/facade/include)
     target_link_libraries(pack-ui-tests PRIVATE Threads::Threads deps::sdl)
     add_test(NAME pack-ui-tests COMMAND pack-ui-tests)
     set_tests_properties(pack-ui-tests PROPERTIES TIMEOUT 15)
@@ -854,11 +864,11 @@ if(BUILD_TESTING)
     add_test(NAME touch-crosshair-tests COMMAND touch-crosshair-tests)
     set_tests_properties(touch-crosshair-tests PROPERTIES TIMEOUT 5)
     add_executable(touch-controls-tests tests/touch_controls_tests.cpp)
-    target_link_libraries(touch-controls-tests PRIVATE chart-ui-widgets)
+    target_link_libraries(touch-controls-tests PRIVATE chart-ui-widgets chart-renderer)
     add_test(NAME touch-controls-tests COMMAND touch-controls-tests)
     set_tests_properties(touch-controls-tests PROPERTIES TIMEOUT 5)
     add_executable(ui-widget-tests tests/ui_widget_tests.cpp)
-    target_link_libraries(ui-widget-tests PRIVATE chart-ui-widgets)
+    target_link_libraries(ui-widget-tests PRIVATE chart-ui-widgets chart-renderer)
     add_test(NAME ui-widget-tests COMMAND ui-widget-tests)
     set_tests_properties(ui-widget-tests PROPERTIES TIMEOUT 5)
     add_executable(status-bar-tests tests/status_bar_tests.cpp)
