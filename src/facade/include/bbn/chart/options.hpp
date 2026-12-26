@@ -159,6 +159,8 @@ public:
 
 private:
     friend class Engine;
+    friend class Layers;
+    friend class Actions;
     Options(EngineOptions, Events&);
     Result<Changes> replace(const std::function<void(EngineOptions&)>&);
     struct Impl;

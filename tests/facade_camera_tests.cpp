@@ -63,6 +63,21 @@ int main() {
     engine->processEvents();
     CHECK(changes == 1);
     CHECK((notified == std::vector{Layer::nauticalCharts, Layer::soundings}));
+    auto style = a.view().relief;
+    style.depthExaggeration = 9;
+    a.setReliefStyle(style);
+    CHECK(l.hide(Layer::graticule));
+    CHECK(a.view().relief.depthExaggeration == 9);
+    a.setReliefEnabled(false);
+    CHECK(l.show(Layer::graticule));
+    CHECK(!engine->options().snapshot().terrain.enabled);
+    CHECK(l.show(Layer::soundings));
+    auto config = engine->options().snapshot();
+    config.display.soundings = false;
+    CHECK(engine->options().apply(config));
+    CHECK(l.toggle(Layer::soundings));
+    CHECK(l.status(Layer::soundings).requested);
+    CHECK(engine->options().snapshot().display.soundings);
 #ifndef BBN_CHART_CAMERA_ONLY
     GeoPosition path[]{{0, 179}, {0, -179}, {0, -178}};
     auto measurement = measure(path).value();

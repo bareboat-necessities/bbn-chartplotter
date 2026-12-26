@@ -87,14 +87,27 @@ void Actions::restore(View v, Point size) {
     scene.changed(before);
 }
 void Actions::setReliefEnabled(bool enabled) {
-    auto before = view();
-    scene.camera.setReliefEnabled(enabled);
-    scene.changed(before);
+    (void)(enabled ? scene.layers.show(Layer::terrain) : scene.layers.hide(Layer::terrain));
 }
 void Actions::setReliefStyle(ReliefStyle style) {
-    auto before = view();
-    scene.camera.setReliefStyle(style);
-    scene.changed(before);
+    auto r = scene.options.replace([&](EngineOptions& o) {
+        auto& t = o.terrain;
+        t.tiltThreshold = style.tiltThreshold;
+        t.landExaggeration = style.landExaggeration;
+        t.depthExaggeration = style.depthExaggeration;
+        t.mode = static_cast<TerrainMode>(style.mode);
+        t.shadeStrength = style.shadeStrength;
+        t.lightAzimuth = style.lightAzimuth;
+        t.lightElevation = style.lightElevation;
+        t.opacity = style.opacity;
+        t.lodErrorPixels = style.lodErrorPixels;
+        t.showLand = style.showLand;
+        t.showWater = style.showWater;
+        t.showLabels = style.showLabels;
+        t.showAids = style.showAids;
+    });
+    if (r)
+        scene.sync();
 }
 void Actions::panByPixels(Pixel p) {
     if (!valid(p))
@@ -154,11 +167,13 @@ Result<void> Actions::zoomAtPosition(GeoPosition p, double factor) {
 Result<void> Actions::openCell(std::string id) {
     if (id.empty())
         return invalid();
-    auto options = scene.options.get(&EngineOptions::charts);
-    auto& cells = id.find(':') == id.npos ? options.noaaCells : options.remoteCells;
-    if (std::ranges::find(cells, id) == cells.end())
-        cells.push_back(std::move(id));
-    if (auto r = scene.options.set(&EngineOptions::charts, std::move(options)); !r)
+    auto r = scene.options.replace([&](EngineOptions& config) {
+        auto& options = config.charts;
+        auto& cells = id.find(':') == id.npos ? options.noaaCells : options.remoteCells;
+        if (std::ranges::find(cells, id) == cells.end())
+            cells.push_back(std::move(id));
+    });
+    if (!r)
         return r.error();
     scene.sync();
     return reloadVisibleCharts();
@@ -238,10 +253,12 @@ void Actions::cancelTransition() {
 Result<void> Actions::openChart(std::filesystem::path path) {
     if (path.empty())
         return invalid();
-    auto o = scene.options.get(&EngineOptions::charts);
-    o.localInputs.push_back(std::move(path));
-    o.automaticRegionalProviders = false;
-    if (auto r = scene.options.set(&EngineOptions::charts, std::move(o)); !r)
+    auto r = scene.options.replace([&](EngineOptions& config) {
+        auto& o = config.charts;
+        o.localInputs.push_back(std::move(path));
+        o.automaticRegionalProviders = false;
+    });
+    if (!r)
         return r.error();
     scene.sync();
     return reloadVisibleCharts();

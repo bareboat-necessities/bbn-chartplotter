@@ -625,8 +625,9 @@ struct ViewerState {
             } else if (update->atlas && prepared != charts.end() && (*prepared)->atlas->layout != update->atlas->layout) {
                 update->error = "its symbol layout does not match the prepared charts";
             }
+            if (update->error.empty() && !renderer.setAtlas(*update->atlas))
+                update->error = "insufficient GPU memory for the symbol atlas";
             if (update->error.empty()) {
-                renderer.setAtlas(*update->atlas);
                 status.palette = update->palette;
                 renderer.setBasemapPalette(status.palette);
                 std::cout << paletteLabel(status.palette) << " palette" << std::endl;

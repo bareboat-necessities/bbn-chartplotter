@@ -297,6 +297,7 @@ struct VisibleTile {
     std::optional<std::size_t> chartIndex{};
     float glyphScale{1};
     bool aboveCoverage{}; // Stands in for the same aid on a finer chart above.
+    bool chartText{}, lightFigure{};
 };
 
 struct BasemapDrawGroup {
@@ -753,7 +754,8 @@ public:
         overlayView_.reset();
     }
     void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles, std::optional<bool> hierarchyPending);
-    void setAtlas(const SymbolAtlas& atlas);
+    bool setAtlas(const SymbolAtlas& atlas);
+    void resetAtlas() { symbolAtlasLoaded_ = false; }
     void showOriginalRaster(bool original) { originalRaster_ = original; }
     void setRaster(const Raster& raster);
     void clearRaster();
