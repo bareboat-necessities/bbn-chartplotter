@@ -110,8 +110,7 @@ private:
     };
     struct Press {
         Target target; // None once the press can no longer act.
-        std::optional<widgets::Finger> finger;
-        Uint8 button{};
+        widgets::PointerOwner owner;
         Point start, position;
         Point gripped; // Point position on screen when the press began.
         bool moved{};

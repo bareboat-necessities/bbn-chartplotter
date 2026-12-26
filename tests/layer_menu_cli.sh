@@ -164,7 +164,41 @@ xdotool key --delay 120 Home Down Down Down Down Down space End Return
 wait_for 'Peru without Brazil' status_contains ' | Providers noaa, usace, elwis, peru, openseamap, noaa-tiles'
 close_plotter
 
+# Man overboard without a position feed. The key starts the clock and a click sets
+# the mark, which outlives a killed viewer and holds off the Esc that would close it.
+log="$work/overboard.log"
+mark="$work/cache/man-overboard"
+start_plotter() {
+    "$plotter" --offline --basemap-only --no-basemap --view=-10,40,10,55 \
+        --size 800x600 --cache-dir "$work/cache" > "$log" 2>&1 &
+    plotter_pid=$!
+    window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
+    xdotool windowfocus --sync "$window"
+    wait_for 'a settled view' settled_view
+}
+# Something in the way of the file stands for a full disk, which gets another chance.
+mkdir -p "$mark/obstacle"
+start_plotter
+xdotool key ctrl+space
+wait_for 'a mark without a position' grep -q '^Man overboard | .* UTC | no position$' "$log"
+xdotool mousemove --window "$window" 300 200 click 1
+wait_for 'a mark on the chart' grep -Eq '^Man overboard \| .* UTC \| [0-9]+°[0-9.]+′N  [0-9]+°[0-9.]+′W$' "$log"
+xdotool key --delay 150 Escape Escape ctrl+s
+wait_for 'a viewer that stays open' status_equals 'Viewer status | Hidden'
+rm -r "$mark"
+wait_for 'the retried mark' test -f "$mark"
+cp "$mark" "$work/marked"
+kill -KILL "$plotter_pid"
+wait "$plotter_pid" 2>/dev/null || true
+log="$work/overboard-restart.log"
+start_plotter
+cmp "$mark" "$work/marked"
+xdotool key --delay 150 Escape Return
+wait_for 'the end of the mark' grep -qx 'Man overboard | ended' "$log"
+wait_for 'the removed mark' test ! -e "$mark"
+close_plotter
+
 if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work/"*.log; then
     exit 1
 fi
-printf '%s\n' 'Layer menu mouse controls, keyboard cancel and restore, independent providers, chart and terrain switches, and removed number shortcuts passed.'
+printf '%s\n' 'Layer menu mouse controls, keyboard cancel and restore, independent providers, chart and terrain switches, removed number shortcuts and a man overboard mark passed.'

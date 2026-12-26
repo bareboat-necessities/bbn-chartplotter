@@ -119,6 +119,11 @@ struct ViewerState {
     int presented = 0;
     Activity chartActivity{Activity::idle};
     std::optional<chart::NoaaSession> lastSaved = startup.saved;
+    std::optional<ManOverboardMark> seenMark{}; // Of the last look, for changes.
+    ManOverboardMark lastMark{}; // The one to save, or to remove once it has ended.
+    bool markPending = false;    // The disk may not agree yet.
+    std::chrono::steady_clock::time_point nextMarkSave{};
+    static constexpr std::chrono::seconds markRetry{2};
     bool reportedSaveError = false;
     bool discoveredInventory = false;
     // Chart vertices hold palette tokens, so a palette change only swaps the
@@ -232,6 +237,13 @@ struct ViewerState {
         return true;
     }
 
+    void closeSafetyInput() {
+        if (!status.safetyInput) return;
+        status.safetyInput.reset();
+        SDL_StopTextInput();
+        dirty = true;
+    }
+
     bool handleSafetyInput(const SDL_Event& event) {
         const auto key = event.type == SDL_KEYDOWN ? event.key.keysym.sym : SDLK_UNKNOWN;
         if (initialReady && followViewport && !status.official &&
@@ -250,8 +262,7 @@ struct ViewerState {
             }
             status.safetyError.clear();
         } else if (key == SDLK_ESCAPE) {
-            status.safetyInput.reset();
-            SDL_StopTextInput();
+            closeSafetyInput();
         } else if (key == SDLK_BACKSPACE) {
             if (!status.safetyText.empty()) status.safetyText.pop_back();
             status.safetyError.clear();
@@ -273,8 +284,7 @@ struct ViewerState {
                                     0, 0, {}, {}, {}};
                     loader.requestSafety(status.requestedSafety, chartViewport(interaction.view(), windowSize(window.get())));
                 }
-                status.safetyInput.reset();
-                SDL_StopTextInput();
+                closeSafetyInput();
             } catch (const std::invalid_argument& failure) {
                 status.safetyError = failure.what();
             }
@@ -315,6 +325,39 @@ struct ViewerState {
         }
     }
 
+    // The mark outlives a crash or a power cut. A slow disk must not hold up its
+    // panel, so this comes after the frame. A full disk gets another chance.
+    void keepManOverboard(bool closing = false) {
+        if (startup.batchMode) return;
+        const auto& mark = ui.manOverboard().mark();
+        const bool changed = mark != seenMark;
+        if (changed) {
+            if (!seenMark) closeSafetyInput();
+            if (mark) lastMark = *mark;
+            seenMark = mark;
+            markPending = true;
+            std::clog << "Man overboard | " << (mark ? describe(*mark) : "ended") << std::endl;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (!markPending || (!changed && !closing && now < nextMarkSave)) return;
+        const auto& directory = options.sources.cacheDirectory;
+        try {
+            if (mark) writeManOverboard(directory, lastMark);
+            else removeManOverboard(directory, lastMark);
+            markPending = false;
+        } catch (const std::exception& failure) {
+            if (changed) std::cerr << "Could not save the man overboard mark: " << failure.what() << '\n';
+            nextMarkSave = now + markRetry;
+        }
+    }
+
+    void restoreManOverboard() {
+        seenMark = readManOverboard(options.sources.cacheDirectory);
+        if (!seenMark) return;
+        lastMark = *seenMark;
+        ui.restoreManOverboard(lastMark);
+    }
+
     void handle(SDL_Event event) {
         if (event.type == SDL_WINDOWEVENT) magnify();
         toLogicalPixels(event, windowScale(window.get()));
@@ -344,7 +387,8 @@ struct ViewerState {
             }
         }
 #endif
-        if (!ui.menuOpen() && handleSafetyInput(event)) return;
+        if (ManOverboard::shortcut(event)) closeSafetyInput();
+        else if (!ui.menuOpen() && handleSafetyInput(event)) return;
         if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) dirty = true;
         const auto magnification = status.layers.magnification;
         const auto input = ui.handle(event, size, interaction);
@@ -388,6 +432,7 @@ struct ViewerState {
             dirty = true;
             break;
         case Interaction::Action::navigate:
+            ui.releaseManOverboard();
             if (previousView.center != interaction.view().center) ui.suspendFollow();
             if (previousView.rotation != interaction.view().rotation ||
                 (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_r))
@@ -427,22 +472,26 @@ struct ViewerState {
         const bool rasterUploadBlocked = visible && renderer.visibilityReport().resourceLimitedRasterPages != 0;
         if (!dirty || !visible) {
             const chart::terrain_trace::Scope trace("canvas_event_wait");
+            // The clock of a man overboard mark runs without any event, and so does another try to save it.
+            auto clock = visible ? ui.manOverboard().wait() : std::nullopt;
+            if (markPending) clock = std::min<std::chrono::milliseconds>(clock.value_or(markRetry), markRetry);
+            const auto wait = [&](int longest) {
+                return SDL_WaitEventTimeout(&event, clock ? std::min(longest, int(clock->count())) : longest);
+            };
             const bool basemapPending = !basemap.settled();
             if (visible && (feed || ui.orientation.moving)) {
-                if (SDL_WaitEventTimeout(&event, ui.orientation.moving ? 16 : 40)) handle(event);
+                if (wait(ui.orientation.moving ? 16 : 40)) handle(event);
             } else if (ui.waiting() || !status.finished || status.rasterPending || status.reliefLimited || !draftSettled ||
                 terrainTransitionPending ||
                 chartGeometryBlocked || rasterUploadBlocked ||
                 basemapPending || (visible && ((basemapEnabled && !renderer.basemapViewReady()) || status.gpuLimitedRelief)) ||
                 (startup.batchMode && (!status.reliefReady || !draftSettled))) {
                 const auto waitMs = terrainTransitionPending ? 16 : ui.waiting() || basemapPending ? 40 : 250;
-                if (SDL_WaitEventTimeout(&event, waitMs)) {
-                    handle(event);
-                }
+                if (wait(waitMs)) handle(event);
             } else if (const bool refreshTerrain = visible && terrain &&
                            chart::usesRelief(chart::presentationView(interaction.view(), status.layers.display));
-                       basemapEnabled || refreshTerrain || (visible && ui.nightShown())) {
-                if (SDL_WaitEventTimeout(&event, refreshTerrain ? 2000 : 4000)) handle(event);
+                       basemapEnabled || refreshTerrain || clock || (visible && ui.nightShown())) {
+                if (wait(refreshTerrain ? 2000 : 4000)) handle(event);
             } else if (SDL_WaitEvent(&event)) {
                 handle(event);
             } else {
@@ -1033,6 +1082,7 @@ struct ViewerState {
 
     void run() {
         while (running) {
+            keepManOverboard();
             const chart::terrain_trace::Frame traceFrame(terrainTraceFrame);
             const auto uploads = pumpEvents();
             if (!running) break;
@@ -1078,6 +1128,7 @@ struct ViewerState {
 
     void shutdown() {
         SDL_HideWindow(window.get());
+        keepManOverboard(true);
         loader.cancel();
         if (terrain) terrain->cancel();
         if (noaa) noaa->cancel();
@@ -1299,6 +1350,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
             });
     }
     if (interaction.view().rotation != 0) ui.orientation.mode = navigation::Mode::manual;
+    if (!startup.batchMode) state.restoreManOverboard();
     state.run();
 }
 

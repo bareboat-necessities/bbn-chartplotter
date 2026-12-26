@@ -118,7 +118,7 @@ void ViewerUi::drawHydro(const UiFrame& f) {
         const auto p = camera.screenAtGeo(station.position);
         if (selectedStation && selectedStation->id == station.id && selectedStation->bin == station.bin &&
             selectedStation->product == station.product) selected = &s;
-        if (p.x < 20 || p.x > size.x-20 || p.y < 45 || p.y > size.y-statusHeight()-piano_.height()-30 ||
+        if (p.x < 20 || p.x > size.x-20 || p.y < 45 || p.y > size.y-statusHeight()-piano_.height()-mob_.height()-30 ||
             (p.y < (size.x < 490 ? 184 : 134) && p.x > size.x-213) || markers.size()>=10 ||
             touch_.buttons().intersects({p.x-20,p.y-20,p.x+20,p.y+20})) return;
         for (const auto& marker : markers)

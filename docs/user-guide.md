@@ -279,6 +279,7 @@ The viewer remembers a change made with the keys, the menu or Layers for the nex
 
 The chart has zoom and menu buttons at the lower right on every screen, for a mouse as well as a finger. A touchscreen, or a display under 500 logical pixels on its short side, adds the keypad and larger rows. The layout adapts to upright and sideways phones from 320 pixels across.
 
+- **MOB** at the lower left marks a [man overboard](#man-overboard).
 - **+** and **−** zoom. You can also pinch. Drag with one finger to pan and with three to rotate and tilt.
 - **☰** opens the menu. Tiles with a green value show the current setting. Magnification, colors, detail and sounding units change with each tap. The others close the menu. Tap ✕ or the chart to go back.
 - **Safety contour** and **Safety depth** open a keypad. Enter metres and tap **Apply**. Without a touchscreen, type the number and press **Enter**.
@@ -305,6 +306,35 @@ The [chart piano](../README.md#chart-piano) shows charts at the center, includin
 Tap or click a vector object to highlight it and see its attributes, edition and updates. Press **A** or tap **More** for additional records. Start with `--touch-crosshair` or press **C** to inspect with a fixed center target. Pan the object under the target and press **Enter** or tap **Inspect**. Use **Next** or **Tab** to cycle objects. Adjust the selection radius with `--pick-tolerance` in logical pixels.
 
 The details panel also displays supporting text from the selected ENC, including national-language notes. Use **Back** and **More** to read longer notes. Missing, ambiguous or truncated text is flagged. A sounding may have several matching source coordinates. In that case the viewer retains the plotted depth and reports the ambiguity.
+
+### Man overboard
+
+> The mark is where the boat was, not where the person is now. Wind and current move them, so keep somebody watching. The line back ignores land, depth and hazards.
+
+The red **MOB** button is at the lower left of the chart in every window, or beside a panel that is open there. The menu **☰** covers it and has a **Man overboard** tile instead. Tap the button once, or hold it for a second like on other plotters. **Ctrl+Space** and **Pause** do the same from the keyboard, under every menu and panel.
+
+The mark is the boat's position when your finger came down, not when it lifted. If you touched the button by accident, slide off it and lift within that second. After that, use **End**.
+
+The viewer closes whatever covers the chart, turns off **Follow vessel** and brings the boat and the mark into view. It keeps both there until you move the chart. The panel shows:
+
+- The time since the press, and its UTC time.
+- The distance and the true bearing back to the mark.
+- Which way to turn, and how far. This needs a heading, or a course at more than 1 knot.
+- The position of the mark in degrees and minutes, to read out on the radio.
+
+**Show** brings the boat and the mark back into view. **Move mark** lets you tap a better place on the chart. **End** removes the mark after you confirm. Pressing the button's keys again only shows the mark, so a second press cannot move it. **Esc** asks to end instead of closing the viewer. The mark is saved at once and returns when you restart the viewer.
+
+The mark depends on what the GPS knows:
+
+| Position | Mark |
+| --- | --- |
+| Current | The boat's position. |
+| Lost or old, up to two minutes | The last position, with its age in yellow. |
+| None, or older | None yet. The clock starts, and the next tap on the chart sets the mark. |
+
+Distance and bearing disappear while the position is lost or old. The released viewer has no GPS input of its own yet. It gets positions from an [application that embeds it](navigation-api.md), and otherwise asks you to tap the chart.
+
+Snapshots and batch renders omit the button and the mark.
 
 ### Measure distance
 

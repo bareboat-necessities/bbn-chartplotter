@@ -13,6 +13,7 @@
 #include <numbers>
 #include <queue>
 #include <stdexcept>
+#include <utility>
 
 namespace chart {
 namespace {
@@ -191,6 +192,30 @@ std::vector<GeoPoint> geodesicPath(GeoPoint from, GeoPoint to, const GeodesicPat
     points.reserve(vertices.size());
     for (const auto& [fraction, point] : vertices) points.push_back(point.geographic);
     return points;
+}
+
+std::vector<std::vector<GeoPoint>> geodesicPieces(GeoPoint from, GeoPoint to, const GeodesicPathOptions& options) {
+    const auto path = geodesicPath(from, to, options);
+    std::vector<std::vector<GeoPoint>> pieces;
+    std::vector<GeoPoint> piece;
+    const auto finish = [&] {
+        if (piece.size() > 1) pieces.push_back(std::move(piece));
+        piece.clear();
+    };
+    const auto offChart = [](GeoPoint point) { return std::abs(point.latitude) >= maximumLatitude; };
+    for (std::size_t i = 1; i < path.size(); ++i) {
+        // Mercator has nowhere to draw a leg that passes close to a pole.
+        if (offChart(path[i - 1]) && offChart(path[i])) {
+            finish();
+            continue;
+        }
+        if (!piece.empty() && std::abs(path[i].longitude - piece.front().longitude) * metersPerDegree >
+                options.maximumStep) finish();
+        if (piece.empty()) piece.push_back(path[i - 1]);
+        piece.push_back(path[i]);
+    }
+    finish();
+    return pieces;
 }
 
 double rhumbDistance(GeoPoint from, GeoPoint to) {

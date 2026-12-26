@@ -52,6 +52,11 @@ struct GeodesicPathOptions {
 // past 180 degrees instead of wrapping, and identical positions give one vertex.
 // When a limit is reached the largest errors have already been refined.
 [[nodiscard]] std::vector<GeoPoint> geodesicPath(GeoPoint from, GeoPoint to, const GeodesicPathOptions& options);
+// That path for a chart overlay, which draws each part in the one world copy
+// nearest the view. Neighbours share a vertex, so a route that leaves one side of
+// a world chart continues on the other.
+[[nodiscard]] std::vector<std::vector<GeoPoint>> geodesicPieces(GeoPoint from, GeoPoint to,
+                                                                const GeodesicPathOptions& options);
 // Length on the WGS84 ellipsoid of the line of constant true bearing that takes
 // the shorter way in longitude.
 [[nodiscard]] double rhumbDistance(GeoPoint from, GeoPoint to);

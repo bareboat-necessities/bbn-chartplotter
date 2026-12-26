@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -26,7 +27,7 @@
 
 namespace {
 
-void expect(bool condition, const char* message) {
+void expect(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
@@ -775,9 +776,9 @@ void testLayersOnPhoneInLandscape() {
 }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
-constexpr int menuTiles = 19;
+constexpr int menuTiles = 20;
 #else
-constexpr int menuTiles = 18;
+constexpr int menuTiles = 19;
 #endif
 
 void testViewerUiByTouch() {
@@ -856,6 +857,168 @@ void testViewerUiByTouch() {
     expect(layers.magnification == Magnification{}, "Ctrl and zero do not reset the magnification");
 }
 
+// The button among the other controls, and the key under every panel that can cover it.
+void testViewerUiManOverboard() {
+    using namespace chart;
+    using namespace chart::app;
+    using Mob = ManOverboard::Action;
+    const Video video;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("Man overboard test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         360, 720, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    Renderer renderer(window.get(), {.samples = 1});
+    SelectionInspector inspector(5, {});
+    ViewerLayers layers;
+    ViewerUi ui(renderer, inspector, false, layers, {.offline = true}, TouchMode::on);
+    const Bounds bounds{-10000, -10000, 10000, 10000};
+    Interaction interaction(window.get(), bounds, true, false, {}, 0, 0, false, {});
+    UiFrame frame{.logical = windowSize(window.get()), .palette = ChartPalette::day};
+    frame.status.fields.push_back({StatusIcon::scale, "1:24000"});
+    const ActivePlan plan;
+    navigation::NavigationState feed;
+    const auto sail = [&](GeoPoint at) {
+        feed.update([&](navigation::State& state) { state.position = navigation::Position{at.latitude, at.longitude}; });
+    };
+    const auto present = [&] {
+        bool moved{};
+        // The viewer follows the boat and the mark once the panel is there.
+        for (int attempt = 0, drawn = 0; attempt < 20; ++attempt) {
+            SDL_PumpEvents();
+            ui.tick(interaction, &feed, moved);
+            frame.view = interaction.view();
+            ui.draw(frame, plan);
+            if (renderer.draw(interaction.view()) && !ui.presented() && ++drawn == 3) return;
+            SDL_Delay(1);
+        }
+        throw std::runtime_error("Man overboard controls did not settle");
+    };
+    const auto press = [&](SDL_Keycode code, Uint16 modifiers = KMOD_NONE) {
+        const auto action = ui.handle(key(code, modifiers), frame.logical, interaction);
+        present();
+        return action;
+    };
+    const auto tap = [&](Point at) {
+        for (const auto type : {SDL_FINGERDOWN, SDL_FINGERUP}) {
+            const auto event = finger(type, at, frame.logical);
+            if (ui.handle(event, frame.logical, interaction) != ViewerUi::Action::none) continue;
+            if (const auto action = interaction.handle(event); action == Interaction::Action::pick)
+                ui.handlePick(action, interaction.pickPosition(), true);
+        }
+        present();
+    };
+    const auto end = [&] {
+        tap(ui.manOverboard().control(Mob::end).center());
+        tap(ui.manOverboard().control(Mob::remove).center());
+        expect(!ui.manOverboard().active() && ui.manOverboard().button().valid(), "The mark could not be ended");
+    };
+    const auto& mob = ui.manOverboard();
+    const GeoPoint boat{.03, .02};
+    sail(boat);
+    present();
+
+    // One tap marks the boat and brings it into view, together with the way back.
+    layers.follow = true;
+    tap(mob.button().center());
+    expect(mob.mark() && mob.mark()->position == boat && !layers.follow, "One tap did not mark the boat");
+    sail(geodesicDirect(boat, 40, 900));
+    present();
+    const auto inView = [&](GeoPoint other) {
+        const ChartCoordinates camera(interaction.view(), frame.logical, frame.logical);
+        for (const auto point : {boat, other}) {
+            const auto at = camera.screenAtGeo(point);
+            expect(at.x > 0 && at.x < frame.logical.x && at.y > 130 && at.y < mob.panel().south, "The boat or the mark is not in view");
+        }
+    };
+    inView(geodesicDirect(boat, 40, 900));
+    // The chart stays where the user moves it, until Show brings both back.
+    const auto framed = interaction.view();
+    interaction.handle(key(SDLK_LEFT));
+    ui.releaseManOverboard();
+    present();
+    expect(interaction.view().center != framed.center, "The chart does not stay where the user moves it");
+    tap(mob.control(Mob::show).center());
+    expect(std::abs(interaction.view().center.x - framed.center.x) < 1, "Show did not bring the mark back");
+    // Moving the mark holds the chart still. Giving that up follows the boat again.
+    tap(mob.control(Mob::move).center());
+    const auto still = interaction.view();
+    sail(geodesicDirect(boat, 40, 9000));
+    present();
+    expect(mob.placing() && interaction.view() == still, "The chart slipped away while placing the mark");
+    tap(mob.control(Mob::back).center());
+    inView(geodesicDirect(boat, 40, 9000));
+    // Esc asks to end. It must not close the viewer.
+    expect(press(SDLK_ESCAPE) == ViewerUi::Action::redraw && mob.control(Mob::remove).valid(), "Esc closed the viewer");
+    expect(press(SDLK_ESCAPE) == ViewerUi::Action::redraw && !mob.control(Mob::remove).valid(), "Esc did not go back");
+    end();
+
+    // The key works under every panel, and closes it.
+    const auto openMenu = [&] { tap({326, frame.logical.y - ui.statusHeight() - 32}); };
+    const std::vector<std::function<void()>> panels{
+        [&] { press(SDLK_l, KMOD_SHIFT); }, [&] { press(SDLK_k, KMOD_CTRL); }, [&] { press(SDLK_F10); },
+        openMenu, [&] { press(SDLK_m); }};
+    for (std::size_t i = 0; i < panels.size(); ++i) {
+        panels[i]();
+        expect(ui.measure().open() || !mob.button().valid(), "Panel " + std::to_string(i) + " did not open");
+        press(SDLK_SPACE, KMOD_LCTRL);
+        expect(mob.active() && mob.panel().valid() && !ui.menuOpen() && !ui.measure().open(),
+               "The key does not work under panel " + std::to_string(i));
+        end();
+    }
+
+    // The keypad of the viewer goes away with the key. Nothing else asks for a second frame.
+    frame.status.editor = "Safety contour (m) 5_";
+    present();
+    expect(ui.touchControls().keypadOpen() && !mob.button().valid(), "The keypad did not open");
+    frame.status.editor.clear();
+    bool ignored{};
+    (void)ui.handle(key(SDLK_PAUSE), frame.logical, interaction);
+    ui.tick(interaction, &feed, ignored);
+    ui.draw(frame, plan);
+    expect(mob.panel().valid(), "The panel waits for another frame after the keypad");
+    present();
+    end();
+
+    // Without a position the next tap on the chart sets the mark, instead of inspecting there.
+    feed.clear();
+    present();
+    tap(mob.button().center());
+    expect(mob.placing(), "The panel does not ask for the position");
+    const auto view = interaction.view();
+    const Point spot{120, 260};
+    tap(spot);
+    expect(!mob.placing(), "The tap did not set the mark");
+    const auto set = ChartCoordinates(view, frame.logical, frame.logical).screenAtGeo(*mob.mark()->position);
+    expect(std::hypot(set.x - spot.x, set.y - spot.y) < 1, "The tap set the mark somewhere else");
+    end();
+
+    // The button never hides, never shrinks and covers no other control in any window.
+    for (const Point size : {Point{320, 480}, Point{320, 568}, Point{360, 640}, Point{430, 932}, Point{480, 272}, Point{568, 320},
+                             Point{640, 360}, Point{800, 480}, Point{1280, 800}, Point{1920, 1080}}) {
+        frame.logical = size;
+        for (const auto* open : {"", " while measuring", " beside a panel"}) {
+            const bool measuring = std::string_view(open) == " while measuring";
+            if (layers.measure != measuring) (void)ui.handle(key(SDLK_m), size, interaction);
+            layers.geoPanel = std::string_view(open) == " beside a panel";
+            ui.draw(frame, plan);
+            ui.draw(frame, plan);
+            const auto name = std::to_string(int(size.x)) + "x" + std::to_string(int(size.y)) + open;
+            const auto button = mob.button();
+            const NavigationLayout box(size.x, true, true);
+            expect(button.valid() && button.east - button.west >= 48 && button.north - button.south >= 48 && button.west >= 0 &&
+                   button.south >= 0 && button.east <= size.x, "The man overboard button is missing at " + name);
+            for (const auto& other : {Bounds{box.left, box.top, box.right, box.top + 70}, ui.measure().button(), ui.measure().panel(),
+                                      ui.touchControls().buttons(), ui.geographyPanel(size),
+                                      Bounds{0, size.y - ui.statusHeight() - ui.piano().height(), size.x, size.y}})
+                expect(!other.valid() || !button.intersects(other), "The man overboard button covers another control at " + name);
+        }
+    }
+    layers.geoPanel = false;
+    frame.batchMode = true;
+    ui.draw(frame, plan);
+    expect(!mob.button().valid(), "A batch render shows the button");
+}
+
 // A desktop without a touchscreen, or one Windows has not reported yet.
 void testViewerUiByMouse() {
     using namespace chart;
@@ -923,6 +1086,7 @@ int main(int argc, char** argv) {
             testViewerUiMeasure();
             testLayersOnPhoneInLandscape();
             testViewerUiByTouch();
+            testViewerUiManOverboard();
             testViewerUiByMouse();
             std::cout << "Layer menu paging, numeric controls, Apply, viewer UI presentation, overzoom, measuring, touch and mouse passed\n";
             return 0;

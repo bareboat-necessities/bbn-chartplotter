@@ -63,6 +63,41 @@ bool ViewerUi::measureInput(const SDL_Event& event, Interaction& interaction) {
     return consumed;
 }
 
+bool ViewerUi::chartCovered() const {
+    return menuOpen() || crosshair_.detailsOpen() || statusBar_.expanded() || touch_.menuOpen();
+}
+
+void ViewerUi::uncoverChart(Interaction& interaction) {
+    SDL_Event escape{};
+    escape.type = SDL_KEYDOWN;
+    escape.key.keysym.sym = SDLK_ESCAPE;
+    // The chart packs go back one page at a time.
+    for (int page = 0; packs_.open() && page < 4; ++page) packs_.handle(escape, interaction.viewport());
+    if (layerMenu_.open()) layerMenu_.handle(escape);
+    touch_.handle(escape);
+    statusBar_.handle(escape);
+    if (crosshair_.detailsOpen()) crosshair_.handle(escape, renderer_, inspector_);
+    selectedStation.reset();
+    timeMinutes = 0;
+    layers_.geoPanel = layers_.measure = layers_.follow = false;
+    measure_.setOpen(false);
+    layerMenu_.setEntries(layers_.entries(options_));
+    interaction.cancelGesture();
+    piano_.cancel();
+    crosshair_.cancelGesture();
+}
+
+bool ViewerUi::mobInput(const SDL_Event& event, Interaction& interaction) {
+    // The menu may have opened after the last frame, over the button.
+    if (!ManOverboard::shortcut(event) && !mob_.capturing() && (chartCovered() || touch_.keypadOpen())) return false;
+    if (!mob_.handle(event)) return false;
+    interaction.cancelGesture();
+    piano_.cancel();
+    crosshair_.cancelGesture();
+    measure_.cancel();
+    return true;
+}
+
 bool ViewerUi::magnify(const SDL_Event& event) {
     if (event.type != SDL_KEYDOWN) return false;
     const auto [key, mod] = std::pair{event.key.keysym.sym, event.key.keysym.mod};
@@ -85,8 +120,10 @@ bool ViewerUi::magnify(const SDL_Event& event) {
 }
 
 ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interaction& interaction) {
-    if (magnify(event)) return Action::magnified;
     if (event.type == SDL_FINGERDOWN && event.tfinger.touchId != SDL_MOUSE_TOUCHID) touchscreen_ = true;
+    // Before everything else, even a gesture that is under way.
+    if (mobInput(event, interaction)) return Action::redraw;
+    if (magnify(event)) return Action::magnified;
     if (event.type == SDL_WINDOWEVENT) measureInput(event, interaction);
     if (packs_.handle(event, size)) {
         if (event.type < SDL_USEREVENT) {
@@ -147,7 +184,8 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (!joinMap && geoInput(event, size)) return Action::redraw;
 #endif
-    if (!joinMap && hydroInput(event, size)) return Action::redraw;
+    // A tap that sets the mark can land on a station.
+    if (!joinMap && !mob_.placing() && hydroInput(event, size)) return Action::redraw;
     if (!joinMap && vesselInput(event, size)) return Action::redraw;
     // A pinch or drag that started on the map remains a map gesture,
     // even if its next finger lands on a piano key.
@@ -163,7 +201,8 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
         }
     }
     crosshair_.setViewport(size, statusHeight());
-    if (!crosshair_.handle(event, renderer_, inspector_)) return Action::none;
+    // Esc would otherwise close the viewer, and the mark with it.
+    if (!crosshair_.handle(event, renderer_, inspector_)) return mob_.escape(event) ? Action::redraw : Action::none;
     interaction.cancelGesture();
     return Action::redraw;
 }
@@ -171,6 +210,7 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
 void ViewerUi::handlePick(Interaction::Action action, Point position, bool finger) {
     switch (action) {
     case Interaction::Action::pick:
+        if (mob_.place(position)) break;
         if (!crosshair_.enabled()) inspector_.select(renderer_, position, finger);
         break;
     case Interaction::Action::nextPick:
@@ -215,7 +255,7 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
     }
     const double inset = layers_.graticule ? graticuleBand - 2 : 0; // Clear of the scale frame.
     const Point position{8 + inset, std::max(12., logical.y - inset - statusHeight() - (crosshair_.visible() ? 109 : 14) -
-                                       piano_.height() - measure_.height())};
+                                       piano_.height() - mob_.height() - measure_.height())};
     const auto maxWidth = logical.x - 16 - 2 * inset;
     const auto layout = std::tuple{position, maxWidth, community, depth, frame.palette};
     if (attributionLayout_ == layout) return;
@@ -267,6 +307,7 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
     next.obstacles = std::move(panels);
     next.obstacles.insert(next.obstacles.end(), badges.begin(), badges.end());
     if (box.left < box.right) next.obstacles.push_back({box.left, box.top, box.right, box.top + 70});
+    if (mob_.button().valid()) next.obstacles.push_back(mob_.button());
     const auto paint = [&] {
         auto batch = measure_.draw();
         if (!batch) return true;
@@ -282,8 +323,55 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
     }
 }
 
+void ViewerUi::layoutMob(const UiFrame& frame, bool keypad) {
+    mob_.layout({.size = frame.logical, .view = frame.view, .palette = frame.palette,
+                 .bottom = chartBottom(frame.logical) + mob_.height(), .buttonScale = buttonScale_,
+                 .allow = !frame.batchMode && !keypad && !chartCovered()});
+}
+
+void ViewerUi::drawMob(const UiFrame& frame) {
+    const auto size = frame.logical;
+    const auto side = buttonSide(size);
+    const auto buttons = touch_.buttons(), ruler = measure_.button();
+    const auto bottom = chartBottom(size) - measure_.height() - (attributionLayout_ ? 18 : 0) - 8;
+    const auto at = [&](double west, double north) { return Bounds{west, north - side, west + side, north}; };
+    // Lower left, across from the zoom buttons. An open panel there moves it, but never hides it.
+    const auto usual = at(10, bottom);
+    std::vector<Bounds> places{usual}, panels;
+    for (const auto& panel : {geographyPanel(size), stationPanel(size)}) {
+        if (!panel.valid()) continue;
+        panels.push_back(panel);
+        places.push_back(at(panel.east + 8, bottom));
+    }
+    if (buttons.valid()) {
+        places.push_back(at(buttons.east - side, buttons.south - 8));
+        panels.push_back(buttons);
+    }
+    if (ruler.valid()) panels.push_back(ruler);
+    const auto free = std::ranges::find_if(places, [&](const Bounds& place) {
+        return place.east <= size.x - 4 && place.south >= 4 &&
+            std::ranges::none_of(panels, [&](const Bounds& panel) { return panel.intersects(place); });
+    });
+    mob_.placeButton(free == places.end() ? usual : *free);
+    if (auto batch = mob_.draw()) {
+        const bool drawn = renderer_.applyOverlayBatch(std::move(batch->chart)).rejected.empty();
+        if (!renderer_.applyUiBatch(std::move(batch->ui)).rejected.empty() || !drawn) mob_.reject();
+    }
+}
+
+Bounds ViewerUi::freeChart(Point size) const {
+    const NavigationLayout box(size.x, layers_.gps, layers_.compass);
+    const auto buttons = touch_.buttons();
+    const bool column = buttons.valid() && buttons.north - buttons.south > buttons.east - buttons.west;
+    const Bounds whole{12, 12, size.x - 12, chartBottom(size) - (buttons.valid() && !column ? touchRowHeight(size) : 12)};
+    if (box.left >= box.right) return {whole.west, whole.south, column ? buttons.west - 8 : whole.east, whole.north};
+    // Below the GPS and compass, or beside them in a short window.
+    const Bounds below{whole.west, box.top + 74, column ? buttons.west - 8 : whole.east, whole.north};
+    return below.north - below.south >= 80 ? below : Bounds{whole.west, whole.south, box.left - 8, whole.north};
+}
+
 double ViewerUi::chartBottom(Point size) const {
-    return size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height();
+    return size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height() - mob_.height();
 }
 
 Bounds ViewerUi::touchButtons(Point size) const {
@@ -343,6 +431,8 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
     if (vessel.state.position) tiles.push_back({SDLK_SPACE, 0, tr("Follow vessel"), tr(following() ? "On" : "Off")});
     if (const auto original = frame.touch.originalRaster)
         tiles.push_back({SDLK_o, 0, tr("Original sheet"), state(*original)});
+    // The sheet covers the button on the chart.
+    tiles.push_back({SDLK_SPACE, KMOD_LCTRL, tr("Man overboard")});
     tiles.push_back({SDLK_UNKNOWN, 0, tr("Exit")});
     return tiles;
 }
@@ -386,7 +476,9 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     piano_.setTouch(touchActive());
     piano_.layout(frame.logical, statusHeight() + (crosshair_.visible() ? 96 : 0), frame.palette,
         !frame.batchMode && !frame.worldOverview && !frame.official && layers_.display.showsNautical() &&
-        !menuOpen() && !crosshair_.detailsOpen());
+        !menuOpen() && !crosshair_.detailsOpen() &&
+        // The panel that leads back to a person needs the room in a short window.
+        !(mob_.active() && frame.logical.y < 480));
     if (auto batch = piano_.draw()) {
         renderer_.applyOverlayBatch(std::move(batch->coverage));
         if (!renderer_.applyUiBatch(std::move(batch->ui)).rejected.empty()) {
@@ -397,6 +489,7 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
             }
         }
     }
+    layoutMob(frame, !editor.empty() && touchActive());
     // The frame ends above the bars that fill the width of the window. The
     // narrower piano floats over it, so that it does not move the frame.
     renderer_.setGraticule(layers_.graticule ? std::optional{GraticuleStyle{frame.palette,
@@ -418,6 +511,7 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
                       frame, community, depth);
     indicators(frame, plan);
     drawTouch(frame, std::move(editor));
+    drawMob(frame);
     drawHydro(frame);
     drawVessel(frame);
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -442,6 +536,7 @@ bool ViewerUi::presented() {
     layerMenu_.presented(renderer_);
     piano_.presented(renderer_.unavailableUi());
     changed |= measure_.presented(renderer_.unavailableUi());
+    mob_.presented(renderer_.unavailableUi());
     touch_.presented(renderer_.unavailableUi());
     statusBar_.presented(renderer_.unavailableUi());
     if (traceStatus_) {
