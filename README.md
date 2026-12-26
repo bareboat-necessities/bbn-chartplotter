@@ -267,7 +267,7 @@ BBN is on the left and OpenCPN is on the right. Map data © [OpenStreetMap contr
 
 Worldwide shoreline and `world-3d` relief use Low, Medium, High and Full. See [offline pack installation](docs/packs.md).
 
-![Helsinki Medium basemap in BBN and OpenCPN](https://raw.githubusercontent.com/bareboat-necessities/bbn-chartplotter/chart-comparisons/osm-basemap/helsinki-comparison.jpg)
+![Helsinki Medium basemap in BBN and OpenCPN](docs/osm-basemap-helsinki.jpg)
 
 [More coastline comparisons](https://github.com/bareboat-necessities/bbn-chartplotter/tree/chart-comparisons/osm-basemap)
 
@@ -310,7 +310,7 @@ Open New York Harbor online to fetch charts and regional relief. Downloads conti
 chartplotter --area=-74.07,40.55,-73.99,40.62 --rotation 340 --tilt 76
 ```
 
-![New York Harbor at 76 degrees in automatic mode, with chart contours, buoys and labels over the seabed](docs/terrain-views/new-york-automatic.png)
+![New York Harbor at 76 degrees in automatic mode, with lighthouses, place names and the coordinate grid over the seabed](docs/terrain-views/new-york-automatic.png)
 
 <details>
 <summary>Relief in New York, Boston, Bar Harbor and the Hudson Valley</summary>
@@ -325,7 +325,7 @@ Compare three layers at the **Port of Albany** on the Hudson River.
 
 | Nautical chart only | Chart over terrain | Relief only |
 | --- | --- | --- |
-| ![Charted Hudson River at Albany](docs/terrain-views/albany-nautical.png) | ![Channel features over the Hudson River terrain](docs/terrain-views/albany-automatic.png) | ![Hudson River relief without nautical overlays](docs/terrain-views/relief/albany.png) |
+| ![Charted Hudson River at Albany](docs/terrain-views/albany-nautical.png) | ![Channel names over the Hudson River terrain](docs/terrain-views/albany-automatic.png) | ![Hudson River relief without nautical overlays](docs/terrain-views/relief/albany.png) |
 | `--layer nautical` | `--layer all` | `--layer relief` |
 
 [Camera settings for these views](docs/user-guide.md#harbor-and-river-views)
