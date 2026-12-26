@@ -852,8 +852,12 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         return entry.position && entry.pixels.intersects(screen);
     };
     for (auto& item : draws) {
-        if (item.annotation == noAnnotation ||
-            !(candidates[item.annotation].standsIn || candidates[item.annotation].figure)) continue;
+        if (item.annotation == noAnnotation) continue;
+        const auto& entry = candidates[item.annotation];
+        item.draw.lightFigure = entry.figure;
+        item.draw.chartText = !entry.hazardDepth && (entry.kind == LayoutKind::navigationText ||
+            entry.kind == LayoutKind::name || entry.kind == LayoutKind::berthName || entry.kind == LayoutKind::text);
+        if (!(entry.standsIn || entry.figure)) continue;
         // The finer chart's fills would hide the ring and sectors of this light.
         item.draw.aboveCoverage = true;
         item.paintBefore = noAnnotation;
@@ -890,9 +894,6 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             }
             visible_.push_back(draw);
         }
-        visibilityReport_.lightFigures |= entry.figure;
-        visibilityReport_.chartText |= !entry.hazardDepth && (entry.kind == LayoutKind::navigationText ||
-            entry.kind == LayoutKind::name || entry.kind == LayoutKind::berthName || entry.kind == LayoutKind::text);
         ++visibilityReport_.renderedAnnotations;
         visibilityReport_.mandatoryAnnotations += entry.visibility.mandatory;
         if (visibleHistory_.size() < maxOptionalAnnotations && entry.visibility.feature) {

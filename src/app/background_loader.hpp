@@ -124,7 +124,32 @@ private:
         }
     };
     mutable UpdateMutex mutex_{*this, {}};
-    std::condition_variable_any changed_;
+    // condition_variable_any may hold a private mutex while releasing its
+    // caller's lock. Flush a staged wake first, then evaluate the predicate
+    // again under the loader lock so a host response cannot be lost.
+    struct Updates {
+        std::condition_variable_any ready;
+        using Lock = std::unique_lock<UpdateMutex>;
+        static void flush(Lock& lock) {
+            if (lock.mutex()->pending) {
+                lock.unlock();
+                lock.lock();
+            }
+        }
+        void notify_all() noexcept { ready.notify_all(); }
+        template<class... Args> bool wait(Lock& lock, Args&&... args) {
+            flush(lock);
+            return ready.wait(lock, std::forward<Args>(args)...);
+        }
+        template<class... Args> bool wait_until(Lock& lock, Args&&... args) {
+            flush(lock);
+            return ready.wait_until(lock, std::forward<Args>(args)...);
+        }
+        template<class... Args> bool wait_for(Lock& lock, Args&&... args) {
+            flush(lock);
+            return ready.wait_for(lock, std::forward<Args>(args)...);
+        }
+    } changed_;
     std::optional<ViewRequest> viewport_;
     std::optional<ChartProviderSelection> pendingProviders_;
     std::optional<NoaaViewport> loadingViewport_;

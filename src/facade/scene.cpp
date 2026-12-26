@@ -52,6 +52,8 @@ void detail::Scene::configure(const EngineOptions& o, bool initial) {
             o.charts.localInputs != settings.charts.localInputs || o.charts.noaaCells != settings.charts.noaaCells ||
             o.charts.remoteCells != settings.charts.remoteCells ||
             o.network.chartsOffline() != settings.network.chartsOffline() ||
+            o.basemap.autoDownload != settings.basemap.autoDownload ||
+            o.terrain.autoDownload != settings.terrain.autoDownload ||
             o.storage.cacheDirectory != settings.storage.cacheDirectory)
             reload = true;
     }
