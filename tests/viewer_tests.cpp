@@ -360,25 +360,30 @@ void rasterScale() {
     turned.rotation = 30;
     expect(rasterViewport(turned, size, 1280, 800).dpi == 192, "Rotation changed the size of the symbols");
 
+    Options options;
     ChartSources sources;
     const std::optional area{ChartArea{-77.175, -12.062, -77.137, -12.038}};
     sources.providers = {ChartProvider::peru};
-    expect(startsOnRasterCharts(Portrayal::native, sources, area, view, size), "A view of Peru shows its sheets");
-    expect(!startsOnRasterCharts(Portrayal::native, sources, {}, view, size), "No start area, no sheets");
+    expect(startsOnRasterCharts(options, sources, area, view, size), "A view of Peru shows its sheets");
+    expect(!startsOnRasterCharts(options, sources, {}, view, size), "No start area, no sheets");
     auto relief = view;
     relief.relief.mode = ReliefPresentation::exploration;
     relief.tilt = 65;
-    expect(!startsOnRasterCharts(Portrayal::native, sources, area, relief, size), "3D relief does not show sheets");
+    expect(!startsOnRasterCharts(options, sources, area, relief, size), "3D relief does not show sheets");
     const View boston{.center = mercator(-71, 42.3), .metersPerPixel = 10};
-    expect(!startsOnRasterCharts(Portrayal::native, sources, ChartArea{-71.1, 42.2, -70.9, 42.4}, boston, size),
+    expect(!startsOnRasterCharts(options, sources, ChartArea{-71.1, 42.2, -70.9, 42.4}, boston, size),
            "A view of Boston has no Peru sheets");
     sources.providers = {ChartProvider::openseamap};
-    expect(!startsOnRasterCharts(Portrayal::native, sources, area, view, size), "Vector charts keep the requested area");
+    expect(!startsOnRasterCharts(options, sources, area, view, size), "Vector charts keep the requested area");
     sources.remoteCells = {"openseamap:b5_247500000_600000000"};
-    expect(!startsOnRasterCharts(Portrayal::native, sources, {}, view, size), "A vector chart is not a sheet");
-    expect(startsOnRasterCharts(Portrayal::noaa, sources, area, boston, size), "NOAA's image is a raster chart");
+    expect(!startsOnRasterCharts(options, sources, {}, view, size), "A vector chart is not a sheet");
+    options.portrayal = Portrayal::noaa;
+    expect(startsOnRasterCharts(options, sources, area, boston, size), "NOAA's image is a raster chart");
+    options.portrayal.reset();
     sources.remoteCells = {"brasil:1501"};
-    expect(startsOnRasterCharts(Portrayal::native, sources, {}, view, size), "A selected Brazil chart is a sheet");
+    expect(startsOnRasterCharts(options, sources, {}, view, size), "A selected Brazil chart is a sheet");
+    options.display.layers = layerBit(ChartLayer::coastline);
+    expect(!startsOnRasterCharts(options, sources, area, view, size), "A view of the coastline alone has no sheets");
 }
 
 } // namespace

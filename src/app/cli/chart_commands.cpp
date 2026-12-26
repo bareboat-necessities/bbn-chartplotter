@@ -91,7 +91,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
         camera.setReliefEnabled(options.reliefEnabled);
         camera.fit(initial, size, options.view ? 1.0 : 0.88,
                    options.rotation.value_or(0), options.tilt.value_or(0));
-        if (startsOnRasterCharts(options.portrayal, sources, requestedView, camera.view(), size)) {
+        if (startsOnRasterCharts(options, sources, requestedView, camera.view(), size)) {
             camera.zoom(1 / std::max(1., magnification.window), {size.x * .5, size.y * .5});
         }
         return camera.view();

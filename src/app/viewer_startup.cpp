@@ -201,10 +201,12 @@ StartupPlan resolveStartup(const Options& options) {
             coastlineSnapshot, nativeSession, resume, cachedCatalog, optionalNauticalCoverage, followViewport};
 }
 
-bool startsOnRasterCharts(std::optional<Portrayal> portrayal, const ChartSources& sources,
+bool startsOnRasterCharts(const Options& options, const ChartSources& sources,
                           const std::optional<NoaaArea>& requestedView, View fitted, Point logicalSize) {
+    // The renderer leaves raster charts out of a view of single layers.
+    if (options.display.inspecting()) return false;
     if (usesRelief(fitted) && fitted.relief.mode != ReliefPresentation::shaded) return false;
-    if (portrayal == Portrayal::noaa || std::ranges::any_of(sources.remoteCells, chart::rasterIdentity)) return true;
+    if (options.portrayal == Portrayal::noaa || std::ranges::any_of(sources.remoteCells, chart::rasterIdentity)) return true;
     return requestedView && std::ranges::any_of(
         chart::chartProvidersForView(sources.providers, chart::noaaViewport(fitted, logicalSize)), chart::isRasterProvider);
 }

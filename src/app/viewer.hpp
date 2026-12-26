@@ -84,7 +84,7 @@ StartupPlan resolveStartup(const Options& options);
 // only grows when the sheet is drawn at a larger scale. NOAA's image can have
 // larger symbols, but over the same area its server then leaves out buoys,
 // lights and soundings.
-[[nodiscard]] bool startsOnRasterCharts(std::optional<Portrayal> portrayal, const ChartSources& sources,
+[[nodiscard]] bool startsOnRasterCharts(const Options& options, const ChartSources& sources,
                                         const std::optional<NoaaArea>& requestedView, View fitted, Point logicalSize);
 void selectStartupCharts(StartupPlan& plan, const Options& options, View camera, Point logicalSize,
                          double metresPerDrawablePixel, double symbolMargin = chartSymbolMarginPixels);

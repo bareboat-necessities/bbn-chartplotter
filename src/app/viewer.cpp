@@ -1239,7 +1239,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                             options.reliefStyle);
     // The scale of a phone's display only makes up for its density. Raster charts grow by what the user adds to it.
     const bool rasterHome = !startup.savedHome &&
-        startsOnRasterCharts(options.portrayal, startup.sources, startup.requestedView,
+        startsOnRasterCharts(options, startup.sources, startup.requestedView,
                              interaction.view(), windowSize(window.get()));
     if (rasterHome) interaction.setHomeEnlargement(fitted.window / defaultScale, true);
     // Resident decoded charts. The activation plan decides which are drawn,
