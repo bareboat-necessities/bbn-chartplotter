@@ -11,31 +11,8 @@ endif()
 
 include(CTest)
 include(GNUInstallDirs)
-find_package(PkgConfig REQUIRED)
-find_package(Vulkan REQUIRED)
-find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-find_package(LibLZMA REQUIRED)
-find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
-find_path(NLOHMANN_INCLUDE_DIR nlohmann/json.hpp REQUIRED)
-find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
-include(cmake/dependencies.cmake)
-
-# The native HDF5 fast path pins a Linux file via /proc/self/fd.
-# Other platforms use the existing GDAL window reader.
-if(NOT WIN32)
-    pkg_check_modules(TERRAIN_HDF5 QUIET IMPORTED_TARGET hdf5-serial)
-endif()
-
-option(OSEA_GERMAN_SOUNDINGS "Enable historical German OSEA point surveys (independent of contours)" OFF)
-if(OSEA_GERMAN_SOUNDINGS)
-    set_property(SOURCE src/downloader/osea_catalog.cpp src/enc/osea.cpp src/charts/loading/generation_inputs.cpp tests/osea_tests.cpp
-                 APPEND PROPERTY COMPILE_DEFINITIONS OSEA_GERMAN_SOUNDINGS=1)
-endif()
-option(BBN_TCD "Enable local XTide reference tide calculations with libtcd" OFF)
-option(BBN_FEATURE_DATABASE "Build the SQLite chart feature database when SQLite3 is available" ON)
-option(BBN_CLI_SMOKE_TESTS "Enable the chartplotter CLI smoke test with Python and Xvfb" OFF)
-
+option(BBN_BUILD_CHARTPLOTTER "Build the chartplotter and associated tools" ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -69,6 +46,39 @@ if(NOT BBN_SANITIZER STREQUAL "none")
     add_compile_options(${SANITIZER_FLAGS} -fno-omit-frame-pointer -O1 -g1)
     add_link_options(${SANITIZER_FLAGS})
 endif()
+
+add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
+target_include_directories(chart-scheduler PUBLIC src)
+target_link_libraries(chart-scheduler PUBLIC Threads::Threads)
+
+add_subdirectory(src/facade)
+if(NOT BBN_BUILD_CHARTPLOTTER)
+    return()
+endif()
+
+find_package(PkgConfig REQUIRED)
+find_package(Vulkan REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(LibLZMA REQUIRED)
+find_package(SQLite3 REQUIRED)
+find_path(NLOHMANN_INCLUDE_DIR nlohmann/json.hpp REQUIRED)
+find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
+include(cmake/dependencies.cmake)
+
+# The native HDF5 fast path pins a Linux file via /proc/self/fd.
+# Other platforms use the existing GDAL window reader.
+if(NOT WIN32)
+    pkg_check_modules(TERRAIN_HDF5 QUIET IMPORTED_TARGET hdf5-serial)
+endif()
+
+option(OSEA_GERMAN_SOUNDINGS "Enable historical German OSEA point surveys (independent of contours)" OFF)
+if(OSEA_GERMAN_SOUNDINGS)
+    set_property(SOURCE src/downloader/osea_catalog.cpp src/enc/osea.cpp src/charts/loading/generation_inputs.cpp tests/osea_tests.cpp
+                 APPEND PROPERTY COMPILE_DEFINITIONS OSEA_GERMAN_SOUNDINGS=1)
+endif()
+option(BBN_TCD "Enable local XTide reference tide calculations with libtcd" OFF)
+option(BBN_FEATURE_DATABASE "Build the SQLite chart feature database when SQLite3 is available" ON)
+option(BBN_CLI_SMOKE_TESTS "Enable the chartplotter CLI smoke test with Python and Xvfb" OFF)
 
 set(SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 foreach(SHADER chart.vert solid.vert uniform.vert glyph.vert chart.frag raster.vert raster.frag terrain.vert terrain.frag
@@ -194,10 +204,6 @@ target_include_directories(chart-serde INTERFACE src)
 add_library(chart-sqlite INTERFACE)
 target_include_directories(chart-sqlite INTERFACE src)
 target_link_libraries(chart-sqlite INTERFACE SQLite::SQLite3)
-
-add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
-target_include_directories(chart-scheduler PUBLIC src)
-target_link_libraries(chart-scheduler PUBLIC Threads::Threads)
 
 add_library(chart-geodesics STATIC src/core/geodesics.cpp)
 target_include_directories(chart-geodesics PUBLIC src)
@@ -385,7 +391,12 @@ set(VIEWER_MODEL_SOURCES src/app/viewer_startup.cpp src/app/viewer_status.cpp)
 add_executable(chartplotter src/app/main.cpp src/app/viewer.cpp src/app/viewer_overlay_demo.cpp
     ${CLI_SOURCES} ${VIEWER_MODEL_SOURCES} ${LOADER_SOURCES} src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
     src/app/palette_loader.cpp)
-target_link_libraries(chartplotter PRIVATE chart-ui deps::chart-data)
+target_link_libraries(chartplotter PRIVATE BBN::ChartEngine chart-ui deps::chart-data)
+if(BUILD_TESTING)
+    add_executable(facade-cli-tests tests/facade_cli_tests.cpp src/app/cli/options.cpp src/app/viewer_startup.cpp)
+    target_link_libraries(facade-cli-tests PRIVATE BBN::ChartEngine chart-ui deps::chart-data)
+    add_test(NAME facade-cli COMMAND facade-cli-tests)
+endif()
 
 # Vector PDF export of portrayed charts: paper layout, chart furniture and tables.
 add_library(chart-pdf-export STATIC

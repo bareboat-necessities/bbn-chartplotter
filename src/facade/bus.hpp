@@ -1,0 +1,76 @@
+#pragma once
+#include <algorithm>
+#include <bbn/chart/engine.hpp>
+#include <condition_variable>
+#include <mutex>
+#include <vector>
+
+namespace bbn::chart {
+struct Events::Bus {
+    struct Slot {
+        std::type_index type;
+        std::function<void(const void*)> invoke;
+    };
+    using Wake = std::shared_ptr<std::function<void()>>;
+    using Event = std::variant<EngineStarted, OptionsChanged, OperationCompleted, OperationCancelled, OperationFailed>;
+    std::mutex mutex;
+    std::condition_variable idle;
+    // A job keeps its slot until dispatch. Only one start and one coalesced
+    // configuration event can accompany the outstanding terminal events.
+    static constexpr unsigned capacity = 128;
+    using Slots = std::vector<std::weak_ptr<Slot>>;
+    std::shared_ptr<const Slots> slots = std::make_shared<Slots>();
+    std::vector<Event> queue, dispatch;
+    Bus() {
+        static_assert(std::is_nothrow_move_constructible_v<Event>);
+        queue.reserve(capacity + 2);
+        dispatch.reserve(capacity + 2);
+    }
+    Wake wake;
+    unsigned waking{};
+    bool closed{};
+    std::uint64_t latestRevision{};
+
+    void publish(Event event) {
+        Wake notify;
+        {
+            std::lock_guard lock(mutex);
+            if (closed)
+                return;
+            if (auto change = std::get_if<OptionsChanged>(&event)) {
+                if (change->revision <= latestRevision)
+                    return;
+                latestRevision = change->revision;
+                for (auto& item : queue)
+                    if (auto pending = std::get_if<OptionsChanged>(&item)) {
+                        pending->revision = std::max(pending->revision, change->revision);
+                        return;
+                    }
+            }
+            queue.push_back(std::move(event));
+            if (queue.size() == 1 && wake) {
+                notify = wake;
+                ++waking;
+            }
+        }
+        if (notify) {
+            try {
+                (*notify)();
+            } catch (...) {
+            }
+            std::lock_guard lock(mutex);
+            if (!--waking)
+                idle.notify_all();
+        }
+    }
+    void close() {
+        Wake old;
+        std::unique_lock lock(mutex);
+        closed = true;
+        old = std::move(wake);
+        queue.clear();
+        slots.reset();
+        idle.wait(lock, [&] { return !waking; });
+    }
+};
+} // namespace bbn::chart

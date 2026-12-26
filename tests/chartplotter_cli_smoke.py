@@ -85,6 +85,19 @@ def run_suite(args, work):
 
     cache = ["--cache-dir", work / "cache"]
     empty = ["--cache-dir", work / "empty-cache"]
+    packs = ["--packs-dir", work / "packs", "--offline"]
+    cli("empty pack registry", *packs, "--pack-status", "--json", expect='"packs":[]')
+    cli("verify empty registry", *packs, "--verify-packs")
+    cli("preview pack pruning", *packs, "--prune-packs", "--dry-run")
+    for flag in ("--install-pack", "--install-pack-dir", "--verify-pack", "--remove-pack", "--update-pack",
+                 "--download-pack", "--pack-info", "--download-pack-region", "--download-packs-radius",
+                 "--download-packs-bbox"):
+        cli(f"reject missing {flag} argument", *packs, flag, status=1, expect="Missing argument for " + flag)
+    for flag in ("--list-pack-regions", "--check-pack-updates", "--update-packs", "--download-packs-noaa-usa",
+                 "--download-packs-osea-europe", "--download-packs-osea-japan", "--download-packs-osea-australia"):
+        cli(f"offline {flag}", *packs, flag, status=1, expect="Remote catalogue unavailable")
+    cli("offline pack extras", *packs, "--download-pack", "world-3d", "--with-3d", "--with-shapes",
+        "--with-tides-currents", "--accept-noaa-enc", "--dry-run", status=1, expect="Remote catalogue unavailable")
     world_cache = ["--cache-dir", work / "world-cache"]
     noaa = ["--chart-provider", "noaa"]
     offline = ["--offline"]
@@ -317,7 +330,9 @@ def run_suite(args, work):
     cli("reinstall cached OSM basemap", *empty, *offline, "--install-basemap", "low",
         "--download-jobs", "2", expect="resolution low | reused")
     cli("prepare cached basemap", *empty, *offline, "--prepare-basemap", expect="resolution low | reused")
-    prepared = cli("prepare cached charts headlessly", *empty, *offline, "--prepare-cached",
+    cli("missing cell list", *empty, *offline, "--prepare-cached", "--prepare-cell-list", work / "missing-list",
+        status=1, expect="Cannot open --prepare-cell-list")
+    prepared = cli("prepare cached charts headlessly", *empty, *offline, "--prepare-cached", "--feature-writers", "1",
                    "--prepare-jobs", "2", "--profile",
                    expect="Cached ENC meshes ready: 0/0")
     if "Preparation workers: 2" not in prepared:
@@ -461,6 +476,13 @@ def run_suite(args, work):
         help_options.add("--help")
     if re.search(r"(?m)^\s+--help,?\s+-h\b", help_text):
         help_options.add("-h")
+    # main handles --packs-dir and routes the separate pack argument vocabulary to the manager.
+    src = args.main.parents[2]
+    manager = (src / "packs" / "manager.cpp").read_text()
+    parser_options.update(re.findall(r'\barg\s*==\s*"(--[a-z0-9-]+)"', manager))
+    parser_options.add("--packs-dir")
+    pack_help = help_text.split("Prepared packs", 1)[1].split("Examples", 1)[0]
+    help_options.update(re.findall(r"--[a-z0-9-]+", pack_help))
     missing_cases = parser_options - exercised
     missing_help = (parser_options - {"--"}) - help_options
     stale_help = help_options - parser_options
