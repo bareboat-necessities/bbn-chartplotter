@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.25)
+project(chart-events LANGUAGES CXX)
+if(NOT TARGET BBN::ChartEngine)
+    find_package(BBNChartEngine CONFIG REQUIRED)
+endif()
+add_executable(chart-events main.cpp)
+target_link_libraries(chart-events PRIVATE BBN::ChartEngine)

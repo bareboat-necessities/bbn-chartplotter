@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.25)
+project(custom-overlays LANGUAGES CXX)
+if(NOT TARGET BBN::ChartEngine)
+    find_package(BBNChartEngine CONFIG REQUIRED)
+endif()
+add_executable(custom-overlays main.cpp)
+target_link_libraries(custom-overlays PRIVATE BBN::ChartEngine)

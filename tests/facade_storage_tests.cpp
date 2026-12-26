@@ -1,0 +1,73 @@
+#include "pack_fixture.hpp"
+#include <bbn/chart/chartplotter.hpp>
+#include <future>
+namespace api = bbn::chart;
+using namespace std::chrono_literals;
+template <class T> auto finish(api::Engine& engine, T task) {
+    auto end = std::chrono::steady_clock::now() + 15s;
+    for (;;) {
+        engine.processEvents();
+        auto r = task.result();
+        if (r)
+            return r.value();
+        if (r.error().code != api::ErrorCode::invalidState)
+            throw std::runtime_error(r.error().message);
+        expect(std::chrono::steady_clock::now() < end, "Storage timeout");
+        std::this_thread::sleep_for(2ms);
+    }
+}
+int main() {
+    auto pattern = (fs::temp_directory_path() / "bbn-storage-XXXXXX").string();
+    expect(chart::platform::mkdtemp(pattern.data()), "Temporary storage");
+    fs::path root(pattern);
+    {
+        api::EngineOptions settings;
+        settings.storage.cacheDirectory = root / "cache";
+        settings.storage.packDirectory = root / "media-registry";
+        settings.network.offline = true;
+        auto engine = api::Engine::create(settings).value();
+        engine->start().value();
+        auto& storage = engine->storage();
+        int installed{}, removed{}, verified{};
+        auto a = engine->events().subscribe<api::PackInstalled>([&](auto& e) { installed += e.id == pack; });
+        auto b = engine->events().subscribe<api::PackRemoved>([&](auto& e) { removed += e.id == pack; });
+        auto c = engine->events().subscribe<api::PackVerificationCompleted>([&](auto&) { ++verified; });
+        auto status = finish(*engine, storage.cacheStatus().value());
+        expect(status->availableBytes > 0, "No available space");
+        auto original = finish(*engine, storage.installedPacks().value());
+        expect(original->packs.empty(), "Fresh registry");
+        auto offline = storage.availablePacks().value();
+        finish(*engine, storage.cacheStatus().value());
+        expect(!offline.result() && offline.result().error().code == api::ErrorCode::offline,
+               "Network in offline mode");
+        Pack packFile("r1", {{"hydro/hydro.sqlite", database(root / "sample.sqlite")}, {"source", noise(1200000, 1)}});
+        api::PackRequest usb{.action = api::PackAction::installMedia, .media = {packFile.save(root / "usb")}};
+        std::promise<void> gate;
+        auto wait = gate.get_future();
+        auto hold = engine
+                        ->submit([&](auto, const auto&) -> api::Result<void> {
+                            wait.wait();
+                            return {};
+                        })
+                        .value();
+        auto task = storage.packs(usb).value();
+        task.operation.pause().value();
+        gate.set_value();
+        expect(task.operation.state() == api::OperationState::paused, "Transfer should be paused");
+        task.operation.resume().value();
+        auto report = finish(*engine, task);
+        expect(report->activated.size() == 1 && report->activated.front() == pack, "Media installation");
+        auto info = finish(*engine, storage.packInfo(std::string(pack)).value());
+        expect(info->packs.size() == 1 && info->packs.front().installedRevision == "r1", "Revision");
+        auto checked = finish(*engine, storage.verifyPack(std::string(pack)).value());
+        expect(checked->verified.size() == 1, "Verification");
+        finish(*engine, storage.removePack(std::string(pack)).value());
+        expect(finish(*engine, storage.installedPacks().value())->packs.empty(), "Removal");
+        engine->processEvents();
+        expect(installed == 1 && removed == 1 && verified == 1, "Storage notifications");
+        finish(*engine, storage.pruneCache().value());
+        engine->shutdown();
+        expect(!storage.installedPacks(), "Submission after shutdown");
+    }
+    fs::remove_all(root);
+}

@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/pack_context.hpp"
 #include "app/background/detail.hpp"
 
 namespace chart {
@@ -146,8 +147,8 @@ void BackgroundLoader::CachedMeshSweep::prepareCachedMesh(std::stop_token token,
     // separate cancellation source until this batch has drained.
     cacheLoader.reusePortrayal(loader);
     owner.meshStop_ = std::stop_source{};
-    cachedMeshWorker = std::jthread([this, prepare = std::move(prepare), cancellation = owner.meshStop_]
-                                    (std::stop_token done) mutable {
+    cachedMeshWorker = std::jthread([this, mounts=currentPacks(), prepare = std::move(prepare), cancellation = owner.meshStop_]
+                                    (std::stop_token done) mutable { PackScope packScope(mounts);
         const auto cancel = [&] { cancellation.request_stop(); };
         const std::stop_callback shutdown(stop, cancel);
         const std::stop_callback workerStop(done, cancel);

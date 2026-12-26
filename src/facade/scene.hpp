@@ -1,5 +1,6 @@
 #pragma once
 #include "bus.hpp"
+#include "charts/pack_context.hpp"
 #include "core/coordinates.hpp"
 #include "navigation_state.hpp"
 #include "overlay_state.hpp"
@@ -33,6 +34,7 @@ struct Transition {
     std::chrono::milliseconds duration;
 };
 struct Scene {
+    ::chart::PackContext mounts=std::make_shared<::chart::pack_roots_detail::Registry>();
     Actions actions{*this};
     Rendering rendering{*this};
     Engine* engine{};

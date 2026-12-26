@@ -10,6 +10,16 @@
 #include <unistd.h>
 #endif
 
+namespace chart {
+std::size_t decodedChartBudget(unsigned cacheMiB) {
+    constexpr std::size_t mebibyte = 1024*1024;
+    if (cacheMiB != 0) return cacheMiB * mebibyte;
+    const auto physical = chart::platform::physicalMemory();
+    if (!physical) return 256 * mebibyte;
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(physical / 8, 64 * mebibyte, 1024 * mebibyte));
+}
+
+}
 namespace chart::app {
 namespace api = bbn::chart;
 namespace {

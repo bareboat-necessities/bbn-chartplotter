@@ -184,16 +184,17 @@ int runReliefCommand(const Options& options) {
 }
 
 
-void prepareCachedRelief(const Options& options, chart::WorkerPool& preparation) {
+void prepareCachedRelief(const Options& options, chart::WorkerPool& preparation, std::stop_token stop, const std::function<void(double)>& reportProgress) {
     const auto started = std::chrono::steady_clock::now();
     std::clog << "Scanning cached elevation rasters" << std::endl;
     const auto& sources = options.sources;
     const bool worldwide = std::ranges::any_of(options.reliefProviders, [](bool enabled) { return enabled; });
     const auto outcome = chart::prepareCachedRelief(preparation, sources.cacheDirectory, sources.resources,
         [&](std::size_t completed, std::size_t count, std::string_view label) {
+            if (reportProgress && count) reportProgress(double(completed)/count);
             std::osyncstream line(std::clog);
             line << '[' << completed << '/' << count << "] relief " << label << std::endl;
-        }, {}, options.reliefProviders);
+        }, stop, options.reliefProviders);
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
     std::cout << "Cached regional terrain ready: " << outcome.ready << '/'
               << outcome.total << " (" << elapsed.count() << " s)\n";
@@ -202,7 +203,7 @@ void prepareCachedRelief(const Options& options, chart::WorkerPool& preparation)
     if (outcome.skipped != 0) {
         std::cout << "Regional tiles left on worldwide terrain: " << outcome.skipped << '\n';
     }
-    if (worldwide) {
+    if (worldwide && !stop.stop_requested()) {
         const chart::View world{.center = {}, .metersPerPixel = chart::worldWidth / 640.0};
         const auto tiles = chart::prepareWorldTerrain(preparation, sources.cacheDirectory,
                                                      sources.resources, world, {640, 400});

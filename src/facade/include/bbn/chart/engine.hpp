@@ -8,8 +8,14 @@
 #include "queries.hpp"
 #endif
 #include "rendering.hpp"
+#ifndef BBN_CHART_CAMERA_ONLY
+#include "storage.hpp"
+#endif
 
 namespace bbn::chart {
+namespace detail {
+struct StorageJob;
+}
 enum class EngineState { created, running, stopping, stopped };
 struct EngineStarted {};
 struct Capabilities {
@@ -30,6 +36,9 @@ public:
 #ifdef BBN_CHART_QUERIES
     Queries& queries() noexcept;
 #endif
+#ifndef BBN_CHART_CAMERA_ONLY
+    Storage& storage() noexcept;
+#endif
     Navigation& navigation() noexcept;
     Overlays& overlays() noexcept;
     Layers& layers() noexcept;
@@ -45,7 +54,8 @@ public:
 
 private:
     friend class Queries;
-    Result<Operation> schedule(Work, bool query);
+    friend class Storage;
+    Result<Operation> schedule(Work, bool query, std::shared_ptr<detail::StorageJob> job = {});
     explicit Engine(EngineOptions);
     struct Impl;
     std::unique_ptr<Impl> impl;

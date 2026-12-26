@@ -286,6 +286,7 @@ struct WindowSurface final : detail::Surface {
     std::string name() const override { return renderer.deviceName(); }
     void resize() override { renderer.resize(); }
     void update(Scene& s) override {
+        native::PackScope packScope(s.mounts);
         if (!session) {
             if (!reference)
                 throw std::runtime_error("Session unavailable, detach and reattach target");
@@ -396,6 +397,7 @@ struct WindowTarget final : detail::Target {
     native::Renderer* device{};
     std::unique_ptr<native::app::ChartRuntime> reference;
     std::unique_ptr<detail::Surface> open(Scene& s) override {
+        native::PackScope packScope(s.mounts);
         OwnedWindow owned(nullptr, SDL_DestroyWindow);
         if (!window && width && height && width <= 16384 && height <= 16384)
             owned.reset(SDL_CreateWindow("BBN offscreen", 0, 0, width, height, SDL_WINDOW_HIDDEN | SDL_WINDOW_VULKAN));

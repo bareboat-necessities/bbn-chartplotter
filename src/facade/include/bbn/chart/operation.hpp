@@ -5,7 +5,7 @@
 #include <stop_token>
 
 namespace bbn::chart {
-enum class OperationState { queued, running, completed, failed, cancelled };
+enum class OperationState { queued, running, completed, failed, cancelled, paused };
 struct OperationCapabilities {
     bool cancel, pause, resume;
 };
@@ -15,9 +15,9 @@ public:
     OperationState state() const;
     double progress() const noexcept;
     void cancel() const noexcept;
-    OperationCapabilities capabilities() const noexcept { return {true, false, false}; }
-    Result<void> pause() const { return Error{ErrorCode::unsupported, "Cannot pause this operation"}; }
-    Result<void> resume() const { return Error{ErrorCode::unsupported, "Cannot resume this operation"}; }
+    OperationCapabilities capabilities() const noexcept;
+    Result<void> pause() const;
+    Result<void> resume() const;
     Result<void> result() const;
 
 private:

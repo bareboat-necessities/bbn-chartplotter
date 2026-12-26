@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.25)
+project(navigation-feed LANGUAGES CXX)
+if(NOT TARGET BBN::ChartEngine)
+    find_package(BBNChartEngine CONFIG REQUIRED)
+endif()
+add_executable(navigation-feed main.cpp)
+target_link_libraries(navigation-feed PRIVATE BBN::ChartEngine)

@@ -108,7 +108,7 @@ void sampleCachedEnc(std::stop_token stop, const chart::WorkerPool& pool) {
     }
 }
 
-void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
+void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation, std::stop_token stop, const std::function<void(double)>& reportProgress) {
     chart::prep::Session profileSession(options.rendering.profile);
     const auto started = std::chrono::steady_clock::now();
 #ifndef _WIN32
@@ -118,7 +118,7 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     std::clog << "Scanning cached ENC sources" << std::endl;
     const bool importedOnly = !options.cm93Directory.empty(); // Leave other local charts alone.
     auto cached = chart::discoverCachedEncSources(sources.cacheDirectory, sources.enableNoaa, sources.providers,
-                                                 {}, {}, sources.resources.get(), !importedOnly);
+                                                 {}, stop, sources.resources.get(), !importedOnly);
     sources.providerCatalogue = std::move(cached.providerCatalogue);
     sources.allowBasicPortrayal = false;
     sources.meshRequest.verifyFrames = true;
@@ -199,6 +199,7 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
     const auto progress = [&](const std::string& cell, std::string_view status, std::string_view detail = {}) {
         std::osyncstream line(std::clog);
         line << '[' << ++completed << '/' << cells.size() << "] " << cell << ' ' << status;
+        if (reportProgress && !cells.empty()) reportProgress(double(completed)/cells.size());
         if (!detail.empty()) line << " (" << detail << ')';
         line << std::endl;
     };
@@ -227,12 +228,13 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
         sampler = std::jthread(sampleCachedEnc, std::cref(preparation));
     const auto parallelStart = std::chrono::steady_clock::now();
     loader.warmCached(sources, {}, cells, [&](const auto& cell, auto error) { report(cell, error, true); },
-                      {}, chart::Priority::visibleChart);
+                      stop, chart::Priority::visibleChart);
     const auto retryStart = std::chrono::steady_clock::now();
     // Retry memory-limited cells individually after the parallel jobs have finished.
     for (const auto& cell : deferred) {
+        if(stop.stop_requested()) break;
         loader.warmCached(sources, {}, std::span(&cell, 1),
-            [&](const auto& id, auto error) { report(id, error, false); }, {}, chart::Priority::visibleChart);
+            [&](const auto& id, auto error) { report(id, error, false); }, stop, chart::Priority::visibleChart);
     }
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
     if (options.rendering.profile) {

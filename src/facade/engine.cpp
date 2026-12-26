@@ -1,5 +1,10 @@
 #include "scene.hpp"
 #include "scheduler/scheduler.hpp"
+#include "storage_job.hpp"
+#ifndef BBN_CHART_CAMERA_ONLY
+#include "charts/charts.hpp"
+#include "charts/pack_roots.hpp"
+#endif
 #include <atomic>
 #include <cmath>
 #include <thread>
@@ -34,6 +39,10 @@ void Events::setWakeupCallback(std::function<void()> callback) {
 struct Operation::Data {
     OperationId id{};
     bool query{};
+    std::shared_ptr<detail::StorageJob> job;
+    std::stop_source attempt{std::nostopstate};
+    std::condition_variable_any resumed;
+    bool paused{};
     std::mutex mutex;
     OperationState state{OperationState::queued};
     std::atomic<double> progress{};
@@ -45,13 +54,44 @@ OperationId Operation::id() const noexcept {
 }
 OperationState Operation::state() const {
     std::lock_guard lock(data->mutex);
-    return data->state;
+    return data->paused ? OperationState::paused : data->state;
 }
 double Operation::progress() const noexcept {
     return data->progress.load();
 }
 void Operation::cancel() const noexcept {
     data->stop.request_stop();
+}
+OperationCapabilities Operation::capabilities() const noexcept {
+    bool can = data->job && data->job->resumable;
+    return {true, can, can};
+}
+Result<void> Operation::pause() const {
+    if (!capabilities().pause)
+        return Error{ErrorCode::unsupported, "Cannot pause this operation"};
+    std::stop_source attempt(std::nostopstate);
+    {
+        std::lock_guard lock(data->mutex);
+        if (data->stop.stop_requested() ||
+            (data->state != OperationState::queued && data->state != OperationState::running))
+            return Error{ErrorCode::invalidState, "Operation ended"};
+        data->paused = true;
+        attempt = data->attempt;
+    }
+    attempt.request_stop();
+    return {};
+}
+Result<void> Operation::resume() const {
+    if (!capabilities().resume)
+        return Error{ErrorCode::unsupported, "Cannot resume this operation"};
+    {
+        std::lock_guard lock(data->mutex);
+        if (!data->paused || data->stop.stop_requested())
+            return Error{ErrorCode::invalidState, "Operation is not paused"};
+        data->paused = false;
+    }
+    data->resumed.notify_all();
+    return {};
 }
 Result<void> Operation::result() const {
     std::lock_guard lock(data->mutex);
@@ -69,6 +109,9 @@ struct Engine::Impl {
     Events events;
     Options options;
     detail::Scene scene{events, options};
+#ifndef BBN_CHART_CAMERA_ONLY
+    Storage storage;
+#endif
     std::atomic<EngineState> state{EngineState::created};
     bool dispatching{};
     std::mutex mutex;
@@ -77,7 +120,14 @@ struct Engine::Impl {
     std::uint64_t sequence{};
     // Reserve completion capacity until the host consumes the terminal event.
     std::array<std::shared_ptr<Operation::Data>, Events::Bus::capacity> pending;
-    explicit Impl(EngineOptions value) : options(std::move(value), events) {}
+    explicit Impl(EngineOptions value, [[maybe_unused]] Engine& owner)
+        : options(std::move(value), events)
+#ifndef BBN_CHART_CAMERA_ONLY
+          ,
+          storage(owner, scene)
+#endif
+    {
+    }
     void execute(Operation op, Work& work) {
         auto& d = *op.data;
         auto token = d.stop.get_token();
@@ -88,13 +138,50 @@ struct Engine::Impl {
                 d.state = OperationState::running;
             }
             try {
-                result = work(token, [weak = std::weak_ptr(op.data)](double p) {
+                auto progress = [weak = std::weak_ptr(op.data), bus = std::weak_ptr(events.bus)](double p) {
                     if (auto data = weak.lock(); data && std::isfinite(p)) {
-                        std::lock_guard lock(data->mutex);
-                        if (data->state == OperationState::running)
-                            data->progress = std::clamp(p, 0., 1.);
+                        p = std::clamp(p, 0., 1.);
+                        {
+                            std::lock_guard lock(data->mutex);
+                            if (data->state != OperationState::running)
+                                return;
+                            data->progress = p;
+                        }
+#ifndef BBN_CHART_CAMERA_ONLY
+                        if (auto queue = bus.lock(); queue && data->job) {
+                            if (data->job->download)
+                                queue->publish(DownloadProgress{data->id, p});
+                            else if (data->job->preparation)
+                                queue->publish(PreparationProgress{data->id, p});
+                        }
+#endif
                     }
-                });
+                };
+#ifndef BBN_CHART_CAMERA_ONLY
+                if (d.job && d.job->download)
+                    events.bus->publish(DownloadStarted{d.id});
+#endif
+                if (!op.capabilities().pause)
+                    result = work(token, progress);
+                else
+                    for (;;) {
+                        std::stop_source attempt;
+                        {
+                            std::unique_lock lock(d.mutex);
+                            d.resumed.wait(lock, token, [&] { return !d.paused; });
+                            if (token.stop_requested()) {
+                                result = Error{ErrorCode::cancelled, "Cancelled"};
+                                break;
+                            }
+                            d.attempt = attempt;
+                        }
+                        std::stop_callback cancel(token, [attempt]() mutable { attempt.request_stop(); });
+                        result = work(attempt.get_token(), progress);
+                        // Resumable transfers retain verified volumes on disk. A
+                        // completed commit wins a race with a late pause request.
+                        if (result || token.stop_requested() || !attempt.stop_requested())
+                            break;
+                    }
             } catch (const std::exception& e) {
                 result = Error{ErrorCode::internal, e.what()};
             } catch (...) {
@@ -111,6 +198,7 @@ struct Engine::Impl {
             } else
                 terminal =
                     result.error().code == ErrorCode::cancelled ? OperationState::cancelled : OperationState::failed;
+            d.paused = false;
             d.outcome = std::move(result);
             d.state = terminal;
         }
@@ -122,13 +210,27 @@ struct Engine::Impl {
             events.bus->publish(OperationCancelled{op});
     }
 };
-Engine::Engine(EngineOptions o) : impl(std::make_unique<Impl>(std::move(o))) {
+Engine::Engine(EngineOptions o) : impl(std::make_unique<Impl>(std::move(o), *this)) {
     impl->scene.engine = this;
 }
 Result<std::unique_ptr<Engine>> Engine::create(EngineOptions o) {
     if (auto valid = Options::validate(o); !valid)
         return valid.error();
-    return std::unique_ptr<Engine>(new Engine(std::move(o)));
+    try {
+        auto engine = std::unique_ptr<Engine>(new Engine(std::move(o)));
+#ifndef BBN_CHART_CAMERA_ONLY
+        auto& scene = engine->impl->scene;
+        ::chart::PackScope scope(scene.mounts);
+        const auto& dirs = scene.settings.storage;
+        auto root = dirs.packDirectory;
+        if (root.empty())
+            root = (dirs.cacheDirectory.empty() ? ::chart::defaultCacheDirectory() : dirs.cacheDirectory) / "packs";
+        ::chart::setPackRoot(root);
+#endif
+        return engine;
+    } catch (const std::exception& ex) {
+        return Error{ErrorCode::storage, ex.what()};
+    }
 }
 Engine::~Engine() {
     shutdown();
@@ -139,6 +241,11 @@ Actions& Engine::actions() noexcept {
 #ifdef BBN_CHART_QUERIES
 Queries& Engine::queries() noexcept {
     return impl->scene.queries;
+}
+#endif
+#ifndef BBN_CHART_CAMERA_ONLY
+Storage& Engine::storage() noexcept {
+    return impl->storage;
 }
 #endif
 Navigation& Engine::navigation() noexcept {
@@ -179,12 +286,13 @@ Result<void> Engine::start() {
 Result<Operation> Engine::submit(Work work) {
     return schedule(std::move(work), false);
 }
-Result<Operation> Engine::schedule(Work work, bool query) {
+Result<Operation> Engine::schedule(Work work, bool query, std::shared_ptr<detail::StorageJob> job) {
     if (!work)
         return Error{ErrorCode::invalidArgument, "Missing operation"};
     auto task = std::make_shared<Work>(std::move(work));
     auto data = std::make_shared<Operation::Data>();
     data->query = query;
+    data->job = std::move(job);
     std::lock_guard lock(impl->mutex);
     if (state() != EngineState::running)
         return wrongState();
@@ -252,6 +360,36 @@ void Engine::processEvents() {
                     }
                 };
                 deliver(event);
+#ifndef BBN_CHART_CAMERA_ONLY
+                if constexpr (requires { event.operation; }) {
+                    auto op = event.operation;
+                    if (auto job = op.data->job) {
+                        if (job->download) {
+                            if (op.state() == OperationState::completed)
+                                deliver(DownloadCompleted{op});
+                            else
+                                deliver(DownloadFailed{op});
+                        }
+                        if (op.state() == OperationState::completed) {
+                            if (job->preparation)
+                                deliver(PreparationCompleted{op});
+                            if (auto& report = job->report) {
+                                for (auto& id : report->activated)
+                                    deliver(PackInstalled{op, id});
+                                for (auto& id : report->removed)
+                                    deliver(PackRemoved{op, id});
+                                if (job->action == PackAction::check)
+                                    for (auto& p : report->packs)
+                                        deliver(PackUpdateAvailable{op, p.id});
+                                if (job->action == PackAction::verify)
+                                    deliver(PackVerificationCompleted{op});
+                            }
+                            if (!job->preview)
+                                deliver(CacheChanged{op});
+                        }
+                    }
+                }
+#endif
 #ifdef BBN_CHART_QUERIES
                 // Derive domain callbacks from the reserved terminal event.
                 if constexpr (requires { event.operation; }) {

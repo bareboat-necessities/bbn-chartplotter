@@ -1,3 +1,4 @@
+#include "charts/pack_context.hpp"
 #include <algorithm>
 #include "hydro/worker.hpp"
 namespace chart::hydro {
@@ -5,7 +6,7 @@ using namespace std::chrono_literals;
 
 Worker::Worker(std::filesystem::path cache, bool offline, unsigned days, Provider provider, std::function<void()> wake)
     : cache_(std::move(cache)), offline_(offline), days_(days), provider_(provider), wake_(std::move(wake)),
-      thread_([this](std::stop_token stop) { run(stop); }) {}
+      thread_([this, mounts=currentPacks()](std::stop_token stop) { PackScope packScope(mounts); run(stop); }) {}
 Worker::~Worker() {
     std::lock_guard guard(mutex_);
     thread_.request_stop();

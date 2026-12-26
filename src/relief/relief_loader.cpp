@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/pack_context.hpp"
 #include "relief/loading/detail.hpp"
 
 namespace chart {
@@ -21,10 +22,10 @@ ReliefLoader::Impl::Impl(WorkerPool& preparation, fs::path cache, bool offline, 
         prewarmInventory_ = std::make_unique<RegionalTerrainInventory>(cache_, readsSources_);
     }
     if (!viewportOnly_) {
-        background_ = std::jthread([this](std::stop_token stop) { prepareBackground(stop); });
+        background_ = std::jthread([this, mounts=currentPacks()](std::stop_token stop) { PackScope packScope(mounts); prepareBackground(stop); });
     }
     for (std::size_t index = 0; index < sources.size(); ++index) {
-        if (readsSources_[index]) downloaders_[index] = std::jthread([this, index](std::stop_token stop) { load(index, stop); });
+        if (readsSources_[index]) downloaders_[index] = std::jthread([this, mounts=currentPacks(), index](std::stop_token stop) { PackScope packScope(mounts); load(index, stop); });
     }
 }
 

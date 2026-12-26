@@ -2,12 +2,13 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/pack_context.hpp"
 #include "app/background/detail.hpp"
 
 namespace chart {
 
 std::jthread BackgroundLoader::Session::watchBatch(CellCancellation& cells, const std::vector<std::string>& batch) {
-    return std::jthread([this, &cells, &batch, skipped = unavailable()](std::stop_token done) {
+    return std::jthread([this, mounts=currentPacks(), &cells, &batch, skipped = unavailable()](std::stop_token done) { PackScope packScope(mounts);
         owner.watch(done, sources, cells, skipped, providers.inventory.cells, providers.selection,
                     batch, [&](const auto& id, const auto& viewport) {
                         return residency.view().pinnedOnScreen(id, viewport);

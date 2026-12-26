@@ -1,3 +1,4 @@
+#include "charts/pack_context.hpp"
 #include "navigation/contexts.hpp"
 #include "charts/world_coastline.hpp"
 #include "charts/pack_inventory.hpp"
@@ -8,7 +9,7 @@ using namespace std::chrono_literals;
 
 Contexts::Contexts(std::filesystem::path database, std::function<void()> wake)
     : database_(std::move(database)), wake_(std::move(wake)),
-      worker_([this](std::stop_token stop) { run(stop); }) {}
+      worker_([this, mounts=currentPacks()](std::stop_token stop) { PackScope packScope(mounts); run(stop); }) {}
 
 Contexts::~Contexts() {
     std::lock_guard lock(mutex_);

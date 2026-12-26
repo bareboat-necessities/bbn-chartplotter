@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.25)
+project(offscreen-render LANGUAGES CXX)
+if(NOT TARGET BBN::ChartEngine)
+    find_package(BBNChartEngine CONFIG REQUIRED)
+endif()
+add_executable(offscreen-render main.cpp)
+target_link_libraries(offscreen-render PRIVATE BBN::ChartEngineSDL)
+target_compile_definitions(offscreen-render PRIVATE SDL_MAIN_HANDLED NOMINMAX)

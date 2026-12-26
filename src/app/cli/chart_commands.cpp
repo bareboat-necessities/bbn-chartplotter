@@ -71,7 +71,7 @@
 
 namespace chart::app::cli {
 
-void prepare(const Options& options, chart::WorkerPool& preparation) {
+void prepare(const Options& options, chart::WorkerPool& preparation, std::stop_token stop, const std::function<void(double)>& reportProgress) {
     ChartStats stats;
     std::vector<chart::Bounds> bounds;
     const bool steep = options.reliefEnabled && options.tilt.value_or(0) > options.reliefStyle.tiltThreshold;
@@ -132,7 +132,8 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     }, [&](const chart::LoadProgress& progress) {
         if (options.rendering.profile) std::clog << "Chart preparation " << progress.completed << '/'
             << progress.total << " | " << progress.label << std::endl;
-    }, {}, &preparation);
+        if (reportProgress && progress.total) reportProgress(double(progress.completed)/progress.total);
+    }, stop, &preparation);
     if (!sources.optionalAreaCoverage && stats.cells == 0 && stats.rasterCharts == 0) {
         throw std::runtime_error("No charts were loaded");
     }
@@ -180,10 +181,11 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     }
 }
 
-void downloadCharts(const Options& options) {
-    const auto report = [](std::string_view group, std::size_t completed, std::size_t total,
+void downloadCharts(const Options& options, std::stop_token stop, const std::function<void(double)>& reportProgress) {
+    const auto report = [&](std::string_view group, std::size_t completed, std::size_t total,
                            std::string_view label) {
         std::osyncstream line(std::clog);
+        if (reportProgress && total) reportProgress(double(completed)/total);
         line << group;
         if (total) line << " [" << completed << '/' << total << ']';
         line << ' ' << label << std::endl;
@@ -203,7 +205,7 @@ void downloadCharts(const Options& options) {
         download(title, [&] {
             chart::downloadProviderCharts(options.sources, provider, [&](chart::LoadProgress progress) {
                 report(title, progress.completed, progress.total, progress.label);
-            }, {}, region);
+            }, stop, region);
         });
     }
     if (options.downloadRadius) {
@@ -212,7 +214,7 @@ void downloadCharts(const Options& options) {
                   << area.nauticalMiles << " NM of " << area.center.x << ", " << area.center.y << std::endl;
         download("Chart", [&] {
             chart::downloadChartsForRadius(options.sources, area.center, area.bounds, area.nauticalMiles,
-                [&](chart::LoadProgress progress) { report("Charts", progress.completed, progress.total, progress.label); });
+                [&](chart::LoadProgress progress) { report("Charts", progress.completed, progress.total, progress.label); },stop);
         });
         if (options.reliefEnabled) {
             download("Relief", [&] {
@@ -220,7 +222,7 @@ void downloadCharts(const Options& options) {
                     options.sources.offline, options.sources.resources.get(),
                     [&](std::size_t completed, std::size_t total, std::string_view label) {
                         report("Relief", completed, total, label);
-                    }, {}, {}, {}, options.reliefProviders);
+                    }, stop, {}, {}, options.reliefProviders);
             });
         }
     }

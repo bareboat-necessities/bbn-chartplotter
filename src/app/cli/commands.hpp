@@ -5,6 +5,8 @@
 #pragma once
 
 #include "app/viewer_options.hpp"
+#include <functional>
+#include <stop_token>
 
 namespace chart {
 
@@ -16,15 +18,15 @@ namespace app::cli {
 
 extern const std::string_view usage;
 Options parse(int argc, char** argv);
-void prepare(const Options& options, WorkerPool& preparation);
-void downloadCharts(const Options& options);
+void prepare(const Options& options, WorkerPool& preparation, std::stop_token stop = {}, const std::function<void(double)>& reportProgress = {});
+void downloadCharts(const Options& options, std::stop_token stop = {}, const std::function<void(double)>& reportProgress = {});
 int runReliefCommand(const Options& options);
 void printBasemapStatus(const std::filesystem::path& cache);
 void reportBasemapSourceProgress(const BasemapSourceProgress& progress);
 void prepareBasemapSources(const Options& options, WorkerPool& preparation,
                            std::span<const BasemapSource> sources);
-void prepareCachedEnc(const Options& options, WorkerPool& preparation);
-void prepareCachedRelief(const Options& options, WorkerPool& preparation);
+void prepareCachedEnc(const Options& options, WorkerPool& preparation, std::stop_token stop = {}, const std::function<void(double)>& reportProgress = {});
+void prepareCachedRelief(const Options& options, WorkerPool& preparation, std::stop_token stop = {}, const std::function<void(double)>& reportProgress = {});
 void reportPruned(const CachePruneResult& pruned);
 void pruneDaily(const std::filesystem::path& cacheDirectory);
 

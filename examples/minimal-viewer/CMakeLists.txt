@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.25)
+project(minimal-viewer LANGUAGES CXX)
+if(NOT TARGET BBN::ChartEngine)
+    find_package(BBNChartEngine CONFIG REQUIRED)
+endif()
+add_executable(minimal-viewer main.cpp)
+target_link_libraries(minimal-viewer PRIVATE BBN::ChartEngineSDL)
+target_compile_definitions(minimal-viewer PRIVATE SDL_MAIN_HANDLED NOMINMAX)

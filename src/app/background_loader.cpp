@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/pack_context.hpp"
 #include "app/background/detail.hpp"
 
 namespace chart {
@@ -36,13 +37,6 @@ void stabilizeViewportBand(ChartViewport& viewport, const ChartViewport& previou
 
 } // namespace background_detail
 
-std::size_t decodedChartBudget(unsigned cacheMiB) {
-    if (cacheMiB != 0) return cacheMiB * mebibyte;
-    const auto physical = chart::platform::physicalMemory();
-    if (!physical) return 256 * mebibyte;
-    return static_cast<std::size_t>(std::clamp<std::uint64_t>(physical / 8, 64 * mebibyte, 1024 * mebibyte));
-}
-
 namespace background_detail {
 
 std::uint32_t registerWakeEvent() {
@@ -64,7 +58,7 @@ BackgroundLoader::BackgroundLoader(WorkerPool& preparation, ChartSources sources
       cacheBytes_(decodedChartBudget(cacheMiB)),
       resources_(sources.resources),
       safety_{sources.portrayalRevision, sources.portrayal},
-      worker_([this, &preparation, sources = std::move(sources)](std::stop_token stop) mutable {
+      worker_([this, mounts=currentPacks(), &preparation, sources = std::move(sources)](std::stop_token stop) mutable { PackScope packScope(mounts);
           load(preparation, std::move(sources), stop);
       }) {}
 
