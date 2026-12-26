@@ -103,7 +103,7 @@ OriginTransfer::~OriginTransfer() {
 }
 
 // A missing advertised companion is an independent cold input even when
-// the geography is already prepared or supplied by a portable pack.
+// the geography is already prepared, or comes from a pack without depth.
 static bool needsOseaDepth(const ProviderCell* cell) {
     if (!cell || !cell->osea || cell->osea->depthPath.empty() || cell->osea->localEvaluation)
         return false;
@@ -126,6 +126,7 @@ RemoteDownloads::RemoteDownloads(const ChartSources& sources, const std::vector<
             checkStop(stop);
             const auto& id = cells_[index];
             const auto* provider = remoteProviderCell(sources_, id);
+            if (provider && packedChart(id, provider->completeVersion())) return true;
             if (needsOseaDepth(provider)) return false;
             if (packedChart(id, provider ? provider->version() : std::string{})) return true;
             std::error_code error;
@@ -233,8 +234,13 @@ void RemoteDownloads::download(std::stop_token stop) {
             continue;
         }
         const auto saved = remoteArchive(sources_, cell);
-        if (preparation_ && !refresh && !needsOseaDepth(provider) && reusePackedChart(cell, provider ? provider->version() : std::string{},
-                saved, sources_.refreshCachedCells ? policy_ : RefreshPolicy{}, refreshNow())) {
+        const auto packed = [&](const std::string& version) {
+            return reusePackedChart(cell, version, saved, sources_.refreshCachedCells ? policy_ : RefreshPolicy{},
+                                    refreshNow());
+        };
+        // A pack that holds the advertised depth needs no companion file.
+        if (preparation_ && !refresh && ((provider && packed(provider->completeVersion())) ||
+                (!needsOseaDepth(provider) && packed(provider ? provider->version() : std::string{})))) {
             completed(index, std::move(result));
             continue;
         }

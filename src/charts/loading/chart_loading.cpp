@@ -128,13 +128,19 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                 if ((!download.checked && !download.staged && !download.downloadedAlias) || download.error) {
                     // Online acquisition still owns newer advertised versions.
                     // A locally activated generation takes precedence on ties.
-                    const auto version = descriptor && descriptor->osea && !sources.offline && !download.error
-                        ? descriptor->version() : std::string{};
-                    if (auto packed = packedChart(cell, version)) {
+                    const bool advertised = descriptor && descriptor->osea && !sources.offline && !download.error;
+                    auto wanted = descriptor ? descriptor->completeVersion() : std::string{};
+                    auto packed = packedChart(cell, advertised ? wanted : std::string{});
+                    // Without the depth file, a pack may still match the geography.
+                    if (descriptor && (!packed || packed->revision.providerFingerprint != wanted)) {
+                        wanted = descriptor->version();
+                        if (!packed) packed = packedChart(cell, wanted);
+                    }
+                    if (packed) {
                         const auto local = compiler.inventory().active("installed", cell, false);
                         const bool newer = local && !local->generationManifest.empty() &&
-                            (descriptor ? (local->providerFingerprint == descriptor->version() ||
-                                           packed->revision.providerFingerprint != descriptor->version())
+                            (descriptor ? (local->providerFingerprint == wanted ||
+                                           packed->revision.providerFingerprint != wanted)
                                         : std::pair{updateNumber(local->cell.edition), updateNumber(local->cell.update)} >=
                                           std::pair{updateNumber(packed->revision.cell.edition),
                                                     updateNumber(packed->revision.cell.update)});

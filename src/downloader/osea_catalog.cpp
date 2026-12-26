@@ -3,6 +3,7 @@
 */
 #include "platform/files.hpp"
 #include "cache/cache_lock.hpp"
+#include "charts/pack_inventory.hpp"
 #include "downloader/osea_catalog.hpp"
 #include "enc/osea.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -89,6 +90,12 @@ std::string oseaContextFromVersion(std::string_view version) {
 std::string ProviderCell::version() const {
     if (!osea) return packageVersion;
     if (osea->depthPath.empty() || !fs::is_regular_file(osea->depthPath)) return hexDigest(osea->digest);
+    return completeVersion();
+}
+
+std::string ProviderCell::completeVersion() const {
+    if (!osea) return packageVersion;
+    if (osea->depthPath.empty()) return hexDigest(osea->digest);
     const auto key = hexDigest(osea->digest) + osea->depthSha256;
     std::array<unsigned char, 32> result;
     if (!EVP_Digest(key.data(), key.size(), result.data(), nullptr, EVP_sha256(), nullptr))
@@ -367,7 +374,8 @@ OseaReadAhead oseaReadAhead(const ProviderCatalogue& catalogue, const fs::path& 
         const auto& cell = catalogue.at(id);
         std::error_code error;
         const auto package = providerPackagePath(cache, cell);
-        if (!fs::is_regular_file(package, error) && !cachedOseaSlice(package, cell, stop)) {
+        if (!fs::is_regular_file(package, error) && !cachedOseaSlice(package, cell, stop) &&
+            !packedChart(id, cell.completeVersion())) {
             // No speculative transfers at rest. Limit a directional prediction
             // to one new pack even when several neighbouring tiles share it.
             const auto& box = cell.coverage.front();
