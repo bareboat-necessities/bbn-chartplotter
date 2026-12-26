@@ -33,11 +33,13 @@ struct NavigationLayout {
     // The warning about the missing S-101 portrayal in the upper left corner,
     // below the scale badge or beside the geography panel. In a narrow window it
     // goes below the GPS box and the units. Invalid if there is no room.
-    [[nodiscard]] Bounds notice(bool scaleBadge, const Bounds& geography, double bottom) const {
+    [[nodiscard]] Bounds notice(bool scaleBadge, bool units, const Bounds& geography, double bottom) const {
         constexpr double height = 60, widest = 330, narrowest = 170;
         const double west = geography.valid() ? geography.east + 8 : 10;
         double y = scaleBadge && !geography.valid() ? 40 : 6;
-        double east = std::min(west + widest, left < right && y + height > top ? left - 10 : right);
+        double east = std::min(west + widest, right);
+        if (left < right && y + height > top) east = std::min(east, left - 10);
+        if (units && y + height > unitsTop()) east = std::min(east, right - 200);
         if (east - west < narrowest) {
             y = unitsTop() + 42;
             east = std::min(west + widest, right - 56); // Beside the ruler button.

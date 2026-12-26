@@ -8,9 +8,12 @@ namespace chart::app {
 
 Bounds ViewerUi::portrayalNotice(Point size) const {
     if (!basicPortrayal_ || menuOpen() || crosshair_.detailsOpen() || statusBar_.expanded()) return {};
-    const auto place = NavigationLayout(size.x, layers_.gps, layers_.compass)
-        .notice(zoom_ != navigation::ZoomLevel::normal, geographyPanel(size), chartBottom(size));
+    const NavigationLayout box(size.x, layers_.gps, layers_.compass);
+    const auto place = box.notice(zoom_ != navigation::ZoomLevel::normal, layers_.showUnits, geographyPanel(size),
+                                  chartBottom(size));
     if (!place.valid()) return {};
+    // In a narrow window the details of the GPS position need the same place.
+    if (inspectFix_ && layers_.gps && place.east > box.right - 218 && place.north > box.unitsTop() + 40) return {};
     if (const auto station = stationPanel(size); station.valid() && station.intersects(place)) return {};
     return place;
 }

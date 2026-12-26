@@ -291,7 +291,7 @@ void testGeneralMarks() {
         // The list of colours goes first, wherever it is.
         {lateralBuoy, Values{}.byte(markColour, 3).list(colour, {4}), "LateralBuoy", "BOYLAT", "4", 4, true},
         {specialBuoy, Values{}.byte(markColour, 4), "SpecialPurposeGeneralBuoy", "BOYSPP", "6", 4, true},
-        {specialBuoy, Values{}.byte(markColour, 4).list(specialPurpose, {9}), "SpecialPurposeGeneralBuoy", "BOYSPP", "6", 7, false},
+        {specialBuoy, Values{}.byte(markColour, 4).list(specialPurpose, {9}), "SpecialPurposeGeneralBuoy", "BOYSPP", "6", 7, true},
         {cardinalBuoy, Values{}.byte(markColour, 9).byte(buoyShape, 5), "CardinalBuoy", "BOYCAR", "6,2", 5, false},
         {installationBuoy, Values{}, "InstallationBuoy", "BOYINB", "-", 0, false},
         {generalBeacon, Values{}.byte(markColour, 8), "CardinalBeacon", "BCNCAR", "2,6,2", 5, true},
@@ -299,6 +299,7 @@ void testGeneralMarks() {
         {waterwayMark, Values{}, "SpecialPurposeGeneralBeacon", "BCNSPP", "-", 5, true},
         {waterwayMark, Values{}.text(markDescription, "12|x|G|"), "LateralBuoy", "BOYLAT", "4", 4, false},
         {navigationAid, Values{}, "SpecialPurposeGeneralBeacon", "BCNSPP", "-", 3, false},
+        {waterwayMark, Values{}.byte(buoyShape, 0).text(markDescription, "12|x|G|"), "LateralBuoy", "BOYLAT", "4", 4, true},
     });
     CellWriter cell{284, 38, 288, 42, {{{1000, 1000}, {2000, 2000}}}, {}, {{100, 100}}, 0, {}};
     for (const auto& mark : marks) cell.object(mark.number, 1, {0}, mark.values);
@@ -363,6 +364,16 @@ void testUnlinkedEquipment() {
     };
     require(place(5) == place(3) && source(records.feature(5), "NAME_RCID") == source(records.feature(3), "NAME_RCID") &&
             place(9) != place(6) && records.count("IsolatedNode") == 4, "The topmark moves to its buoy");
+
+    // Steps of about 5.3 m to the east and 6.8 m to the north. The diagonal one is 8.6 m long.
+    CellWriter coarse{284, 38, 288, 42, {}, {}, {{32767, 32767}, {32768, 32768}, {40000, 32767}, {40002, 32767}}, 0, {}};
+    coarse.object(lateralBuoy, 1, {0});
+    coarse.object(light, 1, {1});
+    coarse.object(lateralBuoy, 1, {2});
+    coarse.object(light, 1, {3});
+    records.all.clear();
+    cm93::Converter("C03840852", ::dictionary(), consume, {}).convert('0', cm93::Cell(coarse.encoded(), {}));
+    require(links(0, records) == "C03840852.0.1" && links(2, records) == "-", "The limit is 10 m in all directions");
 }
 
 // The east and north shift in metres of each object against the unshifted cell.

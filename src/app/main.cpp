@@ -397,8 +397,11 @@ int main(int argc, char** argv) {
         if (options.prepareCached) {
             std::exception_ptr basemapFailure;
             try {
-                const auto sources = chart::installedBasemapSources(options.sources.cacheDirectory);
-                prepareBasemapSources(options, preparation, sources);
+                // An import prepares only its own charts.
+                if (options.cm93Directory.empty()) {
+                    const auto sources = chart::installedBasemapSources(options.sources.cacheDirectory);
+                    prepareBasemapSources(options, preparation, sources);
+                }
             } catch (...) {
                 basemapFailure = std::current_exception();
             }

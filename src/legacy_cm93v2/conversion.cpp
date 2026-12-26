@@ -18,6 +18,7 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <ranges>
 #include <unordered_map>
@@ -237,12 +238,10 @@ void completeMark(Fields& fields, std::string_view name) {
     // An installation buoy has one symbol for all shapes.
     if (kind == "INB" || fields.code(shape)) return;
     const auto purpose = ',' + fields.text("CATSPM") + ',';
-    if (buoy && (purpose.find(",9,") != purpose.npos || purpose.find(",15,") != purpose.npos)) {
-        fields.complete(shape, 7); // Ocean data and large navigational buoys are superbuoys.
-        return;
-    }
-    constexpr int pillar = 4, beaconInGeneral = 5;
-    fields.complete(shape, buoy ? pillar : beaconInGeneral);
+    // Ocean data and large navigational buoys.
+    const bool large = purpose.find(",9,") != purpose.npos || purpose.find(",15,") != purpose.npos;
+    constexpr int pillar = 4, superbuoy = 7, beaconInGeneral = 5;
+    fields.complete(shape, !buoy ? beaconInGeneral : large ? superbuoy : pillar);
     fields.add("CM93_NOTE", std::string("The chart does not state the shape of this mark"));
 }
 
@@ -464,22 +463,35 @@ private:
         }
         if (supports.empty()) return;
         // The two positions can differ by a few metres, half a millimetre on a harbour chart.
-        constexpr double reachMetres = 10, metresPerDegree = 111'195, steps = 65'535;
-        const auto& extent = cell_.extent();
-        const auto step = (extent.north - extent.south) * metresPerDegree / steps;
-        const int reach = step > 0 ? static_cast<int>(std::min(reachMetres / step, 20.0)) : 0;
+        constexpr double reachMetres = 10;
+        constexpr int last = 65'535;
+        const auto metres = [&](GridPoint from, GridPoint to) {
+            constexpr double metresPerDegree = 111'195;
+            const auto a = cell_.position(from), b = cell_.position(to);
+            const auto shrink = std::cos((a.y + b.y) / 2 * std::numbers::pi / 180);
+            return std::hypot((b.x - a.x) * shrink, b.y - a.y) * metresPerDegree;
+        };
+        // The grid steps to search. They differ between the two directions and with the latitude.
+        const auto stepsWithin = [&](double step) {
+            constexpr double most = 64;
+            return step > 0 ? static_cast<int>(std::min(std::ceil(reachMetres / step), most)) : 0;
+        };
         const auto supportAt = [&](GridPoint position, int lowestRank) {
             const auto same = supports.find(key(position));
             const CellObject* result = same == supports.end() ? nullptr : same->second;
             if (result && supportRank(className(*result)) >= lowestRank) return result;
             result = nullptr;
-            int nearest = reach * reach + 1;
-            for (int y = -reach; y <= reach; ++y) {
-                for (int x = -reach; x <= reach; ++x) {
-                    const int east = position.x + x, north = position.y + y, distance = x * x + y * y;
-                    if (distance >= nearest || east < 0 || east > 65'535 || north < 0 || north > 65'535) continue;
-                    const auto found = supports.find(key({static_cast<std::uint16_t>(east), static_cast<std::uint16_t>(north)}));
+            const auto neighbour = [](std::uint16_t value) { return static_cast<std::uint16_t>(value ? value - 1 : 1); };
+            const int across = stepsWithin(metres(position, {neighbour(position.x), position.y}));
+            const int along = stepsWithin(metres(position, {position.x, neighbour(position.y)}));
+            double nearest = reachMetres;
+            for (int north = std::max(position.y - along, 0); north <= std::min(position.y + along, last); ++north) {
+                for (int east = std::max(position.x - across, 0); east <= std::min(position.x + across, last); ++east) {
+                    const GridPoint place{static_cast<std::uint16_t>(east), static_cast<std::uint16_t>(north)};
+                    const auto found = supports.find(key(place));
                     if (found == supports.end() || supportRank(className(*found->second)) < lowestRank) continue;
+                    const auto distance = metres(position, place);
+                    if (distance > nearest) continue;
                     nearest = distance;
                     result = found->second;
                 }
@@ -609,7 +621,7 @@ private:
             const bool tower = original == "TOWERS";
             if (contains({"_boygn", "_bcngn", "_slgto", "GENNAV"}, original)) {
                 const auto kind = markKind(fields.code("CATLAM") > 0, fields.code("CATCAM") > 0, fields.text("COLOUR"));
-                name = original == "_boygn" || (original == "_slgto" && fields.code("BOYSHP")) ? kind.buoy : kind.beacon;
+                name = original == "_boygn" || (original == "_slgto" && fields.find("BOYSHP")) ? kind.buoy : kind.beacon;
             } else if (tower && fields.code("CATTOW") == 2) {
                 name = "SILTNK";
                 fields.addMissing("CATSIL", std::int64_t{4}); // Water tower.

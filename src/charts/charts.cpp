@@ -34,13 +34,19 @@ std::string cacheDirectoryOption(const fs::path& cache) {
     const std::string plain = std::string("/._-+:=@") + char(fs::path::preferred_separator);
     if (std::ranges::all_of(text, [&](unsigned char c) { return std::isalnum(c) || plain.find(char(c)) != plain.npos; }))
         return " --cache-dir " + text;
+    std::string_view apostrophe = "'\\''";
 #ifdef _WIN32
-    return " --cache-dir \"" + text + '"'; // A Windows path has no quotation marks.
-#else
-    std::string quoted;
-    for (const char c : text) quoted += c == '\'' ? std::string("'\\''") : std::string(1, c);
-    return " --cache-dir '" + quoted + '\'';
+    // Double quotes suit both PowerShell and the Command Prompt, and no path has
+    // one. PowerShell needs single quotes if it would replace a part of the path.
+    if (text.find_first_of("$`") == text.npos) return " --cache-dir \"" + text + '"';
+    apostrophe = "''";
 #endif
+    std::string quoted;
+    for (const char c : text) {
+        if (c == '\'') quoted += apostrophe;
+        else quoted += c;
+    }
+    return " --cache-dir '" + quoted + '\'';
 }
 
 void streamCharts(const ChartSources& sources, const std::function<void(Chart)>& onChart,
