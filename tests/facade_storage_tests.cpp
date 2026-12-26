@@ -1,6 +1,8 @@
 #include "pack_fixture.hpp"
 #include <bbn/chart/chartplotter.hpp>
+#include <cstdlib>
 #include <future>
+#include <iostream>
 namespace api = bbn::chart;
 using namespace std::chrono_literals;
 template <class T> auto finish(api::Engine& engine, T task) {
@@ -54,9 +56,14 @@ int main() {
         task.operation.pause().value();
         gate.set_value();
         expect(task.operation.state() == api::OperationState::paused, "Transfer should be paused");
+        auto begin = std::chrono::steady_clock::now();
         task.operation.resume().value();
         auto report = finish(*engine, task);
         expect(report->activated.size() == 1 && report->activated.front() == pack, "Media installation");
+        if (std::getenv("BBN_FACADE_TIMING"))
+            std::cout << "media_install_ms="
+                      << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count()
+                      << '\n';
         auto otherSettings = settings;
         otherSettings.storage.packDirectory = root / "separate";
         auto other = api::Engine::create(otherSettings).value();

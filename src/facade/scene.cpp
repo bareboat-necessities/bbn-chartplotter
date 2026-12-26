@@ -24,6 +24,7 @@ detail::Scene::Scene(Events& e, Options& o) : bus(e.bus), options(o), settings(o
     configure(settings, true);
     camera.fit({-::chart::worldWidth / 2, -::chart::worldWidth / 2, ::chart::worldWidth / 2, ::chart::worldWidth / 2},
                size.logical, 1, d.rotation.value_or(0), d.tilt.value_or(0));
+    publishState();
     if (settings.charts.view)
         (void)actions.fitBounds(*settings.charts.view);
     home = camera.view();
@@ -84,6 +85,7 @@ void detail::Scene::sync() {
     auto o = options.snapshot();
     configure(o, false);
     settings = std::move(o);
+    publishState();
     invalidate();
 }
 void detail::Scene::invalidate() {
@@ -127,6 +129,8 @@ Result<void> Rendering::attach(RenderTarget target) {
         }
         scene.overlayState.reset = true;
         scene.surface = std::move(surface);
+        scene.publishStats();
+        scene.publishState();
         scene.invalidate();
         return {};
     } catch (const std::exception& ex) {
@@ -140,13 +144,18 @@ void Rendering::detach() {
     scene.surface.reset();
     scene.pending = false;
     scene.animating = false;
-    scene.stack.clear();
+    {
+        std::lock_guard lock(scene.snapshotMutex);
+        scene.stack.clear();
+    }
     scene.loading = false;
     scene.available.fill(false);
     scene.reload = false;
     scene.stackChanged = true;
     scene.suspended = false;
     scene.stats = {};
+    scene.publishStats();
+    scene.publishState();
 }
 Result<void> Rendering::resize(SurfaceSize size) {
     if (!valid(size.logical) || !valid(size.framebuffer))
@@ -200,6 +209,7 @@ Result<void> Rendering::update() {
             }
             scene.surface->update(scene);
         }
+        scene.publishState();
         return {};
     } catch (const std::exception& e) {
         scene.bus->publish(RenderingLimited{e.what()});
@@ -227,7 +237,8 @@ std::optional<Clock::time_point> Rendering::nextDeadline() const {
     return result;
 }
 FrameStatistics Rendering::statistics() const {
-    return scene.stats;
+    std::lock_guard lock(scene.snapshotMutex);
+    return scene.presented;
 }
 Result<bool> Rendering::draw(Image* capture) {
     if (!scene.running || !scene.surface)
@@ -241,7 +252,10 @@ Result<bool> Rendering::draw(Image* capture) {
         scene.dirty = false;
         scene.stats.lastFrameMilliseconds = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         scene.stats.lastPresented = scene.camera.view();
-        scene.bus->publish(FramePresented{++scene.stats.presented, *scene.stats.lastPresented});
+        ++scene.stats.presented;
+        scene.publishStats();
+        scene.publishState();
+        scene.bus->publish(FramePresented{scene.stats.presented, *scene.stats.lastPresented});
         return true;
     } catch (const std::exception& e) {
         std::string reason = e.what();
@@ -254,10 +268,11 @@ Result<bool> Rendering::draw(Image* capture) {
 }
 #ifndef BBN_CHART_CAMERA_ONLY
 ResourceUsage Rendering::memory() const {
-    if(scene.surface)if(auto budget=scene.surface->inspectionBudget()){
-        auto data=budget->snapshot();
-        return {data.cpuBytes,data.gpuBytes,data.peakCpuBytes,data.peakGpuBytes};
-    }
+    if (scene.surface)
+        if (auto budget = scene.surface->inspectionBudget()) {
+            auto data = budget->snapshot();
+            return {data.cpuBytes, data.gpuBytes, data.peakCpuBytes, data.peakGpuBytes};
+        }
     return {};
 }
 #endif
@@ -285,31 +300,34 @@ Result<void> Rendering::snapshot(const std::filesystem::path& path) {
     }
 }
 GeoBounds Rendering::visibleBounds() const {
-    auto b = ::chart::viewportBounds(scene.camera.view(), scene.camera.viewport());
+    auto state = scene.snapshot();
+    auto b = ::chart::viewportBounds(state.view, state.viewport);
     auto lo = ::chart::toGeographic({b.west, b.south}), hi = ::chart::toGeographic({b.east, b.north});
     if (b.east - b.west >= ::chart::worldWidth)
         return {-180, lo.latitude, 180, hi.latitude};
     return {lo.longitude, lo.latitude, hi.longitude, hi.latitude};
 }
 double Rendering::metersPerPixel() const {
-    return ::chart::groundMetresPerPixel(scene.camera.view());
+    return ::chart::groundMetresPerPixel(scene.snapshot().view);
 }
 GeoPosition Rendering::screenToGeo(Pixel p, PixelSpace space) const {
-    auto size = scene.size;
+    auto state = scene.snapshot();
+    auto size = state.size;
     if (space == PixelSpace::framebuffer) {
         p.x *= size.logical.x / size.framebuffer.x;
         p.y *= size.logical.y / size.framebuffer.y;
     }
-    auto v = scene.camera.viewport();
-    auto geo = ::chart::ChartCoordinates(scene.camera.view(), v, v).geoAtScreen(scene.local(p));
+    auto v = state.viewport;
+    auto geo = ::chart::ChartCoordinates(state.view, v, v).geoAtScreen({p.x - state.rect.x, p.y - state.rect.y});
     return {geo.latitude, geo.longitude};
 }
 Pixel Rendering::geoToScreen(GeoPosition p, PixelSpace space) const {
-    auto size = scene.size;
-    auto v = scene.camera.viewport();
-    auto pixel = ::chart::ChartCoordinates(scene.camera.view(), v, v).screenAtGeo({p.longitude, p.latitude});
-    pixel.x += scene.rect.x;
-    pixel.y += scene.rect.y;
+    auto state = scene.snapshot();
+    auto size = state.size;
+    auto v = state.viewport;
+    auto pixel = ::chart::ChartCoordinates(state.view, v, v).screenAtGeo({p.longitude, p.latitude});
+    pixel.x += state.rect.x;
+    pixel.y += state.rect.y;
     if (space == PixelSpace::framebuffer) {
         pixel.x *= size.framebuffer.x / size.logical.x;
         pixel.y *= size.framebuffer.y / size.logical.y;

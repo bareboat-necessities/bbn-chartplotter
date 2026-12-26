@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "language.hpp"
+#include <bbn/chart/language.hpp>
 #include "navigation_layout.hpp"
 #include "viewer_ui.hpp"
 

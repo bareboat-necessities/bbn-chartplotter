@@ -2,10 +2,10 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "language.hpp"
+#include <bbn/chart/language.hpp>
 #include "touch_crosshair.hpp"
 #include "selection_inspector.hpp"
-#include "../ui_widgets/text_layout.hpp"
+#include <bbn/chart/text_layout.hpp>
 #include <bbn/chart/drawing.hpp>
 #include <bbn/chart/adapters/window_scale.hpp>
 

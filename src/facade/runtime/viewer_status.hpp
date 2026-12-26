@@ -6,8 +6,8 @@
 
 #include "facade/runtime/background_loader.hpp"
 #include "facade/runtime/viewer_options.hpp"
-#include "ui/status_content.hpp"
-#include "ui/viewer_layers.hpp"
+#include <bbn/chart/layer_catalogue.hpp>
+#include <bbn/chart/panels.hpp>
 
 namespace chart::app {
 
@@ -38,7 +38,11 @@ struct StatusContext {
 
 // Owned by the main thread. These values persist across presentation frames.
 struct ViewerStatus {
-    ViewerLayers layers;
+    struct {
+        ChartDisplay display;
+        ProviderLayers providers;
+        ReliefStyle reliefStyle;
+    } layers;
     ProviderLayers initialProviders;
     ChartPalette palette{ChartPalette::day};
     std::optional<ChartPalette> pendingPalette;

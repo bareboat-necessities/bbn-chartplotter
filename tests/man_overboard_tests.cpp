@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui/language.hpp"
+#include <bbn/chart/language.hpp>
 #include "ui/man_overboard.hpp"
 #include "ui_widgets/shapes.hpp"
 

@@ -1,5 +1,6 @@
 #include "charts/basemap_runtime.hpp"
 #include "core/daylight.hpp"
+#include "core/raster.hpp"
 #include "downloader/chart_provider.hpp"
 #include "facade/runtime/noaa_view_loader.hpp"
 #include "facade/runtime/palette_loader.hpp"
@@ -34,6 +35,7 @@ Provider sourceOf(const std::string& id) {
 struct Session : native::app::ChartRuntime {
     native::ChartPalette requestedPalette = options.sources.portrayal.palette;
     bool overzoom{}, rasterEligible{true};
+    std::map<std::string, bool, std::less<>> depthGeometry;
     std::uint64_t revision{};
     native::SafetyConfiguration safety{options.sources.portrayalRevision, options.sources.portrayal};
     std::shared_ptr<native::ChartQuilt> quilt = std::make_shared<native::ChartQuilt>();
@@ -89,6 +91,7 @@ struct Session : native::app::ChartRuntime {
             s.invalidate();
         }
         auto& plan = activation.plan();
+        std::unique_lock stackLock(s.snapshotMutex);
         s.stack.clear();
         double scale = native::displayedScale(view);
         for (auto& key : keys) {
@@ -110,7 +113,35 @@ struct Session : native::app::ChartRuntime {
                                s.hidden.contains(key.id),
                                key.replaced,
                                key.scale > 0 && scale < key.scale});
+            auto& entry = s.stack.back();
+            entry.s101 = key.s101;
+            if (auto& index = options.sources.providerCatalogue; index) {
+                if (auto found = index->find(key.id); found != index->end()) {
+                    entry.edition = found->second.edition;
+                    entry.update = found->second.update;
+                    entry.issueDate = found->second.issueDate;
+                }
+            }
+            if (auto resident = std::ranges::find_if(charts, [&](const auto& item) { return item->id() == key.id; });
+                resident != charts.end()) {
+                const auto& item = **resident;
+                entry.raster = bool(item.rasterPage);
+                if (auto& page = item.rasterPage; page) {
+                    entry.rasterDepthUnits = page->depthUnits;
+                    entry.edition = page->edition;
+                    entry.update = page->revision;
+                    entry.issueDate = page->publicationDate;
+                } else if (auto it = depthGeometry.find(key.id); it != depthGeometry.end()) {
+                    entry.hasContourOrSoundingGeometry = it->second;
+                }
+                entry.expectedUpdate = item.encSource.expectedUpdate;
+                if (!item.issueDate.empty())
+                    entry.issueDate = item.issueDate;
+                if (item.safetyPortrayal)
+                    entry.effectiveSafetyContourMeters = item.safetyPortrayal->effectiveContour;
+            }
         }
+        stackLock.unlock();
         bool zoom = std::ranges::any_of(s.stack, [](auto& e) { return e.active && e.overzoom; });
         if (std::exchange(overzoom, zoom) != zoom)
             s.bus->publish(OverzoomChanged{zoom});
@@ -219,6 +250,15 @@ struct Session : native::app::ChartRuntime {
                 activation.activatePortrayal(u->safety->effective.revision);
                 stale = true;
             }
+            for (const auto& id : u->retiredCells)
+                depthGeometry.erase(id);
+            for (const auto& item : u->charts) {
+                if (item.rasterPage || item.tiles.empty())
+                    continue;
+                depthGeometry[item.id()] |= std::ranges::any_of(item.tiles, [](const auto& tile) {
+                    return tile.layer == native::ChartLayer::contours || tile.layer == native::ChartLayer::soundings;
+                });
+            }
             native::applyResidents(*u, charts, renderer, activation, bounds, initial, stackCenter, limits, stale);
             if (u->finished)
                 initial = false;
@@ -322,7 +362,10 @@ struct WindowSurface final : detail::Surface {
             renderer.setTerrainTiles({});
             session.reset();
             renderer.resetAtlas();
-            s.stack.clear();
+            {
+                std::lock_guard lock(s.snapshotMutex);
+                s.stack.clear();
+            }
             s.stackChanged = true;
             session = std::make_unique<Session>(s, std::move(resources));
         }

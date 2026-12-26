@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 Mikhail Grushinskiy */
 #include <bbn/chart/adapters/window_scale.hpp>
 #include "arguments.hpp"
-#include "../../ui/language.hpp"
+#include <bbn/chart/language.hpp>
 #include "../../ui/viewer_layers.hpp"
 #include <bbn/chart/radius.hpp>
 #include <bbn/chart/camera.hpp>

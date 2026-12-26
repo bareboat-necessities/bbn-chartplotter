@@ -6,7 +6,7 @@
 #include "ui_widgets/panel_colors.hpp"
 #include "ui_widgets/pointer.hpp"
 #include "ui_widgets/shapes.hpp"
-#include "ui_widgets/text_layout.hpp"
+#include <bbn/chart/text_layout.hpp>
 
 #include <SDL.h>
 

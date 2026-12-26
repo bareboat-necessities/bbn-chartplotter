@@ -1,5 +1,5 @@
 #include "navigation_layout.hpp"
-#include "language.hpp"
+#include <bbn/chart/language.hpp>
 #include "viewer_ui.hpp"
 #include "../ui_widgets/shapes.hpp"
 #include <format>

@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "language.hpp"
+#include <bbn/chart/language.hpp>
 #include "measure_tool.hpp"
 #include <bbn/chart/measurement.hpp>
 #include "../ui_widgets/panel_colors.hpp"

@@ -3,7 +3,7 @@
 */
 
 #include "facade/runtime/viewer_status.hpp"
-#include "ui/language.hpp"
+#include <bbn/chart/language.hpp>
 #include "core/navigation.hpp"
 #include "portrayal/palette.hpp"
 

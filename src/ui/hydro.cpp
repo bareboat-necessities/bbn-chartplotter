@@ -1,4 +1,4 @@
-#include "language.hpp"
+#include <bbn/chart/language.hpp>
 #include "navigation_layout.hpp"
 #include "viewer_ui.hpp"
 #include <bbn/chart/prediction.hpp>

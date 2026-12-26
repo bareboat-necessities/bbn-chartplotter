@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "language.hpp"
+#include <bbn/chart/language.hpp>
 #include "layer_menu.hpp"
 #include "../ui_widgets/panel_colors.hpp"
 #include "../ui_widgets/shapes.hpp"

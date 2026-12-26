@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "text_layout.hpp"
+#include <bbn/chart/text_layout.hpp>
 #include <bbn/chart/drawing.hpp>
 
 #include <algorithm>

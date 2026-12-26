@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "language.hpp"
+#include <bbn/chart/language.hpp>
 #include "chart_piano.hpp"
 #include <bbn/chart/chart_stack.hpp>
 

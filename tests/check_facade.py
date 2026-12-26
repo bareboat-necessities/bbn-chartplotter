@@ -25,6 +25,28 @@ for root in [public, *application]:
                 valid &= not name.lower().startswith(('sdl', 'vulkan', 'sqlite', 'adapters/','bbn/chart/adapters/'))
             if not valid:
                 errors.append(f'{path.relative_to(src)} includes {name}')
+for path in (src / 'facade').rglob('*'):
+    if path.suffix not in ('.cpp', '.hpp', '.h', '.inc'):
+        continue
+    for _, name in includes.findall(path.read_text(encoding='utf-8')):
+        for base in (path.parent, src):
+            target = (base / name).resolve()
+            if any(target.is_relative_to(folder) for folder in application):
+                errors.append(f'{path.relative_to(src)} depends on host code {name}')
+                break
 if errors:
     raise SystemExit('\n'.join(errors))
 print('Public headers and application include boundaries passed')
+
+# Use the same recognized spellings as the executable smoke test. Require
+# both directions so removed options cannot survive in the reference table.
+flags = set(re.findall(r'\bargument == "(-{1,2}[^"]+)"',
+                       (src / 'app/cli/options.cpp').read_text(encoding='utf-8')))
+flags.update(re.findall(r'\barg\s*==\s*"(--[a-z0-9-]+)"',
+                        (src / 'packs/manager.cpp').read_text(encoding='utf-8')))
+flags.add('--packs-dir')
+mapping = (src.parent / 'docs/facade/cli-api-mapping.md').read_text(encoding='utf-8')
+documented = set(re.findall(r'`(-{1,2}[a-z0-9-]*)`', mapping))
+if flags != documented:
+    raise SystemExit(f'Missing CLI mapping {sorted(flags - documented)}, obsolete {sorted(documented - flags)}')
+print(f'Checked {len(flags)} CLI spellings including the separator')

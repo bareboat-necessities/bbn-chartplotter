@@ -1,4 +1,4 @@
-#include "ui/language.hpp"
+#include <bbn/chart/language.hpp>
 
 #include <cstdlib>
 #include <stdexcept>

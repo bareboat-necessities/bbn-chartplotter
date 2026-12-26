@@ -428,11 +428,9 @@ set_property(SOURCE src/facade/pdf.cpp TARGET_DIRECTORY ChartEngine APPEND PROPE
 # link defaults away from their include paths and the SDK adapters.
 get_property(bbn_legacy_links DIRECTORY PROPERTY LINK_LIBRARIES)
 set_property(DIRECTORY PROPERTY LINK_LIBRARIES "")
-if(BBN_BUILD_SDL_ADAPTER OR BBN_BUILD_VIEWER_UI)
-add_library(chart-language STATIC src/ui/language.cpp src/ui_widgets/text_layout.cpp)
-target_include_directories(chart-language PRIVATE src/facade/include)
-
-endif()
+add_library(chart-language STATIC src/facade/language.cpp src/facade/text_layout.cpp)
+target_include_directories(chart-language PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/facade/include>")
+target_link_libraries(ChartEngine PRIVATE chart-language)
 if(BBN_BUILD_VIEWER_UI)
 # Reusable widgets, without charts, navigation or translations.
 add_library(chart-ui-widgets STATIC

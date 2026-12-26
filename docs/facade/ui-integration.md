@@ -15,7 +15,7 @@ For the optional [UI Widgets Depot](https://github.com/bareboat-necessities/ui-w
 | minimal-viewer | Open a local chart and pan with the mouse. |
 | navigation-feed | Submit a timestamped vessel fix with dimensions and heading. |
 | chart-events | Observe a view change triggered by a startup callback. |
-| custom-overlays | Add, select and remove host objects. |
+| custom-overlays | Add a route, update its group and remove it. |
 | moving-targets | Batch position updates. |
 | chart-inspector | Supply a prepared feature database and a name. |
 | layer-controls | Discover providers and compare requested and effective layers. |

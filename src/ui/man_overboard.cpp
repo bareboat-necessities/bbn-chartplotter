@@ -3,7 +3,7 @@
 */
 
 #include <bbn/chart/graticule.hpp>
-#include "language.hpp"
+#include <bbn/chart/language.hpp>
 #include "man_overboard.hpp"
 #include "measure_tool.hpp"
 #include "../ui_widgets/panel_colors.hpp"

@@ -1,7 +1,7 @@
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
 */
-#include "../ui/language.hpp"
+#include <bbn/chart/language.hpp>
 #include "cli/arguments.hpp"
 #include "host.hpp"
 #include <SDL.h>

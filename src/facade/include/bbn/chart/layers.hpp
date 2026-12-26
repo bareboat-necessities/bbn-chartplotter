@@ -57,11 +57,20 @@ struct ChartEntry {
     double displayScale{};
     Bounds coverage;
     bool available{}, loading{}, active{}, hidden{}, replaced{}, overzoom{};
+    std::string edition{}, update{}, issueDate{};
+    std::optional<unsigned> expectedUpdate{};
+    std::optional<double> effectiveSafetyContourMeters{};
+    bool s101{}, raster{};
+    std::string rasterDepthUnits{};
+    // Resident vector portrayal only. Never a statement about safe water.
+    std::optional<bool> hasContourOrSoundingGeometry{};
 };
 struct ProviderInfo {
     Provider provider;
     std::string name;
     bool enabled;
+    bool supported{true};
+    std::string id{}, product{}, producer{}, terms{};
 };
 struct ChartLoading {};
 struct ChartReady {

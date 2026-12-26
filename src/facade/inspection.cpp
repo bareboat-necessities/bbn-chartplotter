@@ -2,12 +2,12 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui/language.hpp"
+#include <bbn/chart/language.hpp>
 #include "inspection_model.hpp"
 #include "scene.hpp"
 #include <bbn/chart/inspector.hpp>
 #include "scheduler/worker_pool.hpp"
-#include "ui_widgets/text_layout.hpp"
+#include <bbn/chart/text_layout.hpp>
 #include "core/raster.hpp"
 
 #ifdef BBN_HAS_FEATURE_DATABASE

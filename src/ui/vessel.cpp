@@ -1,6 +1,6 @@
 #include "navigation_layout.hpp"
 #include <bbn/chart/pose.hpp>
-#include "language.hpp"
+#include <bbn/chart/language.hpp>
 #include "viewer_ui.hpp"
 #include <bbn/chart/coordinates.hpp>
 #include "../ui_widgets/shapes.hpp"

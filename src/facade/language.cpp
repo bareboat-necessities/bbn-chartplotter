@@ -1,4 +1,4 @@
-#include "language.hpp"
+#include <bbn/chart/language.hpp>
 
 #include <algorithm>
 #include <array>

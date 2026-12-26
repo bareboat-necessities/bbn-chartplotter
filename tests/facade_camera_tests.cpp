@@ -1,6 +1,7 @@
 #include <bbn/chart/chartplotter.hpp>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 using namespace bbn::chart;
 #define CHECK(x)                                                                                                       \
     do {                                                                                                               \
@@ -79,6 +80,8 @@ int main() {
     CHECK(l.status(Layer::soundings).requested);
     CHECK(engine->options().snapshot().display.soundings);
 #ifndef BBN_CHART_CAMERA_ONLY
+    auto providers = l.providers();
+    CHECK(std::ranges::find(providers, "noaa", &ProviderInfo::id) != providers.end());
     GeoPosition path[]{{0, 179}, {0, -179}, {0, -178}};
     auto measurement = measure(path).value();
     CHECK(measurement.legs.size() == 2);
@@ -87,4 +90,20 @@ int main() {
     CHECK(std::abs(end.longitude + 178) < 1e-6);
     CHECK(!measureLeg(path[0], {91, 0}));
 #endif
+    std::jthread reader([&] {
+        for (int i = 0; i < 500; ++i) {
+            auto view = a.view();
+            CHECK(std::isfinite(view.metersPerPixel) && view.metersPerPixel > 0);
+            CHECK(a.viewport().x > 0);
+            CHECK(std::isfinite(r.screenToGeo({400, 250}).latitude));
+            CHECK(std::isfinite(r.geoToScreen({40, -74}).x));
+            CHECK(l.chartStack().empty());
+            CHECK(!l.status(Layer::soundings).effective);
+            CHECK(!r.statistics().presented);
+        }
+    });
+    for (int i = 0; i < 500; ++i) {
+        a.panByPixels({1, 1});
+        CHECK(l.toggle(Layer::soundings));
+    }
 }

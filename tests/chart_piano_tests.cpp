@@ -4,7 +4,7 @@
 */
 
 #include "ui/chart_piano.hpp"
-#include "ui/language.hpp"
+#include <bbn/chart/language.hpp>
 #include "render/overlay_scene.hpp"
 
 #include <algorithm>
