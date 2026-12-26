@@ -95,7 +95,6 @@ struct ViewerState {
     double displayScale{1};
     double symbolScale{1};
     double automaticScale{1}; // Part of the scale that the user did not ask for.
-    bool rasterHome{};      // The home area shows raster charts.
     std::optional<Point> stackCenter{};
     bool rasterKeys{true};
     bool running = true;
@@ -300,6 +299,10 @@ struct ViewerState {
     }
 
     [[nodiscard]] double rasterEnlargement() const { return windowScale(window.get()) / automaticScale; }
+
+    [[nodiscard]] double homeEnlargement(const chart::View& home) const {
+        return chart::showsRasterCharts(home, status.layers.display) ? rasterEnlargement() : 1;
+    }
 
     // Fit the magnification to the window, which may have a new size.
     void magnify() {
@@ -717,7 +720,6 @@ struct ViewerState {
         // A raster reference must not suppress vector charts when the renderer
         // suspends precomposed imagery in 3D or under a feature filter.
         const bool allowRaster = !status.layers.display.inspecting() && (!reliefActive || planarRelief);
-        if (rasterHome) interaction.setHomeEnlargement(allowRaster ? rasterEnlargement() : 1, false);
         if (!startup.batchMode) {
             if (std::exchange(rasterKeys, allowRaster) != allowRaster) {
                 updateActiveCharts();
@@ -1236,7 +1238,8 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     const bool rasterHome = !startup.savedHome &&
         startsOnRasterCharts(options, startup.sources, startup.requestedView,
                              interaction.view(), windowSize(window.get()));
-    if (rasterHome) interaction.setHomeEnlargement(windowScale(window.get()) / automaticScale, true);
+    if (rasterHome) interaction.setHomeEnlargement(
+        [&](const chart::View&) { return windowScale(window.get()) / automaticScale; }, true);
     // Resident decoded charts. The activation plan decides which are drawn,
     // and relief keeps every ENC source it has seen.
     std::list<std::shared_ptr<const chart::Chart>> charts;
@@ -1335,7 +1338,8 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                            0, 0, {}, {}, {}};
     ViewerState state{options, preparation, window, frameCaptureDirectory, startup, interaction, charts,
                       activation, bounds, renderer, basemapEnabled, basemap, ui, status,
-                      loader, cacheCoverage, terrain, noaa, feed, scale, fitted.symbols, automaticScale, rasterHome};
+                      loader, cacheCoverage, terrain, noaa, feed, scale, fitted.symbols, automaticScale};
+    if (rasterHome) interaction.setHomeEnlargement([&](const chart::View& home) { return state.homeEnlargement(home); }, false);
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (!startup.batchMode) {
         ui.geoEvent = SDL_RegisterEvents(1);

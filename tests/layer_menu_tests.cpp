@@ -519,16 +519,42 @@ void testEnlargedHome() {
     Interaction interaction(window.get(), bounds, true, false, {}, 0, 0, false, {});
     // Of 400 logical pixels across, each covers twice as much, so a sheet looks as it does unscaled.
     expect(near(interaction.view().metersPerPixel, 40), "The home area does not fill the window");
-    interaction.setHomeEnlargement(2, true);
+    double scale = 2;
+    ChartDisplay display;
+    const auto enlargement = [&](const View& home) { return showsRasterCharts(home, display) ? scale : 1; };
+    interaction.setHomeEnlargement(enlargement, true);
     expect(near(interaction.view().metersPerPixel, 20) && interaction.view().center == bounds.center(),
            "The scale did not enlarge the sheets of the home area");
-    interaction.setHomeEnlargement(4, false);
+    scale = 4;
+    interaction.setHomeEnlargement(enlargement, false);
     expect(near(interaction.view().metersPerPixel, 20), "A later magnification moved the view");
-    interaction.setHomeEnlargement(0.5, true);
+    // Home follows a change at once, without a frame in between.
+    const auto press = [](Interaction& target, SDL_Keycode key) {
+        SDL_Event event{};
+        event.type = SDL_KEYDOWN;
+        event.key.keysym.sym = key;
+        static_cast<void>(target.handle(event));
+        return target.view().metersPerPixel;
+    };
+    scale = 2;
+    display.nautical = false;
+    expect(near(press(interaction, SDLK_HOME), 40), "Home crops the area of hidden sheets");
+    display.nautical = true;
+    expect(near(press(interaction, SDLK_HOME), 20), "Home did not enlarge the sheets shown again");
+    // 3D relief hides the sheets, but Home leaves it.
+    Interaction tilting(window.get(), bounds, true, false, {}, 0, 0, true, {});
+    tilting.setHomeEnlargement(enlargement, true);
+    while (showsRasterCharts(tilting.view(), display)) {
+        const auto tilt = tilting.view().tilt;
+        static_cast<void>(press(tilting, SDLK_w));
+        expect(tilting.view().tilt > tilt, "The view does not tilt into 3D relief");
+    }
+    expect(near(press(tilting, SDLK_HOME), 20), "Home from 3D relief did not enlarge the sheets");
+    interaction.setHomeEnlargement([](const View&) { return 0.5; }, true);
     expect(near(interaction.view().metersPerPixel, 40), "A small scale left the home area unfilled");
     const View saved{.center = {10, 20}, .metersPerPixel = 5};
     Interaction resumed(window.get(), bounds, false, false, saved, 0, 0, false, {});
-    resumed.setHomeEnlargement(2, true);
+    resumed.setHomeEnlargement([](const View&) { return 2.; }, true);
     expect(near(resumed.view().metersPerPixel, 5), "A saved view was enlarged twice");
 }
 

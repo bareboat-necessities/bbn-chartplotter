@@ -41,6 +41,12 @@ inline constexpr double chartSymbolMarginPixels = 96.0;
     return view;
 }
 
+// The renderer leaves raster charts out of 3D relief and of a view of single layers.
+[[nodiscard]] inline bool showsRasterCharts(View view, const ChartDisplay& display) {
+    const auto shown = presentationView(view, display);
+    return !display.inspecting() && (!usesRelief(shown) || shown.relief.mode == ReliefPresentation::shaded);
+}
+
 [[nodiscard]] constexpr bool protectsNauticalCoverage(View view) {
     // Only the explicit nautical 3D presentation reserves depth for opaque
     // ENC areas. Automatic tilt and exploration draw chart annotations over

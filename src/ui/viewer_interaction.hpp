@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <numbers>
 #include <optional>
@@ -71,8 +72,9 @@ public:
 
     // Fit the home area this much larger than the window. A saved home view
     // needs no such factor, because its scale is in logical pixels.
-    void setHomeEnlargement(double factor, bool fit) {
-        homeEnlargement_ = std::max(1., factor);
+    // Each Home asks for it, because layers and magnification change it.
+    void setHomeEnlargement(std::function<double(const chart::View&)> enlargement, bool fit) {
+        homeEnlargement_ = std::move(enlargement);
         if (fit) fitHome(windowSize(window_));
     }
 
@@ -171,7 +173,8 @@ private:
             navigation_.restore(*savedHome_, viewport);
         } else {
             navigation_.fit(home_, viewport, exactView_ ? 1.0 : 0.88, initialRotation_, initialTilt_);
-            navigation_.zoom(1 / homeEnlargement_, {viewport.x * .5, viewport.y * .5});
+            const auto enlargement = homeEnlargement_ ? homeEnlargement_(navigation_.view()) : 1;
+            if (enlargement > 1) navigation_.zoom(1 / enlargement, {viewport.x * .5, viewport.y * .5});
         }
     }
 
@@ -354,7 +357,7 @@ private:
     chart::Bounds home_;
     std::optional<chart::View> savedHome_;
     double initialRotation_, initialTilt_;
-    double homeEnlargement_{1};
+    std::function<double(const chart::View&)> homeEnlargement_;
     Navigation navigation_;
     bool exactView_{};
     bool fixedSnapshot_{};
