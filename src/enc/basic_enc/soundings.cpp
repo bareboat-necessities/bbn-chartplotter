@@ -8,23 +8,6 @@ namespace chart {
 
 namespace basic_enc_detail {
 
-void MeshBuilder::pixelTriangle(Tile& tile, Point point, Point a, Point b, Point c, Color color) {
-    append(tile, point, a, color);
-    append(tile, point, b, color);
-    append(tile, point, c, color);
-}
-
-void MeshBuilder::pixelStroke(Tile& tile, Point point, Point a, Point b, double width, Color color) {
-    const double dx = b.x - a.x;
-    const double dy = b.y - a.y;
-    const double length = std::hypot(dx, dy);
-    const Point perpendicular{-dy * width * 0.5 / length, dx * width * 0.5 / length};
-    quad(tile, point, point, {a.x + perpendicular.x, a.y + perpendicular.y},
-         {a.x - perpendicular.x, a.y - perpendicular.y},
-         {b.x + perpendicular.x, b.y + perpendicular.y},
-         {b.x - perpendicular.x, b.y - perpendicular.y}, color);
-}
-
 std::optional<MeshBuilder::DepthDigits> MeshBuilder::depthDigits(double metres, SoundingUnit unit) {
     if (!std::isfinite(metres) || std::abs(metres) > 40'000) {
         return std::nullopt;
@@ -47,21 +30,21 @@ std::optional<MeshBuilder::DepthDigits> MeshBuilder::depthDigits(double metres, 
     return digits;
 }
 
-int MeshBuilder::depthDigitsWidth(const DepthDigits& digits) {
-    const auto& font = depthFont();
-    int width = digits.tenth != 0 ? font.tenths[digits.tenth].advance : 0;
-    for (std::size_t i = 0; i < digits.count; ++i) {
-        width += font.whole[digits.whole[i] - '0'].advance;
-    }
-    return width;
+namespace {
+
+std::u32string wholeCodes(const auto& digits) {
+    return {digits.whole.begin(), digits.whole.begin() + static_cast<std::ptrdiff_t>(digits.count)};
 }
 
-void MeshBuilder::drawDepthGlyph(Tile& tile, Point point, Point offset, const DepthGlyph& glyph, Color color) {
-    for (const auto& box : glyph.ink) {
-        const auto alpha = ((color >> 24) * box.alpha + 127) / 255;
-        const Color shade = (color & 0x00FFFFFFU) | (alpha << 24);
-        pixelBox(tile, point, offset.x + box.x, offset.y + box.y, box.width, box.height, shade);
-    }
+} // namespace
+
+double MeshBuilder::depthDigitsWidth(const DepthDigits& digits) {
+    const char32_t tenth[]{U'0' + digits.tenth, 0};
+    return textWidth(wholeCodes(digits), wholeDepthSize) + (digits.tenth ? textWidth(tenth, tenthDepthSize) : 0);
+}
+
+void MeshBuilder::drawBar(Tile& tile, Point point, double y, double width, Color color) {
+    sprite(tile, point, BasicSymbols::get().part("bar"), color, {0, y}, {width / symbolBarLength, 1});
 }
 
 double MeshBuilder::depthText(Tile& tile, Point point, double depth, double baseline, Color color) {
@@ -69,21 +52,13 @@ double MeshBuilder::depthText(Tile& tile, Point point, double depth, double base
     if (!digits) {
         return 0;
     }
-    const auto& font = depthFont();
     const double width = depthDigitsWidth(*digits);
-    double x = -width * 0.5;
-    for (std::size_t i = 0; i < digits->count; ++i) {
-        const auto& glyph = font.whole[digits->whole[i] - '0'];
-        drawDepthGlyph(tile, point, {x, baseline}, glyph, color);
-        x += glyph.advance;
-    }
+    const double end = drawText(tile, point, wholeCodes(*digits), {-width / 2, baseline}, wholeDepthSize, color);
     if (digits->tenth != 0) {
-        drawDepthGlyph(tile, point, {x, baseline - 1.0}, font.tenths[digits->tenth], color);
+        const char32_t tenth[]{U'0' + digits->tenth, 0};
+        drawText(tile, point, tenth, {end, baseline - 2.2}, tenthDepthSize, color);
     }
-    if (depth < 0) {
-        pixelStroke(tile, point, {-width * 0.5, baseline - 2.4}, {width * 0.5, baseline - 2.4},
-                    0.9, color);
-    }
+    if (depth < 0) drawBar(tile, point, baseline - 2.4, width, color);
     return width;
 }
 
@@ -108,29 +83,27 @@ void MeshBuilder::drawSounding(Tile& tile, const Sounding& sounding) const {
     if (sounding.depth) {
         width = depthText(tile, sounding.point, *sounding.depth, baseline, color);
     } else {
-        const auto& glyph = depthFont().unknown;
-        width = glyph.advance;
-        drawDepthGlyph(tile, sounding.point, {-width * 0.5, baseline}, glyph, color);
+        width = textWidth(U"?", wholeDepthSize);
+        drawText(tile, sounding.point, U"?", {-width / 2, baseline}, wholeDepthSize, color);
     }
-    if (sounding.swept) {
-        pixelStroke(tile, sounding.point, {-width * 0.5 - 1.5, 7}, {width * 0.5 + 1.5, 7},
-                    0.9, color);
-    }
+    if (sounding.swept) drawBar(tile, sounding.point, 7.5, width + 3, color);
     if (sounding.uncertain) {
-        const auto edge = [&](double turn) {
-            const auto angle = turn * 2 * std::numbers::pi;
-            return Point{(width * 0.5 + 3) * std::cos(angle), 8.0 * std::sin(angle)};
-        };
-        constexpr int dashes = 12;
+        const auto& dash = BasicSymbols::get().part("dash");
+        const Point radius{width / 2 + 4, 9.5};
+        constexpr int dashes = 16;
         for (int index = 0; index < dashes; ++index) {
-            const auto start = static_cast<double>(index) / dashes;
-            pixelStroke(tile, sounding.point, edge(start), edge(start + 0.42 / dashes), 0.85, color);
+            const auto angle = index * 2 * std::numbers::pi / dashes;
+            const Point direction{-radius.x * std::sin(angle), radius.y * std::cos(angle)};
+            // The dash of the sheet points north.
+            const auto bearing = std::atan2(direction.x, direction.y) * 180 / std::numbers::pi;
+            sprite(tile, sounding.point, dash, color, {radius.x * std::cos(angle), radius.y * std::sin(angle)}, {1, 1},
+                   bearing);
         }
     }
 }
 
 Bounds MeshBuilder::soundingTextOffsets(const Sounding& sounding) {
-    int width = 0;
+    double width = 0;
     if (sounding.depth) {
         for (const auto unit : soundingUnits) {
             if (const auto digits = depthDigits(*sounding.depth, unit)) {
@@ -138,12 +111,12 @@ Bounds MeshBuilder::soundingTextOffsets(const Sounding& sounding) {
             }
         }
     } else {
-        width = depthFont().unknown.advance;
+        width = textWidth(U"?", wholeDepthSize);
     }
     const double halfWidth = width * 0.5 +
-        (sounding.uncertain ? 3.5 : sounding.swept ? 2.0 : 0.75);
-    const double bottom = sounding.uncertain ? -8.5 : sounding.depth.value_or(0) < 0 ? -8.0 : -6.0;
-    const double top = sounding.uncertain ? 8.5 : sounding.swept ? 7.5 : 6.0;
+        (sounding.uncertain ? 4.75 : sounding.swept ? 2.0 : 0.75);
+    const double bottom = sounding.uncertain ? -10.25 : sounding.depth.value_or(0) < 0 ? -8.0 : -7.0;
+    const double top = sounding.uncertain ? 10.25 : sounding.swept ? 8.25 : 6.0;
     return {-halfWidth, bottom, halfWidth, top};
 }
 

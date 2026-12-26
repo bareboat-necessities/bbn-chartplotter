@@ -3,6 +3,7 @@
 */
 
 #include "enc/basic_enc/detail.hpp"
+#include "portrayal/chart1_instructions.hpp"
 
 namespace chart {
 
@@ -139,6 +140,39 @@ void MeshBuilder::readLabel(std::string_view name, const OGRGeometry& geometry, 
     }
 }
 
+double MeshBuilder::textWidth(std::u32string_view codes, double size) {
+    const auto& symbols = BasicSymbols::get();
+    return std::accumulate(codes.begin(), codes.end(), 0.0, [&](double width, char32_t code) {
+        return width + symbols.glyph(code).advance;
+    }) * size / BasicSymbols::textSize;
+}
+
+// Draws from the west end of the baseline and returns the east end.
+double MeshBuilder::drawText(Tile& tile, Point point, std::u32string_view codes, Point at, double size, Color color) {
+    const auto& symbols = BasicSymbols::get();
+    const auto scale = size / BasicSymbols::textSize;
+    for (const auto code : codes) {
+        const auto& glyph = symbols.glyph(code);
+        if (code != U' ') sprite(tile, point, glyph, color, at, {scale, scale});
+        at.x += glyph.advance * scale;
+    }
+    return at.x;
+}
+
+namespace {
+
+std::vector<std::u32string> labelLines(std::string_view text) {
+    std::vector<std::u32string> lines;
+    while (!text.empty()) {
+        const auto line = text.substr(0, text.find('\n'));
+        if (!line.empty()) lines.push_back(chart1_label_codes(line));
+        text.remove_prefix(std::min(line.size() + 1, text.size()));
+    }
+    return lines;
+}
+
+} // namespace
+
 void MeshBuilder::drawLabels() {
     if (!store_.hasLabels()) return;
     constexpr std::array factors{2.0, 1.25, 0.8, 0.5, 0.32, 0.2, 0.12, 0.07};
@@ -149,12 +183,12 @@ void MeshBuilder::drawLabels() {
             return Bounds{point.x + offsets.west * scale, point.y + offsets.south * scale,
                           point.x + offsets.east * scale, point.y + offsets.north * scale};
         };
+        // Half the width and height of the text, with a small gap around it.
         const auto labelSize = [](const EncLabel& label) {
-            const auto newline = label.text.find('\n');
-            const auto glyphs = newline == std::string::npos ? label.text.size() :
-                std::max(newline, label.text.size() - newline - 1);
-            return Point{std::clamp(4.0 * static_cast<double>(glyphs) + 3, 9.0, 77.0),
-                         newline == std::string::npos ? 8.0 : 15.0};
+            double width = 0;
+            const auto lines = labelLines(label.text);
+            for (const auto& line : lines) width = std::max(width, textWidth(line, BasicSymbols::textSize));
+            return Point{width / 2 + 3, std::max<std::size_t>(lines.size(), 1) * labelLinePitch / 2 + 1};
         };
         const auto labelBounds = [&](const LabelCandidate& candidate, Point offset, Point size) {
             return boundsAt(candidate.point, {offset.x - size.x, offset.y - size.y,
@@ -205,13 +239,14 @@ void MeshBuilder::drawLabels() {
             const auto pass = candidate.label.kind == EncLabelKind::feature ? Pass::labels : Pass::signalLabels;
             auto& tile = tileFor(pass, scale, candidate.point, ChartLayer::symbols);
             const auto first = static_cast<std::uint32_t>(tile.vertices.size());
-            for (const auto& [x, y, length, alpha] : rasterizeEncLabel(candidate.label.text)) {
-                const double top = y + candidate.offset->y;
-                const double left = x + candidate.offset->x;
-                const double right = left + length;
-                const Color text = (ink & 0x00FFFFFFU) | (static_cast<Color>(alpha) << 24U);
-                quad(tile, candidate.point, candidate.point, {left, top}, {left, top - 1},
-                     {right, top}, {right, top - 1}, text);
+            const auto lines = labelLines(candidate.label.text);
+            // Center the letters between the baseline and the top of a capital.
+            auto baseline = candidate.offset->y - 4.8 + (static_cast<double>(lines.size()) - 1) * labelLinePitch / 2;
+            for (const auto& line : lines) {
+                const auto width = textWidth(line, BasicSymbols::textSize);
+                drawText(tile, candidate.point, line, {candidate.offset->x - width / 2, baseline},
+                         BasicSymbols::textSize, ink);
+                baseline -= labelLinePitch;
             }
             if (candidate.geographic) tile.markRelief(ReliefKind::geographicLabel, first);
             const auto kind = candidate.geographic ? LayoutKind::name :

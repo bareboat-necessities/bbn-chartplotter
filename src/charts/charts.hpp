@@ -106,6 +106,10 @@ struct LoadProgress {
 
 std::filesystem::path defaultCacheDirectory();
 
+// The option that a suggested command needs to use this cache, quoted for a
+// shell and with a leading space. Empty for the default cache.
+std::string cacheDirectoryOption(const std::filesystem::path& cache);
+
 // Input files used by the chart mesh cache, including sibling updates and
 // regular TXT supporting documents for a loose cell. The fingerprint lets
 // relief reject edits made after chart load and keeps text editions coherent.

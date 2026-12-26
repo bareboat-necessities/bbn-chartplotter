@@ -116,8 +116,9 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation) {
 #endif
     auto sources = options.sources;
     std::clog << "Scanning cached ENC sources" << std::endl;
+    const bool importedOnly = !options.cm93Directory.empty(); // Leave other local charts alone.
     auto cached = chart::discoverCachedEncSources(sources.cacheDirectory, sources.enableNoaa, sources.providers,
-                                                 {}, {}, sources.resources.get());
+                                                 {}, {}, sources.resources.get(), !importedOnly);
     sources.providerCatalogue = std::move(cached.providerCatalogue);
     sources.allowBasicPortrayal = false;
     sources.meshRequest.verifyFrames = true;

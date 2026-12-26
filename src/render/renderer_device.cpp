@@ -933,6 +933,20 @@ std::unique_ptr<Texture> Renderer::Impl::createTexture(VkExtent2D extent, std::s
     return texture;
 }
 
+std::unique_ptr<Texture> Renderer::Impl::createWhiteTexture(VkExtent2D extent, const SymbolAtlas& atlas) const {
+    if (atlas.opacity.size() != VkDeviceSize{extent.width} * extent.height) {
+        throw std::invalid_argument("Invalid opacity of a Vulkan chart texture");
+    }
+    auto texture = createWritableTexture(extent, &atlas, currentJobPriority());
+    auto* pixel = texture->staging.mapped;
+    for (const auto opacity : atlas.opacity) {
+        const std::array<std::uint8_t, 4> rgba{255, 255, 255, opacity};
+        std::memcpy(pixel, rgba.data(), rgba.size());
+        pixel += rgba.size();
+    }
+    return texture;
+}
+
 std::unique_ptr<Texture> Renderer::Impl::createWritableTexture(VkExtent2D extent, const SymbolAtlas* symbols,
                                                                Priority priority,
                                                                std::shared_ptr<TextureDescriptorPool> sharedPool,

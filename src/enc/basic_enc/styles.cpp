@@ -44,6 +44,22 @@ bool renderedLayer(std::string_view name) {
     return !name.starts_with("M_") && name != "DSID" && name != "SOUNDG" && !name.starts_with('$');
 }
 
+namespace {
+
+// A NEWOBJ record brings its own drawing instruction, such as LS(DASH,2,CHMGD).
+Style lineInstruction(const OGRFeature& feature) {
+    const auto index = enc_codes::fieldIndex(feature, "SYMINS");
+    const std::string_view text = index < 0 ? "" : feature.GetFieldAsString(index);
+    if (!text.starts_with("LS(")) return {};
+    const auto pattern = text.starts_with("LS(DASH") ? LinePattern::dashed :
+        text.starts_with("LS(DOTT") ? LinePattern::dotted : LinePattern::solid;
+    const auto comma = text.find(',');
+    const bool wide = comma != text.npos && comma + 1 < text.size() && text[comma + 1] > '1' && text[comma + 1] <= '9';
+    return {Pass::routes, 0, regulation, wide ? 2.0F : 1.1F, Mark::none, true, pattern};
+}
+
+} // namespace
+
 Style styleFor(std::string_view name, const OGRFeature& feature, const PortrayalSettings& settings, double safetyContour) {
     if (name == "DEPARE") {
         return {Pass::depths, depthColor(feature, settings, safetyContour)};
@@ -57,6 +73,7 @@ Style styleFor(std::string_view name, const OGRFeature& feature, const Portrayal
         const bool shallow = depth == settings.shallow_contour;
         return {Pass::contours, 0, shallow ? shore : depthContour, shallow ? 1.15F : 0.85F};
     }
+    if (name == "NEWOBJ") return lineInstruction(feature);
     if (name == "SLCONS") {
         const auto condition = number(feature, "CONDTN");
         const auto water = number(feature, "WATLEV");
@@ -93,14 +110,14 @@ Style styleFor(std::string_view name, const OGRFeature& feature, const Portrayal
         {"DAMCON", {Pass::structures, landFill, shore}},
         {"CAUSWY", {Pass::structures, landFill, shore}},
         {"BRIDGE", {Pass::structures, 0, shore, 2.6F}},
-        {"GATCON", {Pass::structures, dockFill, shore, 1.4F}},
-        {"FORSTC", {Pass::structures, landDetail, shore, 1.2F, Mark::none, true}},
-        {"HULKES", {Pass::structures, dockFill, shore, 1.2F}},
-        {"SILTNK", {Pass::structures, landDetail, shore, 1.0F, Mark::none, true}},
+        {"GATCON", {Pass::structures, dockFill, shore, 1.4F, Mark::structure}},
+        {"FORSTC", {Pass::structures, landDetail, shore, 1.2F, Mark::structure, true}},
+        {"HULKES", {Pass::structures, dockFill, shore, 1.2F, Mark::structure}},
+        {"SILTNK", {Pass::structures, landDetail, shore, 1.0F, Mark::structure, true}},
         {"CONVYR", {Pass::structures, 0, shore, 1.2F, Mark::none, true}},
         {"TUNNEL", {Pass::structures, 0, routeBoundary, 1.1F, Mark::none, true, LinePattern::dashed}},
         {"BUAARE", {Pass::structures, color(225, 201, 131), 0, 1, Mark::none, true}},
-        {"BUISGL", {Pass::structures, landDetail, landDetail, 1, Mark::none, true}},
+        {"BUISGL", {Pass::structures, landDetail, landDetail, 1, Mark::structure, true}},
         {"LAKARE", {Pass::structures, deep, shore}},
         {"RIVERS", {Pass::structures, deep, shore}},
         {"CANALS", {Pass::structures, deep, shore}},
@@ -110,7 +127,24 @@ Style styleFor(std::string_view name, const OGRFeature& feature, const Portrayal
         {"RAILWY", {Pass::structures, 0, landDetail, 1, Mark::none, true}},
         {"LNDMRK", {Pass::structures, landDetail, landDetail, 1, Mark::landmark, true}},
         {"OFSPLF", {Pass::structures, 0, shore, 1, Mark::landmark}},
-        {"PILPNT", {.mark = Mark::pilot, .details = true}},
+        {"CRANES", {.mark = Mark::structure}},
+        {"CTRPNT", {.mark = Mark::structure}},
+        {"LNDELV", {.mark = Mark::structure}},
+        {"PYLONS", {.mark = Mark::structure}},
+        {"PRDARE", {.mark = Mark::structure}},
+        {"SLOTOP", {.mark = Mark::structure}},
+        {"RADSTA", {.mark = Mark::structure}},
+        {"RDOSTA", {.mark = Mark::structure}},
+        {"CGUSTA", {.mark = Mark::structure}},
+        {"RSCSTA", {.mark = Mark::structure}},
+        {"SISTAT", {.mark = Mark::structure}},
+        {"SISTAW", {.mark = Mark::structure}},
+        {"HRBFAC", {.mark = Mark::structure}},
+        {"SMCFAC", {.mark = Mark::structure}},
+        {"FSHFAC", {.mark = Mark::structure}},
+        {"MARCUL", {.mark = Mark::structure}},
+        {"PILBOP", {Pass::routes, 0, regulation, 1.1F, Mark::pilot, true, LinePattern::dashed}},
+        {"PILPNT", {.mark = Mark::pile, .details = true}},
         {"FAIRWY", {Pass::routes, 0, routeBoundary, 1.2F, Mark::none, true, LinePattern::dashed}},
         {"NAVLNE", {Pass::routes, 0, shore, 1.4F, Mark::none, true, LinePattern::dashDot}},
         {"RECTRC", {Pass::routes, 0, shore, 1.4F, Mark::none, true, LinePattern::dashDot}},
@@ -123,7 +157,7 @@ Style styleFor(std::string_view name, const OGRFeature& feature, const Portrayal
         {"DWRTCL", {Pass::routes, 0, shore, 1.2F, Mark::none, false, LinePattern::dashDot}},
         {"DWRTPT", {Pass::routes, 0, routeBoundary, 1.2F, Mark::none, false, LinePattern::dashed}},
         {"RESARE", {Pass::routes, 0, regulation, 1.25F, Mark::restricted, true, LinePattern::dashDot}},
-        {"ACHARE", {Pass::routes, 0, regulation, 1.25F, Mark::restricted, true, LinePattern::dashed}},
+        {"ACHARE", {Pass::routes, 0, regulation, 1.25F, Mark::anchor, true, LinePattern::dashed}},
         {"CTNARE", {Pass::routes, 0, regulation, 1.1F, Mark::restricted, true, LinePattern::dashed}},
         {"SPLARE", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dotted}},
         {"AIRARE", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dashDot}},
@@ -213,11 +247,18 @@ std::optional<ReliefAid> reliefAid(std::string_view name, const OGRFeature& feat
     return std::nullopt;
 }
 
-std::uint64_t longNameIdentity(std::string_view name) {
-    if (name.size() != 16) return 0;
-    std::uint64_t result{};
-    const auto [end, error] = std::from_chars(name.data(), name.data() + name.size(), result, 16);
-    return error == std::errc{} && end == name.data() + name.size() ? result : 0;
+std::uint64_t featureIdentity(std::string_view name) {
+    if (name.size() == 16) {
+        std::uint64_t result{};
+        const auto [end, error] = std::from_chars(name.data(), name.data() + name.size(), result, 16);
+        if (error == std::errc{} && end == name.data() + name.size()) return result;
+    }
+    // CM93 and community charts name their objects in other ways. An FNV-1a
+    // hash keeps their links. Zero stands for an object without a name.
+    if (name.empty()) return 0;
+    std::uint64_t hash = 14'695'981'039'346'656'037ULL;
+    for (const auto value : name) hash = (hash ^ static_cast<std::uint8_t>(value)) * 1'099'511'628'211ULL;
+    return hash;
 }
 
 std::optional<Point> associationAnchor(const OGRGeometry* geometry) {

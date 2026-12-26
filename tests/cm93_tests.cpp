@@ -201,7 +201,7 @@ void testConversion() {
     // The S-101 feature model.
     for (const auto& [index, type] : {std::pair{0, "DataCoverage"}, {1, "LandArea"}, {2, "DepthArea"}, {3, "DepthArea"},
              {6, "Coastline"}, {7, "DepthContour"}, {8, "DepthContour"}, {9, "Sounding"}, {11, "LateralBuoy"}, {13, "Wreck"},
-             {15, "Building"}, {18, "SpecialPurposeGeneralBuoy"}, {19, "Obstruction"}}) {
+             {15, "Building"}, {18, "LateralBuoy"}, {19, "Obstruction"}}) {
         require(records.feature(index).type == type, std::string(type) + " expected, not " + std::string(std::string_view(records.feature(index).type)));
     }
     require(records.feature(12).type == "LightAllAround", "Light type " + std::string(std::string_view(records.feature(12).type)));
@@ -220,7 +220,8 @@ void testConversion() {
             source(buoy, "LNAM_REFS").find("C03840852.0.12") != std::string::npos, "Buoy attributes");
     require(source(records.feature(12), "HEIGHT") == "3.5" && value(records.feature(12), "height") == "3.5", "Light height");
     const auto& spar = records.feature(18);
-    require(spar.sourceType == "BOYSPP" && source(spar, "COLOUR") == "3" && source(spar, "BOYSHP") == "5", "Waterway mark");
+    require(spar.sourceType == "BOYLAT" && source(spar, "COLOUR") == "3" && source(spar, "BOYSHP") == "5" &&
+            source(spar, "CM93_NOTE") == "-", "Waterway mark");
 
     // Classes that S-57 does not have bring their own drawing instructions.
     const auto& note = records.feature(14);
@@ -267,6 +268,112 @@ void testConversion() {
     records.all.clear();
     cm93::Converter("C03840852", dictionary, consume, {}).convert('0', cm93::Cell(empty.encoded(), {}));
     require(records.count("M_COVR") == 1 && featureGeometry(records.all.back())->getGeometryType() == wkbPolygon, "Coverage of a bare cell");
+}
+
+// Marks and lines for which OpenCPN has symbols of its own keep their meaning.
+void testGeneralMarks() {
+    struct Mark {
+        std::uint8_t number;
+        Values values;
+        std::string_view type, sourceType, colours;
+        int shape;
+        bool assumed;
+    };
+    const auto marks = std::to_array<Mark>({
+        {generalBuoy, Values{}.byte(markColour, 7), "CardinalBuoy", "BOYCAR", "2,6", 4, true},
+        {generalBuoy, Values{}.byte(markColour, 10), "CardinalBuoy", "BOYCAR", "6,2,6", 4, true},
+        {generalBuoy, Values{}.byte(markColour, 14), "IsolatedDangerBuoy", "BOYISD", "2,3,2", 4, true},
+        {generalBuoy, Values{}.byte(markColour, 1).byte(buoyShape, 0), "LateralBuoy", "BOYLAT", "4", 4, true},
+        {generalBuoy, Values{}.byte(markColour, 13).byte(buoyShape, 1), "LateralBuoy", "BOYLAT", "3,4,3", 1, false},
+        {generalBuoy, Values{}.byte(markColour, 11), "SpecialPurposeGeneralBuoy", "BOYSPP", "3,1", 4, true},
+        {generalBuoy, Values{}, "SpecialPurposeGeneralBuoy", "BOYSPP", "-", 4, true},
+        {generalBuoy, Values{}.byte(lateralCategory, 2), "LateralBuoy", "BOYLAT", "-", 4, true},
+        // The list of colours goes first, wherever it is.
+        {lateralBuoy, Values{}.byte(markColour, 3).list(colour, {4}), "LateralBuoy", "BOYLAT", "4", 4, true},
+        {specialBuoy, Values{}.byte(markColour, 4), "SpecialPurposeGeneralBuoy", "BOYSPP", "6", 4, true},
+        {specialBuoy, Values{}.byte(markColour, 4).list(specialPurpose, {9}), "SpecialPurposeGeneralBuoy", "BOYSPP", "6", 7, true},
+        {cardinalBuoy, Values{}.byte(markColour, 9).byte(buoyShape, 5), "CardinalBuoy", "BOYCAR", "6,2", 5, false},
+        {installationBuoy, Values{}, "InstallationBuoy", "BOYINB", "-", 0, false},
+        {generalBeacon, Values{}.byte(markColour, 8), "CardinalBeacon", "BCNCAR", "2,6,2", 5, true},
+        {generalBeacon, Values{}, "SpecialPurposeGeneralBeacon", "BCNSPP", "-", 5, true},
+        {waterwayMark, Values{}, "SpecialPurposeGeneralBeacon", "BCNSPP", "-", 5, true},
+        {waterwayMark, Values{}.text(markDescription, "12|x|G|"), "LateralBuoy", "BOYLAT", "4", 4, false},
+        {navigationAid, Values{}, "SpecialPurposeGeneralBeacon", "BCNSPP", "-", 3, false},
+        {waterwayMark, Values{}.byte(buoyShape, 0).text(markDescription, "12|x|G|"), "LateralBuoy", "BOYLAT", "4", 4, true},
+    });
+    CellWriter cell{284, 38, 288, 42, {{{1000, 1000}, {2000, 2000}}}, {}, {{100, 100}}, 0, {}};
+    for (const auto& mark : marks) cell.object(mark.number, 1, {0}, mark.values);
+    const auto towers = static_cast<int>(marks.size());
+    for (const std::uint8_t category : {0, 2, 3}) cell.object(tower, 1, {0}, Values{}.byte(towerCategory, category));
+    for (const std::uint8_t code : {1, 2}) cell.object(chartLine, 2, {0}, Values{}.byte(lineCode, code));
+
+    Records records;
+    const ChartRecordConsumer consume = [&](const ChartFeature& record) { records.all.push_back(record); };
+    cm93::Converter("C03840852", ::dictionary(), consume, {}).convert('0', cm93::Cell(cell.encoded(), {}));
+    for (std::size_t i = 0; i < marks.size(); ++i) {
+        const auto& mark = marks[i];
+        const auto& record = records.feature(static_cast<int>(i));
+        const auto what = "General mark " + std::to_string(i) + ' ' + std::string(std::string_view(record.type));
+        const bool buoy = mark.sourceType.starts_with("BOY");
+        require(record.type == mark.type && record.sourceType == mark.sourceType && source(record, "COLOUR") == mark.colours, what);
+        require(source(record, buoy ? "BOYSHP" : "BCNSHP") == (mark.shape ? std::to_string(mark.shape) : "-") &&
+                value(record, buoy ? "buoyShape" : "beaconShape") == (mark.shape ? std::to_string(mark.shape) : "-"), what + " shape");
+        require((source(record, "CM93_NOTE") != "-") == mark.assumed, what + " note");
+    }
+    const auto category = [&](int index) { return source(records.feature(index), "CATCAM") + '/' + source(records.feature(index), "COLPAT"); };
+    require(category(0) == "1/1" && category(1) == "4/1" && category(11) == "3/1" && category(13) == "2/1" && category(2) == "-/1" &&
+            category(5) == "-/-", "Quadrants and bands of cardinal marks");
+
+    const auto& plain = records.feature(towers);
+    const auto& water = records.feature(towers + 1);
+    const auto& radio = records.feature(towers + 2);
+    require(plain.type == "Landmark" && source(plain, "CATLMK") == "17" && source(plain, "FUNCTN") == "-", "Tower");
+    require(water.type == "SiloTank" && source(water, "CATSIL") == "4" && source(water, "CATLMK") == "-", "Water tower");
+    require(radio.type == "Landmark" && source(radio, "CATLMK") == "17" && source(radio, "FUNCTN") == "31", "Radio tower");
+    require(source(records.feature(towers + 3), "SYMINS") == "LS(SOLD,1,CHMGD)" &&
+            source(records.feature(towers + 4), "SYMINS") == "LS(DASH,1,CHMGD)", "Style of chart lines");
+}
+
+// Lights and topmarks often lie at their buoy without a link to it.
+void testUnlinkedEquipment() {
+    // A step of this cell is about 0.6 m.
+    CellWriter cell{284, 38, 284 + 1. / 3, 38 + 1. / 3, {}, {}, {{1000, 1000}, {2000, 2000}, {2003, 1996}, {3000, 3000}, {3040, 3000}}, 0, {}};
+    const auto links = [&](int index, const Records& records) { return source(records.feature(index), "LNAM_REFS"); };
+    cell.object(light, 1, {0});                         // 0, before its support.
+    cell.object(tower, 1, {0});                         // 1, loses against the buoy.
+    cell.object(specialBuoy, 1, {0});                   // 2
+    cell.object(lateralBuoy, 1, {1}, {}, {4});          // 3 with a link to 4.
+    cell.object(light, 1, {1}, {}, {}, 3);              // 4
+    cell.object(topmark, 1, {2});                       // 5, two metres away.
+    cell.object(tower, 1, {3});                         // 6
+    cell.object(topmark, 1, {3});                       // 7, not on a tower.
+    cell.object(light, 1, {3});                         // 8
+    cell.object(light, 1, {4});                         // 9, too far away.
+    Records records;
+    const ChartRecordConsumer consume = [&](const ChartFeature& record) { records.all.push_back(record); };
+    cm93::Converter("C03840852", ::dictionary(), consume, {}).convert('0', cm93::Cell(cell.encoded(), {}));
+    require(links(2, records) == "C03840852.0.0" && links(1, records) == "-", "The light belongs to the buoy at its position");
+    require(links(3, records) == "C03840852.0.4,C03840852.0.5", "A near topmark joins the linked light: " + links(3, records));
+    require(links(6, records) == "C03840852.0.8", "A tower carries lights only");
+    require(std::ranges::any_of(records.feature(2).links, [](const FeatureLink& link) {
+        return link.targetId == "C03840852.0.0" && link.role == "2";
+    }), "Equipment role");
+    const auto place = [&](int index) {
+        const auto geometry = featureGeometry(records.feature(index));
+        return std::pair{geometry->toPoint()->getX(), geometry->toPoint()->getY()};
+    };
+    require(place(5) == place(3) && source(records.feature(5), "NAME_RCID") == source(records.feature(3), "NAME_RCID") &&
+            place(9) != place(6) && records.count("IsolatedNode") == 4, "The topmark moves to its buoy");
+
+    // Steps of about 5.3 m to the east and 6.8 m to the north. The diagonal one is 8.6 m long.
+    CellWriter coarse{284, 38, 288, 42, {}, {}, {{32767, 32767}, {32768, 32768}, {40000, 32767}, {40002, 32767}}, 0, {}};
+    coarse.object(lateralBuoy, 1, {0});
+    coarse.object(light, 1, {1});
+    coarse.object(lateralBuoy, 1, {2});
+    coarse.object(light, 1, {3});
+    records.all.clear();
+    cm93::Converter("C03840852", ::dictionary(), consume, {}).convert('0', cm93::Cell(coarse.encoded(), {}));
+    require(links(0, records) == "C03840852.0.1" && links(2, records) == "-", "The limit is 10 m in all directions");
 }
 
 // The east and north shift in metres of each object against the unshifted cell.
@@ -606,6 +713,8 @@ int main(int argc, char** argv) {
         testDictionary();
         testCell();
         testConversion();
+        testGeneralMarks();
+        testUnlinkedEquipment();
         testOffsets();
         testPriority();
         testImport(directory);

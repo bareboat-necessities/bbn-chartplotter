@@ -733,7 +733,7 @@ Options parse(int argc, char** argv) {
     if (options.prepareCached && (hasSources(options.sources) || options.view || options.prepareOnly ||
         options.portrayal == Portrayal::noaa || options.sources.refresh || options.prepareCatalogue ||
         options.pruneCache || options.listChartProviders || options.overlayDemo || options.frames ||
-        !options.snapshot.empty() || chartImport)) {
+        !options.snapshot.empty() || (chartImport && options.cm93Directory.empty()))) {
         throw std::invalid_argument("--prepare-cached is a headless native ENC command for the cache without chart or view selections");
     }
     if (options.downloadBrazilRasterSnapshot && (options.sources.offline || !options.brazilRasterDirectory.empty())) {

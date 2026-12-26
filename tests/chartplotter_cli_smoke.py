@@ -245,12 +245,23 @@ def run_suite(args, work):
     cli("CM93 is never downloaded", *cache, "--chart-provider", "cm93", "--download-radius=-73.9,40.1,5",
         status=1, expect="--import-cm93")
     cli("CM93 offsets need an import", *cache, "--apply-cm93-offsets", status=1, expect="requires --import-cm93")
-    cli("import CM93 cells", *cache, *offline, "--import-cm93", cm93, expect="imported 4 | retained 0 | rejected 0")
+    cli("import CM93 cells", *cache, *offline, "--import-cm93", cm93,
+        expect="imported 4 | retained 0 | rejected 0\nPrepare all imported cells with: "
+               "chartplotter --chart-provider cm93 --prepare-cached --cache-dir ")
     cli("import shifted CM93 cells", *cache, *offline, "--import-cm93", cm93, "--apply-cm93-offsets",
         expect="imported 4 | retained 0 | rejected 0")
     cm93_view = ["--view=-73.95,40.05,-73.75,40.25", "--size", "320x200"]
     cli("prepare a CM93 view", *cache, *offline, "--import-cm93", cm93, *cm93_view, "--no-relief",
         expect="Ready with")
+    failed_download = cli("prepare a CM93 view although the S-101 download fails", "--cache-dir", work / "cm93 failed download",
+                          "--import-cm93", cm93, *cm93_view, "--no-relief", expect="Ready with")
+    for message in ("cannot get the S-101 symbols: ", "--prepare-catalogue --cache-dir '"):
+        if message not in failed_download:
+            raise AssertionError(f"Missing {message!r} after a failed S-101 download: {failed_download}")
+    cli("a packs-only CM93 import also downloads the S-101 symbols", "--packs-only", "--cache-dir", work / "cm93 packs only",
+        "--import-cm93", cm93, *cm93_view, "--no-relief", expect="cannot get the S-101 symbols: ")
+    cli("preparing all CM93 cells needs the S-101 symbols", *cache, *offline, "--import-cm93", cm93, "--prepare-cached",
+        status=1, expect="Run chartplotter --prepare-catalogue --cache-dir ")
     cm93_picture = work / "cm93.png"
     cli("render CM93 cells", *cache, *offline, "--chart-provider", "cm93", *cm93_view, "--no-relief", "--prefetch-nm", "0",
         "--msaa", "1", "--frames", "2", "--snapshot", cm93_picture, expect="Presented 2 frame(s)", headless=False)

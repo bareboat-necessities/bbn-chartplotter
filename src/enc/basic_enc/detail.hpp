@@ -9,14 +9,15 @@
 #include "charts/chart_viewport.hpp"
 #include "enc/enc_codes.hpp"
 #include "enc/coverage_spool.hpp"
+#include "enc/basic_enc/symbols.hpp"
 #include "enc/portrayal_sqlite.hpp"
 #include "enc/enc_text.hpp"
 #include "enc/feature_model_gdal.hpp"
+#include "enc/light_stroke.hpp"
 #include "enc/tile_spool.hpp"
 #include "portrayal/portrayal.hpp"
 #include "util/gdal_registration.hpp"
 
-#include <cairo.h>
 #include <cpl_string.h>
 #include <gdal_priv.h>
 #include <geos_c.h>
@@ -34,6 +35,7 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -74,8 +76,8 @@ static_assert(static_cast<std::uint32_t>(Pass::coverage) == coverageTileOrder);
 
 enum class Mark {
     none, buoy, beacon, light, rock, wreck, obstruction, landmark, restricted,
-    topmark, daymark, mooring, anchor, berth, pilot, fogSignal, radarBeacon,
-    lightFloat, lightVessel
+    topmark, daymark, mooring, pile, anchor, berth, pilot, fogSignal, radarBeacon,
+    lightFloat, lightVessel, structure
 };
 
 enum class LinePattern { solid, dashed, dotted, dashDot };
@@ -132,7 +134,7 @@ std::optional<ReliefAid> reliefAid(std::string_view name, const OGRFeature& feat
 
 constexpr unsigned reliefAidBit(ReliefAid aid) { return 1U << static_cast<unsigned>(aid); }
 
-std::uint64_t longNameIdentity(std::string_view name);
+std::uint64_t featureIdentity(std::string_view name);
 
 std::optional<Point> associationAnchor(const OGRGeometry* geometry);
 
@@ -352,13 +354,14 @@ public:
 
     void recordAidSupportBody(std::string_view name, const OGRFeature& feature, std::uint64_t id);
 
-    void read(std::string_view name, const OGRFeature& feature, std::uint32_t sourceRecord);
+    // The identity is that of the feature's name in the chart, or zero.
+    void read(std::string_view name, const OGRFeature& feature, std::uint32_t sourceRecord, std::uint64_t identity);
 
     Chart finish();
 
     static std::uint64_t featureLongName(const OGRFeature& feature) {
         const auto index = enc_codes::fieldIndex(feature, "LNAM");
-        return index < 0 ? 0 : longNameIdentity(feature.GetFieldAsString(index));
+        return index < 0 ? 0 : featureIdentity(feature.GetFieldAsString(index));
     }
 
 private:
@@ -474,114 +477,18 @@ private:
 
     void addTriangles(const GEOSGeometry* geometry, Pass pass, Color color, double cutoff);
 
-    static void pixelTriangle(Tile& tile, Point point, Point a, Point b, Point c, Color color);
+    // One part of the symbol sheet, moved and scaled in logical pixels and
+    // turned clockwise. It stays upright when the chart turns.
+    static void sprite(Tile& tile, Point point, const BasicSymbols::Part& part, Color tint, Point at = {},
+                       Point scale = {1, 1}, double bearing = 0);
 
-    static void pixelBox(Tile& tile, Point point, double x, double y, double w, double h, Color color) {
-        quad(tile, point, point, {x, y}, {x, y + h}, {x + w, y}, {x + w, y + h}, color);
-    }
+    static void drawSymbol(Tile& tile, Point point, const SymbolLayers& symbol);
 
-    static void pixelStroke(Tile& tile, Point point, Point a, Point b, double width, Color color);
+    static constexpr double labelLinePitch = 15.5;
 
-    struct DepthGlyph {
-        struct InkRect {
-            int x;
-            int y;
-            int width;
-            int height;
-            std::uint8_t alpha;
-        };
-        std::vector<InkRect> ink;
-        int advance{};
-    };
+    static double textWidth(std::u32string_view codes, double size);
 
-    struct DepthFont {
-        std::array<DepthGlyph, 10> whole;
-        std::array<DepthGlyph, 10> tenths;
-        DepthGlyph unknown;
-    };
-
-    static const DepthFont& depthFont() {
-        // Render each glyph once. The merged coverage rectangles preserve the
-        // font's hinting and antialiasing in the existing cached Vulkan mesh.
-        static const DepthFont font = [] {
-            constexpr int size = 18;
-            constexpr int originX = 2;
-            constexpr int baseline = 14;
-            const std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)> surface(
-                cairo_image_surface_create(CAIRO_FORMAT_A8, size, size), cairo_surface_destroy);
-            const std::unique_ptr<cairo_t, decltype(&cairo_destroy)> context(
-                cairo_create(surface.get()), cairo_destroy);
-            const std::unique_ptr<cairo_font_options_t, decltype(&cairo_font_options_destroy)> options(
-                cairo_font_options_create(), cairo_font_options_destroy);
-            cairo_font_options_set_antialias(options.get(), CAIRO_ANTIALIAS_GRAY);
-            cairo_font_options_set_hint_style(options.get(), CAIRO_HINT_STYLE_FULL);
-            cairo_font_options_set_hint_metrics(options.get(), CAIRO_HINT_METRICS_ON);
-            cairo_set_font_options(context.get(), options.get());
-            cairo_select_font_face(context.get(), "DejaVu Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-
-            auto makeGlyph = [&](char digit, double fontSize) {
-                const char text[]{digit, '\0'};
-                cairo_set_operator(context.get(), CAIRO_OPERATOR_CLEAR);
-                cairo_paint(context.get());
-                cairo_set_operator(context.get(), CAIRO_OPERATOR_OVER);
-                cairo_set_source_rgba(context.get(), 1, 1, 1, 1);
-                cairo_set_font_size(context.get(), fontSize);
-                cairo_move_to(context.get(), originX, baseline);
-                cairo_show_text(context.get(), text);
-                cairo_text_extents_t extents{};
-                cairo_text_extents(context.get(), text, &extents);
-                if (cairo_status(context.get()) != CAIRO_STATUS_SUCCESS) {
-                    throw std::runtime_error("Cannot rasterize depth sounding numerals");
-                }
-                cairo_surface_flush(surface.get());
-
-                const auto* image = cairo_image_surface_get_data(surface.get());
-                const int stride = cairo_image_surface_get_stride(surface.get());
-                std::array<std::array<std::uint8_t, size>, size> pixels{};
-                for (int y = 0; y < size; ++y) {
-                    for (int x = 0; x < size; ++x) {
-                        const int alpha = image[y * stride + x];
-                        pixels[y][x] = static_cast<std::uint8_t>(std::min(255, (alpha + 15) / 32 * 32));
-                    }
-                }
-
-                DepthGlyph glyph;
-                glyph.advance = static_cast<int>(std::lround(extents.x_advance));
-                for (int y = 0; y < size; ++y) {
-                    for (int x = 0; x < size; ++x) {
-                        const auto alpha = pixels[y][x];
-                        if (alpha == 0) {
-                            continue;
-                        }
-                        int right = x + 1;
-                        while (right < size && pixels[y][right] == alpha) {
-                            ++right;
-                        }
-                        int bottom = y + 1;
-                        while (bottom < size &&
-                               std::all_of(pixels[bottom].begin() + x, pixels[bottom].begin() + right,
-                                           [alpha](auto value) { return value == alpha; })) {
-                            ++bottom;
-                        }
-                        for (int row = y; row < bottom; ++row) {
-                            std::fill(pixels[row].begin() + x, pixels[row].begin() + right, 0);
-                        }
-                        glyph.ink.push_back({x - originX, baseline - bottom, right - x, bottom - y, alpha});
-                    }
-                }
-                return glyph;
-            };
-
-            DepthFont result;
-            for (int digit = 0; digit < 10; ++digit) {
-                result.whole[digit] = makeGlyph(static_cast<char>('0' + digit), 13);
-                result.tenths[digit] = makeGlyph(static_cast<char>('0' + digit), 9);
-            }
-            result.unknown = makeGlyph('?', 13);
-            return result;
-        }();
-        return font;
-    }
+    static double drawText(Tile& tile, Point point, std::u32string_view codes, Point at, double size, Color color);
 
     struct DepthDigits {
         std::array<char, 12> whole{};
@@ -591,9 +498,12 @@ private:
 
     static std::optional<DepthDigits> depthDigits(double metres, SoundingUnit unit);
 
-    static int depthDigitsWidth(const DepthDigits& digits);
+    static constexpr double wholeDepthSize = 13;
+    static constexpr double tenthDepthSize = 9;
 
-    static void drawDepthGlyph(Tile& tile, Point point, Point offset, const DepthGlyph& glyph, Color color);
+    static double depthDigitsWidth(const DepthDigits& digits);
+
+    static void drawBar(Tile& tile, Point point, double y, double width, Color color);
 
     static double depthText(Tile& tile, Point point, double depth, double baseline, Color color);
 
@@ -615,46 +525,27 @@ private:
 
     static int firstCode(const OGRFeature& feature, const char* field);
 
-    static std::vector<Color> aidColors(const OGRFeature& feature);
+    static AidColors aidColors(const OGRFeature& feature);
 
     static Point polar(double bearing, double radius, Point origin = {}) {
         const double angle = bearing * (std::numbers::pi / 180.0);
         return {origin.x + std::sin(angle) * radius, origin.y + std::cos(angle) * radius};
     }
 
-    static void pixelDisc(Tile& tile, Point point, Point center, double radius, Color tint);
+    // One segment of a light's circle or ray, between its edges at both ends.
+    // It turns with the chart and keeps its size on the screen.
+    void figureStroke(Tile& tile, Point point, std::array<Point, 2> start, std::array<Point, 2> end, Color tint) const;
 
-    static void pixelArc(Tile& tile, Point point, Point center, double radius, double start, double sweep,
-                         double width, Color tint, bool dashed = false);
+    void lightArc(Tile& tile, Point point, double radius, double start, double sweep, double width, Color tint,
+                  bool dashed = false) const;
 
-    static void pixelPolygon(Tile& tile, Point point, std::span<const Point> polygon, Color tint);
-
-    static void pixelOutline(Tile& tile, Point point, std::span<const Point> polygon,
-                             double width, Color tint);
-
-    static double colorAxis(Point point, int pattern);
-
-    static std::vector<Point> clipColorBand(std::span<const Point> polygon, int pattern,
-                                            double boundary, bool lower);
-
-    static void paintAidBody(Tile& tile, Point point, std::initializer_list<Point> corners,
-                             const OGRFeature& feature);
-
-    static void drawBuoy(Tile& tile, Point point, const OGRFeature& feature);
-
-    static void drawBeacon(Tile& tile, Point point, const OGRFeature& feature);
-
-    static void drawTopmark(Tile& tile, Point point, const OGRFeature& feature, bool attached);
-
-    static void lightLeg(Tile& tile, Point point, double direction, double length);
+    void lightLeg(Tile& tile, Point point, double bearing) const;
 
     std::uint32_t drawLight(Tile& tile, Point point, const OGRFeature& feature, std::uint32_t firstBodyVertex);
 
-    static void drawAnchor(Tile& tile, Point point);
+    SymbolLayers landmarkLayers(Point point, const OGRFeature& feature);
 
-    static void drawLandmark(Tile& tile, Point point, const OGRFeature& feature);
-
-    static void drawHazard(Tile& tile, Point point, Mark mark, const OGRFeature& feature);
+    static SymbolLayers structureLayers(const OGRFeature& feature);
 
     void drawMark(Point point, Mark mark, const OGRFeature& feature);
 

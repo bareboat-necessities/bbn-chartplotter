@@ -156,10 +156,10 @@ chartplotter --chart-provider openseamap --size 1200x800 --view=2.612,39.54,2.67
 
 ### CM93 files
 
-BBN reads CM93 version 2 cells that you already have on disk. Import the folder with the scales and the dictionary files once, then view the charts like any others.
+BBN reads CM93 version 2 cells that you already have on disk. Import the folder with the scales and the dictionary files once while online, so that BBN can also download the IHO symbols. Then view the charts like any others. Leave out `--prepare-cached` to let the viewer prepare each cell when you first look at it.
 
 ```sh
-chartplotter --import-cm93 /path/to/CM93v2
+chartplotter --import-cm93 /path/to/CM93v2 --prepare-cached
 chartplotter --chart-provider cm93 --view=-74.2,40.4,-73.7,40.9
 ```
 

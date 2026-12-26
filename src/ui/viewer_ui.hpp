@@ -174,7 +174,10 @@ private:
         double native{};
         bool approximate{};
     } scaleReference_;
-    std::optional<std::tuple<Point, ChartPalette, std::string, std::string, unsigned, double, double>> indicators_;
+    std::optional<std::tuple<Point, ChartPalette, std::string, std::string, unsigned, double, double, Bounds>> indicators_;
+    // Where the warning about the missing S-101 portrayal goes, if at all.
+    [[nodiscard]] Bounds portrayalNotice(Point size) const;
+    bool basicPortrayal_{}; // Of the charts in view.
     widgets::OverlayBlock indicatorOverlays_{std::numeric_limits<OverlayId>::max() - 5000};
     void updateAttribution(bool visible, const UiFrame& frame, bool community, unsigned depth);
 
