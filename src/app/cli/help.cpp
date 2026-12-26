@@ -93,7 +93,7 @@ Headless chart and cache commands
   --import-brazil-raster DIR      Install local Brazil BSB/KAP charts.
                                   Add --view and --size to prepare that view.
   --import-cm93 DIR               Install local CM93 version 2 charts, .xz cells included.
-                                  Add --view to prepare that view, or run
+                                  Add --view to prepare that view or
                                   --prepare-cached to prepare all cells.
   --apply-cm93-offsets            Shift the imported cells by the position offsets
                                   that they state. Compare with official charts.

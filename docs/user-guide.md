@@ -106,12 +106,17 @@ For both countries, `--raster-scaling detail` is the default. Use `smooth` for p
 BBN opens CM93 version 2 cells from local files. It has no download or chart pack for them. Point `--import-cm93` at a folder that contains the cells, plain or compressed with `.xz`, in any depth of subfolders. The import also needs `CM93OBJ.DIC` and either `ATTRLUT.DIC` or `CM93ATTR.DIC`. It looks for them in the folder and in the folders above it.
 
 ```sh
-chartplotter --import-cm93 /path/to/CM93v2
-chartplotter --offline --import-cm93 /path/to/CM93v2 --view=-74.2,40.4,-73.7,40.9
-chartplotter --offline --chart-provider cm93 --prepare-cached
+# Import all cells and prepare them
+chartplotter --import-cm93 /path/to/CM93v2 --prepare-cached
+# Or import all cells and prepare one view
+chartplotter --import-cm93 /path/to/CM93v2 --view=-74.2,40.4,-73.7,40.9
+# Prepare all cells imported earlier
+chartplotter --chart-provider cm93 --prepare-cached
 ```
 
-The import copies each cell with the dictionary entries it uses into the cache, so the original folder may go away afterwards. A repeated import keeps unchanged cells and replaces changed ones. Cells that cannot be read are listed and left out. The viewer prepares a cell when you first look at it and continues with the other imported cells while it is idle. Add `--view` to the import to prepare one view, or run `--prepare-cached` for all cells. A worldwide set takes a long time and a lot of disk space.
+Run the first preparation while online. It downloads the IHO S-101 portrayal catalogue with the symbols, which CM93 files do not contain. `chartplotter --prepare-catalogue` downloads it alone. Without the catalogue `--prepare-cached` stops with an error, and the viewer draws rough built-in symbols. It prepares the cells again once the catalogue is there.
+
+The import copies each cell with the dictionary entries it uses into the cache, so the original folder may go away afterwards. A repeated import keeps unchanged cells and replaces changed ones. Cells that cannot be read are listed and left out. The viewer prepares a cell when you first look at it and continues with the other imported cells while it is idle. A worldwide set takes a long time and a lot of disk space.
 
 Each scale letter has a fixed usage band:
 

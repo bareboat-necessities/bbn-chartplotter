@@ -339,10 +339,21 @@ int main(int argc, char** argv) {
                           << (options.cm93Offsets ? "applied" : "not applied, see --apply-cm93-offsets") << '\n';
             }
             if (!imported.imported && !imported.retained) return 1;
-            if (!options.view) return 0;
+            auto& sources = options.sources;
             const auto cm93 = chart::ChartProvider::cm93;
-            prepareInstalledView(options, cm93, chart::openProviderCatalogue(cm93, options.sources.cacheDirectory, {},
-                                                                             /*offline=*/true, {}));
+            if (options.prepareCached) {
+                sources.enableNoaa = false;
+                sources.automaticRegionalProviders = false;
+                sources.providers = {cm93};
+            } else if (options.view) {
+                // The cells are local, but the IHO symbols may not be in the cache yet.
+                if (!sources.offline) chart::prepareCatalogue(sources.cacheDirectory, sources.catalogue, /*offline=*/false);
+                prepareInstalledView(options, cm93, chart::openProviderCatalogue(cm93, sources.cacheDirectory, {},
+                                                                                 /*offline=*/true, {}));
+            } else {
+                std::cout << "Prepare all imported cells with: chartplotter --chart-provider cm93 --prepare-cached\n";
+                return 0;
+            }
         }
         options.rendering.resources = options.sources.resources;
         if (options.overlayDemo) {

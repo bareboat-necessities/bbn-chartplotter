@@ -264,11 +264,11 @@ void ChartCompiler::prepareVectorPortrayal(const ChartSources& sources, std::sto
         portrayal->catalogue.emplace(sources.cacheDirectory, sources.catalogue, sources.offline,
                                      sources.portrayal.palette, stop, purpose == ChartLoader::Purpose::display);
     } catch (const std::exception& error) {
-        if (stop.stop_requested() || !sources.allowBasicPortrayal || !sources.catalogue.empty()) {
-            throw;
-        }
-        std::cerr << "IHO portrayal unavailable: " << error.what()
-                  << "\nUsing basic native portrayal\n";
+        if (stop.stop_requested() || !sources.catalogue.empty()) throw;
+        const std::string message = std::string("IHO portrayal unavailable: ") + error.what() +
+            "\nRun chartplotter --prepare-catalogue while online to get the S-101 symbols";
+        if (!sources.allowBasicPortrayal) throw std::runtime_error(message);
+        std::cerr << message << "\nDrawing rough built-in symbols until then\n";
     }
     if (portrayal->catalogue) {
         portrayal->atlas = portrayal->catalogue->atlas();
