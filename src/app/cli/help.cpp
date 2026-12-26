@@ -16,6 +16,7 @@ Prepared packs
   --packs-dir DIR                  Use this registry for commands and viewing.
   --list-packs | --list-pack-regions | --pack-info ID
   --list-installed-packs | --pack-status
+  --json                           Print pack listings as JSON.
   --download-pack ID               Repeat for multiple packs, e.g. world-3d.
   --download-pack-region REGION    Example: japan
   --accept-noaa-enc                Agree to the NOAA ENC terms without the question.

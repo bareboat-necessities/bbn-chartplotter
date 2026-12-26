@@ -220,19 +220,20 @@ Result<Changes> Options::apply(EngineOptions next) {
 }
 Result<Changes> Options::replace(const std::function<void(EngineOptions&)>& edit) {
     std::unique_lock lock(impl->mutex);
-    {
-        std::lock_guard guard(impl->bus->mutex);
-        if (impl->bus->closed)
-            return Error{ErrorCode::invalidState, "Engine stopped"};
-    }
     auto next = impl->current;
     edit(next);
     if (auto r = validate(next); !r)
         return r.error();
     auto changes = difference(impl->current, next);
+    // close() and the actual commit must be ordered, even if validation
+    // overlaps shutdown. Release both locks before signalling the host.
+    std::unique_lock gate(impl->bus->mutex);
+    if (impl->bus->closed)
+        return Error{ErrorCode::invalidState, "Engine stopped"};
     if (!changes.empty()) {
         impl->current = std::move(next);
         auto revision = ++impl->revision;
+        gate.unlock();
         lock.unlock();
         impl->bus->publish(OptionsChanged{revision});
     }

@@ -12,8 +12,14 @@ Subscription Events::connect(std::type_index type, std::function<void(const void
     std::lock_guard lock(bus->mutex);
     if (bus->closed)
         return {};
-    std::erase_if(bus->slots, [](auto& weak) { return weak.expired(); });
-    bus->slots.emplace_back(slot);
+    // Registration pays for the snapshot. Dispatch never allocates or copies callbacks.
+    auto next = std::make_shared<Bus::Slots>();
+    next->reserve(bus->slots->size() + 1);
+    for (const auto& weak : *bus->slots)
+        if (!weak.expired())
+            next->push_back(weak);
+    next->emplace_back(slot);
+    bus->slots = std::move(next);
     return Subscription(std::move(slot));
 }
 void Events::setWakeupCallback(std::function<void()> callback) {
@@ -52,7 +58,7 @@ Result<void> Operation::result() const {
 }
 
 namespace {
-constexpr unsigned capacity = 128;
+
 Error wrongState() {
     return {ErrorCode::invalidState, "Engine is not running"};
 }
@@ -68,7 +74,7 @@ struct Engine::Impl {
     std::jthread worker;
     std::uint64_t sequence{};
     // Reserve completion capacity until the host consumes the terminal event.
-    std::array<std::shared_ptr<Operation::Data>, capacity> pending;
+    std::array<std::shared_ptr<Operation::Data>, Events::Bus::capacity> pending;
     explicit Impl(EngineOptions value) : options(std::move(value), events) {}
     void execute(Operation op, Work& work) {
         auto& d = *op.data;
@@ -134,7 +140,7 @@ EngineState Engine::state() const noexcept {
     return impl->state;
 }
 Capabilities Engine::capabilities() const noexcept {
-    return {true, capacity};
+    return {true, Events::Bus::capacity};
 }
 EngineVersion Engine::version() const noexcept {
     return {BBN_ENGINE_VERSION, 1};
@@ -176,19 +182,19 @@ void Engine::processEvents() {
     if (std::this_thread::get_id() != impl->owner || impl->dispatching || state() != EngineState::running)
         return;
     auto bus = events().bus;
-    std::optional<std::deque<Events::Bus::Event>> batch;
+    auto& batch = bus->dispatch;
     {
         std::lock_guard lock(bus->mutex);
         if (bus->queue.empty())
             return;
-        batch.emplace().swap(bus->queue);
+        batch.swap(bus->queue);
     }
     impl->dispatching = true;
     struct Reset {
         bool& flag;
         ~Reset() { flag = false; }
     } reset{impl->dispatching};
-    for (auto& item : *batch) {
+    for (auto& item : batch) {
         if (state() != EngineState::running)
             break;
         std::visit(
@@ -205,7 +211,7 @@ void Engine::processEvents() {
                     std::lock_guard lock(bus->mutex);
                     return bus->slots;
                 }();
-                for (auto& weak : slots) {
+                for (auto& weak : *slots) {
                     if (state() != EngineState::running)
                         break;
                     if (auto slot = weak.lock(); slot && slot->type == typeid(event)) {
@@ -218,6 +224,7 @@ void Engine::processEvents() {
             },
             item);
     }
+    batch.clear();
 }
 void Engine::shutdown() noexcept {
     decltype(impl->pending) pending;

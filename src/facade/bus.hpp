@@ -2,8 +2,8 @@
 #include <algorithm>
 #include <bbn/chart/engine.hpp>
 #include <condition_variable>
-#include <deque>
 #include <mutex>
+#include <vector>
 
 namespace bbn::chart {
 struct Events::Bus {
@@ -15,8 +15,17 @@ struct Events::Bus {
     using Event = std::variant<EngineStarted, OptionsChanged, OperationCompleted, OperationCancelled, OperationFailed>;
     std::mutex mutex;
     std::condition_variable idle;
-    std::vector<std::weak_ptr<Slot>> slots;
-    std::deque<Event> queue;
+    // A job keeps its slot until dispatch. Only one start and one coalesced
+    // configuration event can accompany the outstanding terminal events.
+    static constexpr unsigned capacity = 128;
+    using Slots = std::vector<std::weak_ptr<Slot>>;
+    std::shared_ptr<const Slots> slots = std::make_shared<Slots>();
+    std::vector<Event> queue, dispatch;
+    Bus() {
+        static_assert(std::is_nothrow_move_constructible_v<Event>);
+        queue.reserve(capacity + 2);
+        dispatch.reserve(capacity + 2);
+    }
     Wake wake;
     unsigned waking{};
     bool closed{};
@@ -60,7 +69,7 @@ struct Events::Bus {
         closed = true;
         old = std::move(wake);
         queue.clear();
-        slots.clear();
+        slots.reset();
         idle.wait(lock, [&] { return !waking; });
     }
 };

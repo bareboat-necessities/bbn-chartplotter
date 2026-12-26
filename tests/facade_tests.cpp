@@ -153,7 +153,32 @@ void operations() {
     CHECK(pending.state() == OperationState::cancelled);
     CHECK(backlog.state() == OperationState::cancelled);
 }
+void shutdownRace() {
+    for (int trial = 0; trial < 20; ++trial) {
+        auto engine = Engine::create().value();
+        CHECK(engine->start());
+        std::promise<void> started;
+        std::jthread writer([&] {
+            auto o = engine->options().snapshot();
+            started.set_value();
+            for (;;) {
+                ++o.display.width;
+                auto result = engine->options().apply(o);
+                if (!result) {
+                    CHECK(result.error().code == ErrorCode::invalidState);
+                    break;
+                }
+            }
+        });
+        started.get_future().wait();
+        engine->shutdown();
+        auto finalWidth = engine->options().snapshot().display.width;
+        writer.join();
+        CHECK(engine->options().snapshot().display.width == finalWidth);
+    }
+}
 int main() {
+    shutdownRace();
     transactions();
     callbacks();
     operations();
