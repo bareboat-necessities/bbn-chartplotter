@@ -28,3 +28,5 @@ int main() {
 ```
 
 See [threading and lifetime](threading.md), [configuration](options.md) and [CLI mapping](cli-api-mapping.md). For chart display, link the SDL or Vulkan adapter and read [rendering](rendering.md), [composition](vulkan-integration.md), [actions](actions.md) and [layer selection](layers.md). The full build supplies those adapters. Data-only sessions can manipulate the camera without allocating a window or graphics resources.
+
+Read [navigation](navigation.md), [overlays](overlays.md), [queries](queries.md) and [performance](performance.md) for host-supplied positions, presentation, chart inspection and benchmarks. The full build with feature database support provides the geographic and environmental API in headless sessions too.

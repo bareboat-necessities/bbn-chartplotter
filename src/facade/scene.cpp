@@ -90,10 +90,19 @@ void detail::Scene::wake() {
         bus->publish(RedrawRequested{});
 }
 void detail::Scene::close() {
-    {std::lock_guard lock(overlayState.mutex);overlayState.closed=true;}
-    {std::lock_guard lock(nav.mutex);nav.closed=true;}
+    {
+        std::lock_guard lock(overlayState.mutex);
+        overlayState.closed = true;
+    }
+    {
+        std::lock_guard lock(nav.mutex);
+        nav.closed = true;
+    }
     closed = true;
     running = false;
+#ifdef BBN_CHART_QUERIES
+    queries.enableContexts(false);
+#endif
     rendering.detach();
 }
 Result<void> Rendering::attach(RenderTarget target) {
@@ -107,8 +116,11 @@ Result<void> Rendering::attach(RenderTarget target) {
             return r;
         scene.stats = {};
         scene.stats.device = surface->name();
-        {std::lock_guard lock(scene.nav.mutex);scene.nav.dirty=true;}
-        scene.overlayState.reset=true;
+        {
+            std::lock_guard lock(scene.nav.mutex);
+            scene.nav.dirty = true;
+        }
+        scene.overlayState.reset = true;
         scene.surface = std::move(surface);
         scene.invalidate();
         return {};
@@ -156,12 +168,18 @@ Result<void> Rendering::update() {
         return Error{ErrorCode::invalidState, "Engine not started"};
     try {
         scene.sync();
+        scene.pending = false;
         scene.tick();
-        const auto view=scene.camera.view();
-        auto changes=scene.overlayState.take(::chart::displayedScale(view), view.rotation, scene.requested[unsigned(Layer::userOverlays)]);
+        const auto view = scene.camera.view();
+        auto changes = scene.overlayState.take(::chart::displayedScale(view), view.rotation,
+                                               scene.requested[unsigned(Layer::userOverlays)]);
         scene.navigate(changes);
-        if(scene.surface&&(!changes.upsert.empty()||!changes.remove.empty())){
-            scene.surface->apply(scene,std::move(changes));scene.invalidate();
+#ifdef BBN_CHART_QUERIES
+        scene.sample();
+#endif
+        if (scene.surface && (!changes.upsert.empty() || !changes.remove.empty())) {
+            scene.surface->apply(scene, std::move(changes));
+            scene.invalidate();
         }
         if (scene.surface) {
             auto size = scene.surface->size();
@@ -172,7 +190,6 @@ Result<void> Rendering::update() {
                 if (auto r = resize(size); !r)
                     return r;
             }
-            scene.pending = false;
             scene.surface->update(scene);
         }
         return {};
@@ -191,10 +208,14 @@ bool Rendering::needsFrame() const {
 std::optional<Clock::time_point> Rendering::nextDeadline() const {
     if (needsFrame())
         return Clock::now();
-    auto result=scene.settle;
-    if(scene.nav.deadline&&(!result||*scene.nav.deadline<*result))result=scene.nav.deadline;
-    auto expiry=scene.overlayState.next;
-    if(expiry&&(!result||*expiry<*result))result=expiry;
+    auto result = scene.settle;
+    if (scene.nav.deadline && (!result || *scene.nav.deadline < *result))
+        result = scene.nav.deadline;
+    if (scene.stationDeadline && (!result || *scene.stationDeadline < *result))
+        result = scene.stationDeadline;
+    auto expiry = scene.overlayState.next;
+    if (expiry && (!result || *expiry < *result))
+        result = expiry;
     return result;
 }
 FrameStatistics Rendering::statistics() const {

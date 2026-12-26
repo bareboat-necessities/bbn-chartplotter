@@ -1,4 +1,5 @@
 #include "ui/navigation_layout.hpp"
+#include "facade/pose.hpp"
 #include "ui/language.hpp"
 #include "ui/viewer_ui.hpp"
 #include "core/coordinates.hpp"
@@ -91,15 +92,8 @@ bool ViewerUi::tick(Interaction& input, const NavigationState* feed, bool& moved
     const double dt = Seconds(now - lastTick_).count();
     lastTick_ = now;
     if (input.navigating()) return changed;
-    auto view = input.view();
-    view.rotation = orientation.step(view.rotation, vessel, fix, dt);
-    const auto& s = vessel.state;
-    if (following() && s.position && fix != Fix::lost && fix != Fix::stale) {
-        GeoPoint point{s.position->longitude, s.position->latitude};
-        if (layers_.lookAhead && s.courseTrue && s.speedMetresPerSecond)
-            point = geodesicDirect(point, *s.courseTrue, *s.speedMetresPerSecond * lookAheadSeconds_);
-        view.center = nearestWorldCopy(toProjected(point), view.center.x);
-    }
+    auto view = vesselView(input.view(), &orientation, vessel, fix, dt, following(),
+                           layers_.lookAhead ? lookAheadSeconds_ : 0);
     if (following()) mobFramed_ = false;
     // While somebody aims at the chart it must not slip away under the finger.
     if (mob_.placing()) mobShown_ = false;

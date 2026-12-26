@@ -24,7 +24,7 @@ namespace chart::app {
 
 namespace {
 
-void runOverlayBenchmark(chart::Renderer& renderer, const Options& options, chart::View view) {
+void runOverlayBenchmark(bbn::chart::Engine& engine, const Options& options, chart::View view) {
     using namespace chart;
     constexpr OverlayId ownshipId = 1, firstTarget = 100, rasterId = 2000;
     constexpr int trackPoints = 100000, targetCount = 1000;
@@ -80,7 +80,7 @@ void runOverlayBenchmark(chart::Renderer& renderer, const Options& options, char
     setup.upsert.push_back({20, OverlayText{harbor, "SIMULATED TRAFFIC", {8, -13}}, trackStyle, {}});
     for (int i = 0; i < targetCount; ++i) setup.upsert.push_back(target(i, 0));
     setup.upsert.push_back(raster(0));
-    renderer.applyOverlayBatch(std::move(setup));
+    engine.overlays().apply(std::move(setup)).value();
 
     const auto present = [&](View camera) {
         for (;;) {
@@ -88,7 +88,9 @@ void runOverlayBenchmark(chart::Renderer& renderer, const Options& options, char
             while (SDL_PollEvent(&event)) {
                 if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)) return false;
             }
-            if (renderer.draw(camera)) return true;
+            engine.actions().restore(camera,engine.actions().viewport());
+            engine.processEvents();
+            if (engine.rendering().renderFrame().value()) return true;
             SDL_Delay(10);
         }
     };
@@ -99,26 +101,26 @@ void runOverlayBenchmark(chart::Renderer& renderer, const Options& options, char
     for (std::size_t phase = 0; phase < phases.size(); ++phase) {
         // Populate both fence-owned buffers before deriving per-phase deltas.
         for (int warm = 0; warm < 3; ++warm) if (!present(view)) return;
-        const auto before = renderer.geometryActivity();
+        const auto before = engine.rendering().statistics().activity;
         const auto started = std::chrono::steady_clock::now();
         std::size_t limited{};
         auto camera = view;
         for (int frame = 1; frame <= frames; ++frame) {
             if (phase == 0) {
                 const auto position = geodesicDirect(harbor, 85, 2.0 * frame);
-                renderer.applyOverlayBatch({{{ownshipId, OverlaySymbol{position, 85 + frame * 0.125},
-                                             ownshipStyle, ownshipPolicy}}, {}});
+                engine.overlays().apply({{{ownshipId, OverlaySymbol{position, 85 + frame * 0.125},
+                                             ownshipStyle, ownshipPolicy}}, {}}).value();
             } else if (phase == 1) {
-                renderer.applyOverlayBatch({{target(540, frame)}, {}});
+                engine.overlays().apply({{target(540, frame)}, {}}).value();
             } else if (phase == 2) {
-                renderer.applyOverlayBatch({{raster(frame)}, {}});
+                engine.overlays().apply({{raster(frame)}, {}}).value();
             } else {
                 camera.center.x = view.center.x + frame * view.metersPerPixel * 0.04;
             }
             if (!present(camera)) return;
-            limited = std::max(limited, renderer.visibilityReport().resourceLimitedOverlays);
+            limited = std::max(limited, engine.rendering().statistics().limitedOverlays);
         }
-        const auto end = renderer.geometryActivity();
+        const auto end = engine.rendering().statistics().activity;
         const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
         std::cout << "Overlay phase=" << phases[phase] << " frame_ms=" << elapsed / frames
                   << " apply_ms=" << (end.overlayUpdateMilliseconds - before.overlayUpdateMilliseconds) / frames
@@ -136,11 +138,8 @@ void runOverlayBenchmark(chart::Renderer& renderer, const Options& options, char
     std::cout << "Overlay benchmark peak_managed_cpu_bytes=" << memory.peakCpuBytes
               << " peak_managed_gpu_bytes=" << memory.peakGpuBytes << '\n';
     if (!options.snapshot.empty()) {
-        renderer.requestSnapshot();
-        if (!present(view)) return;
-        const auto snapshot = renderer.takeSnapshot();
-        if (!snapshot) throw std::runtime_error("Vulkan did not return the overlay benchmark snapshot");
-        writePngSnapshot(options.snapshot, *snapshot);
+        engine.actions().restore(view,engine.actions().viewport());
+        engine.rendering().snapshot(options.snapshot).value();
     }
 }
 
@@ -163,9 +162,10 @@ void showOverlayDemo(const Options& options) {
                             !options.snapshot.empty(), {}, options.rotation.value_or(0), options.tilt.value_or(0),
                             options.reliefEnabled, options.reliefStyle);
 
-    auto& renderer=attachViewerSurface(interaction.engine(),window.get(),options.rendering);
+    auto& engine=interaction.engine();
+    auto& renderer=attachViewerSurface(engine,window.get(),options.rendering);
     if (options.overlayBenchmark) {
-        runOverlayBenchmark(renderer, options, interaction.view());
+        runOverlayBenchmark(engine, options, interaction.view());
         return;
     }
 
@@ -184,7 +184,7 @@ void showOverlayDemo(const Options& options) {
         {7, OverlayAnnotation{{90, 24}, "SIMULATED TRAFFIC"}, {color(35, 49, 57)},
              {.pickable = false, .zOrder = 4, .collision = OverlayCollision::reserve}}
     };
-    renderer.applyOverlayBatch(std::move(setup));
+    engine.overlays().apply(std::move(setup)).value();
 
     const auto started = std::chrono::steady_clock::now();
     const bool batchMode = options.frames != 0 || !options.snapshot.empty();
@@ -237,7 +237,7 @@ void showOverlayDemo(const Options& options) {
             {16, OverlayText{targetA, "AIS 1", {14, -21}}, traffic, targetLabelPolicy},
             {17, OverlayText{targetB, "AIS 2", {14, -21}}, traffic, targetLabelPolicy}
         };
-        renderer.applyOverlayBatch(std::move(movement));
+        engine.overlays().apply(std::move(movement)).value();
         crosshair.setViewport(windowSize(window.get()));
         crosshair.invalidate(renderer, inspector, false);
         crosshair.draw(renderer, inspector);

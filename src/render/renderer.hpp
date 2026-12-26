@@ -7,6 +7,7 @@
 #include "core/raster.hpp"
 #include "render/graticule_scene.hpp"
 #include "render/overlays.hpp"
+#include "facade/include/bbn/chart/activity.hpp"
 
 #include <memory>
 #include <optional>
@@ -88,20 +89,7 @@ struct RendererOptions {
     std::shared_ptr<ResourceManager> resources{};
 };
 
-struct GeometryActivity {
-    std::uint64_t chartUploads{};
-    std::uint64_t chartRasterUploads{};
-    std::uint64_t chartRasterUploadBytes{};
-    std::uint64_t reliefUploads{};
-    std::uint64_t overlayUploads{};
-    std::uint64_t overlayRebuiltMeshes{};
-    std::uint64_t overlayRebuiltVertices{};
-    std::uint64_t overlayVertexUploadBytes{};
-    std::uint64_t overlayImageUploadBytes{};
-    std::uint64_t overlayDrawCalls{};
-    double overlayUpdateMilliseconds{};
-    double overlayProjectionMilliseconds{};
-};
+using bbn::chart::GeometryActivity;
 
 struct RenderResourceCounts {
     std::size_t textures{};

@@ -33,6 +33,7 @@ void Events::setWakeupCallback(std::function<void()> callback) {
 
 struct Operation::Data {
     OperationId id{};
+    bool query{};
     std::mutex mutex;
     OperationState state{OperationState::queued};
     std::atomic<double> progress{};
@@ -122,6 +123,7 @@ struct Engine::Impl {
     }
 };
 Engine::Engine(EngineOptions o) : impl(std::make_unique<Impl>(std::move(o))) {
+    impl->scene.engine = this;
 }
 Result<std::unique_ptr<Engine>> Engine::create(EngineOptions o) {
     if (auto valid = Options::validate(o); !valid)
@@ -134,8 +136,17 @@ Engine::~Engine() {
 Actions& Engine::actions() noexcept {
     return impl->scene.actions;
 }
-Navigation& Engine::navigation() noexcept{return impl->scene.navigation;}
-Overlays& Engine::overlays() noexcept{return impl->scene.overlays;}
+#ifdef BBN_CHART_QUERIES
+Queries& Engine::queries() noexcept {
+    return impl->scene.queries;
+}
+#endif
+Navigation& Engine::navigation() noexcept {
+    return impl->scene.navigation;
+}
+Overlays& Engine::overlays() noexcept {
+    return impl->scene.overlays;
+}
 Layers& Engine::layers() noexcept {
     return impl->scene.layers;
 }
@@ -166,10 +177,14 @@ Result<void> Engine::start() {
     return {};
 }
 Result<Operation> Engine::submit(Work work) {
+    return schedule(std::move(work), false);
+}
+Result<Operation> Engine::schedule(Work work, bool query) {
     if (!work)
         return Error{ErrorCode::invalidArgument, "Missing operation"};
     auto task = std::make_shared<Work>(std::move(work));
     auto data = std::make_shared<Operation::Data>();
+    data->query = query;
     std::lock_guard lock(impl->mutex);
     if (state() != EngineState::running)
         return wrongState();
@@ -224,16 +239,30 @@ void Engine::processEvents() {
                     std::lock_guard lock(bus->mutex);
                     return bus->slots;
                 }();
-                for (auto& weak : *slots) {
-                    if (state() != EngineState::running)
-                        break;
-                    if (auto slot = weak.lock(); slot && slot->type == typeid(event)) {
-                        try {
-                            slot->invoke(&event);
-                        } catch (...) {
+                auto deliver = [&](const auto& value) {
+                    for (auto& weak : *slots) {
+                        if (state() != EngineState::running)
+                            break;
+                        if (auto slot = weak.lock(); slot && slot->type == typeid(value)) {
+                            try {
+                                slot->invoke(&value);
+                            } catch (...) {
+                            }
                         }
                     }
+                };
+                deliver(event);
+#ifdef BBN_CHART_QUERIES
+                // Derive domain callbacks from the reserved terminal event.
+                if constexpr (requires { event.operation; }) {
+                    if (event.operation.data->query) {
+                        if (event.operation.state() == OperationState::completed)
+                            deliver(QueryCompleted{event.operation});
+                        else
+                            deliver(QueryFailed{event.operation});
+                    }
                 }
+#endif
             },
             item);
     }

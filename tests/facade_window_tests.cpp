@@ -99,6 +99,18 @@ int main(int argc, char** argv) {
     CHECK(layers.status(Layer::shorelines).effective);
     CHECK(layers.quilt(ready));
     layers.restoreAutomaticSelection();
+    auto& overlays = engine->overlays();
+    auto ships = overlays.createGroup("Ships").value();
+    Pixel marker{300,180};
+    auto location=r.screenToGeo(marker);
+    auto symbol=overlays.add(ships,{.geometry=OverlaySymbol{{location.longitude,location.latitude}, 0},
+                                   .style={0xff0088ff,0xff0088ff,2,28}}).value();
+    CHECK(r.update() && r.capture());
+    auto hits=overlays.pick(marker).value();
+    CHECK(!hits.empty() && hits.front().id == symbol);
+    CHECK(overlays.setVisible(ships,false));
+    CHECK(r.update() && r.capture());
+    CHECK(overlays.pick(marker).value().empty());
     CHECK(layers.hide(Layer::graticule));
     CHECK(r.needsFrame());
     CHECK(r.update() && r.renderFrame());

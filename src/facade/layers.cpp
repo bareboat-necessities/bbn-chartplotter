@@ -6,7 +6,7 @@ constexpr std::array providerNames{"NOAA ENC",         "Local charts", "USACE In
                                    "ELWIS Inland ENC", "EuRIS",        "Brazil raster",
                                    "Peru raster",      "OpenSeaMap",   "CM93"};
 bool supported(Layer l) {
-    return l <= Layer::underwaterRelief || l==Layer::userOverlays||l==Layer::ownship||l==Layer::rangeRings;
+    return l <= Layer::currents || l == Layer::userOverlays || l == Layer::ownship || l == Layer::rangeRings;
 }
 } // namespace
 LayerStatus Layers::status(Layer l) const {
@@ -64,6 +64,10 @@ Result<void> Layers::change(Layer l, bool visible) {
         o.display.graticule = visible;
     else if (l == Layer::nightShadow)
         o.display.nightShadow = visible;
+    else if (l == Layer::tides)
+        o.hydro.tides = visible;
+    else if (l == Layer::currents)
+        o.hydro.currents = visible;
     if (auto r = scene.options.apply(std::move(o)); !r)
         return r.error();
     scene.sync();

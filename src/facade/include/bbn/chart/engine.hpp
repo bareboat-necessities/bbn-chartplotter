@@ -1,9 +1,12 @@
 #pragma once
 #include "events.hpp"
+#include "navigation.hpp"
 #include "operation.hpp"
 #include "options.hpp"
 #include "overlays.hpp"
-#include "navigation.hpp"
+#ifdef BBN_CHART_QUERIES
+#include "queries.hpp"
+#endif
 #include "rendering.hpp"
 
 namespace bbn::chart {
@@ -24,6 +27,9 @@ public:
     Engine& operator=(const Engine&) = delete;
     Actions& actions() noexcept;
     Rendering& rendering() noexcept;
+#ifdef BBN_CHART_QUERIES
+    Queries& queries() noexcept;
+#endif
     Navigation& navigation() noexcept;
     Overlays& overlays() noexcept;
     Layers& layers() noexcept;
@@ -38,6 +44,8 @@ public:
     EngineVersion version() const noexcept;
 
 private:
+    friend class Queries;
+    Result<Operation> schedule(Work, bool query);
     explicit Engine(EngineOptions);
     struct Impl;
     std::unique_ptr<Impl> impl;
